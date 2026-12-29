@@ -301,7 +301,10 @@ impl RuntimeConfigLoader {
         }
     }
 
-    pub(crate) fn check_offline_input<T: DeserializeOwned>(
+    /// Check the result of a single [`Self::read_file`] call. A versioned
+    /// reader can select the envelope from the admitted bytes and retain
+    /// the original file diagnostic on failure without reopening the path.
+    pub fn check_offline_input<T: DeserializeOwned>(
         &self,
         path: &Path,
         bytes: Result<&[u8], RuntimeConfigError>,

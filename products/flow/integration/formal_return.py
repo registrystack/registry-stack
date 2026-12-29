@@ -5,16 +5,19 @@ import argparse
 import json
 import re
 import shutil
+import subprocess
 import tempfile
 from contextlib import ExitStack
 from copy import deepcopy
 from datetime import datetime
+from functools import partial
 from itertools import pairwise
 from pathlib import Path
 from unittest.mock import patch
 from uuid import UUID
 
 import psycopg
+from psycopg.types.json import Jsonb
 
 import delivery
 import delivery_runs
@@ -344,15 +347,31 @@ def configure(owners, sms, project, env, pin, record):
     return config, roles, hook
 
 
-def prepare(args, root, stack, channel, loss):
+def check_return_preflight(host, owners):
+    """A reviewer cannot supply the producer's authority to read the pinned policy."""
+    staff = owners.token("staff")["Authorization"].split(" ", 1)[1]
+    attempt = subprocess.run(host.command + ["plan"], env=dict(host.env, OFFICE_TOKEN=staff),
+                             capture_output=True, timeout=30, check=False)
+    assert attempt.returncode == 1 and not attempt.stdout
+    problem = json.loads(attempt.stderr)
+    assert problem["code"] == "flow.access.denied"
+    diagnostic = problem["diagnostic"]
+    assert diagnostic["code"] == "flow.review.return-unavailable"
+    assert diagnostic["path"] == "/providers/offices/operations/review"
+    assert "Casework" in diagnostic["suggestedAction"] and "retention" in diagnostic["suggestedAction"]
+    delivery.reject_leaks(problem, staff, POLICY)
+
+
+def prepare(args, root, stack, channel, loss, *, capture=False, sms=None):
     address, origin, env = issuance_runs.host_environment(args, root, stack)
     pin = definitions(root, args.bin_dir, origin)
-    sms = stack.enter_context(delivery_runs.owners(args.bin_dir, args.postgres_bin_dir, prepare=messaging))
+    if sms is None:
+        sms = stack.enter_context(delivery_runs.owners(args.bin_dir, args.postgres_bin_dir, prepare=messaging))
     # Add this human only to the private fixture issuer's reviewer roster.
     # The signed BReg clerk remains a distinct credential for that same subject.
     with patch.dict(signed_runs.STAFF, {"licensing-clerk": "casework:staff"}):
         owners = stack.enter_context(launch("grouped", args.bin_dir, args.postgres_bin_dir,
-                                            hook_origin=origin, candidate=root))
+                                            hook_origin=None if capture else origin, candidate=root))
     for role, worker in (("licensing_read", "read-worker"), ("licensing_membership", "membership-worker")):
         meta = owners.request("breg", "/v1/registry?accessProfile=" + role, worker)[1]
         check_marker(meta["operations"], role)
@@ -375,7 +394,7 @@ def prepare(args, root, stack, channel, loss):
     assert simulation["discovered"] == simulation["passed"] == simulation["run"] == 6
     assert not (simulation["failed"] or simulation["skipped"] or simulation["liveCalls"])
     digest = tested["digest"]
-    assert not args.expected_digest or args.expected_digest == digest
+    assert not getattr(args, "expected_digest", None) or args.expected_digest == digest
     package = root / "package"
     built = licensing.report(flow, "build", project, "--output", package)
     assert built["digest"] == licensing.report(flow, "verify", package, "--digest", digest)["digest"] == digest
@@ -393,8 +412,14 @@ def prepare(args, root, stack, channel, loss):
     config["providers"]["offices"]["endpoint"] = endpoint
     write(root / "installation.yaml", config)
     host = issuance_runs.create_host(args, root, env, address, origin, hook, roles, digest)
+    runtime = read(root / "runtime.yaml")
+    runtime["retention"]["historySeconds"] = policy["retention"]["terminalRetentionDays"] * 86400
+    write(root / "runtime.yaml", runtime)
     host.cli("migrate")
+    if capture:
+        check_return_preflight(host, owners)
     plan = host.cli("plan")
+    assert plan["reviewReturns"]["offices.review"]["owner"] == "Casework"
     assert plan["packageDigest"] == digest and plan["interpreterVersion"] == "2.0.0"
     assert set(plan["operations"]) == {"register.read", "offices.review", "register.action", "outbox.deliver"}
     steps = plan["processes"]["renewal"]["steps"]
@@ -636,6 +661,77 @@ def verify_notice(sms, delivered, decision, output):
     print("Messaging delivered", len(decision["result"]["corrections"]), "approved corrections together.", flush=True)
 
 
+def age_return(control, run):
+    """Make only the completed run due for the disposable host's normal payload sweep."""
+    assert control.execute(
+        "UPDATE registry_flow.flow_runs SET ended_at=ended_at-interval '2 days',"
+        "checked_at=checked_at-interval '2 days' WHERE run_id=%s AND ended_at IS NOT NULL "
+        "AND payload_erased_at IS NULL", (run,)).rowcount == 1
+
+
+def erased(ledger, run):
+    wait_for(lambda: ledger.execute(
+        "SELECT 1 FROM registry_flow.flow_runs WHERE run_id=%s AND payload_erased_at IS NOT NULL",
+        (run,)).fetchone(), 30)
+    assert ledger.execute(
+        "SELECT input,producer,reference_key,output FROM registry_flow.flow_runs WHERE run_id=%s",
+        (run,)).fetchone() == ({}, None, None, None)
+    assert not ledger.execute("SELECT 1 FROM registry_flow.flow_execution WHERE run_id=%s", (run,)).fetchone()
+    rows = ledger.execute(
+        "SELECT request,acceptance,output,evidence FROM registry_flow.flow_effects WHERE run_id=%s",
+        (run,)).fetchall()
+    assert len(rows) == 3 and all((request, acceptance, output) == ({}, None, None) and set(evidence) == {"digest"}
+                                  for request, acceptance, output, evidence in rows)
+    proof, = ledger.execute("SELECT proof FROM registry_flow.flow_review_returns WHERE run_id=%s",
+                            (run,)).fetchone()
+    assert proof
+    delivery.reject_leaks(proof, "display", "instruction", "corrections", "attachments",
+                          "licensing-clerk", REASON, delivery.PRIVATE)
+    return proof
+
+
+def replay_filing(host, owners, ledger, connect, event, number, prior, predecessor):
+    """Submit exact signed owner bytes twice and check the same durable receipt."""
+    hosted.check_delivery(owners)
+    path, body, original = next(row for row in owners.events if json.loads(row[1])["id"] == event)
+    headers = {key: original[key] for key in ("Content-Type", "webhook-id", "webhook-timestamp", "webhook-signature")}
+
+    def send(expected=202):
+        return hosted.exchange(host.origin, path, headers=headers, method="POST", body=body, expected=(expected,))[1]
+
+    if number == 2:
+        # Model a legacy erased filing lacking a verifiable predecessor. Restore
+        # only this fixture's original protected lookup before the valid replay.
+        with connect(autocommit=True) as control:
+            assert control.execute("UPDATE registry_flow.flow_review_returns SET proof=NULL WHERE run_id=%s",
+                                   (prior,)).rowcount == 1
+            assert send(409)["code"] == "flow.request.conflict"
+            assert ledger.execute("SELECT count(*) FROM registry_flow.flow_runs").fetchone() == (1,)
+            missing = host.cli("plan")["unavailableReviewReturns"]
+            assert missing["runs"] == [prior] and missing["owner"] == "Casework" and missing["remedy"]
+            assert control.execute("UPDATE registry_flow.flow_review_returns SET proof=%s WHERE run_id=%s "
+                                   "AND successor IS NULL", (Jsonb(predecessor), prior)).rowcount == 1
+        print("Missing predecessor proof refused without creating another run.", flush=True)
+    if number == 3:
+        # Hold the first worker turn while admission and maintenance use
+        # separate connections. No business effect can start during the sweep.
+        with connect() as gate, connect(autocommit=True) as control:
+            gate.execute("LOCK TABLE registry_flow.flow_activity_receipts IN ACCESS EXCLUSIVE MODE")
+            receipt = send()
+            age_return(control, prior)
+            erased(ledger, prior)
+            assert not ledger.execute("SELECT 1 FROM registry_flow.flow_effects WHERE run_id=%s",
+                                      (receipt["run"],)).fetchone()
+    else:
+        receipt = send()
+    assert send() == receipt
+    if prior:
+        assert ledger.execute("SELECT successor::text FROM registry_flow.flow_review_returns WHERE run_id=%s",
+                              (prior,)).fetchone() == (receipt["run"],)
+        print("Signed redelivery preserved the same successor after payload cleanup.", flush=True)
+    return receipt
+
+
 def exercise(args):
     returns = 2 if args.scenario == "exhausted" else 1
     rounds = 1 if args.scenario == "first" else returns + 1
@@ -643,10 +739,10 @@ def exercise(args):
     loss = renewal_sites.LostVisit()
     with tempfile.TemporaryDirectory(prefix="flow-return-") as private, ExitStack() as stack:
         root = Path(private)
-        owners, sms, host, pin, rules, record = prepare(args, root, stack, channel, loss)
-        ledger = stack.enter_context(psycopg.connect(
-            host.env["DATABASE"], sslmode="verify-full", sslrootcert=str(root / "ca.pem"),
-            autocommit=True, options="-c default_transaction_read_only=on"))
+        cleanup = args.scenario == "exhausted"
+        owners, sms, host, pin, rules, record = prepare(args, root, stack, channel, loss, capture=cleanup)
+        connect = partial(psycopg.connect, host.env["DATABASE"], sslmode="verify-full", sslrootcert=str(root / "ca.pem"))
+        ledger = stack.enter_context(connect(autocommit=True, options="-c default_transaction_read_only=on"))
         assert ledger.pgconn.ssl_in_use and ledger.execute("SHOW transaction_read_only").fetchone() == ("on",)
         running = stack.enter_context(ExitStack())
 
@@ -655,9 +751,16 @@ def exercise(args):
 
         start()
         runs, results, delivered = set(), [], []
-        filed = work = requester = None
+        filed = work = requester = run = None
         delivery.assert_inbox(delivery.inbox(sms), [])
         for number in range(1, rounds + 1):
+            predecessor = None
+            if cleanup and number == 2:
+                running.close()
+                with connect() as control:
+                    age_return(control, run)
+                start()
+                predecessor = erased(ledger, run)
             lost = loss if number == 2 else None
             if lost:
                 lost.armed = True
@@ -665,8 +768,12 @@ def exercise(args):
             filed, display = submit(owners, record, number + 1, filed)
             event, reference, revision = hosted.committed_record(owners, host.hook["eventType"], number - 1)
             assert revision == number + 1
+            if cleanup:
+                receipt = replay_filing(host, owners, ledger, connect, event, number, run, predecessor)
             [admission] = wait_for(lambda: [r for r in host.lookup(reference) if r["run"] not in runs], 90)
             run = admission["run"]
+            if cleanup:
+                assert receipt["run"] == run
             runs.add(run)
             if lost:
                 recover_acceptance(lost, ledger, run, running.close, start)
@@ -683,7 +790,8 @@ def exercise(args):
             final = host.completed(admission, RETURN if returned else "done", None)
             assert host.output(final) == {}
             check_private(final, decision)
-            hosted.check_delivery(owners)
+            if not cleanup:
+                hosted.check_delivery(owners)
             rows = effects(ledger, run, returned)
             key, proof, accepted, output, evidence = rows["offices.review"]
             assert key == loss.keys[number - 1] and loss.keys.count(key) == 1
@@ -704,12 +812,17 @@ def exercise(args):
             if returned:
                 verify_notice(sms, delivered, decision, rows["outbox.deliver"][3])
             delivery.assert_inbox(delivery.inbox(sms), delivered)
-            assert {r["run"] for r in host.lookup(reference)} == runs
+            assert {r["run"] for r in host.lookup(reference)} == ({run} if cleanup else runs)
             for retained, *_ in results:
                 route = "/v1/review-requests/" + retained["requestId"] + "/result"
                 assert owners.request("casework", route, office.WORKER)[1] == retained
         assert len(delivered) == returns and len(runs) == len(loss.keys) == rounds
         assert len(loss.lookups) == int(rounds > 1)
+        if cleanup:
+            wait_for(lambda: ledger.execute(
+                "SELECT count(*) FROM registry_flow.flow_review_returns "
+                "WHERE successor IS NOT NULL AND successor_step IS NOT NULL AND proof IS NULL"
+            ).fetchone() == (returns,), 30)
     print("Formal return", args.scenario, "passed with", rounds, "reviews and", returns,
           "recipient deliveries. Disposable owners stopped.", flush=True)
 

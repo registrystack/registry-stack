@@ -9,13 +9,33 @@ import sys
 import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 from xml.etree import ElementTree
 
 from evidence_journey.journey import check_finding, check_recovery
 
 
 class EvidenceJourney(unittest.TestCase):
+    def test_wallet_fixture_uses_cargos_macros_and_runtime_on_macos(self):
+        from evidence_journey import build_fixture
+
+        def artifact(name, extension):
+            return json.dumps(dict(reason="compiler-artifact", target=dict(name=name), package_id=name,
+                                   filenames=[f"/deps/lib{name}.{extension}"]))
+
+        messages = "\n".join([artifact("registry_evidence_oid4vci", "rlib"),
+                              artifact("async_trait", "dylib")]).encode()
+        local = Mock()
+        local.resolve_aws_lc_fips_artifacts.return_value = Path("/native")
+        output = Path("/bin/evidence-flow-fixture")
+        with patch.object(sys, "platform", "darwin"), patch.dict(sys.modules, build_flow_local=local), \
+                patch.object(subprocess, "run", return_value=Mock(stdout=messages)) as run:
+            build_fixture.build(output)
+        command = run.call_args.args[0]
+        self.assertIn("async_trait=/deps/libasync_trait.dylib", command)
+        self.assertIn("native=/native", command)
+        local.prepare.assert_called_once_with(output, Path("/native"))
+
     def test_unchecked_status_cannot_assert_a_credential_is_current(self):
         from evidence_journey.project import operation
 
@@ -27,28 +47,32 @@ class EvidenceJourney(unittest.TestCase):
 
     def test_lost_offer_and_issued_lookup_are_separate(self):
         from evidence_journey.recovery import Replies
+        from evidence_journey.project import fingerprint
 
         relay = Replies()
         key = "sha256:" + "1" * 64
+        pin = fingerprint("test-v1")
+        self.assertEqual(pin, "sha256:dae23e878b89723c0beb5d5903133eea8cfbe0545da54d47324002006a0c19c1")
 
         def send(mode, outcome):
-            call = dict(nonce="one", mode=mode, request=dict(kind="offer", key=key))
-            reply = dict(nonce="one", receipt=dict(handle="first", outcome=outcome))
+            call = dict(nonce="one", mode=mode, expectedGeneration=pin, request=dict(kind="offer", key=key))
+            reply = dict(nonce="one", generation=pin, receipt=dict(handle="first", outcome=outcome, generation=pin))
             return relay.drop_reply("exchange", 200, "/", json.dumps(call), json.dumps(reply))
 
         self.assertTrue(send("create", "offered"))
-        self.assertEqual(relay.offered, (key, dict(handle="first", outcome="offered")))
+        self.assertEqual(relay.offered, (key, dict(handle="first", outcome="offered", generation=pin)))
         relay.lose = key
         self.assertFalse(send("observe", "received"))
         self.assertFalse(send("observe", "received"))
         self.assertFalse(send("observe", "issued"))  # Access check
         self.assertTrue(send("observe", "issued"))  # Receipt lookup
-        check_recovery(key, dict(handle="first", outcome="issued"), relay.lost)
+        check_recovery(key, dict(handle="first", outcome="issued", generation=pin), relay.lost)
 
     def test_unchecked_status_needs_its_own_owner_reference(self):
         from evidence_journey.wallet import Participant
 
-        data = dict(template=dict(credentialRef="checked"), endpoint="http://127.0.0.1:8001", token="fixture")
+        data = dict(template=dict(credentialRef="checked"), generation="test-v1",
+                    endpoint="http://127.0.0.1:8001", token="fixture")
         for ref in (None, "", "checked", "separate"):
             if ref is not None:
                 data["uncheckedCredentialRef"] = ref
@@ -107,14 +131,18 @@ class EvidenceJourney(unittest.TestCase):
                 check_finding(result, expected)
 
     def test_recovery_requires_the_original_key_and_receipt_after_loss(self):
-        original = {"handle": "first", "outcome": "verified-true", "verifiedAt": 10, "usableUntil": 30}
+        from evidence_journey.project import fingerprint
+
+        original = {"generation": fingerprint("test-v1"), "handle": "first", "outcome": "verified-true",
+                    "verifiedAt": 10, "usableUntil": 30}
         key = "sha256:" + "1" * 64
         check_recovery(key, original, [(key, original)])
         for outcome in ("pending", "offered", "received"):
-            pending = {"handle": "first", "outcome": outcome}
+            pending = {"handle": "first", "outcome": outcome, "generation": original["generation"]}
             with self.assertRaises(AssertionError):
                 check_recovery(key, pending, [(key, pending)])
         for observations in ([], [(key + "0", original)], [(key, dict(original, handle="second"))],
+                             [(key, dict(original, generation=fingerprint("test-v2")))],
                              [(key, dict(original, usableUntil=60))], [(key, None)]):
             with self.assertRaises(AssertionError):
                 check_recovery(key, original, observations)

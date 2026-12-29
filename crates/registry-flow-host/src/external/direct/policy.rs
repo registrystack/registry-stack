@@ -67,7 +67,7 @@ pub(crate) struct Config {
     pub(super) network: Network,
     #[serde(default)]
     pub(crate) allowed_private_cidrs: PrivateRanges,
-    pub(super) ca_bundle_ref: Option<SecretReference>,
+    pub(crate) ca_bundle_ref: Option<SecretReference>,
     pub(super) connect_timeout_milliseconds: BoundedU32<1, 60000>,
     pub(super) attempt_timeout_milliseconds: BoundedU32<1, 60000>,
     pub(super) maximum_request_bytes: BoundedU32<1, 1048576>,

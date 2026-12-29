@@ -1190,6 +1190,22 @@
       }
     },
     {
+      "uri": "https://id.registrystack.org/problems/flow/flow.lookup.page-required",
+      "kind": "problem",
+      "owner": "flow",
+      "status": "active",
+      "compatibilityLine": "v1",
+      "title": "Unprocessable Entity",
+      "description": "Add \"page\": {} to the request to list runs. Open a run for its result.",
+      "sourcePath": "crates/registry-flow/src/model.rs",
+      "problem": {
+        "code": "flow.lookup.page-required",
+        "httpStatuses": [
+          422
+        ]
+      }
+    },
+    {
       "uri": "https://id.registrystack.org/problems/flow/flow.request.conflict",
       "kind": "problem",
       "owner": "flow",

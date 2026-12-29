@@ -175,11 +175,18 @@ Keep `/v1/evidence-operations` and `/v1/evidence-interactions` private.
 The standard `evidence-oid4vci` configuration enables neither route.
 Before opting in, migrate the PostgreSQL store and install expiring grants for the exact caller, subject, filing, issuer, requirement revision, purpose and audience.
 Only a separately authorised portal client can retrieve the offer or presentation challenge.
-Change the catalogue generation whenever a selector, trust policy, question or grant binding changes.
+Change the catalogue generation whenever a selector, trust policy, question, grant, participant or storage binding changes.
+Upgrade the private client and owner together.
+The client sends the approved generation fingerprint on every operation.
+After authentication, the owner checks it before selecting a grant or looking up a key.
+The client verifies the fingerprint on every reply, even when a lookup finds no receipt.
+When the owner returns a receipt, the client checks its fingerprint too.
+If the check fails, keep the operation unresolved and contact the original owner.
 
-{/* Evidence: crates/registry-evidence-oid4vci/src/service/operations.rs with_operations Grant::new interact(),
-    crates/registry-evidence-client/src/client/operations.rs same_scope,
-    crates/registry-evidence-oid4vci/tests/operations/wallet.rs the_default_service_registers_no_private_channels. */}
+{/* Evidence: crates/registry-evidence-oid4vci/src/service/operations.rs with_operations Grant::new checked_command interact(),
+    crates/registry-evidence-client/src/client/operations.rs same_scope operation(),
+    crates/registry-evidence-oid4vci/tests/operations/wallet.rs the_default_service_registers_no_private_channels,
+    changing_generation_after_preflight_holds_the_original_operation. */}
 
 PostgreSQL retains the receipt after clearing the encrypted wallet instruction.
 Keep the operation tag key stable across replicas and restarts. Changing it blocks recovery by key.

@@ -15,6 +15,8 @@ use std::{
 use tokio_postgres::Row;
 use uuid::Uuid;
 
+pub(crate) mod lookup;
+
 const SCHEMA: &str = "registry.flow.audit/v1";
 
 #[derive(Clone)]
@@ -387,28 +389,6 @@ impl Flow {
         Ok(summary)
     }
 
-    pub async fn lookup(&self, caller: &Principal, reference: &Reference) -> Result<Vec<Status>> {
-        let actor = self.pseudonym("principal", &caller.subject)?;
-        self.before("lookup", &actor).await?;
-        let rows = self
-            .db
-            .client()
-            .await?
-            .query(
-                &format!(
-                    "{} WHERE r.reference_key=$1 ORDER BY r.admitted_at",
-                    select(false)
-                ),
-                &[&self.reference_key(reference)?],
-            )
-            .await?;
-        Ok(rows
-            .iter()
-            .filter(|row| self.visible(caller, &actor, row).is_ok())
-            .map(|row| visible_status(row, caller))
-            .collect())
-    }
-
     /// A verified completion hint grants no authority. The next activity
     /// reads the bound result through the product client.
     pub async fn wake(&self, caller: &Principal, run: Uuid, event_id: &str) -> Result<()> {
@@ -641,10 +621,32 @@ impl Flow {
                         if before.reason.as_deref() == Some(INACTIVE_DELIVERY) {
                             return Err(Error::Conflict);
                         }
-                        tx.execute("UPDATE flow_runs SET generation=$2,interrupted=false,
+                        if v2 {
+                            let plan = self
+                                .plans
+                                .get(&row.get::<_, Uuid>("activation_id"))
+                                .ok_or(Error::Incompatible)?;
+                            worker::execution::mark_rechecks(
+                                &tx,
+                                run,
+                                plan.as_ref(),
+                                row.get::<_, Option<&str>>("stopping").is_some(),
+                                interrupted_v2,
+                            )
+                            .await?;
+                        }
+                        // A v2 command already marked its entire eligible set,
+                        // including when every check coalesced with a live lease.
+                        // Reserve the legacy signal for unmaterialized commands.
+                        let reason = if v2 { "rechecking" } else { "reconciling" };
+                        tx.execute(
+                            "UPDATE flow_runs SET generation=$2,interrupted=false,
                         started_at=CASE WHEN $3 THEN NULL ELSE started_at END,revision=revision+1,
-                        check_expected_at=NULL,wait_revision=NULL,state='running',reason='reconciling'
-                        WHERE run_id=$1",&[&run,&generation,&start]).await?;
+                        check_expected_at=NULL,wait_revision=NULL,state='running',reason=$4
+                        WHERE run_id=$1",
+                            &[&run, &generation, &start, &reason],
+                        )
+                        .await?;
                     }
                     Action::Cancel | Action::Withdraw => {
                         // The checked end and its output may already have been
@@ -805,6 +807,7 @@ struct EffectView {
     human: bool,
     read_only: bool,
     held: bool,
+    rechecking: bool,
     handed: bool,
     cutoff: chrono::DateTime<chrono::Utc>,
 }
@@ -834,6 +837,9 @@ impl EffectView {
                 AwaitLookup
             });
         }
+        if self.rechecking && self.handed && !self.read_only {
+            return Some(AwaitLookup);
+        }
         Some(match self.state {
             OccurrenceState::Unsent | OccurrenceState::Retryable => AwaitDispatch,
             OccurrenceState::Unknown => AwaitLookup,
@@ -854,13 +860,17 @@ fn select(inspect: bool) -> String {
             'local',e.request #>> '{protected,step}','operation',e.request ->> 'operation',
             'human',e.kind IN ('review','answer'),'read_only',e.kind='read',
             'handed',e.first_handed_at IS NOT NULL,
-            'held',e.reason IS NOT NULL AND e.reason NOT IN ('settling','unknown'),
+            'held',e.reason IS NOT NULL AND e.reason NOT IN ('settling','recheck')
+                AND e.reason NOT LIKE 'recheck:%' AND (e.reason <> 'unknown' OR e.next_check IS NULL),
+            'rechecking',coalesce(e.reason='recheck' OR e.reason LIKE 'recheck:%',false),
             'cutoff',e.recovery_until)), '[]'::jsonb)
             FROM flow_effects e WHERE e.run_id=r.run_id AND e.occurrence_id IS NOT NULL) AS effects"
     } else {
         ""
     };
-    format!("SELECT r.run_id,r.activation_id,r.revision,r.state,r.reason,r.outcome,r.last_step,r.admitted_at,
+    format!("SELECT r.run_id,r.activation_id,r.revision,r.state,
+    CASE WHEN r.reason='rechecking' THEN 'reconciling' ELSE r.reason END AS reason,
+    r.outcome,r.last_step,r.admitted_at,
     r.checked_at,r.check_expected_at,r.due_at,r.terminal_receipt,r.source_key,r.generation,r.interrupted,
     r.stopping,p.version,p.closed,r.output,r.interpreter_version,
     ({}) AS upgrade_hold,
@@ -910,6 +920,9 @@ fn status(row: &Row) -> Status {
         && row.get::<_, Option<&str>>("stopping").is_none();
     let next_action = match state.as_str() {
         "blocked" if row.get::<_, bool>("upgrade_hold") => Some("operator-restore".to_owned()),
+        "blocked" if row.get::<_, Option<&str>>("reason") == Some("return-proof-unavailable") => {
+            Some("contact-casework".to_owned())
+        }
         "blocked" => Some("operator-reconcile".to_owned()),
         "waiting" if timer => Some("await-time".to_owned()),
         "waiting" => Some("await-owner".to_owned()),

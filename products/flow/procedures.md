@@ -96,6 +96,29 @@ a positive `advanceSeconds` or both a step path and an object response.
 An optional `startAt` uses an RFC 3339 instant with an explicit UTC offset.
 The test command includes the simulated trace only with `--trace`.
 
+## Wait before asking an office
+
+For a fixed delay, keep `<timeDuration>P14D</timeDuration>` as in the
+[waiting room](examples/waiting-room/processes/accept.bpmn). To wait for an
+opening date, put a timer before the question and use an instant instead.
+
+```xml
+<intermediateCatchEvent id="opening">
+  <timerEventDefinition><timeDate>2027-05-04T09:00:00Z</timeDate></timerEventDefinition>
+</intermediateCatchEvent>
+```
+
+Use `<timeDate>start.readyAt</timeDate>` when the request supplies a confirmed
+instant named `readyAt`. Each visit uses a wait slot. The entry process's
+`runDeadlineDays` bounds the run, including calls to other procedures.
+A date already past lets the run continue. At the run deadline the worker
+stops. Only the office can confirm that a question expired.
+
+In the [site visit](examples/renewal-sites/processes/visit.bpmn), only an
+answer from `ask` can lead to `revisit`. If a route bypasses the question or
+leaves it on expiry, direct that route to `unavailable`. Merging it with
+answered routes still leaves the office without an answer for this visit.
+
 ## Inspect external work
 
 Use the status link from the admission receipt to inspect one run. For a

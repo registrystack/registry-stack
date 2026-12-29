@@ -240,6 +240,16 @@ fn invalid(id: &str) -> Diagnostic {
         "Use an unprivileged callable with a typed input for each argument and one compatible return per end. Export only available fields and verified sources.")
 }
 
+impl Composition {
+    pub(crate) fn horizon_seconds(&self, process: &str) -> u64 {
+        self.deadlines_days
+            .get(process)
+            .map_or(crate::Bounds::LIMITS.duration_seconds, |d| {
+                u64::from(*d) * 86400
+            })
+    }
+}
+
 impl ProjectV2 {
     pub(crate) fn split(self) -> Checked<(FlowProject, Composition)> {
         let mut c = Composition {
@@ -859,6 +869,7 @@ impl Plan {
         query: &mut crate::authoring::Query,
     ) -> Checked<()> {
         let mut pending = std::mem::take(&mut self.processes);
+        let mut dated = BTreeSet::new();
         while !pending.is_empty() {
             let resolvable = pending
                 .iter()
@@ -891,7 +902,18 @@ impl Plan {
             };
             let mut p = pending.remove(&key).unwrap();
             let file = p.definition.file.clone();
-            self.check_process(&mut p, query).map_err(|d| {
+            // Children are checked first, so all callers are still pending.
+            let repeat_ends = pending
+                .values()
+                .flat_map(|parent| parent.steps.values())
+                .filter_map(|step| match &step.control {
+                    Some(crate::Control::Repeat { while_outcome, .. }) if step.reference == key => {
+                        Some(while_outcome.as_str())
+                    }
+                    _ => None,
+                })
+                .collect();
+            self.check_routes(&mut p, query, repeat_ends).map_err(|d| {
                 if d.file.is_empty() {
                     d.at(&file)
                 } else {
@@ -985,6 +1007,12 @@ impl Plan {
                 }
             }
             let (bounds, peaks) = self.bounds_for(&p).map_err(|d| d.at(&file))?;
+            if p.steps.values().any(|s| {
+                matches!(s.wait, Some(Wait::Field(_) | Wait::Instant(_)))
+                    || s.kind == Kind::Call && dated.contains(&s.reference)
+            }) {
+                dated.insert(key.clone());
+            }
             let exclusive = self.exclusive_for(&p).map_err(|d| d.at(&file))?;
             let requirements = self.requirements_for(&p)?;
             let start_inputs = self.start_inputs(&p).map_err(|d| d.at(&file))?;
@@ -997,6 +1025,12 @@ impl Plan {
             c.products.insert(key.clone(), products);
             c.returns.insert(key.clone(), outputs);
             self.processes.insert(key, p);
+        }
+        // A callable has no independent deadline. Only apply the reporting
+        // horizon once all uses have composed its checked finite costs.
+        let c = self.composition.as_mut().unwrap();
+        for id in dated {
+            c.bounds.get_mut(&id).unwrap().duration_seconds = c.horizon_seconds(&id);
         }
         self.repeat_authority()
     }

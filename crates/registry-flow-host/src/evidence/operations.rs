@@ -39,6 +39,33 @@ pub(super) struct Profile {
         registry_platform_yaml::BoundedU64<1, { DateTime::<Utc>::MAX_UTC.timestamp() as u64 }>,
 }
 
+// Private delivery uses OAuth refusals, which the public Evidence problem
+// decoder classifies as protocol errors. A peer unable to confirm the pinned
+// generation is a configuration failure. Keep both on an access hold so an
+// authorized reconciliation can recheck the original owner after upgrade.
+fn operation_failure(error: EvidenceClientError) -> Error {
+    match error {
+        EvidenceClientError::Configuration { .. }
+        | EvidenceClientError::Protocol {
+            status: 401 | 403, ..
+        } => Error::Denied,
+        other => assertion::failure(other),
+    }
+}
+
+pub(super) struct Expired;
+
+#[async_trait::async_trait]
+impl Owner for Expired {
+    async fn permits(&self, _: &Invocation) -> bool {
+        false
+    }
+
+    async fn observe(&self, _: &Invocation, _: Mode, _: Option<&Acceptance>) -> Observation {
+        Observation::Denied
+    }
+}
+
 impl Profile {
     fn horizon(&self) -> Result<DateTime<Utc>> {
         DateTime::from_timestamp(self.available_until.get() as i64, 0)
@@ -60,7 +87,6 @@ impl Profile {
             || wallet
                 && (op.recovery.settlement != Some(Settlement::ByKey)
                     || s.status_policy != StatusPolicy::NotChecked)
-            || self.horizon().is_err()
             || !c.read.operation_fields(op)
         {
             return Err(Error::Incompatible);
@@ -122,9 +148,9 @@ impl Profile {
         // absent key. There is no unauthenticated catalogue of private grants.
         owner
             .client
-            .operation(Exchange::Observe, &req)
+            .operation(Exchange::Observe, &req, self.generation.as_str())
             .await
-            .map_err(assertion::failure)?;
+            .map_err(operation_failure)?;
         Ok(())
     }
 
@@ -174,9 +200,9 @@ impl Profile {
         };
         let Some(receipt) = owner
             .client
-            .operation(exchange, &req)
+            .operation(exchange, &req, self.generation.as_str())
             .await
-            .map_err(assertion::failure)?
+            .map_err(operation_failure)?
         else {
             return if mode == Mode::Lookup && saved.is_none() {
                 Ok(Observation::NoReceipt)
@@ -276,4 +302,29 @@ fn times(c: &Config, receipt: &Receipt) -> Result<(DateTime<Utc>, DateTime<Utc>)
         c.freshness_seconds.get(),
     )?;
     Ok((at, until))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn private_access_refusals_are_distinct_from_conflicting_evidence() {
+        let protocol = |status| EvidenceClientError::Protocol {
+            status,
+            code: None,
+            trace_id: None,
+            retry_after_seconds: None,
+        };
+        assert_eq!(operation_failure(protocol(401)), Error::Denied);
+        assert_eq!(operation_failure(protocol(403)), Error::Denied);
+        assert_eq!(
+            operation_failure(EvidenceClientError::Configuration {
+                reason: "upgrade the private peer",
+            }),
+            Error::Denied
+        );
+        assert_eq!(operation_failure(protocol(409)), Error::Invalid);
+        assert_eq!(operation_failure(protocol(200)), Error::Invalid);
+    }
 }

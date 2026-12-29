@@ -2,6 +2,10 @@
 //! Operator-owned provider exports, credentials and delivery routes. Only the
 //! digest, logical destination and operation policy enter the execution plan.
 
+mod check;
+#[cfg(test)]
+pub(crate) use check::read_bytes;
+pub(crate) use check::{read, Checked};
 pub(crate) mod selectors;
 pub mod target;
 
@@ -24,6 +28,8 @@ pub const ENVELOPE_V2: cfg::RuntimeEnvelope = cfg::RuntimeEnvelope {
     api_version: "id.registrystack.org/formats/flow/installation/v1alpha2",
     kind: "FlowInstallation",
 };
+
+const MAXIMUM_EXTERNAL_TIMEOUT_MS: u32 = 10_000;
 
 #[derive(Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -220,48 +226,6 @@ pub fn decode_export(bytes: &[u8], identity: &str, digest: &str) -> Result<FlowP
 }
 
 impl Installation {
-    /// Check grant bounds and destinations without opening any provider files.
-    pub fn check_grants(
-        file: &cfg::RuntimeFileCheck<Self>,
-    ) -> Vec<registry_platform_yaml::Diagnostic> {
-        let mut diagnostics = Vec::new();
-        let Some(loaded) = &file.loaded else {
-            return diagnostics;
-        };
-        for (alias, provider) in &loaded.config.providers {
-            for (name, grant) in &provider.operations {
-                let Some(variants) = &grant.variants else {
-                    continue;
-                };
-                let path = format!("/providers/{alias}/operations/{name}/variants");
-                if !Grant::VARIANT_COUNT.contains(&variants.len()) {
-                    diagnostics.push(file.error_at(
-                        ENVELOPE.kind,
-                        "config.invalid-value",
-                        &path,
-                        "An operation must have between 1 and 128 variants when variants are specified.",
-                        "Supply one variant for each approved settings tuple, up to 128.",
-                    ));
-                }
-                for (index, variant) in variants.iter().enumerate() {
-                    let (component, ranges) = if let Some(config) = &variant.external {
-                        ("external", &config.allowed_private_cidrs)
-                    } else if let Some(config) = &variant.direct_http {
-                        ("directHttp", &config.allowed_private_cidrs)
-                    } else {
-                        continue;
-                    };
-                    diagnostics.extend(ranges.check_file(
-                        &format!("{path}/{index}/{component}/allowedPrivateCidrs"),
-                        file,
-                        ENVELOPE.kind,
-                    ));
-                }
-            }
-        }
-        diagnostics
-    }
-
     pub fn binding(&self, operation: &str, installed_bytes: &[u8]) -> Result<Binding> {
         let (alias, name) = operation.split_once('.').ok_or(Error::Invalid)?;
         let provider = self
@@ -303,7 +267,8 @@ impl Provider {
         if external != grant.external()
             || !grant.valid_token()
             || external
-                && (self.endpoint.is_none() || grant.attempt_timeout_milliseconds.get() > 10_000)
+                && (self.endpoint.is_none()
+                    || grant.attempt_timeout_milliseconds.get() > MAXIMUM_EXTERNAL_TIMEOUT_MS)
         {
             return Err(Error::Incompatible);
         }
@@ -361,10 +326,19 @@ impl Provider {
 }
 
 impl Installation {
+    fn legacy_handlers(&self) -> impl Iterator<Item = &'static str> {
+        [
+            self.permit.as_ref().map(|_| "permit"),
+            self.documents.as_ref().map(|_| "documents"),
+            self.publication.as_ref().map(|_| "publication"),
+        ]
+        .into_iter()
+        .flatten()
+    }
+
     pub(crate) fn version(&self, export: &FlowProvider) -> Result<()> {
         if self.capability_version != export.capability_version
-            || self.capability_version.is_some()
-                && (self.permit.is_some() || self.documents.is_some() || self.publication.is_some())
+            || self.capability_version.is_some() && self.legacy_handlers().next().is_some()
         {
             return Err(Error::Incompatible);
         }
@@ -495,6 +469,15 @@ impl Installation {
         plan: &registry_flow_core::Plan,
         roles: &cfg::service_roles::ServiceRoles,
     ) -> Result<()> {
+        self.validate_deployment(plan, roles, false)
+    }
+
+    pub(crate) fn validate_deployment(
+        &self,
+        plan: &registry_flow_core::Plan,
+        roles: &cfg::service_roles::ServiceRoles,
+        prior: bool,
+    ) -> Result<()> {
         if self.capability_version.is_none() && self.work_limits.is_some()
             || plan.processes.values().filter_map(|p| p.work).any(|cost| {
                 self.work_limits
@@ -543,7 +526,7 @@ impl Installation {
                 return Err(Error::Incompatible);
             }
         }
-        target::validate(self, plan, roles)
+        target::validate(self, plan, roles, prior)
     }
 }
 
@@ -709,7 +692,7 @@ fn schema_for(envelope: cfg::RuntimeEnvelope) -> serde_json::Result<Vec<u8>> {
         grant["if"] = json!({"properties":{"variants":{"contains":{"required":["external"]}}}});
         grant["then"] = json!({"not":{"required":["tokenRef"]},
             "properties":{"variants":{"items":{"required":["external"]}},
-            "attemptTimeoutMilliseconds":{"maximum":10000}}});
+            "attemptTimeoutMilliseconds":{"maximum":MAXIMUM_EXTERNAL_TIMEOUT_MS}}});
         grant["else"] = json!({
             "if":{"properties":{"variants":{"contains":{"required":["directHttp"]}}}},
             "then":{"properties":{"variants":{"items":{"required":["directHttp"]}}},

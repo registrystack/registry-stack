@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- BREAKING: For the opt-in [private operations profile](fixtures/private-operations/README.md),
+  upgrade the embedding and client together. Send the approved fingerprint
+  as `expectedGeneration` alongside the original request. Check `generation`
+  on every reply and receipt, including a reply reporting no operation.
+  Keep the original generation for outstanding operations. Confirm with
+  `cargo test --locked -p registry-evidence-client private_operations_verify_generation_on_absence_and_receipts`.
+  The shipped delivery binary leaves this profile disabled.
 - BREAKING: `listener.tlsTermination` is now required in the runtime files of
   `evidence-oid4vci` and `evidence-oid4vp`, and both services refuse a
   `listener.bind` that it does not allow, with `evidence.oid4vci.public-bind`

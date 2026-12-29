@@ -25,6 +25,22 @@ impl Database {
     async fn expire_payloads(&self) -> Result<()> {
         let mut conn = self.client().await?;
         let tx = conn.transaction().await?;
+        // Admission and cleanup lock the same link. A claimed link passes
+        // to the successor until its request is frozen in that transaction.
+        // Casework's own eligibility deadline always takes precedence.
+        tx.execute(
+            "UPDATE flow_review_returns SET proof=NULL WHERE (run_id,step) IN (
+                SELECT o.run_id,o.step FROM flow_review_returns o
+                JOIN flow_runs prior ON prior.run_id=o.run_id
+                JOIN flow_retention p ON p.activation_id=prior.activation_id
+                LEFT JOIN flow_runs next ON next.run_id=o.successor
+                WHERE o.proof IS NOT NULL AND (
+                    o.available_until<=clock_timestamp() OR o.successor_step IS NOT NULL
+                    OR next.ended_at IS NOT NULL OR (o.successor IS NULL AND prior.ended_at IS NOT NULL
+                    AND greatest(prior.ended_at,prior.checked_at)+p.history_seconds*interval '1 second'<=clock_timestamp()))
+                ORDER BY o.available_until LIMIT 128 FOR UPDATE OF o SKIP LOCKED)",
+            &[],
+        ).await?;
         let due=tx.query(
             "SELECT r.run_id FROM flow_runs r JOIN flow_retention p USING(activation_id)
              WHERE r.ended_at IS NOT NULL AND r.payload_erased_at IS NULL

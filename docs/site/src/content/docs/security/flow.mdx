@@ -50,6 +50,16 @@ A reference from the read or an answer to an office enquiry cannot replace the a
 
 {/* Evidence: products/flow/examples/renewal/examples/declined.json review_rejected, products/flow/examples/renewal/processes/service.bpmn renew_licence, crates/registry-flow-host/src/register/approval.rs ReviewResultStatus::Approved, products/flow/owners/licensing/breg/registry.yaml approvalResultId, crates/registry-breg/src/mutation/action/approval.rs acquire_action_approval expected_approval */}
 
+## When the office asks for a correction
+
+If the office allows formal returns, a request for changes ends that review without approving the renewal.
+Flow can erase the original filing and still retain a protected reference to the signed result.
+For a corrected filing, Flow asks Casework for that result and checks it against the earlier acceptance.
+The applicant keeps the first filing time.
+Casework checks eligibility and requires a fresh decision.
+
+{/* Evidence: crates/registry-flow/src/worker/execution/returns.rs projection claim, crates/registry-flow/src/retention.rs flow_review_returns, crates/registry-flow-host/src/human/returns.rs PredecessorProof verify_release, crates/registry-flow-host/src/human/dispatch.rs returnPredecessor */}
+
 ## What to review before a local run
 
 Flow is a single-office development preview built from source.
@@ -70,6 +80,11 @@ Use the [permit simulation](../../start/flow/) to try both decisions offline.
   Supply endpoints and credential references separately on the host.
   An offline check grants no access.
   A caller who can inspect run status needs separate `read-result` permission to see the output.
+  Searching by reference requires `read-own` or `read-all` on every page.
+  A cursor grants no access.
+  Flow tells clients to avoid caching run status and lookup responses.
+
+{/* Evidence: crates/registry-flow/src/service/lookup.rs lookup_visible ReadOwn ReadAll, crates/registry-flow/src/http.rs no-store */}
 
 {/* Evidence: crates/registry-flow-core/src/package.rs Project::files approved_digest, crates/registry-flow-host/src/installation.rs validate_plan, crates/registry-flow-host/src/installation/target.rs ServiceRoles, crates/registry-flow/src/runtime.rs secret_providers, crates/registry-flow/src/service.rs visible_status ReadResult */}
 

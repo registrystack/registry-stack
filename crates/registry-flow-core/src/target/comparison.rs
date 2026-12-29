@@ -568,17 +568,22 @@ impl Comparison {
                         ("maximumAttempts", b.attempts, e.maximum_attempts.get()),
                         ("maximumWaits", b.waits, e.maximum_waits.get()),
                         (
-                            "maximumRunningTimeSeconds",
-                            b.duration_seconds,
-                            e.maximum_running_time_seconds.get(),
-                        ),
-                        (
                             "maximumProviderRecoverySeconds",
                             b.recovery_seconds,
                             e.maximum_provider_recovery_seconds.get(),
                         ),
                     ] {
                         ceiling(Requirement::Execution, key, value, bound);
+                    }
+                    // A callable shares the admitting root's deadline. The
+                    // root bound already includes every reachable call.
+                    if plan.callable(&p.id).is_none() {
+                        ceiling(
+                            Requirement::Execution,
+                            "maximumRunningTimeSeconds",
+                            b.duration_seconds,
+                            e.maximum_running_time_seconds.get(),
+                        );
                     }
                 }
                 (_, None) => ceiling(Requirement::Execution, "execution", 1, 0),

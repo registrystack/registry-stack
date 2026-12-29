@@ -465,9 +465,10 @@ impl RuntimeConfigLoader {
         self.check_offline_input(path, Ok(bytes), substitute, stand_in_for)
     }
 
-    /// The bytes of the file at `path`, read under the file rules: the one
-    /// read every check of the file works from.
-    pub(crate) fn read_file(&self, path: &Path) -> Result<Vec<u8>, RuntimeConfigError> {
+    /// Read once under this loader's path, ownership and size rules. A check
+    /// selecting a version from the envelope must pass these same bytes to
+    /// [`Self::check_offline_bytes`] for typed decoding and posture checks.
+    pub fn read_file(&self, path: &Path) -> Result<Vec<u8>, RuntimeConfigError> {
         self.read(path).map_err(|error| error.in_file(path))
     }
 

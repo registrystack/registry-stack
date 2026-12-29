@@ -1047,6 +1047,19 @@ async fn copied_config_checks_starts_and_completes_the_real_binary_journey() {
     );
     println!("SERVICE READY: health and readiness are available on the delivery listener");
 
+    for path in [
+        registry_evidence_client::operations::PATH,
+        registry_evidence_oid4vci::operations::INTERACTIONS_PATH,
+    ] {
+        let response = client
+            .post(format!("{ADOPTER_ORIGIN}{path}"))
+            .json(&json!({}))
+            .send()
+            .await
+            .expect("the delivery listener answers");
+        assert_eq!(response.status(), reqwest::StatusCode::NOT_FOUND);
+    }
+
     let locked_inspect = Command::new(&binary)
         .env("RUST_LOG", "off")
         .env(CLIENT_KEY_VARIABLE, &client_identity.private)

@@ -131,6 +131,13 @@ preserving the initiator and first submission time. Casework enforces the
 return limit and escalation queue. Only a fresh approval for the corrected
 subject can support a write.
 
+After cleanup, Flow uses the protected link to ask Casework for the original
+signed result. Casework checks eligibility again. Repeating the same corrected
+filing returns its admission receipt. If the plan lists the earlier run in
+`unavailableReviewReturns` or a run reports `return-proof-unavailable`, ask
+Casework to verify the original return and its availability. Do not file a
+second application to replace missing evidence.
+
 ## Check evidence or request a credential
 
 Bind the issuer, audience, purpose and filing to the verified applicant.
@@ -211,6 +218,13 @@ These four activities can be selected independently. Start with the
 [delivery configurations](integration/delivery.md). The operator compares
 the owner settings, templates, policies and allowed recipients with the
 installed choice before approving the plan.
+
+The built-in v2 host supports settlement by key for eligible messages.
+It cannot use that settlement method for rendering, storing a version or
+granting document access. A successful offline simulation does not establish
+an installed handler. Check the operator's target before using those steps.
+The [reservation upload recovery procedure](../../crates/registry-flow-delivery/README.md#recover-a-reservation)
+applies to the original worker.
 
 ### Render a document
 

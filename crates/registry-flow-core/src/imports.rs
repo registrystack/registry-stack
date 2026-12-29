@@ -193,10 +193,9 @@ pub(crate) fn resolve(
             .into_iter()
             .map(|(k, v)| (k, v.into_bytes()))
             .collect();
-        let project = load_nested(sources, depth + 1, budget)?;
-        if project.digest()? != supplier.project_digest {
-            return Err(fail());
-        }
+        let project = load_nested(sources, depth + 1, budget)?
+            .match_digest(&supplier.project_digest)
+            .map_err(|_| fail())?;
         let from = &project.plan;
         let selected = import.process.as_str();
         let c = from.composition.as_ref().ok_or_else(fail)?;

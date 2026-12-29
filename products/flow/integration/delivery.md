@@ -41,6 +41,10 @@ do
   run_delivery_check --case sms --scenario "$outcome" || exit 1
 done
 run_delivery_check --case combined --scenario late-revoked
+python3 products/flow/integration/notification_recovery.py --bin-dir "$BIN_DIR" \
+  --flow-bin-dir "$FLOW_BIN_DIR" --postgres-bin-dir "$POSTGRES_BIN_DIR"
 ```
+
+The notification recovery check exercises both workers with the same SMS template and reporting gateway. In the v2 case the worker loses the acceptance and recovers it after the send deadline. It waits for the report across a second restart. The gateway must see one message.
 
 The `unknown` case verifies an unresolved dispatch and checks the gateway attempt count over the observation interval. It does not settle the message. A store can recover an uncertain reservation or grant through the typed read-only receipt routes. Upload recovery starts from the owner's document version view. Only a protected dispatch may send bytes. Prior installations keep their existing handoff tables and serialization.

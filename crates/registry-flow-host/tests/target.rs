@@ -687,6 +687,15 @@ fn incomplete_static_information_never_produces_a_match() {
 }
 
 #[test]
+fn renewal_target_uses_a_local_predecessor_in_the_original_installation() {
+    let mut f = renewal();
+    f.site["hooks"]["renewal"]["predecessorField"] = json!("prior");
+    f.export().unwrap();
+    f.site["hooks"]["renewal"]["predecessorField"] = json!("CANARY.invalid");
+    assert!(serde_json::from_value::<Installation>(f.site).is_err());
+}
+
+#[test]
 fn unsupported_hook_modes_fail_before_publication() {
     let mut f = permit();
     f.site["hooks"]["permit_issue"]["predecessorField"] = json!("prior");

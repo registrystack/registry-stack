@@ -2,12 +2,22 @@
 //! have to outlive the offer/token key rotation window. Refuse a different
 //! namespace key rather than admitting the same operation a second time.
 use super::*;
-use registry_evidence_client::operations::{Kind, Outcome, Receipt};
+use registry_evidence_client::operations::{Kind, Outcome};
 
 pub(crate) const PREFIX: &str = "operation:";
+
+/// The scope tag binds the generation. Only the service can verify that
+/// tag against the caller's live grant and produce a wire receipt.
+pub(crate) struct StoredReceipt {
+    pub handle: String,
+    pub outcome: Outcome,
+    pub verified_at: Option<i64>,
+    pub usable_until: Option<i64>,
+}
+
 pub(crate) struct Record {
     pub scope: String,
-    pub receipt: Receipt,
+    pub receipt: StoredReceipt,
     pub expires_at: i64,
     instruction: Option<Sealed>,
 }
@@ -99,7 +109,7 @@ impl PostgresStore {
             return Ok(None);
         };
         let state: String = row.get(2);
-        let mut receipt = Receipt {
+        let mut receipt = StoredReceipt {
             handle: row.get(1),
             outcome: serde_json::from_value(serde_json::Value::String(state))
                 .map_err(|_invalid_stored_outcome| StoreError::Unavailable)?,
@@ -174,7 +184,7 @@ impl PostgresStore {
         key: &str,
         scope: &str,
         kind: Kind,
-        receipt: &Receipt,
+        receipt: &StoredReceipt,
         expires_at: i64,
         generation: &CatalogGeneration,
         instruction: Option<&PreparedRequest>,
@@ -224,7 +234,7 @@ impl PostgresStore {
     pub(crate) async fn complete_operation(
         &self,
         tx: &Transaction<'_>,
-        receipt: &mut Receipt,
+        receipt: &mut StoredReceipt,
         outcome: Outcome,
         times: Option<(i64, i64)>,
     ) -> Result<(), StoreError> {

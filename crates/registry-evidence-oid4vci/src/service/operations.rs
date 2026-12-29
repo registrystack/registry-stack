@@ -6,7 +6,10 @@ use crate::{
     authorizer::{AuthorizedOffer, MintResourceServer, OfferAuthorizer},
     offer::{credential_offer, generate_secret, offered_request, RequestedSubject},
     storage::{
-        postgres::{operations::PREFIX, PostgresStore},
+        postgres::{
+            operations::{StoredReceipt, PREFIX},
+            PostgresStore,
+        },
         CatalogGeneration,
     },
     store::{PreparedRequest, StoreError},
@@ -192,14 +195,34 @@ impl Grant {
 pub(super) struct Operations {
     store: Arc<PostgresStore>,
     authorizer: MintResourceServer,
+    generation: String,
     grants: Vec<(String, Grant)>,
+}
+
+fn generation_pin(generation: &CatalogGeneration) -> Result<String, InvalidGrant> {
+    let bytes = registry_platform_crypto::canonicalize_json(&json!(generation.as_str())).map_err(
+        |cause| {
+            // Report the failed step without logging the label or serializer input.
+            let fault = match cause {
+                registry_platform_crypto::JcsError::Json(_) => "JSON serialization",
+                _ => "JSON canonicalization",
+            };
+            tracing::error!(
+                fault,
+                "could not fingerprint the private operation generation"
+            );
+            InvalidGrant
+        },
+    )?;
+    Ok(registry_platform_config::sha256_uri(&bytes))
 }
 
 impl DeliveryService {
     /// Opt in only on a private installation with an independently authorized
     /// operation resource. No v1 or v2 configuration enables these routes.
     /// The operator migrates the owner store first. The pinned generation
-    /// must change with any selector, trust, question or grant binding.
+    /// must change with any selector, trust, question, participant, grant
+    /// or storage binding.
     pub fn with_operations(
         self,
         store: Arc<PostgresStore>,
@@ -231,6 +254,7 @@ impl DeliveryService {
         service.operations = Some(Operations {
             store,
             authorizer: authorizer.with_posture(service.config.posture.posture()),
+            generation: generation_pin(&service.generation)?,
             grants: installed,
         });
         Ok(service)
@@ -318,6 +342,18 @@ async fn command(
     response
 }
 
+fn checked_command(bytes: &[u8], generation: &str) -> Result<Command, Fault> {
+    let command: Command =
+        serde_json::from_slice(bytes).map_err(|_may_quote_private_command| Fault::Invalid)?;
+    if command.expected_generation != generation {
+        return Err(Fault::Denied);
+    }
+    if !command.request.valid() || RequestNonce::parse(&command.nonce).is_err() {
+        return Err(Fault::Invalid);
+    }
+    Ok(command)
+}
+
 async fn execute(
     service: &DeliveryService,
     actor: &AuthorizedOffer,
@@ -329,10 +365,8 @@ async fn execute(
         request,
         mode,
         nonce,
-    } = serde_json::from_slice(bytes).map_err(|_may_quote_private_command| Fault::Invalid)?;
-    if !request.valid() || RequestNonce::parse(&nonce).is_err() {
-        return Err(Fault::Invalid);
-    }
+        ..
+    } = checked_command(bytes, &ops.generation)?;
     let (scope, grant) = ops
         .grants
         .iter()
@@ -442,7 +476,7 @@ async fn execute(
                 }
             }
         }
-        let receipt = Receipt {
+        let receipt = StoredReceipt {
             handle,
             outcome: finding.outcome,
             verified_at: finding.verified_at,
@@ -481,7 +515,19 @@ async fn execute(
         return Err(Fault::Denied);
     }
     tx.commit().await?;
-    Ok(Reply { nonce, receipt })
+    // Both new and recovered rows have the exact scope computed by Grant::tag
+    // for this catalogue. A lookup miss also names this owner's generation.
+    Ok(Reply {
+        nonce,
+        generation: ops.generation.clone(),
+        receipt: receipt.map(|r| Receipt {
+            generation: ops.generation.clone(),
+            handle: r.handle,
+            outcome: r.outcome,
+            verified_at: r.verified_at,
+            usable_until: r.usable_until,
+        }),
+    })
 }
 
 #[derive(Deserialize)]
@@ -659,5 +705,39 @@ impl Operations {
         tx.commit()
             .await
             .map_err(|_commit_not_confirmed| StoreError::Unavailable)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_installed_catalogue_decides_every_private_command() {
+        let current = generation_pin(&CatalogGeneration::new("test-v1").unwrap()).unwrap();
+        let next = generation_pin(&CatalogGeneration::new("test-v2").unwrap()).unwrap();
+        assert_eq!(
+            current,
+            "sha256:dae23e878b89723c0beb5d5903133eea8cfbe0545da54d47324002006a0c19c1"
+        );
+        let mut request: Request = serde_json::from_str(include_str!(
+            "../../../../products/evidence/fixtures/private-operations/presentation.json"
+        ))
+        .unwrap();
+        for kind in [Kind::Check, Kind::Presentation, Kind::Offer, Kind::Status] {
+            request.kind = kind;
+            request.credential_ref = (kind == Kind::Status).then(|| "asset-1".to_owned());
+            for mode in [Mode::Create, Mode::Observe, Mode::Prevent] {
+                let command = Command {
+                    mode,
+                    request: request.clone(),
+                    nonce: RequestNonce::generate().unwrap().as_str().to_owned(),
+                    expected_generation: current.clone(),
+                };
+                let bytes = serde_json::to_vec(&command).unwrap();
+                assert!(checked_command(&bytes, &current).is_ok());
+                assert!(matches!(checked_command(&bytes, &next), Err(Fault::Denied)));
+            }
+        }
     }
 }

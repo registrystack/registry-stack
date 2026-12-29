@@ -1,5 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Install the reviewed project and inspect only its disposable, read-only ledger."""
+import json
+import subprocess
 from types import SimpleNamespace
 import uuid
 
@@ -64,6 +66,8 @@ def install(args, root, stack, register, revision, profiles, endpoint=None, reso
     ref = "AUTHORITY_EXPORT" if profiles else "REGISTER_EXPORT"
     hosted.run(host.command + ["capabilities"], {**env, ref: env[ref] + " "}, denied=True)
     host.cli("migrate")
+    if "offer" in profiles:
+        check_retired_offer(host, root)
     plan = host.cli("plan")
     assert plan["packageDigest"] == package and plan["inventory"]["active"] is None
     assert set(plan["operations"]) == {"register.read", *("authority." + k for k in profiles)}
@@ -76,6 +80,30 @@ def install(args, root, stack, register, revision, profiles, endpoint=None, reso
     release = host.cli("apply", "--approved-plan", plan["planDigest"], "--operator", "supervisor")
     return SimpleNamespace(host=host, root=root, package=package, activation=release["activation"],
                            profiles=profiles, binding=plan["bindingRevision"])
+
+
+def check_retired_offer(host, root):
+    """Only prior deployments can retain a private operation past its horizon."""
+    retired = read(root / "installation.yaml")
+    variant, = retired["providers"]["authority"]["operations"]["offer"]["variants"]
+    variant["evidence"]["operations"]["availableUntil"] = 1
+    path = root / "retired.yaml"
+    write(path, retired)
+    previous = host.command.copy()
+    previous[previous.index("--installation") + 1] = path
+
+    def rejected(command, code):
+        result = subprocess.run(command, env=host.env, capture_output=True, timeout=90, check=False)
+        assert result.returncode == 1 and json.loads(result.stderr)["code"] == code
+
+    rejected(previous + ["plan"], "flow.deployment.incompatible")
+    rejected([previous[0], "--posture", "development", "--installation", path,
+              "catalogue", "--service", root / "service.yaml", "--for-check", root / "retired.json"],
+             "flow.target.unsupported")
+    paired = host.command + ["--prior-installation", path, "plan", "--prior", root / "runtime.yaml"]
+    review = hosted.run(paired, host.env)
+    old, = review["priorBindingRevisions"]
+    assert old != review["bindingRevision"] and not review["inventory"]["incompatible"]
 
 
 def serve(site):

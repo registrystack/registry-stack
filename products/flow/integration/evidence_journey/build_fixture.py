@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import tomllib
 
@@ -38,7 +39,7 @@ def build(output):
             if not artifact["package_id"].split("@")[-1].startswith(spec["version"].lstrip("=")):
                 continue
         for path in artifact["filenames"]:
-            if path.endswith((".rlib", ".so")):
+            if path.endswith((".rlib", ".so", ".dylib")):
                 libs[name] = Path(path)
     deps = libs["registry_evidence_oid4vci"].parent
     with tempfile.TemporaryDirectory(prefix="flow-wallet-") as temp:
@@ -54,11 +55,22 @@ def build(output):
             fixture.read_bytes() + ('\ninclude!(' + json.dumps(str(control)) + ');\n').encode())
         args = ["rustc", "--edition=2021", "--test", "--cfg", 'feature="postgres-test"',
                 "-L", "dependency=" + str(deps), "-o", output, tests / "inji_interoperability.rs"]
+        if sys.platform == "darwin":
+            # The participant runs outside Cargo, just like the other local Flow binaries.
+            sys.path.insert(0, str(ROOT / "scripts"))
+            try:
+                import build_flow_local
+            finally:
+                sys.path.pop(0)
+            artifacts = build_flow_local.resolve_aws_lc_fips_artifacts(result.stdout.decode().splitlines())
+            args.extend(["-L", f"native={artifacts}"])
         for name, path in libs.items():
             args.extend(["--extern", f"{name}={path}"])
         subprocess.run(args, cwd=ROOT, check=True,
                        env=dict(os.environ,
                                 **{"CARGO_BIN_EXE_evidence-oid4vci": str(deps.parent / "evidence-oid4vci")}))
+        if sys.platform == "darwin":
+            build_flow_local.prepare(output, artifacts)
 
 
 if __name__ == "__main__":

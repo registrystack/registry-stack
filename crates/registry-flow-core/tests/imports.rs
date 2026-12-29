@@ -2,6 +2,20 @@
 use registry_flow_core::{load, load_sources, verify, Project};
 use std::fs;
 
+#[path = "support/legacy_date.rs"]
+mod legacy_date;
+
+#[test]
+fn a_pinned_callable_from_a_previously_approved_dated_project_still_imports() {
+    let tmp = tempfile::tempdir().unwrap();
+    let package = tmp.path().join("checks.flowpkg");
+    legacy_date::project().export_callable(&package).unwrap();
+    let root = tmp.path().join("licences");
+    consumer(&root, "licences");
+    let project = Project::import_callable(&root, &package, "classify", "licences").unwrap();
+    assert!(project.test().diagnostics.is_empty());
+}
+
 fn consumer(root: &std::path::Path, alias: &str) {
     let project = load("../../products/flow/examples/waiting-room").unwrap();
     let mut files = project.sources().clone();

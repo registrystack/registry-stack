@@ -534,10 +534,9 @@ impl Owner for Register {
     ) -> Observation {
         match self.attempt(request, mode, accepted).await {
             Ok(observed) => observed,
-            Err(Error::Unavailable) if matches!(mode, Mode::Lookup | Mode::Close) => {
-                Observation::Pending
+            Err(Error::Unavailable) if mode == Mode::Dispatch && self.config.action.is_some() => {
+                Observation::NotDispatched
             }
-            Err(Error::Unavailable) if self.config.action.is_some() => Observation::NotDispatched,
             Err(error) => crate::failed_attempt(error),
         }
     }

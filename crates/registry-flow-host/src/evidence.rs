@@ -32,6 +32,8 @@ use source::{Identity, Source};
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+pub(crate) use tests::installation_fixture;
 
 /// Independent operator approval. Neither service discovery nor the process
 /// can replace the key set, selector mapping or question revision.
@@ -58,7 +60,7 @@ pub struct Config {
     assurance_profile: AssuranceProfile,
     maximum_lifetime_seconds: BoundedU32<1, 315360000>,
     freshness_seconds: BoundedU32<1, 31536000>,
-    jwks_ref: SecretReference,
+    pub(crate) jwks_ref: SecretReference,
     jwks_digest: Digest,
     revoked_key_ids: UniqueList<ExternalId>,
     #[serde(
@@ -84,6 +86,22 @@ fn digest(value: &impl Serialize) -> Result<String> {
 /// Catalogue and activation must agree. An unknown credential status cannot
 /// satisfy a requirement to check status. A source JWS has no status list.
 pub fn check_contract(config: &Config, op: &Operation, provider: &str) -> Result<()> {
+    check_structure(config, op, provider)?;
+    if config.expired() {
+        return Err(Error::Incompatible);
+    }
+    Ok(())
+}
+
+impl Config {
+    fn expired(&self) -> bool {
+        self.operations
+            .as_ref()
+            .is_some_and(|p| p.preflight().is_err())
+    }
+}
+
+fn check_structure(config: &Config, op: &Operation, provider: &str) -> Result<()> {
     evidence::check(op, true).map_err(|_invalid_evidence_contract| Error::Incompatible)?;
     if config.provider.as_str() != provider
         || op.evidence.as_ref() != Some(&config.selection)
@@ -102,8 +120,14 @@ pub fn check_contract(config: &Config, op: &Operation, provider: &str) -> Result
     }
 }
 
-pub fn target(config: &Config, op: &Operation, provider: &str) -> Result<Handler> {
-    check_contract(config, op, provider)?;
+pub fn target(config: &Config, op: &Operation, provider: &str, prior: bool) -> Result<Handler> {
+    if prior {
+        // Compare the original contract even when its private owner can no
+        // longer be called. Installation binds an inert handler in that case.
+        check_structure(config, op, provider)?;
+    } else {
+        check_contract(config, op, provider)?;
+    }
     Ok(Handler::Independent)
 }
 
@@ -122,8 +146,8 @@ pub fn pin(config: &Config) -> Result<String> {
     digest(config)
 }
 
-pub(crate) fn install(config: &Config, ctx: Context<'_>) -> Result<Arc<dyn Owner>> {
-    check_contract(config, ctx.operation, &ctx.binding.destination)?;
+pub(crate) fn install(config: &Config, ctx: Context<'_>, prior: bool) -> Result<Arc<dyn Owner>> {
+    check_structure(config, ctx.operation, &ctx.binding.destination)?;
     let wallet = matches!(
         ctx.operation.activity,
         Activity::OfferCredential | Activity::RequestPresentation
@@ -147,6 +171,14 @@ pub(crate) fn install(config: &Config, ctx: Context<'_>) -> Result<Arc<dyn Owner
         return Err(Error::Incompatible);
     }
     let source = Source::resolve(config, ctx.plan, ctx.process, ctx.step)?;
+    if config.expired() {
+        // Keep the old operation addressable without loading retired keys,
+        // substituting a generation or granting another owner call.
+        if prior {
+            return Ok(Arc::new(operations::Expired));
+        }
+        return Err(Error::Incompatible);
+    }
     let document = ctx
         .resolver
         .resolve_public_document_reference(&config.jwks_ref)
@@ -184,6 +216,7 @@ pub(crate) fn install(config: &Config, ctx: Context<'_>) -> Result<Arc<dyn Owner
     )
     .map_err(|_invalid_evidence_connection| Error::Incompatible)?;
     Ok(Arc::new(RelyingParty {
+        prior,
         config: config.clone(),
         pin: pin(config)?,
         client,
@@ -196,6 +229,7 @@ pub(crate) fn install(config: &Config, ctx: Context<'_>) -> Result<Arc<dyn Owner
 }
 
 struct RelyingParty {
+    prior: bool,
     config: Config,
     pin: String,
     client: EvidenceClient,
@@ -254,6 +288,9 @@ impl Owner for RelyingParty {
 
     async fn preflight(&self) -> Result<()> {
         match &self.config.operations {
+            // A prior horizon can pass during startup. Every actual access
+            // and observation still enforces the original exclusive bound.
+            Some(_) if self.prior => Ok(()),
             Some(profile) => profile.preflight(),
             None => self.live().await.map(|_| ()),
         }
