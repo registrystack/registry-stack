@@ -48,6 +48,7 @@ use registry_breg::postgres::{
 use registry_platform_audit::AuditProfile;
 use registry_platform_config::{SecretProvider, SecretReference, SecretResolver};
 use serde_json::{json, Value};
+use tokio_postgres::error::SqlState;
 use tower::Service as _;
 use zeroize::Zeroizing;
 
@@ -2076,6 +2077,9 @@ async fn measure_fingerprint(
 ) -> String {
     let (mut migration, task) = database.connect_migration().await;
     database.provision_policy_roles(registry).await;
+    if registry.ddl().requires_btree_gist {
+        install_btree_gist(database).await;
+    }
     let tx = migration
         .transaction()
         .await
@@ -2094,6 +2098,14 @@ async fn measure_fingerprint(
     drop(migration);
     task.abort();
     fp
+}
+
+async fn install_btree_gist(database: &TestDatabase) {
+    database
+        .admin
+        .batch_execute("CREATE EXTENSION btree_gist")
+        .await
+        .expect("administrator installs btree_gist for temporal exclusion constraints");
 }
 
 fn build_package_in_dir(
@@ -2502,6 +2514,13 @@ impl AppliedRegistry {
         &self,
         package: &registry_breg::package::VerifiedPackage,
     ) -> Vec<FieldRuleImpact> {
+        self.planned(package).await.field_rule_impacts
+    }
+
+    async fn planned(
+        &self,
+        package: &registry_breg::package::VerifiedPackage,
+    ) -> registry_breg::migration::ActivationPlan {
         plan_verified_package(ApplyVerifiedPackageRequest::plan(
             &self.database.migration_config,
             package,
@@ -2515,7 +2534,6 @@ impl AppliedRegistry {
         ))
         .await
         .expect("successor plans")
-        .field_rule_impacts
     }
 
     async fn apply_successor(
@@ -3037,5 +3055,520 @@ async fn apply_counts_a_rule_that_arrives_with_a_longer_text_limit() {
     }
     assert_eq!(registry.activation_state().await, before);
 
+    registry.database.cleanup().await;
+}
+
+/// The module without a rule, for a Record type that also holds a code, two
+/// numbers and a period, so that a successor can add each kind of constraint.
+fn constrained_module(edit: impl FnOnce(&mut Value)) -> Vec<u8> {
+    edited_module(|person| {
+        for field in [
+            json!({ "id": "code", "type": "string", "maximumLength": 40,
+                    "required": true, "classification": "internal" }),
+            json!({ "id": "adults", "type": "int64", "classification": "internal" }),
+            json!({ "id": "members", "type": "int64", "classification": "internal" }),
+            json!({ "id": "valid-from", "type": "date", "required": true,
+                    "classification": "internal" }),
+            json!({ "id": "valid-to", "type": "date", "classification": "internal" }),
+        ] {
+            add_writer_field(person, field);
+        }
+        person["temporal"] = json!({ "startField": "valid-from", "endField": "valid-to" });
+        // Every profile that queries a temporal type reads its period.
+        for profile in person["accessProfiles"]
+            .as_object_mut()
+            .expect("profiles are an object")
+            .values_mut()
+        {
+            let readable = profile["readableFields"]
+                .as_array_mut()
+                .expect("profile lists its readable fields");
+            for id in ["valid-from", "valid-to"] {
+                if !readable.contains(&json!(id)) {
+                    readable.push(json!(id));
+                }
+            }
+        }
+        edit(person);
+    })
+}
+
+/// Two Records that break every constraint of [`added_constraints`] and one
+/// that breaks none.
+fn constrained_people() -> [(&'static str, Value); 3] {
+    let broken = json!({
+        "jurisdiction": "zone-a", "maritalStatus": "married", "code": "a1",
+        "adults": 12, "members": 3, "validFrom": "2026-01-01"
+    });
+    [
+        ("first-broken", broken.clone()),
+        ("second-broken", broken),
+        (
+            "kept",
+            json!({
+                "jurisdiction": "zone-a", "maritalStatus": "single", "code": "B2",
+                "adults": 2, "members": 3, "validFrom": "2026-01-01"
+            }),
+        ),
+    ]
+}
+
+/// One edit for each kind, the ID its impact names, and how many of the
+/// [`constrained_people`] break it.
+#[allow(clippy::type_complexity)]
+fn added_constraints() -> Vec<(&'static str, &'static str, u64, Box<dyn Fn(&mut Value)>)> {
+    let constraint = |constraint: Value| -> Box<dyn Fn(&mut Value)> {
+        Box::new(move |person: &mut Value| person["constraints"] = json!([constraint]))
+    };
+    vec![
+        (
+            "unique",
+            "one-code",
+            2,
+            constraint(json!({ "id": "one-code", "type": "unique", "fields": ["code"] })),
+        ),
+        (
+            "unique",
+            "one-active-code",
+            2,
+            constraint(json!({ "id": "one-active-code", "type": "unique",
+                    "fields": ["code"], "activeOnly": true })),
+        ),
+        (
+            "int-range",
+            "few-adults",
+            2,
+            constraint(json!({ "id": "few-adults", "type": "int-range",
+                    "field": "adults", "maximum": 10 })),
+        ),
+        (
+            "compare",
+            "adults-are-members",
+            2,
+            constraint(json!({ "id": "adults-are-members", "type": "compare",
+                    "left": "adults", "operator": "less-than-or-equal", "right": "members" })),
+        ),
+        (
+            "vocabulary",
+            "only-single",
+            2,
+            constraint(json!({ "id": "only-single", "type": "vocabulary",
+                    "field": "marital-status", "values": ["single"] })),
+        ),
+        (
+            "temporal-non-overlap",
+            "one-period",
+            2,
+            constraint(json!({ "id": "one-period", "type": "temporal-non-overlap",
+                    "scopeFields": ["code"] })),
+        ),
+        (
+            "pattern",
+            "code.pattern",
+            2,
+            Box::new(|person: &mut Value| {
+                person["fields"]
+                    .as_array_mut()
+                    .expect("fields are listed")
+                    .iter_mut()
+                    .find(|field| field["id"] == "code")
+                    .expect("code is declared")["pattern"] = json!("^[A-Z][0-9]$");
+            }),
+        ),
+    ]
+}
+
+/// PostgreSQL checks the stored Records when it adds a constraint. Without a
+/// count first, that check fails after maintenance began and the registry
+/// answers nothing until an operator reconciles it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn apply_refuses_a_constraint_that_stored_records_break_before_maintenance() {
+    let registry = AppliedRegistry::start(constrained_module(|_| {})).await;
+    install_btree_gist(&registry.database).await;
+    let (app, pool) = registry.serve(&registry.initial, &registry.active);
+    let mut people = Vec::new();
+    for (key, data) in constrained_people() {
+        let created = create_person(&app, key, data).await;
+        assert_eq!(created.status, StatusCode::CREATED, "{}", created.body);
+        people.push(
+            created.body["data"]["recordId"]
+                .as_str()
+                .expect("a created Record has its identifier")
+                .to_owned(),
+        );
+    }
+    let before = registry.activation_state().await;
+    for (kind, id, violating_rows, edit) in added_constraints() {
+        let successor = registry.successor(id, constrained_module(edit)).await;
+        let plan = registry.planned(&successor).await;
+        let [impact] = plan.constraint_impacts.as_slice() else {
+            panic!(
+                "{id}: one impact expected, got {:?}",
+                plan.constraint_impacts
+            );
+        };
+        assert_eq!(
+            (
+                impact.record_type.as_str(),
+                impact.constraint.as_str(),
+                impact.kind.as_str(),
+                impact.violating_rows
+            ),
+            ("person", id, kind, Some(violating_rows))
+        );
+        let refused = registry
+            .apply_successor(&successor)
+            .await
+            .expect_err("stored Records break the constraint");
+        assert_eq!(
+            refused,
+            MigrationError::ConstraintViolations(vec![impact.clone()]),
+            "{id}"
+        );
+        // The refusal names the rule and never a stored value.
+        assert!(refused.to_string().contains(id), "{refused}");
+        for value in ["a1", "married", "2026-01-01"] {
+            assert!(!refused.to_string().contains(value), "{refused}");
+        }
+        assert_eq!(registry.activation_state().await, before, "{id}");
+        for person in &people {
+            let read = get_person(&app, person).await;
+            assert_eq!(read.status, StatusCode::OK, "{id}: {}", read.body);
+        }
+    }
+    drop(app);
+    drop(pool);
+    registry.database.cleanup().await;
+}
+
+/// The count of overlapping intervals agrees with a comparison of every pair,
+/// and is zero exactly when PostgreSQL accepts the constraint.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_overlap_count_agrees_with_every_pair_and_with_postgresql() {
+    for (field_type, closing, bounds) in [
+        ("date", "endField", "daterange(one, two, '[)')"),
+        ("date", "lastDayField", "daterange(one, two, '[]')"),
+        ("timestamp", "endField", "tstzrange(one, two, '[)')"),
+    ] {
+        let typed = |person: &mut Value| {
+            for field in person["fields"].as_array_mut().expect("fields are listed") {
+                if ["valid-from", "valid-to"].contains(&field["id"].as_str().unwrap()) {
+                    field["type"] = json!(field_type);
+                }
+            }
+            person["temporal"] = json!({ "startField": "valid-from", closing: "valid-to" });
+        };
+        let registry = AppliedRegistry::start(constrained_module(typed)).await;
+        install_btree_gist(&registry.database).await;
+        let successor = registry
+            .successor(
+                "one-period",
+                constrained_module(|person| {
+                    typed(person);
+                    person["constraints"] = json!([{ "id": "one-period",
+                        "type": "temporal-non-overlap", "scopeFields": ["code"] }]);
+                }),
+            )
+            .await;
+        let constraint = &successor
+            .registry()
+            .ddl()
+            .statements
+            .iter()
+            .find(|statement| statement.sql.contains("EXCLUDE USING gist"))
+            .expect("the constraint is an exclusion")
+            .sql;
+        let entity = &registry.initial.registry().entities()["person"];
+        let table = format!("registry_data.\"{}\"", entity.physical_table);
+        let column = |id: &str| format!("\"{}\"", entity.fields[id].physical_name);
+        let (scope, from, to) = (column("code"), column("valid-from"), column("valid-to"));
+        let admin = &registry.database.admin;
+        // Days since the first of January. Every row is a scope, a start and
+        // an end, which can be open.
+        let store = |rows: &[(&'static str, Option<i64>, Option<i64>)]| {
+            let day = |day: Option<i64>| {
+                day.map_or_else(
+                    || "NULL".to_owned(),
+                    |day| format!("(date '2026-01-01' + {day})::{field_type}"),
+                )
+            };
+            let values = rows
+                .iter()
+                .map(|(scope, from, to)| {
+                    format!(
+                        "(gen_random_uuid(), 'overlap-test', 'zone-a', '{scope}', {}, {})",
+                        day(*from),
+                        day(*to)
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!(
+                "INSERT INTO {table} (record_id, active_package_revision, {}, {scope}, {from}, {to}) VALUES {values}",
+                column("jurisdiction"),
+            )
+        };
+
+        // An interval without a start, or an empty one, is never stored.
+        for (row, refused) in [
+            (("a", None, Some(3)), SqlState::NOT_NULL_VIOLATION),
+            (
+                (
+                    "a",
+                    Some(3),
+                    Some(if closing == "endField" { 3 } else { 2 }),
+                ),
+                SqlState::CHECK_VIOLATION,
+            ),
+        ] {
+            let error = admin.batch_execute(&store(&[row])).await.unwrap_err();
+            assert_eq!(error.code(), Some(&refused), "{closing}");
+        }
+
+        let (a, b) = ("a", "b");
+        let mut cases = vec![
+            // One long interval covers later ones that are not its neighbours.
+            vec![
+                (a, Some(1), Some(100)),
+                (a, Some(2), Some(3)),
+                (a, Some(50), Some(60)),
+            ],
+            vec![
+                (a, Some(1), Some(100)),
+                (a, Some(2), Some(3)),
+                (a, Some(200), None),
+            ],
+            // The end of one is the start of the next.
+            vec![
+                (a, Some(1), Some(5)),
+                (a, Some(5), Some(9)),
+                (a, Some(10), Some(12)),
+            ],
+            // Equal starts, and equal intervals.
+            vec![
+                (a, Some(1), Some(5)),
+                (a, Some(1), Some(3)),
+                (b, Some(1), Some(5)),
+            ],
+            vec![
+                (a, Some(1), Some(5)),
+                (a, Some(1), Some(5)),
+                (a, Some(6), None),
+            ],
+            // Open ends.
+            vec![(a, Some(1), None), (a, Some(9), None), (b, Some(4), None)],
+            vec![
+                (a, Some(1), Some(4)),
+                (a, Some(9), None),
+                (b, Some(4), None),
+            ],
+        ];
+        // The same intervals in each run.
+        let mut state = 20_261_229_u64;
+        let mut below = |limit: u64| {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1);
+            i64::try_from((state >> 33) % limit).unwrap()
+        };
+        for size in 0..40 {
+            cases.push(
+                (0..2 + size % 9)
+                    .map(|_| {
+                        let from = below(40);
+                        let length = below(12) + 1;
+                        (
+                            [a, a, b][usize::try_from(below(3)).unwrap()],
+                            Some(from),
+                            (below(12) > 0).then_some(from + length),
+                        )
+                    })
+                    .collect(),
+            );
+        }
+        let (mut kept, mut broken) = (0, 0);
+        for rows in cases {
+            admin
+                .batch_execute(&format!("DELETE FROM {table}; {}", store(&rows)))
+                .await
+                .expect("the rows are stored");
+            let pairwise: i64 = admin
+                .query_one(
+                    &format!(
+                        "WITH stored AS (SELECT record_id, {scope} AS scope, {} AS period FROM {table})
+                         SELECT count(*) FROM stored AS a WHERE EXISTS (SELECT 1 FROM stored AS b
+                         WHERE a.scope = b.scope AND a.record_id <> b.record_id AND a.period && b.period)",
+                        bounds.replace("one", &from).replace("two", &to)
+                    ),
+                    &[],
+                )
+                .await
+                .expect("the pairs compare")
+                .get(0);
+            let plan = registry.planned(&successor).await;
+            assert_eq!(
+                plan.constraint_impacts[0].violating_rows,
+                Some(u64::try_from(pairwise).unwrap()),
+                "{field_type} {closing}: {rows:?}"
+            );
+            let added = admin
+                .batch_execute(&format!("BEGIN; {constraint}"))
+                .await
+                .map_err(|error| error.code().cloned());
+            admin.batch_execute("ROLLBACK").await.unwrap();
+            if pairwise == 0 {
+                kept += 1;
+                assert_eq!(added, Ok(()), "{field_type} {closing}: {rows:?}");
+            } else {
+                broken += 1;
+                assert_eq!(
+                    added,
+                    Err(Some(SqlState::EXCLUSION_VIOLATION)),
+                    "{field_type} {closing}: {rows:?}"
+                );
+            }
+        }
+        assert!(kept > 5 && broken > 5, "{kept} kept, {broken} broken");
+        registry.database.cleanup().await;
+    }
+}
+
+/// A session that keeps the table, such as a backup, stops the count. That is
+/// no failed migration: nothing was changed, and the same command works later.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_count_that_another_session_stops_changes_nothing() {
+    let registry = AppliedRegistry::start(constrained_module(|_| {})).await;
+    install_btree_gist(&registry.database).await;
+    let before = registry.activation_state().await;
+    let (_, id, _, edit) = added_constraints().remove(0);
+    let successor = registry.successor(id, constrained_module(edit)).await;
+    let table = &successor.registry().entities()["person"].physical_table;
+    let other = &registry.database.admin;
+    other
+        .batch_execute(&format!(
+            "BEGIN; SELECT count(*) FROM registry_data.\"{table}\""
+        ))
+        .await
+        .expect("the other session reads the table");
+
+    let stopped = registry
+        .apply_successor(&successor)
+        .await
+        .expect_err("the table is held");
+    let MigrationError::StoredRecordCountStopped(failure) = &stopped else {
+        panic!("{stopped:?}");
+    };
+    assert_eq!(failure.sqlstate.as_deref(), Some("55P03"), "{stopped}");
+    assert_eq!(registry.activation_state().await, before);
+
+    other
+        .batch_execute("ROLLBACK")
+        .await
+        .expect("the other session ends");
+    registry
+        .apply_successor(&successor)
+        .await
+        .expect("the same package applies once the table is free");
+    registry.database.cleanup().await;
+}
+
+/// No stored Record reaches the pattern of a field or Record type the package
+/// adds, so a count alone never makes PostgreSQL read it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn apply_refuses_an_unreadable_pattern_on_a_new_field_or_type_before_maintenance() {
+    let registry = AppliedRegistry::start(edited_module(|_| {})).await;
+    let before = registry.activation_state().await;
+    let code = json!({ "id": "code", "type": "string", "maximumLength": 40,
+        "pattern": "[", "classification": "internal" });
+    let add_code = |entity: &mut Value| {
+        entity["fields"]
+            .as_array_mut()
+            .expect("fields are listed")
+            .push(code.clone());
+    };
+    let new_field = edited_module(add_code);
+    let mut new_type: Value =
+        serde_json::from_slice(&edited_module(|_| {})).expect("module JSON parses");
+    let mut boat = new_type["recordTypes"]["person"].clone();
+    boat["route"] = json!("boats");
+    add_code(&mut boat);
+    new_type["recordTypes"]["boat"] = boat;
+    let new_type = serde_json::to_vec(&new_type).expect("module serializes");
+    for (entity, module) in [("person", new_field), ("boat", new_type)] {
+        let successor = build_package_in_dir(
+            &registry.packages,
+            entity,
+            Some(&registry.active.package_digest),
+            // Measuring the schema would already refuse the pattern.
+            format!("sha256:{}", "f".repeat(64)),
+            module,
+            PackageMigrationPlanInput::Successor {
+                prior_registry: Box::new(registry.initial.registry().clone()),
+            },
+        );
+        assert_eq!(
+            registry.apply_successor(&successor).await.unwrap_err(),
+            MigrationError::FieldPatternSyntaxRefused {
+                entity_id: entity.to_owned(),
+                field_id: "code".to_owned(),
+            }
+        );
+        assert_eq!(registry.activation_state().await, before, "{entity}");
+    }
+    registry.database.cleanup().await;
+}
+
+/// The count follows PostgreSQL: Records without a value equal no other, and
+/// Records the condition leaves out are not compared. The constraint then
+/// installs.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn apply_installs_the_constraints_that_every_stored_record_keeps() {
+    let registry = AppliedRegistry::start(constrained_module(|_| {})).await;
+    install_btree_gist(&registry.database).await;
+    let (app, pool) = registry.serve(&registry.initial, &registry.active);
+    for (key, from, to) in [
+        ("first", "2026-01-01", "2026-02-01"),
+        ("next", "2026-02-01", "2026-03-01"),
+    ] {
+        let created = create_person(
+            &app,
+            key,
+            json!({ "jurisdiction": "zone-a", "code": "A1", "validFrom": from, "validTo": to }),
+        )
+        .await;
+        assert_eq!(created.status, StatusCode::CREATED, "{}", created.body);
+    }
+    drop(app);
+    drop(pool);
+    let successor = registry
+        .successor(
+            "kept",
+            constrained_module(|person| {
+                person["constraints"] = json!([
+                    { "id": "one-spouse", "type": "unique", "fields": ["spouse-name"] },
+                    { "id": "one-married-code", "type": "unique", "fields": ["code"],
+                      "when": { "field": "marital-status", "equals": "married" } },
+                    { "id": "few-adults", "type": "int-range", "field": "adults", "maximum": 10 },
+                    { "id": "one-period", "type": "temporal-non-overlap", "scopeFields": ["code"] },
+                ]);
+            }),
+        )
+        .await;
+    let counts = registry
+        .planned(&successor)
+        .await
+        .constraint_impacts
+        .into_iter()
+        .map(|impact| (impact.constraint, impact.violating_rows))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        counts,
+        ["few-adults", "one-married-code", "one-period", "one-spouse"]
+            .map(|id| (id.to_owned(), Some(0)))
+    );
+    registry
+        .apply_successor(&successor)
+        .await
+        .expect("no stored Record breaks a constraint");
     registry.database.cleanup().await;
 }

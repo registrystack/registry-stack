@@ -362,6 +362,7 @@ pub(crate) use schema::verify_postgres_17_or_newer;
 pub(crate) use schema::PreparedSchemaTestCatalogVerifier;
 pub(crate) use schema::{
     compiled_membership_source, compiled_pattern_field, is_spatial_candidate_view_sql,
+    map_pattern_database_error,
 };
 #[cfg(feature = "runtime")]
 pub(crate) use schema::{outdated_policies, postgres_major, RecordPolicy};

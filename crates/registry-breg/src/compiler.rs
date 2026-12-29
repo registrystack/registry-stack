@@ -10624,14 +10624,7 @@ pub(crate) fn derived_constraint_id(constraint: &ConstraintSource) -> String {
     }
     let bytes = canonicalize_json(&value).expect("constraint canonicalizes");
     let digest = Sha256::digest(bytes);
-    let kind = match constraint {
-        ConstraintSource::Unique { .. } => "unique",
-        ConstraintSource::Compare { .. } => "compare",
-        ConstraintSource::IntRange { .. } => "int-range",
-        ConstraintSource::Vocabulary { .. } => "vocabulary",
-        ConstraintSource::TemporalNonOverlap { .. } => "temporal-non-overlap",
-    };
-    format!("{kind}-{}", hex_prefix(&digest, 8))
+    format!("{}-{}", constraint.kind(), hex_prefix(&digest, 8))
 }
 
 /// One test of a partial unique condition that only joins equalities and null

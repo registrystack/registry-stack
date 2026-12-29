@@ -844,7 +844,7 @@ Only two ways remain, in this order:
 If this applies to you, prepare for it while BReg v0.60.x still runs:
 
 - Run the whole upgrade once on a [restored copy](../back-up-and-restore/#run-a-disaster-recovery-drill) of the real data, including `apply`.
-  Neither `bregctl plan` nor `bregctl test` finds data that breaks a new constraint. `plan` does not check the rows against it, and `test` works on an empty database.
+  The v0.61.0 `bregctl plan` does not check the rows against a new constraint, and `bregctl test` works on an empty database.
 - For each unique constraint the package adds, look for double values. Find the names of the table and columns in the successor package:
 
   ```sh test-skip="needs the reader's successor package"

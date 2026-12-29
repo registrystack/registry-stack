@@ -2915,6 +2915,8 @@ struct PlanSuccessReport {
     notice: ActivationNotice,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     field_rule_impacts: Vec<registry_breg::migration::FieldRuleImpact>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    constraint_impacts: Vec<registry_breg::migration::ConstraintImpact>,
     open_proposals: Vec<OpenProposalImpact>,
     prepared_indexes: Vec<registry_breg::migration::PlannedIndexPreparation>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -8160,6 +8162,7 @@ fn plan(posture: DeclaredPosture, args: &PlanArgs) -> Result<PlanSuccessReport, 
         statistical_release_impacts: outcome.plan.statistical_release_impacts,
         notice: outcome.plan.notice,
         field_rule_impacts: outcome.plan.field_rule_impacts,
+        constraint_impacts: outcome.plan.constraint_impacts,
         open_proposals: outcome.plan.open_proposals,
         prepared_indexes: outcome.plan.prepared_indexes,
         hierarchy_fills: outcome.plan.hierarchy_fills,
@@ -9337,6 +9340,48 @@ fn lifecycle_failure(command: &'static str, error: ApplyLifecycleError) -> Failu
                     SuggestedAction::CorrectAuthoringSource,
                 );
             }
+            registry_breg::migration::MigrationError::ConstraintViolations(violations) => {
+                let message = format!(
+                    "{}. Nothing was changed. Correct these Records through the active package, then run the same command again",
+                    registry_breg::migration::format_constraint_violations(&violations)
+                );
+                let path = violations.first().map_or_else(
+                    || "recordTypes".to_owned(),
+                    |item| match item.constraint.strip_suffix(".pattern") {
+                        Some(field) if item.kind == "pattern" => {
+                            format!("recordTypes[{}].fields[{field}].pattern", item.record_type)
+                        }
+                        _ => format!(
+                            "recordTypes[{}].constraints[{}]",
+                            item.record_type, item.constraint
+                        ),
+                    },
+                );
+                return source_failure(
+                    command,
+                    diagnostic(
+                        registry_breg::migration::CONSTRAINT_VIOLATIONS_CODE,
+                        &path,
+                        &message,
+                    ),
+                    DiagnosticArtifact::DatabaseMigration,
+                    SuggestedAction::CorrectAuthoringSource,
+                );
+            }
+            registry_breg::migration::MigrationError::StoredRecordCountStopped(failure) => {
+                return source_failure(
+                    command,
+                    diagnostic(
+                        "breg.activation.record-count-stopped",
+                        "database",
+                        &format!(
+                            "PostgreSQL stopped the count of the stored Records that break a new rule, with {failure}. Nothing was changed. SQLSTATE 55P03 means that another session, such as a backup or a long report, held the table past the lock timeout, and 57014 that the count ran past the statement timeout. Run the same command again when no other session holds the table, or raise operationalTimeouts.migrationStatementMilliseconds in the runtime configuration first"
+                        ),
+                    ),
+                    DiagnosticArtifact::DatabaseMigration,
+                    SuggestedAction::RetryAfterMigrationLockReleases,
+                );
+            }
             registry_breg::migration::MigrationError::HierarchyCycle { entity_id } => {
                 return source_failure(
                     command,
@@ -9606,15 +9651,18 @@ fn lifecycle_failure(command: &'static str, error: ApplyLifecycleError) -> Failu
                 SuggestedAction::RetryAfterMigrationLockReleases,
             ),
             registry_breg::migration::MigrationError::StatementFailed(failure) => {
+                let message = if failure.sqlstate.as_deref() == Some("57014") {
+                    format!(
+                        "PostgreSQL stopped an apply statement with {failure}, because it ran past its time limit or someone cancelled it. The previous package is still recorded as the active one, but the registry answers 503 until you finish. Either raise operationalTimeouts.migrationStatementMilliseconds in the runtime configuration and run the same apply again, or run `bregctl migration reconcile`, which says whether you can go back to the previous package. A step of a reviewed migration has its own limit in the package, which this setting does not change"
+                    )
+                } else {
+                    format!(
+                        "PostgreSQL refused an apply statement with {failure}. The exact target remains pinned in maintenance: fix the cause the SQLSTATE and the named objects point at and retry the same target, or assess the pinned target with migration reconcile"
+                    )
+                };
                 return source_failure(
                     command,
-                    diagnostic(
-                        "apply.migration.statement-failed",
-                        "database",
-                        &format!(
-                            "PostgreSQL refused an apply statement with {failure}. The exact target remains pinned in maintenance: fix the cause the SQLSTATE and the named objects point at and retry the same target, or assess the pinned target with migration reconcile"
-                        ),
-                    ),
+                    diagnostic("apply.migration.statement-failed", "database", &message),
                     DiagnosticArtifact::DatabaseMigration,
                     SuggestedAction::ReconcileFailedMigration,
                 );
@@ -9683,7 +9731,7 @@ fn lifecycle_failure(command: &'static str, error: ApplyLifecycleError) -> Failu
                     diagnostic(
                         "breg.field.pattern-syntax-invalid",
                         &format!("recordTypes[{entity_id}].fields[{field_id}].pattern"),
-                        "PostgreSQL rejected the native pattern syntax when apply rehearsed the package's initial DDL before maintenance began. Nothing was changed. Correct the PostgreSQL ARE syntax, then run `bregctl test` and `bregctl package` and apply the rebuilt package",
+                        "PostgreSQL rejected the native pattern syntax before maintenance began. Nothing was changed. Correct the PostgreSQL ARE syntax, then run `bregctl test` and `bregctl package` and apply the rebuilt package",
                     ),
                     DiagnosticArtifact::PackageActivation,
                     SuggestedAction::CorrectPackageBuild,
@@ -16957,6 +17005,24 @@ fn write_plan_success(
                 );
             }
         }
+        if !report.constraint_impacts.is_empty() {
+            lines.blank();
+            lines.item("new or changed constraints");
+            for impact in &report.constraint_impacts {
+                let count = match impact.violating_rows {
+                    Some(0) => "0 violating row(s)".to_owned(),
+                    Some(n) => format!("{n} violating row(s); correct them before you apply, or in the steps of a reviewed migration"),
+                    None => "not counted, because a reviewed migration changes a column the constraint reads".to_owned(),
+                };
+                lines.item_at(
+                    1,
+                    &format!(
+                        "{}.{} ({}): {count}",
+                        impact.record_type, impact.constraint, impact.kind
+                    ),
+                );
+            }
+        }
         push_activation_notice(&report.notice, &mut lines);
         push_open_proposals(
             "Open submitted Proposals by Action:",
@@ -22668,6 +22734,66 @@ fn native_pattern_activation_diagnostics_preserve_field_and_pinned_target_recove
 
 #[cfg(test)]
 #[test]
+fn constraint_violations_name_each_constraint_and_its_count() {
+    use registry_breg::migration::{ConstraintImpact, MigrationError};
+    let impact = |constraint: &str, kind: &str, rows| ConstraintImpact {
+        record_type: "person".to_owned(),
+        constraint: constraint.to_owned(),
+        kind: kind.to_owned(),
+        constraint_name: "breg_c_person".to_owned(),
+        violating_rows: Some(rows),
+    };
+    let unique = impact("one-code", "unique", 2);
+    let pattern = impact("code.pattern", "pattern", 3);
+    for (violations, path) in [
+        (
+            vec![unique.clone(), pattern.clone()],
+            "recordTypes[person].constraints[one-code]",
+        ),
+        (
+            vec![pattern, unique],
+            "recordTypes[person].fields[code].pattern",
+        ),
+    ] {
+        let report = apply_lifecycle_failure(ApplyLifecycleError::Apply(
+            MigrationError::ConstraintViolations(violations),
+        ));
+        let diagnostic = &report.diagnostics[0];
+        assert_eq!(diagnostic.code, "breg.activation.constraint-violations");
+        assert_eq!(diagnostic.path, path);
+        for text in [
+            "constraint `one-code` (unique): 2 violating row(s)",
+            "constraint `code.pattern` (pattern): 3 violating row(s)",
+            "Nothing was changed.",
+        ] {
+            assert!(diagnostic.message.contains(text), "{}", diagnostic.message);
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn a_stopped_record_count_says_that_nothing_changed() {
+    let report = apply_lifecycle_failure(ApplyLifecycleError::Apply(
+        registry_breg::migration::MigrationError::StoredRecordCountStopped(
+            registry_breg::postgres::PostgresFailure {
+                sqlstate: Some("55P03".to_owned()),
+                ..Default::default()
+            },
+        ),
+    ));
+    let diagnostic = &report.diagnostics[0];
+    assert_eq!(diagnostic.code, "breg.activation.record-count-stopped");
+    assert!(
+        diagnostic.message.contains("Nothing was changed."),
+        "{}",
+        diagnostic.message
+    );
+    assert!(!diagnostic.message.contains("pinned"));
+}
+
+#[cfg(test)]
+#[test]
 fn a_refused_backup_binding_document_keeps_the_reader_diagnostics() {
     let report = registry_breg::migration_plan::read_backup_binding_document(
         "/backups/binding.json",
@@ -23383,6 +23509,35 @@ fn apply_reports_a_refused_statement_with_its_sqlstate_and_objects() {
         "pinned in maintenance",
         "retry the same target",
         "migration reconcile",
+    ] {
+        assert!(
+            diagnostic.message.contains(fragment),
+            "{fragment}: {}",
+            diagnostic.message
+        );
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn apply_names_the_time_limit_that_stopped_a_statement() {
+    let report = apply_lifecycle_failure(ApplyLifecycleError::Apply(
+        registry_breg::migration::MigrationError::StatementFailed(
+            registry_breg::postgres::PostgresFailure {
+                sqlstate: Some("57014".to_owned()),
+                ..Default::default()
+            },
+        ),
+    ));
+    let diagnostic = &report.diagnostics[0];
+    assert_eq!(diagnostic.code, "apply.migration.statement-failed");
+    for fragment in [
+        "SQLSTATE 57014",
+        "previous package is still recorded as the active one",
+        "answers 503",
+        "raise operationalTimeouts.migrationStatementMilliseconds",
+        "run the same apply again",
+        "bregctl migration reconcile",
     ] {
         assert!(
             diagnostic.message.contains(fragment),
