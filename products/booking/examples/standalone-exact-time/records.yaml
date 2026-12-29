@@ -1,0 +1,26 @@
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/booking/records/records.v1alpha1.schema.json
+apiVersion: id.registrystack.org/formats/booking/records/v1alpha1
+kind: BookingRecords
+locations:
+  bangkok-counter:
+    timezone: Asia/Bangkok
+  new-york-hall:
+    timezone: America/New_York
+pools:
+  update-stations:
+    members:
+      station-1:
+        available: true
+      station-2:
+        available: true
+  hall-stations:
+    members:
+      hall-station-1:
+        available: true
+exceptions:
+  hall-prep:
+    location: new-york-hall
+    kind: closure
+    date: "2026-11-01"
+    startTime: "00:15"
+    endTime: "00:45"
