@@ -18,7 +18,7 @@ INSTALLERS = {
     "breg": ROOT / "crates/registry-breg/install.sh",
     "evidencectl": ROOT / "crates/registry-evidencectl/install.sh",
     "casework": ROOT / "crates/registry-casework/install.sh",
-    "scheduling": ROOT / "crates/registry-scheduling/install.sh",
+    "booking": ROOT / "crates/registry-booking/install.sh",
     "discovery": ROOT / "crates/registry-discovery/install.sh",
 }
 LATEST_NUMBERED_INSTALLERS = {

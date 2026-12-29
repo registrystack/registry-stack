@@ -117,6 +117,11 @@ class ComponentManifestTests(unittest.TestCase):
                     supported["capabilities"],
                 )
 
+    def test_booking_cannot_be_installed_without_its_runtime(self):
+        rows = [row for row in payloads("0.63.0") if row["name"] != "booking-v0.63.0-linux-arm64"]
+        with self.assertRaisesRegex(ValueError, "incomplete booking baseline on linux-arm64"):
+            rstack_components.build_component_manifest("0.63.0", rows)
+
     def test_language_server_remains_a_distribution_only_binary(self) -> None:
         document = rstack_components.build_component_manifest(
             "0.46.1", payloads("0.46.1")
@@ -336,7 +341,7 @@ class ComponentManifestTests(unittest.TestCase):
             with self.subTest(schema=schema_name):
                 schema = json.loads((schemas / schema_name).read_text(encoding="utf-8"))
                 self.assertEqual(
-                    set(rstack_components.PRODUCTS),
+                    set(rstack_components.PRODUCTS) | set(rstack_components.PREVIOUS_PRODUCTS),
                     set(component_name_enum(schema)),
                 )
 

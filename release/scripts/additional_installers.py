@@ -19,9 +19,9 @@ DISCOVERY_TEMPLATE = Path(__file__).with_name("discovery-install-template.sh")
 TITLES = {
     "breg-mcp": "BReg MCP",
     "breg-review": "BReg Review",
-    "messaging": "Messaging",
+    "notifications": "Notifications",
     "discovery": "Discovery",
-    "registry-render": "Render",
+    "registry-document-generation": "Document Generation",
     "registry-manifest": "Manifest",
     "adapter": "Adapter",
     "documents": "Document Store",
@@ -31,17 +31,17 @@ TITLES = {
 def typst_pin() -> str:
     match = re.search(
         r'^pub const TYPST_PIN: &str = "([^"]+)";',
-        (ROOT / "crates/registry-render/src/lib.rs").read_text(),
+        (ROOT / "crates/registry-document-generation/src/lib.rs").read_text(),
         re.MULTILINE,
     )
     if match is None:
-        raise ValueError("Render Typst version pin is missing")
+        raise ValueError("Document Generation Typst version pin is missing")
     return match[1]
 
 
 def expected_binary_version(binary: str, version: str) -> str:
     expected = f"{binary} {version}"
-    if binary == "registry-render":
+    if binary == "registry-document-generation":
         expected += f" (typst {typst_pin()})"
     return expected
 
@@ -66,6 +66,18 @@ def render(name: str, template: str) -> str:
         .replace("Casework", TITLES[name])
         .replace("casework", name)
     )
+    previous = {"notifications": "messaging", "registry-document-generation": "registry-render"}
+    if name in previous:
+        major, minor, patch = release_roster.PRODUCT_NAMES_FIRST_RELEASE
+        if major or patch:
+            raise ValueError("installer boundary must be a 0.x.0 minor release")
+        guard = (
+            'IFS=. read -r release_major release_minor _ <<<"${version#v}"\n'
+            f'if ((release_major == 0 && release_minor < {minor})); then\n'
+            f'\techo "For $version use the published {previous[name]}-${{version}}-install.sh." >&2\n'
+            '\texit 1\nfi\n\n'
+        )
+        template = template.replace("need uname\n", guard + "need uname\n", 1)
     if name == "registry-manifest":
         # Manifest has no crypto dependency, so its macOS executable has no
         # FIPS library closure and is distributed as a plain binary.
@@ -79,7 +91,7 @@ def render(name: str, template: str) -> str:
         template = template.replace(
             'if [ "$os_label" = "linux" ] && ! env -i', "if ! env -i"
         )
-    if name == "registry-render":
+    if name == "registry-document-generation":
         template = template.replace(
             '"$binary ${version#v}"',
             '"$binary ${version#v} (typst ' + typst_pin() + ')"',
@@ -207,8 +219,8 @@ def main() -> None:
         )
     else:
         specs = release_roster.ADDITIONAL_INSTALLERS
-    if args.package is not None and "coordinator" in specs:
-        parser.error("use the historical release tag to package Coordinator installers")
+    if args.package is not None and set(specs) - set(release_roster.ADDITIONAL_INSTALLERS):
+        parser.error("use the historical release tag to package retired installers")
     unknown_exclusions = sorted(set(args.exclude_unit) - {"discovery"})
     if unknown_exclusions:
         parser.error(f"unsupported excluded release unit: {unknown_exclusions[0]}")

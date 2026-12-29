@@ -43,10 +43,10 @@ class AdditionalInstallersTest(unittest.TestCase):
 
     def _expected_version(self, binary: str) -> str:
         expected = f"{binary} {self.VERSION}"
-        if binary != "registry-render":
+        if binary != "registry-document-generation":
             return expected
         source = (
-            additional_installers.ROOT / "crates/registry-render/src/lib.rs"
+            additional_installers.ROOT / "crates/registry-document-generation/src/lib.rs"
         ).read_text()
         match = re.search(
             r'^pub const TYPST_PIN: &str = "([^"]+)";', source, re.MULTILINE
@@ -176,6 +176,19 @@ class AdditionalInstallersTest(unittest.TestCase):
             self.assertIn("historical release tag", result.stderr)
             self.assertEqual(list(output.iterdir()), [])
 
+    def test_current_installers_direct_old_versions_to_their_own_immutable_names(self):
+        for product, prefix, previous in (("registry-booking", "BOOKING", "scheduling"),
+                                          ("registry-notifications", "NOTIFICATIONS", "messaging"),
+                                          ("registry-document-generation", "REGISTRY_DOCUMENT_GENERATION", "registry-render")):
+            with self.subTest(product=product), tempfile.TemporaryDirectory() as temp:
+                script = additional_installers.ROOT / "crates" / product / "install.sh"
+                result = subprocess.run(["bash", str(script)], capture_output=True, text=True,
+                                        env={**os.environ, f"{prefix}_VERSION": "v0.62.0",
+                                             f"{prefix}_ASSET_DIR": temp, f"{prefix}_INSTALL_DIR": temp})
+                self.assertNotEqual(0, result.returncode)
+                self.assertIn(f"{previous}-v0.62.0-install.sh", result.stderr)
+                self.assertEqual([], list(Path(temp).iterdir()))
+
     def test_adapter_installer_joins_the_numbered_release_from_v0_46_0(self):
         with tempfile.TemporaryDirectory() as temporary:
             before = Path(temporary) / "before"
@@ -199,11 +212,14 @@ class AdditionalInstallersTest(unittest.TestCase):
             "--tag",
             f"v{version}",
         ]
-        # Exercise the other products' original boundaries without requiring
-        # the retired Coordinator installer in this checkout.
+        # Keep the version boundary of the product under test. Packaging a
+        # historical roster containing retired installers requires its own tag.
+        active = {name: item for name, item in
+                  release_roster.additional_installers(release_roster.parse_version(version)).items()
+                  if name in release_roster.ADDITIONAL_INSTALLERS}
         with (
             mock.patch.object(sys, "argv", argv),
-            mock.patch.object(release_roster, "COORDINATOR_RETIREMENT_RELEASE", (0, 44, 0)),
+            mock.patch.object(release_roster, "additional_installers", return_value=active),
         ):
             additional_installers.main()
 
@@ -273,7 +289,7 @@ class AdditionalInstallersTest(unittest.TestCase):
             names = {path.name for path in output.iterdir()}
             self.assertFalse(any(name.startswith("discovery") for name in names))
             self.assertTrue(
-                any(name.startswith("registry-render") for name in names)
+                any(name.startswith("registry-document-generation") for name in names)
             )
 
     def test_smoke_rejects_an_installed_binary_with_the_wrong_version(self):
