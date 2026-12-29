@@ -307,6 +307,21 @@
       "additionalProperties": false,
       "description": "Run-local connections between products. BReg and Casework review bindings require both products.",
       "properties": {
+        "bregReviewAuthorities": {
+          "additionalProperties": {
+            "$ref": "#/$defs/BregReviewAuthority",
+            "not": {
+              "required": [
+                "id"
+              ]
+            }
+          },
+          "description": "Connects a service with several review pairs. Each key is a review authority of the BReg project, and each entry has its own machine identity.",
+          "propertyNames": {
+            "$ref": "#/$defs/LocalId"
+          },
+          "type": "object"
+        },
         "bregReviewAuthority": {
           "$ref": "#/$defs/BregReviewAuthority",
           "description": "Connects BReg to Casework as a review authority. BReg authenticates to Casework as a machine identity."
@@ -314,6 +329,30 @@
         "caseworkContextProvider": {
           "$ref": "#/$defs/CaseworkContextProvider",
           "description": "Connects Casework to BReg as a context provider. Casework authenticates to BReg as a machine identity."
+        },
+        "caseworkContextProviders": {
+          "additionalProperties": {
+            "$ref": "#/$defs/CaseworkContextProvider",
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "id"
+                  ]
+                },
+                {
+                  "required": [
+                    "action"
+                  ]
+                }
+              ]
+            }
+          },
+          "description": "Connects a service with several review pairs. Each key is a context provider of the Casework project, and each entry has its own machine identity.",
+          "propertyNames": {
+            "$ref": "#/$defs/LocalId"
+          },
+          "type": "object"
         },
         "evidenceSource": {
           "$ref": "#/$defs/EvidenceSource",
