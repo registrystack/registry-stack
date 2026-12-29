@@ -1322,18 +1322,19 @@ fn a_review_pair_names_the_casework_project_that_declares_its_policy() {
     for list in ["reviewPolicies", "contextProviders", "trustedProducers"] {
         other[list] = json!([]);
     }
-    let plan = |fixture: &ReviewFixture| {
-        let output = fixture.run(&[]);
-        assert!(output.status.success(), "{output:?}");
-        serde_json::from_slice::<Value>(&output.stdout).unwrap()
-    };
     fixture.add_office(&other);
-    assert_eq!(plan(&fixture)["reviewWiring"]["caseworkProject"], "north");
+    assert_eq!(
+        review_plan(&fixture)["reviewWiring"]["caseworkProject"],
+        "north"
+    );
 
     // The order of the projects decides nothing.
     fixture.write_json("south/explanation.json", &declaring);
     fixture.write_json("casework/explanation.json", &other);
-    assert_eq!(plan(&fixture)["reviewWiring"]["caseworkProject"], "south");
+    assert_eq!(
+        review_plan(&fixture)["reviewWiring"]["caseworkProject"],
+        "south"
+    );
 
     // Two offices that could both take the review are never told apart by order.
     fixture.write_json("casework/explanation.json", &declaring);
@@ -1352,7 +1353,10 @@ fn a_review_pair_names_the_casework_project_that_declares_its_policy() {
     let mut elsewhere = declaring.clone();
     elsewhere["contextProviders"][0]["sourceNamespace"] = json!("another-series");
     fixture.write_json("casework/explanation.json", &elsewhere);
-    assert_eq!(plan(&fixture)["reviewWiring"]["caseworkProject"], "south");
+    assert_eq!(
+        review_plan(&fixture)["reviewWiring"]["caseworkProject"],
+        "south"
+    );
 }
 
 #[test]
@@ -1473,6 +1477,116 @@ fn refuses_a_local_review_authority_also_used_by_an_action_with_an_external_poli
     assert_eq!(
         refusal["diagnostics"][0]["suggestedAction"],
         "Give the other reviewed Actions a different review authority in the BReg project.",
+    );
+}
+
+/// The JSON plan of a review fixture that the planner accepts.
+fn review_plan(fixture: &ReviewFixture) -> Value {
+    let output = fixture.run(&[]);
+    assert!(output.status.success(), "{output:?}");
+    serde_json::from_slice(&output.stdout).unwrap()
+}
+
+/// Two reviewed Actions of one register that use one review authority.
+fn shared_authority_fixture() -> ReviewFixture {
+    let fixture = ReviewFixture::new(
+        "archive",
+        "signoff",
+        "amend-catalogue",
+        "catalogue-check",
+        "frozen-note",
+        "archive-series",
+    );
+    fixture.add_second_pair(fixture.read_json("casework/explanation.json"));
+    let mut report = fixture.read_json("registry/explanation.json");
+    report["explanation"]["actions"][1]["execution"]["proposal"]["review"]["authority"] =
+        json!("signoff");
+    fixture.write_json("registry/explanation.json", &report);
+    fixture
+}
+
+#[test]
+fn actions_of_one_office_can_share_a_review_authority() {
+    let fixture = shared_authority_fixture();
+    let plan = review_plan(&fixture);
+    let pairs = plan["reviewWirings"].as_array().unwrap();
+    assert_eq!(pairs.len(), 2, "{plan}");
+    for (pair, action, policy, provider) in [
+        (
+            &pairs[0],
+            "amend-catalogue",
+            "catalogue-check",
+            "frozen-note",
+        ),
+        (
+            &pairs[1],
+            "withdraw-entry",
+            "withdrawal-check",
+            "withdrawal-details",
+        ),
+    ] {
+        assert_eq!(pair["authority"], "signoff");
+        assert_eq!(pair["caseworkProject"], "casework");
+        assert_eq!(pair["action"], action);
+        assert_eq!(pair["policy"], policy);
+        assert_eq!(pair["contextProvider"], provider);
+    }
+
+    // The development runner still connects one pair, and names them all.
+    let refused = assert_refusal(
+        fixture.run(&["--dev-config", "dev.yaml"]),
+        "rstack.service.review-binding",
+        "/bindings",
+    );
+    let message = first_error(&refused)["message"].as_str().unwrap();
+    assert!(
+        message.contains("amend-catalogue, withdraw-entry"),
+        "{message}"
+    );
+}
+
+#[test]
+fn a_shared_review_authority_never_spans_two_offices() {
+    let fixture = shared_authority_fixture();
+    let both = fixture.read_json("casework/explanation.json");
+    let keep = |index: usize| {
+        let mut report = both.clone();
+        for list in ["reviewPolicies", "contextProviders", "trustedProducers"] {
+            report[list] = json!([both[list][index]]);
+        }
+        report
+    };
+    fixture.add_office(&keep(1));
+    fixture.write_json("casework/explanation.json", &keep(0));
+    let refused = assert_refusal(
+        fixture.run(&[]),
+        "rstack.service.review-authority-shared",
+        "/products/breg/projects/archive/path",
+    );
+    let message = first_error(&refused)["message"].as_str().unwrap();
+    assert!(
+        message.contains("The policy of amend-catalogue is in Casework project north, and the policy of withdraw-entry is not."),
+        "{message}"
+    );
+
+    // With an authority for each office, each pair keeps its own project.
+    let mut report = fixture.read_json("registry/explanation.json");
+    report["explanation"]["actions"][1]["execution"]["proposal"]["review"]["authority"] =
+        json!("adjudication");
+    fixture.write_json("registry/explanation.json", &report);
+    let plan = review_plan(&fixture);
+    let offices = plan["reviewWirings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|pair| (&pair["action"], &pair["caseworkProject"]))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        offices,
+        [
+            (&json!("amend-catalogue"), &json!("north")),
+            (&json!("withdraw-entry"), &json!("south")),
+        ]
     );
 }
 
@@ -2542,7 +2656,7 @@ fn local_settings_supply_only_the_review_identities_and_producer() {
 }
 
 #[test]
-fn review_wiring_refuses_a_stale_contract_and_two_independent_pairs() {
+fn review_wiring_refuses_a_stale_contract_and_reports_two_independent_pairs() {
     let fixture = ReviewFixture::new(
         "archive",
         "signoff",
@@ -2583,10 +2697,31 @@ fn review_wiring_refuses_a_stale_contract_and_two_independent_pairs() {
         .pop()
         .unwrap();
     fixture.add_second_pair(report);
-    assert_refusal(
-        fixture.run(&[]),
-        "rstack.service.review-ambiguous",
-        "/products",
+    let plan = review_plan(&fixture);
+    assert!(plan.get("reviewWiring").is_none(), "{plan}");
+    assert_eq!(
+        plan["reviewWirings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|pair| [
+                &pair["action"],
+                &pair["authority"],
+                &pair["contextProvider"]
+            ])
+            .collect::<Vec<_>>(),
+        [
+            [
+                &json!("amend-catalogue"),
+                &json!("signoff"),
+                &json!("frozen-note")
+            ],
+            [
+                &json!("withdraw-entry"),
+                &json!("adjudication"),
+                &json!("withdrawal-details")
+            ],
+        ]
     );
 
     let mut report = fixture.read_json("casework/explanation.json");
@@ -2594,10 +2729,11 @@ fn review_wiring_refuses_a_stale_contract_and_two_independent_pairs() {
     fixture.write_provider_description(description, "withdrawals", "withdraw-entry", "withdrawals");
     report["contextProviders"][1]["description"] = json!(description);
     fixture.write_casework(report);
+    // Pairing the first provider would replace the second one's description.
     assert_refusal(
         fixture.run(&[]),
-        "rstack.service.review-ambiguous",
-        "/products",
+        "rstack.service.review-provider-description-shared",
+        "/products/casework/path",
     );
 
     let mut report = fixture.read_json("casework/explanation.json");
@@ -2616,8 +2752,8 @@ fn review_wiring_refuses_a_stale_contract_and_two_independent_pairs() {
     .unwrap();
     assert_refusal(
         fixture.run(&[]),
-        "rstack.service.review-ambiguous",
-        "/products",
+        "rstack.service.review-deployment-ref-invalid",
+        "/products/casework/path",
     );
 }
 

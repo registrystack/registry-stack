@@ -1007,8 +1007,8 @@ pub(crate) fn package_contents(project: &Path) -> Result<BTreeMap<String, Vec<u8
     let policy_file = project.join(registry_casework::POLICY_FILE);
     let policy_bytes = read_package_input(&policy_file)?;
     let policy = CaseworkProject::read(&policy_file.display().to_string(), &policy_bytes)?.value;
-    let inputs = capture_package_inputs(project, &policy, policy_bytes, None)?;
-    check_package_exports(&policy, &inputs, None)?;
+    let inputs = capture_package_inputs(project, &policy, policy_bytes, &[])?;
+    check_package_exports(&policy, &inputs, &[])?;
     Ok(inputs)
 }
 
@@ -1016,7 +1016,7 @@ fn capture_package_inputs(
     project: &Path,
     policy: &CaseworkProject,
     policy_bytes: Vec<u8>,
-    pending_description: Option<&str>,
+    pending_descriptions: &[&str],
 ) -> Result<BTreeMap<String, Vec<u8>>> {
     let paths = registry_casework::package_inputs(policy, &policy_bytes)?;
     let mut inputs = BTreeMap::from([(registry_casework::POLICY_FILE.to_owned(), policy_bytes)]);
@@ -1025,7 +1025,7 @@ fn capture_package_inputs(
             continue;
         }
         // Reserve the destination in the package closure until native pairing supplies it.
-        let bytes = if pending_description == Some(path.as_str()) {
+        let bytes = if pending_descriptions.contains(&path.as_str()) {
             Vec::new()
         } else {
             read_package_input(&project_input_path(project, &path)?)?
@@ -1038,11 +1038,11 @@ fn capture_package_inputs(
 fn check_package_exports(
     policy: &CaseworkProject,
     inputs: &BTreeMap<String, Vec<u8>>,
-    pending_description: Option<&str>,
+    pending_descriptions: &[&str],
 ) -> Result<()> {
     for provider in &policy.context_providers {
         if let Some(description) = &provider.description {
-            if pending_description == Some(description.as_str()) {
+            if pending_descriptions.contains(&description.as_str()) {
                 continue;
             }
             let bytes = inputs
@@ -1058,7 +1058,9 @@ fn check_package_exports(
 /// Plan the Casework side of a review package before native pairing. A pinned
 /// display schema gives the exact export size. Pairing itself still imports
 /// from the verified producer package.
-pub(super) fn check_review_package(project: &Path, id: &str) -> Result<Value> {
+/// Every provider the caller will pair is projected, so that the check answers
+/// for the package that holds all of them.
+pub(super) fn check_review_package(project: &Path, ids: &[impl AsRef<str>]) -> Result<Value> {
     let refused = || -> anyhow::Error {
         Report::new(vec![Diagnostic::error(
             "caseworkctl.refused",
@@ -1080,54 +1082,67 @@ pub(super) fn check_review_package(project: &Path, id: &str) -> Result<Value> {
     let policy_file = project.join(registry_casework::POLICY_FILE);
     let original = read_package_input(&policy_file)?;
     let name = policy_file.display().to_string();
-    let decoded = CaseworkProject::read(&name, &original)?;
-    let provider = decoded
-        .value
-        .context_providers
-        .iter()
-        .find(|provider| provider.id == id)
-        .ok_or(crate::provider_pair::PairingFailure::ProviderNotDeclared)?;
-    let relative = crate::provider_pair::pairing_description(provider)?;
-    let destination = Path::new(&relative);
-    // The projected export is its own package input. A display schema at
-    // this destination would be overwritten by the producer export envelope.
-    if CaseworkProject::schema_references(&name, &original)?
-        .iter()
-        .any(|path| Path::new(path) == destination)
-    {
-        return Err(ProjectRefusal::ReviewPackageDestination.into());
-    }
-    let document = decoded.document.to_json_value();
-    let declared = provider.description.is_some();
-    let namespace = provider.source_namespace.clone();
-    let (policy, bytes) = if declared {
-        (decoded.value, original)
-    } else {
-        let bytes = crate::provider_pair::policy_with_description(
-            document.clone(),
-            &original,
-            id,
-            &relative,
-        )?;
-        let projected = CaseworkProject::read(&name, &bytes)?;
-        let warnings = projected.document.warnings();
-        if registry_platform_config::has_denied_warnings(warnings.diagnostics()) {
-            return Err(refused());
+    let mut projected = CaseworkProject::read(&name, &original)?;
+    let document = projected.document.to_json_value();
+    let schemas = CaseworkProject::schema_references(&name, &original)?;
+    let mut bytes = original;
+    let mut selected = Vec::new();
+    for id in ids {
+        let id = id.as_ref();
+        let provider = projected
+            .value
+            .context_providers
+            .iter()
+            .find(|provider| provider.id == id)
+            .ok_or(crate::provider_pair::PairingFailure::ProviderNotDeclared)?;
+        let relative = crate::provider_pair::pairing_description(provider)?;
+        // The projected export is its own package input. A display schema at
+        // this destination would be overwritten by the producer export envelope.
+        if schemas
+            .iter()
+            .any(|path| Path::new(path) == Path::new(&relative))
+        {
+            return Err(ProjectRefusal::ReviewPackageDestination.into());
         }
-        (projected.value, bytes)
-    };
-    let pinned = policy
-        .review_policies
-        .iter()
-        .find_map(|review| match &review.context {
-            ReviewContextPolicy::CurrentSource { provider, contract } if provider == id => {
-                Some((review, contract))
+        let declared = provider.description.is_some();
+        let namespace = provider.source_namespace.clone();
+        if !declared {
+            bytes = crate::provider_pair::policy_with_description(
+                projected.document.to_json_value(),
+                &bytes,
+                id,
+                &relative,
+            )?;
+            projected = CaseworkProject::read(&name, &bytes)?;
+            let warnings = projected.document.warnings();
+            if registry_platform_config::has_denied_warnings(warnings.diagnostics()) {
+                return Err(refused());
             }
-            _ => None,
-        });
-    let replacement = (!declared || pinned.is_some()).then_some(relative.as_str());
-    let mut inputs = capture_package_inputs(project, &policy, bytes, replacement)?;
-    if let Some((review, contract)) = pinned {
+        }
+        selected.push((id, relative, declared, namespace));
+    }
+    let policy = projected.value;
+    let pin = |id: &str| {
+        policy
+            .review_policies
+            .iter()
+            .find_map(|review| match &review.context {
+                ReviewContextPolicy::CurrentSource { provider, contract } if provider == id => {
+                    Some((review, contract))
+                }
+                _ => None,
+            })
+    };
+    let replacements = selected
+        .iter()
+        .filter(|(id, _, declared, _)| !declared || pin(id).is_some())
+        .map(|(_, relative, ..)| relative.as_str())
+        .collect::<Vec<_>>();
+    let mut inputs = capture_package_inputs(project, &policy, bytes, &replacements)?;
+    for (id, relative, _, namespace) in &selected {
+        let Some((review, contract)) = pin(id) else {
+            continue;
+        };
         let action = review.display_schema["x-registry-review-context"]["actionId"]
             .as_str()
             .ok_or_else(refused)?;
@@ -1137,13 +1152,9 @@ pub(super) fn check_review_package(project: &Path, id: &str) -> Result<Value> {
         } else {
             canonicalize_json(authored_schema).map_err(|_| refused())?
         };
-        let export = crate::provider_pair::context_export(
-            schema_bytes,
-            contract.clone(),
-            &namespace,
-            action,
-        )
-        .map_err(|_| refused())?;
+        let export =
+            crate::provider_pair::context_export(schema_bytes, contract.clone(), namespace, action)
+                .map_err(|_| refused())?;
         inputs.insert(
             relative.clone(),
             crate::provider_pair::encode_export(&export)?,
@@ -1151,9 +1162,15 @@ pub(super) fn check_review_package(project: &Path, id: &str) -> Result<Value> {
     }
     plan_package(project, &inputs, None, &package_limits(), PACKAGE_COMMAND)
         .map_err(|_| refused())?;
-    let pending = (!declared && pinned.is_none()).then_some(relative.as_str());
-    check_package_exports(&policy, &inputs, pending)?;
-    if !file_destination_available(project, destination, declared) {
+    let pending = selected
+        .iter()
+        .filter(|(id, _, declared, _)| !declared && pin(id).is_none())
+        .map(|(_, relative, ..)| relative.as_str())
+        .collect::<Vec<_>>();
+    check_package_exports(&policy, &inputs, &pending)?;
+    if selected.iter().any(|(_, relative, declared, _)| {
+        !file_destination_available(project, Path::new(relative), *declared)
+    }) {
         return Err(ProjectRefusal::ReviewPackageDestination.into());
     }
     Ok(report)
