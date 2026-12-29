@@ -37,14 +37,14 @@ fn registry(
         .filter(|p| p.is_empty() || p.ends_with('/'))
         .ok_or(Failure::Invalid)?;
     let project = contract::read_project_yaml(name, snapshot.source(name)?.text()?.as_bytes())
-        .map_err(|_| Failure::Unavailable)?
+        .map_err(|_may_quote_project| Failure::Unavailable)?
         .value;
     let mut dependencies = BTreeSet::from([name.to_owned()]);
     let mut modules = vec![];
     for lock in &project.modules {
         let path = format!("{dir}modules/{}/module.yaml", lock.id);
         let module = contract::read_module_yaml(&path, snapshot.source(&path)?.text()?.as_bytes())
-            .map_err(|_| Failure::Unavailable)?
+            .map_err(|_may_quote_module| Failure::Unavailable)?
             .value;
         dependencies.insert(path);
         modules.push(module);
@@ -70,7 +70,7 @@ fn registry(
     }
     let compiled =
         compile_project_with_assets(&project, &modules, &assets, CompileProfile::Authoring)
-            .map_err(|_| Failure::Unavailable)?;
+            .map_err(|_may_quote_source| Failure::Unavailable)?;
     dependencies.extend(seen);
     Ok((compiled, dependencies))
 }
@@ -88,7 +88,7 @@ pub(super) fn prepare(data: &[u8]) -> Result<Value, Failure> {
     let Prepare {
         protocol,
         mut snapshot,
-    } = serde_json::from_slice(data).map_err(|_| Failure::Invalid)?;
+    } = serde_json::from_slice(data).map_err(|_may_quote_request| Failure::Invalid)?;
     if protocol != PROTOCOL || snapshot.basis == Basis::Review {
         return Err(Failure::Invalid);
     }
@@ -96,7 +96,7 @@ pub(super) fn prepare(data: &[u8]) -> Result<Value, Failure> {
     let path = &snapshot.selection;
     let source = snapshot.source(path)?.text()?;
     let (service, contexts) = Declaration::read_for_generation(path, source.as_bytes())
-        .map_err(|_| Failure::Unavailable)?;
+        .map_err(|_may_quote_service| Failure::Unavailable)?;
     service::check_limits(&service)?;
     let bindings = service::projects(path, &service)?;
     let mut dependencies = BTreeSet::from([path.clone()]);
@@ -117,7 +117,8 @@ pub(super) fn prepare(data: &[u8]) -> Result<Value, Failure> {
             .artifacts()
             .get("generated/openapi.json")
             .ok_or(Failure::Unavailable)?;
-        let openapi = std::str::from_utf8(&api.bytes).map_err(|_| Failure::Unavailable)?;
+        let openapi = std::str::from_utf8(&api.bytes)
+            .map_err(|_invalid_generated_utf8| Failure::Unavailable)?;
         registers.insert(
             &binding.instance,
             json!({"member":member,"project":binding.project,"openapi":openapi}),
@@ -401,7 +402,7 @@ fn unclassified_routes(pair: &Pair, possible: &mut Vec<Value>) -> Result<bool, F
 fn service_changes(pair: &Pair) -> Result<Comparison, Failure> {
     let read = |s: &Snapshot| {
         AccessReport::from_declaration(&s.selection, s.source(&s.selection)?.text()?.as_bytes())
-            .map_err(|_| Failure::Unavailable)
+            .map_err(|_may_quote_service| Failure::Unavailable)
     };
     let evidence = read(&pair.after)?.access_evidence(&read(&pair.before)?, MAX_CHANGES);
     let mut changes = vec![];
@@ -461,7 +462,8 @@ fn service_changes(pair: &Pair) -> Result<Comparison, Failure> {
 }
 
 pub(super) fn review(data: &[u8]) -> Result<Value, Failure> {
-    let mut pair: Pair = serde_json::from_slice(data).map_err(|_| Failure::Invalid)?;
+    let mut pair: Pair =
+        serde_json::from_slice(data).map_err(|_may_quote_request| Failure::Invalid)?;
     if pair.protocol != PROTOCOL
         || pair.before.selection != pair.after.selection
         || pair.before.basis != Basis::Saved

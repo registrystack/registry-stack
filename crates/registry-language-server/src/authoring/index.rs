@@ -18,7 +18,8 @@ use std::{
 use tower_lsp_server::ls_types::Position;
 
 pub(super) fn capture(selection: &str) -> Result<Snapshot, Failure> {
-    let root = std::env::current_dir().map_err(|_| Failure::Unavailable)?;
+    let root =
+        std::env::current_dir().map_err(|_private_working_directory| Failure::Unavailable)?;
     disk::read(&root, selection)
 }
 
