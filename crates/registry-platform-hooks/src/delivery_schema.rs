@@ -1084,7 +1084,7 @@ mod tests {
             .await
             .expect("the earlier schema holds a waiting delivery");
 
-        // Document Store and Scheduling install again over an existing
+        // Document Store and Booking install again over an existing
         // database, which must not change it.
         let earlier = installed_catalog(&client, schema).await;
         install(&client, schema)

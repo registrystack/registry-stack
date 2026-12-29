@@ -751,10 +751,12 @@ fn the_async_driver_gives_the_same_report_as_the_sync_driver() {
         }
     };
     let sync = corpus
-        .run_product("messaging", &signer, ISSUER, AUDIENCE, |case| answer(case))
+        .run_product("notifications", &signer, ISSUER, AUDIENCE, |case| {
+            answer(case)
+        })
         .expect("sync run");
     let asynchronous = futures::executor::block_on(corpus.run_product_async(
-        "messaging",
+        "notifications",
         &signer,
         ISSUER,
         AUDIENCE,

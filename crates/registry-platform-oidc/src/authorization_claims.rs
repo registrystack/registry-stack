@@ -18,8 +18,8 @@ const MAX_CLAIM_VALUE_BYTES: usize = 512;
 const MAX_PURPOSE_BYTES: usize = 128;
 const MAX_BREG_PERMISSIONS: usize = 64;
 const MAX_BREG_OPERATIONS: usize = 32;
-const MAX_SCHEDULING_PERMISSIONS: usize = 64;
-const MAX_SCHEDULING_ACTIONS: usize = 32;
+const MAX_BOOKING_PERMISSIONS: usize = 64;
+const MAX_BOOKING_ACTIONS: usize = 32;
 
 /// Claim naming the assertion authority that signed the exchanged subject token.
 ///
@@ -182,16 +182,16 @@ impl fmt::Debug for BregPermission {
     }
 }
 
-/// A bounded Scheduling permission carried inside a signed grant.
+/// A bounded Booking permission carried inside a signed grant.
 #[derive(Clone, Eq, PartialEq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-pub struct SchedulingPermission {
+pub struct BookingPermission {
     service: String,
     location: String,
     actions: Vec<String>,
 }
 
-impl SchedulingPermission {
+impl BookingPermission {
     #[must_use]
     pub fn service(&self) -> &str {
         &self.service
@@ -208,10 +208,10 @@ impl SchedulingPermission {
     }
 }
 
-impl fmt::Debug for SchedulingPermission {
+impl fmt::Debug for BookingPermission {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
-            .debug_struct("SchedulingPermission")
+            .debug_struct("BookingPermission")
             .field("service", &"<redacted>")
             .field("location", &"<redacted>")
             .field("action_count", &self.actions.len())
@@ -223,15 +223,9 @@ impl fmt::Debug for SchedulingPermission {
 #[derive(Clone, Eq, PartialEq, Deserialize, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum GrantBounds {
-    Evidence {
-        requirement: String,
-    },
-    Breg {
-        permissions: Vec<BregPermission>,
-    },
-    Scheduling {
-        permissions: Vec<SchedulingPermission>,
-    },
+    Evidence { requirement: String },
+    Breg { permissions: Vec<BregPermission> },
+    Booking { permissions: Vec<BookingPermission> },
 }
 
 impl GrantBounds {
@@ -239,23 +233,23 @@ impl GrantBounds {
     pub fn evidence_requirement(&self) -> Option<&str> {
         match self {
             Self::Evidence { requirement } => Some(requirement),
-            Self::Breg { .. } | Self::Scheduling { .. } => None,
+            Self::Breg { .. } | Self::Booking { .. } => None,
         }
     }
 
     #[must_use]
     pub fn breg_permissions(&self) -> Option<&[BregPermission]> {
         match self {
-            Self::Evidence { .. } | Self::Scheduling { .. } => None,
+            Self::Evidence { .. } | Self::Booking { .. } => None,
             Self::Breg { permissions } => Some(permissions),
         }
     }
 
     #[must_use]
-    pub fn scheduling_permissions(&self) -> Option<&[SchedulingPermission]> {
+    pub fn booking_permissions(&self) -> Option<&[BookingPermission]> {
         match self {
             Self::Evidence { .. } | Self::Breg { .. } => None,
-            Self::Scheduling { permissions } => Some(permissions),
+            Self::Booking { permissions } => Some(permissions),
         }
     }
 
@@ -288,8 +282,8 @@ impl GrantBounds {
                 }
                 Ok(())
             }
-            Self::Scheduling { permissions } => {
-                if permissions.is_empty() || permissions.len() > MAX_SCHEDULING_PERMISSIONS {
+            Self::Booking { permissions } => {
+                if permissions.is_empty() || permissions.len() > MAX_BOOKING_PERMISSIONS {
                     return Err(ClaimError::Malformed(ClaimMember::GrantBounds));
                 }
                 let mut scopes = HashSet::with_capacity(permissions.len());
@@ -299,7 +293,7 @@ impl GrantBounds {
                         || !scopes
                             .insert((permission.service.as_str(), permission.location.as_str()))
                         || permission.actions.is_empty()
-                        || permission.actions.len() > MAX_SCHEDULING_ACTIONS
+                        || permission.actions.len() > MAX_BOOKING_ACTIONS
                     {
                         return Err(ClaimError::Malformed(ClaimMember::GrantBounds));
                     }
@@ -329,8 +323,8 @@ impl fmt::Debug for GrantBounds {
                 .debug_struct("Breg")
                 .field("permission_count", &permissions.len())
                 .finish(),
-            Self::Scheduling { permissions } => formatter
-                .debug_struct("Scheduling")
+            Self::Booking { permissions } => formatter
+                .debug_struct("Booking")
                 .field("permission_count", &permissions.len())
                 .finish(),
         }
@@ -1168,7 +1162,7 @@ mod tests {
             .clone();
         assert!(matches!(evidence_bounds, GrantBounds::Evidence { .. }));
         assert!(evidence_bounds.breg_permissions().is_none());
-        assert!(evidence_bounds.scheduling_permissions().is_none());
+        assert!(evidence_bounds.booking_permissions().is_none());
 
         let breg = claims(complete_grant(json!({
             "type":"breg",
@@ -1181,24 +1175,24 @@ mod tests {
             .clone();
         assert!(matches!(breg_bounds, GrantBounds::Breg { .. }));
         assert!(breg_bounds.evidence_requirement().is_none());
-        assert!(breg_bounds.scheduling_permissions().is_none());
+        assert!(breg_bounds.booking_permissions().is_none());
 
-        let scheduling = claims(complete_grant(json!({
-            "type":"scheduling",
+        let booking = claims(complete_grant(json!({
+            "type":"booking",
             "permissions":[{
                 "service":"urn:service:intake",
                 "location":"urn:location:north-counter",
                 "actions":["book","hold","cancel"]
             }]
         })));
-        let scheduling_bounds = grant_claims(&scheduling, &ClaimNames::default(), 1_500)
+        let booking_bounds = grant_claims(&booking, &ClaimNames::default(), 1_500)
             .expect("valid")
             .expect("present")
             .bounds()
             .clone();
-        assert!(matches!(scheduling_bounds, GrantBounds::Scheduling { .. }));
-        assert!(scheduling_bounds.evidence_requirement().is_none());
-        assert!(scheduling_bounds.breg_permissions().is_none());
+        assert!(matches!(booking_bounds, GrantBounds::Booking { .. }));
+        assert!(booking_bounds.evidence_requirement().is_none());
+        assert!(booking_bounds.breg_permissions().is_none());
 
         for invalid in [
             json!({"type":"evidence","requirement":"*"}),
@@ -1207,16 +1201,16 @@ mod tests {
             json!({"type":"breg","permissions":[{"collection":"person.*","operations":["get"]}]}),
             json!({"type":"breg","permissions":[{"collection":"person.reviewer","operations":[]}]}),
             json!({"type":"breg","permissions":[{"collection":"person.reviewer","operations":["*"]}]}),
-            json!({"type":"scheduling","permissions":[]}),
-            json!({"type":"scheduling","permissions":[{"service":"intake counter","location":"north","actions":["book"]}]}),
-            json!({"type":"scheduling","permissions":[{"service":"intake*","location":"north","actions":["book"]}]}),
-            json!({"type":"scheduling","permissions":[{"service":"intake","location":"north","actions":[]}]}),
-            json!({"type":"scheduling","permissions":[{"service":"intake","location":"north","actions":["Book"]}]}),
-            json!({"type":"scheduling","permissions":[
+            json!({"type":"booking","permissions":[]}),
+            json!({"type":"booking","permissions":[{"service":"intake counter","location":"north","actions":["book"]}]}),
+            json!({"type":"booking","permissions":[{"service":"intake*","location":"north","actions":["book"]}]}),
+            json!({"type":"booking","permissions":[{"service":"intake","location":"north","actions":[]}]}),
+            json!({"type":"booking","permissions":[{"service":"intake","location":"north","actions":["Book"]}]}),
+            json!({"type":"booking","permissions":[
                 {"service":"intake","location":"north","actions":["book"]},
                 {"service":"intake","location":"north","actions":["hold"]}
             ]}),
-            json!({"type":"scheduling","permissions":[{"service":"intake","location":"north","actions":["book","book"]}]}),
+            json!({"type":"booking","permissions":[{"service":"intake","location":"north","actions":["book","book"]}]}),
         ] {
             assert_eq!(
                 grant_claims(
@@ -1230,14 +1224,14 @@ mod tests {
     }
 
     #[test]
-    fn scheduling_permission_cardinality_bounds_are_enforced() {
+    fn booking_permission_cardinality_bounds_are_enforced() {
         let at_limit = json!({
-            "type":"scheduling",
-            "permissions":(0..MAX_SCHEDULING_PERMISSIONS)
+            "type":"booking",
+            "permissions":(0..MAX_BOOKING_PERMISSIONS)
                 .map(|index| json!({
                     "service": format!("urn:service:{index}"),
                     "location": "north",
-                    "actions": (0..MAX_SCHEDULING_ACTIONS)
+                    "actions": (0..MAX_BOOKING_ACTIONS)
                         .map(|action| format!("book.{action}"))
                         .collect::<Vec<_>>()
                 }))
@@ -1254,8 +1248,8 @@ mod tests {
         );
 
         let over_limit = json!({
-            "type":"scheduling",
-            "permissions":(0..=MAX_SCHEDULING_PERMISSIONS)
+            "type":"booking",
+            "permissions":(0..=MAX_BOOKING_PERMISSIONS)
                 .map(|index| json!({
                     "service": format!("urn:service:{index}"),
                     "location": "north",
@@ -1273,11 +1267,11 @@ mod tests {
         );
 
         let over_actions = json!({
-            "type":"scheduling",
+            "type":"booking",
             "permissions":[{
                 "service":"urn:service:intake",
                 "location":"north",
-                "actions":(0..=MAX_SCHEDULING_ACTIONS)
+                "actions":(0..=MAX_BOOKING_ACTIONS)
                     .map(|action| format!("book.{action}"))
                     .collect::<Vec<_>>()
             }]
@@ -1293,9 +1287,9 @@ mod tests {
     }
 
     #[test]
-    fn scheduling_value_boundaries_and_unknown_fields_are_enforced() {
+    fn booking_value_boundaries_and_unknown_fields_are_enforced() {
         let at_bound = json!({
-            "type":"scheduling",
+            "type":"booking",
             "permissions":[{
                 "service":"s".repeat(MAX_CLAIM_VALUE_BYTES),
                 "location":"l".repeat(MAX_CLAIM_VALUE_BYTES),
@@ -1325,7 +1319,7 @@ mod tests {
             assert_eq!(
                 grant_claims(
                     &claims(complete_grant(json!({
-                        "type":"scheduling","permissions":[permission]
+                        "type":"booking","permissions":[permission]
                     }))),
                     &ClaimNames::default(),
                     1_500
@@ -1337,10 +1331,10 @@ mod tests {
         // Unknown members are refused at the union level and inside a
         // permission value alike.
         for permission_extra in [
-            json!({"type":"scheduling","permissions":[
+            json!({"type":"booking","permissions":[
                 {"service":"intake","location":"north","actions":["book"],"extra":true}
             ]}),
-            json!({"type":"scheduling","permissions":[
+            json!({"type":"booking","permissions":[
                 {"service":"intake","location":"north","actions":["book"]}
             ],"extra":true}),
         ] {
@@ -1356,9 +1350,9 @@ mod tests {
     }
 
     #[test]
-    fn the_scheduling_tag_round_trips_through_serde() {
-        let bounds = GrantBounds::Scheduling {
-            permissions: vec![SchedulingPermission {
+    fn the_booking_tag_round_trips_through_serde() {
+        let bounds = GrantBounds::Booking {
+            permissions: vec![BookingPermission {
                 service: "urn:service:intake".to_owned(),
                 location: "urn:location:north-counter".to_owned(),
                 actions: vec!["book".to_owned(), "hold.cancel".to_owned()],
@@ -1368,7 +1362,7 @@ mod tests {
         assert_eq!(
             wire,
             json!({
-                "type":"scheduling",
+                "type":"booking",
                 "permissions":[{
                     "service":"urn:service:intake",
                     "location":"urn:location:north-counter",
@@ -1381,7 +1375,7 @@ mod tests {
         // A write-side regression that changed the tag spelling would stop
         // parsing before any validation runs.
         assert!(serde_json::from_value::<GrantBounds>(json!({
-            "type":"Scheduling",
+            "type":"Booking",
             "permissions":[{"service":"intake","location":"north","actions":["book"]}]
         }))
         .is_err());
@@ -1552,9 +1546,9 @@ mod tests {
     }
 
     #[test]
-    fn scheduling_debug_redacts_service_location_and_actions() {
+    fn booking_debug_redacts_service_location_and_actions() {
         let input = claims(complete_grant(json!({
-            "type":"scheduling",
+            "type":"booking",
             "permissions":[{
                 "service":"sensitive-service-canary",
                 "location":"sensitive-location-canary",

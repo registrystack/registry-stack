@@ -4965,11 +4965,11 @@ mod tests {
 
     use registry_platform_oidc::call_context::ActingForContext;
 
-    const SCHEDULING: &str = "https://scheduling.example/api";
+    const BOOKING: &str = "https://booking.example/api";
     const ADAPTER: &str = "https://adapter.example/api";
     const EVIDENCE: &str = "https://evidence.example/api";
-    const MESSAGING: &str = "https://messaging.example/api";
-    const RENDER: &str = "https://render.example/api";
+    const NOTIFICATIONS: &str = "https://notifications.example/api";
+    const DOCUMENT_GENERATION: &str = "https://document-generation.example/api";
     const SERVICE_ROLE: &str = "lookup";
     const SERVICE_CLIENT: &str = "permits-functions-lookup";
     const SECOND_PARTY: &str = "22222222-2222-4222-8222-222222222222";
@@ -4996,26 +4996,32 @@ mod tests {
         SwapTarget::new("/pass/products/documents/items", DOCUMENTS, "documents");
     const SWAP_CASEWORK: SwapTarget =
         SwapTarget::new("/pass/products/casework/tasks", CASEWORK, "casework");
-    const SWAP_SCHEDULING: SwapTarget =
-        SwapTarget::new("/pass/products/scheduling/slots", SCHEDULING, "scheduling");
+    const SWAP_BOOKING: SwapTarget =
+        SwapTarget::new("/pass/products/booking/slots", BOOKING, "booking");
     const SWAP_ADAPTER: SwapTarget =
         SwapTarget::new("/pass/products/adapter/records", ADAPTER, "adapter");
     const SWAP_EVIDENCE: SwapTarget =
         SwapTarget::new("/pass/products/evidence/assertions", EVIDENCE, "evidence");
-    const SWAP_MESSAGING: SwapTarget =
-        SwapTarget::new("/pass/products/messaging/messages", MESSAGING, "messaging");
-    const SWAP_RENDER: SwapTarget =
-        SwapTarget::new("/pass/products/render/documents", RENDER, "render");
-    const CALLER_SWAP_TARGETS: [SwapTarget; 3] = [SWAP_BREG, SWAP_DOCUMENTS, SWAP_SCHEDULING];
+    const SWAP_NOTIFICATIONS: SwapTarget = SwapTarget::new(
+        "/pass/products/notifications/messages",
+        NOTIFICATIONS,
+        "notifications",
+    );
+    const SWAP_DOCUMENT_GENERATION: SwapTarget = SwapTarget::new(
+        "/pass/products/document-generation/documents",
+        DOCUMENT_GENERATION,
+        "document-generation",
+    );
+    const CALLER_SWAP_TARGETS: [SwapTarget; 3] = [SWAP_BREG, SWAP_DOCUMENTS, SWAP_BOOKING];
     const ALL_SERVICE_SWAP_TARGETS: [SwapTarget; 8] = [
         SWAP_BREG,
         SWAP_DOCUMENTS,
         SWAP_CASEWORK,
-        SWAP_SCHEDULING,
+        SWAP_BOOKING,
         SWAP_ADAPTER,
         SWAP_EVIDENCE,
-        SWAP_MESSAGING,
-        SWAP_RENDER,
+        SWAP_NOTIFICATIONS,
+        SWAP_DOCUMENT_GENERATION,
     ];
     const PARTY_SIGNING_TARGETS: [(&str, SwapTarget); 2] = [
         (CALLER_AUTHORITY, SWAP_BREG),
@@ -5032,9 +5038,9 @@ mod tests {
             ModuleProduct::Documents,
             ModuleProduct::Evidence,
             ModuleProduct::EvidenceOid4vp,
-            ModuleProduct::Messaging,
-            ModuleProduct::Render,
-            ModuleProduct::Scheduling,
+            ModuleProduct::Notifications,
+            ModuleProduct::DocumentGeneration,
+            ModuleProduct::Booking,
         ];
         for kind in all {
             let expected_callable = match kind {
@@ -5043,9 +5049,9 @@ mod tests {
                 | ModuleProduct::Casework
                 | ModuleProduct::Documents
                 | ModuleProduct::Evidence
-                | ModuleProduct::Messaging
-                | ModuleProduct::Render
-                | ModuleProduct::Scheduling => true,
+                | ModuleProduct::Notifications
+                | ModuleProduct::DocumentGeneration
+                | ModuleProduct::Booking => true,
                 ModuleProduct::EvidenceOid4vp => false,
             };
             assert_eq!(
@@ -5072,10 +5078,10 @@ mod tests {
         let with_modules = with_documents.replace(
             "functions:\n",
             concat!(
-                "  - id: scheduling\n",
-                "    product: scheduling\n",
-                "    prefix: /api/scheduling/\n",
-                "    audience: https://scheduling.example/api\n",
+                "  - id: booking\n",
+                "    product: booking\n",
+                "    prefix: /api/booking/\n",
+                "    audience: https://booking.example/api\n",
                 "    signIns: [citizen]\n",
                 "functions:\n",
             ),
@@ -5084,7 +5090,7 @@ mod tests {
         let runtime = with_modules.replace(
             "asCaller: [{product: permits, module: breg}, {product: documents, module: documents}]",
             "asCaller: [{product: permits, module: breg}, {product: documents, module: documents}, \
-             {product: scheduling, module: scheduling}]",
+             {product: booking, module: booking}]",
         );
         assert_ne!(runtime, with_modules, "asCaller modules must be updated");
         runtime
@@ -5134,15 +5140,15 @@ mod tests {
                 "    prefix: /api/evidence/\n",
                 "    audience: https://evidence.example/api\n",
                 "    signIns: [ops]\n",
-                "  - id: messaging\n",
-                "    product: messaging\n",
-                "    prefix: /api/messaging/\n",
-                "    audience: https://messaging.example/api\n",
+                "  - id: notifications\n",
+                "    product: notifications\n",
+                "    prefix: /api/notifications/\n",
+                "    audience: https://notifications.example/api\n",
                 "    signIns: [ops]\n",
-                "  - id: render\n",
-                "    product: render\n",
-                "    prefix: /api/render/\n",
-                "    audience: https://render.example/api\n",
+                "  - id: document-generation\n",
+                "    product: document-generation\n",
+                "    prefix: /api/document-generation/\n",
+                "    audience: https://document-generation.example/api\n",
                 "    signIns: [ops]\n",
                 "functions:\n",
             ),
@@ -5166,11 +5172,11 @@ mod tests {
                 "          - {product: permits, module: breg}\n",
                 "          - {product: documents, module: documents}\n",
                 "          - {product: casework, module: casework}\n",
-                "          - {product: scheduling, module: scheduling}\n",
+                "          - {product: booking, module: booking}\n",
                 "          - {product: adapter, module: adapter}\n",
                 "          - {product: evidence, module: evidence}\n",
-                "          - {product: messaging, module: messaging}\n",
-                "          - {product: render, module: render}\n",
+                "          - {product: notifications, module: notifications}\n",
+                "          - {product: document-generation, module: document-generation}\n",
             ),
         );
         assert_ne!(runtime, with_ops, "asService products must be updated");
@@ -6251,7 +6257,7 @@ mod tests {
             )
             .await;
         }
-        let target = SWAP_SCHEDULING;
+        let target = SWAP_BOOKING;
         fx.assert_unsupported_swap_refused(
             &format!("as-caller-{}", target.product),
             &party_pass,
@@ -6279,7 +6285,7 @@ mod tests {
             json!({
                 "breg": {"ok": 1, "refused": 0},
                 "documents": {"ok": 1, "refused": 0},
-                "scheduling": {"ok": 0, "refused": 1},
+                "booking": {"ok": 0, "refused": 1},
             })
         );
         assert_eq!(
@@ -6287,7 +6293,7 @@ mod tests {
             json!({
                 "breg": {"ok": 1, "refused": 0},
                 "documents": {"ok": 1, "refused": 0},
-                "scheduling": {"ok": 1, "refused": 0},
+                "booking": {"ok": 1, "refused": 0},
             })
         );
         fx.assert_journal_redacted(&[&party_pass, &unchosen_pass], &[DIRECT_PARTY]);
@@ -6297,9 +6303,9 @@ mod tests {
     async fn chosen_party_as_caller_swap_to_unsupported_module_is_refused_before_forwarding() {
         let fx = ActingForSwapFixture::new();
 
-        // 1. Control without a party allows Scheduling.
+        // 1. Control without a party allows Booking.
         let unchosen_pass = fx.admit("unchosen-admit", None).await;
-        let target = SWAP_SCHEDULING;
+        let target = SWAP_BOOKING;
         fx.assert_allowed_swap(
             &format!("control-{}", target.product),
             &unchosen_pass,
@@ -6308,7 +6314,7 @@ mod tests {
         )
         .await;
 
-        // 2. Pass admitted with a party still refuses Scheduling
+        // 2. Pass admitted with a party still refuses Booking
         // even after the session clears its choice, writing one refused swap
         // with acting-for.unsupported and no party members.
         let choice = direct_party_choice();
@@ -6316,7 +6322,7 @@ mod tests {
         let party_pass = fx.admit("party-admit", Some((PERSON, &expected_ref))).await;
         fx.clear_party();
 
-        let target = SWAP_SCHEDULING;
+        let target = SWAP_BOOKING;
         fx.assert_unsupported_swap_refused(
             &format!("refused-{}", target.product),
             &party_pass,
@@ -6331,7 +6337,7 @@ mod tests {
             json!({
                 "breg": {"ok": 0, "refused": 0},
                 "documents": {"ok": 0, "refused": 0},
-                "scheduling": {"ok": 0, "refused": 1},
+                "booking": {"ok": 0, "refused": 1},
             })
         );
         fx.assert_journal_redacted(&[&unchosen_pass, &party_pass], &[DIRECT_PARTY]);
@@ -6386,9 +6392,9 @@ mod tests {
                 "casework": {"ok": 1, "refused": 0},
                 "documents": {"ok": 1, "refused": 0},
                 "evidence": {"ok": 1, "refused": 0},
-                "messaging": {"ok": 1, "refused": 0},
-                "render": {"ok": 1, "refused": 0},
-                "scheduling": {"ok": 1, "refused": 0},
+                "notifications": {"ok": 1, "refused": 0},
+                "document-generation": {"ok": 1, "refused": 0},
+                "booking": {"ok": 1, "refused": 0},
             })
         );
         assert_eq!(
@@ -6399,9 +6405,9 @@ mod tests {
                 "casework": {"ok": 1, "refused": 0},
                 "documents": {"ok": 1, "refused": 0},
                 "evidence": {"ok": 1, "refused": 0},
-                "messaging": {"ok": 1, "refused": 0},
-                "render": {"ok": 1, "refused": 0},
-                "scheduling": {"ok": 1, "refused": 0},
+                "notifications": {"ok": 1, "refused": 0},
+                "document-generation": {"ok": 1, "refused": 0},
+                "booking": {"ok": 1, "refused": 0},
             })
         );
         fx.assert_journal_redacted(&[&party_pass, &unchosen_pass], &[DIRECT_PARTY]);

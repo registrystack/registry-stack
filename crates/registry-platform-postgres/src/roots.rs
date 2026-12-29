@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! The trust roots of a database CA bundle (`caBundleRef`, Messaging's
+//! The trust roots of a database CA bundle (`caBundleRef`, Notifications’
 //! `tlsTrustProfiles.*.bundleRef`), read one way by every runtime, `rstack
 //! dev` and the `provision` tools, so they accept and refuse the same bundles.
 //!

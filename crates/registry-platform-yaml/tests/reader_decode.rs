@@ -1501,11 +1501,11 @@ fn cfg_diag_1_a_missing_member_is_placed_at_the_key_of_the_mapping_that_lacks_it
 
 // ----- CFG-DIAG-2 -----
 
-const MESSAGING_FORMAT: FormatSpec = FormatSpec {
-    kind: "MessagingRuntimeConfig",
+const NOTIFICATIONS_FORMAT: FormatSpec = FormatSpec {
+    kind: "NotificationsRuntimeConfig",
     envelope: EnvelopeRule::ApiVersionKind {
         api_versions: &[ApiVersion::current(
-            "id.registrystack.org/formats/messaging/runtime/v1alpha1",
+            "id.registrystack.org/formats/notifications/runtime/v1alpha1",
         )],
         retired_api_versions: &[],
     },
@@ -1515,28 +1515,28 @@ const MESSAGING_FORMAT: FormatSpec = FormatSpec {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[allow(dead_code)]
-struct MessagingRuntime {
-    listener: MessagingListener,
-    audit: MessagingAudit,
+struct NotificationsRuntime {
+    listener: NotificationsListener,
+    audit: NotificationsAudit,
 }
 
 #[derive(Debug, Deserialize)]
 #[allow(dead_code)]
-struct MessagingListener {
+struct NotificationsListener {
     bind: String,
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 #[allow(dead_code)]
-struct MessagingAudit {
+struct NotificationsAudit {
     retention_days: BoundedU32<1, 36500>,
 }
 
 #[test]
 fn cfg_diag_2_the_convention_example_renders_as_written() {
-    let text = "apiVersion: id.registrystack.org/formats/messaging/runtime/v1alpha1
-kind: MessagingRuntimeConfig
+    let text = "apiVersion: id.registrystack.org/formats/notifications/runtime/v1alpha1
+kind: NotificationsRuntimeConfig
 listener:
   bind: 127.0.0.1:8443
 audit:
@@ -1545,7 +1545,7 @@ listener:
   bind: 0.0.0.0:8443
 ";
     let report = Reader::new("runtime.yaml")
-        .decode::<MessagingRuntime>(text.as_bytes(), &Expect::one(&MESSAGING_FORMAT))
+        .decode::<NotificationsRuntime>(text.as_bytes(), &Expect::one(&NOTIFICATIONS_FORMAT))
         .unwrap_err();
     assert_eq!(
         report.render_human(),
@@ -1559,7 +1559,7 @@ listener:
 
     let fixed = text.replace("listener:\n  bind: 0.0.0.0:8443\n", "");
     let report = Reader::new("runtime.yaml")
-        .decode::<MessagingRuntime>(fixed.as_bytes(), &Expect::one(&MESSAGING_FORMAT))
+        .decode::<NotificationsRuntime>(fixed.as_bytes(), &Expect::one(&NOTIFICATIONS_FORMAT))
         .unwrap_err();
     assert_eq!(
         report.render_human(),

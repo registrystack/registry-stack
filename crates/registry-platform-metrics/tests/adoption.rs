@@ -438,12 +438,12 @@ fn evidence_shape_drift_counter_is_reproduced() {
     );
 }
 
-// registry-messaging: crates/registry-messaging/src/metrics.rs
+// registry-notifications: crates/registry-notifications/src/metrics.rs
 
 #[test]
-fn messaging_scrape_is_reproduced() {
+fn notifications_scrape_is_reproduced() {
     let requests = CounterVec::new(
-        "messaging_http_requests_total",
+        "notifications_http_requests_total",
         "Answered HTTP requests.",
         LabelSpace::bounded(&["route", "method", "status"], 512).unwrap(),
     )
@@ -453,7 +453,7 @@ fn messaging_scrape_is_reproduced() {
         .unwrap();
     requests.inc(&["unmatched", "other", "2xx"]).unwrap();
     let refusals = CounterVec::new(
-        "messaging_authentication_refusals_total",
+        "notifications_authentication_refusals_total",
         "Bearer credentials refused before a caller was resolved.",
         LabelSpace::bounded(&["reason"], 8).unwrap(),
     )
@@ -461,7 +461,7 @@ fn messaging_scrape_is_reproduced() {
     refusals.inc(&["unavailable"]).unwrap();
     refusals.inc(&["claims"]).unwrap();
     let callbacks = CounterVec::new(
-        "messaging_provider_callbacks_total",
+        "notifications_provider_callbacks_total",
         "Provider delivery callbacks, by what became of them.",
         LabelSpace::closed_zero_filled(
             &["outcome"],
@@ -482,7 +482,7 @@ fn messaging_scrape_is_reproduced() {
     callbacks.inc(&["unmatched"]).unwrap();
     callbacks.inc(&["unmatched"]).unwrap();
     let attempts = CounterVec::new(
-        "messaging_provider_attempts_total",
+        "notifications_provider_attempts_total",
         "Provider attempts, by the outcome the attempt history records.",
         LabelSpace::closed_zero_filled(
             &["outcome"],
@@ -498,7 +498,7 @@ fn messaging_scrape_is_reproduced() {
     .unwrap();
     attempts.inc(&["maybe-sent"]).unwrap();
     let limits = CounterVec::new(
-        "messaging_limit_refusals_total",
+        "notifications_limit_refusals_total",
         "Submissions, attempts, and provider callbacks a limit refused, by the limit.",
         LabelSpace::closed_zero_filled(
             &["limit"],
@@ -509,7 +509,7 @@ fn messaging_scrape_is_reproduced() {
     .unwrap();
     limits.inc(&["daily"]).unwrap();
     let retention = CounterVec::new(
-        "messaging_retention_runs_total",
+        "notifications_retention_runs_total",
         "Retention sweeps this process ran, by outcome.",
         LabelSpace::closed_zero_filled(&["outcome"], &[&["erased"], &["idle"], &["failed"]])
             .unwrap(),
@@ -525,7 +525,7 @@ fn messaging_scrape_is_reproduced() {
             counter.write(&mut out).unwrap();
         }
         out.header(
-            "messaging_dispatch_jobs",
+            "notifications_dispatch_jobs",
             Some("Messages waiting to be sent, being sent, or held unknown, sampled at scrape."),
             MetricKind::Gauge,
         )
@@ -536,7 +536,7 @@ fn messaging_scrape_is_reproduced() {
                 ("leased", leased),
                 ("unknown", unknown),
             ] {
-                out.sample("messaging_dispatch_jobs", &[("state", state)], count)
+                out.sample("notifications_dispatch_jobs", &[("state", state)], count)
                     .unwrap();
             }
         }
@@ -544,49 +544,49 @@ fn messaging_scrape_is_reproduced() {
     };
 
     let head = "\
-# HELP messaging_http_requests_total Answered HTTP requests.
-# TYPE messaging_http_requests_total counter
-messaging_http_requests_total{route=\"/v1/messages/{message_id}\",method=\"GET\",status=\"4xx\"} 1
-messaging_http_requests_total{route=\"unmatched\",method=\"other\",status=\"2xx\"} 1
-# HELP messaging_authentication_refusals_total Bearer credentials refused before a caller was resolved.
-# TYPE messaging_authentication_refusals_total counter
-messaging_authentication_refusals_total{reason=\"claims\"} 1
-messaging_authentication_refusals_total{reason=\"unavailable\"} 1
-# HELP messaging_provider_callbacks_total Provider delivery callbacks, by what became of them.
-# TYPE messaging_provider_callbacks_total counter
-messaging_provider_callbacks_total{outcome=\"unverified\"} 0
-messaging_provider_callbacks_total{outcome=\"unreadable\"} 0
-messaging_provider_callbacks_total{outcome=\"ignored\"} 0
-messaging_provider_callbacks_total{outcome=\"applied\"} 0
-messaging_provider_callbacks_total{outcome=\"unchanged\"} 0
-messaging_provider_callbacks_total{outcome=\"unmatched\"} 2
-messaging_provider_callbacks_total{outcome=\"ambiguous\"} 0
-messaging_provider_callbacks_total{outcome=\"unavailable\"} 0
-# HELP messaging_provider_attempts_total Provider attempts, by the outcome the attempt history records.
-# TYPE messaging_provider_attempts_total counter
-messaging_provider_attempts_total{outcome=\"accepted\"} 0
-messaging_provider_attempts_total{outcome=\"transient\"} 0
-messaging_provider_attempts_total{outcome=\"permanent\"} 0
-messaging_provider_attempts_total{outcome=\"maybe-sent\"} 1
-# HELP messaging_limit_refusals_total Submissions, attempts, and provider callbacks a limit refused, by the limit.
-# TYPE messaging_limit_refusals_total counter
-messaging_limit_refusals_total{limit=\"rate\"} 0
-messaging_limit_refusals_total{limit=\"daily\"} 1
-messaging_limit_refusals_total{limit=\"pacing\"} 0
-messaging_limit_refusals_total{limit=\"callback\"} 0
-# HELP messaging_retention_runs_total Retention sweeps this process ran, by outcome.
-# TYPE messaging_retention_runs_total counter
-messaging_retention_runs_total{outcome=\"erased\"} 0
-messaging_retention_runs_total{outcome=\"idle\"} 0
-messaging_retention_runs_total{outcome=\"failed\"} 1
-# HELP messaging_dispatch_jobs Messages waiting to be sent, being sent, or held unknown, sampled at scrape.
-# TYPE messaging_dispatch_jobs gauge
+# HELP notifications_http_requests_total Answered HTTP requests.
+# TYPE notifications_http_requests_total counter
+notifications_http_requests_total{route=\"/v1/messages/{message_id}\",method=\"GET\",status=\"4xx\"} 1
+notifications_http_requests_total{route=\"unmatched\",method=\"other\",status=\"2xx\"} 1
+# HELP notifications_authentication_refusals_total Bearer credentials refused before a caller was resolved.
+# TYPE notifications_authentication_refusals_total counter
+notifications_authentication_refusals_total{reason=\"claims\"} 1
+notifications_authentication_refusals_total{reason=\"unavailable\"} 1
+# HELP notifications_provider_callbacks_total Provider delivery callbacks, by what became of them.
+# TYPE notifications_provider_callbacks_total counter
+notifications_provider_callbacks_total{outcome=\"unverified\"} 0
+notifications_provider_callbacks_total{outcome=\"unreadable\"} 0
+notifications_provider_callbacks_total{outcome=\"ignored\"} 0
+notifications_provider_callbacks_total{outcome=\"applied\"} 0
+notifications_provider_callbacks_total{outcome=\"unchanged\"} 0
+notifications_provider_callbacks_total{outcome=\"unmatched\"} 2
+notifications_provider_callbacks_total{outcome=\"ambiguous\"} 0
+notifications_provider_callbacks_total{outcome=\"unavailable\"} 0
+# HELP notifications_provider_attempts_total Provider attempts, by the outcome the attempt history records.
+# TYPE notifications_provider_attempts_total counter
+notifications_provider_attempts_total{outcome=\"accepted\"} 0
+notifications_provider_attempts_total{outcome=\"transient\"} 0
+notifications_provider_attempts_total{outcome=\"permanent\"} 0
+notifications_provider_attempts_total{outcome=\"maybe-sent\"} 1
+# HELP notifications_limit_refusals_total Submissions, attempts, and provider callbacks a limit refused, by the limit.
+# TYPE notifications_limit_refusals_total counter
+notifications_limit_refusals_total{limit=\"rate\"} 0
+notifications_limit_refusals_total{limit=\"daily\"} 1
+notifications_limit_refusals_total{limit=\"pacing\"} 0
+notifications_limit_refusals_total{limit=\"callback\"} 0
+# HELP notifications_retention_runs_total Retention sweeps this process ran, by outcome.
+# TYPE notifications_retention_runs_total counter
+notifications_retention_runs_total{outcome=\"erased\"} 0
+notifications_retention_runs_total{outcome=\"idle\"} 0
+notifications_retention_runs_total{outcome=\"failed\"} 1
+# HELP notifications_dispatch_jobs Messages waiting to be sent, being sent, or held unknown, sampled at scrape.
+# TYPE notifications_dispatch_jobs gauge
 ";
     assert_eq!(render(None), head);
     assert_eq!(
         render(Some((3, 1, 2))),
         format!(
-            "{head}messaging_dispatch_jobs{{state=\"pending\"}} 3\nmessaging_dispatch_jobs{{state=\"leased\"}} 1\nmessaging_dispatch_jobs{{state=\"unknown\"}} 2\n"
+            "{head}notifications_dispatch_jobs{{state=\"pending\"}} 3\nnotifications_dispatch_jobs{{state=\"leased\"}} 1\nnotifications_dispatch_jobs{{state=\"unknown\"}} 2\n"
         )
     );
 }

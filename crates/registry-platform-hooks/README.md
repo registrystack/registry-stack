@@ -208,7 +208,7 @@ offline file check, reports every one of these refusals with its code and
 pointer, so a product's `check` that calls it refuses them before startup.
 The check also validates the fixed request path used by the signed event
 template. Activation prepares that template before loading either signing key.
-Scheduling and Document Store share that block, and their offline checks call
+Booking and Document Store share that block, and their offline checks call
 `check_url_hook_destination_file` for each bound destination at
 `/destinations/hooks/<id>`, keeping their own code where they already refuse
 the same member. Their startup reports a refused destination with the same

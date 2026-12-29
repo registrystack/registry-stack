@@ -354,9 +354,10 @@ pub enum ModuleProduct {
     Evidence,
     #[serde(rename = "evidence-oid4vp")]
     EvidenceOid4vp,
-    Messaging,
-    Render,
-    Scheduling,
+    Notifications,
+    #[serde(rename = "document-generation")]
+    DocumentGeneration,
+    Booking,
 }
 
 impl ModuleProduct {
@@ -368,9 +369,9 @@ impl ModuleProduct {
             Self::Documents => "documents",
             Self::Evidence => "evidence",
             Self::EvidenceOid4vp => "evidence-oid4vp",
-            Self::Messaging => "messaging",
-            Self::Render => "render",
-            Self::Scheduling => "scheduling",
+            Self::Notifications => "notifications",
+            Self::DocumentGeneration => "document-generation",
+            Self::Booking => "booking",
         }
     }
 
@@ -388,9 +389,9 @@ impl ModuleProduct {
             | Self::Casework
             | Self::Documents
             | Self::Evidence
-            | Self::Messaging
-            | Self::Render
-            | Self::Scheduling => self.as_str(),
+            | Self::Notifications
+            | Self::DocumentGeneration
+            | Self::Booking => self.as_str(),
         }
     }
 
@@ -407,9 +408,9 @@ impl ModuleProduct {
             Self::Documents => Some(ProductKind::Documents),
             Self::Evidence => Some(ProductKind::Evidence),
             Self::EvidenceOid4vp => None,
-            Self::Messaging => Some(ProductKind::Messaging),
-            Self::Render => Some(ProductKind::Render),
-            Self::Scheduling => Some(ProductKind::Scheduling),
+            Self::Notifications => Some(ProductKind::Notifications),
+            Self::DocumentGeneration => Some(ProductKind::DocumentGeneration),
+            Self::Booking => Some(ProductKind::Booking),
         }
     }
 }

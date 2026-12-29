@@ -5436,10 +5436,10 @@ pub(crate) mod tests {
         let runtime = base.replace(
             "functions:\n",
             concat!(
-                "  - id: messaging\n",
-                "    product: messaging\n",
-                "    prefix: /api/messaging/\n",
-                "    audience: https://messaging.example/api\n",
+                "  - id: notifications\n",
+                "    product: notifications\n",
+                "    prefix: /api/notifications/\n",
+                "    audience: https://notifications.example/api\n",
                 "    signIns: [citizen]\n",
                 "  - id: backend\n",
                 "    prefix: /api/backend/\n",
@@ -5473,9 +5473,9 @@ pub(crate) mod tests {
 
         let cases = [
             (
-                "messaging module",
-                "/check/api/messaging/messages",
-                "https://messaging.example/api",
+                "notifications module",
+                "/check/api/notifications/messages",
+                "https://notifications.example/api",
             ),
             (
                 "undeclared product module",
@@ -6220,15 +6220,15 @@ pub(crate) mod tests {
         let runtime = base.replace(
             "functions:\n",
             concat!(
-                "  - id: staff-messaging\n",
-                "    product: messaging\n",
-                "    prefix: /api/staff-messaging/\n",
-                "    audience: https://messaging.example/api\n",
+                "  - id: staff-notifications\n",
+                "    product: notifications\n",
+                "    prefix: /api/staff-notifications/\n",
+                "    audience: https://notifications.example/api\n",
                 "    signIns: [staff]\n",
-                "  - id: scheduling\n",
-                "    product: scheduling\n",
-                "    prefix: /api/scheduling/\n",
-                "    audience: https://scheduling.example/api\n",
+                "  - id: booking\n",
+                "    product: booking\n",
+                "    prefix: /api/booking/\n",
+                "    audience: https://booking.example/api\n",
                 "    signIns: [citizen]\n",
                 "  - id: backend\n",
                 "    prefix: /api/backend/\n",
@@ -6254,7 +6254,11 @@ pub(crate) mod tests {
 
         // 1. Unadmitted sign-in kind keeps 403 session.refused (not acting-for.unsupported).
         let unadmitted = harness
-            .call("GET", "/check/api/staff-messaging/messages", &page_headers)
+            .call(
+                "GET",
+                "/check/api/staff-notifications/messages",
+                &page_headers,
+            )
             .await;
         assert_eq!(unadmitted.status, StatusCode::FORBIDDEN);
         assert_eq!(unadmitted.code(), "session.refused");
@@ -6262,7 +6266,7 @@ pub(crate) mod tests {
 
         // 2. Unsupported modules refuse without triggering an issuer refresh on a due token.
         harness.clock.advance(Duration::from_secs(6));
-        for target in ["/check/api/scheduling/slots", "/check/api/backend/items"] {
+        for target in ["/check/api/booking/slots", "/check/api/backend/items"] {
             let refused = harness.call("GET", target, &page_headers).await;
             assert_eq!(refused.status, StatusCode::FORBIDDEN, "{target}");
             assert_eq!(
@@ -6310,7 +6314,7 @@ pub(crate) mod tests {
         let missing = harness
             .call(
                 "GET",
-                "/check/api/scheduling/slots",
+                "/check/api/booking/slots",
                 &[
                     ("cookie", grantless_cookie.as_str()),
                     ("registry-client", "page"),

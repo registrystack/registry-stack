@@ -92,7 +92,7 @@ A `Report` holds every diagnostic of one read, sorted by position.
 envelope:
 
 ```json
-{"severity": "error", "code": "config.expected-integer", "artifact": "MessagingRuntimeConfig",
+{"severity": "error", "code": "config.expected-integer", "artifact": "NotificationsRuntimeConfig",
  "path": "/audit/retentionDays", "message": "expected a whole number of days from 1 to 36500; quoted values are text",
  "suggestedAction": "Remove the quotes.", "source": {"file": "runtime.yaml", "line": 6, "column": 18}}
 ```

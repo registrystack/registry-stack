@@ -12,6 +12,7 @@ use registry_platform_httputil::select::DestinationSelectionError;
 use super::super::{CapturedBinding, HookDestination, SharedUrlDestination};
 use super::*;
 
+// Retain the original binding schema and endpoint bytes to check stored digests.
 const SCHEDULING_BINDING_SCHEMA: &str = "registry.scheduling-hook-destinations/v1";
 const MAXIMUM_PAYLOAD_BYTES: usize = 16 * 1024;
 

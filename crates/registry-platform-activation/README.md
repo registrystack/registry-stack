@@ -19,12 +19,12 @@ after a lost commit acknowledgement. A product supplies a small, trusted
 Products retain their package model, migration SQL and destructive-migration
 guards, lock order, audit vocabulary, and semantic activation work. Those
 steps run in the product's one activation transaction around these primitives.
-The shared crate does not interpret a Casework policy, a Scheduling policy, a
-Messaging package, or any product authorization rule.
+The shared crate does not interpret a Casework policy, a Booking policy, a
+Notifications package, or any product authorization rule.
 
 Every plan and every split-role apply asks `stray_authority` which statements
 would take the runtime role's stray authority away, and refuses while it
-answers any, so the two give one answer. Scheduling words that
+answers any, so the two give one answer. Booking words that
 refusal itself, so it calls `default_trigger_grant` in both places
 instead. After that check, a split-role apply performs its product migrations
 and hooks, calls `grant_runtime_role`, then observes the effective

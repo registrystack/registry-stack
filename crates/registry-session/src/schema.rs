@@ -629,8 +629,7 @@ mod tests {
     #[test]
     fn hosted_schema_accepts_service_only_modules_for_public_functions() {
         let schema = validator();
-        let mut runtime =
-            as_json(&crate::config::functions_tests::hosted_public_scheduling_runtime());
+        let mut runtime = as_json(&crate::config::functions_tests::hosted_public_booking_runtime());
         assert!(schema.is_valid(&runtime));
         runtime["functions"]["entries"]["renew"]["callers"] =
             json!({"page": {"signIns": ["citizen"]}});

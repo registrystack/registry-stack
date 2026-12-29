@@ -830,7 +830,7 @@ mod recorder_tests {
 
     #[test]
     fn record_counts_the_right_series() {
-        let recorder = RefusalRecorder::new("scheduling").unwrap();
+        let recorder = RefusalRecorder::new("booking").unwrap();
         let _ = recorder.record(FailedCheck::Scope);
         let _ = recorder.record(FailedCheck::Scope);
         let _ = recorder.record(FailedCheck::TokenSignature);

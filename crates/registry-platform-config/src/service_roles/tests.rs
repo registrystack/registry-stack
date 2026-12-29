@@ -74,7 +74,7 @@ fn validates_profiles_for_supplied_products_and_requires_facts_for_assigned_role
     let document = decode_role_document(
         "service.yaml",
         format!(
-            "{HEADER}roles:\n  reader:\n    actorKind: human\n    accessProfiles:\n      breg: [read]\n  publisher:\n    actorKind: human\n    accessProfiles:\n      messaging: [publish]\n"
+            "{HEADER}roles:\n  reader:\n    actorKind: human\n    accessProfiles:\n      breg: [read]\n  publisher:\n    actorKind: human\n    accessProfiles:\n      notifications: [publish]\n"
         )
         .as_bytes(),
     )
@@ -90,7 +90,10 @@ fn validates_profiles_for_supplied_products_and_requires_facts_for_assigned_role
         panic!("expected exactly one diagnostic: {report}");
     };
     assert_eq!(diagnostic.code, "identity.deployment.unknown-product");
-    assert_eq!(diagnostic.path, "/roles/publisher/accessProfiles/messaging");
+    assert_eq!(
+        diagnostic.path,
+        "/roles/publisher/accessProfiles/notifications"
+    );
     assert_eq!(diagnostic.source.as_ref().unwrap().line, Some(11));
 
     let report = document
@@ -134,7 +137,7 @@ fn an_unassigned_role_requires_a_known_product_or_supplied_facts() {
         )
     };
     let assigned = BTreeSet::new();
-    let known = authored("messaging");
+    let known = authored("notifications");
     decode_role_document("service.yaml", known.as_bytes())
         .unwrap()
         .validate_references(&assigned, |_, _| None)
