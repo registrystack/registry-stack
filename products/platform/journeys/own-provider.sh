@@ -796,7 +796,7 @@ product_specs = {
         "scopes": ["booking:read"],
         "clients": [
             {
-                "id": "booking-booking-agent",
+                "id": "booking-agent",
                 "scopes": ["booking:read"],
                 "claims": {"registry_actor_kind": "service"},
             }
@@ -1010,7 +1010,7 @@ recipe() {
 		CALL_METHOD=POST CALL_PATH=/v1/messages
 		;;
 	booking)
-		TOOL=bookingctl CLIENT=booking-booking-agent AUDIENCE=urn:example:booking SCOPE=booking:read
+		TOOL=bookingctl CLIENT=booking-agent AUDIENCE=urn:example:booking SCOPE=booking:read
 		CALL_PATH=/v1/locations CLAIMS=registry_actor_kind
 		;;
 	documents)
