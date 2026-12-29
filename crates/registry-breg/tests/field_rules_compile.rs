@@ -4,7 +4,7 @@
 //! JSON Schema tests for conditional field rules (`requiredWhen` /
 //! `allowedWhen`, issue #3523).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use registry_breg::compiler::{compile_project, compile_project_with_assets, CompileProfile};
 use registry_breg::contract::{parse_project_json, ModuleAssetSource};
@@ -1639,4 +1639,90 @@ fn the_report_names_a_rule_that_an_empty_field_triggers() {
     assert_eq!(rules.len(), 1, "{rules:?}");
     assert_eq!(rules[0]["id"], "spouse-name.required-when");
     assert_eq!(rules[0]["reason"], "controlling-field-not-an-input");
+}
+
+/// The register enforces an `int-range` when it stores the value. The author
+/// needs the range to build a form. A caller may not read the field, so no
+/// served document states it.
+#[test]
+fn only_the_authors_report_states_the_stored_range_of_an_input() {
+    let project = |set: Value| {
+        let mut project = base_person_project();
+        let person = &mut project["recordTypes"]["person"];
+        for id in ["age", "siblings"] {
+            person["fields"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!({ "id": id, "type": "int64", "classification": "internal" }));
+        }
+        person["constraints"] = json!([
+            { "id": "age-range", "type": "int-range", "field": "age", "minimum": 0, "maximum": 7131 },
+            { "id": "siblings-range", "type": "int-range", "field": "siblings", "minimum": 3 }
+        ]);
+        let mut inputs: Value = serde_json::from_str(REGISTER_INPUTS).unwrap();
+        inputs
+            .as_array_mut()
+            .unwrap()
+            .retain(|input| input["id"] == "jurisdiction");
+        let mapped = set.to_string();
+        for id in ["years", "count"].iter().filter(|id| mapped.contains(*id)) {
+            inputs
+                .as_array_mut()
+                .unwrap()
+                .push(json!({ "id": id, "type": "int64", "classification": "internal" }));
+        }
+        project["actions"]["register"] = json!({
+            "execution": { "mode": "immediate" },
+            "inputs": inputs,
+            "plan": { "type": "fixed", "effects": [create(set)] }
+        });
+        project["accessProfiles"]["registrar"]["permissions"]["actions"] = json!([{
+            "action": "register",
+            "operations": ["invoke"],
+            "targets": [{
+                "recordType": "person",
+                "rowBoundaries": [{ "field": "jurisdiction", "claim": "jurisdiction", "operator": "equals" }]
+            }]
+        }]);
+        compile_value(&project).expect("the Action compiles")
+    };
+    let ranges = |registry: &CompiledRegistry| {
+        let model = registry_breg::artifacts::inspect_registry(registry);
+        model["actions"][0]["inputs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|input| {
+                (
+                    input["id"].as_str().unwrap().to_owned(),
+                    input["storedRange"].clone(),
+                )
+            })
+            .collect::<BTreeMap<_, _>>()
+    };
+    let separate = project(json!({
+        "age": { "fromInput": "years" }, "siblings": { "fromInput": "count" }
+    }));
+    let found = ranges(&separate);
+    assert_eq!(found["years"], json!({ "minimum": 0, "maximum": 7131 }));
+    assert_eq!(found["count"], json!({ "minimum": 3 }));
+    assert_eq!(found["jurisdiction"], Value::Null);
+    let shared = ranges(&project(json!({
+        "age": { "fromInput": "years" }, "siblings": { "fromInput": "years" }
+    })));
+    assert_eq!(shared["years"], json!({ "minimum": 3, "maximum": 7131 }));
+
+    // No document that a caller can receive repeats it.
+    for served in [
+        json_artifact(&separate, "generated/openapi.json"),
+        json_artifact(&separate, "generated/action-contracts.json"),
+        json_artifact(
+            &separate,
+            "generated/action-schemas/register.invoke.input.schema.json",
+        ),
+    ] {
+        let served = served.to_string();
+        assert!(served.contains("years"));
+        assert!(!served.contains("storedRange") && !served.contains("7131"));
+    }
 }
