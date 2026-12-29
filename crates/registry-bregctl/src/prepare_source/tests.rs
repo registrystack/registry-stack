@@ -310,11 +310,13 @@ fn conflicting_existing_claim_shapes_are_refused_before_preparing_authority() {
         let mut selected = args(scratch.path());
         selected.apply = true;
         row_scope(&mut selected, "label", "existing_row", &json!("allowed"));
-        assert!(prepare(&selected, &files)
-            .err()
-            .unwrap()
-            .to_string()
-            .contains("different value shapes"));
+        let refusal = prepare(&selected, &files).err().unwrap().to_string();
+        assert!(
+            refusal.starts_with(
+                "The selected source authority does not compile. breg.access.claim-shape-conflict at /accessProfiles: claim `existing_row` is expected in different value shapes"
+            ),
+            "{refusal}"
+        );
         assert_eq!(fs::read_dir(scratch.path()).unwrap().count(), 1);
     }
 }
