@@ -34,7 +34,8 @@ pub const MAXIMUM_DOCUMENT_BYTES: usize = 1024 * 1024;
 pub const MAXIMUM_DIAGNOSTICS_PER_FILE: usize = 100;
 
 /// How often one document is decoded at most. Each refused value takes one
-/// pass, and one more for each mapping that cannot do without it.
+/// pass, and one more for each mapping that cannot do without it. Decoding
+/// stops earlier once it has found more problems than a report shows.
 const MAXIMUM_DECODE_PASSES: usize = 4 * MAXIMUM_DIAGNOSTICS_PER_FILE;
 
 const BYTE_ORDER_MARK: char = '\u{feff}';
@@ -380,15 +381,23 @@ impl Document {
             place,
             &ctx,
         );
+        let mut stopped = true;
         for _ in 0..MAXIMUM_DECODE_PASSES {
             let error = match T::deserialize(de.clone()) {
                 Ok(value) if ctx.is_clean() && unrepresentable.is_empty() && found.is_empty() => {
                     return Ok(value)
                 }
-                Ok(_) => break,
+                Ok(_) => {
+                    stopped = false;
+                    break;
+                }
                 Err(error) => error.into_refusal(node, pointer, &ctx),
             };
             if !unrepresentable.is_empty() || !ctx.refuse(error, pointer) {
+                stopped = false;
+                break;
+            }
+            if ctx.found() > MAXIMUM_DIAGNOSTICS_PER_FILE {
                 break;
             }
         }
@@ -404,11 +413,13 @@ impl Document {
             }
             return Err(self.report(unrepresentable));
         }
+        let mut problems = ctx.into_problems();
+        problems.stopped = stopped;
         found.extend(self.warnings.iter().cloned());
         Err(report(
             &self.file,
             Some(self.envelope.kind.as_str()),
-            ctx.into_problems(),
+            problems,
             found,
         ))
     }
@@ -547,6 +558,7 @@ fn report(
     problems: Problems,
     additional: Vec<Diagnostic>,
 ) -> Report {
+    let stopped = problems.stopped;
     let (kept, counted, counted_an_error) = problems.into_parts();
     let mut diagnostics: Vec<Diagnostic> = kept
         .into_iter()
@@ -556,14 +568,15 @@ fn report(
     let mut report = Report::new(diagnostics);
     report.sort_by_position();
     let hidden = report.split_off(MAXIMUM_DIAGNOSTICS_PER_FILE);
-    if !hidden.is_empty() || counted > 0 {
-        let mut problem = Problem::error(
-            "config.too-many-problems",
-            "",
-            None,
-            messages::too_many_problems(hidden.len() + counted),
-        );
-        if !counted_an_error
+    if stopped || !hidden.is_empty() || counted > 0 {
+        let text = if stopped {
+            messages::stopped_looking()
+        } else {
+            messages::too_many_problems(hidden.len() + counted)
+        };
+        let mut problem = Problem::error("config.too-many-problems", "", None, text);
+        if !stopped
+            && !counted_an_error
             && hidden
                 .iter()
                 .all(|diagnostic| diagnostic.severity == Severity::Warning)

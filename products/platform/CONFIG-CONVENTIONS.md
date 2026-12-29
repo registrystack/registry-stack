@@ -858,14 +858,15 @@ before parsing; a syntax error, `yaml.too-deep`, and `yaml.multiple-documents`
 follow the problems found before them. Decoding reports every removed key,
 every unknown key, and every value it refuses, and a document with any of them
 yields no configuration. The reader sets a refused value aside and decodes the
-rest again until it finds nothing more. A problem that only follows from
+rest again until it finds nothing more, or more than one report shows. A problem that only follows from
 another one is not reported: a rule over a whole mapping or list is checked
 once every part of it decodes. An entry whose key is refused is left out with
 its value. Semantic checks run only on documents decoded
 without error and report all their findings. The reader reports at most 100
 diagnostics for one file, the first by position among those it found, then one
-`config.too-many-problems` diagnostic counting the others it found, so a
-damaged file cannot flood a terminal or a log.
+`config.too-many-problems` diagnostic. That one counts the others, or says that
+the file may have more when decoding stopped, so a damaged file cannot flood a
+terminal or a log.
 
 **CFG-DIAG-6 (MUST). Every refusal names its fix** in `suggestedAction`, as a
 sentence an operator can act on without reading the source. The shared reader

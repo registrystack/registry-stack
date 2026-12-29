@@ -65,7 +65,7 @@ pub const CODES: &[CodeInfo] = &[
     CodeInfo { code: "config.out-of-range", meaning: "a number is outside its bounds" },
     CodeInfo { code: "config.substitution", meaning: "a `${...}` expression cannot be filled: it is not well formed, its variable is unset or empty, `${NAME:?message}` refused, or the value holds a NUL byte (reported by a substitution hook)" },
     CodeInfo { code: "config.substitution-not-allowed", meaning: "a `${...}` expression is written where substitution is not allowed, or an envelope member was substituted" },
-    CodeInfo { code: "config.too-many-problems", meaning: "the file has more problems than the reader shows; this last diagnostic counts the rest" },
+    CodeInfo { code: "config.too-many-problems", meaning: "the file has, or may have, more problems than the reader shows; this last diagnostic counts the rest or says that the reader stopped" },
 ];
 
 /// A problem found while reading, before the file name and artifact are
@@ -170,6 +170,9 @@ pub(crate) struct Problems {
     /// a later stage asks about a problem it cannot see (see
     /// [`Problems::reported_at`]).
     counted_at: Vec<&'static str>,
+    /// Whether decoding ended before it had looked at the whole document, so
+    /// that nobody knows how many problems are missing here.
+    pub stopped: bool,
 }
 
 impl Problems {
@@ -256,6 +259,11 @@ impl Problems {
 
     pub fn is_empty(&self) -> bool {
         self.kept.is_empty()
+    }
+
+    /// How many problems were found, kept or counted.
+    pub fn found(&self) -> usize {
+        self.kept.len() + self.counted
     }
 
     /// Whether a problem was found at one of the envelope's members
@@ -530,6 +538,14 @@ pub(crate) fn too_many_problems(hidden: usize) -> Text {
     };
     text(
         message,
+        "Fix the problems shown, then check the file again.",
+    )
+}
+
+/// Decoding stopped before it had looked at the whole document.
+pub(crate) fn stopped_looking() -> Text {
+    text(
+        "this file may have more problems than are shown",
         "Fix the problems shown, then check the file again.",
     )
 }
