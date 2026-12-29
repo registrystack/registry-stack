@@ -229,7 +229,7 @@ class ClientRegistryTest(unittest.TestCase):
                     (self.module.stack_python_namespaces, "document_generation"),
                 ):
                     names = set(reader(version))
-                    self.assertTrue({send, reserve} <= names)
+                    self.assertLessEqual({send, reserve}, names)
                     self.assertEqual(names & {"render", "documentGeneration", "document_generation"}, set())
                     self.assertEqual(set(reader(version, include_render=True)) - names,
                                      {"render" if document == "render" else namespace})
