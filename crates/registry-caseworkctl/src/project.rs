@@ -183,6 +183,15 @@ expect:
 "#;
 
 pub(super) fn init(project: &Path, template: &str) -> Result<Value> {
+    init_with_deadline(project, template, None)
+}
+
+/// Create a project, with the working-day deadline that its author chose.
+pub(super) fn init_with_deadline(
+    project: &Path,
+    template: &str,
+    deadline: Option<&crate::deadline::Deadline>,
+) -> Result<Value> {
     if !crate::templates::TEMPLATE_NAMES.contains(&template) {
         bail!("unknown template; use caseworkctl init --help to list available templates");
     }
@@ -223,6 +232,9 @@ pub(super) fn init(project: &Path, template: &str) -> Result<Value> {
             STANDALONE_YAML
         },
     )?;
+    if let Some(deadline) = deadline {
+        deadline.write(stage.path())?;
+    }
     if canonical_review {
         fs::create_dir_all(stage.path().join("schemas"))?;
         fs::write(
@@ -308,9 +320,16 @@ pub(super) fn init(project: &Path, template: &str) -> Result<Value> {
     // The logical HTTPS issuer matches the standalone requester binding.
     write_development_plan(stage.path(), "https://identity.casework.example.test")?;
     fs::rename(stage.path(), project)?;
-    Ok(
-        json!({"ok":true,"command":"init","created":project,"template":template,"next":if canonical_review { "Run caseworkctl check, then pair the BReg provider and configure source transport. Run rstack dev start with the generated dev.yaml." } else { "Run caseworkctl check, test and types. Run rstack dev start with the generated dev.yaml." }}),
-    )
+    let mut next = if canonical_review {
+        "Run caseworkctl check, then pair the BReg provider and configure source transport. Run rstack dev start with the generated dev.yaml."
+    } else {
+        "Run caseworkctl check, test and types. Run rstack dev start with the generated dev.yaml."
+    }
+    .to_owned();
+    if deadline.is_some() {
+        next = format!("{next} {}", crate::deadline::NEXT);
+    }
+    Ok(json!({"ok":true,"command":"init","created":project,"template":template,"next":next}))
 }
 
 /// Write the files that run this project alone, for the people and the
