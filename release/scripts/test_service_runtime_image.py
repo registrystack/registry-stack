@@ -178,7 +178,7 @@ class ServiceRuntimeImageTests(unittest.TestCase):
             "cmd = args[args.index(wanted)+1:]\n"
             "if cmd == ['--version']:\n"
             f"    print('{self.name} {VERSION}')\n"
-            "elif cmd and cmd[0] in ['breg','casework','messaging','evidence']:\n"
+            "elif cmd and cmd[0] in ['breg','casework','notifications','evidence']:\n"
             "    print(cmd[0], file=sys.stderr)\n"
             "    sys.exit(1)\n"
             "elif cmd == ['/missing/service.yaml']:\n"

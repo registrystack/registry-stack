@@ -83,10 +83,11 @@ def rosters(
     if parsed >= MINT_RETIREMENT_VERSION:
         core.remove(f"mint-{tag}-{ASSET}")
     additional = release_roster.additional_platform_builds(parsed, nightly=nightly_tag is not None)
+    booking = release_roster.release_name(parsed, "scheduling")
     additional_core = [
         f"{binary}-{tag}-{ASSET}"
         for _, binary in additional
-        if binary != "scheduling"
+        if binary != booking
     ]
     rstack = (
         [f"rstack-{tag}-{ASSET}"]
@@ -120,9 +121,9 @@ def rosters(
         ]
     scheduling = []
     if parsed >= SCHEDULINGCTL_MINIMUM_VERSION:
-        scheduling = [f"schedulingctl-{tag}-{ASSET}"]
-        if ("registry-scheduling", "scheduling") in additional:
-            scheduling.insert(0, f"scheduling-{tag}-{ASSET}")
+        scheduling = [f"{booking}ctl-{tag}-{ASSET}"]
+        if (f"registry-{booking}", booking) in additional:
+            scheduling.insert(0, f"{booking}-{tag}-{ASSET}")
     if parsed >= MACOS_FIPS_ARCHIVE_MINIMUM_VERSION:
         core = [name if name.startswith("registry-manifest-") else f"{name}.tar.gz" for name in core]
         breg = [f"{name}.tar.gz" for name in breg]
@@ -140,7 +141,7 @@ def rosters(
         "breg": breg,
         "bregctl": bregctl,
         "casework": casework,
-        "scheduling": scheduling,
+        booking: scheduling,
     }
 
 
@@ -284,6 +285,7 @@ def merge(
     if output.exists() or output.is_symlink():
         raise ShardError(f"output already exists: {output}")
 
+    booking = release_roster.release_name(release_roster.parse_version(version), "scheduling")
     inputs = {
         "core": validate_shard(
             "core",
@@ -328,14 +330,14 @@ def merge(
             nightly_tag=nightly_tag,
         )
     if scheduling is None:
-        if shard_rosters["scheduling"]:
-            raise ShardError("scheduling shard is required from version 0.36.0")
-        inputs["scheduling"] = {}
+        if shard_rosters[booking]:
+            raise ShardError(f"{booking} shard is required from version 0.36.0")
+        inputs[booking] = {}
     else:
-        inputs["scheduling"] = validate_shard(
-            "scheduling",
+        inputs[booking] = validate_shard(
+            booking,
             scheduling,
-            shard_rosters["scheduling"],
+            shard_rosters[booking],
             purpose=purpose,
             version=version,
             source_sha=source_sha,
@@ -346,14 +348,14 @@ def merge(
         | inputs["breg"]
         | inputs["bregctl"]
         | inputs["casework"]
-        | inputs["scheduling"]
+        | inputs[booking]
     )
     final_roster = [
         *shard_rosters["core"],
         *shard_rosters["breg"],
         *shard_rosters["bregctl"],
         *shard_rosters["casework"],
-        *shard_rosters["scheduling"],
+        *shard_rosters[booking],
     ]
 
     output.parent.mkdir(parents=True, exist_ok=True)
@@ -386,7 +388,7 @@ def main() -> int:
     parser.add_argument("--breg", required=True, type=Path)
     parser.add_argument("--bregctl", required=True, type=Path)
     parser.add_argument("--casework", type=Path)
-    parser.add_argument("--scheduling", type=Path)
+    parser.add_argument("--booking", "--scheduling", dest="scheduling", type=Path)
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument(
         "--exclude-unit", action="append", choices=("discovery",), default=[]

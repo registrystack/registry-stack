@@ -201,7 +201,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        group: ${{ inputs.unit == 'discovery' && fromJSON('["discovery"]') || fromJSON('["core","breg","casework","scheduling","messaging"]') }}
+        group: ${{ inputs.unit == 'discovery' && fromJSON('["discovery"]') || fromJSON('["core","breg","casework","booking","notifications"]') }}
     steps:
       - name: Checkout exact dispatched source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -301,19 +301,19 @@ jobs:
           name: release-rehearsal-binaries-casework-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: binary-shards/casework
 
-      - name: Download canonical Linux Scheduling binary shard
+      - name: Download canonical Linux Booking binary shard
         if: ${{ inputs.unit == 'stack' }}
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: release-rehearsal-binaries-scheduling-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
-          path: binary-shards/scheduling
+          name: release-rehearsal-binaries-booking-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: binary-shards/booking
 
-      - name: Download canonical Linux Messaging binary shard
+      - name: Download canonical Linux Notifications binary shard
         if: ${{ inputs.unit == 'stack' }}
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: release-rehearsal-binaries-messaging-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
-          path: binary-shards/messaging
+          name: release-rehearsal-binaries-notifications-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: binary-shards/notifications
 
       - name: Download canonical Discovery binary shard
         if: ${{ inputs.unit == 'discovery' }}
@@ -366,8 +366,8 @@ jobs:
             --core binary-shards/core \
             --breg binary-shards/breg \
             --casework binary-shards/casework \
-            --scheduling binary-shards/scheduling \
-            --messaging binary-shards/messaging \
+            --booking binary-shards/booking \
+            --notifications binary-shards/notifications \
             --output dist \
             --builder-image "${RELEASE_BUILDER_IMAGE}"
           test "$("dist/bin/breg-v${REHEARSAL_VERSION}-linux-amd64" --version)" = \
@@ -382,11 +382,11 @@ jobs:
             test "$("dist/bin/discoveryctl-v${REHEARSAL_VERSION}-linux-amd64" --version)" = \
               "discoveryctl ${REHEARSAL_VERSION}"
           fi
-          scheduling_binary_in_release="$(python3 release/scripts/release_roster.py \
+          booking_binary_in_release="$(python3 release/scripts/release_roster.py \
             scheduling-binary-in-release "${REHEARSAL_VERSION}")"
-          if [[ "${scheduling_binary_in_release}" == true ]]; then
-            test "$("dist/bin/scheduling-v${REHEARSAL_VERSION}-linux-amd64" --version)" = \
-              "scheduling ${REHEARSAL_VERSION}"
+          if [[ "${booking_binary_in_release}" == true ]]; then
+            test "$("dist/bin/booking-v${REHEARSAL_VERSION}-linux-amd64" --version)" = \
+              "booking ${REHEARSAL_VERSION}"
           fi
           breg_services_in_release="$(python3 release/scripts/release_roster.py \
             breg-services-in-release "${REHEARSAL_VERSION}")"
@@ -405,26 +405,26 @@ jobs:
               "caseworkctl ${REHEARSAL_VERSION}"
           fi
           if (( release_major > 0 || release_minor >= 33 )); then
-            test "$(dist/image-bin/scheduling --version)" = \
-              "scheduling ${REHEARSAL_VERSION}"
+            test "$(dist/image-bin/booking --version)" = \
+              "booking ${REHEARSAL_VERSION}"
           fi
           if (( release_major > 0 || release_minor >= 36 )); then
-            test "$("dist/bin/schedulingctl-v${REHEARSAL_VERSION}-linux-amd64" --version)" = \
-              "schedulingctl ${REHEARSAL_VERSION}"
-            for operator_tool in bregctl caseworkctl schedulingctl; do
+            test "$("dist/bin/bookingctl-v${REHEARSAL_VERSION}-linux-amd64" --version)" = \
+              "bookingctl ${REHEARSAL_VERSION}"
+            for operator_tool in bregctl caseworkctl bookingctl; do
               test "$("dist/image-bin/${operator_tool}" --version)" = \
                 "${operator_tool} ${REHEARSAL_VERSION}"
             done
           fi
-          messaging_in_release="$(python3 release/scripts/release_roster.py \
+          notifications_in_release="$(python3 release/scripts/release_roster.py \
             messaging-in-release "${REHEARSAL_VERSION}")"
-          if [[ "${messaging_in_release}" == true ]]; then
-            test "$("dist/bin/messaging-v${REHEARSAL_VERSION}-linux-amd64" --version)" = \
-              "messaging ${REHEARSAL_VERSION}"
-            test "$("dist/bin/messagingctl-v${REHEARSAL_VERSION}-linux-amd64" --version)" = \
-              "messagingctl ${REHEARSAL_VERSION}"
-            test "$(dist/image-bin/messagingctl --version)" = \
-              "messagingctl ${REHEARSAL_VERSION}"
+          if [[ "${notifications_in_release}" == true ]]; then
+            test "$("dist/bin/notifications-v${REHEARSAL_VERSION}-linux-amd64" --version)" = \
+              "notifications ${REHEARSAL_VERSION}"
+            test "$("dist/bin/notificationsctl-v${REHEARSAL_VERSION}-linux-amd64" --version)" = \
+              "notificationsctl ${REHEARSAL_VERSION}"
+            test "$(dist/image-bin/notificationsctl --version)" = \
+              "notificationsctl ${REHEARSAL_VERSION}"
           fi
           session_image_in_release="$(python3 release/scripts/release_roster.py \
             session-image-in-release "${REHEARSAL_VERSION}")"
@@ -484,21 +484,21 @@ jobs:
           render_in_release="$(python3 release/scripts/release_roster.py \
             render-in-release "${REHEARSAL_VERSION}")"
           if [[ "${render_in_release}" == true ]]; then
-            render_binary="${GITHUB_WORKSPACE}/dist/bin/registry-render-v${REHEARSAL_VERSION}-linux-amd64"
-            typst_pin="$(sed -n 's/^pub const TYPST_PIN: &str = "\([^" ]*\)";$/\1/p' crates/registry-render/src/lib.rs)"
+            render_binary="${GITHUB_WORKSPACE}/dist/bin/registry-document-generation-v${REHEARSAL_VERSION}-linux-amd64"
+            typst_pin="$(sed -n 's/^pub const TYPST_PIN: &str = "\([^" ]*\)";$/\1/p' crates/registry-document-generation/src/lib.rs)"
             test -n "${typst_pin}"
-            expected_render_version="registry-render ${REHEARSAL_VERSION} (typst ${typst_pin})"
+            expected_render_version="registry-document-generation ${REHEARSAL_VERSION} (typst ${typst_pin})"
             test "$("${render_binary}" --version)" = "${expected_render_version}"
-            test "$(dist/image-bin/registry-render --version)" = "${expected_render_version}"
-            render_project="${RUNNER_TEMP}/release-render-project"
-            render_package="${RUNNER_TEMP}/release-render-package"
+            test "$(dist/image-bin/registry-document-generation --version)" = "${expected_render_version}"
+            render_project="${RUNNER_TEMP}/release-document-generation-project"
+            render_package="${RUNNER_TEMP}/release-document-generation-package"
             "${render_binary}" init "${render_project}"
             "${render_binary}" check --bundle "${render_project}"
             "${render_binary}" package --bundle "${render_project}" --output "${render_package}"
             "${render_binary}" compile --bundle "${render_package}" --type letter \
               --data "${render_project}/fixtures/data.json" --issued-at 2026-01-01T00:00:00Z \
-              --strict --output "${RUNNER_TEMP}/release-render-letter.pdf"
-            test -s "${RUNNER_TEMP}/release-render-letter.pdf"
+              --strict --output "${RUNNER_TEMP}/release-document-generation-letter.pdf"
+            test -s "${RUNNER_TEMP}/release-document-generation-letter.pdf"
           fi
           oid4vci_image_in_release="$(python3 release/scripts/release_roster.py \
             evidence-oid4vci-image-in-release "${REHEARSAL_VERSION}")"
@@ -755,8 +755,8 @@ jobs:
             crates/registry-evidence-client-node/package-lock.json
             crates/registry-breg-client-node/package-lock.json
             crates/registry-casework-client-node/package-lock.json
-            crates/registry-messaging-client-node/package-lock.json
-            crates/registry-scheduling-client-node/package-lock.json
+            crates/registry-notifications-client-node/package-lock.json
+            crates/registry-booking-client-node/package-lock.json
             crates/registry-stack-client-node/package-lock.json
 
       - name: Install exact Zig toolchain
@@ -783,15 +783,15 @@ jobs:
           if [[ "${unified_client}" -eq 1 ]]; then
             clients+=(breg casework)
           fi
-          messaging_in_release="$(python3 release/scripts/release_roster.py \
+          notifications_in_release="$(python3 release/scripts/release_roster.py \
             messaging-in-release "${CLIENT_VERSION}")"
-          if [[ "${messaging_in_release}" == true ]]; then
-            clients+=(messaging)
+          if [[ "${notifications_in_release}" == true ]]; then
+            clients+=(notifications)
           fi
-          scheduling_in_release="$(python3 release/scripts/release_roster.py \
+          booking_in_release="$(python3 release/scripts/release_roster.py \
             scheduling-client-in-release "${CLIENT_VERSION}")"
-          if [[ "${scheduling_in_release}" == true ]]; then
-            clients+=(scheduling)
+          if [[ "${booking_in_release}" == true ]]; then
+            clients+=(booking)
           fi
           for client in "${clients[@]}"; do
             client_dir="${GITHUB_WORKSPACE}/crates/registry-${client}-client-node"

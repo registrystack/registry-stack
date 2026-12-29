@@ -303,6 +303,15 @@ class MergeReleaseBinaryShardsTest(unittest.TestCase):
             (image_dir / "SHA256SUMS").read_text(encoding="utf-8"),
         )
 
+    def test_merge_selects_current_groups_and_payloads_together(self):
+        current, images = MODULE.rosters("0.63.0")
+        self.assertEqual(current["booking"], ["booking-v0.63.0-linux-amd64",
+                                              "bookingctl-v0.63.0-linux-amd64"])
+        self.assertEqual(current["notifications"], ["notifications-v0.63.0-linux-amd64",
+                                                    "notificationsctl-v0.63.0-linux-amd64"])
+        self.assertIn("registry-document-generation", dict(images))
+        self.assertFalse({"messaging", "scheduling", "registry-render"} & set(dict(images)))
+
     def test_cli_merges_nightly_shards_with_nightly_asset_names(self) -> None:
         rosters, _ = MODULE.rosters(VERSION, NIGHTLY_TAG)
         shards = {
@@ -774,7 +783,7 @@ class MergeReleaseBinaryShardsTest(unittest.TestCase):
             for version in ("0.35.0", "0.36.0", "1.0.0"):
                 with self.subTest(version=version):
                     rosters, images = MODULE.rosters(version)
-                    self.assertEqual([], rosters["messaging"])
+                    self.assertEqual([], rosters["notifications" if version == "1.0.0" else "messaging"])
                     self.assertNotIn("messaging", dict(images))
                     self.assertFalse(
                         any(
@@ -790,7 +799,7 @@ class MergeReleaseBinaryShardsTest(unittest.TestCase):
         self.messaging = None
         with self.assertRaisesRegex(
             MODULE.ShardError,
-            "messaging shard is required for a release that ships Messaging",
+            "messaging shard is required for this release",
         ):
             self.merge()
         self.assertFalse(self.output.exists())

@@ -175,16 +175,16 @@ class MonorepoSourceModelTest(unittest.TestCase):
                 self.assertNotEqual(0, result.returncode)
                 self.assertIn(name, result.stderr)
 
-    def test_requires_every_messaging_client_crate(self) -> None:
+    def test_requires_every_notifications_client_crate(self) -> None:
         for crate, name in (
-            ("registry-messaging-client", "registry-messaging client crate"),
+            ("registry-notifications-client", "registry-notifications client crate"),
             (
-                "registry-messaging-client-node",
-                "registry-messaging Node client binding",
+                "registry-notifications-client-node",
+                "registry-notifications Node client binding",
             ),
             (
-                "registry-messaging-client-py",
-                "registry-messaging Python client binding",
+                "registry-notifications-client-py",
+                "registry-notifications Python client binding",
             ),
         ):
             with self.subTest(crate=crate):
@@ -225,16 +225,16 @@ class MonorepoSourceModelTest(unittest.TestCase):
                 self.assertNotEqual(0, result.returncode)
                 self.assertIn(name, result.stderr)
 
-    def test_requires_every_scheduling_client_crate(self) -> None:
+    def test_requires_every_booking_client_crate(self) -> None:
         for crate, name in (
-            ("registry-scheduling-client", "registry-scheduling client crate"),
+            ("registry-booking-client", "registry-booking client crate"),
             (
-                "registry-scheduling-client-node",
-                "registry-scheduling Node client binding",
+                "registry-booking-client-node",
+                "registry-booking Node client binding",
             ),
             (
-                "registry-scheduling-client-py",
-                "registry-scheduling Python client binding",
+                "registry-booking-client-py",
+                "registry-booking Python client binding",
             ),
         ):
             with self.subTest(crate=crate):
@@ -248,14 +248,14 @@ class MonorepoSourceModelTest(unittest.TestCase):
 
     def test_requires_every_render_client_crate(self) -> None:
         for crate, name in (
-            ("registry-render-client", "registry-render client crate"),
+            ("registry-document-generation-client", "registry-document-generation client crate"),
             (
-                "registry-render-client-node",
-                "registry-render Node client binding",
+                "registry-document-generation-client-node",
+                "registry-document-generation Node client binding",
             ),
             (
-                "registry-render-client-py",
-                "registry-render Python client binding",
+                "registry-document-generation-client-py",
+                "registry-document-generation Python client binding",
             ),
         ):
             with self.subTest(crate=crate):
@@ -414,15 +414,15 @@ class MonorepoFixture:
             "crates/registry-casework-client",
             "crates/registry-casework-client-node",
             "crates/registry-casework-client-py",
-            "crates/registry-messaging-client",
-            "crates/registry-messaging-client-node",
-            "crates/registry-messaging-client-py",
-            "crates/registry-scheduling-client",
-            "crates/registry-scheduling-client-node",
-            "crates/registry-scheduling-client-py",
-            "crates/registry-render-client",
-            "crates/registry-render-client-node",
-            "crates/registry-render-client-py",
+            "crates/registry-notifications-client",
+            "crates/registry-notifications-client-node",
+            "crates/registry-notifications-client-py",
+            "crates/registry-booking-client",
+            "crates/registry-booking-client-node",
+            "crates/registry-booking-client-py",
+            "crates/registry-document-generation-client",
+            "crates/registry-document-generation-client-node",
+            "crates/registry-document-generation-client-py",
             "crates/registry-stack-client-node",
             "crates/registry-stack-client-py",
             "crates/registry-documents-core",

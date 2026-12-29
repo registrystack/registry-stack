@@ -34,14 +34,14 @@ while [[ "$#" -gt 0 ]]; do
 done
 
 usage() {
-  printf 'usage: %s [--include-casework] [--nightly-tag TAG] [--exclude-unit discovery] --group core|language-server|breg|bregctl|casework|scheduling|all --purpose candidate_input|review_only --source-sha SHA --version VERSION --output DIRECTORY\n' "$0" >&2
+  printf 'usage: %s [--include-casework] [--nightly-tag TAG] [--exclude-unit discovery] --group core|language-server|breg|bregctl|casework|booking|all --purpose candidate_input|review_only --source-sha SHA --version VERSION --output DIRECTORY\n' "$0" >&2
   exit 2
 }
 
 if [[ "${group}" != core && "${group}" != language-server &&
       "${group}" != breg &&
       "${group}" != bregctl && "${group}" != casework &&
-      "${group}" != scheduling && "${group}" != all ]]; then
+      "${group}" != booking && "${group}" != scheduling && "${group}" != all ]]; then
   usage
 fi
 if [[ "${purpose}" != candidate_input && "${purpose}" != review_only ]]; then
@@ -51,6 +51,11 @@ if [[ ! "${source_sha}" =~ ^[0-9a-f]{40}$ ]]; then
   usage
 fi
 if [[ ! "${version}" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+  usage
+fi
+names="$(python3 "${repo_root}/release/scripts/release_roster.py" product-names "${version}")"
+read -r booking _notifications _generation <<<"${names}"
+if [[ ("${group}" == booking || "${group}" == scheduling) && "${group}" != "${booking}" ]]; then
   usage
 fi
 if [[ "$(git -C "${repo_root}" rev-parse HEAD)" != "${source_sha}" ]]; then
@@ -129,9 +134,9 @@ if ((version_major > 0 || version_minor >= 30)) ||
   include_casework=1
 fi
 # Scheduling's operator tool is native from 0.36.0; its runtime joins at 0.44.0.
-include_schedulingctl=0
+include_bookingctl=0
 if ((version_major > 0 || version_minor >= 36)); then
-  include_schedulingctl=1
+  include_bookingctl=1
 fi
 include_rstack=0
 rstack_in_release="$(python3 "${script_dir}/release_roster.py" \
@@ -327,22 +332,22 @@ build_casework() {
   done
 }
 
-build_scheduling() {
-  if [[ "${include_schedulingctl}" -ne 1 ]]; then
+build_booking() {
+  if [[ "${include_bookingctl}" -ne 1 ]]; then
     return
   fi
-  if [[ "${additional_platform_builds}" == *"registry-scheduling scheduling"* ]]; then
+  if [[ "${additional_platform_builds}" == *"registry-${booking} ${booking}"* ]]; then
     "${cargo_bin}" build --release --locked \
-      -p registry-scheduling --bin scheduling --target "${target}"
-    stage scheduling "scheduling-${tag}-${asset}"
-    check_version "scheduling ${display_version}"
+      -p "registry-${booking}" --bin "${booking}" --target "${target}"
+    stage "${booking}" "${booking}-${tag}-${asset}"
+    check_version "${booking} ${display_version}"
   fi
   "${cargo_bin}" build --release --locked \
-    -p registry-schedulingctl --bin schedulingctl \
+    -p "registry-${booking}ctl" --bin "${booking}ctl" \
     --target "${target}"
 
-  stage schedulingctl "schedulingctl-${tag}-${asset}"
-  check_version "schedulingctl ${display_version}"
+  stage "${booking}ctl" "${booking}ctl-${tag}-${asset}"
+  check_version "${booking}ctl ${display_version}"
 }
 
 roster_flags=()
@@ -366,12 +371,12 @@ build_additional_platforms() {
   local package binary expected typst_pin
   [[ -n "${additional_platform_builds}" ]] || return 0
   while read -r package binary; do
-    [[ "${binary}" != scheduling ]] || continue
+    [[ "${binary}" != "${booking}" ]] || continue
     "${cargo_bin}" build --release --locked -p "${package}" --bin "${binary}" --target "${target}"
     stage "${binary}" "${binary}-${tag}-${asset}"
     expected="${binary} ${display_version}"
-    if [[ "${binary}" == registry-render ]]; then
-      typst_pin="$(sed -n 's/^pub const TYPST_PIN: &str = "\([^"]*\)";$/\1/p' "${repo_root}/crates/registry-render/src/lib.rs")"
+    if [[ "${binary}" == registry-document-generation || "${binary}" == registry-render ]]; then
+      typst_pin="$(sed -n 's/^pub const TYPST_PIN: &str = "\([^"]*\)";$/\1/p' "${repo_root}/crates/registry-document-generation/src/lib.rs")"
       test -n "${typst_pin}"
       expected+=" (typst ${typst_pin})"
     fi
@@ -396,15 +401,15 @@ fi
 if [[ "${group}" == casework || "${group}" == all ]]; then
   build_casework
 fi
-if [[ "${group}" == scheduling || "${group}" == all ]]; then
-  build_scheduling
+if [[ "${group}" == "${booking}" || "${group}" == all ]]; then
+  build_booking
 fi
 rm -rf -- "${temporary}/smoke"
 
 assets=()
 if [[ ("${group}" == core || "${group}" == all) && -n "${additional_platform_builds}" ]]; then
   while read -r package binary; do
-    [[ "${binary}" != scheduling ]] || continue
+    [[ "${binary}" != "${booking}" ]] || continue
     assets+=("${binary}-${tag}-${asset}")
   done <<<"${additional_platform_builds}"
 fi
@@ -436,11 +441,11 @@ fi
 if [[ ("${group}" == casework || "${group}" == all) && "${include_casework}" -eq 1 ]]; then
   assets+=("casework-${tag}-${asset}" "caseworkctl-${tag}-${asset}")
 fi
-if [[ ("${group}" == scheduling || "${group}" == all) && "${include_schedulingctl}" -eq 1 ]]; then
-  if [[ "${additional_platform_builds}" == *"registry-scheduling scheduling"* ]]; then
-    assets+=("scheduling-${tag}-${asset}")
+if [[ ("${group}" == "${booking}" || "${group}" == all) && "${include_bookingctl}" -eq 1 ]]; then
+  if [[ "${additional_platform_builds}" == *"registry-${booking} ${booking}"* ]]; then
+    assets+=("${booking}-${tag}-${asset}")
   fi
-  assets+=("schedulingctl-${tag}-${asset}")
+  assets+=("${booking}ctl-${tag}-${asset}")
 fi
 if [[ "${bundle_fips}" -eq 1 ]]; then
   for index in "${!assets[@]}"; do

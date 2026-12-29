@@ -41,8 +41,8 @@ while read -r package binary; do
 	cp "${CARGO_TARGET_DIR:-target}/${target}/release/${binary}" "${destination}"
 	chmod 0755 "${destination}"
 	expected="${binary} ${tag#v}"
-	if [[ "${binary}" == registry-render ]]; then
-		typst_pin="$(sed -n 's/^pub const TYPST_PIN: &str = "\([^"]*\)";$/\1/p' "${repo_root}/crates/registry-render/src/lib.rs")"
+	if [[ "${binary}" == registry-document-generation || "${binary}" == registry-render ]]; then
+		typst_pin="$(sed -n 's/^pub const TYPST_PIN: &str = "\([^"]*\)";$/\1/p' "${repo_root}/crates/registry-document-generation/src/lib.rs")"
 		test -n "${typst_pin}"
 		expected+=" (typst ${typst_pin})"
 	fi

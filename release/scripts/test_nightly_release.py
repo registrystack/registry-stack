@@ -22,6 +22,7 @@ from unittest.mock import patch
 
 SCRIPTS = Path(__file__).resolve().parent
 sys.path.insert(0, str(SCRIPTS))
+import additional_installers  # noqa: E402
 import nightly_release as nightly  # noqa: E402
 import release_candidate  # noqa: E402
 
@@ -254,6 +255,20 @@ class NightlyTest(unittest.TestCase):
         self.temporary = tempfile.TemporaryDirectory()
         self.addCleanup(self.temporary.cleanup)
         self.root = Path(self.temporary.name)
+        # The v0.39 synthetic release needs its own installer source. Build
+        # it from the shared transactional template, including its ctl-only
+        # arm64 toolset, without making the old product installable today.
+        source = self.root / "legacy-installer"
+        source.mkdir()
+        spec = (str(source), "SCHEDULING", ("scheduling", "schedulingctl"))
+        template = (nightly.ROOT / "crates/registry-casework/install.sh").read_text()
+        with patch.dict(additional_installers.TITLES, scheduling="Scheduling"), \
+                patch.dict(additional_installers.release_roster.ADDITIONAL_INSTALLERS, scheduling=spec):
+            historical = additional_installers.render("scheduling", template)
+        historical = historical.replace('arch_label="arm64"', 'arch_label="arm64"\n\tbinaries=(schedulingctl)')
+        (source / "install.sh").write_text(historical)
+        self.enterContext(patch.dict(nightly.INSTALLERS,
+                                     scheduling=(str(source), "SCHEDULING", ("schedulingctl",))))
         self.plan = self.root / "plan.json"
         self.record = {
             "schema_version": nightly.SCHEMA,
@@ -390,8 +405,8 @@ class NightlyTest(unittest.TestCase):
             version = (
                 f"{binary} {nightly.expected_binary_version(binary, tag[1:])}"
             )
-            if binary == "registry-render":
-                source = (nightly.ROOT / "crates/registry-render/src/lib.rs").read_text()
+            if binary in {"registry-render", "registry-document-generation"}:
+                source = (nightly.ROOT / "crates/registry-document-generation/src/lib.rs").read_text()
                 typst = re.search(r'pub const TYPST_PIN: &str = "([^"]+)";', source)[1]
                 version += f" (typst {typst})"
             asset.write_text(f"#!/bin/sh\nprintf '%s\\n' '{version}'\n")
@@ -647,14 +662,13 @@ class NightlyTest(unittest.TestCase):
                     released, f"documents-{tag}-linux-amd64" in roster["payloads"]
                 )
                 if released:
-                    profile = nightly.V2_8_ROSTER_PROFILE if base == "0.57.0" else nightly.V2_10_ROSTER_PROFILE
+                    profile = nightly.V2_8_ROSTER_PROFILE if base == "0.57.0" else nightly.V2_11_ROSTER_PROFILE
                     self.assertEqual(profile, roster["profile"])
 
     def test_retirement_keeps_earlier_nightlies_at_the_same_base_readable(self):
         tag = f"v0.63.0-nightly.20261225.{SHA}"
         earlier = nightly.frozen_roster(nightly.V2_8_ROSTER_PROFILE, tag)
-        current = nightly.current_roster("0.63.0", tag)
-        self.assertEqual(nightly.V2_10_ROSTER_PROFILE, current["profile"])
+        current = nightly.frozen_roster(nightly.V2_10_ROSTER_PROFILE, tag)
         self.assertEqual(earlier["images"], current["images"])
         self.assertEqual(set(earlier["installers"]), {"coordinator", *current["installers"]})
         self.assertNotIn("coordinator", current["installers"])
@@ -664,7 +678,7 @@ class NightlyTest(unittest.TestCase):
             for platform in ("linux-amd64", "linux-arm64", "macos-arm64.tar.gz")
         }
         self.assertEqual(set(earlier["payloads"]) - retired, set(current["payloads"]))
-        for roster in (earlier, current):
+        for roster in (earlier, current, nightly.current_roster("0.63.0", tag)):
             manifest = self.manifest_for_roster(roster, tag)
             path = self.root / "nightly.json"
             path.write_text(json.dumps(manifest))
@@ -1467,8 +1481,8 @@ cp "$source" "$destination"
                 self.assertNotIn(f"/blob/{tag}/release/VERIFY.md", result.stdout)
                 for binary in binaries:
                     expected = f"{binary} {nightly.expected_binary_version(binary, tag[1:])}"
-                    if binary == "registry-render":
-                        source = (nightly.ROOT / "crates/registry-render/src/lib.rs").read_text()
+                    if binary in {"registry-render", "registry-document-generation"}:
+                        source = (nightly.ROOT / "crates/registry-document-generation/src/lib.rs").read_text()
                         pin = re.search(r'pub const TYPST_PIN: &str = "([^"]+)";', source)[1]
                         expected += f" (typst {pin})"
                     self.assertEqual(

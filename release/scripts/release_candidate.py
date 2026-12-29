@@ -80,6 +80,8 @@ IMAGE_OPERATOR_TOOLS = {
     "casework": "caseworkctl",
     "scheduling": "schedulingctl",
     "messaging": "messagingctl",
+    "notifications": "notificationsctl",
+    "booking": "bookingctl",
     "coordinator": "coordinatorctl",
     "adapter": "adapterctl",
     "documents": "documentsctl",
@@ -160,7 +162,7 @@ SECURITY_EVIDENCE_REQUIRED_FILES = SECURITY_EVIDENCE_COMMON_REQUIRED_FILES | {
         | SERVICE_RUNTIME_IMAGE_NAMES
         | COMPACT_RUNTIME_IMAGE_NAMES
         | ADAPTER_RUNTIME_IMAGE_NAMES
-        | {"functions-host"}
+        | {"functions-host", "booking", "notifications", "registry-document-generation"}
         | DOCUMENTS_RUNTIME_IMAGE_NAMES
     )
     for directory, suffix in (
@@ -221,7 +223,7 @@ def _candidate_image_names(version: str) -> set[str]:
         image_names = image_names | DOCUMENTS_RUNTIME_IMAGE_NAMES
     if not release_roster.relay_in_release(parsed):
         image_names = image_names - {"relay"}
-    return image_names
+    return {release_roster.release_name(parsed, name) for name in image_names}
 
 
 def image_operator_tools(version: str) -> dict[str, str]:
@@ -543,20 +545,23 @@ def _release_payload_inventory(version: str, *, nightly: bool = False) -> dict[s
             inventory[f"caseworkctl-{tag}-{platform}"] = "binary"
         inventory[f"casework-{tag}-install.sh"] = "installer"
         inventory["casework-install.sh"] = "installer"
+    booking = release_roster.release_name(version_tuple, "scheduling")
+    notifications = release_roster.release_name(version_tuple, "messaging")
+    generation = release_roster.release_name(version_tuple, "registry-render")
     if version_tuple >= OPERATOR_TOOL_MINIMUM_VERSION:
         # Scheduling runtime binaries join after the existing operator tool.
         for platform in ("linux-amd64", "linux-arm64", "macos-arm64"):
-            inventory[f"schedulingctl-{tag}-{platform}"] = "binary"
+            inventory[f"{booking}ctl-{tag}-{platform}"] = "binary"
     if release_roster.scheduling_binary_in_release(version_tuple):
-        inventory[f"scheduling-{tag}-linux-amd64"] = "binary"
+        inventory[f"{booking}-{tag}-linux-amd64"] = "binary"
     if release_roster.scheduling_installer_in_release(version_tuple):
-        inventory[f"scheduling-{tag}-install.sh"] = "installer"
-        inventory["scheduling-install.sh"] = "installer"
+        inventory[f"{booking}-{tag}-install.sh"] = "installer"
+        inventory[f"{booking}-install.sh"] = "installer"
     if release_roster.messaging_in_release(version_tuple):
-        inventory[f"messaging-{tag}-linux-amd64"] = "binary"
-        inventory[f"messagingctl-{tag}-linux-amd64"] = "binary"
+        inventory[f"{notifications}-{tag}-linux-amd64"] = "binary"
+        inventory[f"{notifications}ctl-{tag}-linux-amd64"] = "binary"
     if release_roster.render_in_release(version_tuple):
-        inventory[f"registry-render-{tag}-linux-amd64"] = "binary"
+        inventory[f"{generation}-{tag}-linux-amd64"] = "binary"
     if release_roster.coordinator_in_release(version_tuple):
         inventory[f"coordinator-{tag}-linux-amd64"] = "binary"
         inventory[f"coordinatorctl-{tag}-linux-amd64"] = "binary"

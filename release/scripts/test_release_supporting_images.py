@@ -31,13 +31,13 @@ SUPPORTING_IMAGES = {
         "workdir": "/var/lib/registry-evidence-oid4vp",
         "command": 'CMD ["serve", "--runtime-config", "/etc/registry-evidence-oid4vp/runtime.yaml"]',
     },
-    "messaging": {
-        "workdir": "/var/lib/registry-messaging",
-        "command": 'CMD ["--runtime-config", "/etc/registry-messaging/runtime.yaml", "serve"]',
+    "notifications": {
+        "workdir": "/var/lib/registry-notifications",
+        "command": 'CMD ["--runtime-config", "/etc/registry-notifications/runtime.yaml", "serve"]',
     },
-    "registry-render": {
-        "workdir": "/var/lib/registry-render",
-        "command": 'CMD ["serve", "--runtime-config", "/etc/registry-render/runtime.yaml"]',
+    "registry-document-generation": {
+        "workdir": "/var/lib/registry-document-generation",
+        "command": 'CMD ["serve", "--runtime-config", "/etc/registry-document-generation/runtime.yaml"]',
     },
 }
 
@@ -48,21 +48,21 @@ class SupportingReleaseImageTests(unittest.TestCase):
             encoding="utf-8"
         )
 
-    def test_registry_render_image_keeps_packages_external_and_audit_writable(self) -> None:
-        dockerfile = self.dockerfile("registry-render")
+    def test_registry_document_generation_image_keeps_packages_external_and_audit_writable(self) -> None:
+        dockerfile = self.dockerfile("registry-document-generation")
         self.assertIn(
-            "install -m 0755 /workspace/image-bin/registry-render "
-            "/workspace/runtime-root/usr/local/bin/registry-render",
+            "install -m 0755 /workspace/image-bin/registry-document-generation "
+            "/workspace/runtime-root/usr/local/bin/registry-document-generation",
             dockerfile,
         )
-        self.assertIn("WORKDIR /var/lib/registry-render", dockerfile)
+        self.assertIn("WORKDIR /var/lib/registry-document-generation", dockerfile)
         self.assertIn(
-            "chmod 0700 /workspace/runtime-root/var/lib/registry-render/audit",
+            "chmod 0700 /workspace/runtime-root/var/lib/registry-document-generation/audit",
             dockerfile,
         )
         self.assertIn(
             'CMD ["serve", "--runtime-config", '
-            '"/etc/registry-render/runtime.yaml"]',
+            '"/etc/registry-document-generation/runtime.yaml"]',
             dockerfile,
         )
         self.assertNotIn("apt-get", dockerfile)
@@ -105,14 +105,14 @@ class SupportingReleaseImageTests(unittest.TestCase):
                 self.assertIn(contract["command"], dockerfile)
                 self.assertIn(f'ENTRYPOINT ["/usr/local/bin/{name}"]', dockerfile)
 
-    def test_messaging_image_requires_its_operator_tool(self) -> None:
-        dockerfile = self.dockerfile("messaging")
+    def test_notifications_image_requires_its_operator_tool(self) -> None:
+        dockerfile = self.dockerfile("notifications")
         self.assertIn(
-            "install -m 0755 /workspace/image-bin/messagingctl "
-            "/workspace/runtime-root/usr/local/bin/messagingctl",
+            "install -m 0755 /workspace/image-bin/notificationsctl "
+            "/workspace/runtime-root/usr/local/bin/notificationsctl",
             dockerfile,
         )
-        self.assertNotIn("if [ -e /workspace/image-bin/messagingctl ]", dockerfile)
+        self.assertNotIn("if [ -e /workspace/image-bin/notificationsctl ]", dockerfile)
 
     def test_retired_coordinator_has_no_build_inputs(self) -> None:
         self.assertFalse((ROOT / "release/docker/Dockerfile.coordinator").exists())
@@ -142,7 +142,9 @@ class SupportingReleaseImageTests(unittest.TestCase):
                 self.assertIn(f'"{name}"', collector)
                 self.assertIn(name, smoke.split("images=(", 1)[1].split(")", 1)[0])
                 self.assertIn(f'"{name}",', cleanup)
-                if name != "registry-session":
+                if name in {"notifications", "registry-document-generation"}:
+                    self.assertNotIn(f'"{name}-candidate",', cleanup)
+                elif name != "registry-session":
                     self.assertIn(f'"{name}-candidate",', cleanup)
 
 

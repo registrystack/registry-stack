@@ -93,22 +93,25 @@ def rosters(
         image_bins.append(("casework", casework[0]))
         if parsed >= OPERATOR_TOOL_VERSION:
             image_bins.append(("caseworkctl", casework[1]))
+    booking = release_roster.release_name(parsed, "scheduling")
+    notifications = release_roster.release_name(parsed, "messaging")
+    generation = release_roster.release_name(parsed, "registry-render")
     scheduling: list[str] = []
     if parsed >= (0, 33, 0):
-        scheduling = [f"scheduling-{tag}-linux-amd64"]
-        image_bins.append(("scheduling", scheduling[0]))
+        scheduling = [f"{booking}-{tag}-linux-amd64"]
+        image_bins.append((booking, scheduling[0]))
         if parsed >= OPERATOR_TOOL_VERSION:
-            scheduling.append(f"schedulingctl-{tag}-linux-amd64")
-            image_bins.append(("schedulingctl", scheduling[1]))
+            scheduling.append(f"{booking}ctl-{tag}-linux-amd64")
+            image_bins.append((f"{booking}ctl", scheduling[1]))
     messaging: list[str] = []
     if release_roster.messaging_in_release(parsed):
         messaging = [
-            f"messaging-{tag}-linux-amd64",
-            f"messagingctl-{tag}-linux-amd64",
+            f"{notifications}-{tag}-linux-amd64",
+            f"{notifications}ctl-{tag}-linux-amd64",
         ]
-        image_bins.append(("messaging", messaging[0]))
+        image_bins.append((notifications, messaging[0]))
         if parsed >= OPERATOR_TOOL_VERSION:
-            image_bins.append(("messagingctl", messaging[1]))
+            image_bins.append((f"{notifications}ctl", messaging[1]))
     common = [
         f"evidence-{tag}-linux-amd64",
         f"evidencectl-{tag}-linux-amd64",
@@ -135,7 +138,7 @@ def rosters(
     if nightly_tag is None and release_roster.evidence_oid4vp_in_release(parsed):
         common.append(f"evidence-oid4vp-{tag}-linux-amd64")
     if release_roster.render_in_release(parsed):
-        common.append(f"registry-render-{tag}-linux-amd64")
+        common.append(f"{generation}-{tag}-linux-amd64")
     if release_roster.coordinator_binaries_in_release(parsed):
         common.extend(
             [
@@ -185,7 +188,7 @@ def rosters(
         )
     if release_roster.render_in_release(parsed):
         image_bins.append(
-            ("registry-render", f"registry-render-{tag}-linux-amd64")
+            (generation, f"{generation}-{tag}-linux-amd64")
         )
     coordinator_image = (
         release_roster.coordinator_in_release(parsed)
@@ -210,8 +213,8 @@ def rosters(
         "core": core,
         "breg": breg,
         "casework": casework,
-        "scheduling": scheduling,
-        "messaging": messaging,
+        booking: scheduling,
+        notifications: messaging,
     }, image_bins
 
 
@@ -345,6 +348,8 @@ def merge(
     if output.exists() or output.is_symlink():
         raise ShardError(f"output already exists: {output}")
 
+    booking = release_roster.release_name(release_roster.parse_version(version), "scheduling")
+    notifications = release_roster.release_name(release_roster.parse_version(version), "messaging")
     inputs = {
         "core": validate_shard(
             "core", core, shard_rosters["core"], builder_image, version, source_sha,
@@ -370,30 +375,30 @@ def merge(
             nightly_tag,
         )
     if scheduling is None:
-        if shard_rosters["scheduling"]:
-            raise ShardError("scheduling shard is required from version 0.33.0")
-        inputs["scheduling"] = {}
+        if shard_rosters[booking]:
+            raise ShardError(f"{booking} shard is required from version 0.33.0")
+        inputs[booking] = {}
     else:
-        inputs["scheduling"] = validate_shard(
-            "scheduling",
+        inputs[booking] = validate_shard(
+            booking,
             scheduling,
-            shard_rosters["scheduling"],
+            shard_rosters[booking],
             builder_image,
             version,
             source_sha,
             nightly_tag,
         )
     if messaging is None:
-        if shard_rosters["messaging"]:
+        if shard_rosters[notifications]:
             raise ShardError(
-                "messaging shard is required for a release that ships Messaging"
+                f"{notifications} shard is required for this release"
             )
-        inputs["messaging"] = {}
+        inputs[notifications] = {}
     else:
-        inputs["messaging"] = validate_shard(
-            "messaging",
+        inputs[notifications] = validate_shard(
+            notifications,
             messaging,
-            shard_rosters["messaging"],
+            shard_rosters[notifications],
             builder_image,
             version,
             source_sha,
@@ -403,8 +408,8 @@ def merge(
         inputs["core"]
         | inputs["breg"]
         | inputs["casework"]
-        | inputs["scheduling"]
-        | inputs["messaging"]
+        | inputs[booking]
+        | inputs[notifications]
     )
     final_bin_roster: list[str] = []
     discovery_assets = [
@@ -416,11 +421,11 @@ def merge(
     final_bin_roster.extend(shard_rosters["casework"])
     # Scheduling's operator tool predates its standalone runtime binary.
     final_bin_roster.extend(
-        asset for asset in shard_rosters["scheduling"]
-        if asset.startswith("schedulingctl-")
+        asset for asset in shard_rosters[booking]
+        if asset.startswith(("bookingctl-", "schedulingctl-"))
         or release_roster.scheduling_binary_in_release(release_roster.parse_version(version))
     )
-    final_bin_roster.extend(shard_rosters["messaging"])
+    final_bin_roster.extend(shard_rosters[notifications])
     # The core shard carries the service runtime only to build its image.
     image_only = dict(image_roster).get("registry-service-runtime")
     final_bin_roster.extend(
@@ -466,8 +471,8 @@ def main() -> int:
     parser.add_argument("--core", required=True, type=Path)
     parser.add_argument("--breg", required=True, type=Path)
     parser.add_argument("--casework", type=Path)
-    parser.add_argument("--scheduling", type=Path)
-    parser.add_argument("--messaging", type=Path)
+    parser.add_argument("--booking", "--scheduling", dest="scheduling", type=Path)
+    parser.add_argument("--notifications", "--messaging", dest="messaging", type=Path)
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--builder-image", required=True)
     args = parser.parse_args()

@@ -184,7 +184,7 @@ def smoke(name, application, media_type, config, layers, version):
         result = run(*args)
         if result.returncode != 2 or "Usage:" not in result.stderr:
             raise ValueError(f"expected usage refusal for {args}")
-    for product in ("breg", "casework", "messaging", "evidence"):
+    for product in ("breg", "casework", "notifications", "evidence"):
         result = run(product, "--runtime-config", "/missing.yaml")
         if result.returncode != 1 or product not in result.stderr:
             raise ValueError(f"{product} failed missing-config smoke")

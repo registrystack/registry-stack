@@ -31,7 +31,7 @@ with Path(os.environ["CALLS"]).open("a") as log:
 output = Path(os.environ["CARGO_TARGET_DIR"]) / target / "release" / binary
 output.parent.mkdir(parents=True, exist_ok=True)
 version = os.environ["FAKE_VERSION"]
-suffix = " (typst " + os.environ["TYPST_PIN"] + ")" if binary == "registry-render" else ""
+suffix = " (typst " + os.environ["TYPST_PIN"] + ")" if binary in ("registry-render", "registry-document-generation") else ""
 output.write_text("#!/bin/sh\\nprintf '%s\\n' '" + binary + " " + version + suffix + "'\\n")
 output.chmod(0o755)
 """)
@@ -44,7 +44,7 @@ output.chmod(0o755)
             "FAKE_VERSION": "0.1.0" if wrong_version else version,
             "TYPST_PIN": re.search(
                 r'pub const TYPST_PIN: &str = "([^"]+)"',
-                (ROOT / "crates/registry-render/src/lib.rs").read_text(),
+                (ROOT / "crates/registry-document-generation/src/lib.rs").read_text(),
             )[1],
         }
         command = [
@@ -68,7 +68,7 @@ output.chmod(0o755)
         return result, output
 
     def test_every_binary_is_built_separately_and_smoked(self):
-        for version in ("0.44.0", "0.46.0"):
+        for version in ("0.44.0", "0.46.0", "0.63.0"):
             with self.subTest(version=version), tempfile.TemporaryDirectory() as temporary:
                 root = Path(temporary)
                 builds = release_roster.additional_platform_builds(
@@ -117,7 +117,7 @@ output.chmod(0o755)
         with tempfile.TemporaryDirectory() as temporary:
             result, _ = self.run_builder(Path(temporary), "0.44.0", wrong_version=True)
             self.assertNotEqual(0, result.returncode)
-            binary = release_roster.ADDITIONAL_PLATFORM_BUILDS[0][1]
+            binary = release_roster.additional_platform_builds((0, 44, 0))[0][1]
             self.assertIn(
                 f'{binary} reports "{binary} 0.1.0"; '
                 f'the release identity expects "{binary} 0.44.0"',

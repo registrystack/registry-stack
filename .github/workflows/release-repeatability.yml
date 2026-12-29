@@ -215,6 +215,11 @@ jobs:
               binary_names["registry-compact"] = "registry-compact"
           if release_roster.evidence_oid4vp_in_release(parsed_version):
               binary_names["evidence-oid4vp"] = "evidence-oid4vp"
+          binary_names = {
+              release_roster.release_name(parsed_version, artifact):
+                  release_roster.release_name(parsed_version, asset)
+              for artifact, asset in binary_names.items()
+          }
           for artifact, asset in sorted(binary_names.items()):
               if artifact in artifacts:
                   print(f"{asset}-{tag}-linux-amd64")

@@ -37,11 +37,11 @@ class NightlyWorkflowTest(unittest.TestCase):
         )
         self.assertEqual(
             self.jobs["linux"]["strategy"]["matrix"]["group"],
-            ["core", "breg", "casework", "scheduling", "messaging"],
+            ["core", "breg", "casework", "booking", "notifications"],
         )
         self.assertEqual(
             self.jobs["macos"]["strategy"]["matrix"]["group"],
-            ["core", "breg", "bregctl", "casework", "scheduling"],
+            ["core", "breg", "bregctl", "casework", "booking"],
         )
 
     def test_privileges_are_isolated_and_authentication_precedes_promotion(self):
