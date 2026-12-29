@@ -23,6 +23,8 @@ class NightlyWorkflowTest(unittest.TestCase):
         self.assertEqual(self.workflow["concurrency"]["cancel-in-progress"], False)
         self.assertIn("nightly_release.py plan", self.text)
         self.assertIn("wait-for-ci", self.text)
+        self.assertEqual(self.jobs["select"]["outputs"]["skip"], "${{ steps.plan.outputs.skip }}")
+        self.assertEqual(self.jobs["protected-ci"]["if"], "needs.select.outputs.skip != 'true'")
         for job in ("linux", "macos", "arm64"):
             self.assertIn("protected-ci", self.jobs[job]["needs"])
 
