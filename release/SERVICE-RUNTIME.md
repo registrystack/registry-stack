@@ -1,14 +1,62 @@
-# Use the optional service runtime
+# Choose a service image
 
-The same image can run BReg, Casework, Notifications or Evidence.
-Start one container per product with its own identity, runtime file, state,
-secrets and network policy. The only application executable is
-`registry-service-runtime`. Its arguments must select one product and an
-absolute runtime file, for example `casework --runtime-config /etc/registry-service-runtime/runtime.yaml`.
-The image has no administrative CLI, Functions host or compact mode.
-To serve several products from one process, see [`registry-compact`](../crates/registry-compact/README.md),
-a separate program, in numbered releases from `v0.61.0`.
-Use the existing product tools for migrations and administration.
+**Planned from v0.64.0 on Linux amd64.** Use one verified
+`registry-service-runtime` digest for the standard services and the matching
+`registry-service-tools` digest for operator jobs. Pin each workload separately.
+The selector replaces PID 1 with one executable. A service can restart, scale
+or return to a previous pin without changing the others. Follow each product's
+replica, storage, migration, access and networking requirements.
+
+Until both images pass release review, keep using the product images. The
+numbered v0.61–v0.63 runtime is an optional four-product launcher with different
+arguments. Earlier releases and nightlies retain their original inventories.
+All individual product images remain available during this transition.
+
+## Coverage and exceptions
+
+| Product image retained | Standard runtime arguments | Matching tools command |
+| --- | --- | --- |
+| `breg` | `breg --runtime-config /run/breg/runtime.yaml --posture production` | `bregctl` |
+| `casework` | `casework --runtime-config /run/casework/runtime.yaml --posture production serve` | `caseworkctl` |
+| `documents` | `documents --runtime-config /run/documents/runtime.yaml serve` | `documentsctl` |
+| `evidence` | `evidence serve --runtime-config /run/evidence/runtime.yaml` | `evidencectl` for authoring, `evidence` for native operator commands |
+| `notifications` | `notifications --runtime-config /run/notifications/runtime.yaml serve` | `notificationsctl` |
+| `booking` | `booking --runtime-config /run/booking/runtime.yaml serve` | `bookingctl` |
+
+The image packages the native binaries unchanged. Check each release's
+`--help` for flags and production posture. Missing and unknown selectors exit
+2 and list the choices. A selector limits what starts. Anyone who controls a
+container's entrypoint can run any installed command with its mounted secrets.
+Keep migration credentials out of serving containers. Evidence still needs its
+reviewed signer and proxy. The standard image uses native Evidence logging.
+
+| Other images and commands | Deployment path |
+| --- | --- |
+| `registry-service-runtime` and `registry-service-tools` | The two Linux amd64 images above. The selectors are image-only. |
+| `discovery` and `discoveryctl` | Keep the Discovery image and native tools. A Stack distribution may reuse an independently versioned Discovery release. |
+| `breg-mcp`, `breg-review` | Retain separate citizen gateway and review page deployments. |
+| `evidence-oid4vci`, `evidence-oid4vp` | Keep protocol services and their credentials separate from the Evidence server. |
+| `registry-document-generation`, `registry-session`, `functions-host` | Keep Document Generation, Session and the Node.js 24 Functions host separate, with their own startup and migration procedures. |
+| `registry-compact` | [Compact](../crates/registry-compact/README.md) runs multiple products **in one process** on Linux amd64. Keep `rstack install compact` and its image separate. |
+
+Keep `rstack install`, native downloads and installers for Linux amd64,
+Linux arm64 and macOS arm64. This includes `adapter` and `adapterctl`, which
+have no enabled release image, and `registry-manifest`. The language server
+remains available for Linux amd64 and macOS arm64. The ten-image experimental
+nightly arm64 build stays unpublished ([#506](https://github.com/registrystack/registry-stack/issues/506)).
+The pair uses the existing Debian 13 base without libssl. Other base changes
+remain separate ([#3643](https://github.com/registrystack/registry-stack/issues/3643)).
+Historical Coordinator, Mint and Relay releases keep their original images and
+commands. Flow requires development mode and loopback networking. It has no
+selection in either image.
+
+## Use the four-product launcher through v0.63
+
+The optional numbered image accepts `breg`, `casework`, `notifications`
+or `evidence` from v0.63. For v0.61 and v0.62 select `messaging` in place
+of `notifications`. Use one absolute runtime file, for example
+`casework --runtime-config /etc/registry-service-runtime/runtime.yaml`.
+It runs in production posture. Keep using the product tools for administration.
 
 Keep the process environment and mounts under operator control. The
 [image review](security/registry-service-runtime-advisory-baseline.json)
@@ -25,8 +73,7 @@ command retains its tracing filter.
 ## Use a numbered release
 
 The numbered release roster includes this Linux amd64 image from `v0.61.0`.
-The default deployment still uses the individual product images. Use those
-on earlier releases and nightlies. The tag `bootstrap` is only a
+Use the individual images on releases without the pair. The tag `bootstrap` is only a
 setup marker. It contains no server.
 
 Follow [release verification](VERIFY.md) through the authenticated manifest,
@@ -47,6 +94,125 @@ runtime_image="$(jq -er --arg tag "$tag" '
 printf '%s\n' "$runtime_image"
 ```
 
+For the standard images, require the tools binding from the **same**
+authenticated manifest. Stop if either check fails. For immutable evaluation
+builds use the matching [nightly verification procedure](NIGHTLY.md) instead.
+
+```bash
+tools_image="$(jq -er --arg tag "$tag" '
+  "ghcr.io/registrystack/registry-service-tools" as $repo |
+  [.images[] | select(.name == "registry-service-tools")] |
+  if length == 1 and .[0].final_ref == ($repo + ":" + $tag)
+     and (.[0].digest | type == "string" and test("^sha256:[0-9a-f]{64}\\z"))
+     and .[0].digest != ("sha256:" + ("0" * 64))
+  then $repo + "@" + .[0].digest
+  else error("invalid tools image for " + $tag) end
+' "$manifest")"
+export TOOLS_IMAGE="$tools_image"
+```
+
+## Run separate containers
+
+Start with each product's approved settings and an empty disposable deployment
+for testing. Use Docker Compose v2 and the
+[Compose example](examples/service-images.compose.yaml) from the release
+checkout. It shows the native entrypoints directly so a single-product image
+works with the same arguments. For a container without an entrypoint override,
+select the executable by name.
+
+```bash
+set -euo pipefail
+export BREG_IMAGE="$runtime_image" CASEWORK_IMAGE="$runtime_image"
+docker pull --platform linux/amd64 "$runtime_image"
+docker pull --platform linux/amd64 "$TOOLS_IMAGE"
+docker run --rm --pull never --network none "$runtime_image" casework --version
+docker run --rm --pull never --network none "$TOOLS_IMAGE" caseworkctl --version
+```
+
+Set `INPUTS` to the absolute directory holding `breg/` and `casework/`.
+Each must have its own `runtime/runtime.yaml`, package and serving secrets,
+a separate `admin/` tree for provision and apply, and a writable `audit/`
+directory for UID/GID 65532. Configure distinct service identities, database
+roles, databases, audit keys and destinations. Mount each product's own trust
+material. Set `BREG_NETWORK` and `CASEWORK_NETWORK` to separate existing
+networks with reviewed routes to the relevant backends and gateway. The file
+creates no database, gateway, identity provider, secrets or public listeners.
+
+```bash
+: "${INPUTS:?}" "${BREG_NETWORK:?}" "${CASEWORK_NETWORK:?}"
+test "$BREG_NETWORK" != "$CASEWORK_NETWORK"
+compose=(docker compose --env-file /dev/null -f release/examples/service-images.compose.yaml)
+"${compose[@]}" --profile setup config --quiet
+"${compose[@]}" run --rm --no-deps breg-admin --version
+"${compose[@]}" run --rm --no-deps casework-admin --version
+```
+
+Check the versions against the release. On **fresh test databases only**,
+follow the [reference setup](../deploy/examples/business-registration/tests/run-reference.sh)
+to provision and apply the reviewed packages. For example, with the Casework
+package and its operator inputs already staged, run these two commands.
+
+```bash
+"${compose[@]}" run --rm --no-deps casework-admin provision --posture production \
+  --runtime-config /run/casework/runtime.yaml --admin-url-file /run/casework/secrets/admin-database-url
+"${compose[@]}" run --rm --no-deps casework-admin apply --posture production \
+  --runtime-config /run/casework/runtime.yaml
+```
+
+Start the services once both databases and serving inputs are ready.
+
+```bash
+"${compose[@]}" up -d --no-build --pull never breg casework
+"${compose[@]}" ps
+"${compose[@]}" restart --no-deps casework
+```
+
+Probe each private `/ready` endpoint from its permitted network before
+admitting traffic and again after changes. Require HTTP 200, correct caller
+authorization, separate audit delivery and unchanged BReg start time. The
+existing connected browser proof uses a shared private loopback namespace.
+It checks the application journey, migrations, independent restart and
+same-release native rollback on a sealed candidate. Also review isolation
+and denied connections on the target networks before rolling out.
+
+## Build one product without Rust
+
+On Linux amd64, use Python 3.11+, Docker and `crane` from the verification
+procedure. Run in the matching verified source checkout. Start with the
+authenticated `runtime_image` from above. No prior Docker pull of the shared
+image is needed.
+
+```bash
+set -euo pipefail
+single_id="$(python3 release/scripts/build-single-product-image.py casework \
+  --image "$runtime_image" --output "$PWD/casework.oci")"
+docker run --rm --pull never --network none "$single_id" --version
+docker tag "$single_id" "localhost/casework:${single_id#sha256:}"
+export CASEWORK_IMAGE="localhost/casework:${single_id#sha256:}"
+test "$(docker image inspect --format '{{.Id}}' "$CASEWORK_IMAGE")" = "$single_id"
+```
+
+Choose any product in the table and a new output directory. The builder
+verifies the manifest digest, config, selected layer digests, uncompressed
+hashes, notices, non-root settings and executable layout. It downloads only
+the base and selected program layers. It loads and smoke-tests the result,
+then prints the local image ID. Call the product directly, omitting the
+selector. Use the same tools digest for migrations. The new image has its own
+digest and no upstream signature or SBOM. Record the source pin and output
+digest, scan the output and sign it under your own policy before distribution.
+
+To replace just Casework in the example, use the same `compose` array after
+draining Casework. Check readiness and the peer start times after each step.
+
+```bash
+"${compose[@]}" up -d --no-deps --force-recreate --no-build --pull never casework
+# Return to the retained standard image of the same release.
+export CASEWORK_IMAGE="$runtime_image"
+"${compose[@]}" up -d --no-deps --force-recreate --no-build --pull never casework
+```
+
+## Use the existing Helm integration
+
 Use the matching source and add `--service-runtime-image "$runtime_image"`
 to the [API-only values helper](../deploy/helm/registry-stack/README.md#one-serving-image-with-separate-processes)
 or the [service bundle generator for applications](../deploy/README.md#generate-and-review-a-helm-service-bundle).
@@ -58,6 +224,11 @@ selected products should change.
 
 ## Build locally
 
+The four-product launcher through v0.63 uses the isolated build group.
+From v0.64 the standard images require every product group. Check both
+selectors against the same staged bytes. The runtime verification derives
+and smokes all six single-product images.
+
 The following check exports a local OCI layout and refuses registry output.
 Run it from the root of a fresh, clean Linux amd64 checkout with no `dist`
 directory, Python 3.11 or later, Docker, Buildx v0.33.0 and access to the
@@ -67,18 +238,25 @@ directory, Python 3.11 or later, Docker, Buildx v0.33.0 and access to the
 set -euo pipefail
 revision="$(git rev-parse HEAD)"
 version="$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')"
-name=registry-service-runtime
-RELEASE_SOURCE_SHA="$revision" release/scripts/build-release-binaries.sh \
-  --group service-runtime "$version"
-binary_sha="$(awk -v name="$name" '$2 == name { print $1 }' dist/image-bin/SHA256SUMS)"
-layout="$PWD/dist/$name.oci"
-metadata="$PWD/dist/$name.metadata.json"
-RELEASE_IMAGE_OCI_LAYOUT="$layout" release/scripts/build-release-image.sh \
-  "$name" "localhost/${name}:local" https://github.com/registrystack/registry-stack \
-  "$revision" "$version" "$metadata"
-python3 release/scripts/verify-service-runtime-image.py \
-  --layout "$layout" --metadata "$metadata" --revision "$revision" \
-  --version "$version" --binary-sha256 "$binary_sha" --smoke
+standard="$(python3 release/scripts/release_roster.py standard-service-images "$version")"
+names=(registry-service-runtime)
+groups=(--group service-runtime)
+if [[ "$standard" == true ]]; then
+  names+=(registry-service-tools)
+  groups=()
+fi
+RELEASE_SOURCE_SHA="$revision" release/scripts/build-release-binaries.sh "${groups[@]}" "$version"
+for name in "${names[@]}"; do
+  binary_sha="$(awk -v name="$name" '$2 == name { print $1 }' dist/image-bin/SHA256SUMS)"
+  layout="$PWD/dist/$name.oci"
+  metadata="$PWD/dist/$name.metadata.json"
+  RELEASE_IMAGE_OCI_LAYOUT="$layout" release/scripts/build-release-image.sh \
+    "$name" "localhost/${name}:local" https://github.com/registrystack/registry-stack \
+    "$revision" "$version" "$metadata"
+  python3 release/scripts/verify-service-runtime-image.py --name "$name" \
+    --layout "$layout" --metadata "$metadata" --revision "$revision" --version "$version" \
+    --checksums dist/image-bin/SHA256SUMS --binary-sha256 "$binary_sha" --smoke
+done
 ```
 
 The verifier checks both BuildKit digests, the ordered uncompressed layer
@@ -91,6 +269,49 @@ depending on the local Docker image store. It checks the version,
 refusal of missing or unsupported commands, and refusal of a missing runtime
 file for each product. It leaves the untagged image available for local testing.
 Use a fresh checkout to repeat the build without overwriting prior outputs.
+
+## Compare downloads
+
+A single service can save bandwidth by deriving just its own executable.
+A three-product deployment can also benefit from one serving digest, but
+pulling all the tools on every node can cost more than today's three images.
+Keep administrator jobs on the nodes that need them.
+
+These are **comparison measurements**, not v0.64 release sizes. The first
+three rows use the actual published Linux amd64 layers. The remaining rows
+use local OCI layouts built from the same releases' authenticated native
+executables and the existing runtime base, with one gzip level 6 layer per
+command, normalized timestamps and a locally compiled selector. BuildKit
+packaging and a new release can change the results.
+
+| Image set | Cold v0.62.0 MiB | Update from v0.61.0 MiB |
+| --- | ---: | ---: |
+| Published BReg, including its tool | 77.64 | 67.45 |
+| Published BReg, Casework and Messaging, including their tools | 140.33 | 130.15 |
+| Published four-product runtime | 50.74 | 45.08 |
+| Local six-product runtime | 81.81 | 71.16 |
+| Local tools | 124.01 | 113.36 |
+| Local runtime plus tools | 186.00 | 170.38 |
+| Local BReg only | 34.40 | 23.75 |
+| Local Casework only | 20.93 | 10.28 |
+| Local BReg, Casework and Messaging derived separately | 52.93 | 42.28 |
+
+Each cold transfer fetched every distinct compressed layer once. Updates
+fetched only digests missing from the prior set. Both used a local HTTP
+source with SHA-256 verification. Exclude manifests, configs, referrers,
+protocol overhead, unpacking and startup. These figures do not predict
+registry latency. To repeat the calculation for two sets of verified
+single-platform manifests, place their JSON in `old/` and `new/` and run:
+
+```bash
+jq -ns '
+  def layers: map(.layers[]) | unique_by(.digest);
+  ($old | layers | map(.digest)) as $cached |
+  ($new | layers) as $cold |
+  {cold_bytes: ([$cold[].size] | add // 0),
+   update_bytes: ([$cold[] | select(.digest as $d | $cached | index($d) == null) | .size] | add // 0)}
+' --slurpfile old <(cat old/*.json) --slurpfile new <(cat new/*.json)
+```
 
 ## Check serving and rollback
 

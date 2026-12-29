@@ -180,9 +180,9 @@ Complete new-image onboarding outside the release clock, in this order:
    token on the command line:
 
 ```sh
-package="${PACKAGE:?set PACKAGE to evidence, discovery, breg, breg-mcp, breg-review, casework, booking, notifications, registry-document-generation, evidence-oid4vci, evidence-oid4vp, registry-session, functions-host, documents, registry-service-runtime, or registry-compact}"
+package="${PACKAGE:?set PACKAGE to evidence, discovery, breg, breg-mcp, breg-review, casework, booking, notifications, registry-document-generation, evidence-oid4vci, evidence-oid4vp, registry-session, functions-host, documents, registry-service-runtime, registry-service-tools, or registry-compact}"
 case "${package}" in
-  evidence|discovery|breg|breg-mcp|breg-review|casework|booking|notifications|registry-document-generation|evidence-oid4vci|evidence-oid4vp|registry-session|functions-host|documents|registry-service-runtime|registry-compact) ;;
+  evidence|discovery|breg|breg-mcp|breg-review|casework|booking|notifications|registry-document-generation|evidence-oid4vci|evidence-oid4vp|registry-session|functions-host|documents|registry-service-runtime|registry-service-tools|registry-compact) ;;
   *) echo "unsupported release image package: ${package}" >&2; exit 1 ;;
 esac
 
@@ -440,12 +440,31 @@ The numbered roster selects `registry-service-runtime` from `v0.61.0` under
 for this package and its private candidate before preparing that release.
 Keep native images and tools in the release. Nightlies retain their own roster.
 
-The Linux amd64 build compiles this executable in isolation. The canonical
+Through v0.63 the Linux amd64 build compiles this executable in isolation. The canonical
 build stages it in `dist/image-bin` for the OCI layout only. Verify the
 layout against that executable's checksum before discarding the staging
 directory. Keep the manifest digest with the candidate evidence.
 Use the [serving checks](SERVICE-RUNTIME.md#check-serving-and-rollback)
 on that image and retain the matching native images for rollback.
+
+For the planned v0.64.0 transition, `STANDARD_SERVICE_IMAGES_FIRST_RELEASE`
+selects a native executable per product and adds `registry-service-tools`.
+Keep the numbered and [nightly](NIGHTLY.md) boundaries in sync. Complete
+[onboarding](#onboard-a-new-release-image) before preparing that version.
+The tools package is denylisted for public cleanup. The private candidate
+must stay off the cleanup allowlist until bootstrapped. Update that list,
+its tests and the gate inventory together after provisioning. Obtain new
+v4 reviews for **both** digests. The historical runtime review covers a
+different executable. Do not copy it or waive a missing review.
+
+The Linux amd64 core shard transports the selector only to the image merge.
+The merged `image-bin/SHA256SUMS` binds each command to the same staged input
+as its native download. Keep both OCI layouts, per-image SBOMs, provenance,
+scan evidence and the exact candidate smoke results. Before retiring a
+product image, verify its clients, probes, stop behavior, network policies,
+tools jobs and same-release rollback. Repeat the
+[download comparison](SERVICE-RUNTIME.md#compare-downloads) with the actual
+candidate and the previous release.
 
 ### Shared process image
 
@@ -1737,6 +1756,38 @@ receipts bind the candidate, preview bundle, checked BReg package and gateway
 configuration to the result. The Casework receipt also binds its image and both
 executables to the same manifest and candidate attempt. The source profile
 checks the reviewed read through Session without a browser.
+
+#### Check the standard image receipt
+
+For the planned v0.64.0 pair use `PROFILE=casework` in the replay above.
+Require the two service images, native BReg and Casework rollback images and
+Session from the same authenticated attempt. Use only fresh disposable
+databases and synthetic users. The driver verifies the exact image IDs,
+applies the packages with the tools image and checks readiness. It restarts
+Casework alone and then restores its native image from that attempt. The
+peer containers must retain their original start times.
+
+Run this check with the verified stage and the new receipt. Stop if either
+image is missing, the binding differs or any lifecycle step failed.
+
+```sh
+jq -se --slurpfile inputs "$STAGE/inputs.json" '
+  length == 1 and ($inputs | length) == 1 and
+  (.[0] as $proof | $inputs[0] as $binding |
+   $binding.profile == "casework" and
+   ($binding.images | has("registry-service-runtime") and has("registry-service-tools")
+     and has("casework") and has("breg") and has("registry-session")) and
+   all($binding | keys[]; $proof[.] == $binding[.]) and
+   $proof.service_images == {
+     tools_applied: true, casework_restarted: true,
+     casework_native_rollback: true, peers_unchanged: true
+   })
+' "$RECEIPT"
+```
+
+Keep the receipt with the exact manifest and bundle digests. A four-product
+launcher check or a local test of the selector alone cannot establish this
+lifecycle result. Repeat the check after any source or image change.
 
 ### Renew an image advisory fingerprint
 
