@@ -304,6 +304,12 @@ if [[ ! "$version" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-night
 	exit 1
 fi
 
+IFS=. read -r release_major release_minor _ <<<"${version#v}"
+if ((release_major == 0 && release_minor < 63)); then
+	echo "For $version use the published registry-render-${version}-install.sh." >&2
+	exit 1
+fi
+
 need uname
 if [ -z "$asset_dir" ]; then
 	need curl
