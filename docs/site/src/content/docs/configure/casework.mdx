@@ -687,8 +687,13 @@ caseworkctl provider add ./review --posture development --breg-project ./facilit
   tell whether a claim is shared by colleagues, such as a district, or identifies one person, such
   as a holder reference. The explanation of the proposed profile names each copied field and claim.
   Replace a claim that identifies one person, because a reviewer would reach only their own records
-  with it. If the Action moves a record out of the requester's rows, [the reviewer needs wider
-  rows](../breg-proposals/#owners-and-subjects) than the copied ones.
+  with it.
+- If the Action changes a field that the reviewer's `rowBoundaries` compare, for example to move a
+  record to another district, the command names the Action, the field and the record type, and lists
+  them as `movedRecords` in the JSON report. A request that moves a record out of or into a
+  reviewer's rows does not appear in that reviewer's queue. Decide who reviews such a request, and
+  [set wider rows](../breg-proposals/#owners-and-subjects) if these reviewers do. The command never
+  widens them for you, because reviewers then see more records.
 - The command refuses with `casework.provider-add.ambiguous-reviewer-boundaries` when the boundary
   depends on the caller (the principal claim, `sub`, a `registry:` claim or a membership), when the
   applicants' profiles differ, or when no profile states one. State the reviewer's boundary in the

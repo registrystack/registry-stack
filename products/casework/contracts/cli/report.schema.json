@@ -1714,6 +1714,31 @@
       ],
       "type": "object"
     },
+    "ProviderAddMovedRecord": {
+      "additionalProperties": false,
+      "description": "A field that the Action changes and that decides which Records the reviewer\nprofile sees.",
+      "properties": {
+        "explanation": {
+          "type": "string"
+        },
+        "field": {
+          "type": "string"
+        },
+        "profile": {
+          "type": "string"
+        },
+        "recordType": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "recordType",
+        "field",
+        "profile",
+        "explanation"
+      ],
+      "type": "object"
+    },
     "ProviderAddNotice": {
       "additionalProperties": false,
       "properties": {
@@ -3985,6 +4010,11 @@
               },
               {
                 "required": [
+                  "movedRecords"
+                ]
+              },
+              {
+                "required": [
                   "next"
                 ]
               },
@@ -4121,6 +4151,12 @@
         "kind": {
           "const": "CaseworkReport",
           "type": "string"
+        },
+        "movedRecords": {
+          "items": {
+            "$ref": "#/$defs/ProviderAddMovedRecord"
+          },
+          "type": "array"
         },
         "next": {
           "type": "string"
