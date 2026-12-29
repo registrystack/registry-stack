@@ -8,7 +8,7 @@
 //! are value-free: a message built beside a code names keys, accepted forms,
 //! and bounds, and never repeats a value read from a document (CFG-SEC-3).
 //! The middle segment names the artifact the finding points into, following
-//! the same `<product>.<area>.<condition>` grammar Scheduling uses.
+//! the same `<product>.<area>.<condition>` grammar Booking uses.
 
 use registry_platform_yaml::Diagnostic;
 

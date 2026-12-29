@@ -3248,8 +3248,8 @@ impl MutationTransaction {
             return Err(error);
         }
         let workflow = proposal_store::load(tx, &action.id, id, false).await?;
-        // A Proposal event names its public resource, as Scheduling names an
-        // appointment; record hooks keep their hashed record reference.
+        // A Proposal event names its public resource, as Booking names an
+        // appointment. Record hooks keep their hashed record reference.
         let reference = format!("/v1/proposals/{id}");
         let event_source = self.event_source();
         crate::proposal_events::insert_proposal_lifecycle_event(
