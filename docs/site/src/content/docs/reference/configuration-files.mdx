@@ -57,6 +57,7 @@ Shared rules apply to every maintained runtime (`breg`, `evidence`, `evidence-oi
 | Multiple documents (`---`) | `yaml.multiple-documents` |
 | Octal, hex, binary, leading-zero, `.inf`, `.nan` | `yaml.ambiguous-number` |
 
+- **Instead of an anchor:** write the repeated lines out in full. In `registry.yaml`, declare a shared field type once under `valueTypes` and name it with [`typeRef`](../../configure/breg/#check-field-values). Declare shared row boundaries once under [`rowBoundarySets`](../../configure/breg-access/#grant-fields-and-rows).
 - **Unquoted scalars:** `null`/`Null`/`NULL`/`~`/empty = Null (refused everywhere: omit optional keys for defaults, never write `key:` or `null`, which fails with `config.null-value`). `true`/`false` = Boolean. Plain decimal digits = Integer or Number (no quotes on integers, no `1_000`). Everything else (`yes`, `no`, `on`, `off`, `09:00`) = Text.
 - **No empty open lists:** where a setting permits an open choice, write `unrestricted` instead of `[]` (`config.invalid-value`).
 

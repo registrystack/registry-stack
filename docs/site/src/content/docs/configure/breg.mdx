@@ -207,8 +207,30 @@ To have BReg issue the code, put `generate` on a stored `string` field.
 Omit the field from writes and `writableFields`.
 The [identifier example](https://github.com/registrystack/registry-stack/blob/c8d81624248168d0beb1758cbf89cac76bba3887/products/breg/acceptance/generated-identifiers/registry.yaml) shows both choices.
 
-- Choose `sequence` for a padded number. With `scope: [jurisdiction]`, each jurisdiction can issue `APP-0001`. Include the jurisdiction in lookups.
+- Choose `sequence` for a padded number. With `scope: [jurisdiction]`, each jurisdiction can issue `FAC-0001`. Include the jurisdiction in lookups.
 - Choose `random` for a code unique across the Record type. For an [Evidence public check](../../operate/evidence-audit/#generate-check-codes), set `alphabet: base32` and `length: 24` with no prefix.
+
+To number the facilities of the starter, replace its `facility-code` field with this one.
+
+```yaml title="facility/registry.yaml"
+      - id: facility-code
+        apiName: facilityCode
+        type: string
+        required: true
+        minimumLength: 8
+        maximumLength: 23
+        classification: internal
+        generate:
+          type: sequence
+          prefix: "FAC-"
+          minimumDigits: 4
+          scope: [jurisdiction]
+```
+
+`minimumDigits` is required, and the number grows past it when the count needs more digits.
+`maximumLength` must hold the prefix and 19 digits, here 4 + 19 = 23. `minimumLength` can be at most the prefix and `minimumDigits`, here 4 + 4 = 8.
+Then remove `facility-code` from the inputs and the `set` of `register-facility`, and `facilityCode` from the requests in `tests/journeys.yaml`, `dev-journeys.yaml` and `examples/inputs/facility.json`.
+The two journey files also expect the typed code in an answer. Expect `FAC-0001` there, the first number in an empty database. `bregctl check` does not find an old expected value.
 
 :::caution[Issued values survive erasure]
 BReg retains issued codes and their scope values.
@@ -254,6 +276,7 @@ Backfill missing values before enabling generation on an existing field through 
 You cannot change or remove an active generation rule.
 
 {/* Evidence: crates/registry-breg/src/contract.rs, ConstraintSource and FieldGenerationSource;
+    crates/registry-breg/src/compiler.rs, validate_generated_identifier();
     crates/registry-breg/tests/generated_identifier_compiler.rs;
     crates/registry-breg/tests/generated_identifier_migration_plan.rs;
     crates/registry-breg/tests/postgres_proposal_generated_identifiers.rs;
