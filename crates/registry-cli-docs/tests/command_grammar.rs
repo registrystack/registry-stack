@@ -1044,21 +1044,23 @@ fn synthetic_package_cli(
 }
 
 #[test]
-fn messagingctl_follows_item_6_preview_and_commit_grammar() {
+fn notificationsctl_follows_item_6_preview_and_commit_grammar() {
     let violations = check_item_6_preview_and_commit(
-        registry_messagingctl::command(),
-        &["messagingctl package"],
+        registry_notificationsctl::command(),
+        &["notificationsctl package"],
     );
     assert!(
         violations.is_empty(),
-        "messagingctl item 6 grammar violations:\n{}",
+        "notificationsctl item 6 grammar violations:\n{}",
         violations.join("\n")
     );
-    let group_violations =
-        check_package_output_group(registry_messagingctl::command(), "messagingctl package");
+    let group_violations = check_package_output_group(
+        registry_notificationsctl::command(),
+        "notificationsctl package",
+    );
     assert!(
         group_violations.is_empty(),
-        "messagingctl package output group violations:\n{}",
+        "notificationsctl package output group violations:\n{}",
         group_violations.join("\n")
     );
 }
@@ -1193,8 +1195,8 @@ fn probe_command(
 }
 
 /// Check CFG-CLI-1 positional `PROJECT` order and preserved input groups on the
-/// three Messaging commands migrated from `--project`.
-fn check_messaging_item_5_commands(mut command: Command) -> Vec<String> {
+/// three Notifications commands migrated from `--project`.
+fn check_notifications_item_5_commands(mut command: Command) -> Vec<String> {
     command.build();
     let mut violations = Vec::new();
     let mut seen = BTreeSet::new();
@@ -1203,7 +1205,7 @@ fn check_messaging_item_5_commands(mut command: Command) -> Vec<String> {
         &command,
         None,
         &mut |_, invocation, current| match invocation {
-            "messagingctl check" => {
+            "notificationsctl check" => {
                 seen.insert(invocation.to_owned());
                 if positional_value_names(current) != ["PROJECT"] {
                     violations.push(format!(
@@ -1213,7 +1215,7 @@ fn check_messaging_item_5_commands(mut command: Command) -> Vec<String> {
                 }
                 let usage = current.clone().render_usage().to_string();
                 if usage != "Usage: check [OPTIONS] <--runtime-config <FILE>|--package <DIRECTORY>|PROJECT>"
-                && usage != "Usage: messagingctl check [OPTIONS] <--runtime-config <FILE>|--package <DIRECTORY>|PROJECT>"
+                && usage != "Usage: notificationsctl check [OPTIONS] <--runtime-config <FILE>|--package <DIRECTORY>|PROJECT>"
             {
                 violations.push(format!("{invocation}: unexpected usage `{usage}`"));
             }
@@ -1267,7 +1269,7 @@ fn check_messaging_item_5_commands(mut command: Command) -> Vec<String> {
                     &mut violations,
                 );
             }
-            "messagingctl preview" => {
+            "notificationsctl preview" => {
                 seen.insert(invocation.to_owned());
                 if positional_value_names(current) != ["TEMPLATE", "VERSION", "PROJECT"] {
                     violations.push(format!(
@@ -1277,7 +1279,7 @@ fn check_messaging_item_5_commands(mut command: Command) -> Vec<String> {
                 }
                 let usage = current.clone().render_usage().to_string();
                 if usage
-                != "Usage: messagingctl preview [OPTIONS] --locale <LOCALE> --data <FILE> <TEMPLATE> <VERSION> <--runtime-config <ABSOLUTE_FILE>|--package <DIRECTORY>|PROJECT>"
+                != "Usage: notificationsctl preview [OPTIONS] --locale <LOCALE> --data <FILE> <TEMPLATE> <VERSION> <--runtime-config <ABSOLUTE_FILE>|--package <DIRECTORY>|PROJECT>"
             {
                 violations.push(format!("{invocation}: unexpected usage `{usage}`"));
             }
@@ -1392,7 +1394,7 @@ fn check_messaging_item_5_commands(mut command: Command) -> Vec<String> {
                     &mut violations,
                 );
             }
-            "messagingctl generate templates" => {
+            "notificationsctl generate templates" => {
                 seen.insert(invocation.to_owned());
                 if positional_value_names(current) != ["PROJECT"] {
                     violations.push(format!(
@@ -1402,7 +1404,7 @@ fn check_messaging_item_5_commands(mut command: Command) -> Vec<String> {
                 }
                 let usage = current.clone().render_usage().to_string();
                 if usage != "Usage: templates [OPTIONS] --output <FILE> <PROJECT>"
-                && usage != "Usage: messagingctl generate templates [OPTIONS] --output <FILE> <PROJECT>"
+                && usage != "Usage: notificationsctl generate templates [OPTIONS] --output <FILE> <PROJECT>"
             {
                 violations.push(format!("{invocation}: unexpected usage `{usage}`"));
             }
@@ -1444,9 +1446,9 @@ fn check_messaging_item_5_commands(mut command: Command) -> Vec<String> {
     );
 
     for expected in [
-        "messagingctl check",
-        "messagingctl preview",
-        "messagingctl generate templates",
+        "notificationsctl check",
+        "notificationsctl preview",
+        "notificationsctl generate templates",
     ] {
         if !seen.contains(expected) {
             violations.push(format!("{expected}: missing expected subcommand"));
@@ -1457,19 +1459,19 @@ fn check_messaging_item_5_commands(mut command: Command) -> Vec<String> {
 }
 
 #[test]
-fn messagingctl_follows_item_5_positional_project_grammar() {
-    let command = registry_messagingctl::command();
+fn notificationsctl_follows_item_5_positional_project_grammar() {
+    let command = registry_notificationsctl::command();
     let tree_violations = check_item_5_positional_project(command.clone());
     assert!(
         tree_violations.is_empty(),
-        "messagingctl item 5 tree violations:\n{}",
+        "notificationsctl item 5 tree violations:\n{}",
         tree_violations.join("\n")
     );
-    let mut command_violations = check_messaging_item_5_commands(command.clone());
+    let mut command_violations = check_notifications_item_5_commands(command.clone());
     command_violations.extend(check_shared_cli_api_item_5_commands(command));
     assert!(
         command_violations.is_empty(),
-        "messagingctl item 5 command violations:\n{}",
+        "notificationsctl item 5 command violations:\n{}",
         command_violations.join("\n")
     );
 }
@@ -1498,8 +1500,8 @@ fn item_5_check_catches_project_flag_including_hidden_aliases_and_bad_init() {
 }
 
 #[test]
-fn item_5_messaging_command_check_catches_wrong_preview_positional_order() {
-    let wrong_preview = Command::new("messagingctl").subcommand(
+fn item_5_notifications_command_check_catches_wrong_preview_positional_order() {
+    let wrong_preview = Command::new("notificationsctl").subcommand(
         Command::new("preview")
             .arg(Arg::new("project").value_name("PROJECT").required(true))
             .arg(Arg::new("template").value_name("TEMPLATE").required(true))
@@ -1507,7 +1509,7 @@ fn item_5_messaging_command_check_catches_wrong_preview_positional_order() {
             .arg(Arg::new("locale").long("locale").required(true))
             .arg(Arg::new("data").long("data").required(true)),
     );
-    let violations = check_messaging_item_5_commands(wrong_preview);
+    let violations = check_notifications_item_5_commands(wrong_preview);
     assert!(
         violations
             .iter()
@@ -2233,7 +2235,7 @@ fn adapter_grammar_check_catches_retired_flags_aliases_and_broken_shapes() {
 /// Expected Clap value name for deployment `status --runtime-config`.
 ///
 /// Products that canonicalize relative paths declare `FILE`; products whose
-/// runtime loader requires an absolute lexical path (such as `messagingctl` via
+/// runtime loader requires an absolute lexical path (such as `notificationsctl` via
 /// `RuntimeConfig::load`) declare `ABSOLUTE_FILE`.
 #[derive(Clone, Copy)]
 enum RuntimeConfigValueName {
@@ -2594,9 +2596,9 @@ fn check_item_9_shipped_template_init(
     violations
 }
 
-const SCHEDULING_ITEM_5_SPECS: &[PositionalCommandSpec<'_>] = &[
+const BOOKING_ITEM_5_SPECS: &[PositionalCommandSpec<'_>] = &[
     PositionalCommandSpec {
-        invocation: "schedulingctl check",
+        invocation: "bookingctl check",
         positionals: &["PROJECT"],
         required_group: None,
         probes: &[
@@ -2629,7 +2631,7 @@ const SCHEDULING_ITEM_5_SPECS: &[PositionalCommandSpec<'_>] = &[
         ],
     },
     PositionalCommandSpec {
-        invocation: "schedulingctl test",
+        invocation: "bookingctl test",
         positionals: &["PROJECT"],
         required_group: None,
         probes: &[
@@ -2647,7 +2649,7 @@ const SCHEDULING_ITEM_5_SPECS: &[PositionalCommandSpec<'_>] = &[
         ],
     },
     PositionalCommandSpec {
-        invocation: "schedulingctl explain",
+        invocation: "bookingctl explain",
         positionals: &["PROJECT"],
         required_group: None,
         probes: &[
@@ -2665,7 +2667,7 @@ const SCHEDULING_ITEM_5_SPECS: &[PositionalCommandSpec<'_>] = &[
         ],
     },
     PositionalCommandSpec {
-        invocation: "schedulingctl package",
+        invocation: "bookingctl package",
         positionals: &["PROJECT"],
         required_group: None,
         probes: &[
@@ -2851,37 +2853,37 @@ const RSTACK_ITEM_5_SPECS: &[PositionalCommandSpec<'_>] = &[
 ];
 
 #[test]
-fn schedulingctl_follows_item_4_deployment_status_grammar() {
+fn bookingctl_follows_item_4_deployment_status_grammar() {
     let violations = check_item_4_deployment_status(
-        registry_schedulingctl::command(),
+        registry_bookingctl::command(),
         RuntimeConfigValueName::File,
     );
     assert!(
         violations.is_empty(),
-        "schedulingctl item 4 status grammar violations:\n{}",
+        "bookingctl item 4 status grammar violations:\n{}",
         violations.join("\n")
     );
 }
 
 #[test]
-fn messagingctl_follows_item_4_deployment_status_grammar() {
+fn notificationsctl_follows_item_4_deployment_status_grammar() {
     let violations = check_item_4_deployment_status(
-        registry_messagingctl::command(),
+        registry_notificationsctl::command(),
         RuntimeConfigValueName::AbsoluteFile,
     );
     assert!(
         violations.is_empty(),
-        "messagingctl item 4 status grammar violations:\n{}",
+        "notificationsctl item 4 status grammar violations:\n{}",
         violations.join("\n")
     );
 }
 
 #[test]
-fn messagingctl_follows_item_9_no_starter_grammar() {
-    let violations = check_item_9_no_starter(registry_messagingctl::command());
+fn notificationsctl_follows_item_9_no_starter_grammar() {
+    let violations = check_item_9_no_starter(registry_notificationsctl::command());
     assert!(
         violations.is_empty(),
-        "messagingctl item 9 starter grammar violations:\n{}",
+        "notificationsctl item 9 starter grammar violations:\n{}",
         violations.join("\n")
     );
 }
@@ -2984,51 +2986,50 @@ fn rstack_follows_item_9_no_starter_grammar() {
 }
 
 #[test]
-fn schedulingctl_follows_item_5_positional_project_grammar() {
-    let command = registry_schedulingctl::command();
+fn bookingctl_follows_item_5_positional_project_grammar() {
+    let command = registry_bookingctl::command();
     let tree_violations = check_item_5_positional_project(command.clone());
     assert!(
         tree_violations.is_empty(),
-        "schedulingctl item 5 tree violations:\n{}",
+        "bookingctl item 5 tree violations:\n{}",
         tree_violations.join("\n")
     );
-    let mut command_violations =
-        check_positional_commands(command.clone(), SCHEDULING_ITEM_5_SPECS);
+    let mut command_violations = check_positional_commands(command.clone(), BOOKING_ITEM_5_SPECS);
     command_violations.extend(check_shared_cli_api_item_5_commands(command));
     assert!(
         command_violations.is_empty(),
-        "schedulingctl item 5 command violations:\n{}",
+        "bookingctl item 5 command violations:\n{}",
         command_violations.join("\n")
     );
 }
 
 #[test]
-fn schedulingctl_follows_item_6_preview_and_commit_grammar() {
-    let command = registry_schedulingctl::command();
-    let violations = check_item_6_preview_and_commit(command.clone(), &["schedulingctl package"]);
+fn bookingctl_follows_item_6_preview_and_commit_grammar() {
+    let command = registry_bookingctl::command();
+    let violations = check_item_6_preview_and_commit(command.clone(), &["bookingctl package"]);
     assert!(
         violations.is_empty(),
-        "schedulingctl item 6 grammar violations:\n{}",
+        "bookingctl item 6 grammar violations:\n{}",
         violations.join("\n")
     );
-    let group_violations = check_package_output_group(command, "schedulingctl package");
+    let group_violations = check_package_output_group(command, "bookingctl package");
     assert!(
         group_violations.is_empty(),
-        "schedulingctl package output group violations:\n{}",
+        "bookingctl package output group violations:\n{}",
         group_violations.join("\n")
     );
 }
 
 #[test]
-fn schedulingctl_follows_item_9_shipped_template_grammar() {
+fn bookingctl_follows_item_9_shipped_template_grammar() {
     let violations = check_item_9_shipped_template_init(
-        registry_schedulingctl::command(),
+        registry_bookingctl::command(),
         "NAME",
         "standalone-exact-time",
     );
     assert!(
         violations.is_empty(),
-        "schedulingctl item 9 template grammar violations:\n{}",
+        "bookingctl item 9 template grammar violations:\n{}",
         violations.join("\n")
     );
 }
@@ -3361,9 +3362,9 @@ fn ctl_and_rstack_roots() -> [Command; 10] {
         registry_discoveryctl::command(),
         registry_documentsctl::command(),
         registry_evidencectl::command(),
-        registry_messagingctl::command(),
+        registry_notificationsctl::command(),
         registry_rstack::command(),
-        registry_schedulingctl::command(),
+        registry_bookingctl::command(),
     ]
 }
 
@@ -3415,8 +3416,8 @@ fn every_ctl_and_rstack_follows_the_preview_and_status_grammar() {
             "rstack" => &["rstack update"],
             "caseworkctl" => &["caseworkctl package"],
             "documentsctl" => &["documentsctl package"],
-            "messagingctl" => &["messagingctl package"],
-            "schedulingctl" => &["schedulingctl package"],
+            "notificationsctl" => &["notificationsctl package"],
+            "bookingctl" => &["bookingctl package"],
             _ => &[],
         };
         violations.extend(check_item_6_preview_and_commit(root.clone(), dry_run));
@@ -3434,10 +3435,8 @@ fn item_4_violations(root: Command) -> Vec<String> {
     use RuntimeConfigValueName::{AbsoluteFile, File};
 
     match root.get_name() {
-        "bregctl" | "messagingctl" => check_item_4_deployment_status(root, AbsoluteFile),
-        "caseworkctl" | "documentsctl" | "schedulingctl" => {
-            check_item_4_deployment_status(root, File)
-        }
+        "bregctl" | "notificationsctl" => check_item_4_deployment_status(root, AbsoluteFile),
+        "caseworkctl" | "documentsctl" | "bookingctl" => check_item_4_deployment_status(root, File),
         "evidencectl" => {
             check_item_4_deployment_status_at(root, File, StatusQuery::StatusWithoutPlanApply)
         }

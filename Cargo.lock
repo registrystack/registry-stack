@@ -5883,6 +5883,152 @@ dependencies = [
 ]
 
 [[package]]
+name = "registry-booking"
+version = "0.63.0"
+dependencies = [
+ "async-trait",
+ "axum",
+ "base64 0.23.1",
+ "chrono",
+ "clap",
+ "deadpool-postgres",
+ "futures",
+ "http",
+ "jsonschema",
+ "jsonwebtoken",
+ "registry-booking-core",
+ "registry-platform-activation",
+ "registry-platform-audit",
+ "registry-platform-authcommon",
+ "registry-platform-buildinfo",
+ "registry-platform-calendar",
+ "registry-platform-canonical-json",
+ "registry-platform-config",
+ "registry-platform-crypto",
+ "registry-platform-dispatch",
+ "registry-platform-hooks",
+ "registry-platform-httpsec",
+ "registry-platform-httputil",
+ "registry-platform-metrics",
+ "registry-platform-oidc",
+ "registry-platform-postgres",
+ "registry-platform-testing",
+ "registry-platform-yaml",
+ "rustls",
+ "schemars",
+ "serde",
+ "serde_json",
+ "serde_norway",
+ "sha2 0.11.3",
+ "tempfile",
+ "thiserror 2.0.24",
+ "time",
+ "tokio",
+ "tokio-postgres",
+ "tokio-postgres-rustls",
+ "tower",
+ "tracing",
+ "tracing-subscriber",
+ "url",
+ "uuid",
+ "wiremock",
+]
+
+[[package]]
+name = "registry-booking-client"
+version = "0.63.0"
+dependencies = [
+ "axum",
+ "chrono",
+ "registry-booking-core",
+ "registry-platform-httpsec",
+ "registry-platform-httputil",
+ "reqwest 0.12.28",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.24",
+ "tokio",
+ "url",
+]
+
+[[package]]
+name = "registry-booking-client-node"
+version = "0.63.0"
+dependencies = [
+ "chrono",
+ "napi",
+ "napi-build",
+ "napi-derive",
+ "registry-booking-client",
+ "serde",
+ "serde_json",
+ "url",
+]
+
+[[package]]
+name = "registry-booking-client-py"
+version = "0.63.0"
+dependencies = [
+ "chrono",
+ "pyo3",
+ "pyo3-build-config",
+ "registry-booking-client",
+ "serde",
+ "serde_json",
+ "tokio",
+ "url",
+]
+
+[[package]]
+name = "registry-booking-core"
+version = "0.63.0"
+dependencies = [
+ "chrono",
+ "chrono-tz",
+ "jsonschema",
+ "registry-platform-calendar",
+ "registry-platform-canonical-json",
+ "registry-platform-config",
+ "registry-platform-hooks",
+ "registry-platform-yaml",
+ "schemars",
+ "serde",
+ "serde_json",
+ "serde_norway",
+ "sha2 0.11.3",
+ "thiserror 2.0.24",
+]
+
+[[package]]
+name = "registry-bookingctl"
+version = "0.63.0"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "chrono-tz",
+ "clap",
+ "registry-booking",
+ "registry-booking-core",
+ "registry-cli-api",
+ "registry-cli-report",
+ "registry-platform-audit",
+ "registry-platform-buildinfo",
+ "registry-platform-config",
+ "registry-platform-oidc",
+ "registry-platform-provision",
+ "registry-platform-testing",
+ "registry-platform-yaml",
+ "registry-rstack-dev",
+ "registry-thunderid-tooling",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tokio-postgres",
+ "uuid",
+ "zeroize",
+]
+
+[[package]]
 name = "registry-breg"
 version = "0.63.0"
 dependencies = [
@@ -6384,6 +6530,8 @@ dependencies = [
  "registry-adapter",
  "registry-adapter-job",
  "registry-adapterctl",
+ "registry-booking",
+ "registry-bookingctl",
  "registry-breg",
  "registry-breg-mcp",
  "registry-breg-review",
@@ -6393,6 +6541,7 @@ dependencies = [
  "registry-cli-reference",
  "registry-discovery",
  "registry-discoveryctl",
+ "registry-document-generation",
  "registry-documents",
  "registry-documentsctl",
  "registry-evidence",
@@ -6402,12 +6551,9 @@ dependencies = [
  "registry-flowctl",
  "registry-manifest-cli",
  "registry-mcp",
- "registry-messaging",
- "registry-messagingctl",
- "registry-render",
+ "registry-notifications",
+ "registry-notificationsctl",
  "registry-rstack",
- "registry-scheduling",
- "registry-schedulingctl",
  "registry-session",
  "registry-transform",
  "serde",
@@ -6440,20 +6586,20 @@ version = "0.63.0"
 dependencies = [
  "registry-adapter",
  "registry-adapter-core",
+ "registry-booking",
  "registry-breg",
  "registry-casework",
  "registry-discovery",
  "registry-documents",
  "registry-evidence",
  "registry-evidence-authoring",
- "registry-messaging",
+ "registry-notifications",
  "registry-platform-audit",
  "registry-platform-buildinfo",
  "registry-platform-config",
  "registry-platform-httpsec",
  "registry-platform-testing",
  "registry-platform-yaml",
- "registry-scheduling",
  "rustix 1.1.7",
  "serde_json",
  "tempfile",
@@ -6595,6 +6741,105 @@ dependencies = [
  "time",
  "tokio",
  "url",
+]
+
+[[package]]
+name = "registry-document-generation"
+version = "0.63.0"
+dependencies = [
+ "async-trait",
+ "axum",
+ "base64 0.23.1",
+ "chrono",
+ "clap",
+ "comemo",
+ "der 0.8.2",
+ "hayro-syntax 0.9.0",
+ "hex",
+ "jsonschema",
+ "jsonwebtoken",
+ "pdf-writer",
+ "rcgen",
+ "registry-document-generation-client",
+ "registry-platform-audit",
+ "registry-platform-authcommon",
+ "registry-platform-buildinfo",
+ "registry-platform-canonical-json",
+ "registry-platform-config",
+ "registry-platform-crypto",
+ "registry-platform-httpsec",
+ "registry-platform-httputil",
+ "registry-platform-metrics",
+ "registry-platform-oidc",
+ "registry-platform-testing",
+ "registry-platform-yaml",
+ "registry-rstack-dev",
+ "registry-thunderid-tooling",
+ "reqwest 0.12.28",
+ "rustix 1.1.7",
+ "schemars",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "subtle",
+ "tempfile",
+ "thiserror 2.0.24",
+ "time",
+ "tokio",
+ "tokio-rustls",
+ "tower",
+ "tracing",
+ "tracing-subscriber",
+ "ttf-parser",
+ "typst",
+ "typst-assets",
+ "typst-pdf",
+ "uuid",
+ "zeroize",
+]
+
+[[package]]
+name = "registry-document-generation-client"
+version = "0.63.0"
+dependencies = [
+ "axum",
+ "base64 0.23.1",
+ "chrono",
+ "hex",
+ "registry-platform-canonical-json",
+ "registry-platform-httpsec",
+ "registry-platform-httputil",
+ "registry-platform-testing",
+ "reqwest 0.12.28",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "thiserror 2.0.24",
+ "tokio",
+ "url",
+]
+
+[[package]]
+name = "registry-document-generation-client-node"
+version = "0.63.0"
+dependencies = [
+ "napi",
+ "napi-build",
+ "napi-derive",
+ "registry-document-generation-client",
+ "serde_json",
+]
+
+[[package]]
+name = "registry-document-generation-client-py"
+version = "0.63.0"
+dependencies = [
+ "pyo3",
+ "pyo3-build-config",
+ "registry-document-generation-client",
+ "registry-platform-canonical-json",
+ "serde_json",
+ "tokio",
 ]
 
 [[package]]
@@ -7125,9 +7370,10 @@ dependencies = [
  "chrono",
  "hex",
  "jsonwebtoken",
+ "registry-document-generation-client",
  "registry-documents-client",
  "registry-documents-core",
- "registry-messaging-client",
+ "registry-notifications-client",
  "registry-platform-canonical-json",
  "registry-platform-config",
  "registry-platform-crypto",
@@ -7136,7 +7382,6 @@ dependencies = [
  "registry-platform-postgres",
  "registry-platform-testing",
  "registry-platform-yaml",
- "registry-render-client",
  "reqwest 0.12.28",
  "rusqlite",
  "serde",
@@ -7313,7 +7558,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "registry-messaging"
+name = "registry-notifications"
 version = "0.63.0"
 dependencies = [
  "async-trait",
@@ -7329,8 +7574,8 @@ dependencies = [
  "jsonwebtoken",
  "lettre",
  "rcgen",
- "registry-messaging-client",
- "registry-messaging-core",
+ "registry-notifications-client",
+ "registry-notifications-core",
  "registry-platform-activation",
  "registry-platform-audit",
  "registry-platform-authcommon",
@@ -7372,11 +7617,11 @@ dependencies = [
 ]
 
 [[package]]
-name = "registry-messaging-client"
+name = "registry-notifications-client"
 version = "0.63.0"
 dependencies = [
  "axum",
- "registry-messaging-core",
+ "registry-notifications-core",
  "registry-platform-httpsec",
  "registry-platform-httputil",
  "registry-platform-testing",
@@ -7389,25 +7634,25 @@ dependencies = [
 ]
 
 [[package]]
-name = "registry-messaging-client-node"
+name = "registry-notifications-client-node"
 version = "0.63.0"
 dependencies = [
  "napi",
  "napi-build",
  "napi-derive",
- "registry-messaging-client",
+ "registry-notifications-client",
  "serde",
  "serde_json",
  "url",
 ]
 
 [[package]]
-name = "registry-messaging-client-py"
+name = "registry-notifications-client-py"
 version = "0.63.0"
 dependencies = [
  "pyo3",
  "pyo3-build-config",
- "registry-messaging-client",
+ "registry-notifications-client",
  "serde",
  "serde_json",
  "tokio",
@@ -7415,7 +7660,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "registry-messaging-core"
+name = "registry-notifications-core"
 version = "0.63.0"
 dependencies = [
  "base64 0.23.1",
@@ -7432,7 +7677,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "registry-messagingctl"
+name = "registry-notificationsctl"
 version = "0.63.0"
 dependencies = [
  "axum",
@@ -7442,8 +7687,8 @@ dependencies = [
  "jsonwebtoken",
  "registry-cli-api",
  "registry-cli-report",
- "registry-messaging",
- "registry-messaging-core",
+ "registry-notifications",
+ "registry-notifications-core",
  "registry-platform-audit",
  "registry-platform-buildinfo",
  "registry-platform-config",
@@ -8029,105 +8274,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "registry-render"
-version = "0.63.0"
-dependencies = [
- "async-trait",
- "axum",
- "base64 0.23.1",
- "chrono",
- "clap",
- "comemo",
- "der 0.8.2",
- "hayro-syntax 0.9.0",
- "hex",
- "jsonschema",
- "jsonwebtoken",
- "pdf-writer",
- "rcgen",
- "registry-platform-audit",
- "registry-platform-authcommon",
- "registry-platform-buildinfo",
- "registry-platform-canonical-json",
- "registry-platform-config",
- "registry-platform-crypto",
- "registry-platform-httpsec",
- "registry-platform-httputil",
- "registry-platform-metrics",
- "registry-platform-oidc",
- "registry-platform-testing",
- "registry-platform-yaml",
- "registry-render-client",
- "registry-rstack-dev",
- "registry-thunderid-tooling",
- "reqwest 0.12.28",
- "rustix 1.1.7",
- "schemars",
- "serde",
- "serde_json",
- "sha2 0.11.3",
- "subtle",
- "tempfile",
- "thiserror 2.0.24",
- "time",
- "tokio",
- "tokio-rustls",
- "tower",
- "tracing",
- "tracing-subscriber",
- "ttf-parser",
- "typst",
- "typst-assets",
- "typst-pdf",
- "uuid",
- "zeroize",
-]
-
-[[package]]
-name = "registry-render-client"
-version = "0.63.0"
-dependencies = [
- "axum",
- "base64 0.23.1",
- "chrono",
- "hex",
- "registry-platform-canonical-json",
- "registry-platform-httpsec",
- "registry-platform-httputil",
- "registry-platform-testing",
- "reqwest 0.12.28",
- "serde",
- "serde_json",
- "sha2 0.11.3",
- "thiserror 2.0.24",
- "tokio",
- "url",
-]
-
-[[package]]
-name = "registry-render-client-node"
-version = "0.63.0"
-dependencies = [
- "napi",
- "napi-build",
- "napi-derive",
- "registry-render-client",
- "serde_json",
-]
-
-[[package]]
-name = "registry-render-client-py"
-version = "0.63.0"
-dependencies = [
- "pyo3",
- "pyo3-build-config",
- "registry-platform-canonical-json",
- "registry-render-client",
- "serde_json",
- "tokio",
-]
-
-[[package]]
 name = "registry-review-client"
 version = "0.63.0"
 dependencies = [
@@ -8245,159 +8391,13 @@ dependencies = [
 ]
 
 [[package]]
-name = "registry-scheduling"
-version = "0.63.0"
-dependencies = [
- "async-trait",
- "axum",
- "base64 0.23.1",
- "chrono",
- "clap",
- "deadpool-postgres",
- "futures",
- "http",
- "jsonschema",
- "jsonwebtoken",
- "registry-platform-activation",
- "registry-platform-audit",
- "registry-platform-authcommon",
- "registry-platform-buildinfo",
- "registry-platform-calendar",
- "registry-platform-canonical-json",
- "registry-platform-config",
- "registry-platform-crypto",
- "registry-platform-dispatch",
- "registry-platform-hooks",
- "registry-platform-httpsec",
- "registry-platform-httputil",
- "registry-platform-metrics",
- "registry-platform-oidc",
- "registry-platform-postgres",
- "registry-platform-testing",
- "registry-platform-yaml",
- "registry-scheduling-core",
- "rustls",
- "schemars",
- "serde",
- "serde_json",
- "serde_norway",
- "sha2 0.11.3",
- "tempfile",
- "thiserror 2.0.24",
- "time",
- "tokio",
- "tokio-postgres",
- "tokio-postgres-rustls",
- "tower",
- "tracing",
- "tracing-subscriber",
- "url",
- "uuid",
- "wiremock",
-]
-
-[[package]]
-name = "registry-scheduling-client"
-version = "0.63.0"
-dependencies = [
- "axum",
- "chrono",
- "registry-platform-httpsec",
- "registry-platform-httputil",
- "registry-scheduling-core",
- "reqwest 0.12.28",
- "serde",
- "serde_json",
- "thiserror 2.0.24",
- "tokio",
- "url",
-]
-
-[[package]]
-name = "registry-scheduling-client-node"
-version = "0.63.0"
-dependencies = [
- "chrono",
- "napi",
- "napi-build",
- "napi-derive",
- "registry-scheduling-client",
- "serde",
- "serde_json",
- "url",
-]
-
-[[package]]
-name = "registry-scheduling-client-py"
-version = "0.63.0"
-dependencies = [
- "chrono",
- "pyo3",
- "pyo3-build-config",
- "registry-scheduling-client",
- "serde",
- "serde_json",
- "tokio",
- "url",
-]
-
-[[package]]
-name = "registry-scheduling-core"
-version = "0.63.0"
-dependencies = [
- "chrono",
- "chrono-tz",
- "jsonschema",
- "registry-platform-calendar",
- "registry-platform-canonical-json",
- "registry-platform-config",
- "registry-platform-hooks",
- "registry-platform-yaml",
- "schemars",
- "serde",
- "serde_json",
- "serde_norway",
- "sha2 0.11.3",
- "thiserror 2.0.24",
-]
-
-[[package]]
-name = "registry-schedulingctl"
-version = "0.63.0"
-dependencies = [
- "anyhow",
- "chrono",
- "chrono-tz",
- "clap",
- "registry-cli-api",
- "registry-cli-report",
- "registry-platform-audit",
- "registry-platform-buildinfo",
- "registry-platform-config",
- "registry-platform-oidc",
- "registry-platform-provision",
- "registry-platform-testing",
- "registry-platform-yaml",
- "registry-rstack-dev",
- "registry-scheduling",
- "registry-scheduling-core",
- "registry-thunderid-tooling",
- "serde_json",
- "tempfile",
- "tokio",
- "tokio-postgres",
- "uuid",
- "zeroize",
-]
-
-[[package]]
 name = "registry-service-runtime"
 version = "0.63.0"
 dependencies = [
  "registry-breg",
  "registry-casework",
  "registry-evidence",
- "registry-messaging",
+ "registry-notifications",
  "registry-platform-audit",
  "registry-platform-buildinfo",
  "registry-platform-config",
@@ -8456,15 +8456,15 @@ name = "registry-stack-client"
 version = "0.63.0"
 dependencies = [
  "chrono",
+ "registry-booking-client",
  "registry-breg-client",
  "registry-casework-client",
  "registry-discovery-client",
+ "registry-document-generation-client",
  "registry-evidence-client",
- "registry-messaging-client",
+ "registry-notifications-client",
  "registry-platform-httputil",
  "registry-record",
- "registry-render-client",
- "registry-scheduling-client",
  "serde_json",
 ]
 

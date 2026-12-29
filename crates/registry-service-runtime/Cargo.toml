@@ -19,7 +19,7 @@ path = "src/main.rs"
 registry-breg = { workspace = true, default-features = true, features = ["runtime"] }
 registry-casework.workspace = true
 registry-evidence.workspace = true
-registry-messaging.workspace = true
+registry-notifications.workspace = true
 registry-platform-audit.workspace = true
 registry-platform-buildinfo.workspace = true
 registry-platform-config.workspace = true

@@ -23,17 +23,17 @@ registry-evidence.workspace = true
 registry-evidence-oid4vci.workspace = true
 registry-evidence-oid4vp.workspace = true
 registry-evidencectl.workspace = true
-registry-render.workspace = true
+registry-document-generation.workspace = true
 registry-breg = { workspace = true, features = ["runtime"] }
 registry-breg-mcp.workspace = true
 registry-breg-review.workspace = true
 registry-bregctl.workspace = true
 registry-caseworkctl.workspace = true
 registry-casework.workspace = true
-registry-scheduling.workspace = true
-registry-schedulingctl.workspace = true
-registry-messaging.workspace = true
-registry-messagingctl.workspace = true
+registry-booking.workspace = true
+registry-bookingctl.workspace = true
+registry-notifications.workspace = true
+registry-notificationsctl.workspace = true
 registry-mcp.workspace = true
 registry-discovery = { workspace = true, features = ["server"] }
 registry-discoveryctl.workspace = true

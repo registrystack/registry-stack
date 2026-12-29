@@ -22,10 +22,10 @@ pub fn catalog() -> Catalog {
         command_reference(registry_evidencectl::command(), None, None),
         command_reference(registry_caseworkctl::command(), None, None),
         command_reference(registry_casework::command(), None, None),
-        command_reference(registry_scheduling::runtime::command(), None, None),
-        command_reference(registry_schedulingctl::command(), None, None),
-        command_reference(registry_messaging::runtime::command(), None, None),
-        command_reference(registry_messagingctl::command(), None, None),
+        command_reference(registry_booking::runtime::command(), None, None),
+        command_reference(registry_bookingctl::command(), None, None),
+        command_reference(registry_notifications::runtime::command(), None, None),
+        command_reference(registry_notificationsctl::command(), None, None),
         mcp_reference(registry_mcp::command()),
         command_reference(registry_discovery::cli::command(), None, None),
         command_reference(registry_discoveryctl::command(), None, None),
@@ -37,7 +37,7 @@ pub fn catalog() -> Catalog {
         mcp_reference(registry_breg_mcp::command()),
         command_reference(registry_breg_review::command(), None, None),
         breg_reference(),
-        command_reference(registry_render::command(), None, None),
+        command_reference(registry_document_generation::command(), None, None),
         command_reference(registry_session::command(), None, None),
     ];
     binaries.sort_by(|left, right| left.name.cmp(&right.name));
@@ -198,6 +198,8 @@ mod tests {
                 "adapter",
                 "adapter-job",
                 "adapterctl",
+                "booking",
+                "bookingctl",
                 "breg",
                 "breg-mcp",
                 "breg-review",
@@ -214,15 +216,13 @@ mod tests {
                 "evidencectl",
                 "flow",
                 "manifest",
-                "messaging",
-                "messagingctl",
+                "notifications",
+                "notificationsctl",
+                "registry-document-generation",
                 "registry-mcp",
-                "registry-render",
                 "registry-session",
                 "registry-transform",
                 "rstack",
-                "scheduling",
-                "schedulingctl",
             ]
         );
     }
@@ -464,27 +464,27 @@ mod tests {
     }
 
     #[test]
-    fn messaging_publishes_its_runtime_and_package_commands() {
+    fn notifications_publishes_its_runtime_and_package_commands() {
         let catalog = catalog();
         for invocation in [
-            "messaging serve",
-            "messagingctl init",
-            "messagingctl check",
-            "messagingctl preview",
-            "messagingctl plan",
-            "messagingctl apply",
-            "messagingctl status",
-            "messagingctl messages list",
-            "messagingctl messages show",
-            "messagingctl messages retry",
-            "messagingctl messages settle",
-            "messagingctl messages cancel",
-            "messagingctl messages park-restored",
+            "notifications serve",
+            "notificationsctl init",
+            "notificationsctl check",
+            "notificationsctl preview",
+            "notificationsctl plan",
+            "notificationsctl apply",
+            "notificationsctl status",
+            "notificationsctl messages list",
+            "notificationsctl messages show",
+            "notificationsctl messages retry",
+            "notificationsctl messages settle",
+            "notificationsctl messages cancel",
+            "notificationsctl messages park-restored",
         ] {
             assert!(!find_command(&catalog.binaries, invocation).usage.is_empty());
         }
-        let messaging = find_command(&catalog.binaries, "messaging");
-        assert!(messaging
+        let notifications = find_command(&catalog.binaries, "notifications");
+        assert!(notifications
             .options
             .iter()
             .any(|option| option.display.starts_with("--runtime-config ")));
@@ -520,20 +520,20 @@ mod tests {
     }
 
     #[test]
-    fn registry_render_publishes_its_bundle_and_serve_commands() {
+    fn registry_document_generation_publishes_its_bundle_and_serve_commands() {
         let catalog = catalog();
         for invocation in [
-            "registry-render init",
-            "registry-render check",
-            "registry-render validate",
-            "registry-render package",
-            "registry-render compile",
-            "registry-render serve",
-            "registry-render healthcheck",
+            "registry-document-generation init",
+            "registry-document-generation check",
+            "registry-document-generation validate",
+            "registry-document-generation package",
+            "registry-document-generation compile",
+            "registry-document-generation serve",
+            "registry-document-generation healthcheck",
         ] {
             assert!(!find_command(&catalog.binaries, invocation).usage.is_empty());
         }
-        let check = find_command(&catalog.binaries, "registry-render check");
+        let check = find_command(&catalog.binaries, "registry-document-generation check");
         let requirements = check
             .constraints
             .iter()
@@ -1165,7 +1165,7 @@ mod tests {
     #[test]
     fn package_output_choices_publish_exactly_one_constraints() {
         let catalog = catalog();
-        for name in ["caseworkctl package", "schedulingctl package"] {
+        for name in ["caseworkctl package", "bookingctl package"] {
             let command = find_command(&catalog.binaries, name);
             assert!(
                 command.constraints.iter().any(|constraint| {

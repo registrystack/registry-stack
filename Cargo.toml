@@ -74,10 +74,10 @@ members = [
     "crates/registry-rstack-dev",
     "crates/registry-rstack-service",
     "crates/registry-record",
-    "crates/registry-render",
-    "crates/registry-render-client",
-    "crates/registry-render-client-node",
-    "crates/registry-render-client-py",
+    "crates/registry-document-generation",
+    "crates/registry-document-generation-client",
+    "crates/registry-document-generation-client-node",
+    "crates/registry-document-generation-client-py",
     "crates/registry-breg-client",
     "crates/registry-breg-mcp",
     "crates/registry-mcp-edge",
@@ -91,18 +91,18 @@ members = [
     "crates/registry-stack-client",
     "crates/registry-language-server",
     "crates/registry-linkml",
-    "crates/registry-scheduling-core",
-    "crates/registry-scheduling",
-    "crates/registry-schedulingctl",
-    "crates/registry-scheduling-client",
-    "crates/registry-scheduling-client-node",
-    "crates/registry-scheduling-client-py",
-    "crates/registry-messaging-core",
-    "crates/registry-messaging",
-    "crates/registry-messagingctl",
-    "crates/registry-messaging-client",
-    "crates/registry-messaging-client-node",
-    "crates/registry-messaging-client-py",
+    "crates/registry-booking-core",
+    "crates/registry-booking",
+    "crates/registry-bookingctl",
+    "crates/registry-booking-client",
+    "crates/registry-booking-client-node",
+    "crates/registry-booking-client-py",
+    "crates/registry-notifications-core",
+    "crates/registry-notifications",
+    "crates/registry-notificationsctl",
+    "crates/registry-notifications-client",
+    "crates/registry-notifications-client-node",
+    "crates/registry-notifications-client-py",
     "crates/registry-documents-core",
     "crates/registry-documents",
     "crates/registry-documentsctl",
@@ -193,23 +193,23 @@ registry-rstack-dev = { path = "crates/registry-rstack-dev", version = "0.63.0" 
 registry-rstack-service = { path = "crates/registry-rstack-service", version = "0.63.0" }
 registry-session = { path = "crates/registry-session", version = "0.63.0" }
 registry-record = { path = "crates/registry-record", version = "0.63.0" }
-registry-render = { path = "crates/registry-render", version = "0.63.0" }
-registry-render-client = { path = "crates/registry-render-client", version = "0.63.0" }
+registry-document-generation = { path = "crates/registry-document-generation", version = "0.63.0" }
+registry-document-generation-client = { path = "crates/registry-document-generation-client", version = "0.63.0" }
 registry-breg-client = { path = "crates/registry-breg-client", version = "0.63.0" }
 registry-breg-mcp = { path = "crates/registry-breg-mcp", version = "0.63.0" }
 registry-mcp = { path = "crates/registry-mcp", version = "0.63.0" }
 registry-mcp-edge = { path = "crates/registry-mcp-edge", version = "0.63.0" }
 registry-breg-review = { path = "crates/registry-breg-review", version = "0.63.0" }
-registry-scheduling = { path = "crates/registry-scheduling", version = "0.63.0" }
-registry-scheduling-core = { path = "crates/registry-scheduling-core", version = "0.63.0" }
-registry-schedulingctl = { path = "crates/registry-schedulingctl", version = "0.63.0" }
-registry-scheduling-client = { path = "crates/registry-scheduling-client", version = "0.63.0" }
-registry-scheduling-client-node = { path = "crates/registry-scheduling-client-node", version = "0.63.0" }
-registry-scheduling-client-py = { path = "crates/registry-scheduling-client-py", version = "0.63.0" }
-registry-messaging = { path = "crates/registry-messaging", version = "0.63.0" }
-registry-messaging-core = { path = "crates/registry-messaging-core", version = "0.63.0" }
-registry-messagingctl = { path = "crates/registry-messagingctl", version = "0.63.0" }
-registry-messaging-client = { path = "crates/registry-messaging-client", version = "0.63.0" }
+registry-booking = { path = "crates/registry-booking", version = "0.63.0" }
+registry-booking-core = { path = "crates/registry-booking-core", version = "0.63.0" }
+registry-bookingctl = { path = "crates/registry-bookingctl", version = "0.63.0" }
+registry-booking-client = { path = "crates/registry-booking-client", version = "0.63.0" }
+registry-booking-client-node = { path = "crates/registry-booking-client-node", version = "0.63.0" }
+registry-booking-client-py = { path = "crates/registry-booking-client-py", version = "0.63.0" }
+registry-notifications = { path = "crates/registry-notifications", version = "0.63.0" }
+registry-notifications-core = { path = "crates/registry-notifications-core", version = "0.63.0" }
+registry-notificationsctl = { path = "crates/registry-notificationsctl", version = "0.63.0" }
+registry-notifications-client = { path = "crates/registry-notifications-client", version = "0.63.0" }
 registry-documents = { path = "crates/registry-documents", version = "0.63.0" }
 registry-documents-core = { path = "crates/registry-documents-core", version = "0.63.0" }
 registry-documentsctl = { path = "crates/registry-documentsctl", version = "0.63.0" }
@@ -285,7 +285,7 @@ getrandom = { version = "0.4" }
 # introspection query schema; the pack checks parse authored documents only.
 graphql-parser = { version = "0.4", default-features = false }
 hickory-resolver = { version = "0.26.1", default-features = false, features = ["system-config", "tokio"] }
-# Render's bounded PDF reader (registry-render pdf_signature/syntax.rs)
+# Document Generation's bounded PDF reader (registry-document-generation pdf_signature/syntax.rs)
 # accepts only files this exact version reads without rebuilding its
 # cross-reference table; a new version has to be read against it first.
 hayro-syntax = { version = "=0.9.0" }
@@ -336,7 +336,7 @@ rand_chacha = { version = "0.9" }
 rand_core = { version = "0.6", features = ["std"] }
 # The CSV grammar of the job decoders (Camel's `CSV data format`, see
 # https://docs.registrystack.org/configure/adapter-ingestion-jobs/#csv-decoder).
-# Already in Cargo.lock through registry-render's typst, so adopting
+# Already in Cargo.lock through registry-document-generation's typst, so adopting
 # it adds no new crate to the dependency graph.
 csv-core = "=0.1.13"
 rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "zeroize"] }
