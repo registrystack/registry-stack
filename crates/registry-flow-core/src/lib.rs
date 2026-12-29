@@ -41,6 +41,7 @@ pub mod script;
 pub mod simulation;
 mod summary;
 pub mod target;
+pub mod templates;
 pub use summary::{OwnerSummary, ProcessSummary};
 mod work;
 mod xml;

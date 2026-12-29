@@ -50,6 +50,17 @@ curl --fail --header @"$HEADERS" "$ORIGIN/v1/document-types"
 rstack dev stop "$RUN"
 ```
 
+## Check the values that another tool sends
+
+```bash
+registry-document-generation generate templates receipts --output receipts-templates.json
+```
+
+The file holds the version, the locales and the data schema of each
+document type. `flow check --template-contracts` compares it with the values
+that a process sends. The command reads an authored bundle or a package, and
+it refuses an output file that exists.
+
 ## Package a bundle for a deployment you operate
 
 Run this in the Git checkout containing the editable project.
