@@ -1,21 +1,21 @@
-# Layered over complete.yaml: Messaging beside BReg and Casework.
-messaging:
+# Layered over complete.yaml: Notifications beside BReg and Casework.
+notifications:
   enabled: true
   serve: true
   image:
-    repository: ghcr.io/registrystack/messaging
+    repository: ghcr.io/registrystack/notifications
     digest: sha256:4444444444444444444444444444444444444444444444444444444444444444
   runtimeConfig:
-    configMapName: messaging-runtime
+    configMapName: notifications-runtime
   runtimeSecrets:
-    secretName: messaging-runtime-inputs
+    secretName: notifications-runtime-inputs
   migrationSecrets:
-    secretName: messaging-migration-inputs
+    secretName: notifications-migration-inputs
   package:
-    existingClaim: messaging-package
+    existingClaim: notifications-package
     expectedDigest: sha256:2222222222222222222222222222222222222222222222222222222222222222
   audit:
-    existingClaim: messaging-audit
+    existingClaim: notifications-audit
   networkPolicy:
     dependencyEgress:
       - to:

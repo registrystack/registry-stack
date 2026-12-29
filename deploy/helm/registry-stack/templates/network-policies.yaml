@@ -195,26 +195,26 @@ spec:
   {{- end }}
 ---
 {{- end }}
-{{- if and .Values.messaging.enabled .Values.messaging.serve .Values.messaging.networkPolicy.enabled }}
+{{- if and .Values.notifications.enabled .Values.notifications.serve .Values.notifications.networkPolicy.enabled }}
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
-  name: {{ include "registry-stack.messagingName" . }}
+  name: {{ include "registry-stack.notificationsName" . }}
   namespace: {{ .Release.Namespace }}
   labels:
     {{- include "registry-stack.labels" . | nindent 4 }}
-    app.kubernetes.io/component: messaging
+    app.kubernetes.io/component: notifications
 spec:
   podSelector:
     matchLabels:
-      {{- include "registry-stack.selectorLabels" (dict "Chart" .Chart "Release" .Release "Values" .Values "component" "messaging") | nindent 6 }}
+      {{- include "registry-stack.selectorLabels" (dict "Chart" .Chart "Release" .Release "Values" .Values "component" "notifications") | nindent 6 }}
   policyTypes:
     - Ingress
     - Egress
-  {{- if .Values.messaging.networkPolicy.ingress }}
+  {{- if .Values.notifications.networkPolicy.ingress }}
   ingress:
     - from:
-      {{- range .Values.messaging.networkPolicy.ingress }}
+      {{- range .Values.notifications.networkPolicy.ingress }}
         - {{- toYaml . | nindent 10 }}
       {{- end }}
       ports:
@@ -223,21 +223,21 @@ spec:
   {{- else }}
   ingress: []
   {{- end }}
-  {{- if or .Values.messaging.networkPolicy.dns.enabled .Values.messaging.networkPolicy.dependencyEgress }}
+  {{- if or .Values.notifications.networkPolicy.dns.enabled .Values.notifications.networkPolicy.dependencyEgress }}
   egress:
-    {{- if .Values.messaging.networkPolicy.dns.enabled }}
+    {{- if .Values.notifications.networkPolicy.dns.enabled }}
     - to:
         - namespaceSelector:
-            {{- toYaml .Values.messaging.networkPolicy.dns.namespaceSelector | nindent 12 }}
+            {{- toYaml .Values.notifications.networkPolicy.dns.namespaceSelector | nindent 12 }}
           podSelector:
-            {{- toYaml .Values.messaging.networkPolicy.dns.podSelector | nindent 12 }}
+            {{- toYaml .Values.notifications.networkPolicy.dns.podSelector | nindent 12 }}
       ports:
         - protocol: UDP
           port: 53
         - protocol: TCP
           port: 53
     {{- end }}
-    {{- range .Values.messaging.networkPolicy.dependencyEgress }}
+    {{- range .Values.notifications.networkPolicy.dependencyEgress }}
     - to:
         - {{- toYaml .to | nindent 10 }}
       ports:

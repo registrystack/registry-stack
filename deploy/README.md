@@ -45,12 +45,12 @@ The single-server preparation stores retained application volumes below `/var/li
 | App Kit | Partner-built OCI image with matching Stack client, host config, PostgreSQL state and its OIDC client |
 | Session and gateway | Session image from the same commit or release, a pinned Envoy image, and a runtime file and gateway generated from the [Compose reference host](examples/business-registration/README.md) source with `one_host_config.py` |
 | Page and function host | Partner-built OCI image of the reference host and a frozen preview bundle claim |
-| Messaging | A same-release image, a sealed package, a PostgreSQL database, machine clients and the institution's mail relay |
+| Notifications | A same-release image, a sealed package, a PostgreSQL database, machine clients and the institution's mail relay |
 | Document Store | Same-release image (v0.57.0 and later), sealed package, its own PostgreSQL database and machine clients, the institution's content verifier, and optional S3-compatible storage |
 | Optional object storage | Operator-owned S3-compatible service. See the [SeaweedFS profile](examples/seaweedfs/README.md). |
 | Extension endpoints | Partner-built OCI images. Bind their names and paths in the chart's `extensions` values and deploy them as a [separate release of the same chart](examples/intake-status/README.md). |
 
-Scheduling, Discovery, Render and the BReg MCP and review and Evidence OID4VCI images have their own release contracts. They have no modules in this chart. Check the selected release manifest for Adapter binaries or images and any other additional services.
+Booking, Discovery, Document Generation and the BReg MCP and review and Evidence OID4VCI images have their own release contracts. They have no modules in this chart. Check the selected release manifest for Adapter binaries or images and any other additional services.
 
 ## Install one Ubuntu server
 
@@ -316,7 +316,7 @@ Prepare their database, immutable configuration, Secrets and retained claims usi
 
 For App Kit, apply the state schema as its database owner and use the chart's documented host config paths. A runtime client gets only its own narrow role, audience and scope. Treat a generated App Kit UI model as an input to the image build and host configuration.
 
-PostgreSQL admits only Pods labelled `registrystack.org/database-client: "true"`. The chart sets that label on BReg, Casework, Messaging, the Document Store, App Kit and Session. Anything else that connects to the database needs its own NetworkPolicy, as [`identity/postgres-network-policy.yaml`](identity/postgres-network-policy.yaml) does.
+PostgreSQL admits only Pods labelled `registrystack.org/database-client: "true"`. The chart sets that label on BReg, Casework, Notifications, the Document Store, App Kit and Session. Anything else that connects to the database needs its own NetworkPolicy, as [`identity/postgres-network-policy.yaml`](identity/postgres-network-policy.yaml) does.
 
 ### Seed a deployed synthetic registry
 
@@ -734,9 +734,9 @@ Use the chart, product images, `rstack` and `registry-session` from the same ver
 Install Helm and mikefarah yq v4 on the build workstation. The reference chart serves one project per product.
 
 Reviewed bundles can include BReg, Casework and Evidence.
-Use the ordinary chart procedure for Messaging, Document Store and the
+Use the ordinary chart procedure for Notifications, Document Store and the
 Evidence OpenID4VP verifier. Follow the shutdown order for in-flight work.
-[Chart inputs](helm/registry-stack/README.md#messaging-input-contract) · [Document Store chart inputs](helm/registry-stack/README.md#document-store-input-contract) · [Coordinated shutdown](OPERATIONS.md#back-up-a-consistent-installation)
+[Chart inputs](helm/registry-stack/README.md#notifications-input-contract) · [Document Store chart inputs](helm/registry-stack/README.md#document-store-input-contract) · [Coordinated shutdown](OPERATIONS.md#back-up-a-consistent-installation)
 
 Prepare the deployment inputs on your build workstation.
 

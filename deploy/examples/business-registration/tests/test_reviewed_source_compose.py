@@ -38,7 +38,7 @@ class ReviewedSourceOverlay(unittest.TestCase):
         self.assertNotIn("application", services)
         for product in PRODUCTS:
             self.assertIn(product, services)
-        for absent in ("coordinator", "messaging", "mail-relay", "intake"):
+        for absent in ("coordinator", "notifications", "mail-relay", "intake"):
             self.assertNotIn(absent, services)
         # No machine client runs here, so neither does their relay.
         setup = self.render(COMPOSE_PROFILES="setup")

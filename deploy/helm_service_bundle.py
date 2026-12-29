@@ -20,7 +20,7 @@ from stack_operator import (
 from state_bundle import DNS_LABEL, BundleError, file_hashes
 
 PRODUCTS = {"breg", "casework", "evidence"}
-RUNTIME_PRODUCTS = PRODUCTS | {"messaging"}
+RUNTIME_PRODUCTS = PRODUCTS | {"notifications"}
 RUNTIME_IMAGE = re.compile(r"([a-z0-9][a-z0-9.-]*(?::[0-9]+)?(?:/[a-z0-9][a-z0-9._-]*)+)@(sha256:[a-f0-9]{64})")
 DEPLOY = Path(__file__).resolve().parent
 

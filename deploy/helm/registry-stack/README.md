@@ -24,7 +24,7 @@ limits.
 upgrade from one release to the next. The walkthrough on a real amd64 server.
 Backup and restore on a live cluster or server. Pod kill, node failure, or a
 full volume. More than one server or replica. Any Kubernetes distribution other
-than K3s in k3d. Messaging, Evidence, Evidence OpenID4VP, Document
+than K3s in k3d. Notifications, Evidence, Evidence OpenID4VP, Document
 Store, App Kit, and extension endpoints are checked as rendered manifests only
 and are not run on a cluster.
 
@@ -54,7 +54,7 @@ This chart deploys nine independently controlled workloads:
 - Base Registry Engine (BReg) from a Registry Stack release image.
 - Registry Casework from the same Registry Stack release.
 - Registry Evidence from the same Registry Stack release.
-- Registry Messaging from the same Registry Stack release.
+- Registry Notifications from the same Registry Stack release.
 - Registry Document Store, in Beta, from the same Registry Stack release.
 - One prebuilt Registry App Kit image supplied by the adopter.
 - Registry Session and its Envoy gateway, the one public front of a service
@@ -100,7 +100,7 @@ by `.github/scripts/ci_changes.py` and do not run on every repository change.
   unit tests under `deploy/**/tests/`, and `tests/chart-contract.sh`
   (`tests/test_chart_contract.py`). The contract suite lints the chart and
   renders serving, inactive, and operation Job manifests for BReg, Casework,
-  Evidence, Evidence OpenID4VP, Messaging, Document Store, App
+  Evidence, Evidence OpenID4VP, Notifications, Document Store, App
   Kit, Session, the page and function host (including page-only mode), the
   function egress proxy, connection relays, and extension endpoints.
 - **Limitations:** starts no Kubernetes cluster, database, issuer, Transit
@@ -184,7 +184,7 @@ The following are not tested in CI:
   or a full volume.
 - Multi-node clusters or more than one replica per workload.
 - Any Kubernetes distribution other than K3s in `k3d`.
-- Cluster execution of Messaging, Evidence, Evidence OpenID4VP,
+- Cluster execution of Notifications, Evidence, Evidence OpenID4VP,
   Document Store, App Kit, or extension endpoints (checked as rendered
   manifests only).
 
@@ -239,7 +239,7 @@ the same chart as a separate release in its own namespace. Its reviewed
 images get their own Services, HTTPS routes and NetworkPolicies.
 
 The default full name is `<release>-registry-stack`. Serving resources append
-`-breg`, `-app-kit`, `-casework`, `-messaging`, `-documents`, `-evidence`, `-evidence-oid4vp`, `-session`, or `-application`. Operation resources append
+`-breg`, `-app-kit`, `-casework`, `-notifications`, `-documents`, `-evidence`, `-evidence-oid4vp`, `-session`, or `-application`. Operation resources append
 the component and explicit operation name.
 `fullnameOverride` replaces the full-name prefix. The chart emits resources
 into the Helm release namespace and never hard-codes one.
@@ -251,7 +251,7 @@ Every image is `repository@sha256:<digest>`. Tags are not accepted. Supply:
 - `breg.image.repository` and `breg.image.digest` from the Registry Stack
   release manifest.
 - `casework.image.repository` and `casework.image.digest` from that manifest.
-- `messaging.image.repository` and `.digest` from that manifest.
+- `notifications.image.repository` and `.digest` from that manifest.
 - `documents.image.repository` and `.digest` from that manifest (Document
   Store images start with v0.57.0).
 - `evidence.image.repository` and `evidence.image.digest` from that manifest.
@@ -293,7 +293,7 @@ which the rule also accepts.
 ### One serving image with separate processes
 
 You can use one serving image digest for BReg, Casework,
-Messaging and Evidence. Each runs in its own Deployment. This changes how
+Notifications and Evidence. Each runs in its own Deployment. This changes how
 many serving images you maintain. The number of Pods, database roles,
 listeners and audit destinations stays the same. A fix to one product can
 require rebuilding and rolling out the shared image to every product.
@@ -353,16 +353,16 @@ correct the input and rerun the helper. Discard any partial output.
 Supply `--workspace-root` only when a declared project lives in a sibling
 directory inside that root. The selection enables one project per declared
 product. It leaves the `serve` and operation settings unchanged. For example,
-to add Messaging, declare `products.messaging.path` and its roles in
-`service.yaml`. Prepare the [Messaging inputs](#messaging-input-contract)
-with `messaging.serve: false`. Regenerate the selection. It enables both
+to add Notifications, declare `products.notifications.path` and its roles in
+`service.yaml`. Prepare the [Notifications inputs](#notifications-input-contract)
+with `notifications.serve: false`. Regenerate the selection. It enables both
 products for you. Preview with both serving flags set to true.
 
 The chart rejects missing or extra enabled runtime products. Removing a
 product from `service.yaml` does not stop a running workload. Drain it
 first. Review its retained work and storage, clear any operation settings
-and set `messaging.serve: false`. If your base values also enable
-Messaging, set `messaging.enabled: false` there. Remove the declaration,
+and set `notifications.serve: false`. If your base values also enable
+Notifications, set `notifications.enabled: false` there. Remove the declaration,
 regenerate the selection and render again. Review the result before using
 the same two values files for an installation. The API-only helper
 refuses applications that need the Session or Functions checks.
@@ -746,35 +746,35 @@ enforces Layer 7 path separation:
   and `evidenceOid4vp.networkPolicy.dependencyEgress` (configured token issuer
   and JWKS endpoints only).
 
-## Messaging input contract
+## Notifications input contract
 
-Messaging sends notices. It serves one replica and uses its own database roles.
+Notifications sends notices. It serves one replica and uses its own database roles.
 
 | Value | Existing input | Pod path |
 | --- | --- | --- |
-| `messaging.runtimeConfig.configMapName` and `.key` | Runtime file | `/etc/registry-messaging/runtime.yaml` |
-| `messaging.runtimeSecrets.secretName` | Runtime database, audit and client secret files | `/etc/registry-messaging/secrets/*` |
-| `messaging.migrationSecrets.secretName` | Migration database files, apply Job only | `/etc/registry-messaging/secrets/*` |
-| `messaging.package.existingClaim` | Preloaded immutable package PVC | `/var/lib/registry-messaging/package` read-only |
-| `messaging.audit.existingClaim` | Retained audit PVC | `/var/lib/registry-messaging/audit` read-write |
+| `notifications.runtimeConfig.configMapName` and `.key` | Runtime file | `/etc/registry-notifications/runtime.yaml` |
+| `notifications.runtimeSecrets.secretName` | Runtime database, audit and client secret files | `/etc/registry-notifications/secrets/*` |
+| `notifications.migrationSecrets.secretName` | Migration database files, apply Job only | `/etc/registry-notifications/secrets/*` |
+| `notifications.package.existingClaim` | Preloaded immutable package PVC | `/var/lib/registry-notifications/package` read-only |
+| `notifications.audit.existingClaim` | Retained audit PVC | `/var/lib/registry-notifications/audit` read-write |
 
-Messaging listens on 8107. Configure its runtime as follows.
+Notifications listens on 8107. Configure its runtime as follows.
 
 - Bind the listener to `0.0.0.0:8107` with `networkExposure: container-private`.
 - Point `secretProviders.file.root`, the package roots and the audit path
   at the Pod paths above.
-- Configure Messaging's SMTP provider to use the institution's relay with
+- Configure Notifications's SMTP provider to use the institution's relay with
   `tls: starttls` or `implicit`. The chart runs no relay in the Pod.
 
 Provision the database before the first apply, as the database owner, with
-`messagingctl provision` and the administrator
+`notificationsctl provision` and the administrator
 URL, or apply the script `--print-sql` prints. The chart holds no database
-administrator credential. Use `messaging.operation` to render a `plan`,
-`apply` or `status` Job. Set `messaging.serve: false` while it runs. The
+administrator credential. Use `notifications.operation` to render a `plan`,
+`apply` or `status` Job. Set `notifications.serve: false` while it runs. The
 `apply` Job mounts the migration Secret.
 
-Use `messaging.networkPolicy.ingress` to admit the intended callers.
-Messaging's `dependencyEgress` admits PostgreSQL, the issuer and the mail relay.
+Use `notifications.networkPolicy.ingress` to admit the intended callers.
+Notifications's `dependencyEgress` admits PostgreSQL, the issuer and the mail relay.
 
 ## Document Store input contract
 
@@ -782,8 +782,8 @@ The Document Store holds document bytes in custody for an owning system and
 releases an exact, verified version to the recipient a document grant names.
 It is in Beta. Pin its release image by digest from the release manifest:
 `documents` is the entrypoint and `documentsctl` sits beside it in
-`/usr/local/bin`, as `messagingctl` does in the Messaging image. It serves one
-replica and has its own database roles. The inputs follow the Messaging
+`/usr/local/bin`, as `notificationsctl` does in the Notifications image. It serves one
+replica and has its own database roles. The inputs follow the Notifications
 contract:
 
 | Value | Existing input | Pod path |
@@ -1144,8 +1144,8 @@ NetworkPolicy. The core workloads' own egress is not subject to this guard.
 
 The database manifests in `deploy/postgres` admit connections only from Pods
 labelled `registrystack.org/database-client: "true"`. The chart sets that
-label on BReg, Casework, Messaging, Document Store, App Kit and
-Session serving Pods. It also sets it on the BReg, Casework, Messaging
+label on BReg, Casework, Notifications, Document Store, App Kit and
+Session serving Pods. It also sets it on the BReg, Casework, Notifications
 and Document Store operation Pods, the function database provisioning Pod
 and every PostgreSQL relay Pod (mapped, provided or the service store's).
 Generic `tcp` relays do not declare a PostgreSQL destination and receive no
@@ -1485,7 +1485,7 @@ on the reference server. Verify that the URL targets exactly
 egress rule cannot enforce a single server name.
 
 The Job uses the first enabled image in order of BReg, Casework,
-Messaging and Document Store. Pin that image to v0.60.0 or
+Notifications and Document Store. Pin that image to v0.60.0 or
 later for the hosted provisioning command. If none is enabled, use the
 workstation procedure. The Job connects directly with verified TLS and
 denies ingress. Its init container stages the manifest ConfigMap, admin

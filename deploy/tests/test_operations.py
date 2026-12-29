@@ -23,7 +23,7 @@ from stack_operator import (
     CommandFailed, CommandTimedOut, Installation, OperationError, activation_action,
     command_output, main, operator_reference,
     rendered_operation, require_install_retry, release_values, successor_job_values, verify_active,
-    verify_backup_receipt,
+    verify_backup_receipt, ordinary_recorded_values, refuse_retired_workload,
 )
 
 
@@ -40,6 +40,22 @@ RESTORED_ACTIVATION = "restored-activation"
 def fake_clock():
     """Advance one second per reading so polling loops reach their deadline at once."""
     return SimpleNamespace(monotonic=itertools.count().__next__, sleep=lambda seconds: None)
+
+
+class NotificationsTransitionTest(unittest.TestCase):
+    def test_ignore_only_disabled_recorded_defaults(self):
+        recorded = {"coordinator": {"enabled": False}, "messaging": {"enabled": False},
+                    "breg": {"enabled": True}}
+        self.assertEqual(ordinary_recorded_values(recorded), {"breg": {"enabled": True}})
+        self.assertIn("messaging", recorded)
+        with self.assertRaisesRegex(OperationError, "notifications"):
+            refuse_retired_workload({"messaging": {"enabled": False}})
+
+    def test_never_discard_active_or_unknown_sender_settings(self):
+        for settings in (None, {}, {"enabled": True, "serve": False}, {"enabled": 0}):
+            with self.subTest(settings=settings), self.assertRaisesRegex(OperationError, "notifications"):
+                ordinary_recorded_values({"coordinator": {"enabled": False}, "messaging": settings,
+                                          "notifications": {"enabled": True}})
 
 
 class ActivationTest(unittest.TestCase):
@@ -1161,11 +1177,11 @@ class RenderJobTest(unittest.TestCase):
     def test_operation_jobs_render_with_the_other_product_jobs_off(self):
         # A values file may leave another product's operation on; the chart
         # validates the whole values document, even for one template.
-        for module in ("messaging", "documents", "casework", "evidence"):
+        for module in ("notifications", "documents", "casework", "evidence"):
             self.target[module] = {"enabled": True, "serve": True, "operation": {"enabled": True, "kind": "apply"}}
         self.args.values.write_text(json.dumps(self.target))
         _, values = self.render("status")
-        for module in ("messaging", "documents", "casework", "evidence"):
+        for module in ("notifications", "documents", "casework", "evidence"):
             with self.subTest(module=module):
                 self.assertIs(values[module]["operation"]["enabled"], False)
                 self.assertEqual(values[module]["operation"]["kind"], "apply")
@@ -1729,21 +1745,21 @@ class FrontStopStartTest(StopTest):
         self.installation().apply_release(serve=False)
         self.assertEqual(self.applied, [{"breg": False, "appKit": False, "session": False, "application": False}])
 
-    def test_release_values_keep_messaging_and_documents_jobs_off(self):
+    def test_release_values_keep_notifications_and_documents_jobs_off(self):
         # Their Jobs render whenever operation.enabled is set, serving or not.
         target = {
             "breg": {"enabled": True, "serve": True},
-            "messaging": {"enabled": True, "serve": True, "operation": {"enabled": True, "kind": "apply"}},
+            "notifications": {"enabled": True, "serve": True, "operation": {"enabled": True, "kind": "apply"}},
             "documents": {"enabled": True, "serve": True, "operation": {"enabled": True, "kind": "apply"}},
         }
         for serve in (True, False):
             values = release_values(target, serve=serve)
-            self.assertIs(values["messaging"]["operation"]["enabled"], False)
+            self.assertIs(values["notifications"]["operation"]["enabled"], False)
             self.assertIs(values["documents"]["operation"]["enabled"], False)
             self.assertEqual(values["documents"]["operation"]["kind"], "apply")
         # Values without them, such as a recorded release, gain no keys.
         values = release_values({"breg": {"enabled": True, "serve": True}}, serve=True)
-        self.assertNotIn("messaging", values)
+        self.assertNotIn("notifications", values)
         self.assertNotIn("documents", values)
 
     def test_a_release_without_the_front_is_unchanged(self):
@@ -2456,7 +2472,7 @@ class CommandLineTest(unittest.TestCase):
                         refused = self.run_operator(*action)
                     self.assert_adoption_refused(
                         refused, "Could not confirm that every Pod of this release has ended", "Nothing was changed",
-                        "a lost server", "`stop` does not stop Messaging", "keep breg.serve false",
+                        "a lost server", "`stop` does not stop Notifications", "keep breg.serve false",
                     )
                     self.assertEqual(refused[2].count(waiting), 1)
                     self.assertEqual(sum(slept), 5)
@@ -2628,26 +2644,26 @@ class CommandLineTest(unittest.TestCase):
         self.assertLess(self.events.index("job claim-adopt"), self.events.index("helm upgrade"))
         self.assertEqual(self.deployed, release_values(self.target, serve=True))
 
-    def test_adoption_starts_messaging_only_with_the_statement_that_the_messages_are_settled(self):
-        serving = {**self.target, "messaging": {"enabled": True, "serve": True}}
+    def test_adoption_starts_notifications_only_with_the_statement_that_the_messages_are_settled(self):
+        serving = {**self.target, "notifications": {"enabled": True, "serve": True}}
         for prepare, action in self.adoptions():
             with self.subTest(action=action[2]):
                 prepare()
                 self.assert_adoption_refused(
                     self.run_operator(*action, values=serving), "messages that waited in the backup", "Nothing was changed",
-                    "messaging.serve to false", "`messagingctl messages park-restored`", MESSAGES_SETTLED,
+                    "notifications.serve to false", "`notificationsctl messages park-restored`", MESSAGES_SETTLED,
                 )
                 self.assertFalse([event for event in self.events if event.startswith("job ")])
                 code, _, _ = self.run_operator(*action, MESSAGES_SETTLED, values=serving)
                 self.assertEqual(code, 0)
                 self.assertEqual(self.deployed, release_values(serving, serve=True))
 
-    def test_adoption_needs_no_statement_about_messages_while_messaging_stays_off(self):
+    def test_adoption_needs_no_statement_about_messages_while_notifications_stays_off(self):
         for prepare, action in self.adoptions():
-            for messaging in ({"enabled": True, "serve": False}, {"enabled": False, "serve": True}):
-                with self.subTest(action=action[2], messaging=messaging):
+            for notifications in ({"enabled": True, "serve": False}, {"enabled": False, "serve": True}):
+                with self.subTest(action=action[2], notifications=notifications):
                     prepare()
-                    code, _, stderr = self.run_operator(*action, values={**self.target, "messaging": messaging})
+                    code, _, stderr = self.run_operator(*action, values={**self.target, "notifications": notifications})
                     self.assertEqual(code, 0)
                     self.assertNotIn(MESSAGES_SETTLED, stderr)
 
@@ -2657,8 +2673,8 @@ class CommandLineTest(unittest.TestCase):
         self.assertIn(MESSAGES_SETTLED, stderr)
         self.assertEqual(self.events, [])
 
-    def test_a_new_backup_and_upgrade_turn_messaging_on_after_an_adoption(self):
-        held = {**self.target, "messaging": {"enabled": True, "serve": False}}
+    def test_a_new_backup_and_upgrade_turn_notifications_on_after_an_adoption(self):
+        held = {**self.target, "notifications": {"enabled": True, "serve": False}}
         code, _, _ = self.run_operator(*ADOPT_RESTORED, "--backup-receipt", str(self.receipt), values=held)
         self.assertEqual(code, 0)
         code, _, _ = self.run_operator("stop", values=held)
@@ -2668,22 +2684,22 @@ class CommandLineTest(unittest.TestCase):
             capturedAt=datetime.now(timezone.utc).isoformat(),
         )
         self.events.clear()
-        serving = {**self.target, "messaging": {"enabled": True, "serve": True}}
+        serving = {**self.target, "notifications": {"enabled": True, "serve": True}}
         code, _, stderr = self.run_operator("upgrade", "--backup-receipt", str(self.receipt), values=serving)
         self.assertEqual((code, stderr), (0, ""))
         self.assertEqual([event for event in self.events if event.startswith(("job ", "helm upgrade"))],
                          ["job status", "job plan", "job status", "job doctor", "helm upgrade"])
         self.assertEqual(self.deployed, release_values(serving, serve=True))
-        self.assertIs(self.deployed["messaging"]["serve"], True)
+        self.assertIs(self.deployed["notifications"]["serve"], True)
 
-    def test_stop_and_another_adoption_turn_messaging_on_for_a_physical_copy(self):
+    def test_stop_and_another_adoption_turn_notifications_on_for_a_physical_copy(self):
         self.physical_copy()
-        held = {**self.target, "messaging": {"enabled": True, "serve": False}}
+        held = {**self.target, "notifications": {"enabled": True, "serve": False}}
         for action in (ADOPT_PHYSICAL, ("stop",)):
             code, _, _ = self.run_operator(*action, values=held)
             self.assertEqual(code, 0)
         self.events.clear()
-        serving = {**self.target, "messaging": {"enabled": True, "serve": True}}
+        serving = {**self.target, "notifications": {"enabled": True, "serve": True}}
         code, _, _ = self.run_operator(*ADOPT_PHYSICAL, MESSAGES_SETTLED, values=serving)
         self.assertEqual(code, 0)
         self.assertEqual([event for event in self.events if event.startswith(("job ", "helm upgrade"))],

@@ -17,7 +17,7 @@
 {{- end }}
 {{- $store := include "registry-stack.serviceStore" .Values.functions | fromJson }}
 {{- $productName := "" }}
-{{- range $name := list "breg" "casework" "messaging" "documents" }}
+{{- range $name := list "breg" "casework" "notifications" "documents" }}
 {{- if (index $.Values $name).enabled }}
 {{- $productName = $name }}
 {{- break }}

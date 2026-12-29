@@ -1,0 +1,33 @@
+{{- if and .Values.notifications.enabled .Values.notifications.serve .Values.notifications.ingress.enabled }}
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ include "registry-stack.notificationsName" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "registry-stack.labels" . | nindent 4 }}
+    app.kubernetes.io/component: notifications
+  {{- with .Values.notifications.ingress.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  {{- with .Values.notifications.ingress.className }}
+  ingressClassName: {{ . }}
+  {{- end }}
+  tls:
+    - hosts:
+        - {{ .Values.notifications.ingress.host | quote }}
+      secretName: {{ .Values.notifications.ingress.tls.secretName }}
+  rules:
+    - host: {{ .Values.notifications.ingress.host | quote }}
+      http:
+        paths:
+          - path: {{ .Values.notifications.ingress.path }}
+            pathType: {{ .Values.notifications.ingress.pathType }}
+            backend:
+              service:
+                name: {{ include "registry-stack.notificationsName" . }}
+                port:
+                  name: http
+{{- end }}
