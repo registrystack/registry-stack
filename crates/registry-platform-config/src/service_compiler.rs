@@ -90,8 +90,10 @@ const CONNECTION_NAME_MAXIMUM: usize = 30;
 // Client fields reserved by generate-service.ts that can be derived from a LocalId.
 const RESERVED_CLIENT_MEMBERS: &[&str] = &[
     "adapter",
+    "booking",
     "casework",
     "constructor",
+    "documentGeneration",
     "documents",
     "evidence",
     "hasOwnProperty",
@@ -99,8 +101,6 @@ const RESERVED_CLIENT_MEMBERS: &[&str] = &[
     "notifications",
     "oid4vci",
     "propertyIsEnumerable",
-    "documentGeneration",
-    "booking",
     "then",
     "toLocaleString",
     "toString",
@@ -2659,8 +2659,8 @@ fn client_member(
             doc,
             "rstack.service.client-member",
             pointer,
-            &format!("This {label} project name produces a reserved TypeScript client member."),
-            "Choose a different project name.",
+            &format!("This {label} project name conflicts with the reserved TypeScript client member '{member}'."),
+            "Choose a distinct local project ID and update its references in the service.",
         ));
     }
     // The inventory reports repeated IDs at the project path. Here we
