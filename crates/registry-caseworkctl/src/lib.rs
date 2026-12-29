@@ -1359,6 +1359,13 @@ fn render_provider_add(data: &Value, out: &mut (impl Write + ?Sized)) -> io::Res
             write_yaml(&notice["yaml"], out)?;
         }
     }
+    for moved in data["movedRecords"].as_array().into_iter().flatten() {
+        writeln!(
+            out,
+            "Decide the reviewer's rows: {}",
+            moved["explanation"].as_str().unwrap_or_default()
+        )?;
+    }
     if let Some(bypasses) = data["bypassPaths"].as_array() {
         for bypass in bypasses {
             writeln!(
@@ -1724,6 +1731,32 @@ mod tests {
         assert_eq!(
             String::from_utf8(rendered).unwrap(),
             "changes-needed: Review the proposed source changes.\n"
+        );
+    }
+
+    #[test]
+    fn provider_add_human_output_names_a_record_that_leaves_the_reviewers_rows() {
+        let mut rendered = Vec::new();
+        render_provider_add(
+            &json!({
+                "outcome":"changes-needed",
+                "next":"Review the proposed source changes.",
+                "changes":[],
+                "deployment":[],
+                "bypassPaths":[],
+                "movedRecords":[{
+                    "recordType":"boat",
+                    "field":"harbour",
+                    "profile":"reviewer",
+                    "explanation":"Action move-boat changes field harbour."
+                }]
+            }),
+            &mut rendered,
+        )
+        .unwrap();
+        assert_eq!(
+            String::from_utf8(rendered).unwrap(),
+            "Decide the reviewer's rows: Action move-boat changes field harbour.\nchanges-needed: Review the proposed source changes.\n"
         );
     }
 

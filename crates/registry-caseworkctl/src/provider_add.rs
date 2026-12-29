@@ -60,6 +60,18 @@ pub(crate) struct ProviderAddBypass {
     pub mutation_policy: Value,
 }
 
+/// A field that the Action changes and that decides which Records the reviewer
+/// profile sees.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct ProviderAddMovedRecord {
+    pub record_type: String,
+    pub field: String,
+    pub profile: String,
+    pub explanation: String,
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -88,6 +100,8 @@ pub(crate) struct ProviderAddData {
     pub changes: Vec<ProviderAddChange>,
     pub deployment: Vec<ProviderAddChange>,
     pub bypass_paths: Vec<ProviderAddBypass>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub moved_records: Vec<ProviderAddMovedRecord>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub read_grant: Option<ProviderAddNotice>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -353,6 +367,7 @@ struct AddPlan {
     changes: Vec<ProviderAddChange>,
     deployment: Vec<ProviderAddChange>,
     bypass_paths: Vec<ProviderAddBypass>,
+    moved_records: Vec<ProviderAddMovedRecord>,
     read_grant: Option<ProviderAddNotice>,
     inputs_only_alternative: Option<ProviderAddNotice>,
     service_profile: String,
@@ -991,6 +1006,54 @@ fn copied_boundaries_notice(
     notice
 }
 
+/// The fields that this Action changes on an existing Record and that a row
+/// boundary of the reviewer compares. A reviewer reads the change of a Record
+/// only when their rows hold it both before and after, so Casework conceals
+/// the task from a reviewer whose rows hold one of the two.
+fn moved_records(
+    action_id: &str,
+    profile: &str,
+    writes: &[WriteShape],
+    context_fields: &Value,
+    boundaries: &[(&str, &Value)],
+) -> Vec<ProviderAddMovedRecord> {
+    let shown = context_fields
+        .as_object()
+        .into_iter()
+        .flat_map(Map::values)
+        .filter(|field| field["type"].as_str() == Some("changes"))
+        .filter_map(|field| field["recordType"].as_str())
+        .collect::<BTreeSet<_>>();
+    boundaries
+        .iter()
+        .filter(|(record_type, _)| shown.contains(record_type))
+        .flat_map(|(record_type, rows)| {
+            rows.as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|boundary| boundary["field"].as_str())
+                .map(move |field| (*record_type, field))
+        })
+        .filter(|(record_type, field)| {
+            writes.iter().any(|write| {
+                write.record_type == *record_type
+                    && write.operation != "create"
+                    && write.fields.contains(*field)
+            })
+        })
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .map(|(record_type, field)| ProviderAddMovedRecord {
+            record_type: record_type.into(),
+            field: field.into(),
+            profile: profile.into(),
+            explanation: format!(
+                "Action {action_id} changes field {field} of {record_type}, and the row boundaries of profile {profile} compare that field. A reviewer sees a request only when their rows hold the Record both before and after the change. A request that moves the Record out of or into their rows stays out of their queue, without an error. Decide who reviews such a request: if these reviewers do, set wider rowBoundaries for {record_type} in this profile, under permissions.proposals targets and under permissions.records. They then see more Records, so this command does not widen them for you."
+            ),
+        })
+        .collect()
+}
+
 fn context_record_reads(
     action: &Value,
     context_fields: &Value,
@@ -1532,6 +1595,37 @@ fn plan(
     } else {
         BTreeMap::new()
     };
+    let reviewer_rows = match complete_human_permission {
+        Some(permission) => {
+            let targets = permission["targets"].as_array().into_iter().flatten();
+            let records = required_reads.keys().filter_map(|record_type| {
+                record_profile(access, record_type, &human_profile)
+                    .map(|profile| (record_type.as_str(), profile))
+            });
+            targets
+                .filter_map(|target| Some((target["recordType"].as_str()?, target)))
+                .chain(records)
+                .flat_map(|(record_type, grant)| {
+                    [
+                        (record_type, &grant["rowBoundaries"]),
+                        (record_type, &grant["membershipBoundaries"]),
+                    ]
+                })
+                .collect::<Vec<_>>()
+        }
+        None => reviewer_boundaries
+            .iter()
+            .chain(&read_boundaries)
+            .map(|(record_type, boundaries)| (record_type.as_str(), boundaries))
+            .collect(),
+    };
+    let moved_records = moved_records(
+        action_id,
+        &human_profile,
+        &writes,
+        &effective_context,
+        &reviewer_rows,
+    );
     let mut changes = Vec::new();
     if review["type"].as_str() != Some("required") {
         changes.push(ProviderAddChange {
@@ -1682,6 +1776,7 @@ fn plan(
         changes,
         deployment,
         bypass_paths: bypass_paths(access, &writes),
+        moved_records,
         read_grant,
         inputs_only_alternative,
         service_profile,
@@ -2090,6 +2185,7 @@ pub(super) fn add(
                 changes: plan.changes,
                 deployment: plan.deployment,
                 bypass_paths: plan.bypass_paths,
+                moved_records: plan.moved_records,
                 read_grant: plan.read_grant,
                 inputs_only_alternative: plan.inputs_only_alternative,
                 check: None,
@@ -2190,6 +2286,7 @@ pub(super) fn add(
                 changes: Vec::new(),
                 deployment: plan.deployment,
                 bypass_paths: plan.bypass_paths,
+                moved_records: plan.moved_records,
                 read_grant: plan.read_grant,
                 inputs_only_alternative: plan.inputs_only_alternative,
                 check: Some(check),
@@ -2344,6 +2441,7 @@ pub(super) fn add(
             changes: Vec::new(),
             deployment: plan.deployment,
             bypass_paths: plan.bypass_paths,
+            moved_records: plan.moved_records,
             read_grant: plan.read_grant,
             inputs_only_alternative: plan.inputs_only_alternative,
             check: Some(check),
@@ -2955,6 +3053,79 @@ exit 1
             for part in ["requesterClients", "get-review-context", "rowBoundaries"] {
                 assert!(remedy.contains(part), "{remedy}");
             }
+        }
+    }
+
+    #[test]
+    fn a_field_the_action_changes_in_the_reviewers_boundary_is_named() {
+        let moves = json!([{"field":"address-line","claim":"district","operator":"equals"}]);
+        let stays = json!([{"field":"office","claim":"office","operator":"equals"}]);
+        for (applicant, reviewers, named) in [
+            // Copied from the applicant, and chosen by the author.
+            (&moves, json!([]), Some("correct-address-reviewer")),
+            (&stays, officer(moves.clone()), Some("officer")),
+            (&stays, json!([]), None),
+            (&moves, officer(json!([])), None),
+        ] {
+            let planned =
+                plan_for_author_target(json!({"rowBoundaries":applicant}), reviewers).unwrap();
+            let named = named.map(|profile| ("facility", "address-line", profile));
+            assert_eq!(
+                planned
+                    .moved_records
+                    .iter()
+                    .map(|moved| {
+                        assert!(moved.explanation.contains("both before and after"));
+                        (
+                            moved.record_type.as_str(),
+                            moved.field.as_str(),
+                            moved.profile.as_str(),
+                        )
+                    })
+                    .collect::<Vec<_>>(),
+                named.into_iter().collect::<Vec<_>>()
+            );
+        }
+        // The rows stay as they are: a person decides whether to widen them.
+        let planned = plan_for_author_target(json!({"rowBoundaries":moves}), json!([])).unwrap();
+        assert_eq!(reviewer_target_boundaries(&planned), moves);
+    }
+
+    /// A reviewer profile that needs no change is told too.
+    #[test]
+    fn a_complete_reviewer_profile_is_told_about_the_record_it_cannot_follow() {
+        let district = json!([{"field":"address-line","claim":"district","operator":"equals"}]);
+        for (target_rows, record_rows, named) in [
+            (json!([]), district.clone(), 1),
+            (district.clone(), json!([]), 1),
+            (district.clone(), district, 1),
+            (json!([]), json!([]), 0),
+        ] {
+            let context = json!({"id":"address-context","fields":{"changes":{"type":"changes","recordType":"facility","fields":["address-line"]}}});
+            let permissions = json!([{"profileId":"officer","actorKind":"human","requesterClients":["review-ui"],"principalClaim":"registry_principal","operations":["get-review-context"],"readableContextFields":["changes"],"targets":[{"recordType":"facility","rowBoundaries":target_rows}]}]);
+            let (proposals, actions, mut access) =
+                explanations(action(Value::Null, context, permissions), json!([]));
+            access["recordTypes"][0]["profiles"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!({"id":"officer","operations":["get"],"readableFields":["address-line"],"rowBoundaries":record_rows}));
+            let planned = plan(
+                "correct-address",
+                "single-reviewer-approval",
+                &proposals,
+                &actions,
+                &access,
+            )
+            .unwrap();
+            assert!(
+                planned
+                    .changes
+                    .iter()
+                    .all(|change| change.path != "accessProfiles/officer"),
+                "{:#?}",
+                planned.changes
+            );
+            assert_eq!(planned.moved_records.len(), named);
         }
     }
 
