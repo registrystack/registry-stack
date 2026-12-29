@@ -24,6 +24,7 @@ if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
 import image_exposure  # noqa: E402
+import release_roster  # noqa: E402
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -47,6 +48,7 @@ IMAGE_NAMES = frozenset(
         "notifications",
         "registry-document-generation",
         "registry-service-runtime",
+        "registry-service-tools",
         "registry-session",
         "scheduling",
     }
@@ -595,11 +597,13 @@ def collect(args: argparse.Namespace) -> None:
                         args.version,
                     ]
                 )
-                if name == "registry-service-runtime":
+                if name in release_roster.SERVICE_COMMANDS:
                     verification = run_command(
                         [
                             sys.executable,
                             str(ROOT / "release/scripts/verify-service-runtime-image.py"),
+                            "--name", name,
+                            "--checksums", str(ROOT / "dist/image-bin/SHA256SUMS"),
                             "--layout",
                             str(layout),
                             "--metadata",
@@ -721,17 +725,20 @@ def collect(args: argparse.Namespace) -> None:
                     temporary=temporary_path,
                     output=args.output / f"exposure/{name}.json",
                 )
-                # The runtime stays the Entrypoint, so the image's operator
-                # tool gets a report of its own for the renewal review.
-                if name in operator_tools:
-                    tool = operator_tools[name]
+                # Every additional executable needs an exposure report. The
+                # selector alone tells us nothing about its child processes.
+                tools = [operator_tools[name]] if name in operator_tools else []
+                if release_roster.standard_service_images(release_roster.parse_version(args.version)):
+                    tools.extend(release_roster.SERVICE_COMMANDS.get(name, ()))
+                for tool in tools:
                     write_exposure_report(
                         name=name,
                         rootfs_tar=rootfs_tar,
                         executable=f"/usr/local/bin/{tool}",
                         temporary=temporary_path,
                         output=args.output / f"exposure/{name}.{tool}.json",
-                        subject=f"{name} operator tool {tool}",
+                        subject=(f"{name} command {tool}" if name in release_roster.SERVICE_COMMANDS
+                                 else f"{name} operator tool {tool}"),
                     )
                 images.append({"name": name, "digest": digest})
 

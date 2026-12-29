@@ -26,6 +26,7 @@ from release_candidate import (
     workflow_run_from_json,
 )
 from client_registry import web_npm_tarball
+import release_roster
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -68,6 +69,8 @@ def host_inputs(manifest, profile):
     if profile in ("casework", "source"):
         binaries += ("casework", "caseworkctl")
         image_names += ("casework",)
+    if profile == "casework" and release_roster.standard_service_images(release_roster.parse_version(version)):
+        image_names += tuple(release_roster.SERVICE_COMMANDS)
     paths = {binary: f"{binary}-v{version}-linux-amd64" for binary in binaries}
     # Only the page profiles stage the web client.
     if profile != "source":

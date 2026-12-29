@@ -206,10 +206,17 @@ if [[ "${include_session}" -eq 1 && "${session_image_in_release}" == true ]]; th
   include_session_image=1
 fi
 # The standalone local recipe also works before the first numbered image.
+standard_services="$(python3 "${script_dir}/release_roster.py" standard-service-images "${version}")"
 include_service_runtime_image=false
 if [[ "${group}" == service-runtime ]]; then
+  if [[ "$standard_services" == true ]]; then
+    echo "The standard images require all product binaries. Build all groups or merge their shards." >&2
+    exit 2
+  fi
   include_service_runtime_image=true
-elif [[ -z "${nightly_tag}" && ("${group}" == all || "${group}" == core) ]]; then
+elif [[ "$standard_services" == true && ("$group" == all || "$group" == core) ]]; then
+  include_service_runtime_image=true
+elif [[ -z "$nightly_tag" && ("$group" == all || "$group" == core) ]]; then
   include_service_runtime_image="$(python3 "${script_dir}/release_roster.py" \
     service-runtime-image-in-release "${version}")"
 fi
@@ -250,7 +257,7 @@ fi
 include_documents_image=0
 documents_image_in_release="$(python3 "${script_dir}/release_roster.py" \
   documents-image-in-release "${version}")"
-if [[ -z "${nightly_tag}" && "${documents_image_in_release}" == true ]]; then
+if [[ "$standard_services" == true || ( -z "$nightly_tag" && "$documents_image_in_release" == true ) ]]; then
   include_documents_image=1
 fi
 
@@ -381,9 +388,18 @@ build_payload() {
   prepare_zig_toolchain
 
   if [[ "${include_service_runtime_image}" == true ]]; then
-    cargo build --release --locked \
-      -p registry-service-runtime --bin registry-service-runtime
-    cp target/release/registry-service-runtime dist/image-bin/registry-service-runtime
+    if [[ "$standard_services" == true ]]; then
+      # This image-only selector uses std and the canonical release linker.
+      rustc --edition 2024 -O -C strip=symbols -C linker="$CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER" \
+        --remap-path-prefix=/workspace=/source release/docker/service-entrypoint.rs \
+        -o dist/image-bin/registry-service-runtime
+      cp dist/image-bin/registry-service-runtime dist/image-bin/registry-service-tools
+      check_version dist/image-bin/registry-service-tools "registry-service-tools ${RELEASE_TAG#v}"
+    else
+      cargo build --release --locked \
+        -p registry-service-runtime --bin registry-service-runtime
+      cp target/release/registry-service-runtime dist/image-bin/registry-service-runtime
+    fi
     check_version dist/image-bin/registry-service-runtime "registry-service-runtime ${RELEASE_TAG#v}"
     # Only bin/ travels between jobs. The merger consumes this shard input
     # exclusively for the image, keeping it out of the download inventory.
@@ -422,6 +438,9 @@ build_payload() {
     cp target/release/evidencectl "dist/bin/evidencectl-${RELEASE_TAG}-linux-amd64"
     cp target/release/evidence-oid4vci "dist/bin/evidence-oid4vci-${RELEASE_TAG}-linux-amd64"
     cp target/release/evidence dist/image-bin/evidence
+    if [[ "$standard_services" == true ]]; then
+      cp target/release/evidencectl dist/image-bin/evidencectl
+    fi
     if [[ "${include_evidence_oid4vci_image}" -eq 1 ]]; then
       cp target/release/evidence-oid4vci dist/image-bin/evidence-oid4vci
     fi
@@ -875,6 +894,9 @@ if [[ "${group}" == all || "${group}" == core ]]; then
     "registry-manifest-${tag}-linux-amd64"
   )
   image_bin_binaries+=(evidence)
+  if [[ "$standard_services" == true ]]; then
+    image_bin_binaries+=(evidencectl)
+  fi
   if [[ "${include_evidence_oid4vci_image}" -eq 1 ]]; then
     image_bin_binaries+=(evidence-oid4vci)
   fi
@@ -929,6 +951,9 @@ fi
 
 if [[ "${include_service_runtime_image}" == true ]]; then
   image_bin_binaries+=(registry-service-runtime)
+  if [[ "$standard_services" == true ]]; then
+    image_bin_binaries+=(registry-service-tools)
+  fi
   if [[ "${group}" == core ]]; then
     bin_assets+=("registry-service-runtime-${tag}-linux-amd64")
   fi

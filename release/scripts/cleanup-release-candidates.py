@@ -57,6 +57,7 @@ PUBLIC_PACKAGES = (
     "notifications",
     "registry-document-generation",
     "registry-service-runtime",
+    "registry-service-tools",
     "registry-session",
     "functions-host",
     "mint",

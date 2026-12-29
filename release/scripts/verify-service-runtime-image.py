@@ -15,10 +15,13 @@ import sys
 import tarfile
 import tempfile
 
+import release_roster
+
 layouts = import_module("compare-release-image-layouts")
 labels = import_module("check-release-image-oci-labels")
 ROOT = Path(__file__).resolve().parents[2]
-SERVICE_RUNTIME = "registry-service-runtime"
+SERVICE_RUNTIME = release_roster.SERVICE_RUNTIME
+SERVICE_TOOLS = release_roster.SERVICE_TOOLS
 COMPACT = "registry-compact"
 SOURCE = "https://github.com/registrystack/registry-stack"
 RUNTIME_ENV = [
@@ -38,11 +41,33 @@ def diff_id(layer):
     return f"sha256:{digest.hexdigest()}"
 
 
-def verify_files(name, layers, binary_sha256):
+def staged_commands(name, version, path):
+    if name == COMPACT:
+        return {}
+    if not release_roster.standard_service_images(release_roster.parse_version(version.split("-")[0])):
+        if name == SERVICE_TOOLS:
+            raise ValueError("tools image predates the standard roster")
+        return {}
+    if not path or path.is_symlink() or not path.is_file():
+        raise ValueError("standard images require the merged image-bin checksums")
+    checksums = {}
+    for line in path.read_text().splitlines():
+        digest, separator, binary = line.partition("  ")
+        if (not separator or not re.fullmatch("[0-9a-f]{64}", digest)
+                or not binary or binary in checksums):
+            raise ValueError("invalid or duplicate staged checksum")
+        checksums[binary] = digest
+    missing = set(release_roster.SERVICE_COMMANDS[name]) - checksums.keys()
+    if missing:
+        raise ValueError(f"missing staged checksums: {', '.join(sorted(missing))}")
+    return {binary: checksums[binary] for binary in release_roster.SERVICE_COMMANDS[name]}
+
+
+def verify_files(name, layers, binaries):
     # Read the tar members in place. Never unpack image paths on the host.
     state = PurePosixPath(f"var/lib/{name}")
     settings = PurePosixPath(f"etc/{name}")
-    expected = {f"usr/local/bin/{name}": (binary_sha256, 0o755)}
+    expected = {f"usr/local/bin/{binary}": (sha, 0o755) for binary, sha in binaries.items()}
     state_found = False
     for notice in ("LICENSE", "THIRD_PARTY_NOTICES"):
         digest = hashlib.sha256((ROOT / notice).read_bytes()).hexdigest()
@@ -98,7 +123,8 @@ def verify_files(name, layers, binary_sha256):
         raise ValueError(f"missing runtime directory: {state}")
 
 
-def smoke(name, application, media_type, config, layers, version):
+def smoke(name, application, media_type, config, layers, version, commands=()) -> str:
+    """Return the inspected Docker image ID after all smoke checks pass."""
     # Preserve the verified application manifest for containerd. Classic Docker
     # reads manifest.json and addresses the same layers by the config digest.
     def path(blob):
@@ -132,7 +158,7 @@ def smoke(name, application, media_type, config, layers, version):
             for blob in (application, config, *layers):
                 archive.add(blob, arcname=path(blob), recursive=False)
         stream.seek(0)
-        subprocess.run(["docker", "image", "load", "--quiet"], stdin=stream, check=True)
+        subprocess.run(["docker", "image", "load", "--quiet"], stdin=stream, stdout=sys.stderr, check=True)
 
     for image_id in (manifest_id, config_id):
         inspected = subprocess.run(
@@ -167,6 +193,30 @@ def smoke(name, application, media_type, config, layers, version):
     result = run("--version")
     if result.returncode != 0 or result.stdout != f"{name} {version}\n":
         raise ValueError(f"{name} failed version smoke")
+    if commands:
+        for args in ((), ("multi",), ("/usr/local/bin/breg",), ("flow",), ("--development",)):
+            result = run(*args)
+            if result.returncode != 2 or "Choices: " + ", ".join(commands) not in result.stderr:
+                raise ValueError(f"{name} did not report its command list for {args}")
+        for command in commands:
+            result = run(command, "--version")
+            if result.returncode != 0 or result.stdout != f"{command} {version}\n":
+                raise ValueError(f"{name} failed version smoke for {command}")
+    if (name == SERVICE_RUNTIME and commands) or name in release_roster.SERVICE_PRODUCTS:
+        for product in commands or [name]:
+            args = ["--runtime-config", "/missing.yaml"]
+            if product == "evidence":
+                args.insert(0, "serve")
+            elif product != "breg":
+                args.append("serve")
+            if commands:
+                args.insert(0, product)
+            result = run(*args)
+            if result.returncode not in (1, 2) or not result.stderr or "Usage:" in result.stderr:
+                raise ValueError(f"{product} failed native missing-config smoke")
+        return image_id
+    if commands:
+        return image_id
     if name == COMPACT:
         for args, status, text in (
             ((), 2, "see --help"),
@@ -175,7 +225,7 @@ def smoke(name, application, media_type, config, layers, version):
             result = run(*args)
             if result.returncode != status or text not in result.stderr:
                 raise ValueError(f"expected refusal for {args}")
-        return
+        return image_id
     for args in (
         (),
         ("--development",),
@@ -184,10 +234,12 @@ def smoke(name, application, media_type, config, layers, version):
         result = run(*args)
         if result.returncode != 2 or "Usage:" not in result.stderr:
             raise ValueError(f"expected usage refusal for {args}")
-    for product in ("breg", "casework", "notifications", "evidence"):
+    previous = release_roster.parse_version(version.split("-")[0])
+    for product in ("breg", "casework", release_roster.release_name(previous, "messaging"), "evidence"):
         result = run(product, "--runtime-config", "/missing.yaml")
         if result.returncode != 1 or product not in result.stderr:
             raise ValueError(f"{product} failed missing-config smoke")
+    return image_id
 
 
 def verify(args):
@@ -236,7 +288,10 @@ def verify(args):
         or rootfs.get("diff_ids") != [diff_id(layer) for layer in layers]
     ):
         raise ValueError("OCI rootfs diff_ids do not match the ordered layers")
-    verify_files(args.name, layers, args.binary_sha256)
+    commands = staged_commands(args.name, args.version, args.checksums)
+    if commands and args.platform != "linux/amd64":
+        raise ValueError("standard service images require Linux amd64")
+    verify_files(args.name, layers, {args.name: args.binary_sha256, **commands})
     if args.smoke:
         smoke(
             args.name,
@@ -245,16 +300,24 @@ def verify(args):
             config_path,
             layers,
             args.version,
+            commands,
         )
+        if commands and args.name == SERVICE_RUNTIME:
+            # Exercise the operator recipe against these exact bytes before promotion.
+            single = import_module("build-single-product-image")
+            for product in commands:
+                with tempfile.TemporaryDirectory() as work:
+                    single.build(args.layout, digest, product, Path(work) / product, run=True)
     print(f"Verified {args.name} {digest}, config {image_id}")
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
-        "--name", default=SERVICE_RUNTIME, choices=[SERVICE_RUNTIME, COMPACT]
+        "--name", default=SERVICE_RUNTIME, choices=[SERVICE_RUNTIME, SERVICE_TOOLS, COMPACT]
     )
     parser.add_argument("--layout", type=Path, required=True)
+    parser.add_argument("--checksums", type=Path, help="trusted image-bin/SHA256SUMS")
     parser.add_argument("--metadata", type=Path, required=True)
     parser.add_argument("--revision", required=True)
     parser.add_argument("--version", required=True)

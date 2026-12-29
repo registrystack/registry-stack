@@ -163,6 +163,8 @@ BASE_NOSSL_DOCKERFILES = {
     Path("release/docker/Dockerfile.evidence-oid4vp"),
     Path("release/docker/Dockerfile.registry-session"),
     Path("release/docker/Dockerfile.registry-service-runtime"),
+    Path("release/docker/Dockerfile.registry-service-runtime-standard"),
+    Path("release/docker/Dockerfile.registry-service-tools"),
     Path("release/docker/Dockerfile.registry-compact"),
     Path("release/docker/Dockerfile.documents"),
 }
@@ -190,6 +192,8 @@ DOCKERFILES = (
     Path("release/docker/Dockerfile.notifications"),
     Path("release/docker/Dockerfile.registry-session"),
     Path("release/docker/Dockerfile.registry-service-runtime"),
+    Path("release/docker/Dockerfile.registry-service-runtime-standard"),
+    Path("release/docker/Dockerfile.registry-service-tools"),
     Path("release/docker/Dockerfile.registry-compact"),
     Path("release/docker/Dockerfile.adapter"),
     Path("release/docker/Dockerfile.documents"),
@@ -296,6 +300,17 @@ HTTP_PROBE_DOCKERFILES = {
     Path("release/docker/Dockerfile.registry-service-runtime"): {
         "binary": "registry-service-runtime",
         "entrypoint": 'ENTRYPOINT ["/usr/local/bin/registry-service-runtime"]',
+    },
+    Path("release/docker/Dockerfile.registry-service-runtime-standard"): {
+        "binary": "registry-service-runtime",
+        "entrypoint": 'ENTRYPOINT ["/usr/local/bin/registry-service-runtime"]',
+        "commands": ("breg", "casework", "documents", "evidence", "notifications", "booking"),
+    },
+    Path("release/docker/Dockerfile.registry-service-tools"): {
+        "binary": "registry-service-tools",
+        "entrypoint": 'ENTRYPOINT ["/usr/local/bin/registry-service-tools"]',
+        "commands": ("bregctl", "caseworkctl", "documentsctl", "evidencectl", "notificationsctl",
+                     "bookingctl", "evidence"),
     },
     # The deployment must supply service.yaml and one runtime file per product.
     Path("release/docker/Dockerfile.registry-compact"): {
@@ -467,6 +482,13 @@ def check_base_nossl_recipe(text: str, relative: Path, failures: list[str]) -> N
         f"&& install -m 0755 /workspace/image-bin/{name} {root}/usr/local/bin/{name}"
         for name in binaries
     )
+    copies = ()
+    if "commands" in contract:
+        binary_installs = (f"&& test -x /workspace/image-bin/{binary}",)
+        copies = tuple(
+            f"COPY --chmod=0755 dist/image-bin/{item} /usr/local/bin/{item}"
+            for item in (binary, *contract["commands"])
+        )
     run = " ".join(
         (
             "RUN --mount=type=bind,source=dist/image-bin,target=/workspace/image-bin",
@@ -495,6 +517,7 @@ def check_base_nossl_recipe(text: str, relative: Path, failures: list[str]) -> N
         f"COPY --from=runtime-root {root}/ /",
         f"WORKDIR {workdir}",
         *exposed_ports,
+        *copies,
         contract["entrypoint"],
         *((contract["command"],) if "command" in contract else ()),
     )

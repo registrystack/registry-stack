@@ -205,10 +205,19 @@ def rosters(
     if nightly_tag is None and release_roster.documents_image_in_release(parsed):
         for binary in ("documents", "documentsctl"):
             image_bins.append((binary, f"{binary}-{tag}-linux-amd64"))
-    if nightly_tag is None and release_roster.service_runtime_image_in_release(parsed):
+    standard = release_roster.standard_service_images(parsed)
+    if standard:
+        image_bins.append(("evidencectl", f"evidencectl-{tag}-linux-amd64"))
+        if nightly_tag:
+            for binary in ("documents", "documentsctl"):
+                image_bins.append((binary, f"{binary}-{tag}-linux-amd64"))
+    if standard or (nightly_tag is None and release_roster.service_runtime_image_in_release(parsed)):
         runtime = f"registry-service-runtime-{tag}-linux-amd64"
         core.append(runtime)
         image_bins.append(("registry-service-runtime", runtime))
+        if standard:
+            # One checked selector, installed under the appropriate role in each image.
+            image_bins.append(("registry-service-tools", runtime))
     return {
         "core": core,
         "breg": breg,
