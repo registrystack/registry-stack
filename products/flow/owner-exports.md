@@ -185,8 +185,8 @@ service can install its reviewed package directly with `flow-host`.
 illustrate a different setup with no licensing office.
 
 `flow export` reads a native BReg model explanation or Casework report.
-Use it for ordinary Record projections, immediate actions and configured
-Casework forms. Declare every required public action input. Protected
+Use it for ordinary Record projections, immediate actions, proposal steps
+and configured Casework forms. Declare every required public action input. Protected
 approval evidence is populated separately. A string's minimum length is
 part of its contract, including when it exceeds one character. Compare
 the regenerated input bounds, projected result fields, action revision,
@@ -214,6 +214,35 @@ An immediate action reports `committed`. It can also report `refused` and
 `on: [committed]`, because a refused action saved nothing.
 [Run a register action](activities.md#run-a-register-action) explains when
 the host reports them.
+
+### Export the steps of a proposal
+
+A register action can work through a proposal: the process starts it,
+submits it, waits for the review and, for a manual action, applies it. Use
+a v1alpha2 mapping. In each step, name the action and the contract
+version under `settings` and leave the contract's `inputs`, `outputs` and
+`correlates` empty. The exporter writes the proposal handle, the results
+and the types.
+
+- `proposal-operation` takes `start`, `edit`, `submit`, `revise`, `rebase`,
+  `retry`, `cancel` or `apply` under `proposal.command`. Select action
+  inputs only for `start`, `edit`, `revise` and `rebase`.
+- `await-proposal` takes a `wait` whose `applicationMode` matches the
+  action.
+- After `start`, state one origin for `proposalId`. The other two parts of
+  the handle follow from the same step. Give all three yourself when that
+  step uses other names.
+
+`add`, `answer` and `message` carry a file or free text. Write those by
+hand in a separate provider document and review them.
+
+An exported `apply` gives no permission. The register accepts it only from a
+caller with a separate Apply grant. A review policy can exclude the person
+who asked. The office then refuses a proposal that a service account
+submitted, and the register's report does not show this. The export repeats
+the points that apply to it as notes.
+
+### Contracts of other products
 
 Other wire protocols still need a separately reviewed provider document.
 For example, the [delivery exercises](integration/delivery.md) select

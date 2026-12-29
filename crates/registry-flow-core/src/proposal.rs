@@ -7,6 +7,7 @@ use crate::{
 };
 use registry_platform_yaml::{BoundedU32, ExternalId, LocalId};
 use serde::{Deserialize, Serialize};
+use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -145,6 +146,39 @@ impl Wait {
 }
 
 pub const HANDLE: [&str; 3] = ["proposalId", "revision", "submissionVersion"];
+
+/// The results of a command. The handle comes with the first one only.
+pub const RESULTS: [&str; 3] = ["committed", "refused", "conflict"];
+
+/// The handle in the one shape that `validate` accepts.
+pub(crate) fn handle_fields(provider: &str, action: &str, on: &[&str]) -> Option<Fields> {
+    let mut fields = json!({
+        "proposalId":{"type":"reference","resource":{"source":provider,"kind":"proposal","name":action}},
+        "revision":{"type":"integer","minimum":1,"maximum":fields::EXACT},
+        "submissionVersion":{"type":"integer","minimum":1,"maximum":u32::MAX},
+    });
+    for name in HANDLE {
+        fields[name]["basis"] = json!("confirmed");
+        fields[name]["on"] = json!(on);
+    }
+    serde_json::from_value(fields).ok()
+}
+
+/// The register's action definition that an export pinned. A document written
+/// by hand carries no pin.
+fn pinned(op: &Operation) -> bool {
+    let Some(pin) = &op.native else { return true };
+    let selected = op.proposal.iter().flat_map(|c| &c.inputs);
+    pin.action_revision.is_some()
+        && pin.record_type.is_none()
+        && pin.outputs.is_empty()
+        && pin.effects.is_empty()
+        && pin.answer_roles.is_none()
+        && pin.inputs.len() == selected.clone().count()
+        && selected.clone().all(|(api, flow)| {
+            pin.inputs.get(flow.as_str()).map(String::as_str) == Some(api.as_str())
+        })
+}
 
 fn invalid(at: &str, fix: &str) -> Diagnostic {
     problem(
@@ -291,7 +325,7 @@ pub fn validate(op: &Operation, provider: &str) -> Result<(), Diagnostic> {
             .is_some_and(|s| fields::selection(s))
         || !fields::qualified(provider)
         || op.http.is_some()
-        || op.native.is_some()
+        || !pinned(op)
         || op.initiator.is_some()
         || op.exclusive_key.is_some()
         || op.enforces_expiry
@@ -323,8 +357,8 @@ pub fn validate(op: &Operation, provider: &str) -> Result<(), Diagnostic> {
                 c.command != Verb::Start,
                 c.command == Verb::Answer,
                 false,
-                &["committed"][..],
-                BTreeSet::from(["committed", "refused", "conflict"]),
+                &RESULTS[..1],
+                BTreeSet::from(RESULTS),
             )
         }
         (Activity::AwaitProposal, None, Some(w))
