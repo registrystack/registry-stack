@@ -95,8 +95,10 @@ pub(super) fn prepare(data: &[u8]) -> Result<Value, Failure> {
     let revision = snapshot.revision()?;
     let path = &snapshot.selection;
     let source = snapshot.source(path)?.text()?;
-    let bindings = service::bindings(path, &source)?;
-    let service = Declaration::read(path, source.as_bytes()).map_err(|_| Failure::Unavailable)?;
+    let (service, contexts) = Declaration::read_for_generation(path, source.as_bytes())
+        .map_err(|_| Failure::Unavailable)?;
+    service::check_limits(&service)?;
+    let bindings = service::projects(path, &service)?;
     let mut dependencies = BTreeSet::from([path.clone()]);
     let mut registers = BTreeMap::new();
     for binding in bindings.iter().filter(|binding| binding.product == "breg") {
@@ -124,6 +126,7 @@ pub(super) fn prepare(data: &[u8]) -> Result<Value, Failure> {
     let mut functions = BTreeMap::new();
     let mut others = BTreeSet::new();
     for function in &service.functions {
+        let context = contexts.get(&function.id).ok_or(Failure::Unavailable)?;
         let caller = &function.as_caller;
         let delegated = function
             .as_service
@@ -133,7 +136,8 @@ pub(super) fn prepare(data: &[u8]) -> Result<Value, Failure> {
             function.id.as_str(),
             json!({
                 "page":function.page.is_some(), "public":function.public,
-                "products":products(caller),"serviceProducts":products(delegated)
+                "products":products(caller),"serviceProducts":products(delegated),
+                "secrets":context.secrets,"connections":context.connections,"store":context.store
             }),
         );
         for reference in caller.iter().chain(delegated) {

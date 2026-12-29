@@ -64,16 +64,24 @@ fn relative(entry: &str, reference: &Path) -> Result<String, Failure> {
 pub(super) fn read(selection: &str, source: &str) -> Result<Declaration, Failure> {
     let declaration =
         Declaration::read(selection, source.as_bytes()).map_err(|_| Failure::Unavailable)?;
+    check_limits(&declaration)?;
+    Ok(declaration)
+}
+
+pub(super) fn check_limits(declaration: &Declaration) -> Result<(), Failure> {
     if declaration.projects.len() > MAX_BINDINGS
         || declaration.functions.len() > MAX_LINKS
         || declaration.roles.len() > MAX_LINKS
     {
         return Err(Failure::Limit);
     }
-    Ok(declaration)
+    Ok(())
 }
 
-fn projects(selection: &str, declaration: &Declaration) -> Result<Vec<Binding>, Failure> {
+pub(super) fn projects(
+    selection: &str,
+    declaration: &Declaration,
+) -> Result<Vec<Binding>, Failure> {
     declaration
         .projects
         .iter()
