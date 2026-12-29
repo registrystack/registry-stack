@@ -3,10 +3,10 @@ extends:
 apis:
   registry-casework:
     root: openapi/registry-casework.openapi.json
-  registry-scheduling:
-    root: openapi/registry-scheduling.openapi.json
-  registry-messaging:
-    root: openapi/registry-messaging.openapi.json
+  registry-booking:
+    root: openapi/registry-booking.openapi.json
+  registry-notifications:
+    root: openapi/registry-notifications.openapi.json
   registry-coordinator:
     root: openapi/registry-coordinator.openapi.json
   registry-documents:
@@ -17,8 +17,8 @@ apis:
     root: openapi/registry-evidence-oid4vci.openapi.json
   registry-evidence-oid4vp:
     root: openapi/registry-evidence-oid4vp.openapi.json
-  registry-render:
-    root: openapi/registry-render.openapi.json
+  registry-document-generation:
+    root: openapi/registry-document-generation.openapi.json
   registry-discovery:
     root: openapi/registry-discovery.openapi.json
   # The facility template's compiled document. Compiled record, action, and

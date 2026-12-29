@@ -104,9 +104,9 @@ The Casework image check also verifies recovery after the service runtime stops.
 The tutorial jobs share one runner. Its tests run once, in the Tutorial runner
 tests job, whenever one of those jobs is selected.
 
-Scheduling, Messaging and Document Store PostgreSQL checkpoints include
-contract validation and its tests. Scheduling also checks schema drift there.
-CI validates the Scheduling and Messaging contracts in their own jobs, beside
+Booking, Notifications and Document Store PostgreSQL checkpoints include
+contract validation and its tests. Booking also checks schema drift there.
+CI validates the Booking and Notifications contracts in their own jobs, beside
 the checkpoints, so a wrong citation fails before the database suites finish. A
 checkpoint still validates them when that job is not selected. CI runs the
 standalone Document Store contracts when their checkpoint is absent, when the
@@ -231,7 +231,7 @@ edits one of these jobs in `ci.yml` runs that job in review, whatever its tier:
   in manual runs, each behind its usual changed-path selector. A main push runs
   it only when no merge queue run tested the same push, as described below.
   The tier covers the Base Registry Engine PostgreSQL lanes (the other lanes
-  stay on the pull request), Casework and Scheduling PostgreSQL, the Evidence, Base Registry Engine and Casework tutorials,
+  stay on the pull request), Casework and Booking PostgreSQL, the Evidence, Base Registry Engine and Casework tutorials,
   and the Base Registry Engine and Evidence composition.
   A pull request labeled `ci:full` runs the tier too. Use the label to see what
   the merge queue will run, not a manual full run of the branch: a manual run
@@ -243,7 +243,7 @@ edits one of these jobs in `ci.yml` runs that job in review, whatever its tier:
   fails one the classifier selected that did not succeed. Before you push a
   change these suites cover, run the matching local commands from the
   owning product guide (for example `products/breg/scripts/test-postgres.sh`
-  or the Casework and Scheduling PostgreSQL suites in `AGENTS.md`), because
+  or the Casework and Booking PostgreSQL suites in `AGENTS.md`), because
   the merge queue is where their failure would otherwise first appear.
 - Release Linux native clients, for both architectures, runs only in the
   nightly sweep and a full manual run. Review and the merge queue prove each
@@ -305,7 +305,7 @@ approved head on a tree whose difference cannot affect the job. The shared
 Cargo caches are saved from `main`, so a dependency change reaches them with the
 nightly sweep.
 
-Files under `products/platform/`, `products/render/` and `products/identity/`
+Files under `products/platform/`, `products/document-generation/` and `products/identity/`
 select the crates that read them, as `PRODUCT_FILE_READERS` in
 `.github/scripts/ci_changes.py` lists. A file that no entry matches selects
 every platform crate, or the complete matrix outside `products/platform/`. When
@@ -452,11 +452,11 @@ Every pull request should make the review path clear:
   does not upgrade state v0.39.0 wrote in place. It refuses a configuration
   file that keeps a retired key or `apiVersion` and names the replacement
   (`config.removed-key`, `config.retired-api-version`), refuses a BReg or
-  Messaging package the earlier release built and a Scheduling database it
+  Notifications package the earlier release built and a Booking database it
   wrote, and is applied to new databases; the BREAKING sections of its release
   notes give each step. v0.40.0 does not upgrade v0.39.0 state in place;
-  apply to a new database. Except for the BReg, Casework, Evidence, Messaging,
-  and Scheduling fresh baselines described above and the Evidence v0.48.0
+  apply to a new database. Except for the BReg, Casework, Evidence, Notifications,
+  and Booking fresh baselines described above and the Evidence v0.48.0
   transition below, from v0.40.0 onward keep everything
   the previous release could have written to a database, package,
   configuration file, or local state readable. Do not add code that reads,
@@ -475,7 +475,7 @@ Every pull request should make the review path clear:
   Lines. Rebuild the
   migrated project and target, activate the regenerated authority in a fresh
   root, and start fresh service and activation audit streams. From v0.49.0,
-  Evidence and Messaging continue their retained state.
+  Evidence and Notifications continue their retained state.
   [`api-stability.mdx`](docs/site/src/content/docs/reference/api-stability.mdx)
   states the promise for operators.
 
@@ -517,8 +517,8 @@ Keep changes focused on the owning area:
 
 Private planning, release evidence that is not already public, credentials,
 hosted deployment details, and internal review notes do not belong in this
-repository. BReg, Casework, Documents, Evidence, Messaging,
-Render, and Scheduling each publish a security model page on the docs site
+repository. BReg, Casework, Documents, Evidence, Notifications,
+Document Generation, and Booking each publish a security model page on the docs site
 (for example [BReg](https://docs.registrystack.org/security/breg/)): trust
 boundaries, operator obligations, and accepted residuals. Other products
 record security invariants in their own contracts
@@ -608,17 +608,17 @@ RUSTSEC advisories with no upstream fix are ignored in `deny.toml` with a
 scoped rationale and a review trigger; a newly published advisory fails CI
 until it is fixed or gets its own documented ignore.
 
-Registry Messaging product checks:
+Registry Notifications product checks:
 
 ```bash
-products/messaging/scripts/check-checkpoint.sh
-products/messaging/scripts/check-contracts.sh
-MESSAGING_TEST_DATABASE_URL=<disposable database> cargo test --locked \
-  -p registry-messaging --features postgres-test --test postgres_migrate
+products/notifications/scripts/check-checkpoint.sh
+products/notifications/scripts/check-contracts.sh
+NOTIFICATIONS_TEST_DATABASE_URL=<disposable database> cargo test --locked \
+  -p registry-notifications --features postgres-test --test postgres_migrate
 ```
 
-The Messaging PostgreSQL suites fail, rather than skip, without
-`MESSAGING_TEST_DATABASE_URL`; point it at a server whose databases you can
+The Notifications PostgreSQL suites fail, rather than skip, without
+`NOTIFICATIONS_TEST_DATABASE_URL`; point it at a server whose databases you can
 discard.
 
 Document Store product checks:
@@ -633,15 +633,15 @@ DOCUMENTS_TEST_DATABASE_URL=<disposable database> cargo test --locked \
   --test postgres_hooks
 DOCUMENTS_TEST_DATABASE_URL=<disposable database> cargo test --locked \
   -p registry-documentsctl --features postgres-test --test postgres_cli
-cargo build --locked -p registry-render
+cargo build --locked -p registry-document-generation
 DOCUMENTS_TEST_DATABASE_URL=<disposable database> \
-  REGISTRY_RENDER_BIN="$PWD/target/debug/registry-render" cargo test --locked \
+  REGISTRY_DOCUMENT_GENERATION_BIN="$PWD/target/debug/registry-document-generation" cargo test --locked \
   -p registry-documents --features postgres-test --test postgres_journey
 ```
 
 The Document Store PostgreSQL suites fail, rather than skip, without
 `DOCUMENTS_TEST_DATABASE_URL`, and `postgres_journey` also fails without
-`REGISTRY_RENDER_BIN`; point the URL at a server whose databases you can
+`REGISTRY_DOCUMENT_GENERATION_BIN`; point the URL at a server whose databases you can
 discard.
 
 Release source checks:

@@ -19,12 +19,12 @@ You can start with one product.
 - [Check whether someone is 18 or older](tutorials/first-evidence-assertion/) with [Registry Evidence](start/evidence-quickstart/) without sharing their birth date.
 - [Run a register](tutorials/first-breg/) where each district sees and updates its own records with [Base Registry Engine (BReg)](start/breg-quickstart/).
 - Let staff approve or refuse a request before your system acts with [Registry Casework](start/casework/).
-- Show available times and hold a slot while someone confirms with [Registry Scheduling](start/scheduling/).
-- Generate a printable PDF from registry data with [Registry Render](start/registry-render/).
+- Show available times and hold a slot while someone confirms with [Registry Booking](start/booking/).
+- Generate a printable PDF from registry data with [Registry Document Generation](start/registry-document-generation/).
 
-<DocsetProduct product="registry-messaging">
+<DocsetProduct product="registry-notifications">
 
-- Send reviewed emails and text messages through your own provider with [Registry Messaging](start/messaging/).
+- Send reviewed emails and text messages through your own provider with [Registry Notifications](start/notifications/).
 
 </DocsetProduct>
 
@@ -46,8 +46,16 @@ You can start with one product.
 
 </DocsetProduct>
 
-- Help applications find public services and Evidence providers with [Registry Discovery](start/discovery/).
-- Describe your registers and datasets in a standard format from YAML with [Registry Manifest](products/registry-manifest/).
+## Publication and Discovery
+
+- Use [Registry Manifest](products/registry-manifest/) as a publishing toolkit. Check a description offline and publish standard files without Discovery.
+- Use [Registry Discovery](start/discovery/) as a building block for applications. [Index public descriptions](tutorials/publish-and-consume-discovery-index/) from sources you approve, including DCAT 3 JSON-LD written without Manifest.
+
+A match helps you find a provider. The provider still decides whether to answer your request.
+
+{/* Evidence: products/manifest/docs/validate-and-render.md;
+    products/discovery/examples/evidence-dcat/README.md;
+    crates/registry-discoveryctl/tests/dcat_and_dsp.rs. */}
 
 ## Beyond the first run
 

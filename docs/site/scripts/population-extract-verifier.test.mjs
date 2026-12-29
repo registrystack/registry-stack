@@ -15,7 +15,7 @@ import {
   sha256Hex,
 } from '../src/lib/population-extract/verify-client.mjs';
 import { loadIssuedSpecimens } from '../src/lib/population-extract/verification-data.mjs';
-import { normalizeReference } from '../../../products/render/examples/specimen-verification/reference.mjs';
+import { normalizeReference } from '../../../products/document-generation/examples/specimen-verification/reference.mjs';
 
 const REFERENCE = 'TEST-ABCD-0123-4567-89AB-CDEF';
 const PDF = Buffer.from('%PDF-1.7\nSynthetic Population extract\n%%EOF\n');

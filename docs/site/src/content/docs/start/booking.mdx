@@ -1,0 +1,51 @@
+---
+title: Registry Booking
+description: Show available times, hold a place while someone confirms and recover a booking after a timeout.
+status: draft
+owner: registry-docs
+source_repos:
+  - registry-stack
+last_reviewed: "2026-11-20"
+doc_type: explanation
+locale: en
+standards_referenced: []
+---
+
+Two people try to book the last place at a licensing counter.
+
+[Registry Booking](../../reference/glossary/#registry-booking) can [hold](../../reference/glossary/#hold) it for one applicant while they confirm.
+If the hold expires, the place becomes available again.
+
+[Prove your first booking policy →](../../tutorials/first-booking/)
+
+## Who can book the last place?
+
+Your service decides who is eligible. It issues a [task grant](../../reference/booking-task-grants/) for a specific service, location and action.
+A caller who can see available times still needs that grant to book.
+
+Booking checks the policy and the remaining places as it records each booking.
+Once someone takes the last place, the other caller must choose another time.
+
+{/* Evidence: crates/registry-booking/src/service.rs, exact_time_slots(), create_hold(),
+    create_appointment(), commitment();
+    crates/registry-booking/src/store.rs, PolicyPublication::revision();
+    crates/registry-booking/src/auth.rs,
+    a_read_caller_with_the_reads_scope_authenticates_without_a_grant;
+    crates/registry-booking/tests/postgres_commitments.rs;
+    crates/registry-booking-core/src/problem.rs. */}
+
+## Did the booking go through?
+
+If you lose the response, [check the booking receipt](../../reference/apis/registry-booking/#recover-an-unknown-outcome) before making another booking.
+For a reschedule or cancellation there is no receipt lookup. Retry the same request with the original idempotency key.
+
+{/* Evidence: crates/registry-booking/src/http.rs, idempotency_key(), appointment_receipt();
+    crates/registry-booking/src/hooks.rs;
+    crates/registry-booking/src/store.rs, ClaimRow::is_owned_by(), is_managed_by();
+    products/booking/README.md. */}
+
+## Go further
+
+- [Author a Booking policy](../../configure/booking/) for holidays, arrival windows, and observer hooks.
+- [Deploy and operate Registry Booking](../../operate/booking/) against PostgreSQL.
+- [Registry Booking API](../../reference/apis/registry-booking/) and [security model](../../security/booking/).

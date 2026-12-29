@@ -1,0 +1,291 @@
+---
+title: Send your first message
+description: Run the Registry Notifications starter locally with rstack dev, send one SMS through the mock provider until it is delivered, and send one email you can read in Mailpit.
+status: draft
+owner: registry-docs
+source_repos:
+  - registry-stack
+last_reviewed: "2026-09-25"
+doc_type: tutorial
+persona:
+  - operator
+locale: en
+standards_referenced: []
+---
+
+import QuickstartMeta from '../../../components/QuickstartMeta.astro';
+
+Send one SMS and one email through a local Notifications runtime as the starter caller.
+Then read back what each provider reported.
+
+<QuickstartMeta
+  outcome="One SMS reported delivered by the mock provider and one email received by Mailpit, both sent through a local Notifications runtime."
+  time="About 20 minutes, plus the image download"
+  level="Local evaluation only"
+  prerequisites={['Linux amd64 or arm64, or macOS on Apple Silicon', 'Running Docker', 'curl 7.76 or later', 'jq']}
+/>
+
+{/* Evidence: crates/registry-notificationsctl/src/lib.rs, Command;
+    crates/registry-rstack-dev/src/sinks.rs, Notifications and its sinks;
+    products/notifications/README.md, Running locally. */}
+
+## Install Registry Stack
+
+Check that the [latest release](https://github.com/registrystack/registry-stack/releases/latest) lists `notifications` and supports your platform.
+If it uses the earlier product name, choose its documentation in the version picker.
+
+Run this in an empty directory. To confirm first who published the files, [check the release](../../operate/advanced/check-a-release/).
+
+```sh wrap test-skip="downloads the latest release installer"
+curl -fsSLO https://github.com/registrystack/registry-stack/releases/latest/download/rstack-install.sh &&
+  bash rstack-install.sh notifications
+```
+
+Already have `rstack`? [Update it if needed](../../configure/run-a-project-with-rstack-dev/#add-a-component-or-upgrade), then run `rstack install notifications` to add the component.
+If your shell cannot find `rstack`, run `export PATH="$HOME/.local/bin:$PATH"`.
+Check the installed version with `rstack notifications --version`.
+
+{/* Evidence: crates/registry-rstack/README.md, installation and command migration;
+    crates/registry-rstack/install.sh; release/VERIFY.md, download and checksum authentication. */}
+
+## Create a package
+
+```sh
+mkdir -p tutorial-work
+rstack notifications init tutorial-work/notices
+```
+
+```text
+created: tutorial-work/notices
+  notifications.yaml
+  providers/sms-gateway/provider.yaml
+  ...
+  templates/appointment-reminder/1/template.yaml
+next: Run notificationsctl check DIRECTORY, then rstack dev start DIRECTORY to run it locally against PostgreSQL and Mailpit containers.
+```
+
+With a managed installation, use `rstack notifications` wherever the starter output names `notificationsctl`.
+
+The project places `dev.yaml` and `service.yaml` beside `notifications.yaml`. The starter declares two sender profiles: `transactional` sends email through an SMTP provider, and
+`reminders-sms` sends SMS through an HTTP gateway. One access profile lets the caller
+`case-system` send an appointment reminder through either.
+
+{/* Evidence: crates/registry-notificationsctl/src/starter.rs;
+    products/notifications/examples/providers/mock/provider.yaml. */}
+
+## Start the run
+
+`service.yaml` lists Notifications as the only product and defines the roles.
+`dev.yaml` assigns those roles to two test accounts.
+`case-system` can send messages and `operator` can read and manage them.
+The startup journey sends one SMS before the run reports ready.
+The plan contains no keys or recipient addresses.
+
+```yaml title="dev.yaml" test-excerpt="tutorial-work/notices/dev.yaml"
+issuer: https://identity.starter.example.test
+audiences:
+  notifications: "urn:example:notifications"
+people:
+  case-system:
+    subject: case-system
+    client: case-system
+    roles: [case-notices]
+  operator:
+    subject: operator
+    client: operations-console
+    roles: [operations]
+journeyFile: dev-journeys.yaml
+```
+
+:::caution[Use synthetic data only]
+A run writes private local credentials and a log under its own directory, outside your project.
+Send only to example addresses and numbers.
+:::
+
+Check the plan, then start the run. It starts PostgreSQL and Mailpit in containers, a mock SMS
+gateway, and the Notifications runtime on free loopback ports. The first start pulls the images.
+[Run a project with rstack dev](../../configure/run-a-project-with-rstack-dev/) explains the
+options and how to recover a failed run:
+
+```sh
+rstack dev check tutorial-work/notices
+rstack --format json dev start tutorial-work/notices --ttl 2h > run.json
+run_id="$(jq -r .run_id run.json)"
+notifications_url="$(jq -r .products.notifications run.json)"
+mailpit_url="$(jq -r '.sinks["mail-relay"].url' run.json)"
+jq -r '.scenarios[] | "\(.id): \(.result)"' run.json
+```
+
+```text test-expect
+Development plan is valid
+0 errors, 0 warnings in 1 file
+unknown-message-is-not-visible: passed
+send-a-reminder-sms: passed
+```
+
+The run sent the journey's SMS through the mock gateway and read back its delivery report.
+`notifications_url` is the runtime's address and `mailpit_url` is the local mailbox (your ports differ).
+Request a token for the test account `case-system`.
+Keep the header file private. The commands below pass its path to curl so the token stays out of shell history.
+If the token expires after an hour, repeat this step while the run is active.
+
+```sh
+headers="$(rstack --format json dev token "$run_id" --as case-system |
+  jq -er '.credentials[] | select(.product == "notifications") | .header_file')"
+```
+
+{/* Evidence: crates/registry-rstack-dev/src/lib.rs; crates/registry-rstack-dev/src/notifications.rs, start_sinks;
+    products/notifications/examples/starter/{service.yaml,dev.yaml,dev-journeys.yaml}. */}
+
+## Send an SMS
+
+In your application, use the [Notifications client](../../reference/client-api/#notifications-operations): call `submit` with a reusable idempotency key and call `message` with the returned ID to check delivery.
+
+In the terminal, send the same reminder as `case-system`.
+Retrying with the same `--idempotency-key` and body returns the original message instead of sending a duplicate.
+
+{/* Evidence: crates/registry-cli-api/src/api.rs, run_api, request_method;
+    crates/registry-rstack/src/cli.rs, dev token. */}
+
+```sh
+cat > sms-request.json <<'JSON'
+{
+  "senderProfile": "reminders-sms",
+  "to": {"phone": "+15555550100"},
+  "template": {"id": "appointment-reminder-sms", "version": "1"},
+  "locale": "en",
+  "data": {"name": "Ada", "day": "2026-10-01", "office": "North"}
+}
+JSON
+rstack notifications api /v1/messages \
+  --url "$notifications_url" \
+  --header @"$headers" \
+  --idempotency-key tutorial-sms-1 \
+  --input sms-request.json \
+  --output sms.json
+```
+
+Notifications accepts and queues the message. The mock gateway takes it, then posts a signed delivery
+report back. Read the message until the report has arrived, for up to ten seconds:
+
+```sh
+sms_id="$(jq -r .id sms.json)"
+for _ in 1 2 3 4 5 6 7 8 9 10; do
+  rstack notifications api "/v1/messages/$sms_id" \
+    --url "$notifications_url" \
+    --header @"$headers" \
+    --output sms-status.json
+  if [ "$(jq -r .report sms-status.json)" = "delivered" ]; then break; fi
+  sleep 1
+done
+jq '{status, dispatch, report, to}' sms-status.json
+```
+
+```json
+{
+  "status": "delivered",
+  "dispatch": "submitted",
+  "report": "delivered",
+  "to": {
+    "phone": "redacted"
+  }
+}
+```
+
+`dispatch` is what Notifications did: it submitted the message to the provider. `report` is what the
+provider said afterwards: delivered. `status` combines the two. The answer never repeats the number.
+
+{/* Evidence: crates/registry-notifications-core/src/wire.rs, derive_status();
+    crates/registry-notifications/src/callbacks.rs; crates/registry-notifications/src/runtime.rs,
+    WORKER_IDLE_POLL; crates/registry-rstack-dev/src/sinks.rs, CALLBACK_DELAY, the gateway
+    reports delivery about a quarter of a second after it accepts a send. */}
+
+## Send an email
+
+Send the same reminder as an email, in French, with a correlation identifier your own system would
+use to find it again. Then wait for the email provider to accept it:
+
+```sh
+cat > email-request.json <<'JSON'
+{
+  "senderProfile": "transactional",
+  "to": {"email": "ada@example.org"},
+  "template": {"id": "appointment-reminder", "version": "1"},
+  "locale": "fr",
+  "data": {"name": "Ada", "day": "2026-10-01", "office": "North"},
+  "correlationId": "case-42"
+}
+JSON
+rstack notifications api /v1/messages \
+  --url "$notifications_url" \
+  --header @"$headers" \
+  --idempotency-key tutorial-email-1 \
+  --input email-request.json \
+  --output email.json
+email_id="$(jq -r .id email.json)"
+for _ in 1 2 3 4 5 6 7 8 9 10; do
+  rstack notifications api "/v1/messages/$email_id" \
+    --url "$notifications_url" \
+    --header @"$headers" \
+    --output email-status.json
+  if [ "$(jq -r .dispatch email-status.json)" = "submitted" ]; then break; fi
+  sleep 1
+done
+jq '{status, dispatch, report, correlationId}' email-status.json
+```
+
+```json
+{
+  "status": "submitted",
+  "dispatch": "submitted",
+  "report": "unavailable",
+  "correlationId": "case-42"
+}
+```
+
+The status stays `submitted`. The mail server accepted the message, and SMTP sends no delivery
+report back, so Notifications cannot say more.
+
+Read what Mailpit received:
+
+```sh
+curl --silent --show-error "$mailpit_url/api/v1/messages" |
+  jq -r '.messages[0] | "To: \(.To[0].Address)\nSubject: \(.Subject)\n\(.Snippet)"'
+```
+
+```text
+To: ada@example.org
+Subject: Votre rendez-vous du 01/10/2026
+Bonjour Ada, Votre rendez-vous à North est fixé au 01/10/2026. Merci d'apporter cet avis.
+```
+
+Notifications rendered the French subject and body from the template and the request's `data`. Open
+the Mailpit address in a browser to see the HTML part.
+
+{/* Evidence: crates/registry-notifications/src/messages.rs, MessageReport;
+    crates/registry-rstack-dev/src/notifications.rs, start_sinks. */}
+
+## Stop the run
+
+```sh
+rstack dev stop "$run_id"
+```
+
+```text
+Run RUN_ID stopped
+```
+
+Stopping closes the mailbox and gateway. The managed PostgreSQL data and project keys remain for the next run.
+The run stops automatically after two hours.
+See [how to discard retained data](../../configure/run-a-project-with-rstack-dev/#stop-the-run) before sharing the machine.
+
+{/* Evidence: crates/registry-rstack-dev/src/lib.rs, Stop the run. */}
+
+## Next
+
+- The [Registry Notifications overview](../../start/notifications/) explains what you defined, what ran,
+  and who owns each answer.
+- [Author a Notifications package](../../configure/notifications/) continues in this project: add a French
+  SMS and package it. Stay in the directory containing `tutorial-work` and use Registry Notifications 0.60 or later for those commands.
+- [Registry Notifications API](../../reference/apis/registry-notifications/) for every route, status, and
+  problem code.

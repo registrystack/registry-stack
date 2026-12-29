@@ -33,10 +33,10 @@ import {
 } from './generate-breg-configuration.mjs';
 import { SOURCE as configurationFormatsSource } from './generate-configuration-formats.mjs';
 import { CONTRACTS as evidenceContracts } from './generate-evidence-configuration.mjs';
-import { CONTRACTS as schedulingContracts } from './generate-scheduling-configuration.mjs';
+import { CONTRACTS as bookingContracts } from './generate-booking-configuration.mjs';
 import { CONTRACTS as caseworkContracts } from './generate-casework-configuration.mjs';
-import { CONTRACTS as renderContracts } from './generate-render-configuration.mjs';
-import { CONTRACTS as messagingContracts } from './generate-messaging-configuration.mjs';
+import { CONTRACTS as documentGenerationContracts } from './generate-document-generation-configuration.mjs';
+import { CONTRACTS as notificationsContracts } from './generate-notifications-configuration.mjs';
 import { CONTRACTS as documentsContracts } from './generate-documents-configuration.mjs';
 
 const execFileAsync = promisify(execFile);
@@ -178,10 +178,10 @@ test('archive generation excludes current-source generators', async () => {
   for (const script of [
     'generate-evidence-configuration.mjs',
     'generate-breg-configuration.mjs',
-    'generate-scheduling-configuration.mjs',
+    'generate-booking-configuration.mjs',
     'generate-casework-configuration.mjs',
-    'generate-render-configuration.mjs',
-    'generate-messaging-configuration.mjs',
+    'generate-document-generation-configuration.mjs',
+    'generate-notifications-configuration.mjs',
     'generate-documents-configuration.mjs',
     'generate-configuration-formats.mjs',
     'generate-cli-reference.mjs',
@@ -212,10 +212,10 @@ test('archive generation excludes current-source generators', async () => {
     'docs/site/src/data/generated/coordinator-configuration.json',
     'docs/site/src/data/generated/evidence-configuration.json',
     'docs/site/src/data/generated/breg-configuration.json',
-    'docs/site/src/data/generated/scheduling-configuration.json',
+    'docs/site/src/data/generated/booking-configuration.json',
     'docs/site/src/data/generated/casework-configuration.json',
-    'docs/site/src/data/generated/render-configuration.json',
-    'docs/site/src/data/generated/messaging-configuration.json',
+    'docs/site/src/data/generated/document-generation-configuration.json',
+    'docs/site/src/data/generated/notifications-configuration.json',
     'docs/site/src/data/generated/documents-configuration.json',
     'docs/site/src/data/generated/configuration-formats.json',
   ]);
@@ -358,11 +358,11 @@ test('legacy archives retain pinned CLI bytes and generate missing current confi
   const cliPath = resolve(siteRoot, 'src/content/docs/reference/cli/index.mdx');
   const evidencePath = resolve(siteRoot, 'src/data/generated/evidence-configuration.json');
   const bregPath = resolve(siteRoot, 'src/data/generated/breg-configuration.json');
-  const schedulingPath = resolve(siteRoot, 'src/data/generated/scheduling-configuration.json');
+  const bookingPath = resolve(siteRoot, 'src/data/generated/booking-configuration.json');
   const caseworkPath = resolve(siteRoot, 'src/data/generated/casework-configuration.json');
   const formatsPath = resolve(siteRoot, 'src/data/generated/configuration-formats.json');
-  const renderPath = resolve(siteRoot, 'src/data/generated/render-configuration.json');
-  const messagingPath = resolve(siteRoot, 'src/data/generated/messaging-configuration.json');
+  const documentGenerationPath = resolve(siteRoot, 'src/data/generated/document-generation-configuration.json');
+  const notificationsPath = resolve(siteRoot, 'src/data/generated/notifications-configuration.json');
   const coordinatorPath = resolve(siteRoot, 'src/data/generated/coordinator-configuration.json');
   const documentsPath = resolve(siteRoot, 'src/data/generated/documents-configuration.json');
   const legacyCli = 'exact committed legacy CLI bytes\n';
@@ -388,10 +388,10 @@ test('legacy archives retain pinned CLI bytes and generate missing current confi
       ...bregToolContracts,
       ...bregServiceContracts,
       ...evidenceContracts,
-      ...schedulingContracts,
+      ...bookingContracts,
       ...caseworkContracts,
-      ...renderContracts,
-      ...messagingContracts,
+      ...documentGenerationContracts,
+      ...notificationsContracts,
       ...documentsContracts,
     ].map((contract) => contract.file),
     bregClientCapabilities,
@@ -406,23 +406,23 @@ test('legacy archives retain pinned CLI bytes and generate missing current confi
   assert.equal(await readFile(cliPath, 'utf8'), legacyCli);
   const currentEvidence = await readFile(evidencePath, 'utf8');
   const currentBreg = await readFile(bregPath, 'utf8');
-  const currentScheduling = await readFile(schedulingPath, 'utf8');
+  const currentBooking = await readFile(bookingPath, 'utf8');
   const currentCasework = await readFile(caseworkPath, 'utf8');
   const currentFormats = await readFile(formatsPath, 'utf8');
   assert.equal(JSON.parse(currentEvidence).contracts.length, evidenceContracts.length);
   assert.equal(JSON.parse(currentBreg).contracts.length, bregContracts.length);
-  assert.equal(JSON.parse(currentScheduling).contracts.length, schedulingContracts.length);
+  assert.equal(JSON.parse(currentBooking).contracts.length, bookingContracts.length);
   assert.equal(JSON.parse(currentCasework).contracts.length, caseworkContracts.length);
   assert.ok(JSON.parse(currentFormats).products.length > 0);
-  assert.equal(JSON.parse(await readFile(renderPath, 'utf8')).contracts.length, renderContracts.length);
-  assert.equal(JSON.parse(await readFile(messagingPath, 'utf8')).contracts.length, messagingContracts.length);
+  assert.equal(JSON.parse(await readFile(documentGenerationPath, 'utf8')).contracts.length, documentGenerationContracts.length);
+  assert.equal(JSON.parse(await readFile(notificationsPath, 'utf8')).contracts.length, notificationsContracts.length);
   await assert.rejects(readFile(coordinatorPath), { code: 'ENOENT' });
   assert.equal(JSON.parse(await readFile(documentsPath, 'utf8')).contracts.length, documentsContracts.length);
   await restore();
   await assert.rejects(readFile(cliPath), { code: 'ENOENT' });
   assert.equal(await readFile(evidencePath, 'utf8'), currentEvidence);
   assert.equal(await readFile(bregPath, 'utf8'), currentBreg);
-  assert.equal(await readFile(schedulingPath, 'utf8'), currentScheduling);
+  assert.equal(await readFile(bookingPath, 'utf8'), currentBooking);
   assert.equal(await readFile(caseworkPath, 'utf8'), currentCasework);
   assert.equal(await readFile(formatsPath, 'utf8'), currentFormats);
 
@@ -431,7 +431,7 @@ test('legacy archives retain pinned CLI bytes and generate missing current confi
   assert.equal(await readFile(cliPath, 'utf8'), legacyCli);
   assert.equal(await readFile(evidencePath, 'utf8'), currentEvidence);
   assert.equal(await readFile(bregPath, 'utf8'), currentBreg);
-  assert.equal(await readFile(schedulingPath, 'utf8'), currentScheduling);
+  assert.equal(await readFile(bookingPath, 'utf8'), currentBooking);
   assert.equal(await readFile(caseworkPath, 'utf8'), currentCasework);
   assert.equal(await readFile(formatsPath, 'utf8'), currentFormats);
   await restoreAgain();

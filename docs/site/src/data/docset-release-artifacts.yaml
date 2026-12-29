@@ -20,6 +20,10 @@ products:
   registry-manifest: registry-manifest
   registry-evidence: evidence
   registry-casework: casework
+  registry-booking: booking
+  registry-document-generation: registry-document-generation
+  registry-notifications: notifications
+  # Keep the original artifact identities for published releases.
   registry-scheduling: scheduling
   registry-render: registry-render
   registry-messaging: messaging

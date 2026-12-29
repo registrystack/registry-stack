@@ -10,9 +10,9 @@ function shellBlocks(page) {
   return [...page.matchAll(/^```(?:sh|bash).*\n([\s\S]*?)^```$/gmu)];
 }
 
-test('Scheduling warns before replacing the supply records', () => {
-  const page = guide('scheduling');
-  const apply = page.indexOf('\nschedulingctl records apply ');
+test('Booking warns before replacing the supply records', () => {
+  const page = guide('booking');
+  const apply = page.indexOf('\nbookingctl records apply ');
   assert.ok(apply > 0);
   assert.match(page.slice(page.lastIndexOf('\n## ', apply), apply), /:::danger/u);
 });

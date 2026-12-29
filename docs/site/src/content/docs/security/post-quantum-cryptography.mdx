@@ -55,7 +55,7 @@ Registry Stack keeps the classical algorithm there until those parties support a
   The wallet profiles Evidence follows (OpenID4VP 1.0 and HAIP 1.0) call for it, and the Evidence contract fixes it for assertions.
 - **Encrypted wallet responses** to Evidence use ECDH-ES over P-256, as wallets require.
   They travel inside TLS, which uses the hybrid key exchange only when the wallet and your ingress both support it.
-- **Render document seals** use the PDF signature formats that PDF readers can validate.
+- **Registry Document Generation seals** use the PDF signature formats that PDF readers can validate.
 - **The `rstack` launcher** downloads releases with a classical key exchange. It checks the classical signature of the release's checksum list and each download against that list.
 - **Tokens from your identity provider** must use a classical algorithm (EdDSA, ES256, ES384, RS256 or RS384).
   Registry Stack skips a key in the provider's key set that it cannot use, such as an ML-DSA key, keeps the others, and refuses a token signed with the skipped key.
@@ -71,7 +71,7 @@ The risk is to signed documents that someone still needs to verify years from no
     crates/registry-platform-sdjwt/src/lib.rs validate_key_binding_jwt;
     crates/registry-evidence-oid4vp/src/config.rs ResponseEncryption;
     crates/registry-platform-crypto/src/jwe.rs;
-    crates/registry-render/src/seal.rs;
+    crates/registry-document-generation/src/seal.rs;
     crates/registry-rstack/Cargo.toml (ureq on ring); crates/registry-rstack/src/publisher.rs, check();
     crates/registry-platform-oidc/src/remote_jwks.rs */}
 

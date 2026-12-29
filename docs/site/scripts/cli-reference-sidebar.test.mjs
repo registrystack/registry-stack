@@ -99,23 +99,23 @@ test('omits every seat of a binary whose product the docset does not publish', a
 
   await writeFile(index, page('CLI reference'));
   await writeFile(resolve(root, 'breg.mdx'), page('breg command reference'));
-  await writeFile(resolve(root, 'messaging.mdx'), page('messaging command reference'));
-  await writeFile(resolve(root, 'messagingctl.mdx'), page('messagingctl command reference'));
-  await mkdir(resolve(root, 'messagingctl'), { recursive: true });
-  await writeFile(resolve(root, 'messagingctl/migrate.mdx'), page('messagingctl migrate'));
+  await writeFile(resolve(root, 'notifications.mdx'), page('notifications command reference'));
+  await writeFile(resolve(root, 'notificationsctl.mdx'), page('notificationsctl command reference'));
+  await mkdir(resolve(root, 'notificationsctl'), { recursive: true });
+  await writeFile(resolve(root, 'notificationsctl/migrate.mdx'), page('notificationsctl migrate'));
 
   assert.deepEqual(
     cliReferenceSidebar(index)[0].items.map((item) => item.slug),
     [
       'reference/cli',
       'reference/cli/breg',
-      'reference/cli/messaging',
-      'reference/cli/messagingctl',
-      'reference/cli/messagingctl/migrate',
+      'reference/cli/notifications',
+      'reference/cli/notificationsctl',
+      'reference/cli/notificationsctl/migrate',
     ],
   );
   assert.deepEqual(
-    cliReferenceSidebar(index, { omit: ['messaging', 'messagingctl'] })[0].items.map((item) => item.slug),
+    cliReferenceSidebar(index, { omit: ['notifications', 'notificationsctl'] })[0].items.map((item) => item.slug),
     ['reference/cli', 'reference/cli/breg'],
   );
 });

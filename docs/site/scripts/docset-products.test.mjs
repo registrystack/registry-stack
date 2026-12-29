@@ -26,30 +26,30 @@ import {
 
 const siteRoot = resolve(import.meta.dirname, '..');
 const docsRoot = resolve(siteRoot, 'src/content/docs');
-const withMessaging = { products: { 'registry-messaging': { ref: 'HEAD' } } };
-const withoutMessaging = { products: { 'registry-casework': { ref: 'HEAD' } } };
+const withNotifications = { products: { 'registry-notifications': { ref: 'HEAD' } } };
+const withoutNotifications = { products: { 'registry-casework': { ref: 'HEAD' } } };
 const withBregServices = { products: { 'registry-breg-services': { ref: 'HEAD' } } };
-const withoutBregServices = withoutMessaging;
+const withoutBregServices = withoutNotifications;
 const withCoordinator = { products: { 'registry-coordinator': { ref: 'HEAD' } } };
-const withoutCoordinator = withoutMessaging;
+const withoutCoordinator = withoutNotifications;
 const withDocuments = { products: { 'registry-documents': { ref: 'HEAD' } } };
-const withoutDocuments = withoutMessaging;
+const withoutDocuments = withoutNotifications;
 const withAdapter = { products: { 'registry-adapter': { ref: 'HEAD' } } };
-const withoutAdapter = withoutMessaging;
-const withSchedulingAndRender = {
-  products: { 'registry-scheduling': { ref: 'HEAD' }, 'registry-render': { ref: 'HEAD' } },
+const withoutAdapter = withoutNotifications;
+const withBookingAndDocumentGeneration = {
+  products: { 'registry-booking': { ref: 'HEAD' }, 'registry-document-generation': { ref: 'HEAD' } },
 };
-const withoutSchedulingAndRender = withoutMessaging;
+const withoutBookingAndDocumentGeneration = withoutNotifications;
 
 // Registry Messaging, breg-mcp, and breg-review first ship in v0.38.0
 // (release_roster.MESSAGING_FIRST_RELEASE and BREG_SERVICES_FIRST_RELEASE).
 // The prepared release docset copies the current docset's products, so the
 // latest docset names them, and no docset archived before v0.38.0 does.
-test('the latest docset publishes Registry Messaging and the BReg citizen services', () => {
+test('the latest docset publishes Registry Notifications and the BReg citizen services', () => {
   const manifest = parse(readFileSync(resolve(siteRoot, 'src/data/docsets.yaml'), 'utf8'));
   const latest = manifest.docsets.find((docset) => docset.id === 'latest');
   assert.ok(latest, 'docsets.yaml must declare the latest docset');
-  for (const product of ['registry-messaging', 'registry-breg-services']) {
+  for (const product of ['registry-notifications', 'registry-breg-services']) {
     assert.deepEqual(
       latest.products?.[product],
       { version: 'main source (unreleased)', ref: 'HEAD' },
@@ -247,33 +247,33 @@ test('every gated page exists and maps to its route', () => {
       `gated page ${id} has no source; keep PRODUCT_PAGES in step with the content tree`,
     );
   }
-  assert.deepEqual(productRoutes('registry-messaging'), [
-    '/start/messaging/',
-    '/tutorials/first-messaging/',
-    '/configure/messaging/',
-    '/operate/messaging/',
-    '/reference/messaging-configuration/',
-    '/reference/apis/registry-messaging/',
-    '/security/messaging/',
+  assert.deepEqual(productRoutes('registry-notifications'), [
+    '/start/notifications/',
+    '/tutorials/first-notifications/',
+    '/configure/notifications/',
+    '/operate/notifications/',
+    '/reference/notifications-configuration/',
+    '/reference/apis/registry-notifications/',
+    '/security/notifications/',
   ]);
   assert.deepEqual(productRoutes('registry-breg-services'), ['/configure/breg-mcp/']);
-  assert.deepEqual(productRoutes('registry-scheduling'), [
-    '/start/scheduling/',
-    '/tutorials/first-scheduling/',
-    '/configure/scheduling/',
-    '/operate/scheduling/',
-    '/reference/scheduling-configuration/',
-    '/reference/scheduling-task-grants/',
-    '/reference/apis/registry-scheduling/',
-    '/security/scheduling/',
+  assert.deepEqual(productRoutes('registry-booking'), [
+    '/start/booking/',
+    '/tutorials/first-booking/',
+    '/configure/booking/',
+    '/operate/booking/',
+    '/reference/booking-configuration/',
+    '/reference/booking-task-grants/',
+    '/reference/apis/registry-booking/',
+    '/security/booking/',
   ]);
-  assert.deepEqual(productRoutes('registry-render'), [
-    '/start/registry-render/',
-    '/tutorials/first-render-document/',
-    '/operate/registry-render/',
-    '/reference/render-configuration/',
-    '/reference/render-payload/',
-    '/security/render/',
+  assert.deepEqual(productRoutes('registry-document-generation'), [
+    '/start/registry-document-generation/',
+    '/tutorials/first-document-generation/',
+    '/operate/registry-document-generation/',
+    '/reference/document-generation-configuration/',
+    '/reference/document-generation-payload/',
+    '/security/document-generation/',
   ]);
   assert.deepEqual(productRoutes('registry-coordinator'), [
     '/start/coordinator/',
@@ -308,55 +308,55 @@ test('every gated page exists and maps to its route', () => {
 
 test('drops a gated product\'s pages and CLI references from the docs collection', () => {
   for (const id of [
-    ...PRODUCT_PAGES['registry-messaging'],
-    'reference/cli/messaging',
-    'reference/cli/messaging/serve',
-    'reference/cli/messagingctl',
-    'reference/cli/messagingctl/migrate',
+    ...PRODUCT_PAGES['registry-notifications'],
+    'reference/cli/notifications',
+    'reference/cli/notifications/serve',
+    'reference/cli/notificationsctl',
+    'reference/cli/notificationsctl/migrate',
   ]) {
-    assert.equal(isEntryGatedOut(id, withoutMessaging), true, id);
-    assert.equal(isEntryGatedOut(id, withMessaging), false, id);
+    assert.equal(isEntryGatedOut(id, withoutNotifications), true, id);
+    assert.equal(isEntryGatedOut(id, withNotifications), false, id);
   }
   for (const id of [
     'index',
     'reference/client-api',
     'reference/cli',
     'reference/cli/breg',
-    'reference/cli/messagingx',
+    'reference/cli/notificationsx',
     'start/casework',
   ]) {
-    assert.equal(isEntryGatedOut(id, withoutMessaging), false, id);
+    assert.equal(isEntryGatedOut(id, withoutNotifications), false, id);
   }
-  assert.deepEqual(omittedCliBinaries(withoutMessaging), [
-    'breg-mcp', 'breg-review', 'scheduling', 'schedulingctl', 'registry-render',
-    'messaging', 'messagingctl', 'coordinator', 'coordinatorctl', 'flow', 'documents', 'documentsctl',
+  assert.deepEqual(omittedCliBinaries(withoutNotifications), [
+    'breg-mcp', 'breg-review', 'booking', 'bookingctl', 'registry-document-generation',
+    'notifications', 'notificationsctl', 'coordinator', 'coordinatorctl', 'flow', 'documents', 'documentsctl',
     'adapter', 'adapter-job', 'adapterctl', 'registry-transform',
   ]);
-  assert.deepEqual(omittedCliBinaries(withMessaging), [
-    'breg-mcp', 'breg-review', 'scheduling', 'schedulingctl', 'registry-render', 'coordinator', 'coordinatorctl', 'flow', 'documents', 'documentsctl',
+  assert.deepEqual(omittedCliBinaries(withNotifications), [
+    'breg-mcp', 'breg-review', 'booking', 'bookingctl', 'registry-document-generation', 'coordinator', 'coordinatorctl', 'flow', 'documents', 'documentsctl',
     'adapter', 'adapter-job', 'adapterctl', 'registry-transform',
   ]);
 });
 
-test('drops Registry Scheduling\'s and Registry Render\'s pages and CLI references from the docs collection', () => {
+test('drops Registry Booking\'s and Registry Document Generation\'s pages and CLI references from the docs collection', () => {
   for (const id of [
-    ...PRODUCT_PAGES['registry-scheduling'],
-    ...PRODUCT_PAGES['registry-render'],
-    'reference/cli/scheduling',
-    'reference/cli/scheduling/serve',
-    'reference/cli/schedulingctl',
-    'reference/cli/schedulingctl/package',
-    'reference/cli/registry-render',
-    'reference/cli/registry-render/render',
+    ...PRODUCT_PAGES['registry-booking'],
+    ...PRODUCT_PAGES['registry-document-generation'],
+    'reference/cli/booking',
+    'reference/cli/booking/serve',
+    'reference/cli/bookingctl',
+    'reference/cli/bookingctl/package',
+    'reference/cli/registry-document-generation',
+    'reference/cli/registry-document-generation/render',
   ]) {
-    assert.equal(isEntryGatedOut(id, withoutSchedulingAndRender), true, id);
-    assert.equal(isEntryGatedOut(id, withSchedulingAndRender), false, id);
+    assert.equal(isEntryGatedOut(id, withoutBookingAndDocumentGeneration), true, id);
+    assert.equal(isEntryGatedOut(id, withBookingAndDocumentGeneration), false, id);
   }
-  for (const id of ['index', 'reference/apis', 'reference/cli/schedulingx', 'start/casework']) {
-    assert.equal(isEntryGatedOut(id, withoutSchedulingAndRender), false, id);
+  for (const id of ['index', 'reference/apis', 'reference/cli/bookingx', 'start/casework']) {
+    assert.equal(isEntryGatedOut(id, withoutBookingAndDocumentGeneration), false, id);
   }
-  assert.deepEqual(omittedCliBinaries(withSchedulingAndRender), [
-    'breg-mcp', 'breg-review', 'messaging', 'messagingctl', 'coordinator', 'coordinatorctl', 'flow', 'documents', 'documentsctl',
+  assert.deepEqual(omittedCliBinaries(withBookingAndDocumentGeneration), [
+    'breg-mcp', 'breg-review', 'notifications', 'notificationsctl', 'coordinator', 'coordinatorctl', 'flow', 'documents', 'documentsctl',
     'adapter', 'adapter-job', 'adapterctl', 'registry-transform',
   ]);
 });
@@ -382,7 +382,7 @@ test('drops the citizen services\' pages and CLI references from the docs collec
     assert.equal(isEntryGatedOut(id, withoutBregServices), false, id);
   }
   assert.deepEqual(omittedCliBinaries(withBregServices), [
-    'scheduling', 'schedulingctl', 'registry-render', 'messaging', 'messagingctl', 'coordinator', 'coordinatorctl', 'flow', 'documents', 'documentsctl',
+    'booking', 'bookingctl', 'registry-document-generation', 'notifications', 'notificationsctl', 'coordinator', 'coordinatorctl', 'flow', 'documents', 'documentsctl',
     'adapter', 'adapter-job', 'adapterctl', 'registry-transform',
   ]);
 });
@@ -401,7 +401,7 @@ test('drops Registry Coordinator\'s pages and CLI references from the docs colle
     assert.equal(isEntryGatedOut(id, withoutCoordinator), false, id);
   }
   assert.deepEqual(omittedCliBinaries(withCoordinator), [
-    'breg-mcp', 'breg-review', 'scheduling', 'schedulingctl', 'registry-render', 'messaging', 'messagingctl',
+    'breg-mcp', 'breg-review', 'booking', 'bookingctl', 'registry-document-generation', 'notifications', 'notificationsctl',
     'flow', 'documents', 'documentsctl', 'adapter', 'adapter-job', 'adapterctl', 'registry-transform',
   ]);
 });
@@ -446,7 +446,7 @@ test('drops the Document Store\'s pages and CLI references from the docs collect
   }
 });
 
-function region(type, children, { absent = false, product = 'registry-messaging' } = {}) {
+function region(type, children, { absent = false, product = 'registry-notifications' } = {}) {
   const attributes = [{ type: 'mdxJsxAttribute', name: 'product', value: product }];
   if (absent) attributes.push({ type: 'mdxJsxAttribute', name: 'absent', value: null });
   return { type, name: 'DocsetProduct', attributes, children };
@@ -460,17 +460,17 @@ function tree() {
     children: [
       { type: 'heading', depth: 2, children: [text('Kept')] },
       region('mdxJsxFlowElement', [
-        { type: 'heading', depth: 2, children: [text('Registry Messaging')] },
-        { type: 'paragraph', children: [text('messaging migrate')] },
+        { type: 'heading', depth: 2, children: [text('Registry Notifications')] },
+        { type: 'paragraph', children: [text('notifications migrate')] },
       ]),
-      region('mdxJsxFlowElement', [{ type: 'paragraph', children: [text('without messaging')] }], {
+      region('mdxJsxFlowElement', [{ type: 'paragraph', children: [text('without notifications')] }], {
         absent: true,
       }),
       {
         type: 'paragraph',
         children: [
           text('five '),
-          region('mdxJsxTextElement', [text('and messaging ')]),
+          region('mdxJsxTextElement', [text('and notifications ')]),
           region('mdxJsxTextElement', [text('only ')], { absent: true }),
           text('end'),
         ],
@@ -481,25 +481,25 @@ function tree() {
 
 test('the remark plugin removes a gated region, headings included, and unwraps a kept one', () => {
   const absentTree = tree();
-  remarkDocsetProducts(withoutMessaging)()(absentTree);
+  remarkDocsetProducts(withoutNotifications)()(absentTree);
   assert.deepEqual(absentTree, {
     type: 'root',
     children: [
       { type: 'heading', depth: 2, children: [text('Kept')] },
-      { type: 'paragraph', children: [text('without messaging')] },
+      { type: 'paragraph', children: [text('without notifications')] },
       { type: 'paragraph', children: [text('five '), text('only '), text('end')] },
     ],
   });
 
   const presentTree = tree();
-  remarkDocsetProducts(withMessaging)()(presentTree);
+  remarkDocsetProducts(withNotifications)()(presentTree);
   assert.deepEqual(presentTree, {
     type: 'root',
     children: [
       { type: 'heading', depth: 2, children: [text('Kept')] },
-      { type: 'heading', depth: 2, children: [text('Registry Messaging')] },
-      { type: 'paragraph', children: [text('messaging migrate')] },
-      { type: 'paragraph', children: [text('five '), text('and messaging '), text('end')] },
+      { type: 'heading', depth: 2, children: [text('Registry Notifications')] },
+      { type: 'paragraph', children: [text('notifications migrate')] },
+      { type: 'paragraph', children: [text('five '), text('and notifications '), text('end')] },
     ],
   });
 });
@@ -516,7 +516,7 @@ test('the remark plugin resolves nested regions and leaves other JSX alone', () 
       ]),
     ],
   };
-  remarkDocsetProducts(withMessaging)()(root);
+  remarkDocsetProducts(withNotifications)()(root);
   assert.deepEqual(root.children, [card, { type: 'paragraph', children: [text('outer')] }]);
 });
 
@@ -532,7 +532,7 @@ test('the remark plugin rejects a region it cannot resolve', () => {
     [missingProduct, /literal product/],
   ]) {
     assert.throws(
-      () => remarkDocsetProducts(withMessaging)()({ type: 'root', children: [node] }),
+      () => remarkDocsetProducts(withNotifications)()({ type: 'root', children: [node] }),
       message,
     );
   }
@@ -540,32 +540,32 @@ test('the remark plugin rejects a region it cannot resolve', () => {
 
 test('the Markdown twin resolves regions the way the rendered page does', () => {
   const body = [
-    'Holds <DocsetProduct product="registry-messaging" absent>five</DocsetProduct><DocsetProduct product="registry-messaging">six</DocsetProduct> namespaces.',
+    'Holds <DocsetProduct product="registry-notifications" absent>five</DocsetProduct><DocsetProduct product="registry-notifications">six</DocsetProduct> namespaces.',
     '',
-    '<DocsetProduct product="registry-messaging">',
+    '<DocsetProduct product="registry-notifications">',
     '',
-    '## Registry Messaging',
+    '## Registry Notifications',
     '',
     '</DocsetProduct>',
     '',
   ].join('\n');
-  assert.equal(resolveDocsetProductRegions(body, withoutMessaging), 'Holds five namespaces.\n\n\n');
+  assert.equal(resolveDocsetProductRegions(body, withoutNotifications), 'Holds five namespaces.\n\n\n');
   assert.equal(
-    resolveDocsetProductRegions(body, withMessaging),
-    'Holds six namespaces.\n\n\n\n## Registry Messaging\n\n\n',
+    resolveDocsetProductRegions(body, withNotifications),
+    'Holds six namespaces.\n\n\n\n## Registry Notifications\n\n\n',
   );
 });
 
-// Shared pages keep their Messaging text for the activation change, so every
+// Shared pages keep their Notifications text for the activation change, so every
 // mention must sit inside a region the gate removes.
 for (const page of ['index.mdx', 'reference/client-api.mdx', 'reference/configuration-files.mdx']) {
-  test(`${page} mentions Registry Messaging only inside DocsetProduct regions`, () => {
+  test(`${page} mentions Registry Notifications only inside DocsetProduct regions`, () => {
     const source = readFileSync(resolve(docsRoot, page), 'utf8');
-    assert.match(source, /<DocsetProduct product="registry-messaging">/);
-    const resolved = resolveDocsetProductRegions(source, withoutMessaging);
+    assert.match(source, /<DocsetProduct product="registry-notifications">/);
+    const resolved = resolveDocsetProductRegions(source, withoutNotifications);
     assert.doesNotMatch(resolved, /DocsetProduct/, 'every region must be closed and unnested');
-    assert.doesNotMatch(resolved, /messaging/i);
-    assert.doesNotMatch(resolveDocsetProductRegions(source, withMessaging), /DocsetProduct/);
+    assert.doesNotMatch(resolved, /notifications/i);
+    assert.doesNotMatch(resolveDocsetProductRegions(source, withNotifications), /DocsetProduct/);
   });
 }
 

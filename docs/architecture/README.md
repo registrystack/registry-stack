@@ -14,8 +14,8 @@ stdout is best-effort.
 The Casework model and its shared composition relationships describe the review-only
 replacement checked on 14 October 2026. They use the maintained source links on `main`.
 Submitted and current-source review share one lifecycle; source application remains
-independently authorized. The diagrams cover BReg, Casework and Evidence only; Scheduling,
-Messaging, Discovery and Document Store have no model here, the Adapter appears
+independently authorized. The diagrams cover BReg, Casework and Evidence only; Booking,
+Notifications, Discovery and Document Store have no model here, the Adapter appears
 only as the engine library Evidence links, and the models are not evidence for the complete
 current stack.
 
@@ -71,9 +71,9 @@ Task profiles can authorize BReg reads as well as governed change-request work.
 Fresh Casework status gates new BReg task writes and later approval/application.
 BReg task reads and task-bound Evidence requests check expiry locally. In the maintained
 ThunderID setup, existing-token re-exchange can keep reads available after revocation
-until the original grant deadline, at most 900 seconds for immediate grants. Explicit deferred BReg and Scheduling
+until the original grant deadline, at most 900 seconds for immediate grants. Explicit deferred BReg and Booking
 grants can last up to seven days and retain their original deadline. Deferred execution
-requires fresh status, except Scheduling may explicitly permit unchecked execution only
+requires fresh status, except Booking may explicitly permit unchecked execution only
 in the final fifteen minutes; Evidence grants stay immediate. The 300-second
 access-token setting does not shorten that entire window; other issuers own their
 registration and exchange policy. The credential and revocation views show these limits.

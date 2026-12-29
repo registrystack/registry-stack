@@ -22,7 +22,7 @@ identifiers.
 
 Known limitations such as no revocation service and no built-in data-subject
 erasure workflow should be reported as product gaps unless they create an exploitable
-security or privacy issue beyond the documented limitation. Evidence Gateway
+security or privacy issue beyond the documented limitation. Registry Evidence
 owns its source connectivity and transformation; deployments must enforce its
 documented outbound-network and credential boundaries.
 

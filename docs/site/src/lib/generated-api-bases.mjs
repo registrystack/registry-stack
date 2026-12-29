@@ -10,7 +10,7 @@
  *
  * These are the generated bases, not the hand-authored narrative pages
  * reference/apis/registry-evidence, reference/apis/registry-casework,
- * reference/apis/registry-scheduling, reference/apis/registry-messaging, and
+ * reference/apis/registry-booking, reference/apis/registry-notifications, and
  * reference/apis/registry-coordinator, which keep their .md. The Document
  * Store has no narrative API page; its operations are generated only.
  */
@@ -19,12 +19,12 @@ export const GENERATED_API_BASES = [
   'reference/apis/evidence-oid4vci',
   'reference/apis/evidence-oid4vp',
   'reference/apis/casework',
-  'reference/apis/scheduling',
-  'reference/apis/messaging',
+  'reference/apis/booking',
+  'reference/apis/notifications',
   'reference/apis/coordinator',
   'reference/apis/documents',
   'reference/apis/discovery',
-  'reference/apis/render',
+  'reference/apis/document-generation',
   'reference/apis/breg',
 ];
 

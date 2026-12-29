@@ -26,7 +26,7 @@ Check the [release page](https://github.com/registrystack/registry-stack/release
 {/* Evidence: release/scripts/release_candidate.py, _release_payload_inventory and _candidate_image_names;
     release/scripts/release_roster.py; release/glibc-floor.env;
     crates/registry-breg/install.sh; crates/registry-casework/install.sh;
-    crates/registry-evidencectl/install.sh; crates/registry-scheduling/install.sh;
+    crates/registry-evidencectl/install.sh; crates/registry-booking/install.sh;
     crates/registry-adapter/install.sh; release/scripts/macos_fips_packaging.py;
     crates/registry-stack-client-node/npm/linux-arm64-gnu/package.json;
     crates/registry-rstack-dev/src/docker.rs, container_name;
@@ -48,21 +48,21 @@ Each runtime product lists its accepted limits in its security model (Manifest a
 
 </DocsetProduct>
 
-<DocsetProduct product="registry-messaging">
+<DocsetProduct product="registry-notifications">
 
-- **Registry Messaging**: [accepted residuals](../../security/messaging/#accepted-residuals).
-
-</DocsetProduct>
-
-<DocsetProduct product="registry-scheduling">
-
-- **Registry Scheduling**: [accepted residuals](../../security/scheduling/#accepted-residuals).
+- **Registry Notifications**: [accepted residuals](../../security/notifications/#accepted-residuals).
 
 </DocsetProduct>
 
-<DocsetProduct product="registry-render">
+<DocsetProduct product="registry-booking">
 
-- **Registry Render**: [accepted residuals](../../security/render/#accepted-residuals).
+- **Registry Booking**: [accepted residuals](../../security/booking/#accepted-residuals).
+
+</DocsetProduct>
+
+<DocsetProduct product="registry-document-generation">
+
+- **Registry Document Generation**: [accepted residuals](../../security/document-generation/#accepted-residuals).
 
 </DocsetProduct>
 
@@ -80,7 +80,7 @@ Each runtime product lists its accepted limits in its security model (Manifest a
   must reach one to four distinct audiences, including any Casework source audience it uses.
 - **Read-only Evidence and inert metadata**: Evidence never mutates or persists source records. Published Manifest and Discovery metadata grants no access, asserts no live record, and establishes no trust anchor (consumers pin trust locally).
 - **Health checks are not key-custody proof**: readiness probes do not certify production private-key custody (software/demo keys can pass health checks while unsafe for production).
-- **Local audit logs are unchained**: BReg, Evidence, Casework, Document Store, Messaging, Render, Scheduling, and the Adapter facade share an unchained, unsigned audit writer (active-file tampering fails closed, sealed files delete after `retentionDays`, required for file destinations). Tamper evidence requires shipping logs to off-host append-only storage.
+- **Local audit logs are unchained**: BReg, Evidence, Casework, Document Store, Notifications, Document Generation, Booking, and the Adapter facade share an unchained, unsigned audit writer (active-file tampering fails closed, sealed files delete after `retentionDays`, required for file destinations). Tamper evidence requires shipping logs to off-host append-only storage.
 - **Demo code is not a production profile**: examples and snippets do not provide production freshness or replay protection.
 - **Offline data capture is out of scope for now**: the products assume a staff application connected to the services, and the server checks authority when each write happens. Data collected by an offline tool can be submitted through an integration, for example as Proposals, and is checked the same way.
 - **Partial release signing**: keyless cosign signs `SHA256SUMS` and GitHub artifact attestations cover candidate manifests/bundles (`release/VERIFY.md`). From v0.63.0, `rstack` [checks that signature](../../security/openssf-evidence/#what-rstack-checks) before it adds or updates a program. The separate product installers compare checksums only. OCI image signatures and cryptographic Git tag signatures are not yet published (`v0.8.0` remains unsigned).

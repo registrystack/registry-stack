@@ -1,0 +1,63 @@
+---
+title: Registry Document Generation
+description: Reproduce a letter or certificate from registry data and check that the PDF matches the one you issued.
+status: draft
+owner: registry-docs
+source_repos:
+  - registry-stack
+last_reviewed: "2026-11-20"
+doc_type: explanation
+locale: en
+standards_referenced: []
+---
+
+An auditor asks whether a letter matches the PDF your registry issued six months ago.
+With [Registry Document Generation](../../reference/glossary/#registry-document-generation), you can produce the same PDF again
+if you kept the original inputs, template package and renderer version.
+
+[Render one letter twice](../../tutorials/first-document-generation/), once offline and once through a local service.
+Compare the two files to see that every byte matches.
+
+## What happens to the applicant's data?
+
+A template can use only the supplied data, labels, issue time and approved fonts.
+Each worker checks the template package before use.
+The service keeps no copy of the PDF and records the request and response without recording field values.
+If it cannot write either audit entry, it withholds the PDF.
+
+{/* Evidence: crates/registry-document-generation/src/envelope.rs, build_envelope, canonical_bytes;
+    crates/registry-document-generation/src/world.rs, today;
+    crates/registry-document-generation/src/bundle.rs, load_package, bind_verified_snapshot;
+    crates/registry-document-generation/src/worker.rs, render_in_worker;
+    crates/registry-document-generation/src/server.rs, serve, render_route, seal_route;
+    crates/registry-document-generation/src/runtime.rs, validate_bind;
+    crates/registry-document-generation/src/problem.rs, ProblemKind;
+    crates/registry-document-generation/tests/serve.rs, bundle_drift_after_serve_starts_is_refused_per_render;
+    crates/registry-document-generation/tests/golden.rs, golden_hashes_match. */}
+
+## Can you reproduce the file?
+
+Keep the original data and issue time (`issuedAt`) together with the Typst template package and renderer version.
+An [upgrade](../../operate/registry-document-generation/#upgrade) can change the bytes.
+Use `registry-document-generation compile` offline or `registry-document-generation serve` over HTTP.
+
+- Compare `pdfDigest` to check the original PDF.
+- Compare `dataDigest` to check the complete [input to the template](../../reference/document-generation-payload/#the-envelope), including the issue time.
+- If you added a PAdES seal, use `signedFileDigest` to check the sealed file.
+  The seal includes the signing time, so signing twice produces different files.
+
+The seal alone makes no qualified-signature claim.
+
+{/* Evidence: crates/registry-document-generation/src/seal.rs, signature_field;
+    crates/registry-document-generation/src/audit.rs;
+    crates/registry-document-generation/src/server.rs, health;
+    crates/registry-document-generation/src/openapi.rs. */}
+
+## Go further
+
+- [Deploy Registry Document Generation](../../operate/registry-document-generation/) for OIDC authentication, sealing, audit storage, and upgrades.
+- [What a Document Generation template receives](../../reference/document-generation-payload/) and [configuration reference](../../reference/document-generation-configuration/).
+- [Registry Document Generation security model](../../security/document-generation/).
+
+Need to hold PDFs in custody and release them to named recipients?
+Use the [Registry Document Store](../documents/).

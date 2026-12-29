@@ -1,0 +1,159 @@
+---
+title: Registry Booking configuration reference
+description: Generated fields, accepted values, defaults, and constraints for Registry Booking projects, records, fixtures, and runtime configuration.
+status: current
+owner: registry-docs
+source_repos:
+  - registry-stack
+last_reviewed: 2026-11-28
+doc_type: reference
+locale: en
+standards_referenced:
+  - json-schema
+wide: true
+---
+
+import ConfigurationFormatChecks from '../../../components/ConfigurationFormatChecks.astro';
+import ConfigurationReference from '../../../components/ConfigurationReference.astro';
+import reference from '../../../data/generated/booking-configuration.json';
+
+Look up keys for `booking.yaml` (authored policy), `records.yaml` (runtime supply records), `fixtures/*.yaml`, and `runtime.yaml` (`apiVersion: id.registrystack.org/formats/booking/runtime/v1alpha1`, `kind: BookingRuntimeConfig`).
+The grammar is not frozen pre-1.0.
+In `records.yaml` (and `fixtures/*.yaml` under `facts`), `locations`, `pools` (with `members` keyed by `resourceId`), `exceptions`, and window `subquotas` are maps keyed by ID, while `windows` is an ordered list because `records apply` reserves physical `resources` for new and revised windows in authored order (unchanged revisions keep existing allocations).
+
+For shared YAML, `${VAR}`, and secret-provider rules, see [Configuration files](../configuration-files/).
+Offline validation runs via `bookingctl check PROJECT --runtime-config FILE` (add `--environment` to check `${VAR}` values).
+Renamed runtime keys (`audit.retainDays` -> `audit.retentionDays`, `retention.attemptReceipt[Retention]Days` -> `retention.receiptRetentionDays`, `retention.hookPayloadDays` -> `retention.hookPayloadRetentionDays`, `caseworkResource` -> `statusResource`) and retired `apiVersion` headers fail with their replacements named.
+
+{/* Evidence: crates/registry-booking/src/config.rs, BookingRuntimeConfig, BOOKING_RUNTIME_ENVELOPE, BOOKING_REMOVED_KEYS, BOOKING_RETIRED_RUNTIME_API_VERSIONS;
+    crates/registry-booking/src/store.rs, replace_window_resource_claims;
+    crates/registry-bookingctl/src/project.rs, check(), explain(), check_runtime_config(). */}
+
+<ConfigurationReference contracts={reference.contracts} prefix="booking" />
+
+{/* Generated from src/data/generated/booking-configuration.json by
+    docs/site/scripts/generate-booking-configuration.mjs. Run npm run generate from docs/site. */}
+
+## Deployment posture
+
+Declare `production` (default) or `development` with `--posture` or `REGISTRY_STACK_POSTURE` (both must match).
+`listener.tlsTermination` requires `operator-controlled-upstream` or loopback-only `loopback-plaintext` (public unicast binds are always refused, and `metricsListener` serves `/metrics` on a separate loopback or private socket).
+`database.transport` defaults to `verified-tls` (`loopback-plaintext` for sockets/loopback/`localhost`, resolved once at startup, while `private-network-plaintext` is development-only).
+Non-loopback HTTP issuers require development and `allowInsecureHttp: true`.
+
+{/* Evidence: crates/registry-booking/src/config.rs finish_load, check_database, check_oidc, valid_metrics_listener;
+    crates/registry-platform-config/src/blocks.rs permitted_transport;
+    crates/registry-platform-postgres/src/lib.rs postgres_connection. */}
+
+## Database
+
+- **`identity.databaseId` (required, at most 256 bytes) and `package`:** `package.root` must be a `bookingctl package` directory with `SHA256SUMS` (optionally pinned by `package.expectedDigest`). Startup verifies the package and `identity.databaseId` against the activation ledger using `database.runtimeUrlRef`. Only `bookingctl apply` uses `database.migrationUrlRef`.
+- **Split vs single role mode:** with two distinct PostgreSQL roles (`split`), `apply` grants the runtime role privileges only on Booking tables and hook-delivery objects, revokes write/truncate on the activation ledger and schema history, and refuses any default `TRIGGER` privilege, runtime ownership of Booking objects, `TRIGGER` grant, `CREATE` on schema, or unexpected triggers (printing the exact `ALTER`/`REVOKE`/`DROP` SQL to fix). `serve` refuses a `split` ledger whose runtime credential has gained write authority. Shared roles are recorded as `single`.
+- **Unreadable ledger:** `bookingctl.activation.ledger-unreadable` after rotating the runtime role is resolved by rerunning `bookingctl apply --runtime-config FILE`.
+
+{/* Evidence: crates/registry-booking/src/config.rs IdentityConfig, verify_booking_package;
+    crates/registry-booking/src/runtime.rs check_active_package;
+    crates/registry-booking/src/store/activation.rs RoleMode, ALTER DEFAULT PRIVILEGES;
+    crates/registry-bookingctl/src/activation.rs RoleMode, ledger-unreadable. */}
+
+## Authentication
+
+- **Required `allowedClients`:** every issuer entry must list at least one explicit client ID in every posture (`unrestricted` is refused with `booking.runtime.allowed-clients-required`).
+- **Scopes and key sets:** `scopeClaim` defaults to `scope`, `readsScope` to `booking:read`, and `explainScope` to `booking:explain` (must differ). `jwksSource` defaults to `type: discovery` (replacing removed `jwksUri`).
+- **`assertionIssuers`:** maps each admitted client to allowed token-exchange assertion authorities (when omitted, tokens carrying `registry_assertion_issuer` are refused).
+- **Commitments:** scopes authorise reads only. Commitments require a task grant ([Booking task grants](../booking-task-grants/)).
+
+{/* Evidence: crates/registry-booking/src/config.rs OidcConfig, default_reads_scope, default_explain_scope,
+    every_deployment_must_name_the_clients_it_admits, a_declared_assertion_authority_binds_the_client_that_may_exchange_from_it. */}
+
+### Operational appointment read profiles
+
+Optional `authentication.oidc.appointmentReadProfiles.<id>` grants bounded cross-owner reads on `GET /v1/operational/appointments` (`timeBasis`: `displayed` or `occupied`, span at most 62 days, single selected `profile`, never combined across profiles):
+
+```yaml
+desk:
+  scope: booking:appointments:desk
+  maximumPastDays: 7
+  maximumFutureDays: 30
+  maximumSpanDays: 7
+  permissions:
+    - service: room-reservation
+      location: community-hall
+      resources:
+        type: exact
+        ids: [room-a, room-b]
+  projection:
+    fields: [occupied-interval, resource, units, party-counts]
+```
+
+Optional projection fields (`party-counts`, `attendance`, `externalReferenceProducts`) require explicit opt-in.
+No profile ever exposes owner, actor, manager identity, names, contacts, or party references.
+Bookings retain the service and location labels from the policy revision that created them.
+
+{/* Evidence: crates/registry-booking/src/config.rs an_operational_read_profile_is_explicit_and_does_not_reuse_catalogue_scope;
+    crates/registry-booking/src/operational.rs MAX_OPERATIONAL_READ_SPAN_DAYS;
+    crates/registry-booking-core/src/operational.rs. */}
+
+### Calendar busy source profiles
+
+Optional `authentication.oidc.busyImportProfiles.<id>` binds a unique `sourceId`, dedicated write `scope` (distinct from read/explain/operational scopes, so give each profile its own scope for per-source isolation), `resources`, window bounds, `maximumFreshnessMinutes`, and `impactProjection` (`count-only` default, or `commitment-intervals`, never exposing IDs, parties, or descriptions) for `POST /v1/source-busy/preview` and `/apply`.
+Unavailable, expired, or missing coverage blocks new allocations without altering existing holds or appointments.
+Exact retries at the same revision return `already-applied`, while stale revisions return `412 revision.mismatch`.
+
+{/* Evidence: crates/registry-booking/src/config.rs busy_import_quantities_are_bounded_by_the_reader;
+    crates/registry-booking-core/src/source_busy.rs MAX_BUSY_IMPORT_SPAN_DAYS;
+    crates/registry-booking/src/store/source_busy.rs already-applied. */}
+
+## Task grant status
+
+`taskGrantStatus` is required (omission refuses startup with `booking.runtime.missing-task-grant-status`):
+
+- **`unchecked-final-fifteen-minutes`:** offline path, no revocation check, accepts grants with at most 900 seconds left only. Do not use if accepting deferred grants.
+- **Authority list (1 to 32 distinct `sourceIssuer` entries):** requires `sourceIssuer`, `baseUrl`, `tokenEndpoint`, `clientAssertionAudience`, `clientId`, `privateKeyRef` (JWK with `kid`), `statusResource`, optional `caBundleRef`, and optional `statusScope` (default `casework:grants:status`) and `statusPath` (default `/v1/task-grants/{grantId}/status`).
+
+See [Booking task grants](../booking-task-grants/#grant-status) for runtime enforcement and refusals.
+
+{/* Evidence: crates/registry-booking/src/config.rs TaskGrantStatus, UNCHECKED_FINAL_FIFTEEN_MINUTES,
+    a_missing_task_grant_status_is_refused_naming_both_choices,
+    status_scope_and_path_default_to_casework_and_accept_operator_values. */}
+
+## Audit and destinations
+
+- **Fail-closed audit (`registry-booking-audit/v1`):** `audit.hashKeyRef` pseudonymises audit and history references without affecting claim ownership (rotating it preserves ownership). `file` (default `rotateBytes` 100 MiB and required `retentionDays`, 1 to 36,500, where `bookingctl records apply` writes to `<stem>.bookingctl.<ext>`) or `stdout` (operational logs stay on stderr under `RUST_LOG`). Request entry writes before opening the capacity transaction, and response entry writes after commit or rollback. Unacknowledged commits are verified by transaction ID on a read-only connection (`commitment.failed` or `commitment.unfinished` + `503`). `/ready` fails while audit is unavailable.
+- **Reminders (`destinations.reminders`):** optional Standard Webhooks destination (`url`, `hmacSha256KeyRef`, optional `previousHmacSha256KeyRef`, optional `allowedPrivateCidrs`, and optional `purposes` for `confirmation`, `change`, `cancellation`, `reminder` sharing the fallback origin/transport). Dispatches with 5 s timeout, backoff 30 s doubling to 1920 s, up to 8 attempts. Absent destination leaves intents local.
+
+### Hook destinations
+
+`destinations.hooks.<id>` (at most 128 bindings) binds every policy hook destination to a fixed URL (no query/fragment, HTTPS or loopback HTTP by default, with `transport: private-network-plaintext` and canonical private `allowedPrivateCidrs` as an explicit production setting), distinct 32 to 64 byte `hmacSha256KeyRef` (and optional `previousHmacSha256KeyRef`), `attemptTimeoutMilliseconds` (default 5000, 100..10000), and `maximumAttempts` (default 8, 1..20).
+Startup refuses if a policy hook lacks its binding.
+A retained event is pinned to the recipient it was captured for (destination ID, URL, current key reference, transport and ranges). If that recipient changes, the event is [blocked](../../operate/booking/#change-a-hook-destination), not sent. A changed timeout or attempt count applies to new events only.
+See [Receive signed deliveries](../delivery-signing/) and [observer trust requirements](../../security/booking/#deployment-posture).
+
+{/* Evidence: crates/registry-booking/src/config.rs AuditConfig, ReminderDestinationConfig, DestinationsConfig;
+    crates/registry-booking/src/audit.rs; crates/registry-booking/src/service.rs commitment.unfinished;
+    crates/registry-platform-hooks/src/delivery/url_binding.rs;
+    crates/registry-platform-hooks/src/delivery/binding.rs, BlockedDeliveries. */}
+
+## Retention
+
+All three retention windows default to 7 days (a placeholder, not a jurisdictional recommendation):
+
+- **`retention.receiptRetentionDays` (1 to 365):** bounds idempotency receipts (expired keys clear raw caller fields, retain a SHA-256 tombstone so the key stays spent, and answer `410 idempotency.expired`) and prunes up to 256 settled outbox intents and terminal observer deliveries per tick (dead letters prune only after payload expiry, counted from `dead_lettered_at`). Listing cursors stay fixed at 15 minutes.
+- **`retention.hookPayloadRetentionDays` (1 to 30):** bounds canonical observer payload lifetime.
+- **`retention.claimOwnerRetentionDays` (1 to 365):** bounds raw owner issuer, subject, and assisted source-manager bindings after an appointment ends/cancels or a hold expires/releases/confirms. Erasure replaces them with a non-authorising SHA-256 reference, closing owner reads and receipt replay. Claim and history rows themselves remain unbounded.
+
+Retention sweeps never delete pending/uncertain work, audit entries, or spent-key tombstones.
+
+{/* Evidence: crates/registry-booking/src/config.rs RetentionConfig,
+    DEFAULT_RECEIPT_RETENTION_DAYS, MAX_RECEIPT_RETENTION_DAYS, MAX_CLAIM_OWNER_RETENTION_DAYS, MAX_HOOK_PAYLOAD_RETENTION_DAYS;
+    crates/registry-booking/src/runtime.rs retention; crates/registry-booking/src/store.rs. */}
+
+## Check commands
+
+<ConfigurationFormatChecks product="booking" />
+
+## Next
+
+- [Deploy and operate Registry Booking](../../operate/booking/)
+- [Registry Booking API contract](../apis/registry-booking/)
+- [Retention and persistent state](../../operate/retention-and-persistent-state/)

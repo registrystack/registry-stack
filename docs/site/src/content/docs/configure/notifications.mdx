@@ -1,0 +1,180 @@
+---
+title: Author a Notifications package
+description: Add a French SMS to the Registry Notifications starter, preview it, and package the project with rstack notifications so an operator can record the digest.
+status: draft
+owner: registry-docs
+source_repos:
+  - registry-stack
+last_reviewed: "2026-09-25"
+doc_type: how-to
+locale: en
+standards_referenced:
+  - json-schema
+---
+
+A Notifications package defines the providers, sender profiles, templates, and access profiles a deployment may send.
+Continue from [Send your first message](../../tutorials/first-notifications/) in the directory that contains `tutorial-work`.
+You should see `tutorial-work/notices/notifications.yaml` from here. You can leave the service stopped.
+
+Check `rstack notifications --version` before continuing. Use a release that lists `notifications`. The positional project argument requires 0.60 or later.
+For an earlier release, choose its documentation in the version picker or [update the managed installation](../run-a-project-with-rstack-dev/#add-a-component-or-upgrade).
+
+## Check the project
+
+```sh
+rstack notifications check tutorial-work/notices
+```
+
+`check` renders every locale's sample, prints SMS segment counts, and reports the package digest.
+Any edit to project files changes that digest.
+
+## Read what the project declares
+
+`notifications.yaml` declares transports, sender profiles, and access profiles (see [Registry Notifications configuration](../../reference/notifications-configuration/) for every key and bound):
+
+```yaml title="notifications.yaml" test-excerpt="tutorial-work/notices/notifications.yaml"
+# The transports this deployment sends through. The type and, for an http
+# provider, its scripts under providers/<id>/ are package; each provider's
+# endpoint and credentials are runtime configuration. `idempotentSubmit`
+# declares that the provider drops a repeat carrying the same idempotency key.
+providers:
+  mail-relay:
+    type: smtp
+  sms-gateway:
+    type: http
+    idempotentSubmit: true
+# What a caller selects: a channel, the provider carrying it, the sender
+# identity, and for SMS the most segments one message may use.
+senderProfiles:
+  transactional:
+    channel: email
+    provider: mail-relay
+    sender: notices@example.org
+  reminders-sms:
+    channel: sms
+    provider: sms-gateway
+    sender: Registry
+    maximumSegments: 2
+```
+
+Each accepted message keeps its sender profile's dispatch policy.
+Definite failures retry with exponential back-off.
+Uncertain sends stop as `unknown` for operator settlement under the default `onUncertain: hold`, or retry with the same idempotency key under `retry` (refused unless the provider sets `idempotentSubmit: true` or the profile sets `acceptDuplicates: true`).
+
+```yaml title="notifications.yaml" test-excerpt="tutorial-work/notices/notifications.yaml"
+accessProfiles:
+  case-notices:
+    principalClaim: sub
+    requiredScopes: [notifications:send]
+    requesterClients: [case-system]
+    actorKind: service
+    actsAs: sender
+    senderProfiles: [transactional, reminders-sms]
+    templates: [appointment-reminder, appointment-reminder-sms]
+    requestsPerMinute: 60
+    burst: 10
+```
+
+Notifications inherits no authorisation from calling products.
+Tokens match one profile by client, scopes, and actor kind (`sender` submits/previews listed profiles and templates, while `operator` reads and cancels without submitting).
+`requestsPerMinute` and `burst` apply per caller per process, while optional `maximumMessagesPerDay` spans replicas and restarts.
+
+{/* Evidence: crates/registry-notifications-core/src/{package,access}.rs;
+    crates/registry-notifications/src/limits.rs, CallerLimits. */}
+
+## Add a French SMS
+
+Add `fr` under `templates/appointment-reminder-sms/1`, preview it with the sample data, and recheck the project:
+
+```sh
+sms=tutorial-work/notices/templates/appointment-reminder-sms/1
+cat >"$sms/template.yaml" <<'YAML'
+apiVersion: id.registrystack.org/formats/notifications/template/v1alpha1
+kind: NotificationsTemplate
+channel: sms
+locales: [en, fr]
+parts: [text]
+YAML
+mkdir -p "$sms/fr"
+cat >"$sms/fr/text.j2" <<'JINJA'
+Rappel : {{ name }}, votre rendez-vous à {{ office }} est le {{ day|date }}.
+JINJA
+```
+
+```sh
+rstack notifications preview --locale fr --data "$sms/sample.json" \
+  appointment-reminder-sms 1 tutorial-work/notices
+```
+
+```sh
+rstack notifications check tutorial-work/notices
+```
+
+Template rules:
+
+- Each version directory holds `template.yaml`, a self-contained draft 2020-12 `schema.json` (no external `$ref`), optional `sample.json` (checked across all locales on load), and `<locale>/<part>.j2` (`subject`, `text`, optional `html` for email, `text` only for SMS).
+- Jinja has no loader, `include`/`import`/`extends`, macros, built-in globals, or I/O.
+  Only locale-aware `date` and `number(decimals)` filters exist.
+  Missing or `null` variables fail render, HTML escapes values, text/SMS strip control characters, subjects strip newlines, undeclared locales fail with `422 template.locale-unavailable`, and SMS messages exceeding `maximumSegments` fail at runtime with `422 content.too-many-segments`. `check` refuses an SMS template whose `sample.json` renders to more segments than any SMS sender profile of an access profile that lists it allows.
+- To change wording already in production, add a new version directory under `templates` and keep the old version until callers move.
+
+{/* Evidence: crates/registry-notifications-core/src/{template,render,content}.rs. */}
+
+## Write an HTTP provider's scripts
+
+`smtp` providers need no package scripts.
+An `http` provider lives in `providers/<id>/` with `provider.yaml` and Rhai scripts (also see `mock` and `form-sms-gateway` under `products/notifications/examples/providers/`):
+
+```yaml title="providers/sms-gateway/provider.yaml" test-excerpt="tutorial-work/notices/providers/sms-gateway/provider.yaml"
+prepareScript: scripts/prepare.rhai
+interpretScript: scripts/interpret.rhai
+receiptScript: scripts/receipt.rhai
+request:
+  method: post
+  headers: [idempotency-key, x-request-id]
+responseHeaders: [x-request-id]
+capabilities:
+  receipts: callback
+  maximumConcurrentRequests: 8
+```
+
+Scripts never see credentials, runtime URLs, or runtime-owned headers:
+
+| Script | Receives | Returns |
+| --- | --- | --- |
+| `prepare(message, profile)` | `messageId`, `generation`, `attempt`, `channel`, `recipient`, `parts`, optional `idempotencyKey`, and profile fields | Relative `target`, declared `headers`, `bodyFormat` (`json`/`form`), `body` |
+| `interpret(response)` | `status`, declared response `headers`, decoded `body` | `accepted` (`providerReference`), `transient` (optional `retryAfter`), `permanent` (optional `code`), or `maybe-sent` |
+| `receipt(request)` | Verified callback `method` plus authenticated `form`, `query`, `json` parts only | `providerReference` and `report` (`sent`/`delivered`/`undelivered`), or `()` to ignore |
+
+Without `interpretScript` (or on script error), `2xx` is `accepted` (unreadable `2xx` becomes `maybe-sent`), `429`/`503` are `transient`, `408`/`5xx` are `maybe-sent`, and other codes are `permanent` (`http.<status>`).
+Return `maybe-sent` whenever the provider may have accepted the message so `onUncertain: hold` prevents duplicates.
+
+{/* Evidence: crates/registry-notifications/src/http_provider/{mod,script}.rs; products/notifications/examples/providers/. */}
+
+## Package the project
+
+Write the sealed package into a new directory (`SHA256SUMS`, no runtime config or secrets) and verify it as an operator:
+
+```sh
+rstack notifications package tutorial-work/notices --output tutorial-work/notices-package
+```
+
+```sh
+rstack notifications check --package tutorial-work/notices-package
+```
+
+To validate the project and report the same digest without writing a directory, run
+`rstack notifications package tutorial-work/notices --dry-run` instead of passing `--output`
+(`--output` and `--dry-run` are mutually exclusive).
+
+Hand the package directory and printed digest to the operator.
+At startup, the runtime checks `SHA256SUMS` before connecting to PostgreSQL and serves only the activated digest.
+
+{/* Evidence: crates/registry-notificationsctl/src/lib.rs; crates/registry-platform-config/src/package.rs;
+    crates/registry-notifications/src/runtime.rs. */}
+
+## Next
+
+- [Deploy Registry Notifications](../../operate/notifications/)
+- [Registry Notifications configuration](../../reference/notifications-configuration/)
+- [Registry Notifications API](../../reference/apis/registry-notifications/)

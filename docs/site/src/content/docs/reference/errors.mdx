@@ -30,40 +30,43 @@ The common RFC 9457 error response is `application/problem+json` with `Cache-Con
 | `traceId` | Canonical nonzero 32 lowercase hex characters matching the response `traceparent`. |
 
 Servers replace malformed or repeated inbound `traceparent` headers and never echo `tracestate`.
-Product-defined extensions (such as field paths or Render/Casework validation metadata) must stay structurally bounded and value-free.
+Product-defined extensions (such as field paths or Document Generation/Casework validation metadata) must stay structurally bounded and value-free.
 Clients reject duplicate members, oversized bodies, invalid known members, and undeclared extensions.
 
 {/* Evidence: crates/registry-platform-httpsec/src/server.rs ProblemBody, TraceContext;
     crates/registry-platform-httpsec/src/client.rs ProblemDocument. */}
 
-### Discovery and Render
+<a id="discovery-and-render"></a>
+
+### Discovery and Document Generation
 
 Discovery keeps its own problem URIs and codes (`request.invalid`, `request.not-found`, `request.result-bound-exceeded`, `service.unavailable`), fixed `detail`, and `traceId` (indeterminate `503` omits `Retry-After`, legacy bodies may omit `code`, native clients cap problem bodies at 4 KiB).
 Future Discovery types (same URI prefix, ASCII kebab-case suffix of at most 128 characters) and future codes classify as unrecognised problems with explicit `problemType` and optional `code` (omitted from default formatting).
 Native clients classify Discovery problems even without trace correlation, while TypeScript requires correlation on known types and whenever an unrecognised problem supplies a trace field.
 Persisted selections require explicit local acceptance before use.
 
-Render uses the same envelope with `render.<reason>` codes under `https://render.registrystack.org/problems`, including `401 render.unauthorized` in place of `authentication.refused`.
+Document Generation uses the same envelope with `document-generation.<reason>` codes, including `401 document-generation.unauthorized` in place of `authentication.refused`.
+When matching earlier responses, keep the published type URIs under `https://render.registrystack.org/problems`.
 
 {/* Evidence: crates/registry-discovery-client/src/client.rs problem_from_response(), strict_decode();
     crates/registry-discovery-client/src/selection.rs accept_service_selection();
     crates/registry-discovery/src/openapi.rs request.result-bound-exceeded;
     clients/typescript/generate.ts matchesTrace(); clients/typescript/core.ts raw;
-    crates/registry-render/src/problem.rs render.unauthorized, render.timestamp-failed. */}
+    crates/registry-document-generation/src/problem.rs document-generation.unauthorized, document-generation.timestamp-failed. */}
 
 ## Deliberate response exceptions
 
 - **Casework results:** `GET /v1/review-requests/{requestId}/result` returns bodyless `202` (pending), `404` (concealed or unknown), and `410` (expired).
-- **Scheduling concealment:** missing and denied appointments return the same public outcome.
-- **Authentication:** invalid credentials return `401 authentication.refused` across products (except Render's `401 render.unauthorized`). Profile refusals keep `403` or concealment, and verifier outages return `503`. Internal stage diagnostics never leak into public details.
+- **Booking concealment:** missing and denied appointments return the same public outcome.
+- **Authentication:** invalid credentials return `401 authentication.refused` across products (except Document Generation's `401 document-generation.unauthorized`). Profile refusals keep `403` or concealment, and verifier outages return `503`. Internal stage diagnostics never leak into public details.
 
 {/* Evidence: crates/registry-casework/src/http.rs /v1/review-requests/{request_id}/result;
     crates/registry-adapter-core/src/problem.rs AUTHENTICATION_REFUSED_PROBLEM;
-    crates/registry-render/src/problem.rs render.unauthorized. */}
+    crates/registry-document-generation/src/problem.rs document-generation.unauthorized. */}
 
 ## Upstream failures and readiness
 
-An unusable or contract-violating upstream response returns `502` (for example Adapter `adapter.upstream.unmapped` and Render `render.timestamp-failed`).
+An unusable or contract-violating upstream response returns `502` (for example Adapter `adapter.upstream.unmapped` and Document Generation `document-generation.timestamp-failed`).
 An unreachable, timed-out, or unavailable upstream or local dependency returns `503` (for example Evidence `source.unavailable`).
 
 `/ready` returns `200` when ready and `503` when not, with no source-data probes:
@@ -71,45 +74,45 @@ An unreachable, timed-out, or unavailable upstream or local dependency returns `
 - **Default body (optional):** `{"status":"ready"}` or `{"status":"not-ready"}`.
 - **Base Registry Engine (BReg):** `503` returns a `runtime.not-ready` problem body.
 - **Evidence OID4VCI:** `503` returns `{"status":"not_ready"}`.
-- **Casework and Scheduling:** `200` returns JSON with `status: ready`, `posture`, and `developmentSettings` (`/health` returns `{"status":"ok"}`).
-- **Messaging and the Document Store:** `200` returns JSON with `status: ready`, `posture` and `developmentSettings`. A `503` returns a `service.unavailable` problem with `Retry-After`.
+- **Casework and Booking:** `200` returns JSON with `status: ready`, `posture`, and `developmentSettings` (`/health` returns `{"status":"ok"}`).
+- **Notifications and the Document Store:** `200` returns JSON with `status: ready`, `posture` and `developmentSettings`. A `503` returns a `service.unavailable` problem with `Retry-After`.
 
 {/* Evidence: crates/registry-adapter-core/src/problem.rs adapter.upstream.unmapped;
-    crates/registry-render/src/problem.rs render.timestamp-failed;
+    crates/registry-document-generation/src/problem.rs document-generation.timestamp-failed;
     crates/registry-breg-client/src/error.rs source.unavailable;
     crates/registry-breg/src/problem.rs RuntimeNotReady;
     crates/registry-evidence-oid4vci/src/service.rs not_ready;
     crates/registry-platform-httputil/src/probe.rs READY_BODY;
     crates/registry-casework/src/http.rs ready;
-    crates/registry-scheduling/src/http.rs ready;
-    crates/registry-messaging/src/http.rs ready;
+    crates/registry-booking/src/http.rs ready;
+    crates/registry-notifications/src/http.rs ready;
     crates/registry-documents/src/http.rs ready. */}
 {/* TODO[evidence]: the generic `{"status":"not-ready"}` body has no single code anchor. */}
 
 ## Idempotency and retries
 
-- **Same-key recovery:** keep the caller-owned `Idempotency-Key`, body, headers, and binding when reconciling an uncertain mutation. Reusing a key with a different request can return `409 idempotency.key-reused` across BReg, Casework, Messaging, and Scheduling.
-- **Malformed key:** BReg, Casework, Documents, Messaging, and Scheduling return `400 idempotency.key-invalid` for malformed or repeated `Idempotency-Key` headers (BReg names the header in `fieldPath`, and continues to return `400 request.invalid` with `fieldPath` `Idempotency-Key` when the header is missing). Adapter facade routes return `400 facade.invalid-request`, and Adapter payment routes return `422 adapter.payment.invalid-request`.
-- **Key length:** 128 bytes is portable across products (Adapter payment routes cap at 128 bytes). BReg, Casework, Documents, Messaging, and Scheduling accept 1 to 256 visible ASCII bytes (`0x21` to `0x7E`, including `,` and `;`).
-- **`Retry-After`:** sent only when a useful wait is known (such as Messaging rate/quota refusals). Omitted on indeterminate outages (for example Evidence `503 source.unavailable`). A `Retry-After` header never authorises a fresh key for an uncertain write. See [same-key client retries](../client-api/#unknown-outcomes-and-the-same-key-retry).
-- **Pagination:** BReg, Casework, and Scheduling use `limit` and `cursor`, and clients never auto-paginate.
+- **Same-key recovery:** keep the caller-owned `Idempotency-Key`, body, headers, and binding when reconciling an uncertain mutation. Reusing a key with a different request can return `409 idempotency.key-reused` across BReg, Casework, Notifications, and Booking.
+- **Malformed key:** BReg, Casework, Documents, Notifications, and Booking return `400 idempotency.key-invalid` for malformed or repeated `Idempotency-Key` headers (BReg names the header in `fieldPath`, and continues to return `400 request.invalid` with `fieldPath` `Idempotency-Key` when the header is missing). Adapter facade routes return `400 facade.invalid-request`, and Adapter payment routes return `422 adapter.payment.invalid-request`.
+- **Key length:** 128 bytes is portable across products (Adapter payment routes cap at 128 bytes). BReg, Casework, Documents, Notifications, and Booking accept 1 to 256 visible ASCII bytes (`0x21` to `0x7E`, including `,` and `;`).
+- **`Retry-After`:** sent only when a useful wait is known (such as Notifications rate/quota refusals). Omitted on indeterminate outages (for example Evidence `503 source.unavailable`). A `Retry-After` header never authorises a fresh key for an uncertain write. See [same-key client retries](../client-api/#unknown-outcomes-and-the-same-key-retry).
+- **Pagination:** BReg, Casework, and Booking use `limit` and `cursor`, and clients never auto-paginate.
 
 {/* Evidence: crates/registry-casework/src/problem.rs IDEMPOTENCY_KEY_REUSED_PROBLEM;
     crates/registry-casework/src/http.rs, idempotency_key;
-    crates/registry-messaging/src/http.rs, extract_idempotency_key;
-    crates/registry-scheduling/src/http.rs, idempotency_key;
+    crates/registry-notifications/src/http.rs, extract_idempotency_key;
+    crates/registry-booking/src/http.rs, idempotency_key;
     crates/registry-breg/src/api/mod.rs, invalid_idempotency_key, missing_idempotency_key;
     crates/registry-breg/src/artifacts.rs idempotency.key-reused;
     crates/registry-breg/src/idempotency.rs MAX_IDEMPOTENCY_KEY_BYTES;
     crates/registry-breg/src/api/metadata.rs cursor. */}
-{/* TODO[evidence]: Messaging and Scheduling 409 `idempotency.key-reused`, `Retry-After`, no-source-probe readiness, and Casework/Scheduling `limit`/`cursor` anchors were not located in a single test. */}
+{/* TODO[evidence]: Notifications and Booking 409 `idempotency.key-reused`, `Retry-After`, no-source-probe readiness, and Casework/Booking `limit`/`cursor` anchors were not located in a single test. */}
 
 ## Product problem contracts
 
 - **Registry Evidence:** [Registry Evidence errors and problems](../evidence-problems/) holds the closed Gateway problem set.
   The OID4VCI supporting service defines its protocol errors in [`registry-evidence-oid4vci.openapi.json`](https://github.com/registrystack/registry-stack/blob/main/products/evidence/generated/registry-evidence-oid4vci.openapi.json) (`429` carries `Retry-After`, and pre-handler framework rejections share the same JSON shape).
   The OpenID4VP verifier answers wallets with OAuth errors (no description) and callers with problems in [`registry-evidence-oid4vp.openapi.json`](https://github.com/registrystack/registry-stack/blob/main/products/evidence/generated/registry-evidence-oid4vp.openapi.json) (`failureCategory` on wallet errors, and `429`/`503` with `Retry-After` on budget or store exhaustion).
-- **Other products:** see [BReg problem documents](../breg-api/#problem-documents), [Casework API](../apis/registry-casework/#problems), [Document Store API](../apis/registry-documents/#errors-and-current-limits), [Messaging API](../apis/registry-messaging/#problem-codes), and [Scheduling API](../apis/registry-scheduling/#problem-codes).
+- **Other products:** see [BReg problem documents](../breg-api/#problem-documents), [Casework API](../apis/registry-casework/#problems), [Document Store API](../apis/registry-documents/#errors-and-current-limits), [Notifications API](../apis/registry-notifications/#problem-codes), and [Booking API](../apis/registry-booking/#problem-codes).
 - **Retired Relay codes:** Registry Relay was retired in v0.39.0 (see the [Relay retirement decision](../../decisions/registry-relay-retirement-2026-10-03/)).
 
 ## Runtime configuration file codes

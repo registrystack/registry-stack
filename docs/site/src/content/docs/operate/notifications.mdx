@@ -1,0 +1,445 @@
+---
+title: Deploy Registry Notifications
+description: Install Registry Notifications, provision PostgreSQL, write the runtime file that connects each provider, record and serve a package, change it, and operate messages and retention.
+status: current
+owner: registry-docs
+source_repos:
+  - registry-stack
+last_reviewed: "2026-11-28"
+doc_type: how-to
+locale: en
+standards_referenced: []
+---
+
+Serve a Registry Notifications package (built in [Author a Notifications package](../../configure/notifications/))
+against PostgreSQL 17+ behind your TLS proxy, then operate messages and retention.
+
+## What you provide
+
+- PostgreSQL 17 or newer over verified TLS, with separate migration and runtime roles (Notifications
+  uses no broker, cache, or other database).
+- An OpenID Connect issuer issuing RFC 9068 access tokens for the profiles' clients.
+- A TLS-terminating proxy in front of the plain-HTTP private listener.
+- Provider connections: SMTP relay (built-in email), Twilio SMS (`form-sms-gateway` example with
+  signed callbacks), AWS End User Messaging SMS (`aws-sms` example, SigV4 acceptance only, no
+  delivery callbacks), or reviewed HTTP scripts.
+- Owner-only secret files and a writable audit directory.
+
+A `202` from `POST /v1/messages` means only that Notifications queued the message (it can still become
+`failed`, `expired`, `cancelled`, or `unknown`). `submitted` means provider acceptance, not
+recipient delivery or legal service.
+
+{/* Evidence: crates/registry-notifications/src/store.rs;
+    products/notifications/examples/providers/form-sms-gateway/provider.yaml;
+    products/notifications/examples/providers/aws-sms/provider.yaml. */}
+
+## Install the binaries
+
+Choose a release that lists `notifications` and `notificationsctl` for Linux amd64, Linux arm64, and
+macOS arm64, plus `ghcr.io/registrystack/notifications:<tag>` (`linux/amd64`, UID/GID 65532, runs
+`notifications --runtime-config /etc/registry-notifications/runtime.yaml serve`).
+Choose a [numbered release](https://github.com/registrystack/registry-stack/releases/latest) and [verify its signature and files](https://github.com/registrystack/registry-stack/blob/main/release/VERIFY.md) before installing.
+Run these commands in the verified directory.
+
+```sh test-skip="installs release assets; the runner serves the binaries under test"
+NOTIFICATIONS_ASSET_DIR="$PWD" bash notifications-install.sh
+export PATH="${NOTIFICATIONS_INSTALL_DIR:-$HOME/.local/bin}:$PATH"
+notifications --version
+notificationsctl --version
+```
+
+Check that both versions match your chosen release.
+
+Deploy the container image by digest, mounting package, runtime file, and secrets read-only and
+the audit path writable.
+
+{/* Evidence: release/scripts/release_roster.py; crates/registry-notifications/install.sh;
+    release/VERIFY.md; release/docker/Dockerfile.notifications; crates/registry-notifications-client-node;
+    crates/registry-notifications-client-py. */}
+
+## Declare the deployment posture
+
+Both `notifications` and `notificationsctl` read `--posture` or `REGISTRY_STACK_POSTURE`, defaulting to
+`production`. Keep one posture across the deployment (production peers refuse development
+responses). `plan`, `apply`, and startup refuse a database activated under another posture
+(`status` reports the mismatch). Switch postures only on a fresh database. `/ready` returns
+`status`, `posture`, and `developmentSettings`, and development responses carry
+`Registry-Posture: development`.
+
+{/* Evidence: crates/registry-notifications/src/config.rs; crates/registry-notifications/src/http.rs;
+    crates/registry-notifications/src/activation.rs. */}
+
+## Write the runtime file
+
+Copy `runtime.example.yaml` from `notificationsctl init` to `/etc/registry-notifications/runtime.yaml` and
+configure:
+
+- `package.root` (absolute path) and optional `package.expectedDigest` (mismatches fail with
+  `notifications.package.digest-mismatch` before DB contact).
+- `listener.bind` on a private address with `tlsTermination: operator-controlled-upstream`
+  (`loopback-plaintext` is refused off loopback, public unicast binds are always refused).
+- `authentication.oidc.issuers`: issuer, audience, and `allowedClients: from-package` (or an
+  explicit list covering every profile's clients). If Session calls Notifications through a function,
+  also [configure the Session verifier](../../reference/notifications-configuration/#verify-session-calls)
+  to include the initiating caller in the audit journal.
+- Database URLs following `database.transport`: default `verified-tls` verifies cert chain and
+  hostname against `database.caBundleRef` or system roots (omitted `sslmode`, `require`, or
+  `verify-full`, refuses `verify-ca`), while `loopback-plaintext` accepts loopback hosts with
+  omitted `sslmode` or `disable` (refuses `require` and `verify-full`).
+- Provider bindings matching every package provider ID and `type`:
+
+```yaml title="runtime.yaml" test-excerpt="tutorial-work/notices/runtime.example.yaml"
+  sms-gateway:
+    type: http
+    baseUrl: https://sms-gateway.example.org/v1/
+    attemptTimeoutMilliseconds: 5000
+    maximumResponseBytes: 65536
+    # At most the package's capabilities.maximumConcurrentRequests.
+    maximumConcurrentRequests: 4
+    redirects: deny
+    authentication:
+      type: static-authorization
+      tokenRef: secret:file/sms-gateway-token
+    # Required exactly when the package declares `receipts: callback`.
+    callbackVerifier:
+      type: hmac-sha256-body
+      header: x-signature
+      encoding: hex
+      secretRef: secret:file/sms-gateway-callback-key
+```
+
+Expose `/v1/provider-callbacks/<id>` (or `/v1/provider-callbacks/<id>/<token>` for `path-token`)
+at your public edge. Private provider hosts require `allowedPrivateCidrs`. For
+`hmac-sha1-url-form`, set `url` to the exact external URL without query string and preserve query
+strings through your proxy.
+
+Under `retention`, payloads erase `payloadRetentionDays` after terminal state (default 7), records
+erase `recordRetentionDays` after terminal state (default 90), and `receiptRetentionDays` bounds
+idempotency replay from acceptance (default 7, expired retries return `410 idempotency.expired`,
+reused keys with changed bodies return `409 idempotency.key-reused`). Queued, sending, and
+`unknown` messages are never erased. See the
+[configuration reference](../../reference/notifications-configuration/) for every key.
+
+Check offline before provisioning or deploying:
+
+```sh
+notificationsctl check --runtime-config /etc/registry-notifications/runtime.yaml
+```
+
+{/* Evidence: products/notifications/generated/runtime/runtime.schema.json;
+    crates/registry-notifications/src/config.rs; crates/registry-notifications/src/providers.rs;
+    crates/registry-notifications/src/retention.rs; crates/registry-notifications/src/messages.rs;
+    crates/registry-notificationsctl/src/lib.rs; crates/registry-platform-postgres/src/lib.rs. */}
+
+## Create the secret files
+
+Create single-link regular files owned by the runtime user (`0400`/`0600`, no trailing newline,
+see [secret file rule](../../security/hardening-checklist/#secret-files)):
+
+```bash
+install -d -m 0700 /run/secrets/registry-notifications
+(umask 077; openssl rand -hex 32 | tr -d '\n' \
+  > /run/secrets/registry-notifications/notifications-audit-key)
+read -rs value
+(umask 077; printf '%s' "$value" > /run/secrets/registry-notifications/runtime-database-url)
+unset value
+```
+
+Write `smtp-username`, `smtp-password`, `sms-gateway-token`, and `sms-gateway-callback-key` the
+same way. Keep `migration-database-url` only on the operator host (`serve` never reads it, only
+`provision`, `apply`, and `retention erase-expired` do).
+
+:::caution[Keep the audit key]
+The audit key derives the pseudonyms the journal uses for callers and recipients. Rotating it
+breaks the join between records written before and after.
+:::
+
+### Mount secret files with Docker Compose
+
+Docker Compose native file secrets mount as root-owned mode `0444` at `/run/secrets/<name>`,
+which default secret checks refuse (`platform.secret-file.world-readable`). Either:
+
+- Opt in explicitly (logs `platform.posture.compose-native-secret-mount`, run Notifications alone in
+  its container, omitting `migration-database-url`):
+
+```yaml
+secretProviders:
+  file:
+    root: /run/secrets
+    mountPolicy: compose-native
+```
+
+- Or omit `mountPolicy` and bind-mount a custodian-owned directory (`root:65532` mode `0750`,
+  files `root:65532` mode `0440`, single link, `read_only: true`, `create_host_path: false`) via
+  `NOTIFICATIONS_SECRET_ROOT`. To rotate credentials, stage a complete new directory keeping
+  `notifications-audit-key` unchanged, inspect with `stat -c '%F %u:%g %a %h %n'`, preflight with
+  `docker compose run --rm --no-deps --pull never -T --entrypoint /usr/local/bin/notificationsctl
+  notifications check --production --runtime-config /etc/registry-notifications/runtime.yaml`, update
+  `NOTIFICATIONS_SECRET_ROOT`, recreate with `docker compose up -d --no-deps --no-build --pull never
+  --force-recreate notifications`, verify `/health`, `/ready`, and affected sends/callbacks before
+  revoking old credentials, and roll back to the prior directory if checks fail.
+
+{/* Evidence: crates/registry-platform-config/src/blocks.rs, COMPOSE_NATIVE_SECRET_MOUNT;
+    crates/registry-platform-config/src/secrets.rs; crates/registry-notifications/src/audit.rs;
+    crates/registry-notifications/src/runtime.rs. */}
+
+## Provision PostgreSQL
+
+Write `runtime.yaml`, build the package, put both database URLs in secret files, and run
+`notificationsctl provision` once as a PostgreSQL role with `CREATEROLE` and `CREATEDB`:
+
+```sh
+notificationsctl provision --runtime-config /etc/registry-notifications/runtime.yaml --admin-url-file admin-url
+```
+
+Pass `--admin-url-env NAME` if preferred, `--format json` for a report, or `--print-sql` (without
+admin flags) for a password-free `psql` script with `\password` prompts. Admin URLs must match the
+product host/port, name another database such as `postgres` (`platform.provision.target-mismatch`
+or `target-invalid`), and follow `database.transport`. `provision` is idempotent: it creates
+`LOGIN`-only migration and runtime roles, creates the database closed to `PUBLIC`, grants
+`CONNECT`, revokes `CREATE` on `public` from `PUBLIC`, and grants `USAGE, CREATE` to migration and
+`USAGE` to runtime (`provision` restores `USAGE` on `public`, `apply` grants tables and sequences).
+
+{/* Evidence: crates/registry-notificationsctl/src/provision.rs;
+    crates/registry-notifications/migrations; crates/registry-notifications/src/store.rs. */}
+
+## Record and serve the package
+
+Preview with `plan` (runtime credential, read-only), activate with `apply` (migration credential,
+transactional schema migration + `identity.databaseId` binding + runtime grants), check `status`,
+and start `serve`.
+Run `apply` for pending migrations even when the package digest is unchanged.
+Let senders drain before migrating.
+Before restarting, run `notificationsctl --format json status --runtime-config FILE` and confirm `schemaVersion` `104`.
+The text output leaves the version empty.
+
+{/* Evidence: crates/registry-notifications/src/store.rs, MIGRATIONS, crates/registry-notifications/src/activation.rs,
+    crates/registry-notificationsctl/src/lib.rs, schemaVersion. */}
+
+Use a [ticket ID](../breg/#operator-references-across-breg-commands) for the optional `--operator-reference`.
+Use snapshot IDs without personal data for `--backup`. The ledger and JSON reports store them in clear text.
+
+```sh
+notificationsctl plan --runtime-config /etc/registry-notifications/runtime.yaml
+notificationsctl apply --runtime-config /etc/registry-notifications/runtime.yaml \
+  --operator-reference CHANGE-1234 --backup nightly-before-activation
+notificationsctl status --runtime-config /etc/registry-notifications/runtime.yaml
+notifications --runtime-config /etc/registry-notifications/runtime.yaml serve
+```
+
+Invalid ticket IDs cause exit `2` before Notifications reads the runtime file.
+Keep the original ID in your change record.
+The activation ledger, JSON `apply` report, `notificationsctl --format json status` history and `notifications.package.activation.finished` audit record show a keyed hash specific to this activation in `operatorReferenceHash`, or `null` if you omit the ID.
+
+You can give up to 16 `--backup` values per activation.
+Each can contain 1 to 256 bytes including spaces, with no control characters.
+Find them in `backupReferences`.
+
+{/* Evidence: crates/registry-platform-audit/src/operator_reason.rs, OPERATOR_REFERENCE_PATTERN,
+    MAXIMUM_OPERATOR_REFERENCE_CHARS, and OperatorReference::parse;
+    crates/registry-notifications/src/activation.rs, parse_operator_reference(), ApplyRequest,
+    valid_backup_text(), and MAX_BACKUPS;
+    crates/registry-notifications/src/audit.rs, ACTIVATION_REFERENCE_CLASS and activation_reference();
+    crates/registry-notificationsctl/src/lib.rs, ApplyArgs and status();
+    crates/registry-notificationsctl/src/cli_contract_tests.rs,
+    apply_refuses_invalid_operator_reference_at_usage_before_config_load and
+    apply_accepts_shared_operator_references_unmodified_and_spaced_backups;
+    crates/registry-platform-activation/src/lib.rs, Activation. */}
+
+`plan` reports `appliesUnattended: true` only when `change: none`. Any other plan names why a
+person must review (`notifications.unattended.initial-activation`, `package-changed`,
+`schema-migration-pending`, `apply-refused`, `role-mode-change`, `grants-stale`,
+`runtime-role-unobserved`, or `runtime-role-authority`, stray runtime grants or default triggers
+fail with `notificationsctl.activation.role-mode-weakened`).
+
+`NOTIFICATIONS_LOG` accepts `error`, `warn`, or `info` (other values exit 2). `GET /health` returns
+`200` while running. `GET /ready` returns `200` only when migrations, active package, and audit
+writer are healthy (`503` otherwise). On `SIGTERM`, give the worker time to finish in-flight sends
+so interrupted attempts do not become `unknown`.
+
+To change the active package, stage the new directory, update `package.expectedDigest`, stop
+affected senders if narrowing permissions (preventing duplicate resubmissions while in-flight
+retries fail with 403/422), run `plan` and `apply`, and restart the replica (until it restarts it
+returns `503` on `/ready`).
+
+{/* Evidence: crates/registry-notifications/src/activation.rs;
+    crates/registry-notifications/src/runtime.rs; crates/registry-notifications/src/messages.rs;
+    crates/registry-notifications/src/http.rs; crates/registry-notifications/src/main.rs;
+    crates/registry-notificationsctl/tests/postgres_messages_cli.rs. */}
+
+## Operate messages
+
+Run one replica, with 8 send lanes (rate limits are per process, so each added replica enforces
+its own). List and inspect messages on the host without revealing recipient details:
+
+```sh
+notificationsctl messages list --runtime-config /etc/registry-notifications/runtime.yaml
+notificationsctl messages show --runtime-config /etc/registry-notifications/runtime.yaml "$MESSAGE_ID"
+```
+
+State transitions preview by default, require `--apply`, and refuse ineligible states with
+`message.not-eligible`:
+
+| Command | Eligible state | Effect |
+| --- | --- | --- |
+| `messages retry` | `failed` | Re-queues under a new generation |
+| `messages settle --outcome sent` | `unknown` | Marks `submitted` |
+| `messages settle --outcome not-sent` | `unknown` | Re-queues under a new generation |
+| `messages cancel` | `queued` | Cancels before dispatch |
+| `messages park-restored` | `queued`, `sending` | After a restore only: marks every message that may have left as `unknown` ([procedure](../advanced/back-up-and-restore/#mark-messages-that-may-have-left)) |
+
+Incomplete operator outcomes (`apply`, message actions, `retention erase-expired`):
+
+| Code | Exit | Meaning and next step |
+| --- | --- | --- |
+| `message.changed` | 1 | State moved before write (unchanged). Re-run `messages show` |
+| `audit.unavailable` | 3 | Pre-write audit failed (unchanged). Repair audit destination and retry |
+| `audit.unconfirmed` | 3 | Change committed, outcome audit failed. Do not retry. Repair audit destination |
+| `message.outcome-unknown` / `package.outcome-unknown` / `retention.outcome-unknown` | 3 | May have committed. Check `messages show`, `status`, or preview with same `--before` first |
+| `message.park-outcome-unknown` | 3 | May have committed. Run `messages park-restored` without `--apply` first |
+| `database.unavailable` | 3 | Database unreachable or write refused |
+
+### Settle an unknown outcome
+
+Under default `onUncertain: hold`, a timed-out or broken send waits as `unknown`. Check the
+provider's console or logs at the attempt timestamp from `messages show`, then settle `sent` or
+`not-sent`. After a restore one message id can name two messages, so never match on the id alone.
+A message marked by `messages park-restored` shows the time of the marking as its attempt, so search
+the provider's log from the acceptance time on.
+
+:::caution[Settling not-sent can send the message twice]
+`--outcome not-sent` queues another send. If the provider did take the first one, the recipient
+receives it twice. When you cannot find out, weigh a duplicate against a missed message.
+:::
+
+{/* Evidence: crates/registry-notifications/src/messages.rs; crates/registry-notifications/src/dispatch.rs;
+    crates/registry-notifications/src/limits.rs;
+    crates/registry-notificationsctl/src/lib.rs; crates/registry-notificationsctl/src/report.rs. */}
+
+## Erase expired data on demand
+
+Preview due counts against a past `--before` timestamp using the migration credential, then pass
+`--apply` (each batch commits and audits as `notifications.retention.erased`, future cutoffs are
+refused):
+
+```sh
+notificationsctl retention erase-expired --runtime-config /etc/registry-notifications/runtime.yaml \
+  --before 2026-09-25T00:00:00Z
+```
+
+A preview erases nothing, writes no retention audit record, and exits `0`. In human text mode, it
+prints `before` and the `due` counts for payloads, records, and submission receipts on standard
+output. It then writes `Preview only. Nothing was erased. Pass --apply to erase.` as the final line
+on standard error. Under `--format json`, standard error stays empty and the report sets
+`applied: false`.
+
+:::danger[Erasing cannot be undone]
+`--apply` deletes rendered parts, recipient contacts, and message records for good. Run the preview
+with the same `--before` and read its counts first.
+:::
+
+```sh
+notificationsctl retention erase-expired --runtime-config /etc/registry-notifications/runtime.yaml \
+  --before 2026-09-25T00:00:00Z --apply
+```
+
+An applied run writes the erased counts on standard output with no preview notice on standard
+error, or sets `applied: true` under `--format json`.
+
+{/* Evidence: crates/registry-notificationsctl/src/lib.rs, EraseExpiredArgs and render_retention();
+    crates/registry-notificationsctl/src/cli_contract_tests.rs,
+    retention_preview_and_apply_render_notice_only_on_human_preview_stderr();
+    crates/registry-notifications/src/retention.rs, erase_expired_in_batches(). */}
+
+## Watch the journal and metrics
+
+File audit logs (`audit.path`) fsync every accepted entry, rotate at `audit.rotateBytes`, and
+delete sealed segments after `audit.retentionDays` (ship off-host before deletion, `stdout` mode
+is best-effort). `notificationsctl` writes to a sibling `<stem>.notificationsctl<ext>` file (or stderr in
+`stdout` mode), so operators need write permission in the audit directory. A failed audit writer
+stays unhealthy (`503` on `/ready`) until restart. If an outcome entry fails after DB commit, the
+DB write stands. Audited operations write a `*.requested` entry first (an operation that stops
+early leaves `unfinished` under its request event or `notifications.operation`), covering
+`notifications.runtime.started`, `package.activation.finished`,
+`message.{accepted,refused,replayed,quarantined,settled,receipt-read}`, `messages.parked`,
+`attempt.{started,finished}`, `dispatch.transition`, `receipt.recorded`, `retention.erased`, and
+`template.previewed`. `notifications.receipt.recorded` means Notifications stored a provider receipt or
+advanced the delivery report: a distinct receipt can enter history with `applied: false` and an
+unchanged `disposition`. `notifications.runtime.started` carries `sendingHeld`, `true` for a start
+without sending. `notifications.message.receipt-read` means a submission receipt lookup ended
+with `observed` or `unresolved`.
+
+To find an audited HTTP request, match the trace ID in the response `traceparent` to
+`record.traceId`, then pair the request with its outcome by the envelope's `correlation`. Notifications
+continues a single valid inbound trace. If the header is missing, invalid, or repeated, Notifications
+creates the trace it returns.
+
+For a verified [Session call context](../../security/notifications/#scope-and-trust-boundaries), match
+`record.callContext.callId` to `record.callId` in Session's journal. Only four request events can
+carry this context:
+
+- `notifications.message.requested` covers submission, including replay.
+- `notifications.template.preview.requested` covers preview.
+- `notifications.message.receipt-read` covers lookup of a retained submission receipt.
+- `notifications.dispatch.transition` covers cancellation when the request reaches the transition audit.
+
+An early refusal can precede the receipt or cancellation audit. The status route checks the headers
+but writes no entry. Provider callbacks use their own verifier, and their
+`notifications.receipt.requested` record carries the trace and omits `callContext` even if a `Txn-Token`
+arrives.
+
+{/* Evidence: crates/registry-notifications/src/http.rs http_boundary, submit_message, preview_template,
+    get_message, message_receipt and cancel_message;
+    crates/registry-notifications/src/messages.rs message_receipt and cancel;
+    crates/registry-notifications/src/dispatch.rs capture_context and begin_transition_audit;
+    crates/registry-notifications/src/audit.rs NotificationsAudit::begin;
+    crates/registry-notifications/src/callbacks.rs receive_callback;
+    crates/registry-notifications/src/receipts.rs record_receipt;
+    crates/registry-notifications/tests/postgres_callbacks.rs duplicate_and_out_of_order_receipts_never_regress_the_report;
+    crates/registry-platform-httpsec/src/server.rs TraceContext::from_headers;
+    crates/registry-session/src/journal.rs CallFacts. */}
+
+With `metricsListener` configured (use `networkExposure: container-private` in containers, see
+[Scrape metrics from a container](../stuck-work/#scrape-metrics-from-a-container)), `GET /metrics`
+serves:
+
+| Series | Labels | Meaning |
+| --- | --- | --- |
+| `notifications_http_requests_total` | `route`, `method`, `status` | Answered HTTP requests |
+| `notifications_authentication_refusals_total` | `reason` (`refused`, `claims`, `profile`, `unavailable`) | Unresolved bearer refusals |
+| `notifications_provider_attempts_total` | `outcome` (`accepted`, `transient`, `permanent`, `maybe-sent`) | Provider send outcomes |
+| `notifications_provider_callbacks_total` | `outcome` (`unverified`, `unreadable`, `ignored`, `applied`, `unchanged`, `unmatched`, `ambiguous`, `unavailable`) | Provider callback outcomes (watch `unverified` for secret/URL mismatch) |
+| `notifications_limit_refusals_total` | `limit` (`rate`, `daily`, `pacing`, `callback`) | Rate, daily, pacing, and callback limit refusals |
+| `notifications_request_refusals_total` | `check` (45 closed checks, initialised at zero) | Refused requests (also logged up to 5/min per check without caller values) |
+| `notifications_retention_runs_total` | `outcome` (`erased`, `idle`, `failed`) | In-process retention sweeps |
+| `notifications_metrics_sample_failures_total` | `sample: dispatch-queue` | Failed DB scrapes |
+| `notifications_sending_held` | none | `1` when this process was started without sending, else `0` |
+| `notifications_dispatch_jobs` | `state` (`pending`, `leased`, `unknown`) | DB gauge (5s scrape timeout, omitted on read failure, never zero) |
+
+{/* Evidence: crates/registry-notifications/src/audit.rs; crates/registry-notifications/src/metrics.rs;
+    crates/registry-notifications/src/runtime.rs; crates/registry-notifications/src/main.rs. */}
+
+## Troubleshooting
+
+Startup troubleshooting: `NOTIFICATIONS_LOG` validation exits 2. Package tamper (`SHA256SUMS`),
+`package.expectedDigest` mismatch, missing/unsafe secret files (see
+[secret file codes](../../reference/errors/#secret-file-codes)), TLS/DB connection failures,
+unactivated packages, `identity.databaseId` mismatch, or unreadable OIDC JWKS exit 1 on stderr.
+
+For `400 call-context.invalid`, search the rate-limited `request refused` logs for the trace ID
+from the response `traceparent` to find the reason. Check the mounted Session keys and
+`trustDomain`. The context must match the exact bearer and the audience of the issuer entry that
+verified it. Check both clocks: Notifications tolerates up to 30 seconds of clock skew for expiry, issue
+time, and optional not-before time, and the signed lifetime must still be 1 to 60 seconds.
+
+{/* Evidence: crates/registry-notifications/src/runtime.rs; crates/registry-notifications/src/main.rs;
+    crates/registry-notifications/src/http.rs authenticate and record_refusals;
+    crates/registry-notifications/src/auth.rs NotificationsAuthenticator;
+    crates/registry-platform-oidc/src/call_context/verification.rs verify_token_at;
+    crates/registry-platform-oidc/src/call_context.rs CALL_CONTEXT_CLOCK_LEEWAY_SECS and MAX_CALL_CONTEXT_LIFETIME_SECS;
+    crates/registry-platform-oidc/src/call_context/validation.rs validate_lifetime and validate_at. */}
+
+## Next
+
+- [Registry Notifications API](../../reference/apis/registry-notifications/)
+- [Registry Notifications overview](../../start/notifications/)

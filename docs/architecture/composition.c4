@@ -12,8 +12,8 @@ views {
       Casework status dependency. BReg task reads and task-bound Evidence requests check expiry
       locally; issuer re-exchange may keep them usable until the original grant
       deadline. Immediate grants last at most 900 seconds; explicit deferred BReg or
-      Scheduling grants last at most seven days. Deferred execution checks fresh status,
-      except Scheduling may explicitly permit unchecked execution only in the final
+      Booking grants last at most seven days. Deferred execution checks fresh status,
+      except Booking may explicitly permit unchecked execution only in the final
       fifteen minutes. Evidence grants remain immediate.
       Evidence can read a fixed authorized
       BReg lookup and returns minimum-disclosure assertions, signed by default, under its own

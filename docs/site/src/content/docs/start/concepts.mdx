@@ -20,7 +20,7 @@ You describe your records, questions, policies, or templates in version-controll
 No runtime ships a built-in domain model.
 A licence, a facility, or a residence region exists only because your configuration declares it.
 
-Most products run as independent HTTP services, while Registry Manifest is a command-line tool and Registry Render also runs offline.
+Most products run as independent HTTP services, while Registry Manifest is an offline publishing toolkit and Registry Document Generation also runs offline.
 Where a service loads a compiled or packaged project, its CLI checks the files offline and the service refuses a package that fails verification.
 
 {/* Evidence: README.md, "What It Includes"; AGENTS.md, "Registry Stack Agent Guidance". */}
@@ -29,9 +29,9 @@ Where a service loads a compiled or packaged project, its CLI checks the files o
 
 Each service keeps its own storage (if it needs one) and makes its own access decisions on protected routes.
 Services with protected APIs write their own [audit journal](../../reference/glossary/#audit-journal).
-Registry Discovery serves a public, read-only index with no journal, and Registry Render stores no database or rendered files.
+Registry Discovery serves a public, read-only index with no journal, and Registry Document Generation stores no database or rendered files.
 For example, Base Registry Engine (BReg) owns records, history, and [Proposals](../../reference/glossary/#proposal), and Registry Evidence owns its signed [assertions](../../reference/glossary/#assertion) and [minimum disclosure](../../reference/glossary/#minimum-disclosure).
-Registry Casework owns review decisions, and Registry Scheduling owns its capacity ledger.
+Registry Casework owns review decisions, and Registry Booking owns its capacity ledger.
 
 ## What no product owns
 

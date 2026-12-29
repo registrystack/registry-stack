@@ -23,7 +23,7 @@ import {
   docsetPublishesBregOpenApi,
   docsetPublishesEvidenceOid4vciOpenApi,
   docsetPublishesEvidenceOid4vpOpenApi,
-  docsetPublishesRenderOpenApi,
+  docsetPublishesDocumentGenerationOpenApi,
 } from './fetch-openapi.mjs';
 
 const siteRoot = resolve(import.meta.dirname, '..');
@@ -40,29 +40,29 @@ const resolveDocsetBuildContext = new Function(
 const caseworkRedirects = new Function(
   `${caseworkRoutesSource}; ${redirectsSource.replace(/^export /, '')}; return caseworkRedirects;`,
 )();
-const schedulingRedirectsSource = configSource.match(/export function schedulingRedirects[\s\S]*?^}\n/m)?.[0];
-const schedulingRoutesSource = configSource.match(/const schedulingRoutes = productRoutes\('registry-scheduling'\);/)?.[0];
-assert.ok(schedulingRedirectsSource && schedulingRoutesSource,
-  'could not isolate Scheduling docset routing');
-const schedulingRedirects = new Function(
+const bookingRedirectsSource = configSource.match(/export function bookingRedirects[\s\S]*?^}\n/m)?.[0];
+const bookingRoutesSource = configSource.match(/const bookingRoutes = productRoutes\('registry-booking'\);/)?.[0];
+assert.ok(bookingRedirectsSource && bookingRoutesSource,
+  'could not isolate Booking docset routing');
+const bookingRedirects = new Function(
   'productRoutes',
-  `${schedulingRoutesSource}; ${schedulingRedirectsSource.replace(/^export /, '')}; return schedulingRedirects;`,
+  `${bookingRoutesSource}; ${bookingRedirectsSource.replace(/^export /, '')}; return bookingRedirects;`,
 )(productRoutes);
-const renderRedirectsSource = configSource.match(/export function renderRedirects[\s\S]*?^}\n/m)?.[0];
-const renderRoutesSource = configSource.match(/const renderRoutes = productRoutes\('registry-render'\);/)?.[0];
-assert.ok(renderRedirectsSource && renderRoutesSource,
-  'could not isolate Render docset routing');
-const renderRedirects = new Function(
+const documentGenerationRedirectsSource = configSource.match(/export function documentGenerationRedirects[\s\S]*?^}\n/m)?.[0];
+const documentGenerationRoutesSource = configSource.match(/const documentGenerationRoutes = productRoutes\('registry-document-generation'\);/)?.[0];
+assert.ok(documentGenerationRedirectsSource && documentGenerationRoutesSource,
+  'could not isolate Document Generation docset routing');
+const documentGenerationRedirects = new Function(
   'productRoutes',
-  `${renderRoutesSource}; ${renderRedirectsSource.replace(/^export /, '')}; return renderRedirects;`,
+  `${documentGenerationRoutesSource}; ${documentGenerationRedirectsSource.replace(/^export /, '')}; return documentGenerationRedirects;`,
 )(productRoutes);
-const messagingRedirectsSource = configSource.match(/export function messagingRedirects[\s\S]*?^}\n/m)?.[0];
-const messagingRoutesSource = configSource.match(/const messagingRoutes = productRoutes\('registry-messaging'\);/)?.[0];
-assert.ok(messagingRedirectsSource && messagingRoutesSource,
-  'could not isolate Messaging docset routing');
-const messagingRedirects = new Function(
+const notificationsRedirectsSource = configSource.match(/export function notificationsRedirects[\s\S]*?^}\n/m)?.[0];
+const notificationsRoutesSource = configSource.match(/const notificationsRoutes = productRoutes\('registry-notifications'\);/)?.[0];
+assert.ok(notificationsRedirectsSource && notificationsRoutesSource,
+  'could not isolate Notifications docset routing');
+const notificationsRedirects = new Function(
   'productRoutes',
-  `${messagingRoutesSource}; ${messagingRedirectsSource.replace(/^export /, '')}; return messagingRedirects;`,
+  `${notificationsRoutesSource}; ${notificationsRedirectsSource.replace(/^export /, '')}; return notificationsRedirects;`,
 )(productRoutes);
 const coordinatorRedirectsSource = configSource.match(/export function coordinatorRedirects[\s\S]*?^}\n/m)?.[0];
 const coordinatorRoutesSource = configSource.match(/const coordinatorRoutes = productRoutes\('registry-coordinator'\);/)?.[0];
@@ -140,18 +140,18 @@ const evidenceOid4vpOpenApiSidebarGroup = openApiGroup('reference/apis/evidence-
 const evidenceOid4vpOpenApiSchema = openApiSchema('reference/apis/evidence-oid4vp', evidenceOid4vpOpenApiSidebarGroup);
 const caseworkOpenApiSidebarGroup = openApiGroup('reference/apis/casework', 'API operations');
 const caseworkOpenApiSchema = openApiSchema('reference/apis/casework', caseworkOpenApiSidebarGroup);
-const schedulingOpenApiSidebarGroup = openApiGroup('reference/apis/scheduling', 'API operations');
-const schedulingOpenApiSchema = openApiSchema('reference/apis/scheduling', schedulingOpenApiSidebarGroup);
-const messagingOpenApiSidebarGroup = openApiGroup('reference/apis/messaging', 'API operations');
-const messagingOpenApiSchema = openApiSchema('reference/apis/messaging', messagingOpenApiSidebarGroup);
+const bookingOpenApiSidebarGroup = openApiGroup('reference/apis/booking', 'API operations');
+const bookingOpenApiSchema = openApiSchema('reference/apis/booking', bookingOpenApiSidebarGroup);
+const notificationsOpenApiSidebarGroup = openApiGroup('reference/apis/notifications', 'API operations');
+const notificationsOpenApiSchema = openApiSchema('reference/apis/notifications', notificationsOpenApiSidebarGroup);
 const coordinatorOpenApiSidebarGroup = openApiGroup('reference/apis/coordinator', 'API operations');
 const coordinatorOpenApiSchema = openApiSchema('reference/apis/coordinator', coordinatorOpenApiSidebarGroup);
 const documentsOpenApiSidebarGroup = openApiGroup('reference/apis/documents', 'API operations');
 const documentsOpenApiSchema = openApiSchema('reference/apis/documents', documentsOpenApiSidebarGroup);
 const discoveryOpenApiSidebarGroup = openApiGroup('reference/apis/discovery', 'API operations');
 const discoveryOpenApiSchema = openApiSchema('reference/apis/discovery', discoveryOpenApiSidebarGroup);
-const renderOpenApiSidebarGroup = openApiGroup('reference/apis/render', 'API operations');
-const renderOpenApiSchema = openApiSchema('reference/apis/render', renderOpenApiSidebarGroup);
+const documentGenerationOpenApiSidebarGroup = openApiGroup('reference/apis/document-generation', 'API operations');
+const documentGenerationOpenApiSchema = openApiSchema('reference/apis/document-generation', documentGenerationOpenApiSidebarGroup);
 const bregOpenApiSidebarGroup = openApiGroup('reference/apis/breg', 'API operations (facility template)');
 const bregOpenApiSchema = openApiSchema('reference/apis/breg', bregOpenApiSidebarGroup);
 // The product groups in the order the sidebar factory takes them; BReg's
@@ -161,12 +161,12 @@ const productOpenApiSidebarGroups = [
   evidenceOid4vciOpenApiSidebarGroup,
   evidenceOid4vpOpenApiSidebarGroup,
   caseworkOpenApiSidebarGroup,
-  schedulingOpenApiSidebarGroup,
-  messagingOpenApiSidebarGroup,
+  bookingOpenApiSidebarGroup,
+  notificationsOpenApiSidebarGroup,
   coordinatorOpenApiSidebarGroup,
   documentsOpenApiSidebarGroup,
   discoveryOpenApiSidebarGroup,
-  renderOpenApiSidebarGroup,
+  documentGenerationOpenApiSidebarGroup,
 ];
 const openApiSidebarGroups = [...productOpenApiSidebarGroups, bregOpenApiSidebarGroup];
 const apiSchemaFactory = new Function(
@@ -174,22 +174,22 @@ const apiSchemaFactory = new Function(
   'hasEvidenceOid4vpOpenApi',
   'hasBregOpenApi',
   'hasCasework',
-  'hasScheduling',
-  'hasMessaging',
+  'hasBooking',
+  'hasNotifications',
   'hasCoordinator',
   'hasDocuments',
   'hasDiscovery',
-  'hasRenderOpenApi',
+  'hasDocumentGenerationOpenApi',
   'evidenceOpenApiSchema',
   'evidenceOid4vciOpenApiSchema',
   'evidenceOid4vpOpenApiSchema',
   'caseworkOpenApiSchema',
-  'schedulingOpenApiSchema',
-  'messagingOpenApiSchema',
+  'bookingOpenApiSchema',
+  'notificationsOpenApiSchema',
   'coordinatorOpenApiSchema',
   'documentsOpenApiSchema',
   'discoveryOpenApiSchema',
-  'renderOpenApiSchema',
+  'documentGenerationOpenApiSchema',
   'bregOpenApiSchema',
   `return ${apiConfigSource};`,
 );
@@ -198,12 +198,12 @@ const apiSchemaArguments = [
   evidenceOid4vciOpenApiSchema,
   evidenceOid4vpOpenApiSchema,
   caseworkOpenApiSchema,
-  schedulingOpenApiSchema,
-  messagingOpenApiSchema,
+  bookingOpenApiSchema,
+  notificationsOpenApiSchema,
   coordinatorOpenApiSchema,
   documentsOpenApiSchema,
   discoveryOpenApiSchema,
-  renderOpenApiSchema,
+  documentGenerationOpenApiSchema,
   bregOpenApiSchema,
 ];
 const apiSchemas = apiSchemaFactory(true, true, true, true, true, true, true, true, true, true, ...apiSchemaArguments);
@@ -215,15 +215,15 @@ const sidebarFactory = new Function(
   'flattenSidebarGroups',
   'omittedCliBinaries',
   'hasCasework',
-  'hasScheduling',
-  'hasRender',
-  'hasMessaging',
+  'hasBooking',
+  'hasDocumentGeneration',
+  'hasNotifications',
   'hasBregServices',
   'hasCoordinator',
   'hasDocuments',
   'hasAdapter',
   'hasDiscovery',
-  'hasRenderOpenApi',
+  'hasDocumentGenerationOpenApi',
   'selectedDocset',
   'hasBregOpenApi',
   'bregOpenApiSidebarGroup',
@@ -233,12 +233,12 @@ const sidebarFactory = new Function(
   'evidenceOid4vciOpenApiSidebarGroup',
   'evidenceOid4vpOpenApiSidebarGroup',
   'caseworkOpenApiSidebarGroup',
-  'schedulingOpenApiSidebarGroup',
-  'messagingOpenApiSidebarGroup',
+  'bookingOpenApiSidebarGroup',
+  'notificationsOpenApiSidebarGroup',
   'coordinatorOpenApiSidebarGroup',
   'documentsOpenApiSidebarGroup',
   'discoveryOpenApiSidebarGroup',
-  'renderOpenApiSidebarGroup',
+  'documentGenerationOpenApiSidebarGroup',
   `return [${sidebarSource}];`,
 );
 const sidebarArguments = [
@@ -255,9 +255,9 @@ const sidebarArguments = [
 const everyProductDocset = {
   products: {
     'registry-casework': {},
-    'registry-scheduling': {},
-    'registry-render': {},
-    'registry-messaging': {},
+    'registry-booking': {},
+    'registry-document-generation': {},
+    'registry-notifications': {},
     'registry-breg-services': {},
     'registry-coordinator': {},
     'registry-documents': {},
@@ -268,14 +268,14 @@ const everyProductDocset = {
 const sidebar = sidebarFactory(...sidebarArguments, true, true, true, true, true, true, true, true, true, true, everyProductDocset,
   true, bregOpenApiSidebarGroup, true, true, ...productOpenApiSidebarGroups);
 
-const messagingPageRoutes = [
-  '/start/messaging/',
-  '/tutorials/first-messaging/',
-  '/configure/messaging/',
-  '/operate/messaging/',
-  '/reference/messaging-configuration/',
-  '/reference/apis/registry-messaging/',
-  '/security/messaging/',
+const notificationsPageRoutes = [
+  '/start/notifications/',
+  '/tutorials/first-notifications/',
+  '/configure/notifications/',
+  '/operate/notifications/',
+  '/reference/notifications-configuration/',
+  '/reference/apis/registry-notifications/',
+  '/security/notifications/',
 ];
 const coordinatorPageRoutes = [
   '/start/coordinator/',
@@ -415,9 +415,9 @@ test('uses the product navigation in its published order', () => {
     'Registry Evidence',
     'Base Registry Engine',
     'Registry Casework',
-    'Registry Scheduling',
-    'Registry Render',
-    'Registry Messaging',
+    'Registry Booking',
+    'Registry Document Generation',
+    'Registry Notifications',
     'Registry Coordinator',
     'Registry Flow',
     'Registry Document Store',
@@ -434,28 +434,28 @@ test('selects Casework routes, sidebar, and API from the docset product manifest
     current: 'latest',
     released: 'v0.29.0',
     docsets: [
-      { id: 'latest', status: 'current', availability: 'unreleased', path: '/dev/', products: { 'registry-flow': { ref: 'HEAD' }, 'registry-casework': { ref: 'HEAD' }, 'registry-scheduling': { ref: 'HEAD' }, 'registry-render': { ref: 'HEAD' }, 'registry-adapter': { ref: 'HEAD' }, 'registry-discovery': { ref: 'HEAD' } } },
+      { id: 'latest', status: 'current', availability: 'unreleased', path: '/dev/', products: { 'registry-flow': { ref: 'HEAD' }, 'registry-casework': { ref: 'HEAD' }, 'registry-booking': { ref: 'HEAD' }, 'registry-document-generation': { ref: 'HEAD' }, 'registry-adapter': { ref: 'HEAD' }, 'registry-discovery': { ref: 'HEAD' } } },
       // The last archive that predates the OID4VCI supporting service's document.
       { id: 'v0.19.0', status: 'archived', availability: 'released', path: '/v/0.19.0/', products: {} },
       { id: 'v0.29.0', status: 'archived', availability: 'released', path: '/v/0.29.0/', products: {} },
       { id: 'v0.30.0', status: 'archived', availability: 'candidate', path: '/v/0.30.0/', products: { 'registry-casework': { ref: 'v0.30.0' } } },
-      // A docset that carries Messaging without Scheduling, so the Messaging
+      // A docset that carries Notifications without Booking, so the Notifications
       // operations are not the last of every registered schema.
       // It also carries the Base Registry Engine citizen services.
-      { id: 'v0.31.0', status: 'archived', availability: 'candidate', path: '/v/0.31.0/', products: { 'registry-casework': { ref: 'v0.31.0' }, 'registry-messaging': { ref: 'v0.31.0' }, 'registry-breg-services': { ref: 'v0.31.0' } } },
-      // A docset that carries the Coordinator after Messaging and without
-      // Scheduling, so the Coordinator operations follow a skipped schema.
-      { id: 'v0.41.0', status: 'archived', availability: 'candidate', path: '/v/0.41.0/', products: { 'registry-casework': { ref: 'v0.41.0' }, 'registry-messaging': { ref: 'v0.41.0' }, 'registry-coordinator': { ref: 'v0.41.0' } } },
+      { id: 'v0.31.0', status: 'archived', availability: 'candidate', path: '/v/0.31.0/', products: { 'registry-casework': { ref: 'v0.31.0' }, 'registry-notifications': { ref: 'v0.31.0' }, 'registry-breg-services': { ref: 'v0.31.0' } } },
+      // A docset that carries the Coordinator after Notifications and without
+      // Booking, so the Coordinator operations follow a skipped schema.
+      { id: 'v0.41.0', status: 'archived', availability: 'candidate', path: '/v/0.41.0/', products: { 'registry-casework': { ref: 'v0.41.0' }, 'registry-notifications': { ref: 'v0.41.0' }, 'registry-coordinator': { ref: 'v0.41.0' } } },
       // The first archive that publishes the Base Registry Engine facility API.
       { id: 'v0.42.0', status: 'archived', availability: 'candidate', path: '/v/0.42.0/', products: {} },
       // A docset that carries the Document Store beside Casework alone, so its
       // operations follow skipped product schemas and precede the BReg one.
       { id: 'v0.44.0', status: 'archived', availability: 'candidate', path: '/v/0.44.0/', products: { 'registry-casework': { ref: 'v0.44.0' }, 'registry-documents': { ref: 'v0.44.0' } } },
-      { id: 'v0.48.0', status: 'archived', availability: 'released', path: '/v/0.48.0/', products: { 'registry-render': { ref: 'v0.48.0' } } },
-      { id: 'v0.49.0', status: 'archived', availability: 'released', path: '/v/0.49.0/', products: { 'registry-render': { ref: 'v0.49.0' } } },
+      { id: 'v0.48.0', status: 'archived', availability: 'released', path: '/v/0.48.0/', products: { 'registry-document-generation': { ref: 'v0.48.0' } } },
+      { id: 'v0.49.0', status: 'archived', availability: 'released', path: '/v/0.49.0/', products: { 'registry-document-generation': { ref: 'v0.49.0' } } },
     ],
   };
-  for (const [id, env, hasCasework, hasScheduling, hasRender, hasMessaging, hasBregServices, hasCoordinator, hasDocuments, hasAdapter] of [
+  for (const [id, env, hasCasework, hasBooking, hasDocumentGeneration, hasNotifications, hasBregServices, hasCoordinator, hasDocuments, hasAdapter] of [
     ['latest', {}, true, true, true, false, false, false, false, true],
     ['v0.19.0', {}, false, false, false, false, false, false, false, false],
     ['v0.29.0', {}, false, false, false, false, false, false, false, false],
@@ -473,11 +473,11 @@ test('selects Casework routes, sidebar, and API from the docset product manifest
     const hasEvidenceOid4vciOpenApi = docsetPublishesEvidenceOid4vciOpenApi(context.selectedDocset, docsets.current);
     const hasEvidenceOid4vpOpenApi = docsetPublishesEvidenceOid4vpOpenApi(context.selectedDocset, docsets.current);
     const hasDiscovery = Boolean(context.selectedDocset.products['registry-discovery']);
-    const hasRenderOpenApi = docsetPublishesRenderOpenApi(context.selectedDocset, docsets.current);
+    const hasDocumentGenerationOpenApi = docsetPublishesDocumentGenerationOpenApi(context.selectedDocset, docsets.current);
     assert.equal(context.hasCasework, hasCasework, id);
-    assert.equal(context.hasScheduling, hasScheduling, id);
-    assert.equal(context.hasRender, hasRender, id);
-    assert.equal(context.hasMessaging, hasMessaging, id);
+    assert.equal(context.hasBooking, hasBooking, id);
+    assert.equal(context.hasDocumentGeneration, hasDocumentGeneration, id);
+    assert.equal(context.hasNotifications, hasNotifications, id);
     assert.equal(context.hasBregServices, hasBregServices, id);
     assert.equal(context.hasCoordinator, hasCoordinator, id);
     assert.equal(context.hasDocuments, hasDocuments, id);
@@ -485,15 +485,15 @@ test('selects Casework routes, sidebar, and API from the docset product manifest
     const docsetSidebar = sidebarFactory(
       ...sidebarArguments,
       context.hasCasework,
-      context.hasScheduling,
-      context.hasRender,
-      context.hasMessaging,
+      context.hasBooking,
+      context.hasDocumentGeneration,
+      context.hasNotifications,
       context.hasBregServices,
       context.hasCoordinator,
       context.hasDocuments,
       context.hasAdapter,
       hasDiscovery,
-      hasRenderOpenApi,
+      hasDocumentGenerationOpenApi,
       context.selectedDocset,
       hasBregOpenApi,
       bregOpenApiSidebarGroup,
@@ -502,9 +502,9 @@ test('selects Casework routes, sidebar, and API from the docset product manifest
       ...productOpenApiSidebarGroups,
     );
     assert.equal(docsetSidebar.some((item) => item.label === 'Registry Casework'), hasCasework, id);
-    assert.equal(docsetSidebar.some((item) => item.label === 'Registry Scheduling'), hasScheduling, id);
-    assert.equal(docsetSidebar.some((item) => item.label === 'Registry Render'), hasRender, id);
-    assert.equal(docsetSidebar.some((item) => item.label === 'Registry Messaging'), hasMessaging, id);
+    assert.equal(docsetSidebar.some((item) => item.label === 'Registry Booking'), hasBooking, id);
+    assert.equal(docsetSidebar.some((item) => item.label === 'Registry Document Generation'), hasDocumentGeneration, id);
+    assert.equal(docsetSidebar.some((item) => item.label === 'Registry Notifications'), hasNotifications, id);
     assert.equal(docsetSidebar.some((item) => item.label === 'Registry Coordinator'), hasCoordinator, id);
     assert.equal(docsetSidebar.some((item) => item.label === 'Registry Flow'), id === 'latest', id);
     assert.equal(docsetSidebar.some((item) => item.label === 'Registry Document Store'), hasDocuments, id);
@@ -523,24 +523,24 @@ test('selects Casework routes, sidebar, and API from the docset product manifest
     // docsets from v0.20.0 onward.
     assert.equal(hasEvidenceOid4vciOpenApi, id !== 'v0.19.0', id);
     assert.equal(hasEvidenceOid4vpOpenApi, ['latest', 'v0.48.0', 'v0.49.0'].includes(id), id);
-    assert.equal(hasRenderOpenApi, ['latest', 'v0.49.0'].includes(id), id);
+    assert.equal(hasDocumentGenerationOpenApi, ['latest', 'v0.49.0'].includes(id), id);
     const docsetSchemas = apiSchemaFactory(
       hasEvidenceOid4vciOpenApi,
       hasEvidenceOid4vpOpenApi,
       hasBregOpenApi,
       context.hasCasework,
-      context.hasScheduling,
-      context.hasMessaging,
+      context.hasBooking,
+      context.hasNotifications,
       context.hasCoordinator,
       context.hasDocuments,
       hasDiscovery,
-      hasRenderOpenApi,
+      hasDocumentGenerationOpenApi,
       ...apiSchemaArguments,
     );
     assert.equal(
       docsetSchemas.length,
-      1 + Number(hasEvidenceOid4vciOpenApi) + Number(hasEvidenceOid4vpOpenApi) + Number(hasCasework) + Number(hasScheduling) +
-        Number(hasMessaging) + Number(hasCoordinator) + Number(hasDocuments) + Number(hasDiscovery) + Number(hasRenderOpenApi) + Number(hasBregOpenApi),
+      1 + Number(hasEvidenceOid4vciOpenApi) + Number(hasEvidenceOid4vpOpenApi) + Number(hasCasework) + Number(hasBooking) +
+        Number(hasNotifications) + Number(hasCoordinator) + Number(hasDocuments) + Number(hasDiscovery) + Number(hasDocumentGenerationOpenApi) + Number(hasBregOpenApi),
       id,
     );
     // Each product group seats the group of its own schema and no other,
@@ -557,9 +557,9 @@ test('selects Casework routes, sidebar, and API from the docset product manifest
       id,
     );
     assert.deepEqual(seatedGroups(docsetBreg), hasBregOpenApi ? [bregOpenApiSidebarGroup] : [], id);
-    assert.equal(docsetSchemas.includes(renderOpenApiSchema), hasRenderOpenApi, id);
-    const docsetRender = docsetSidebar.find((item) => item.label === 'Registry Render');
-    assert.deepEqual(docsetRender ? seatedGroups(docsetRender) : [], hasRenderOpenApi ? [renderOpenApiSidebarGroup] : [], id);
+    assert.equal(docsetSchemas.includes(documentGenerationOpenApiSchema), hasDocumentGenerationOpenApi, id);
+    const docsetDocumentGeneration = docsetSidebar.find((item) => item.label === 'Registry Document Generation');
+    assert.deepEqual(docsetDocumentGeneration ? seatedGroups(docsetDocumentGeneration) : [], hasDocumentGenerationOpenApi ? [documentGenerationOpenApiSidebarGroup] : [], id);
     const docsetDiscovery = docsetSidebar.find((item) => item.label === 'Registry Discovery');
     assert.deepEqual(
       seatedGroups(docsetDiscovery),
@@ -568,8 +568,8 @@ test('selects Casework routes, sidebar, and API from the docset product manifest
     );
     for (const [label, present, group] of [
       ['Registry Casework', hasCasework, caseworkOpenApiSidebarGroup],
-      ['Registry Scheduling', hasScheduling, schedulingOpenApiSidebarGroup],
-      ['Registry Messaging', hasMessaging, messagingOpenApiSidebarGroup],
+      ['Registry Booking', hasBooking, bookingOpenApiSidebarGroup],
+      ['Registry Notifications', hasNotifications, notificationsOpenApiSidebarGroup],
       ['Registry Coordinator', hasCoordinator, coordinatorOpenApiSidebarGroup],
       ['Registry Document Store', hasDocuments, documentsOpenApiSidebarGroup],
     ]) {
@@ -583,12 +583,12 @@ test('selects Casework routes, sidebar, and API from the docset product manifest
     const redirects = caseworkRedirects(context.hasCasework, context.currentDocsetRedirect);
     assert.equal(redirects['/operate/casework/'] !== undefined, !hasCasework, id);
     assert.equal(redirects['/tutorials/first-casework.md'] !== undefined, !hasCasework, id);
-    const schedulingRedirectsResult = schedulingRedirects(context.hasScheduling, context.currentDocsetRedirect);
-    assert.equal(schedulingRedirectsResult['/reference/apis/registry-scheduling/'] !== undefined, !hasScheduling, id);
-    assert.equal(schedulingRedirectsResult['/tutorials/first-scheduling.md'] !== undefined, !hasScheduling, id);
-    const renderRedirectsResult = renderRedirects(context.hasRender, context.currentDocsetRedirect);
-    assert.equal(renderRedirectsResult['/reference/render-configuration/'] !== undefined, !context.hasRender, id);
-    assert.equal(renderRedirectsResult['/tutorials/first-render-document.md'] !== undefined, !context.hasRender, id);
+    const bookingRedirectsResult = bookingRedirects(context.hasBooking, context.currentDocsetRedirect);
+    assert.equal(bookingRedirectsResult['/reference/apis/registry-booking/'] !== undefined, !hasBooking, id);
+    assert.equal(bookingRedirectsResult['/tutorials/first-booking.md'] !== undefined, !hasBooking, id);
+    const documentGenerationRedirectsResult = documentGenerationRedirects(context.hasDocumentGeneration, context.currentDocsetRedirect);
+    assert.equal(documentGenerationRedirectsResult['/reference/document-generation-configuration/'] !== undefined, !context.hasDocumentGeneration, id);
+    assert.equal(documentGenerationRedirectsResult['/tutorials/first-document-generation.md'] !== undefined, !context.hasDocumentGeneration, id);
     // The current docset publishes the Adapter, so a docset without it sends
     // each Adapter route, and its Markdown twin, to the same current route.
     const adapterRedirectsResult = adapterRedirects(context.hasAdapter, context.currentDocsetRedirect);
@@ -598,19 +598,19 @@ test('selects Casework routes, sidebar, and API from the docset product manifest
       assert.equal(adapterRedirectsResult[route], target, `${id} ${route}`);
       assert.equal(adapterRedirectsResult[twin], target, `${id} ${twin}`);
     }
-    const messagingRedirectsResult = messagingRedirects(
-      context.hasMessaging,
-      context.currentHasMessaging,
+    const notificationsRedirectsResult = notificationsRedirects(
+      context.hasNotifications,
+      context.currentHasNotifications,
       context.currentDocsetRedirect,
     );
-    // The current docset does not publish Messaging, so a docset without it
-    // sends every Messaging route, and its Markdown twin, to the current
+    // The current docset does not publish Notifications, so a docset without it
+    // sends every Notifications route, and its Markdown twin, to the current
     // docset's home page instead of redirecting a route to itself.
     const home = context.currentDocsetRedirect('/');
-    for (const route of messagingPageRoutes) {
+    for (const route of notificationsPageRoutes) {
       const twin = `${route.slice(0, -1)}.md`;
-      assert.equal(messagingRedirectsResult[route], hasMessaging ? undefined : home, `${id} ${route}`);
-      assert.equal(messagingRedirectsResult[twin], hasMessaging ? undefined : home, `${id} ${twin}`);
+      assert.equal(notificationsRedirectsResult[route], hasNotifications ? undefined : home, `${id} ${route}`);
+      assert.equal(notificationsRedirectsResult[twin], hasNotifications ? undefined : home, `${id} ${twin}`);
     }
     // The same rule for the Coordinator pages while the current docset does
     // not publish the Coordinator.
@@ -637,34 +637,34 @@ test('selects Casework routes, sidebar, and API from the docset product manifest
       assert.equal(documentsRedirectsResult[twin], hasDocuments ? undefined : home, `${id} ${twin}`);
     }
   }
-  // When the current docset publishes Messaging, a docset without it sends each
-  // Messaging route to the same route of the current docset.
+  // When the current docset publishes Notifications, a docset without it sends each
+  // Notifications route to the same route of the current docset.
   const activated = {
     ...docsets,
     docsets: docsets.docsets.map((docset) => docset.id === 'latest'
-      ? { ...docset, products: { ...docset.products, 'registry-messaging': { ref: 'HEAD' } } }
+      ? { ...docset, products: { ...docset.products, 'registry-notifications': { ref: 'HEAD' } } }
       : docset),
   };
   for (const [id, env, expected] of [
     ['latest', {}, {}],
-    ['v0.29.0', {}, Object.fromEntries(messagingPageRoutes.flatMap((route) => {
+    ['v0.29.0', {}, Object.fromEntries(notificationsPageRoutes.flatMap((route) => {
       const target = `https://docs.registrystack.org/dev${route}`;
       return [[route, target], [`${route.slice(0, -1)}.md`, target]];
     }))],
   ]) {
     const context = resolveDocsetBuildContext(activated, { DOCS_DOCSET: id, ...env });
-    assert.equal(context.currentHasMessaging, true, id);
+    assert.equal(context.currentHasNotifications, true, id);
     assert.deepEqual(
-      messagingRedirects(context.hasMessaging, context.currentHasMessaging, context.currentDocsetRedirect),
+      notificationsRedirects(context.hasNotifications, context.currentHasNotifications, context.currentDocsetRedirect),
       expected,
       id,
     );
   }
-  // A non-archived build without Messaging never redirects a route to itself.
+  // A non-archived build without Notifications never redirects a route to itself.
   const unpublished = resolveDocsetBuildContext(docsets, { DOCS_DOCSET: 'latest', DOCS_BASE: '/dev/' });
-  for (const [route, target] of Object.entries(messagingRedirects(
-    unpublished.hasMessaging,
-    unpublished.currentHasMessaging,
+  for (const [route, target] of Object.entries(notificationsRedirects(
+    unpublished.hasNotifications,
+    unpublished.currentHasNotifications,
     unpublished.currentDocsetRedirect,
   ))) {
     assert.equal(target, '/dev/', route);
@@ -723,7 +723,7 @@ test('selects Casework routes, sidebar, and API from the docset product manifest
       id,
     );
   }
-  assert.match(fetchOpenapiSource, /\(repoId === 'registry-casework' \|\| repoId === 'registry-scheduling' \|\| repoId === 'registry-messaging' \|\| repoId === 'registry-coordinator' \|\| repoId === 'registry-documents'\) && !docset\.products\[repoId\]/);
+  assert.match(fetchOpenapiSource, /\(repoId === 'registry-casework' \|\| repoId === 'registry-booking' \|\| repoId === 'registry-notifications' \|\| repoId === 'registry-coordinator' \|\| repoId === 'registry-documents'\) && !docset\.products\[repoId\]/);
   for (const route of [
     '/start/casework/',
     '/tutorials/first-casework/',
@@ -735,9 +735,9 @@ test('selects Casework routes, sidebar, and API from the docset product manifest
     assert.match(configSource, new RegExp(`'${route}'`));
   }
   assert.match(configSource, /\.\.\.caseworkRedirects\(hasCasework, currentDocsetRedirect\)/);
-  assert.match(configSource, /\.\.\.schedulingRedirects\(hasScheduling, currentDocsetRedirect\)/);
-  assert.match(configSource, /\.\.\.renderRedirects\(hasRender, currentDocsetRedirect\)/);
-  assert.match(configSource, /\.\.\.messagingRedirects\(hasMessaging, currentHasMessaging, currentDocsetRedirect\)/);
+  assert.match(configSource, /\.\.\.bookingRedirects\(hasBooking, currentDocsetRedirect\)/);
+  assert.match(configSource, /\.\.\.documentGenerationRedirects\(hasDocumentGeneration, currentDocsetRedirect\)/);
+  assert.match(configSource, /\.\.\.notificationsRedirects\(hasNotifications, currentHasNotifications, currentDocsetRedirect\)/);
   assert.match(configSource, /\.\.\.coordinatorRedirects\(hasCoordinator, currentHasCoordinator, currentDocsetRedirect\)/);
   assert.match(configSource, /\.\.\.documentsRedirects\(hasDocuments, currentHasDocuments, currentDocsetRedirect\)/);
   assert.match(configSource, /\.\.\.adapterRedirects\(hasAdapter, currentDocsetRedirect\)/);
@@ -808,9 +808,9 @@ test('uses the formal product names for top-level sections', () => {
     'Registry Evidence',
     'Base Registry Engine',
     'Registry Casework',
-    'Registry Scheduling',
-    'Registry Render',
-    'Registry Messaging',
+    'Registry Booking',
+    'Registry Document Generation',
+    'Registry Notifications',
     'Registry Coordinator',
     'Registry Flow',
     'Registry Document Store',
@@ -827,7 +827,7 @@ test('uses the formal product names for top-level sections', () => {
   for (const label of topLevelLabels(sidebarSource)) {
     for (const [shortForm, formal] of [
       ['Discovery', 'Registry Discovery'],
-      ['Render', 'Registry Render'],
+      ['Document Generation', 'Registry Document Generation'],
       ['BReg', 'Base Registry Engine'],
       ['Evidence', 'Registry Evidence'],
     ]) {
@@ -846,8 +846,8 @@ test('publishes one overview route for every section that has one', () => {
     ['Registry Evidence', "slug: 'start/evidence-quickstart'"],
     ['Base Registry Engine', "slug: 'start/breg-quickstart'"],
     ['Registry Casework', "slug: 'start/casework'"],
-    ['Registry Render', "slug: 'start/registry-render'"],
-    ['Registry Messaging', "slug: 'start/messaging'"],
+    ['Registry Document Generation', "slug: 'start/registry-document-generation'"],
+    ['Registry Notifications', "slug: 'start/notifications'"],
     ['Registry Coordinator', "slug: 'start/coordinator'"],
     ['Registry Flow', "slug: 'start/flow'"],
     ['Registry Document Store', "slug: 'start/documents'"],
@@ -969,14 +969,14 @@ test('one product runs from an installed starter through the first read and stop
   ], 'find the URL and credential file for that run');
 });
 
-test('Scheduling distinguishes a spent key from proof of an appointment', () => {
+test('Booking distinguishes a spent key from proof of an appointment', () => {
   const docs = resolve(siteRoot, 'src/content/docs/reference');
-  const scheduling = readFileSync(resolve(docs, 'apis/registry-scheduling.mdx'), 'utf8');
+  const booking = readFileSync(resolve(docs, 'apis/registry-booking.mdx'), 'utf8');
   const client = readFileSync(resolve(docs, 'client-api.mdx'), 'utf8');
-  assert.match(client, /apis\/registry-scheduling\/#recover-an-unknown-outcome/);
-  const grants = scheduling.split('## Task grants')[1].split('\n## ')[0];
+  assert.match(client, /apis\/registry-booking\/#recover-an-unknown-outcome/);
+  const grants = booking.split('## Task grants')[1].split('\n## ')[0];
   assert.match(grants, /403\s+`?profile\.not-authorized/);
-  const recovery = scheduling.split('## Recover an unknown outcome')[1].split('\n## ')[0];
+  const recovery = booking.split('## Recover an unknown outcome')[1].split('\n## ')[0];
   for (const token of ['410', 'idempotency.expired', '409', 'receipt.unresolved', 'externalReferenceIdentifier']) {
     assert.ok(recovery.includes(token), token);
   }
@@ -1036,14 +1036,19 @@ for (const [slug, product] of [
   ['first-breg', 'breg'],
   ['first-evidence-assertion', 'evidence'],
   ['first-casework', 'casework'],
-  ['first-messaging', 'messaging'],
+  ['first-notifications', 'notifications'],
   ['publish-and-consume-discovery-index', 'discovery'],
 ]) {
   test(`${slug} offers verification before download and checks the installed component`, () => {
     const source = readFileSync(resolve(siteRoot, 'src/content/docs/tutorials/' + slug + '.mdx'), 'utf8');
     const [setup] = source.split(`rstack ${product} init`);
     assert.doesNotMatch(setup, /\]\(#start-/);
-    assert.match(setup, /0\.\d+ or later/);
+    if (product === 'notifications') {
+      assert.match(setup, /latest release.*lists `notifications`/);
+      assert.match(setup, /version picker/);
+    } else {
+      assert.match(setup, /0\.\d+ or later/);
+    }
     if (['breg', 'evidence'].includes(product)) {
       const before = setup.split('curl -fsSLO')[0];
       assert.match(before, /0\.60 or later/);
@@ -1179,10 +1184,10 @@ test('keeps operating requirements in each product Deploy group, not in Start', 
 });
 
 test('both specimen verification pages lead to instructions for checking a PDF with its test root', () => {
-  const render = readFileSync(resolve(siteRoot, 'src/content/docs/operate/registry-render.mdx'), 'utf8');
+  const render = readFileSync(resolve(siteRoot, 'src/content/docs/operate/registry-document-generation.mdx'), 'utf8');
   for (const file of ['verify.astro', 'verify.md.ts']) {
     const source = readFileSync(resolve(siteRoot, 'src/pages/examples/population-extract', file), 'utf8');
-    const anchor = source.match(/operate\/registry-render\/#([\w-]+)/)?.[1];
+    const anchor = source.match(/operate\/registry-document-generation\/#([\w-]+)/)?.[1];
     assert.ok(anchor && headingSlugs(render).has(anchor), file + ' links to ' + anchor);
   }
   assert.match(render, /validate-seal\.py[^`]*--pdf \S+ --trust-root \S+test-root\.pem/);
@@ -1201,7 +1206,7 @@ test('provisioning guides install the standalone tools their commands invoke', (
 });
 
 test('operator installations offer publisher verification before executing downloaded files', () => {
-  for (const name of ['adapter', 'breg', 'casework', 'documents', 'messaging', 'scheduling']) {
+  for (const name of ['adapter', 'breg', 'casework', 'documents', 'notifications', 'booking']) {
     const page = readFileSync(resolve(siteRoot, 'src/content/docs/operate', name + '.mdx'), 'utf8');
     const firstInstall = page.search(/^[ \t]*(?:curl .*\| bash|(?:\w+_ASSET_DIR=\S+ )?bash .*install\.sh)/m);
     assert.ok(firstInstall > 0, name + ' installer');
@@ -1216,8 +1221,8 @@ test('links from client guides and product contracts reach their sections', () =
     'crates/registry-stack-client-node/README.md',
     'crates/registry-stack-client-py/README.md',
     'products/evidence/reference/request-adapter/deployment-projects/CONFIG.md',
-    'crates/registry-scheduling/src/auth.rs',
-    'products/scheduling/contracts/security-invariant-matrix.yaml',
+    'crates/registry-booking/src/auth.rs',
+    'products/booking/contracts/security-invariant-matrix.yaml',
   ]) {
     const source = readFileSync(resolve(siteRoot, '../..', file), 'utf8');
     for (const [, slug, id] of source.matchAll(/https:\/\/docs\.registrystack\.org\/([\w/-]+)\/#([\w-]+)/g)) {

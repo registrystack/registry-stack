@@ -26,13 +26,13 @@ docsets:
       registry-casework:
         version: main source (unreleased)
         ref: HEAD
-      registry-scheduling:
+      registry-booking:
         version: main source (unreleased)
         ref: HEAD
-      registry-render:
+      registry-document-generation:
         version: main source (unreleased)
         ref: HEAD
-      registry-messaging:
+      registry-notifications:
         version: main source (unreleased)
         ref: HEAD
       registry-breg-services:

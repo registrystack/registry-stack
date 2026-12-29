@@ -270,7 +270,7 @@ function productToolset({
 // load into each package, so an installed package needs no library path, as
 // a released one needs none.
 const ASSEMBLE = 'release/scripts/assemble-registry-client-packages.py';
-const CLIENT_PRODUCTS = ['discovery', 'evidence', 'breg', 'casework', 'messaging', 'scheduling'];
+const CLIENT_PRODUCTS = ['discovery', 'evidence', 'breg', 'casework', 'notifications', 'booking'];
 
 // Serve every npm package packed in dir, as an npm registry on a loopback
 // port: each package document lists the versions found, and a tarball is
@@ -392,8 +392,8 @@ async function assembleClientPackages(repoRoot) {
     '--artifacts',
     artifacts,
     '--include-casework',
-    '--include-messaging',
-    '--include-scheduling',
+    '--include-notifications',
+    '--include-booking',
     '--output-dir',
     output,
     '--work-dir',
@@ -556,21 +556,21 @@ const discovery = productToolset({
   sessions: [],
 });
 
-// Registry Scheduling: scheduling and schedulingctl. A page authors and
-// checks a project offline with schedulingctl; there is no local development
+// Registry Booking: booking and bookingctl. A page authors and
+// checks a project offline with bookingctl; there is no local development
 // session to stop here.
-const scheduling = productToolset({
-  label: 'scheduling and schedulingctl',
-  // Not the ./scheduling project directory or the scheduling.yaml a page
+const booking = productToolset({
+  label: 'booking and bookingctl',
+  // Not the ./booking project directory or the booking.yaml a page
   // names.
-  commands: /(^|[^\w./=-])(schedulingctl|scheduling)([^\w./-]|$)/mu,
+  commands: /(^|[^\w./=-])(bookingctl|booking)([^\w./-]|$)/mu,
   binaries: [
-    ['scheduling', 'SCHEDULING_BIN'],
-    ['schedulingctl', 'SCHEDULINGCTL_BIN'],
+    ['booking', 'BOOKING_BIN'],
+    ['bookingctl', 'BOOKINGCTL_BIN'],
   ],
-  cargoArgs: ['-p', 'registry-scheduling', '-p', 'registry-schedulingctl'],
-  profileVariable: 'SCHEDULING_TUTORIAL_CARGO_PROFILE',
-  targetName: 'scheduling-tutorial-source',
+  cargoArgs: ['-p', 'registry-booking', '-p', 'registry-bookingctl'],
+  profileVariable: 'BOOKING_TUTORIAL_CARGO_PROFILE',
+  targetName: 'booking-tutorial-source',
   sessions: [],
 });
 
@@ -702,4 +702,4 @@ const none = {
   },
 };
 
-export const TOOLSETS = { breg, casework, discovery, evidence, scheduling, none };
+export const TOOLSETS = { breg, casework, discovery, evidence, booking, none };

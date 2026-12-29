@@ -25,7 +25,7 @@ Start at the lowest rung that solves the institutional need and move up only whe
 4. **Verification check**: match, mismatch, or cannot-tell on caller-held facts (Registry Evidence).
 5. **Computed fact**: derived boolean or category without the source record (Registry Evidence).
 6. **Self-stated fact**: labelled explicitly as self-stated.
-7. **Filtered rendered document**: PDF containing only permitted fields (Registry Render).
+7. **Filtered rendered document**: PDF containing only permitted fields (Registry Document Generation).
 8. **Signed credential or receipt**: scoped to a named purpose and validity window (Registry Evidence).
 9. **Selected record fields**: scoped, filtered, and audited record reads when authorised by law (BReg access profiles).
 
@@ -33,7 +33,7 @@ Record the purpose or legal basis for every grant and partner relationship (writ
 
 {/* Evidence: products/manifest/README.md; crates/registry-breg/src/compiler/statistics.rs;
     products/evidence/README.md; products/evidence/contracts/sd-jwt-vc-profile.yaml;
-    products/render/README.md; crates/registry-breg/src/access.rs. */}
+    products/document-generation/README.md; crates/registry-breg/src/access.rs. */}
 
 ## How the design limits data movement
 
@@ -54,7 +54,7 @@ Record the purpose or legal basis for every grant and partner relationship (writ
 For a DPO or privacy reviewer, the absences matter as much as the controls (see [Known limitations](../known-limitations/) for the complete map):
 
 - **No data-subject request workflow**: institutions handle access, rectification, and erasure requests procedurally and invoke per-product operations.
-- **Per-product retained-detail erasure only**: Evidence never erases source records. BReg erases retained history (`bregctl history erase --apply`), Proposal detail (`bregctl proposal-retention erase --apply`), and expired Evidence responses (`bregctl evidence-retention erase-expired --apply`), previewing without `--apply` and leaving live records and audit journals intact ([Retain, erase, and audit](../../operate/breg-retention/)). Casework, Messaging, and Document Store erase expired review data, message payloads/records, and removed document bytes under their own schedules.
+- **Per-product retained-detail erasure only**: Evidence never erases source records. BReg erases retained history (`bregctl history erase --apply`), Proposal detail (`bregctl proposal-retention erase --apply`), and expired Evidence responses (`bregctl evidence-retention erase-expired --apply`), previewing without `--apply` and leaving live records and audit journals intact ([Retain, erase, and audit](../../operate/breg-retention/)). Casework, Notifications, and Document Store erase expired review data, message payloads/records, and removed document bytes under their own schedules.
 - **Rectification is a normal change**: BReg patches mutable Record types, runs Actions/Proposals, or appends `corrects`/`supersedes` event records.
 - **Opt-in subject access logs**: BReg Record types can enable `accessLog` so subjects see who read their Record, when, and why ([Give subjects a log of reads](../../operate/breg-access-log/)).
 - **Withdrawal**. Evidence can suspend or revoke individual SD-JWT VC credentials issued with [status](../../security/evidence/#credential-status).
@@ -63,7 +63,7 @@ For a DPO or privacy reviewer, the absences matter as much as the controls (see 
 
 {/* Evidence: crates/registry-bregctl/src/lib.rs, HistoryCommand::Erase, ProposalRetentionCommand::Erase, EvidenceRetentionCommand::EraseExpired;
     crates/registry-casework/src/review/maintenance.rs, erase_expired_reviews_at;
-    crates/registry-messaging/src/retention.rs, module doc;
+    crates/registry-notifications/src/retention.rs, module doc;
     crates/registry-documents/src/erasure.rs, module doc;
     crates/registry-breg/tests/postgres_access_log.rs, subject_access_log_requires_current_record_ownership_and_records_each_read_hit. */}
 

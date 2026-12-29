@@ -1,0 +1,154 @@
+---
+title: Registry Notifications security model
+description: "What Registry Notifications's security boundaries hold, the obligations that stay with the operator, and the residual risks a deployment accepts, each with its stable identifier."
+status: current
+owner: registry-docs
+source_repos:
+  - registry-stack
+last_reviewed: "2026-11-28"
+doc_type: explanation
+locale: en
+standards_referenced: []
+---
+
+This page states Registry Notifications's trust boundaries, operator obligations (1 to 16), and accepted residuals (`MESSAGING-RES-01` to `MESSAGING-RES-11`). Baseline invariants (`MESSAGING-SEC-01` to `MESSAGING-SEC-11`) live in the [security invariant matrix](https://github.com/registrystack/registry-stack/blob/main/products/notifications/contracts/security-invariant-matrix.yaml).
+
+## Scope and trust boundaries
+
+- **Callers and authorisation** (`MESSAGING-SEC-01`, `04`): every `/v1` route except provider callbacks requires a bearer token matching `authentication.oidc.issuers` (no unauthenticated mode, `act`/`may_act`/`cnf` refused `401`, tokens carrying `registry_assertion_issuer` require `assertionIssuers`, unreachable JWKS returns `503 Retry-After: 5`). Each issuer requires explicit `allowedClients` (or single-issuer `from-package`, refusing `unrestricted` and empty lists) and each client maps to at most one access profile. Senders reach only their profile's sender profiles and templates (direct content only with `allowDirectContent`), operators never submit, visibility is scoped to submitter `(issuer, subject)` and operators (concealed `404` otherwise), and replays re-authorise and re-render against the active package. Refusals increment private `notifications_request_refusals_total{check}` across 45 closed checks ([Refused requests](../#refused-requests)). Static JWKS accepts public keys with unique `kid` only.
+- **Signed call context**: the optional [Session verifier](../../reference/notifications-configuration/#verify-session-calls) binds a signed `Txn-Token` to the exact bearer and the audience accepted for it. The context identifies who initiated a function call and leaves the bearer identity and access profile unchanged. Notifications [refuses acting for a party](../../reference/apis/registry-notifications/#session-call-context) even without a verifier.
+- **Provider callbacks** (`MESSAGING-SEC-07`): authenticated without bearer tokens by `hmac-sha1-url-form`, `hmac-sha256-body`, or `path-token` (no unauthenticated type). All verification failures return `403 callback.unverified` (distinguished only in private metrics as `delivery-binding`, `delivery-signature`, or `shared-secret`), and verified callbacks advance reports monotonically only for that provider's stored reference.
+- **Providers and templates** (`MESSAGING-SEC-03`, `09`): HTTP providers follow the fixed-destination substrate (no redirects, no private/loopback/metadata IPs without explicit `allowedPrivateCidrs`, scripts sandboxed with no credentials or base URL). SMTP requires `STARTTLS` or implicit TLS with hostname verification, permitting `loopback-plaintext` only on explicit non-587/465 ports resolving solely to loopback ([Token issuer and key endpoints](../#token-issuer-and-key-endpoints)). Templates load from the digested package into an empty `minijinja` sandbox with fuel/output caps, mandatory HTML escaping (ignoring `{% autoescape false %}`), and strict locale refusal.
+- **Package, DB, dispatch, audit, and posture** (`MESSAGING-SEC-05`, `06`, `08`): requires PostgreSQL 17+, verified TLS by default, split roles in production, digest-verified symlink-free packages, closed YAML with no `${VAR}` in `...Ref` keys, and non-public listener binds (`metricsListener` on a separate private socket). Workers fence updates by lease and generation, hold uncertain sends as `unknown` unless `onUncertain: retry` is paired with `idempotentSubmit` or `acceptDuplicates`, and reject cancellation after dispatch starts (`409 message.dispatch-started`). Audit omits contacts, rendered parts, template data, credentials, and provider references (`NOTIFICATIONS_LOG` closed to `error`/`warn`/`info`). `notificationsctl` mutating commands preview without `--apply`, and `rstack dev` runs isolated loopback runs without real providers. Run one posture stack-wide (activating a fresh database to change posture).
+- **Journal records** (`MESSAGING-SEC-08`): in `registry-notifications-audit/v1`, only [HTTP request records](../../operate/notifications/#watch-the-journal-and-metrics) carry `traceId` and, when verified, `callContext`. The trace can come from the caller and proves no identity. Response and unfinished records carry neither field, so a later failure can still have an attributed request. The context records `callId`, `callerKind`, `via`, `function` and `declarationDigest`, `principalPseudonym` or `clientPseudonym` under the existing audit key, and where applicable `signIn`, `callerRole`, `serviceRole`, `runId`, `runStep`, `runAttempt` and `webhookEventId`. It contains no raw subject, client identifier, party reference or token. Authentication and access-profile refusals, the status route, `notificationsctl messages list` and `show` open no journal entry. A matched callback is journaled only when it stores a receipt or advances the delivery report.
+
+{/* Evidence: crates/registry-notifications/src/auth.rs NotificationsAuthenticator;
+    crates/registry-notifications/src/http.rs authenticate and get_message;
+    crates/registry-platform-oidc/src/call_context/verification.rs verify_token_at, VerifiedCallContext::to_audit;
+    crates/registry-platform-oidc/src/call_context.rs refuse_unsupported_acting_for;
+    crates/registry-notifications/src/audit.rs NotificationsAudit::begin;
+    crates/registry-notifications/src/receipts.rs record_receipt;
+    crates/registry-platform-oidc/src/call_context/verification/tests.rs
+    a_verified_context_converts_to_the_exact_audit_shape_for_each_of_the_valid_cases;
+    crates/registry-platform-audit/src/call_context.rs CallContextAudit. */}
+
+{/* Evidence: products/notifications/contracts/security-invariant-matrix.yaml MESSAGING-SEC-01, MESSAGING-SEC-03,
+    MESSAGING-SEC-04, MESSAGING-SEC-05, MESSAGING-SEC-06, MESSAGING-SEC-07, MESSAGING-SEC-08, MESSAGING-SEC-09;
+    products/notifications/contracts/recorded-decisions.yaml MESSAGING-DEC-26;
+    crates/registry-notifications/src/config.rs, IssuerConfig, check_profile_clients, admitted_clients,
+    a_package_client_listed_beside_from_package_is_refused, each_issuer_admits_its_own_clients_and_together_they_cover_the_package,
+    a_static_key_set_that_holds_a_private_member_is_refused_with_the_rule, runtime_refuses_the_retired_plaintext_key,
+    valid_metrics_listener, the_metrics_listener_must_be_private_and_apart_from_the_listener,
+    the_metrics_listener_may_not_share_a_wildcard_listener_port, an_unknown_key_is_refused_with_its_path,
+    a_removed_key_names_the_key_that_replaced_it, a_retired_api_version_names_its_replacement;
+    crates/registry-notifications/src/http/token_characterisation.rs;
+    crates/registry-notifications/src/auth.rs, a_delegated_token_is_refused, FailedCheck::TokenClient;
+    crates/registry-notifications/src/http.rs, RefusalClass, name_failed_check,
+    the_development_body_names_the_failed_check_and_production_does_not,
+    only_the_sender_role_submits_and_only_through_what_its_profile_lists,
+    each_refusal_is_counted_and_logged_under_the_check_that_failed,
+    each_callback_refusal_is_counted_and_logged_under_the_check_that_failed,
+    refusal_answers_match_the_golden_file, the_metrics_listener_serves_counters_and_nothing_else, http_edge;
+    crates/registry-notifications/tests/golden/refusals.json;
+    crates/registry-platform-httpsec/src/refusal_detail.rs, failedCheck;
+    crates/registry-notifications/tests/postgres_messages.rs a_message_is_visible_to_its_submitter_and_an_operator_only;
+    crates/registry-notifications-core/src/access.rs principal_claim;
+    crates/registry-notifications/tests/postgres_callbacks.rs duplicate_and_out_of_order_receipts_never_regress_the_report,
+    a_full_journey_leaves_no_payload_value_in_the_journal_log_or_metrics;
+    crates/registry-notifications/src/providers/tests.rs an_activated_provider_resolving_to_loopback_is_refused_before_connecting,
+    an_activated_provider_cut_off_after_the_message_left_is_maybe_sent;
+    crates/registry-notifications/src/http_provider/mod.rs allowed_private_cidrs;
+    crates/registry-notifications/src/smtp/settings.rs plaintext_is_refused_for_a_host_that_is_not_loopback, the_well_known_ports_require_their_tls_mode;
+    crates/registry-notificationsctl/src/lib.rs a_plaintext_loopback_relay_is_admitted_behind_a_tls_edge;
+    crates/registry-notifications-core/src/render.rs a_runaway_template_runs_out_of_fuel;
+    crates/registry-notifications/src/package.rs a_symbolic_link_anywhere_in_the_package_is_refused;
+    crates/registry-notifications/tests/postgres_package.rs split_role_activation_binds_identity_and_withholds_both_ledgers;
+    crates/registry-notifications/src/store.rs UnsupportedPostgres, driver_config;
+    crates/registry-notifications/src/runtime.rs NOTIFICATIONS_LOG, open_audit;
+    crates/registry-notifications/src/activation.rs posture_mismatch;
+    crates/registry-notifications/tests/postgres_dispatch.rs a_stale_fence_cannot_finish_a_requeued_message;
+    crates/registry-notifications-core/src/package.rs idempotent_submit, accept_duplicates;
+    crates/registry-notifications-core/src/problem.rs MESSAGE_DISPATCH_STARTED_PROBLEM;
+    crates/registry-rstack-dev/src/notifications.rs; crates/registry-rstack-dev/src/sinks.rs;
+    crates/registry-rstack-dev/src/docker.rs; crates/registry-rstack-dev/src/lib.rs token and stop. */}
+
+## Operator obligations
+
+When you deploy Notifications from the [shared serving image](../#using-one-image-for-several-products), limit access to the delivery provider to the Notifications workload.
+Keep its provider credentials and delivery state separate from other products.
+
+1. **Pair `onUncertain: retry` only with idempotent providers or `acceptDuplicates`** (the accepted policy freezes on each message).
+2. **Drain senders before narrowing packages or profiles** (a post-narrowing `403`/`422` replay does not prove the first send never happened).
+3. **Apply new package digests explicitly and restart** (copy packages in place because symlink mounts are refused).
+4. **Run split database roles** and migrate with the migration credential only.
+5. **Enforce edge rate limits** against authenticated floods (`MESSAGING-RES-02`).
+6. **Ship both runtime and `notificationsctl` audit streams** to append-only storage before local `retentionDays` expires. When audit writes to a file, set `audit.retentionDays` (1 to 36500). Notifications does not start without it.
+7. **Require callers to use random idempotency keys**, never personal data or a case number (`MESSAGING-RES-01`, `MESSAGING-RES-10`, [Notifications API](../../reference/apis/registry-notifications/)).
+8. **Set `principalClaim: sub`** on profiles requiring `(issuer, subject)` receipt ownership.
+9. **Configure `scopeClaim` explicitly** if your issuer places scopes outside `scope`.
+10. **Scope `allowedPrivateCidrs` narrowly and keep `allowInsecureHttp` off in production** (`MESSAGING-RES-09`).
+11. **Manage AWS SMS IAM, origination, secret rotation (restart before temporary keys expire), and `unknown` settlement** (`notificationsctl`). After a restore, `unknown` also means "queued or sending in the backup, and perhaps sent since": [`messages park-restored`](../../operate/advanced/back-up-and-restore/#mark-messages-that-may-have-left) marks those messages, and the attempt it records shows the time of the marking, not of a send. Until you run it, an ordinary start sends them again.
+12. **Note `audit.hashKeyRef` rotation changes pseudonyms only** and never frees spent idempotency keys.
+13. **Drain or create a new provider ID before pointing a provider at a different account/receiver** (same-receiver key rotation needs no drain). A copy or test installation must use its own provider account.
+14. **Use `secretProviders.file.mountPolicy: compose-native` only in dedicated single-identity containers** ([Secret files](../hardening-checklist/#secret-files)).
+15. **Verify the migration role owns the activation ledger** before unattended `notificationsctl apply` (`plan` reads only the runtime role).
+16. **After a restore, start without sending and settle what already left.** A message that was queued in the backup goes out again on an ordinary start. A start without sending accepts and answers, but sends, retries, expires and erases nothing (`MESSAGING-RES-11`). Before the first start, run [`messages park-restored`](../../operate/advanced/back-up-and-restore/#mark-messages-that-may-have-left). Deadlines keep running, so the next ordinary start marks a message that it did not mark, and that is past its `expiresAt`, as `expired`, even if it was sent after the backup. Keep public traffic closed until lost revocations, cancellations and access changes are repeated: a start without sending does not undo restored access. Close the route for provider callbacks too. Notifications answers a receipt it cannot match as received, so the provider does not repeat this proof of what left. To start this way, use [`registry-compact --restore-hold notifications`](../../operate/one-process/#start-after-a-restore). The product's own server has no such option, so without `registry-compact` keep the service stopped. `notifications_sending_held` is `1`, the log warns what waits, and the start audit entry says `sendingHeld: true`.
+
+{/* Evidence: crates/registry-notifications/src/runtime.rs activation_plan, without_sending;
+    crates/registry-notifications/tests/postgres_dispatch.rs a_start_without_sending_keeps_the_queue_until_an_ordinary_start;
+    crates/registry-notifications/src/activation.rs unattended_reasons;
+    crates/registry-platform-config/src/caller_issuers.rs default_scope_claim;
+    crates/registry-notifications/src/config.rs runtime_reads_the_explicit_http_issuer_opt_in, MissingRetainDays;
+    crates/registry-notifications/src/http_provider/aws_tests.rs aws_settings;
+    crates/registry-notifications/tests/postgres_messages.rs an_exact_retry_across_an_audit_key_rotation_replays_and_never_sends_again;
+    crates/registry-platform-config/src/blocks.rs COMPOSE_NATIVE_SECRET_MOUNT;
+    crates/registry-platform-config/src/secrets.rs resolve_public_document. */}
+
+## Accepted residuals
+
+- **`MESSAGING-RES-01` (unkeyed spent-key digest)**: `key_reference` is unkeyed SHA-256 so audit-key rotation cannot allow duplicate sends. Raw caller/key columns clear after `receiptRetentionDays`, and the digest stays so the key stays spent. When a sender permanently prevents submission, Notifications stores a second digest indefinitely to recognise the same request. A database reader who knows the original key could check a guessed request against that digest. Use random keys, restrict DB reads, and keep `receiptRetentionDays` short. Related: `MESSAGING-SEC-02`, `08`, `11`.
+- **`MESSAGING-RES-02` (authenticated floods grow audit)**: per-caller rate buckets are in-process per replica, and receipt observation sits outside submission rate limits (`maximumMessagesPerDay` spans replicas). Bound request rates at ingress. Related: `MESSAGING-SEC-01`, `02`, `08`.
+- **`MESSAGING-RES-03` (unmatched or ambiguous callbacks)**: callbacks arriving before commit, for `unknown` messages (no stored reference), with duplicate references, or with references over 128 bytes return `204` (`unmatched`/`ambiguous`) without updating state. Use providers that retry and settle `unknown` via `notificationsctl`. Related: `MESSAGING-SEC-07`.
+- **`MESSAGING-RES-04` (callback replay window and pre-auth rate budget)**: callback verifiers sign no timestamp (replays are idempotent), and fixed 6,000/min (burst 600) per-provider buckets charge before verification. Rate-limit callbacks at ingress and pin exact external `url` for `hmac-sha1-url-form`. Related: `MESSAGING-SEC-07`.
+- **`MESSAGING-RES-05` (bounded template allocation)**: renders may briefly allocate a fuel-bounded multiple of input size before output caps trigger. Keep package dirs deployer-writable only. Related: `MESSAGING-SEC-09`.
+- **`MESSAGING-RES-06` (HTTP provider scripts and OAuth decoder)**: scripts run on the async thread up to send timeout, unknown OAuth response members fail transiently, and unclassified 2xx becomes `maybe-sent`. Review scripts before promotion and use HTTPS. Related: `MESSAGING-SEC-03`.
+- **`MESSAGING-RES-07` (unzeroised SMTP credentials and fixed EHLO)**: `lettre::Credentials` stays in process memory unzeroised and sends `EHLO [127.0.0.1]`. Restrict core dumps/debuggers and use dedicated relay credentials. Related: `MESSAGING-SEC-03`, `08`.
+- **`MESSAGING-RES-08` (retention batch timeouts and separate audit expiry)**: sweeps erase 1,000 rows/batch (5 s lock / 60 s statement timeout), and audit rotation is independent. Alert on `notifications_retention_runs_total{outcome="failed"}` and ship audit off-host. Related: `MESSAGING-SEC-10`, `11`.
+- **`MESSAGING-RES-09` (trusted declared OIDC)**: declared issuer/JWKS URIs are trusted, and development `allowInsecureHttp: true` permits key substitution ([Token issuer and key endpoints](../#token-issuer-and-key-endpoints)). Related: `MESSAGING-SEC-01`.
+- **`MESSAGING-RES-10` (message ids can be computed)**: the message id is an unkeyed digest of issuer, subject and `Idempotency-Key`, and it appears in links, the audit journal, provider requests and the email `Message-ID`. Someone who sees an id and can guess the other values can confirm which caller and key made it, which also links a journal pseudonym to that caller. They learn only what the issuer, subject and key say, and gain no access. A key or `principalClaim` that holds personal data is confirmed too, also after `recordRetentionDays`. Random keys prevent the guess, so never put personal data or a case number in a key. One id can name two messages after a restore or in another database: compare the id, the acceptance time and the attempt time, never the id alone. A copied installation on the same provider account repeats the ids and provider keys, so the provider can drop the real message as a repeat. The email `Message-ID` also carries the acceptance time, and nothing derived from the content or the recipient. A submission accepted again after a restore gets another `Message-ID`, so the recipient can get the email twice, but no mail system drops the second one as known. Related: `MESSAGING-SEC-04`, `07`, `08`, `11`.
+- **`MESSAGING-RES-11` (late erasure after a restore)**: retention waits while Notifications runs without sending, so recipients and message bodies can stay past their period. The next ordinary start erases what is overdue. This is deliberate: the restored state can be older than a retry, and an erased body cannot be sent again. Keep that time short. Related: `MESSAGING-SEC-10`.
+
+{/* Evidence: crates/registry-notifications/src/messages.rs idempotency_key_reference, settle_message,
+    a_key_reference_digests_a_domain_and_the_length_prefixed_caller_operation_and_key,
+    message_id_for, a_message_id_is_fixed_by_the_caller_and_the_key;
+    crates/registry-notifications/src/smtp/mod.rs message_id_header;
+    crates/registry-notifications/tests/postgres_dispatch.rs
+    every_attempt_carries_the_stored_acceptance_time_and_a_new_acceptance_another;
+    crates/registry-notifications/tests/postgres_messages.rs
+    a_predicted_message_id_does_not_tell_another_caller_whether_it_exists,
+    message_settlement_prevents_only_the_original_senders_key_across_restart;
+    crates/registry-notifications/tests/postgres_retention.rs
+    a_spent_key_forgets_its_caller_once_its_receipt_is_erased_and_stays_spent,
+    a_payload_is_erased_payload_days_after_a_terminal_state_and_never_while_sending_or_unknown;
+    crates/registry-notifications/tests/postgres_messages.rs a_submission_naming_an_unknown_member_is_refused_and_records_nothing;
+    crates/registry-notifications/src/receipts.rs MAXIMUM_STORED_REFERENCE_BYTES;
+    crates/registry-notifications/src/limits.rs CALLBACK_REQUESTS_PER_MINUTE, CALLBACK_BURST,
+    each_callback_provider_and_the_unrouted_paths_have_separate_budgets;
+    crates/registry-notifications/src/http_provider/mod.rs freeze_oauth, assumed_lifetime_seconds;
+    crates/registry-notifications/src/smtp/settings.rs Credentials;
+    crates/registry-notifications/src/retention.rs RETENTION_BATCH, LOCK_TIMEOUT, STATEMENT_TIMEOUT;
+    crates/registry-notifications/src/metrics.rs notifications_retention_runs_total;
+    crates/registry-platform-oidc/src/lib.rs a_cross_origin_jwks_must_use_https_even_under_the_http_opt_in,
+    cloud_metadata_is_refused_for_declared_and_discovered_key_endpoints;
+    products/notifications/contracts/security-invariant-matrix.yaml MESSAGING-SEC-02, MESSAGING-SEC-10, MESSAGING-SEC-11. */}
+
+## Report a vulnerability
+
+Report suspected vulnerabilities through [Report a vulnerability](../report-a-vulnerability/).
+
+## Next
+
+- [Security](../)
+- [Deploy Registry Notifications](../../operate/notifications/)
+- [Registry Notifications configuration reference](../../reference/notifications-configuration/)
+- [Author a Notifications package](../../configure/notifications/)

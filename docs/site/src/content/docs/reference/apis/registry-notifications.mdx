@@ -1,0 +1,154 @@
+---
+title: Registry Notifications API
+description: Bearer authentication, access profiles, idempotent submission, message status, provider callbacks, problem codes, and routes for the generated Registry Notifications OpenAPI operations.
+status: draft
+owner: registry-docs
+source_repos:
+  - registry-stack
+last_reviewed: "2026-11-28"
+doc_type: reference
+locale: en
+standards_referenced:
+  - openapi
+---
+
+import ApiReferenceTable from '../../../../components/ApiReferenceTable.astro';
+
+Registry Notifications serves one HTTP contract for submitting, reading, and cancelling messages, previewing templates, and receiving provider delivery callbacks.
+This contract is an [experimental surface](../../api-stability/#experimental-surfaces) and may change in any minor release.
+Open the [generated Notifications API operations](../notifications/) for routes, parameters and schemas (the runtime does not serve `openapi.json`, and `/metrics` lives only on the separate metrics listener).
+
+## Contract boundary
+
+Caller routes require `Authorization: Bearer <token>` with an RFC 9068 `at+jwt` from a configured issuer for its audience and an admitted client (scopes from `scope` or the configured scope claim).
+`/health` and `/ready` take no token (`GET /ready` returns `503 service.unavailable` when migrations or the active package ledger do not match).
+Refusals use the [shared RFC 9457 problem envelope](../../errors/#problem-envelope) under `https://id.registrystack.org/problems/registry-notifications/` with `Cache-Control: no-store` and `traceparent`.
+
+### Idempotency and receipt recovery
+
+`POST /v1/messages` requires an `Idempotency-Key` (1 to 256 visible ASCII chars), scoped per verified issuer and principal (`principalClaim`, default `sub`).
+Choose a random key (such as a UUID), and never put personal data or a case number in it: after `retention.receiptRetentionDays`, Notifications clears raw caller fields and stores an unsalted SHA-256 digest of issuer, principal, and key so the key stays spent (`410 idempotency.expired` on exact repeat, `409 idempotency.key-reused` on a different request, and after `retention.recordRetentionDays`, any reuse returns `410 idempotency.expired`).
+Rotating the audit reference key frees no spent key.
+
+The same issuer, principal and key always give the same message `id`, also when the database was restored to a time before the submission. Treat the `id` as a name, not a secret: with a guessable key, others can compute it.
+After such a restore, do not repeat submissions to recover the missing ones. The stable id is a safety net for a caller that repeats anyway. The message is not sent twice only when all of these are true:
+
+- The provider has `idempotentSubmit: true`.
+- The provider still remembers the key. Many forget it after hours or days.
+- The repeat has the same content.
+
+Email over SMTP has no such key. A repeated email is sent again under another `Message-ID`, so the recipient can get it twice, but no mail system drops it as known.
+
+The status `submitted` after such a repeat does not prove delivery. The provider can drop the repeat as known and send no new callback, also when it could not deliver the first message. [Restore Registry Notifications](../../../operate/advanced/back-up-and-restore/#restore-registry-notifications) says what to compare. A message that was still queued in the backup is sent when Notifications starts, whether or not it was sent before.
+
+An exact retry on `POST /v1/messages` re-checks current authority and re-renders under the active package before checking the key:
+
+- A `403 profile.not-authorized` or `422 template.locale-unavailable` on a retry does **not** prove the first attempt failed (the first message may already be sending). Never resubmit under a new key on that response alone.
+- To recover the original receipt after an authority or template change, call `POST /v1/messages/receipt` with a current bearer token for the exact original issuer and principal, the original `Idempotency-Key`, and the original body. It returns the retained receipt without rendering, sending, or spending rate budget (`409 receipt.unresolved` if missing, expired, or mismatched, which does not prove nothing was accepted). Another principal (including an operator) cannot read someone else's receipt.
+
+{/* Evidence: crates/registry-notifications/src/config.rs, AccessTokenType;
+    crates/registry-notifications/src/auth.rs, authenticate();
+    crates/registry-notifications-core/src/wire.rs, idempotency key bounds;
+    crates/registry-notifications/src/messages.rs, SUBMIT_OPERATION, idempotency_key_reference(), message_id_for(), lookup_key(), prepare_submission(), replay(), message_receipt();
+    crates/registry-notifications/src/retention.rs, expire_submission_receipts(), delete_records();
+    crates/registry-notifications/src/http.rs, message_receipt(), router();
+    crates/registry-notifications/src/metrics.rs;
+    crates/registry-notifications/src/dispatch.rs, provider_idempotency_key();
+    crates/registry-notifications/tests/postgres_dispatch.rs,
+    a_submission_repeated_after_a_restore_keeps_its_message_id_and_provider_key;
+    crates/registry-notifications/tests/postgres_messages.rs,
+    an_exact_retry_the_caller_may_no_longer_send_is_refused_while_the_first_attempt_stands,
+    original_receipt_reads_neither_spend_nor_require_submission_budget. */}
+
+## Access profiles and limits
+
+Notifications inherits no authorisation from calling products.
+Each token resolves to one access profile (`401 authentication.refused` on invalid credentials, `403 profile.not-authorized` when no profile matches):
+
+| Role | Permitted operations | Refused with |
+| --- | --- | --- |
+| `sender` | Submit via listed sender profiles and templates (direct content only with `allowDirectContent`), preview listed templates, read and cancel own messages | `profile.not-authorized` for unlisted profile, template, or direct content |
+| `operator` | Read and cancel any message | `operation.not-authorized` for submission or preview |
+
+Messages are visible only to the submitting principal and operators. Every other caller receives `404 message.not-visible`.
+
+Per-profile limits return `429` with `Retry-After` in seconds (or `503 service.unavailable` if the limiter cannot decide):
+
+- **`rate-limit.exceeded`:** per-caller (`requestsPerMinute` and `burst`), held in memory per process (charged after role check, before body read, and replays count).
+- **`quota.exceeded`:** profile-wide 24-hour cap (`maximumMessagesPerDay`), stored in PostgreSQL across restarts and replicas (`Retry-After` at most 86,400, and replays do not count).
+
+{/* Evidence: crates/registry-notifications-core/src/access.rs, ActsAs, resolve(), authorize_submission();
+    crates/registry-notifications-core/src/visibility.rs;
+    crates/registry-notifications/src/limits.rs, CallerLimits, LimitRefusal;
+    crates/registry-notifications-core/src/problem.rs, QuotaExceeded, RateLimitExceeded. */}
+
+### Session call context
+
+After accepting the bearer and resolving its access profile, Notifications applies these checks in order:
+
+1. Without a [Session verifier](../../notifications-configuration/#verify-session-calls), Notifications ignores `Txn-Token`. With a verifier the header is optional, and a repeated or invalid `Txn-Token` returns `400 call-context.invalid`.
+2. If either `Registry-Acting-For` or `Registry-Acting-For-Actor` is present, Notifications returns `403 acting-for.unsupported`, with or without a verifier.
+3. If neither header is present but the verified context names a party, Notifications returns `400 call-context.invalid`.
+
+Neither refusal carries a `WWW-Authenticate` challenge or opens an audit entry.
+For an invalid context, use the response trace to [diagnose the refusal](../../../operate/notifications/#troubleshooting).
+
+{/* Evidence: crates/registry-notifications/src/auth.rs authenticate;
+    crates/registry-notifications/src/http.rs authenticate and problem_answer;
+    crates/registry-notifications-core/src/problem.rs ProblemCode;
+    crates/registry-platform-oidc/src/call_context.rs refuse_unsupported_acting_for;
+    crates/registry-platform-oidc/src/call_context/verification.rs verify_optional_header_at. */}
+
+## Submission and message status
+
+`POST /v1/messages` takes a closed camelCase JSON object naming `senderProfile`, `to` (`{"email": ...}` or E.164 `{"phone": ...}`), either `template` (`id`, `version`, `locale`, `data` validated against the template JSON Schema) or direct `content` (`text`, plus `subject` for email), and optional `notBefore`, `expiresAt`, and `correlationId` (at most 128 bytes, no control chars).
+Invalid bodies answer `422 request.unprocessable`.
+Accepted requests render immediately and answer `202` with `id`, `status`, and `links`. Messages whose `expiresAt` passes before dispatch are never sent.
+
+### Message status
+
+`GET /v1/messages/{messageId}` returns `to` with the channel value `redacted`, omits rendered content and template data, lists `attempts` (`generation`, `attempt`, `outcome`, and whether a provider reference was returned, never the reference), and reports three fields:
+
+- **`dispatch`:** worker state (`queued`, `sending`, `submitted`, `failed`, `unknown`, `cancelled`, `expired`). `submitted` means the provider accepted the call, not final delivery.
+- **`report`:** provider receipt state (`none`, `sent`, `delivered`, `undelivered`, or `unavailable` when the provider reports no receipts). Moves forward only.
+- **`status`:** equals `dispatch`, except `submitted` becomes `delivered` or `failed` when `report` reaches `delivered` or `undelivered`.
+
+`unknown` means a send may have reached the provider. An operator must settle it ([settle an unknown outcome](../../../operate/notifications/#settle-an-unknown-outcome)).
+`POST /v1/messages/{messageId}/cancel` cancels queued messages only (`409 message.dispatch-started` once sending begins, `409 message.terminal` once final).
+
+{/* Evidence: crates/registry-notifications-core/src/wire.rs, SubmitMessageRequest, Recipient, MessageReceipt, MessageDispatch, MessageReport, derive_status(), MessageView, AttemptOutcome, AttemptSummary;
+    crates/registry-notifications/src/messages.rs, MASKED_CONTACT, StoredMessage::settle_report_capability();
+    products/notifications/generated/registry-notifications.openapi.json, cancelMessage. */}
+
+## Provider callbacks
+
+Providers call `POST /v1/provider-callbacks/{providerId}` (`hmac-sha1-url-form` or `hmac-sha256-body`) or `POST /v1/provider-callbacks/{providerId}/{token}` (`path-token`) with no bearer token.
+Before verification, each configured provider has its own 6000/min (burst 600) token bucket, and all unrouted paths share one equal bucket (`429 rate-limit.exceeded` with `Retry-After`, counted as `notifications_limit_refusals_total{limit="callback"}` so refusals conceal active providers).
+
+Verified callbacks answer `204` whether or not the reference matches a message, and receipts never move reports backwards.
+Unknown providers, unconfigured callback routes, and failed signatures all return `403 callback.unverified`.
+Unparseable payloads return `422 callback.unreadable`, and store failures return `503 service.unavailable` so the provider retries.
+
+{/* Evidence: crates/registry-notifications/src/http.rs, receiveProviderCallback, CALLBACK_PROBLEMS;
+    crates/registry-notifications/src/limits.rs, CallbackLimits;
+    crates/registry-notifications/src/receipts.rs. */}
+
+## Problem codes
+
+Read the response `code` alongside its HTTP status (`request.not-found` answers undeclared paths).
+For bearer routes, also check the [Session call context refusals](#session-call-context).
+
+<ApiReferenceTable id="problem-codes" source="notifications-api" />
+
+{/* Problem code table generated from docs/site/src/data/notifications-api.yaml by
+    docs/site/scripts/generate-data.mjs. Run npm run generate from docs/site. */}
+
+{/* Evidence: crates/registry-notifications-core/src/problem.rs, ProblemCode::detail();
+    products/notifications/generated/registry-notifications.openapi.json;
+    docs/site/src/data/notifications-api.yaml. */}
+
+## Next
+
+- [Registry Notifications API operations](../notifications/)
+- [Author a Notifications package](../../../configure/notifications/)
+- [Deploy Registry Notifications](../../../operate/notifications/)

@@ -31,10 +31,10 @@ Registry Adapter publishes a machine-readable [effective contract](../../referen
 | Review then apply | BReg Proposal Action (`execution.mode: proposal`) + Casework review | Action `review` and `application` blocks | `bregctl generate actions` |
 | Calls to external systems | Adapter pack routes (Camel YAML and Rhai mapping) served as a facade | Profile operations | Adapter effective contract |
 | Minimum-disclosure questions | Registry Evidence `AssertionDefinition`, Source (Adapter pack route), and Derivation | Requirement URI, purpose, subject selectors | `generated/evidence-definitions-v1.schema.json`, OpenAPI |
-| Documents and certificates | Registry Render (Typst PDF) and Registry Document Store (verified custody and grants) | Template bundle / document policy and grants | `render/schemas/project.schema.json`, Document Store project and event schemas |
+| Documents and certificates | Registry Document Generation (Typst PDF) and Registry Document Store (verified custody and grants) | Template bundle / document policy and grants | `render/schemas/project.schema.json`, Document Store project and event schemas |
 | Human review steps | Registry Casework `ReviewPolicy` (stages, queues, outcomes, clocks) | `casework.yaml` | `generated/project/project.schema.json`, `caseworkctl explain` |
-| Notifications | Registry Messaging versioned templates (with JSON Schema), providers, sender profiles | Template input schema | `generated/authoring/template.schema.json`, `messagingctl generate templates` |
-| Appointments | Registry Scheduling policy (offerings, holds, bookings, observer hooks) | `scheduling.yaml` | `generated/project/project.schema.json`, `schedulingctl explain` |
+| Notifications | Registry Notifications versioned templates (with JSON Schema), providers, sender profiles | Template input schema | `generated/authoring/template.schema.json`, `notificationsctl generate templates` |
+| Appointments | Registry Booking policy (offerings, holds, bookings, observer hooks) | `booking.yaml` | `generated/project/project.schema.json`, `bookingctl explain` |
 
 <DocsetProduct product="registry-flow">
 
@@ -59,8 +59,8 @@ A [service function](../../reference/glossary/#service-function) can compose pro
     products/breg/generated/authoring/registry-project.schema.json;
     products/breg/generated/event-schemas/proposal-lifecycle.schema.json;
     products/adapter/README.md;
-    products/evidence/README.md; products/render/README.md; products/documents/README.md;
-    products/casework/README.md; products/messaging/README.md; products/scheduling/README.md. */}
+    products/evidence/README.md; products/document-generation/README.md; products/documents/README.md;
+    products/casework/README.md; products/notifications/README.md; products/booking/README.md. */}
 
 <a id="action-plan-limits-and-external-logic"></a>
 

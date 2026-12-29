@@ -280,9 +280,9 @@ A verifier still holding only the current set answers `400 call-context.invalid`
    - [Registry Casework](../../reference/casework-configuration/#signed-call-context)
    - [Document Store](../../operate/documents/#verify-session-call-contexts), including the mandate register behind it
    - [Evidence](../../operate/evidence-audit/#caller-authentication)
-   - [Registry Messaging](../../reference/messaging-configuration/#verify-session-calls)
-   - [Registry Render](../../reference/render-configuration/#verify-session-call-context)
-   - [Registry Scheduling](../../security/scheduling/#scope-and-trust-boundaries)
+   - [Registry Notifications](../../reference/notifications-configuration/#verify-session-calls)
+   - [Registry Document Generation](../../reference/document-generation-configuration/#verify-session-call-context)
+   - [Registry Booking](../../security/booking/#scope-and-trust-boundaries)
    - [Registry Adapter](../../configure/adapter/#verify-call-context-from-session)
 4. Point `callContext.signingKeyRef` at the new file and restart Session.
    Sessions survive the restart. Allow active function calls to finish before restarting.
@@ -296,8 +296,8 @@ If a verifier answers `400 call-context.invalid` after the switch, restore the c
     crates/registry-session/src/store.rs Store;
     crates/registry-platform-oidc/src/call_context.rs MAX_CALL_CONTEXT_LIFETIME_SECS, CALL_CONTEXT_CLOCK_LEEWAY_SECS;
     crates/registry-breg/src/runtime_config.rs; crates/registry-casework/src/config.rs;
-    crates/registry-documents/src/config.rs; crates/registry-evidence/src/runtime.rs; crates/registry-messaging/src/runtime.rs;
-    crates/registry-render/src/auth.rs callers; crates/registry-scheduling/src/config.rs call_context_verifier; crates/registry-adapter/src/serve.rs;
+    crates/registry-documents/src/config.rs; crates/registry-evidence/src/runtime.rs; crates/registry-notifications/src/runtime.rs;
+    crates/registry-document-generation/src/auth.rs callers; crates/registry-booking/src/config.rs call_context_verifier; crates/registry-adapter/src/serve.rs;
     docs/site/src/content/docs/operate/documents.mdx. */}
 
 ## 2. Declare the identity application

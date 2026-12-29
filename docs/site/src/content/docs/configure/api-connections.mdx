@@ -110,10 +110,10 @@ explicitly. Settings live in `$XDG_CONFIG_HOME/registrystack/connections.yaml`, 
 ## Send a request body
 
 Without a body the method is `GET`. `--input` selects `POST` and supplies a JSON body; use
-`--method` when the endpoint requires another method. For example, from the Messaging starter:
+`--method` when the endpoint requires another method. For example, from the Notifications starter:
 
 ```sh
-rstack messaging api /v1/messages --connection pilot \
+rstack notifications api /v1/messages --connection pilot \
   --input message.json --idempotency-key appointment-reminder-1
 ```
 

@@ -40,7 +40,7 @@ Declare providers under `secretProviders` in `runtime.yaml` (`file: {root: <abso
 ## Runtime and CLI variables
 
 Most binaries take `--runtime-config <FILE>` explicitly and read no path variable (`evidence` refuses the removed `REGISTRY_EVIDENCE_RUNTIME` variable and `--runtime` flag).
-The closed JSON log variables (`BREG_LOG`, `CASEWORK_LOG`<DocsetProduct product="registry-messaging">, `MESSAGING_LOG`</DocsetProduct><DocsetProduct product="registry-documents">, `DOCUMENTS_LOG`</DocsetProduct><DocsetProduct product="registry-breg-services">, `BREG_MCP_LOG`, `BREG_REVIEW_LOG`</DocsetProduct>) accept only `error`, `warn`, or `info` (default `info`), cover their product crates only, and exit with status `2` on any other value (including `debug` or tracing directives).
+The closed JSON log variables (`BREG_LOG`, `CASEWORK_LOG`<DocsetProduct product="registry-notifications">, `NOTIFICATIONS_LOG`</DocsetProduct><DocsetProduct product="registry-documents">, `DOCUMENTS_LOG`</DocsetProduct><DocsetProduct product="registry-breg-services">, `BREG_MCP_LOG`, `BREG_REVIEW_LOG`</DocsetProduct>) accept only `error`, `warn`, or `info` (default `info`), cover their product crates only, and exit with status `2` on any other value (including `debug` or tracing directives).
 
 | Binary | Variable | Purpose and default |
 | --- | --- | --- |
@@ -48,7 +48,7 @@ The closed JSON log variables (`BREG_LOG`, `CASEWORK_LOG`<DocsetProduct product=
 | `registry-service-runtime evidence` | `EVIDENCE_LOG` | Only `error`, `warn` or `info` (default `info`). Other values, including tracing directives, stop startup with exit status `2`. |
 | `evidencectl` | `EVIDENCE_BIN` | Optional path to `evidence` binary (`--evidence-bin` takes precedence, then `EVIDENCE_BIN`, then `PATH`) |
 | `evidence-oid4vci` | `EVIDENCE_OID4VCI_RUNTIME_CONFIG` | YAML config path for `check`, `inspect`, and `serve` (equivalent to `--runtime-config`) |
-| `evidence-oid4vci`, `scheduling` | `RUST_LOG` | Tracing filter (default `info`) |
+| `evidence-oid4vci`, `booking` | `RUST_LOG` | Tracing filter (default `info`) |
 | `breg` | `BREG_LOG` | Closed enum (`error`, `warn`, `info`) for JSON logs on stdout |
 | `casework` | `CASEWORK_LOG` | Closed enum (`error`, `warn`, `info`) for JSON logs on stdout (covers Casework and its Base Registry Engine (BReg) provider) |
 | `registry-session` | `REGISTRY_SESSION_LOG` | Override the configured log level with `error`, `warn` or `info`. An invalid value stops startup with exit code `2`. |
@@ -57,11 +57,11 @@ The closed JSON log variables (`BREG_LOG`, `CASEWORK_LOG`<DocsetProduct product=
 {/* Evidence: crates/registry-service-runtime/src/main.rs, EVIDENCE_LOG;
     crates/registry-service-runtime/tests/cli.rs, evidence_accepts_operational_levels_only_on_the_serving_image. */}
 
-<DocsetProduct product="registry-messaging">
+<DocsetProduct product="registry-notifications">
 
-- **`messaging` (`MESSAGING_LOG`):** closed enum (`error`, `warn`, `info`) for JSON logs on stderr (`rstack dev` inherits it, and `--version` and `--help` ignore invalid values).
+- **`notifications` (`NOTIFICATIONS_LOG`):** closed enum (`error`, `warn`, `info`) for JSON logs on stderr (`rstack dev` inherits it, and `--version` and `--help` ignore invalid values).
 
-{/* Evidence: crates/registry-messaging/src/main.rs; crates/registry-messaging/src/runtime.rs, operational_log_level();
+{/* Evidence: crates/registry-notifications/src/main.rs; crates/registry-notifications/src/runtime.rs, operational_log_level();
     crates/registry-rstack-dev/src/products.rs, product runtime start. */}
 
 </DocsetProduct>
@@ -101,11 +101,11 @@ The closed JSON log variables (`BREG_LOG`, `CASEWORK_LOG`<DocsetProduct product=
 
 | Variable | Effect |
 | --- | --- |
-| `BREG_LOG`, `CASEWORK_LOG`, `MESSAGING_LOG`, `EVIDENCE_LOG`, `DOCUMENTS_LOG` | Set the log level of that product to `error`, `warn` or `info`. Any other value stops startup with exit status `1`. |
+| `BREG_LOG`, `CASEWORK_LOG`, `NOTIFICATIONS_LOG`, `EVIDENCE_LOG`, `DOCUMENTS_LOG` | Set the log level of that product to `error`, `warn` or `info`. Any other value stops startup with exit status `1`. |
 | `TOKIO_WORKER_THREADS` | Sets a total number of worker threads for the shared products to divide, with at least one each. Without it, each product has two. |
 
 Logs from all products go to stderr.
-Scheduling and the Adapter log at `info` in the shared process, and `RUST_LOG` does not change this.
+Booking and the Adapter log at `info` in the shared process, and `RUST_LOG` does not change this.
 Discovery uses the level in its runtime file.
 
 The shared products can also read `secret:env/` references from this environment.
@@ -126,7 +126,7 @@ To authenticate `SHA256SUMS`, follow `release/VERIFY.md` at the tag you install.
 | --- | --- | --- |
 | Registry Evidence (`evidence`, `evidencectl`, `evidence-oid4vci`) | `EVIDENCECTL_VERSION`, `EVIDENCECTL_INSTALL_DIR`, `EVIDENCECTL_ASSET_DIR` | Version defaults to pinned tag, install dir defaults to `~/.local/bin`, plus optional offline asset directory |
 | Base Registry Engine (`breg`, `bregctl`) | `BREG_VERSION`, `BREG_INSTALL_DIR`, `BREG_ASSET_DIR` | Published installer embeds its tag and refuses mismatched `BREG_VERSION`, install dir defaults to `~/.local/bin`, plus optional offline asset directory |
-| Registry Scheduling (`scheduling`, `schedulingctl`) | `SCHEDULING_VERSION`, `SCHEDULING_INSTALL_DIR`, `SCHEDULING_ASSET_DIR` | The published installer pins the tag. The install directory defaults to `~/.local/bin`. Set the asset directory for offline installation. |
+| Registry Booking (`booking`, `bookingctl`) | `BOOKING_VERSION`, `BOOKING_INSTALL_DIR`, `BOOKING_ASSET_DIR` | The published installer pins the tag. The install directory defaults to `~/.local/bin`. Set the asset directory for offline installation. |
 
 {/* Evidence: crates/registry-breg/install.sh; crates/registry-evidencectl/install.sh;
-    crates/registry-scheduling/install.sh. */}
+    crates/registry-booking/install.sh. */}

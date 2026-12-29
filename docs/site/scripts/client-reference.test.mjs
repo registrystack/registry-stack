@@ -24,8 +24,8 @@ test('reader can find the receipt lookups and statistics reads by binding method
   const inventory = JSON.parse(read('../../../products/breg/contracts/client-capabilities.json'));
   const methods = inventory.capabilities.flatMap(({ rust, node, python }) => [...rust, ...node, ...python]);
   for (const [product, operations] of Object.entries({
-    messaging: ['message_receipt'],
-    scheduling: ['appointment_receipt'],
+    notifications: ['message_receipt'],
+    booking: ['appointment_receipt'],
     breg: ['statistics_read', 'statistics_batch_read'],
   })) {
     const page = reference(product === 'breg' ? 'breg-client-capabilities' : 'client-api');

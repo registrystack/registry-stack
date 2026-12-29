@@ -4,7 +4,7 @@ import { createHash, X509Certificate } from 'node:crypto';
 import { lstat, readFile, readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 
-import { normalizeReference } from '../../../../../products/render/examples/specimen-verification/reference.mjs';
+import { normalizeReference } from '../../../../../products/document-generation/examples/specimen-verification/reference.mjs';
 
 const RECORD_FILES = ['document.pdf', 'receipt.json', 'test-root.pem'];
 const RECEIPT_FIELDS = ['issuedAt', 'reference', 'signedFileDigest'];

@@ -8,10 +8,10 @@ source_repos:
   - registry-manifest
   - registry-evidence
   - registry-casework
-  - registry-scheduling
-  - registry-messaging
+  - registry-booking
+  - registry-notifications
   - registry-stack
-  - registry-render
+  - registry-document-generation
   - registry-discovery
 last_reviewed: "2026-11-20"
 doc_type: reference
@@ -45,7 +45,7 @@ Product names stay in English, including on future translated pages.
   <dd>The party that makes a call. A token's actor kind is `human`, `agent` or `service`. In a delegated token, the `act` claim names an actor acting for the person in `sub` (<a href="../tokens-claims-and-headers/#the-act-claim">The act claim</a>).</dd>
 
   <dt id="appointment">appointment</dt>
-  <dd>A confirmed claim on Registry Scheduling capacity, made directly or from a <a href="#hold">hold</a>, modifiable within the <a href="#offering">offering</a>'s cutoff with each change advancing its revision.</dd>
+  <dd>A confirmed claim on Registry Booking capacity, made directly or from a <a href="#hold">hold</a>, modifiable within the <a href="#offering">offering</a>'s cutoff with each change advancing its revision.</dd>
 
   <dt id="assertion">assertion</dt>
   <dd>Registry Evidence's signed answer to one <a href="#requirement">requirement</a>, carrying no source record. Default format is flattened JWS, with <a href="#sd-jwt-vc">SD-JWT VC</a> as an alternative.</dd>
@@ -102,7 +102,7 @@ Product names stay in English, including on future translated pages.
   <dd>Casework's runtime record of <a href="#team">teams</a>, staff, supervisors, and <a href="#queue">queues</a>, maintained through the directory API under revisions (<a href="../../operate/casework/#establish-directory-authority">Establish directory authority</a>).</dd>
 
   <dt id="document">document</dt>
-  <dd>In the <a href="#registry-documents">Registry Document Store</a>, a record reserved by an owning system with fixed <a href="#document-custody">custody</a> holding one immutable <a href="#document-version">document version</a>. It can hold a <a href="#registry-render">Registry Render</a> PDF, though the two products never call each other.</dd>
+  <dd>In the <a href="#registry-documents">Registry Document Store</a>, a record reserved by an owning system with fixed <a href="#document-custody">custody</a> holding one immutable <a href="#document-version">document version</a>. It can hold a <a href="#registry-document-generation">Registry Document Generation</a> PDF, though the two products never call each other.</dd>
 
   <dt id="document-custody">document custody</dt>
   <dd>Who controls removal of a Document Store <a href="#document">document</a>, fixed by policy: `person` or `institution`.</dd>
@@ -129,7 +129,7 @@ Product names stay in English, including on future translated pages.
   <dd>The widest authorities, actor kinds, value origins, and audiences an Evidence <a href="#assertion-definition">assertion definition</a> allows. A <a href="#target">target</a> authority grant can only narrow it.</dd>
 
   <dt id="hold">hold</dt>
-  <dd>A short-lived claim on Registry Scheduling capacity that expires automatically unless confirmed into an <a href="#appointment">appointment</a>.</dd>
+  <dd>A short-lived claim on Registry Booking capacity that expires automatically unless confirmed into an <a href="#appointment">appointment</a>.</dd>
 
   <dt id="holder">holder</dt>
   <dd>The party whose public key a caller supplies on an Evidence request (echoed into `cnf`, private members refused, never exposed to scripts or audit). Under <a href="#holder-bound">holder-bound</a> mode, its RFC 7638 thumbprint scopes the <a href="#subject-binding">subject binding</a>.</dd>
@@ -162,7 +162,7 @@ Product names stay in English, including on future translated pages.
   <dd>A reusable `modules/<id>/module.yaml` file contributing Record types, value types, Actions, <a href="#action-plan">Action scripts</a>, and additive extensions to a BReg <a href="#registry-project">registry project</a>.</dd>
 
   <dt id="offering">offering</dt>
-  <dd>One bookable Registry Scheduling service at one location (exact-time or arrival-window), backed by a <a href="#resource-pool">resource pool</a> or published windows.</dd>
+  <dd>One bookable Registry Booking service at one location (exact-time or arrival-window), backed by a <a href="#resource-pool">resource pool</a> or published windows.</dd>
 
   <dt id="oid4vci">OID4VCI</dt>
   <dd>OpenID for Verifiable Credential Issuance. Supporting service `registry-evidence-oid4vci` delivers Evidence-signed holder-bound `dc+sd-jwt` credentials to wallets under a frozen OID4VCI 1.0 Final profile.</dd>
@@ -174,7 +174,7 @@ Product names stay in English, including on future translated pages.
   <dd>The weekly hours on which an exact-time <a href="#offering">offering</a> publishes start times, minus its <a href="#holiday-set">holiday sets</a>.</dd>
 
   <dt id="outbox">outbox</dt>
-  <dd>A transactional database table recording events or delivery intents alongside the state change so background workers deliver after commit without blocking writes (used by BReg webhooks and Scheduling reminders/observers).</dd>
+  <dd>A transactional database table recording events or delivery intents alongside the state change so background workers deliver after commit without blocking writes (used by BReg webhooks and Booking reminders/observers).</dd>
 
   <dt id="package">package</dt>
   <dd>The compiled, digest-verified artifact built from one product's reviewed authoring project.</dd>
@@ -234,17 +234,17 @@ Product names stay in English, including on future translated pages.
   <dt id="registry-manifest">Registry Manifest</dt>
   <dd>The Rust library and `registry-manifest` CLI validating portable `metadata.yaml` and rendering standards metadata offline (<a href="../../products/registry-manifest/">overview</a>, <a href="../../products/registry-manifest/reference/">Registry Manifest reference</a>).</dd>
 
-  <dt id="registry-messaging">Registry Messaging</dt>
-  <dd>The notification product sending one templated message per authorised request through an operator-configured provider and tracking delivery while callers own consent and targeting (<a href="../../start/messaging/">Registry Messaging overview</a>).</dd>
+  <dt id="registry-notifications">Registry Notifications</dt>
+  <dd>The notification product sending one templated message per authorised request through an operator-configured provider and tracking delivery while callers own consent and targeting (<a href="../../start/notifications/">Registry Notifications overview</a>).</dd>
 
   <dt id="registry-project">registry project</dt>
   <dd>The BReg authoring directory (`registry.yaml` plus optional <a href="#module">modules</a> and <a href="#journey">journeys</a>) checked, tested, and packaged by `bregctl` (<a href="../../configure/breg/">Author a registry project</a>).</dd>
 
-  <dt id="registry-render">Registry Render</dt>
-  <dd>The deterministic Typst PDF rendering service and CLI producing byte-stable documents from registry data (<a href="../../start/registry-render/">Registry Render overview</a>).</dd>
+  <dt id="registry-document-generation">Registry Document Generation</dt>
+  <dd>The deterministic Typst PDF rendering service and CLI producing byte-stable documents from registry data (<a href="../../start/registry-document-generation/">Registry Document Generation overview</a>).</dd>
 
-  <dt id="registry-scheduling">Registry Scheduling</dt>
-  <dd>The booking product managing <a href="#hold">holds</a> and <a href="#appointment">appointments</a> over operator-anchored supply inside one capacity transaction under a <a href="#task-grant">task grant</a> (<a href="../../start/scheduling/">Registry Scheduling overview</a>).</dd>
+  <dt id="registry-booking">Registry Booking</dt>
+  <dd>The booking product managing <a href="#hold">holds</a> and <a href="#appointment">appointments</a> over operator-anchored supply inside one capacity transaction under a <a href="#task-grant">task grant</a> (<a href="../../start/booking/">Registry Booking overview</a>).</dd>
 
   <dt id="registry-source-profile">`Registry-Source-Profile`</dt>
   <dd>The header a Casework reviewer sends to select the source's access profile on <a href="#context-provider">context provider</a> routes (refused on producer, policy, and accountability routes).</dd>
@@ -276,17 +276,17 @@ Product names stay in English, including on future translated pages.
   <dt id="row-boundary">row boundary</dt>
   <dd>A BReg <a href="#access-profile">access profile</a> rule binding one record field to a verified token claim via `equals` or `in` so requests reach only matching rows.</dd>
 
-  <dt id="scheduling-fixture">scheduling fixture</dt>
-  <dd>A YAML case replayed offline by `schedulingctl test` asserting expected accepted and refused bookings.</dd>
+  <dt id="booking-fixture">booking fixture</dt>
+  <dd>A YAML case replayed offline by `bookingctl test` asserting expected accepted and refused bookings.</dd>
 
-  <dt id="scheduling-hook">scheduling hook</dt>
+  <dt id="booking-hook">booking hook</dt>
   <dd>A post-commit `after` URL observer for confirmed, rescheduled, or cancelled <a href="#appointment">appointments</a> receiving a closed projection without altering outcomes.</dd>
 
   <dt id="sd-jwt-vc">SD-JWT VC</dt>
   <dd>Selective Disclosure JWT Verifiable Credential (`application/dc+sd-jwt`). A holder can present selected claims from an Evidence <a href="#assertion">assertion</a>. If issued with <a href="../../security/evidence/#credential-status">status</a>, the credential can be suspended or revoked.</dd>
 
   <dt id="seal">seal (document)</dt>
-  <dd>A PAdES B-B or B-T <a href="#electronic-seal">electronic seal</a> applied by <a href="#registry-render">Registry Render</a> to a PDF it rendered in the same request (<a href="../../operate/registry-render/#seal-documents">Seal documents</a>). Distinct from field encryption (`seal_field`) and closed rotated audit files ("sealed segments").</dd>
+  <dd>A PAdES B-B or B-T <a href="#electronic-seal">electronic seal</a> applied by <a href="#registry-document-generation">Registry Document Generation</a> to a PDF it rendered in the same request (<a href="../../operate/registry-document-generation/#seal-documents">Seal documents</a>). Distinct from field encryption (`seal_field`) and closed rotated audit files ("sealed segments").</dd>
 
   <dt id="service-function">Service function</dt>
   <dd>Application code declared under `functions` in `service.yaml` calling product APIs within one request while each product verifies authority independently.</dd>
@@ -340,7 +340,7 @@ Product names stay in English, including on future translated pages.
     ReviewContext, and ReviewResult; crates/registry-casework-core/src/review.rs, ReviewPolicy,
     ReviewStagePolicy, and Decision; crates/registry-casework-core/src/adapter.rs;
     crates/registry-caseworkctl/src/project.rs, explain();
-    crates/registry-render/src/seal.rs and server.rs, seal_route;
+    crates/registry-document-generation/src/seal.rs and server.rs, seal_route;
     crates/registry-platform-crypto/src/sealed_value.rs, seal;
     crates/registry-platform-crypto/src/field_encryption.rs, seal_field;
     crates/registry-platform-audit/src/writer.rs, sealed segments;

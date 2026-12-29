@@ -1,0 +1,214 @@
+---
+title: Registry Notifications configuration reference
+description: Generated fields, accepted values, defaults, and constraints for Registry Notifications projects, templates, provider packages, and runtime configuration.
+status: current
+owner: registry-docs
+source_repos:
+  - registry-stack
+last_reviewed: "2026-11-28"
+doc_type: reference
+locale: en
+standards_referenced:
+  - json-schema
+wide: true
+---
+
+import ConfigurationFormatChecks from '../../../components/ConfigurationFormatChecks.astro';
+import ConfigurationReference from '../../../components/ConfigurationReference.astro';
+import reference from '../../../data/generated/notifications-configuration.json';
+
+Look up keys for `notifications.yaml` (authored package), `templates/<id>/<version>/template.yaml`, `providers/<id>/provider.yaml`, and `runtime.yaml` (operator deployment). Keys follow the pre-1.0 grammar and may change.
+
+JSON Schema alone does not prove validity: run `notificationsctl check` to verify cross-file references, template rendering, and provider scripts. [Configuration files](../configuration-files/) states the shared YAML subset, `${VAR}` substitution, secret-provider rules, listener/metrics-listener rules, database TLS rules, and audit rotation rules that apply to `runtime.yaml`.
+
+{/* Evidence: crates/registry-notifications-core/src/package.rs, NotificationsProject;
+    crates/registry-notifications/src/config.rs, RuntimeConfig;
+    crates/registry-notifications/src/package.rs, load_project();
+    docs/site/scripts/generate-notifications-configuration.mjs. */}
+
+## Read the tables
+
+`fields[]` is an array item and `providers.*` is a named map entry. Required fields inside an optional object apply when that object is present. Conditional fields depend on the variant or another key. `Not specified` does not mean every value is accepted.
+
+<ConfigurationReference contracts={reference.contracts} prefix="notifications" />
+
+{/* Generated from src/data/generated/notifications-configuration.json by
+    docs/site/scripts/generate-notifications-configuration.mjs. Run npm run generate from docs/site. */}
+
+## Deployment posture
+
+The default posture is `production` (`--posture` and `REGISTRY_STACK_POSTURE` must match when both are set). `notificationsctl check` reports development settings as errors in production and warnings in development.
+
+- `listener.tlsTermination: loopback-plaintext` binds loopback only in either posture.
+- `database.transport` defaults to `verified-tls`. `loopback-plaintext` permits Unix sockets, loopback IPs, and `localhost`. `private-network-plaintext` requires development. Under plaintext transports, hostnames resolve once at startup, and `load_balance_hosts=random` chooses across resolved TCP addresses and Unix sockets.
+- Non-loopback HTTP issuers require development and `allowInsecureHttp: true`. Loopback HTTP issuers need no opt-in.
+
+{/* Evidence: crates/registry-notifications/src/config.rs finish_load, check_database, check_oidc;
+    crates/registry-platform-config/src/blocks.rs permitted_transport;
+    crates/registry-platform-postgres/src/lib.rs postgres_connection. */}
+
+## Runtime rules
+
+Run `notifications --runtime-config ABSOLUTE_FILE serve` with envelope `apiVersion: id.registrystack.org/formats/notifications/runtime/v1alpha1` and `kind: NotificationsRuntimeConfig` (at most 1 MiB, absolute paths). The former `registry.registrystack.org/notifications-runtime/v1alpha1` and removed keys are refused with their replacements named. See the [starter runtime example](https://github.com/registrystack/registry-stack/blob/main/products/notifications/examples/starter/runtime.example.yaml).
+
+### Package, authentication, audit, and metrics
+
+- **Package pin**: `package.root` points to a built package (`SHA256SUMS`, `notifications.yaml`, `providers/`, `templates/`). When `package.expectedDigest` is set, `serve`, `check`, and `apply` refuse a mismatched `sha256:` digest before connecting to PostgreSQL.
+- **OIDC `allowedClients`**: required on every issuer entry. Set `from-package` to admit exactly the package's `requesterClients`, or provide a nonempty list covering every profile's requester clients (`notifications.runtime.profile-client-not-allowed` otherwise). Omission, empty lists, duplicates, and `unrestricted` are refused (`notifications.runtime.allowed-clients-required`). `assertionIssuers` binds each allowed client to at most 16 assertion authorities (when omitted, tokens carrying `registry_assertion_issuer` are refused). The former `jwksUri` key is refused in favour of `jwksSource`. See [Request an access token](../../configure/request-an-access-token/) for token rules.
+- **Audit**: `audit.hashKeyRef` keys caller and recipient pseudonyms (it does not sign or chain logs). Rotating it breaks pseudonym joins across the rotation boundary but does not free idempotency keys. Applied `notificationsctl` commands write a sibling `notificationsctl` file (or stderr when `audit.destination` is `stdout`). A failed writer makes `/ready` fail until restart.
+- **Metrics**: when `metricsListener.bind` is set, `/metrics` exposes closed-label Prometheus series:
+
+| Series | Type | Labels |
+|---|---|---|
+| `notifications_http_requests_total` | counter | `route` (template), `method`, `status` (class) |
+| `notifications_authentication_refusals_total` | counter | `reason` |
+| `notifications_provider_callbacks_total` | counter | `outcome` (`unverified`, `unreadable`, `ignored`, `applied`, `unchanged`, `unmatched`, `ambiguous`, `unavailable`) |
+| `notifications_provider_attempts_total` | counter | `outcome` (`accepted`, `transient`, `permanent`, `maybe-sent`) |
+| `notifications_limit_refusals_total` | counter | `limit` (`rate`, `daily`, `pacing`, `callback`) |
+| `notifications_request_refusals_total` | counter | `check` (45 closed checks, published at zero) |
+| `notifications_retention_runs_total` | counter | `outcome` (`erased`, `idle`, `failed`) |
+| `notifications_sending_held` | gauge | none (`1` when the process was started without sending, else `0`) |
+| `notifications_dispatch_jobs` | gauge | `state` (`pending`, `leased`, `unknown`) |
+
+`notifications_dispatch_jobs` reads PostgreSQL on scrape (omitted with a warning if the database is unreachable). Queue depth is `pending` + `leased`. `unknown` counts messages awaiting operator settlement. `notificationsctl retention erase-expired` journals to audit rather than these counters.
+
+{/* Evidence: crates/registry-notifications/src/config.rs, NOTIFICATIONS_RETIRED_API_VERSIONS, TlsTermination, RuntimeConfig and the allowedClients refusal for unrestricted;
+    crates/registry-notificationsctl/src/lib.rs, deny_warnings and MAXIMUM_DATA_BYTES;
+    crates/registry-platform-config/src/blocks.rs, ListenerNetworkExposure;
+    crates/registry-notifications/src/http.rs, notifications_limit_refusals_total;
+    products/notifications/generated/runtime/runtime.schema.json, assertionIssuers, hashKeyRef and transport. */}
+{/* TODO[evidence]: the substitution rules belong to the shared RuntimeConfigLoader; cite its test for expressions in Ref members. No single test enumerates all metric series and label values; the 16-authority cap on assertionIssuers and failed-writer /ready behaviour have no cited test. */}
+
+### Verify Session calls
+
+Set `authentication.callContext` beside `authentication.oidc` to record who initiated a function call through Session. Direct callers can still use their bearer alone. For managed development, `rstack dev` supplies the verifier settings and public keys. Use matching versions of `rstack` and Notifications, because older runtimes reject the block.
+
+- **`trustDomain`**: Session's canonical public origin, with lower-case scheme and host and no default port, path, trailing slash, query or fragment.
+- **`jwksSource`**: mount [Session's public key set (ES256, or ML-DSA-65 as an opt-in)](../../configure/session/#configure-call-context-signing) under `secretProviders.file.root` (keep the private key with Session), then set `jwksSource.type: static` and `jwksSource.documentRef` to the mounted file, for example `secret:file/session-call-context-jwks`. Issuer discovery and environment references cannot supply this key set.
+- **Key loading**: the offline check validates the reference without opening the file, and Notifications loads the keys at startup. For `notifications.runtime.unreadable-jwks-secret` at `/authentication/callContext/jwksSource/documentRef`, check that the runtime can read the mounted public key set. Restart Notifications after replacing it.
+
+{/* Evidence: crates/registry-notifications/src/config.rs AuthenticationConfig, check_runtime_file,
+    check_secret_references and RuntimeConfigError;
+    crates/registry-notifications/src/runtime.rs assemble;
+    crates/registry-platform-config/src/blocks.rs CallContextVerifierConfig;
+    crates/registry-platform-oidc/src/call_context/verification.rs CallContextVerifier::from_config;
+    crates/registry-rstack-dev/src/products.rs project_config and
+    every_product_that_reads_a_call_context_gets_the_run_trust_domain_and_key_set. */}
+
+## Retention
+
+| Key | Default | Bounds | Trigger and effect |
+|---|---|---|---|
+| `payloadRetentionDays` | 7 | 1 to 30 | Counts from terminal state (`delivered`, `failed`, `expired`, `cancelled`). Erases rendered parts and recipient contact while keeping the message record. |
+| `recordRetentionDays` | 90 | `payloadRetentionDays` to 3650 | Counts from terminal state. Deletes the record, attempts, and receipts, leaving only a spent-key digest so repeats answer `idempotency.expired`. |
+| `receiptRetentionDays` | 7 | 1 to 365, and at most `recordRetentionDays` | Counts from acceptance (the idempotency window). Drops stored submission receipt and raw caller/key fields, leaving the request hash and spent-key digest: same-request replays answer `idempotency.expired` and changed requests answer `idempotency.key-reused`. |
+
+A submission whose `expiresAt` is past or exceeds `payloadRetentionDays` after acceptance fails with `request.unprocessable`. Active (`queued`, `sending`, `unknown`) messages are never erased.
+
+The runtime sweeps at startup and hourly in batches of at most 1,000 per kind (each batch its own transaction, journaling `notifications.retention.erased`). Run `notificationsctl retention erase-expired --before <RFC 3339>` (preview by default, `--apply` to erase, cutoff cannot exceed the database clock) for on-demand erasure under the migration credential. One advisory lock per batch serialises the runtime sweep and CLI command.
+
+{/* Evidence: crates/registry-notifications/src/config.rs, payload_retention_days and RetentionConfig;
+    crates/registry-notificationsctl/src/lib.rs, erase-expired. */}
+{/* TODO[evidence]: the default and bound values of the three retention keys, the terminal-state counting rules and the 1,000-row batch size need a cited test or constant. */}
+
+## Provider connections
+
+`providers` binds each package-declared provider by id and matching `type`. Undeclared or type-mismatched connections are refused. Declared providers with no connection log a startup warning and fail sends with `provider-unconfigured`. All credentials, trust bundles, and callback secrets use `secret:` references resolved before listeners bind.
+
+- **SMTP (`type: smtp`)**: `host` (DNS or IP, max 253 bytes), `tls` (`starttls` default port 587, `implicit` default port 465, or `loopback-plaintext` requiring explicit `port`), optional `authentication` (`usernameRef`, `passwordRef`), `attemptTimeoutMilliseconds` (1000 to 60000, default 30000), `caBundleRef`, and `allowedPrivateCidrs`.
+- **HTTP (`type: http`)**: `baseUrl` (ending in `/`, HTTPS or loopback HTTP), `attemptTimeoutMilliseconds` (1 to 10000), `maximumResponseBytes` (max 1 MiB), `maximumConcurrentRequests` (1 to 64 and at most the package's cap), `redirects: deny`, `authentication`, optional `tlsTrustProfile` (from up to 64 named `tlsTrustProfiles` PEM bundles), `allowedPrivateCidrs`, `callbackVerifier` (required when and only when `receipts: callback`), and `acknowledgeQueryStringContent` (required when and only when the package uses `get`).
+- **HTTP authentication types**: `none` (loopback HTTP only), `basic`, `static-authorization` (`Bearer` only), `static-api-key`, `static-api-key-query`, `aws-sigv4`, and `oauth2-client-credentials` (`maximumCacheSeconds` 10 to 86400). Resolved credentials are capped at 4096 bytes (128 bytes for AWS access key IDs and secret keys).
+
+### AWS SigV4 providers
+
+`aws-sigv4` supports root JSON-RPC endpoints only (not AWS Query APIs such as SNS Publish, S3, or arbitrary REST paths): `baseUrl` must end in `/` with no extra path, and the provider must declare `POST` with `x-amz-target` only. Notifications supplies JSON 1.0 content-type and signs host, action, timestamp, optional session token, and exact body without exposing keys to scripts.
+
+There is no ambient AWS credential chain, metadata lookup, role assumption, or token refresh: update secrets and restart before temporary credentials expire. See the [AWS SMS provider example](https://github.com/registrystack/registry-stack/tree/main/products/notifications/examples/providers/aws-sms) (`service: sms-voice`, `SendTextMessage`). Because AWS provides no submission idempotency token on that action, keep `onUncertain: hold`.
+
+### Provider callbacks
+
+An HTTP provider with `receipts: callback` posts to `POST /v1/provider-callbacks/{providerId}` (or `POST /v1/provider-callbacks/{providerId}/{token}` for `path-token`), authenticated without bearer tokens by one of:
+
+| `callbackVerifier.type` | Keys | Scope signed and exposed to `receiptScript` |
+|---|---|---|
+| `hmac-sha1-url-form` | `url` (exact external URL, max 2048 bytes, no query/fragment), `header` (max 128 bytes), `secretRef` | Signs `url` + query + sorted form parameters. Script sees `json = ()`. |
+| `hmac-sha256-body` | `header`, `encoding` (`hex` or `base64`), `secretRef` | Signs raw body. Script sees empty `query`. |
+| `path-token` | `tokenRef` (UTF-8, max 1024 bytes) | Matches final path segment. Script sees whole request. |
+
+Unverified or wrong-route callbacks answer `403 callback.unverified`, unreadable payloads answer `422 callback.unreadable`, oversized bodies answer `413`, store errors answer `503` (provider retries), and verified callbacks answer `204`. Pre-verification rate limits are fixed at 6,000/min (burst 600) per verified provider and 6,000/min shared across all other callback paths (`429 rate-limit.exceeded` with `Retry-After`).
+
+{/* Evidence: crates/registry-notifications/src/dispatch.rs, PROVIDER_UNCONFIGURED;
+    crates/registry-notifications/src/config.rs, the provider-unconfigured test around "its messages fail with provider-unconfigured" and the aws-sigv4 authentication variant;
+    products/notifications/examples/providers/aws-sms/provider.yaml;
+    crates/registry-notifications/src/callbacks.rs, callback.unverified and callback.unreadable;
+    crates/registry-notifications/src/limits.rs, CALLBACK_REQUESTS_PER_MINUTE and CALLBACK_BURST;
+    products/notifications/generated/runtime/runtime.schema.json, tlsTrustProfiles, acknowledgeQueryStringContent and credentialPlacement. */}
+{/* TODO[evidence]: confirm the AWS SigV4 symbols for signing-profile limits and 128-byte key limits; verifier key limits (1024-byte token, 2048-byte url, 128-byte header) and the eight callback outcome labels need a cited test. */}
+
+## Package rules
+
+`package.root/notifications.yaml` uses `apiVersion: id.registrystack.org/formats/notifications/project/v1alpha1` and `kind: NotificationsProject` (the former `NotificationsPackage` kind and `registry.registrystack.org/notifications-package/v1alpha1` version are refused). `accessProfiles`, `providers`, and `senderProfiles` are keyed maps without nested `id` fields (list form and nested `id` fail as `config.removed-key`). `templates` is a list of `{id, version}` entries (quote numeric versions).
+
+- **Access profiles**: each `requesterClient` belongs to at most one profile. `requiredScopes` is a nonempty list or `unrestricted`. `actsAs` is `sender` (at least one sender profile and template) or `operator` (none, and `allowDirectContent` forbidden). Per-caller `requestsPerMinute` (1 to 60,000) and `burst` (1 to 10,000) use an in-process token bucket (`429 rate-limit.exceeded`). `maximumMessagesPerDay` (1 to 10,000,000) is counted across replicas in the acceptance transaction (`429 quota.exceeded`, replays not counted).
+- **Providers and sender profiles**: only `http` providers may set `idempotentSubmit: true` (which exposes the idempotency key to `prepareScript`). SMS sender profiles require `maximumSegments` (1 to 10, exceeding fails `422 content.too-many-segments`).
+
+### Dispatch policy
+
+Each accepted message freezes the dispatch policy of its sender profile:
+
+| Key | Default | Bounds |
+|---|---|---|
+| `retry.maximumAttempts` | 5 | 1 to 20 |
+| `retry.initialDelaySeconds` | 30 | at least 1 |
+| `retry.maximumDelaySeconds` | 3600 | `initialDelaySeconds` to 86400 |
+| `onUncertain` | `hold` | `hold` or `retry` |
+| `acceptDuplicates` | `false` | boolean |
+| `defaultExpirySeconds` | 86400 | 60 to 2592000 |
+
+Definite failures retry with jittered exponential backoff. Uncertain sends (including timeouts) stop as `unknown` under `onUncertain: hold` until settled with `notificationsctl messages settle`. `onUncertain: retry` is accepted only when the provider declares `idempotentSubmit: true` or the profile sets `acceptDuplicates: true`. Requests without `expiresAt` expire at the earlier of `defaultExpirySeconds` and `retention.payloadRetentionDays`.
+
+{/* Evidence: crates/registry-notifications-core/src/package.rs, NotificationsProject, UncertainPolicy, on_uncertain and default_expiry_seconds;
+    crates/registry-notifications-core/src/problem.rs, CONTENT_TOO_MANY_SEGMENTS_PROBLEM;
+    crates/registry-notifications/src/dispatch.rs, the dispatch module documentation. */}
+{/* TODO[evidence]: the access-profile bounds (60000, 10000, 10000000), 429 quota.exceeded Retry-After rule, and dispatch defaults/bounds need cited constants or tests. */}
+
+### HTTP provider packages and templates
+
+- **HTTP providers (`providers/<id>/`)**: closed `provider.yaml` (`kind: NotificationsProvider`, max 1 MiB) plus declared scripts (`prepareScript`, optional `interpretScript`, and `receiptScript` when and only when `receipts: callback`, max 64 KiB each). Undeclared files, hidden files, symlinks, or directories for `smtp`/undeclared IDs are refused. `capabilities.ratePerSecond` (1 to 1,000) paces attempts per process after acquiring a concurrency slot (shared 10-second wait allowance on top of send timeout, stopping at `expiresAt`). See [maintained provider examples](https://github.com/registrystack/registry-stack/tree/main/products/notifications/examples/providers).
+- **Templates (`templates/<id>/<version>/`)**: closed `template.yaml` (`kind: NotificationsTemplate`, up to 32 locales, email parts `subject`/`text`/optional `html`, SMS part `text`), self-contained JSON Schema 2020-12 `schema.json`, optional `sample.json` (renders all locales during `check`), and `<locale>/<part>.j2` (max 64 KiB each).
+- **Template sandbox**: loader-less Jinja (no `include`, `import`, `extends`, macros, built-in filters/globals, or I/O). Missing or null values fail render. Only `date` and `number(decimals)` filters exist. Ceilings: 512 bytes subject (newlines stripped), 64 KiB text (control characters stripped), 256 KiB HTML (mandatory auto-escaping). Undeclared locales fail `422 template.locale-unavailable`.
+
+Build write-once packages with `notificationsctl package PROJECT --output DIRECTORY` (excluding runtime config and secrets). Use `check PROJECT` and `preview TEMPLATE VERSION PROJECT` while authoring and `--package` for built output.
+
+{/* Evidence: crates/registry-notifications/src/dispatch.rs, rate_per_second;
+    crates/registry-notifications-core/src/problem.rs, TEMPLATE_LOCALE_UNAVAILABLE_PROBLEM;
+    crates/registry-notifications/src/http.rs, template.locale-unavailable;
+    products/notifications/generated/authoring/provider.schema.json, ratePerSecond;
+    products/notifications/generated/authoring/template.schema.json. */}
+{/* TODO[evidence]: the 1 MiB and 64 KiB limits, ten-second pacing allowance, fuel budget, byte ceilings, filter set and loader-less Jinja environment need cited constants or tests. */}
+
+## Package activation
+
+The runtime verifies `SHA256SUMS` (and `package.expectedDigest` if set), then loads and compiles owned in-memory buffers so filesystem edits never alter a running deployment.
+
+- `notificationsctl plan --runtime-config FILE`: inspect package, database identity, pending schema versions, and role boundary without writing.
+- `notificationsctl apply --runtime-config FILE`: apply in one locked transaction.
+- `notificationsctl status --runtime-config FILE`: inspect activation history under the runtime credential.
+
+`notifications serve` refuses to start unless the verified package, `identity.databaseId`, and runtime role match the active ledger row.
+
+{/* Evidence: crates/registry-notificationsctl/src/lib.rs, deny_warnings and the plan, apply and status subcommands;
+    crates/registry-notifications/src/package.rs, load_project(). */}
+{/* TODO[evidence]: no cited test shows that serve refuses a package or database identity that differs from the active row. */}
+
+## Check commands
+
+Offline checks follow the diagnostic and exit-code contract in [Check a file before you deploy it](../configuration-files/#check-a-file-before-you-deploy-it).
+
+<ConfigurationFormatChecks product="notifications" />
+
+## Next
+
+- [Author a Notifications package](../../configure/notifications/)
+- [Registry Notifications API contract](../apis/registry-notifications/)
+- [Deploy Registry Notifications](../../operate/notifications/)

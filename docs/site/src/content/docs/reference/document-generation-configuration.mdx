@@ -1,0 +1,195 @@
+---
+title: Registry Document Generation configuration reference
+description: Generated fields, accepted values, defaults, and constraints for a Registry Document Generation bundle manifest, its label tables, and the serve runtime configuration.
+status: draft
+owner: registry-docs
+source_repos:
+  - registry-stack
+last_reviewed: 2026-11-27
+doc_type: reference
+locale: en
+standards_referenced:
+  - json-schema
+  - pades
+  - pdf-a
+  - pdf-ua
+wide: true
+---
+
+import ConfigurationFormatChecks from '../../../components/ConfigurationFormatChecks.astro';
+import ConfigurationReference from '../../../components/ConfigurationReference.astro';
+import reference from '../../../data/generated/document-generation-configuration.json';
+
+## Scope
+
+This pre-1.0 grammar is not frozen. Registry Document Generation reads `document-generation.yaml` (bundle manifest and `documentTypes`), `labels/<locale>.yaml` (matching key sets across locales), your per-document JSON Schema, and `runtime.yaml` (`registry-document-generation serve`). Run `registry-document-generation check` to verify cross-file rules such as label keys and relative paths (`entryFile` and `schemaFile` cannot contain `..`, and `package.root` cannot contain `.` or `..`). See [Configuration files](../configuration-files/) for shared YAML, `${VAR}`, secret-provider, audit rotation (`rotateBytes` default 100 MiB, `retentionDays` required for `destination: file`, 1 to 36,500), and `metricsListener` rules (`document-generation.runtime.invalid-metrics-listener` on refused or overlapping binds).
+
+`authentication` takes exactly one mode: `oidc` (required in production and for sealing) or `apiKeyRef` (shared static bearer key, requires development posture and a loopback `listener.bind`, shares one audit fingerprint across callers).
+
+{/* Evidence: crates/registry-document-generation/src/manifest.rs, Manifest;
+    crates/registry-document-generation/src/labels.rs;
+    crates/registry-document-generation/src/runtime.rs, DocumentGenerationRuntime, AuthenticationRuntime, DocumentGenerationRuntime::metrics_listener_allowed;
+    crates/registry-document-generation/src/server.rs, SHARED_KEY_GUIDANCE, fingerprint_api_key at service build and the bearer check;
+    crates/registry-document-generation/src/check.rs, run;
+    crates/registry-platform-audit/src/writer.rs, DEFAULT_AUDIT_ROTATE_BYTES and DEFAULT_AUDIT_RETAIN_DAYS;
+    docs/site/scripts/generate-document-generation-configuration.mjs. */}
+
+## Verify Session call context
+
+To attribute function calls in the audit file, add the optional `authentication.callContext`
+beside `authentication.oidc`.
+`rstack dev` writes the verifier for you.
+Use matching runner and Document Generation binaries because older readers reject the block.
+
+- Set `trustDomain` to Session's canonical public origin without a path, trailing slash, or default port.
+- Set `jwksSource.type` to `static`.
+- Set `jwksSource.documentRef` to `secret:file/<name>` under `secretProviders.file.root`.
+  Mount [Session's public key set (ES256, or ML-DSA-65 as an opt-in)](../../configure/session/#configure-call-context-signing) and keep the private key with Session.
+  Issuer discovery and environment references cannot supply these keys.
+
+The offline check validates the reference without reading the file.
+If `serve` refuses the key set at startup, check its contents and file permissions.
+Document Generation loads the keys once, so restart it after replacing the file.
+
+The loopback development key has no audience for the verifier.
+Combining `apiKeyRef` with `callContext` gives `document-generation.runtime.call-context-without-oidc`
+at `/authentication/callContext`.
+Remove `authentication.callContext` or switch to `authentication.oidc`.
+
+{/* Evidence: crates/registry-document-generation/src/runtime.rs, AuthenticationRuntime, findings(), check_runtime_only;
+    crates/registry-document-generation/src/auth.rs, callers();
+    crates/registry-platform-config/src/blocks.rs, CallContextVerifierConfig, call_context_document_ref;
+    crates/registry-platform-oidc/src/call_context/verification.rs, CallContextVerifier::from_config;
+    crates/registry-rstack-dev/src/products.rs, additional_project_config,
+    every_product_that_reads_a_call_context_gets_the_run_trust_domain_and_key_set. */}
+
+## Read the tables
+
+`documents[]` is an array item and `labels.*` is a named map entry. Required fields inside an optional object apply when that object is present. Conditional fields depend on another key (such as `audit.path` on `audit.destination`).
+
+<ConfigurationReference contracts={reference.contracts} prefix="document-generation" />
+
+{/* Generated from src/data/generated/document-generation-configuration.json by
+    docs/site/scripts/generate-document-generation-configuration.mjs. Run npm run generate from docs/site. */}
+
+## Seal documents
+
+Omit `signing` to disable sealing (`POST /v1/seal/{documentType}` is unmounted and `/ready` omits `signing`). When `signing` is declared, these rules apply beyond the schema tables:
+
+- **Auth and client allowlist**: `signing` requires `authentication.oidc` and at least one [seal](../glossary/#seal). Every seal's `allowedClients` must be a nonempty list without `unrestricted` or `*`, and every listed client must be admitted under `authentication.oidc.issuers`. Every document type's `seal` must match a declared runtime seal (`serve` refuses unbound seals, and `check` warns on unused runtime seals).
+- **Assurance profile and signer**: top-level `assuranceProfile` is required when `signing.seals` is present:
+  - `production`: every seal uses `signer.type: transit` (Vault/OpenBao Transit proxy on an absolute `unixSocketPath` without `.`/`..`, `mount`, `keyName`, pinned `keyVersion`, `attemptTimeoutMilliseconds` 1 to 30,000). The key must be non-exportable, non-derived ECDSA P-256 without plaintext backup (proxy holds the Transit token).
+  - `local` (requires `--posture development` or `REGISTRY_STACK_POSTURE=development`): every seal uses `signer.type: local-jwk` with `privateKeyRef: secret:file/<name>` (ES256, ES384, RS256, or RS384, with EdDSA and env secrets refused). Marks outputs as test-only (`signing.testOnly`, `X-Registry-Seal-Test-Only: true`, PDF `/Reason (Registry Stack test seal: not an official document)`, `/ready` `document-generation.posture.local-assurance`). Production peers refuse development responses.
+- **Certificate chain and signature space**: `certificateChainFile` is an absolute PEM path without `.`/`..`, leaf certificate first. Document Generation writes a certification signature (DocMDP permission 2) in invisible field `RegistrySeal`, reserving chain size + 2×(issuer + serial) + 2,112 bytes (+ 16 KiB for B-T), capped at 256 KiB (and PDF/A string limits: 65,535 bytes for PDF/A-1, 32,767 bytes for PDF/A-2/3).
+- **Timestamping**: each seal declares either `timestampAuthority` (PAdES B-T) or `withoutTimestamp: seal-stops-validating-when-certificate-expires` (PAdES B-B). `timestampAuthority.url` requires HTTPS (or loopback HTTP), `attemptTimeoutMilliseconds` 1,000 to 60,000 (default 10,000), and optional `caBundleRef` (HTTPS only, replaces system roots). DNS resolution accepts private addresses and `localhost`/loopback literals, refusing hostname-to-loopback, link-local, multicast, unspecified, and cloud metadata answers. The TSA must answer in strict DER (RFC 3161), sign with RSA PKCS#1 v1.5 or ECDSA over SHA-256/384/512 (no RSA-PSS or SHA-1), and include an ESS signing-certificate attribute (RFC 5816).
+- **Key generation**: `registry-document-generation keygen --key <file> --csr <file> --common-name <name>` creates an owner-only `local-jwk` and PKCS #10 CSR (`--algorithm es256|es384|rs256|rs384`, `--from-pem` for unencrypted PKCS #8, or `--transit-*` flags to sign the CSR through Transit). Never overwrites or prints keys.
+
+### Runtime and check diagnostics
+
+Startup refuses `serve` (`runtime-invalid`, exit 20) on any error below. Without `--environment`, `check` skips chain files (`"sealChains": "not-read"`). `test-seal` reports `document-generation.posture.test-signing` in production.
+
+| Code | Scope / severity | Meaning |
+|---|---|---|
+| `document-generation.posture.shared-api-key` | Posture (error prod / warn dev) | `authentication.apiKeyRef` declared. |
+| `document-generation.posture.seals-not-served` | Posture (error prod / warn dev) | Document types declare seals but runtime omits `signing`. |
+| `platform.posture.compose-native-secret-mount` | Explicit production setting | `secretProviders.file.mountPolicy: compose-native` (allows `0444` root-owned secret files). |
+| `platform.posture.unrestricted-clients` | Explicit production setting | Issuer `allowedClients: unrestricted`. |
+| `document-generation.runtime.shared-key-requires-loopback` | Error | Shared key on non-loopback or container-wildcard bind. |
+| `document-generation.runtime.signing-requires-oidc` | Error | `signing` configured with `apiKeyRef`. |
+| `document-generation.runtime.no-seals` | Error | `signing.seals` is empty. |
+| `document-generation.runtime.relative-path` | Error | `certificateChainFile` or `unixSocketPath` is relative or has `.`/`..`. |
+| `document-generation.runtime.seal-timestamp-undecided` / `conflict` | Error | Missing or duplicate `timestampAuthority` / `withoutTimestamp`. |
+| `document-generation.runtime.insecure-timestamp-url` / `timestamp-address-refused` | Error | Non-loopback HTTP TSA URL or refused address literal. |
+| `document-generation.runtime.seal-timestamp-ca-bundle-requires-https` | Error | `caBundleRef` set on an `http` TSA URL. |
+| `document-generation.runtime.seal-clients-not-listed` / `wildcard` / `not-admitted` | Error | Missing, wildcard/`unrestricted`, or unadmitted seal client. |
+| `document-generation.runtime.seal-key-requires-file-provider` | Error | `privateKeyRef` uses `secret:env/` instead of `secret:file/`. |
+| `document-generation.runtime.signer-assurance-mismatch` | Error | Signer type mismatches `assuranceProfile` (`local-jwk` vs `transit`). |
+| `document-generation.runtime.package-refused` | Error | `/package/root` failed verification or expected digest. |
+| `document-generation.runtime.seal-not-bound` / `seal-unused` | Error / warning | Document type names unbound seal / runtime seal unused. |
+| `document-generation.runtime.seal-chain-unreadable` / `invalid` / `too-large` | Error (`check --environment`, `serve`) | Unreadable, broken/CA-leaf (`CA:TRUE`), or over 256 KiB chain. |
+| `document-generation.runtime.seal-certificate-usage` | Error (`check --environment`, `serve`) | Leaf lacks `digitalSignature` and `nonRepudiation`. |
+| `document-generation.bundle.seal-space-exceeds-standard` | Error (`check --environment`, `serve`) | Reserved space exceeds PDF/A-1 (65,535 B) or PDF/A-2/3 (32,767 B). |
+| `document-generation.runtime.seal-certificate-expired` / `not-yet-valid` / `expiring` / `purpose` | Warning (`check --environment`, `serve`) | Expired/future leaf (seal unavailable), expires within 30 days, or lacks document-signing EKU. |
+
+`serve` additionally loads keys and TSA trust bundles, failing startup on `seal-key-unreadable` (check [secret file permissions](../../security/hardening-checklist/#secret-files)), `seal-key-invalid`, `seal-key-unsupported`, `seal-key-mismatch`, `seal-transit-unavailable` (verified by reading the key and signing one probe), `seal-timestamp-ca-bundle-unreadable`, `seal-timestamp-ca-bundle-invalid`, or `seal-timestamp-client`.
+
+### The seal route
+
+`POST /v1/seal/{documentType}` accepts the render body and requires `document-generation:seal` (not implied by `document-generation:render`) from an admitted seal client. `GET /v1/document-types` exposes each sealable type's `seal` ID. Signing time is server time truncated to seconds.
+
+Default response (`application/pdf`) headers (all digests formatted `sha256:<hex>`): `X-Registry-Document-Digest` (first revision), `X-Registry-Signed-File-Digest`, `X-Registry-Data-Digest` (differs from plain render because payload includes `signing`), `X-Registry-Document-Version`, `X-Registry-Package-Digest`, `X-Registry-Warning-Count`, `X-Registry-Seal-Id`, `X-Registry-Seal-Level` (`B-T` or `B-B`), `X-Registry-Certificate-Digest`, `X-Registry-Timestamped-At` (B-T only), and `X-Registry-Seal-Test-Only: true` (`local` only). With `Accept: application/json`, returns `pdfBase64`, the matching digest/metadata fields, `warnings`, and `seal` (no `pdfDigest`).
+
+`/ready` adds per-seal `signing` status (`ready` or `not-ready` with `certificate-expired`, `certificate-not-yet-valid`, or `signer-not-ready`, plus `testOnly: true` for `local`) without changing the HTTP status code. When a `transit` signature fails, `/ready` (non-blocking) and seal calls (blocking) run a single probe (at least 1 second between failed probes) and recover automatically once Transit succeeds.
+
+Audit records add `sealId` (and `testOnly: true`), `documentDigest`, `signedFileDigest`, `certificateDigest`, and `timestampTokenDigest` (B-T). On `timestamp-failed`, audit and warning logs record one closed `reason` with no exchange payload:
+
+| `timestamp-failed` reason | Failing check |
+|---|---|
+| `connection-failed`, `timed-out` | Authority unreachable within attempt timeout. |
+| `destination-refused` | Host resolved to a blocked IP range (do not retry). |
+| `response-headers` | Header limit exceeded or development response to production caller. |
+| `http-status`, `not-granted` | HTTP error or non-granted TSA status. |
+| `not-a-timestamp-reply`, `malformed-response`, `missing-token`, `not-tst-info`, `malformed-tst-info` | Invalid DER RFC 3161 reply or missing/malformed `TSTInfo`. |
+| `message-imprint-mismatch`, `nonce-mismatch` | Token does not match request digest or nonce. |
+| `token-signature-invalid`, `tsa-certificate-not-named-by-token`, `tsa-certificate-not-for-timestamping`, `tsa-certificate-not-valid-at-gen-time` | Signature, ESS attribute, EKU, or validity-time verification failed. |
+| `token-not-embeddable`, `gen-time-not-rfc3339`, `invalid-token` | Token unusable or unembeddable. |
+| `response-too-large`, `token-too-large` | Reply over 64 KiB or token exceeds reserved signature space. |
+
+{/* Evidence: crates/registry-document-generation/src/runtime.rs, SigningRuntime, SealRuntime, signing_findings
+    and record_seal_binding_posture;
+    crates/registry-document-generation/tests/serve_seal.rs, production_refuses_a_development_timestamp_authority;
+    crates/registry-document-generation/src/seal.rs, SIGNATURE_ALLOWANCE, STRUCTURE_ALLOWANCE,
+    TIMESTAMP_TOKEN_ALLOWANCE, contents_capacity, check_chain and Seal::load;
+    crates/registry-document-generation/src/pdf_signature.rs, MAX_CONTENTS_CAPACITY;
+    crates/registry-document-generation/src/server.rs, seal_route, respond_sealed and ready;
+    crates/registry-document-generation/src/problem.rs, ProblemKind, exit_code and http_status;
+    crates/registry-document-generation/src/openapi.rs, OPENAPI_JSON;
+    crates/registry-document-generation/src/audit.rs, DocumentGenerationAuditEvent::for_seal. */}
+
+## Exit codes
+
+Every failure maps to one closed `ProblemKind` exit code (0 is success, 2 also covers CLI usage errors, 101 is panic). `--format json` writes the matching RFC 9457 problem document to stdout.
+
+| Exit | `ProblemKind` | HTTP | Meaning |
+|---|---|---|---|
+| 2 | `invalid-argument` | - | Malformed CLI or request argument. |
+| 3 | `manifest-invalid` | - | Bundle manifest missing or invalid. |
+| 4 | `bundle-tampered` | - | Package files fail `SHA256SUMS` verification. |
+| 5 | `package-checksums-missing` | - | Runtime package lacks `SHA256SUMS`. |
+| 6 | `unknown-document` | - | Requested document type or locale missing. |
+| 7 | `labels-invalid` | - | Label table missing, invalid, or mismatched across locales. |
+| 8 | `font-invalid` | - | Bundle font unreadable or misses a label script. |
+| 9 | `data-invalid` | - | Request data fails document JSON Schema. |
+| 10 | `asset-invalid` | - | Asset missing, oversized, or not JPEG/PNG. |
+| 11 | `issued-at-missing` | - | Missing `issuedAt`, `--issued-at`, or `--now`. |
+| 12 | `compile-failed` | - | Typst compile or PDF export failed. |
+| 13 | `strict-warnings` | - | `--strict` refused render warnings. |
+| 14 | `output-too-large` | - | Rendered PDF exceeded output cap. |
+| 15 | `render-timeout` | - | Document Generation exceeded wall-clock budget. |
+| 16 | `render-panicked` | - | Document Generation worker panicked and was recycled. |
+| 17 | `unauthorized` | 401 | Missing or invalid bearer credential. |
+| 18 | `rate-limited` | 429 | `limits.maximumConcurrentRenders` already in flight (refused, not queued). |
+| 19 | `audit-failed` | - | Audit destination failed (fail-closed). |
+| 20 | `runtime-invalid` | - | Invalid `runtime.yaml` or seal failed to load at startup. |
+| 21 | `internal` | - | Internal invariant broken (never leaks data). |
+| 22 | `body-too-large` | 413 | Request body exceeds ceiling. |
+| 23 | `forbidden` | 403 | Missing `document-generation:render` / `document-generation:seal`, or shared API key on seal route. |
+| 24 | `authentication-unavailable` | 503 | OIDC verifier could not reach a verdict. |
+| 25 | `not-found` | 404 | Unexposed route. |
+| 26 | `signing-unavailable` | 503 | Seal key provider not ready. |
+| 27 | `seal-certificate-invalid` | 503 | Seal certificate outside validity or cannot sign. |
+| 28 | `timestamp-failed` | 502 | TSA returned no usable token (no retry or B-B fallback). |
+| 29 | `document-not-sealable` | 400 | Document type declares no `seal`. |
+| 30 | `seal-client-not-allowed` | 403 | Verified client absent from seal's `allowedClients`. |
+
+{/* Evidence: crates/registry-document-generation/src/problem.rs, ProblemKind, exit_code and http_status,
+    seal_kinds_name_their_status_type_and_exit_code. */}
+
+## Check commands
+
+<ConfigurationFormatChecks product="document-generation" />
+
+## Next
+
+- [Render your first document](../../tutorials/first-document-generation/)
+- [Deploy Registry Document Generation](../../operate/registry-document-generation/)

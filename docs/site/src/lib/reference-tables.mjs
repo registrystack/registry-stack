@@ -4,16 +4,16 @@ import breg from '../data/generated/breg-configuration.json' with { type: 'json'
 import evidence from '../data/generated/evidence-configuration.json' with { type: 'json' };
 import breg_api from '../data/generated/breg-api.json' with { type: 'json' };
 import casework_api from '../data/generated/casework-api.json' with { type: 'json' };
-import scheduling_api from '../data/generated/scheduling-api.json' with { type: 'json' };
-import messaging_api from '../data/generated/messaging-api.json' with { type: 'json' };
+import booking_api from '../data/generated/booking-api.json' with { type: 'json' };
+import notifications_api from '../data/generated/notifications-api.json' with { type: 'json' };
 import breg_events from '../data/generated/breg-events.json' with { type: 'json' };
 import { configurationFormatChecks } from './configuration-format-checks.mjs';
 
 const generated = {
   'breg-api': breg_api,
   'casework-api': casework_api,
-  'scheduling-api': scheduling_api,
-  'messaging-api': messaging_api,
+  'booking-api': booking_api,
+  'notifications-api': notifications_api,
   'breg-events': breg_events,
 };
 

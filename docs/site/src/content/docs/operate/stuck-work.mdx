@@ -21,8 +21,8 @@ If the service refused the request, [diagnose the refusal](../advanced/inspect-a
 | --- | --- | --- |
 | Base Registry Engine (BReg) change | Run `bregctl doctor` and [check the background workers](../breg-monitor/#watch-the-background-workers). | Find the [blocked Proposal](../breg-changes/#recover-a-blocked-proposal), [webhook](../breg-webhooks/#inspect-and-recover-deliveries), [data run](../breg-data/#recover-a-run) or [timer](../breg/#operate-record-timers) before retrying. |
 | Casework review | [Check readiness](../casework/#check-readiness-with-doctor), then check the queue and assigned team. | [Check the result at the producer](../casework/#troubleshooting) if the reviewer finished. There is no manual replay for a failed completion notification. |
-| Messaging delivery | Compare `messagingctl messages show` with the provider's record. | [Settle an unknown send](../messaging/#settle-an-unknown-outcome) only with provider evidence. Marking it `not-sent` queues another send. |
-| Scheduling reminder or hook | Use `schedulingctl intents` and [check delivery metrics](../scheduling/#watch-the-metrics). | There is no manual replay of dead-lettered deliveries. [Check the appointment](../scheduling/#read-the-deployment) before contacting the applicant. |
+| Notifications delivery | Compare `notificationsctl messages show` with the provider's record. | [Settle an unknown send](../notifications/#settle-an-unknown-outcome) only with provider evidence. Marking it `not-sent` queues another send. |
+| Booking reminder or hook | Use `bookingctl intents` and [check delivery metrics](../booking/#watch-the-metrics). | There is no manual replay of dead-lettered deliveries. [Check the appointment](../booking/#read-the-deployment) before contacting the applicant. |
 | Document Store job | Look up the failed verification, erasure or hook delivery with `documentsctl`. | [Replay the job](../documents/#recover-stuck-work) after fixing the cause. You cannot discard an [erasure](../documents/#removal-and-erasure). |
 | Adapter import | Use the source-built `adapter-job status` and `inspect --key` to find the item. | [Resolve held items](../adapter/#resolve-held-job-items) at the destination before a [rescan](../adapter/#rescan-or-run-on-the-interval). |
 
@@ -30,7 +30,7 @@ For services without a queue to clear, check the dependency that failed.
 
 - **Evidence** can be ready while a source is down. [Check the audit trail](../evidence-audit/) for source, signer or issuer failures.
 - **Discovery** serves a fixed index. [Rebuild the package](../../configure/discovery/#maintain-the-index) and [restart the service](../../configure/discovery/#restart-on-the-new-package) to publish a change.
-- **Render** reports signing health in [readiness](../registry-render/#read-readiness). [Renew an expired certificate](../registry-render/#renew-the-certificate) or restore the [audit writer](../registry-render/#keep-the-audit-file) before restarting.
+- **Document Generation** reports signing health in [readiness](../registry-document-generation/#read-readiness). [Renew an expired certificate](../registry-document-generation/#renew-the-certificate) or restore the [audit writer](../registry-document-generation/#keep-the-audit-file) before restarting.
 
 Keep runtime files and database credentials on the service host. Use the operator API where the product provides one.
 
@@ -43,10 +43,10 @@ value-free `request refused` lines per check per minute. Alert on the counter ra
 
 {/* Evidence: crates/registry-bregctl/src/lib.rs;
     crates/registry-evidence/src/observability.rs; crates/registry-evidence-oid4vci/src/observability.rs;
-    crates/registry-casework/src/http.rs; crates/registry-messaging/src/metrics.rs;
-    crates/registry-schedulingctl/src/lib.rs; crates/registry-adapter-job/src/cli.rs;
+    crates/registry-casework/src/http.rs; crates/registry-notifications/src/metrics.rs;
+    crates/registry-bookingctl/src/lib.rs; crates/registry-adapter-job/src/cli.rs;
     crates/registry-documentsctl/src/lib.rs; crates/registry-discovery/src/server.rs;
-    crates/registry-render/src/server.rs. */}
+    crates/registry-document-generation/src/server.rs. */}
 
 ## Scrape metrics from a container
 
@@ -82,9 +82,9 @@ Use the metric names from your service and tune thresholds to your traffic.
 
 | Pattern | Example PromQL | When to use |
 | --- | --- | --- |
-| Unknown outcome or active hold (page) | `messaging_dispatch_jobs{state="unknown"} > 0` | Any state requiring human reconciliation (`unknown`, `breg_proposal_application_blocked_jobs`, `render_audit_write_failures_total`, `adapter_audit_write_failures_total`) |
+| Unknown outcome or active hold (page) | `notifications_dispatch_jobs{state="unknown"} > 0` | Any state requiring human reconciliation (`unknown`, `breg_proposal_application_blocked_jobs`, `render_audit_write_failures_total`, `adapter_audit_write_failures_total`) |
 | Clearable dead-letter or backlog | `breg_hook_deliveries{state="dead-lettered"} > 0` or `documents_verification_jobs{state="dead-lettered"} > 0` | Queues with an operator replay/discard command. Alert clears when the item is handled. For the Document Store, [settle dead letters before you remove a policy](../documents/#settle-dead-letters-before-you-remove-a-policy), or the alert stays |
-| Non-clearable dead-letter (delta) | `max_over_time((casework_completion_deliveries{state="dead-lettered"} - casework_completion_deliveries{state="dead-lettered"} offset 1m)[15m:1m]) > 0` | Queues without a clear command (Casework completions, Scheduling outbox/hooks) so a retained row does not page until retention deletes it |
+| Non-clearable dead-letter (delta) | `max_over_time((casework_completion_deliveries{state="dead-lettered"} - casework_completion_deliveries{state="dead-lettered"} offset 1m)[15m:1m]) > 0` | Queues without a clear command (Casework completions, Booking outbox/hooks) so a retained row does not page until retention deletes it |
 | Standby-aware worker / pass staleness | `min without (instance) (adapter_job_last_successful_pass_age_seconds) > 1800` | Multi-process Adapter jobs where standby replicas age while the lease holder settles passes, for single-queue workers, alert on `*_worker_last_success_age_seconds` and `*_oldest_*_age_seconds` |
 | Missing DB gauges or sample errors | `absent(documents_verification_jobs)` or `increase(breg_metrics_sample_failures_total[15m]) > 0` | Catch unreachable PostgreSQL or timed-out scrapes that omit gauge series (load `adapter-job` rules only where `pass --loop` runs) |
 

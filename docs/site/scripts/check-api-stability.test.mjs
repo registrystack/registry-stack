@@ -35,9 +35,9 @@ function bulletItems(sectionText) {
 }
 
 const GROUPED_EXPERIMENTAL_LABELS = [
-  ['scheduling/', 'Registry Scheduling'],
-  ['messaging/', 'Registry Messaging'],
-  ['render/', 'Registry Render'],
+  ['booking/', 'Registry Booking'],
+  ['notifications/', 'Registry Notifications'],
+  ['document-generation/', 'Registry Document Generation'],
   ['adapter/', 'Registry Adapter'],
   ['flow/', 'Registry Flow'],
   ['breg/odrl-', '`bregctl generate odrl`'],

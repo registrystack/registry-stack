@@ -1,0 +1,416 @@
+---
+title: Deploy and operate Registry Booking
+description: Install the Booking runtime, write its runtime file, activate a package and its records, serve, and change, retain, and upgrade a deployment in command order.
+status: current
+owner: registry-docs
+source_repos:
+  - registry-stack
+last_reviewed: "2026-11-28"
+doc_type: how-to
+persona:
+  - operator
+locale: en
+standards_referenced: []
+---
+
+Take an authored Booking project to a running deployment, then change, retain, and upgrade it.
+Every step runs `bookingctl` or `booking` against one runtime file.
+
+## What you provide
+
+- PostgreSQL 17 or newer, reachable over verified TLS.
+  By default Booking verifies the server certificate chain and host name and refuses `sslmode=verify-ca`.
+  The only production plaintext exception is `database.transport: loopback-plaintext` for PostgreSQL on the same host (Unix socket, numeric loopback, or `localhost` resolving only to loopback).
+  `private-network-plaintext` requires development posture.
+- An OpenID Connect issuer whose access tokens carry the read scope and, for bookings, the
+  [task grant](../../reference/glossary/#task-grant) another system issues.
+- A secret directory meeting the
+  [secret file rule](../../security/hardening-checklist/#secret-files), each file written with `printf '%s'` and no trailing newline.
+- A TLS edge in front of the listener.
+  Booking serves plain HTTP on a private address and refuses a public one.
+
+{/* Evidence: crates/registry-platform-postgres/src/lib.rs parse_runtime_url, postgres_connection;
+    crates/registry-platform-config/src/blocks.rs, DatabaseTransport, check_database_hosts(), DatabaseUrlError;
+    crates/registry-booking/src/store.rs, driver_config, a_loopback_name_reaches_the_pool_as_numeric_loopback_addresses. */}
+
+## Install the runtime
+
+Choose a release that lists both `booking` and `bookingctl` for Linux amd64, Linux arm64,
+and macOS arm64. Published Linux binaries require GNU libc 2.34 or later.
+You need Bash and `shasum` or `sha256sum` (`tar` on macOS, plus curl 7.76 or later when downloading
+without verified local assets).
+
+Choose a [numbered release](https://github.com/registrystack/registry-stack/releases/latest) and [verify its signature and files](https://github.com/registrystack/registry-stack/blob/main/release/VERIFY.md) before installing.
+Run these commands in the verified directory.
+
+```sh
+BOOKING_ASSET_DIR="$PWD" bash booking-install.sh
+export PATH="${BOOKING_INSTALL_DIR:-$HOME/.local/bin}:$PATH"
+booking --version
+bookingctl --version
+```
+
+The installer defaults to `~/.local/bin` (`BOOKING_INSTALL_DIR` overrides), checks `SHA256SUMS`,
+and refuses a `BOOKING_VERSION` that differs from its embedded tag.
+
+If you want checksum checks alone without publisher verification, do not run the verified install.
+Replace `<tag>` with your numbered tag and run this in an empty directory:
+
+```sh
+tag='<tag>'
+curl -fsSLO "https://github.com/registrystack/registry-stack/releases/download/${tag}/booking-install.sh" &&
+  bash booking-install.sh
+export PATH="${BOOKING_INSTALL_DIR:-$HOME/.local/bin}:$PATH"
+booking --version
+bookingctl --version
+```
+
+For a source build, build both binaries from `source_sha` in the release manifest.
+
+{/* Evidence: crates/registry-booking/install.sh, default_version, sha256_file(), asset_name(),
+    and verify_asset(); release/glibc-floor.env, REGISTRY_GLIBC_FLOOR;
+    release/scripts/release_roster.py, additional_platform_builds();
+    release/VERIFY.md, source_sha. */}
+
+The container image `ghcr.io/registrystack/booking:<tag>` (deploy by release-manifest digest, not tag) runs `/usr/local/bin/booking` as UID 65532 against `/etc/registry-booking/runtime.yaml` and includes `bookingctl`.
+For operator commands, override the entrypoint and mount the runtime file, package, and secrets read-only, with the audit directory writable:
+
+```sh
+docker run --rm \
+  --entrypoint /usr/local/bin/bookingctl \
+  -v /etc/registry-booking/runtime.yaml:/etc/registry-booking/runtime.yaml:ro \
+  -v /etc/registry-booking/package:/etc/registry-booking/package:ro \
+  -v /run/secrets/registry-booking:/run/secrets/registry-booking:ro \
+  -v /var/lib/registry-booking:/var/lib/registry-booking:rw \
+  "ghcr.io/registrystack/booking@sha256:<verified-digest>" \
+  apply --runtime-config /etc/registry-booking/runtime.yaml --operator-reference CHG-1234
+```
+
+Only `apply` and `records apply` use the migration credential.
+Mount it for those commands only, never in the serving container.
+
+{/* Evidence: release/docker/Dockerfile.booking; crates/registry-bookingctl/src/activation.rs,
+    module comment and apply_audited(); crates/registry-bookingctl/src/records.rs,
+    connect_migration(). */}
+
+## Declare the deployment posture
+
+Both binaries read `REGISTRY_STACK_POSTURE` or `--posture` (default `production`).
+Keep one posture across the whole deployment, as production peers refuse development responses.
+`plan`, `apply`, `records apply`, and startup refuse a database activated under another posture.
+`status` reports the mismatch.
+To change posture, apply to a fresh database.
+`/ready` returns `status`, `posture`, and `developmentSettings`.
+In development, public and metrics listeners add `Registry-Posture: development`.
+
+{/* Evidence: crates/registry-booking/src/config.rs finish_load;
+    crates/registry-booking/src/http.rs ready, http_edge;
+    crates/registry-booking/src/store/activation.rs posture_mismatch. */}
+
+## Write the runtime file
+
+Copy `runtime.example.yaml` from `bookingctl init` to `/etc/registry-booking/runtime.yaml` and set:
+
+- `package.root`: absolute path to the packaged policy directory.
+  Every path in the file and `--runtime-config` itself must be absolute without symbolic links (relative paths fail with `platform.runtime-config.path`).
+- `identity.databaseId`: permanent name recorded on first `apply` and verified on every later command.
+- `listener`: `bind` plus `tlsTermination: operator-controlled-upstream` behind your TLS edge (`loopback-plaintext` is refused outside loopback).
+- `secretProviders.file.root` and `*Ref` keys: resolved without trailing newlines (a trailing newline in a database URL makes `serve` exit 3 with a database-name error).
+- `database.runtimeUrlRef` and `database.migrationUrlRef`: distinct PostgreSQL roles so serving cannot rewrite the activation ledger, following `database.transport` (`verified-tls` accepts omitted/`require`/`verify-full` and optional `database.caBundleRef`, `loopback-plaintext` accepts omitted/`disable` only and refuses `require`/`verify-full` with `platform.database.sslmode-transport-mismatch` and non-loopback hosts with `platform.database.transport-host-mismatch`).
+- `authentication.oidc.issuers`: `issuer`, `audience`, and explicit `allowedClients`.
+- `taskGrantStatus`: task authorities to query before booking, or `unchecked-final-fifteen-minutes` (accepts grants with at most 15 minutes left without a status call).
+- `audit`: `hashKeyRef` (`openssl rand -hex 32`) plus `path` or `destination: stdout`.
+- `destinations`: verified HTTPS receivers for reminders and hook events beyond loopback.
+
+See [Booking configuration](../../reference/booking-configuration/) for every key and default.
+Check offline (no database or network access):
+
+```sh
+bookingctl check ./booking --runtime-config /etc/registry-booking/runtime.yaml
+```
+
+### Use Keycloak for catalogue reads
+
+Follow the [Keycloak issuer recipe](../advanced/connect-an-oidc-issuer/#keycloak), set `audience` to the Booking API client ID, give the calling service account a role on that client, and attach `booking:read` (or `readsScope`) as a default client scope.
+Call `GET /v1/locations` with a client-credentials token. Expect HTTP 200.
+
+- For `401 authentication.refused`, check the issuer, token type, expiry and audience.
+- For `403 profile.not-authorized`, check `allowedClients`, actor kind and read scope. A partial or expired task grant also blocks reads.
+- For `403 operation.not-authorized` when booking, check the [task grant](../../reference/booking-task-grants/) for the requested service, location and action.
+
+{/* Evidence: products/platform/journeys/own-provider.sh, write_keycloak_recipe,
+    keycloak_default_scope, step_token, call_request;
+    products/platform/journeys/keycloak/realm.json, booking-booking-agent;
+    crates/registry-booking/src/auth.rs; crates/registry-booking/src/http.rs,
+    create_hold; crates/registry-booking/src/service.rs, require_permission();
+    crates/registry-booking/tests/postgres_commitments.rs, admission_class_refusals_answer_403_without_bearer_challenge;
+    products/booking/generated/registry-booking.openapi.json. */}
+
+## Package and provision PostgreSQL
+
+Package the policy into a fresh directory (`--output` refuses an existing one) and optionally pin `package.expectedDigest` to the returned `packageDigest`:
+
+```sh
+bookingctl package ./booking --output /etc/registry-booking/package
+```
+
+With both database URLs in their secret files, provision PostgreSQL once using an administrator role with `CREATEROLE` and `CREATEDB` (superuser is not required):
+
+```sh
+bookingctl provision --runtime-config /etc/registry-booking/runtime.yaml --admin-url-file admin-url
+```
+
+Use `--admin-url-env NAME` to supply the administrator URL by environment variable instead.
+The administrator URL must match the product host and port (`platform.provision.target-mismatch` otherwise), connect to a maintenance database such as `postgres` rather than the product database (`platform.provision.target-invalid` otherwise), and follow `database.transport` (use `--print-sql` for `private-network-plaintext` or when a DBA must run SQL manually).
+`provision` is idempotent, never prints credentials, creates both `LOGIN`-only roles and the database (revoking `PUBLIC` access and `CREATE` on `public`, granting `CONNECT` to both roles, `USAGE`/`CREATE` on `public` to migration, and `USAGE` on `public` to runtime), and refuses an existing role whose password differs.
+`--print-sql` writes the reviewable `psql` script with interactive `\password` prompts instead of passwords.
+`apply` grants table, sequence, and read-only ledger access to the runtime role on every run, while re-running `provision` restores `USAGE` on `public`.
+
+{/* Evidence: crates/registry-bookingctl/src/provision.rs;
+    crates/registry-platform-provision/src/admin.rs, admin_config_with_resolver(), AdminConfigError;
+    crates/registry-booking/migrations/0200_scheduling.sql;
+    crates/registry-bookingctl/src/activation.rs, RoleMode;
+    products/booking/examples/standalone-exact-time/runtime.example.yaml, database. */}
+
+## Plan, apply, and load environment records
+
+`plan` reads with the runtime credential and writes nothing.
+`apply` uses the migration credential to migrate the schema, publish the policy, grant runtime access, and record the activation in one transaction.
+Use a [ticket ID](../breg/#operator-references-across-breg-commands) for the optional `--operator-reference`.
+If you add `--backup`, give only a snapshot ID without personal data. The ledger and status history store it in clear text.
+
+```sh
+bookingctl plan --runtime-config /etc/registry-booking/runtime.yaml
+bookingctl apply --runtime-config /etc/registry-booking/runtime.yaml \
+  --operator-reference CHG-1234
+```
+
+Callers pass the published `policyRevision` on each booking.
+Running `apply` again with the active package is safe. If the database is already at the target, `apply` writes no activation, reports `change: none` with exit code `0`, and names the active activation.
+In a script, read `change` to tell the two apart: a recorded activation says `activate`.
+Then restart Booking unless you know that it was restarted after that activation finished. `apply` cannot see which package the running service loaded.
+`apply` compares the recorded schema version, not the tables, and it does not recognise a copied or restored database.
+If `bookingctl status` reports `bookingctl.activation.ledger-unreadable`, run `bookingctl apply --runtime-config FILE` with the migration credential to restore grants.
+Run `bookingctl status --runtime-config FILE` again and confirm the active package.
+
+{/* Evidence: crates/registry-booking/src/store/activation.rs, activate, already_active, grant_runtime_role,
+    crates/registry-bookingctl/tests/activation_postgres.rs, repeating_the_active_package_reports_unchanged_and_writes_no_ledger_row,
+    crates/registry-bookingctl/src/activation.rs, LedgerUnreadable. */}
+
+Invalid IDs cause exit `2` before Booking reads the runtime file.
+Keep the original ID in your change record.
+The activation ledger and the `booking-activation-audit/v1` request and response entries record a keyed hash specific to this activation, or `null` if you omit the ID.
+Read `operatorReferenceHash` and `backupReferences` in `bookingctl status` under `history` (human or JSON output).
+`apply` omits both.
+
+Each `--backup` value can contain 1 to 256 bytes including spaces, with no control characters.
+Supply up to 16. The audit records only `backupReferenceCount`.
+
+{/* Evidence: crates/registry-platform-audit/src/operator_reason.rs, OPERATOR_REFERENCE_PATTERN,
+    MAXIMUM_OPERATOR_REFERENCE_CHARS, and OperatorReference::parse;
+    crates/registry-bookingctl/src/activation.rs, parse_operator_reference(),
+    parse_backup_reference(), OPERATOR_REFERENCE_CLASS, MAX_OPERATOR_TEXT_BYTES,
+    MAX_BACKUP_REFERENCES, apply_audited(), status(), activation_json(),
+    operator_text_is_bounded_and_printable, and
+    apply_refuses_invalid_operator_reference_before_loading_config;
+    crates/registry-bookingctl/src/lib.rs, ApplyArgs, USAGE_EXIT, render_human(),
+    a_usage_error_never_repeats_a_rejected_argument_value, and
+    a_validator_reason_survives_as_the_usage_message;
+    crates/registry-booking/src/audit.rs, ACTIVATION_AUDIT_SCHEMA;
+    crates/registry-booking/migrations/0200_scheduling.sql, scheduling_activations,
+    operator_reference_hash, and backup_references;
+    crates/registry-bookingctl/tests/activation_postgres.rs,
+    apply_records_one_row_per_activation_and_a_previous_package_is_a_new_row. */}
+
+Resolve any `duplicateKey` diagnostic in the offering and identity configuration before retrying commitments under the [task-grant contract](../../reference/booking-task-grants/).
+
+Supply lives in PostgreSQL, separate from the policy package.
+
+:::danger[Check the complete set before replacing supply]
+`records apply` replaces all environment records.
+Compare `records.yaml` with the current supply before you run it.
+Any location, pool, member, window or closure you leave out will be deleted if the command succeeds.
+:::
+
+```sh
+bookingctl records apply --runtime-config /etc/registry-booking/runtime.yaml \
+  /etc/registry-booking/records.yaml
+```
+
+Booking refuses to move, remove or shrink a window below its live holds and appointments.
+If it reports a deficit, correct the named window before trying again.
+
+On a reapply, unchanged windows at their recorded `revision` keep their physical resource allocations ahead of new or revised windows regardless of list order.
+Removed and revised windows release prior allocations first, then new and revised windows reserve `resources` in authored `windows` order.
+To recompute a window's allocation, advance its `revision` and order overlapping windows as intended, inspecting order offline with `bookingctl explain PROJECT`.
+
+{/* Evidence: crates/registry-bookingctl/src/project.rs, explain();
+    crates/registry-booking/src/store.rs, replace_facts_in_transaction, replace_window_resource_claims, StoreError::WindowRevision;
+    crates/registry-booking/tests/postgres_commitments/multi_window.rs, mixed_reapply_retains_unchanged_allocation_and_orders_revised_windows. */}
+
+### Change a hook destination
+
+A captured hook event is only ever sent to the recipient it was captured for. If you change a destination's URL, key reference, transport or ranges under the same ID, or remove it, events already captured for it are blocked. They stay pending, spend no attempt and are sent nowhere. Other events continue, and `apply` and startup are not refused.
+Before you remove a destination, change or remove the hook that names it in the package. Booking does not start while a hook names a destination that the runtime file lacks.
+
+Run `plan` first. It reports `"retainedHookBindings": "blocked"` and lists each group in `blockedHookDeliveries` with its reason, destination, hook and counts. `apply` returns the same list, and startup logs it as `hooks.delivery.retained_blocked`.
+To deliver those events, bind the new recipient under a new ID and keep the old entry until its deliveries finish. If you already changed it, restore the old entry and restart. Otherwise the events expire after `retention.hookPayloadRetentionDays`.
+
+{/* Evidence: crates/registry-bookingctl/src/activation.rs, blocked_json;
+    crates/registry-booking/src/hooks.rs, DestinationInventoryMismatch;
+    crates/registry-platform-hooks/src/delivery/binding.rs, BlockedDeliveries;
+    crates/registry-bookingctl/tests/activation_postgres.rs,
+    activation_reports_retained_hook_deliveries_a_changed_destination_blocks. */}
+
+### Publish resource availability and absences
+
+Pool members may carry dated `availability` with `openings` and `closures` (up to 256 half-open RFC 3339 `{start, end}` intervals per list, each positive and at most 3,650 days, with local calendars resolved at source).
+Omitted `openings` add no constraint, `openings: []` publishes no supply, closures win, and supply must cover the full occupied interval including setup and cleanup.
+
+Absences, removed resources, and stock reductions block new admissions, reschedules into the gap, and confirmation of affected holds, without cancelling or reassigning existing bookings.
+A location closure also blocks confirmation of the holds it covers, with `location.closed`.
+Run `records apply --format json` to read `resourceImpacts` (up to 256 affected live allocations plus exact total, without owner identity or absence reason), then use scoped appointment reads to arrange authorised reschedules or cancellations.
+Availability cursors last at most 15 minutes, and callers deduplicate overlapping entries by start time.
+
+{/* Evidence: crates/registry-bookingctl/src/records.rs resource_impacts;
+    crates/registry-booking-core/src/resource_availability.rs ResourceAvailability;
+    crates/registry-booking/tests/postgres_commitments/hold_publication.rs,
+    a_window_hold_is_not_confirmed_into_a_day_the_records_closed. */}
+
+## Serve
+
+```sh
+booking --runtime-config /etc/registry-booking/runtime.yaml serve
+curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8105/ready
+```
+
+Startup verifies the package against the activation record and refuses pending schema migrations, an unapplied package, or a mismatched `databaseId`.
+`/ready` returns `200` when PostgreSQL, schema version, and the audit destination are healthy, and unavailable otherwise because no booking proceeds without audit.
+
+On SIGTERM or Ctrl-C, `booking serve` accepts no new request, finishes the ones it is answering, and exits `0`.
+After 30 seconds it exits `1` with the remaining requests unanswered.
+Give your container or service manager a stop timeout above 30 seconds, because the defaults of Docker (10 seconds) and Kubernetes (30 seconds) are too short.
+
+## Read the deployment
+
+Inspect activations and undelivered reminder intents:
+
+```sh
+bookingctl status --runtime-config /etc/registry-booking/runtime.yaml
+bookingctl intents --runtime-config /etc/registry-booking/runtime.yaml
+```
+
+`intents` lists due intents with no configured reminder destination plus refused, exhausted, or unrenderable intents (dropped reminders for cancelled or moved appointments are omitted).
+
+## Recover outbound deliveries
+
+Acknowledge observer hooks and reminders only after durable acceptance, as Booking can treat a `2xx` empty body as final delivery.
+Use `https://` with `transport: verified-tls` (omitting `allowedPrivateCidrs`) for authenticated delivery status.
+Before using private HTTP, review [observer trust requirements](../../security/booking/#deployment-posture) and [hook destination settings](../../reference/booking-configuration/#hook-destinations) (`platform.posture.destination-private-plaintext` flags private HTTP in production).
+
+Production enforces the [shared peer policy](../deployment-posture/) on observer hooks, reminders, and delivery intents: development receivers cause `destination-policy-refused` in observer audit and `delivery_failed` retries for reminders and intents.
+Fix the receiver before retry attempts exhaust, deduplicating by event ID.
+Observer hooks and reminder intents have no operator replay.
+
+{/* Evidence: crates/registry-booking/src/config.rs
+    signed_observer_private_transport_is_admitted_with_an_explicit_range,
+    signed_observer_admission_reports_shared_refusals_before_key_lookup;
+    crates/registry-platform-hooks/src/delivery/destination.rs send_delivery;
+    crates/registry-platform-hooks/src/delivery/service.rs accept_handler_answer;
+    crates/registry-booking/tests/postgres_commitments.rs,
+    observer_hook_response_posture_is_enforced_by_the_activated_worker,
+    configured_reminder_worker_retries_a_development_response,
+    a_signed_reminder_uses_the_standard_webhooks_delivery_contract. */}
+
+## Watch the metrics
+
+Configure `metricsListener` on a loopback or private socket distinct from `listener` (or `metricsListener.networkExposure: container-private` for `0.0.0.0`, see [Scrape metrics from a container](../stuck-work/#scrape-metrics-from-a-container)) to expose Prometheus text at `GET /metrics`.
+The public listener never serves `/metrics`.
+
+| Series | Labels | Meaning |
+| --- | --- | --- |
+| `booking_http_requests_total` | `route`, `method`, `status`: `1xx`, `2xx`, `3xx`, `4xx`, `5xx`, `other` | Answered HTTP requests by route template and status class |
+| `booking_outbox_items` | `state`: `pending`, `leased`, `delivered`, `dead-lettered`, `expired`, `unknown`, `cancelled` | Reminder and notice intents by stored state, read at each scrape |
+| `booking_outbox_oldest_pending_age_seconds` | none | Seconds the oldest overdue pending intent has been eligible (excludes retry back-off), or `0` |
+| `booking_hook_deliveries` | `state`: `pending`, `leased`, `delivered`, `dead-lettered`, `expired` | Observer-hook deliveries by stored state, read at each scrape |
+| `booking_hook_oldest_pending_age_seconds` | none | Seconds since the oldest pending hook event was captured, or `0` |
+| `booking_worker_last_success_age_seconds` | `worker`: `hold-expiry`, `retention` | Seconds since the worker last completed a pass (from process start until first success) |
+| `booking_sending_held` | none | `1` when this process was started without sending, else `0`. The `retention` age then grows, because retention waits |
+| `booking_metrics_sample_failures_total` | `queue`: `outbox`, `hook-deliveries` | Scrapes where reading that queue failed |
+| `booking_request_refusals_total` | `check`: closed set of 45 failed checks, all published at zero | Refused requests by failed check (also logs up to 5 `request refused` lines per check per minute with `failed_check` and `suppressed`, never tokens or identifiers) |
+
+Alert on `dead-lettered` counts, growing oldest-pending ages, and `absent(booking_outbox_items)`.
+Both database queue reads run in read-only transactions sharing one 5-second scrape deadline (each with remaining statement timeout, a late read fails with `no-time-left`).
+A failed read logs its error class (`sqlstate-<code>`, `connection-closed`, `query`, `timeout`, `no-time-left`, or `pool`), increments `booking_metrics_sample_failures_total`, and omits that queue's series rather than reporting zero.
+Hold expiry runs every 2 seconds and retention about every 60 seconds (succeeding only when all erase passes finish).
+Counters and worker ages are per process, while queue gauges reflect the shared database.
+
+{/* Evidence: crates/registry-booking/src/metrics.rs, Metrics, Worker and render;
+    crates/registry-booking/src/store.rs, outbox_depth and hook_delivery_depth;
+    crates/registry-booking/src/runtime.rs, WORKER_INTERVAL and RETENTION_TICKS;
+    crates/registry-booking/tests/postgres_commitments.rs, queue_depth. */}
+
+## Change the policy
+
+Run `bookingctl test`, package into a new directory, update `package.root`, then `plan` and `apply`.
+The new activation advances `policyRevision` (callers on the old revision receive `policy.changed` and re-read).
+An offering with live holds or appointments must keep its service, location, mode, and pool or window (`bookingctl.activation.policy-in-use` otherwise).
+Earlier packages can be reapplied as a new activation.
+
+A live hold can still be confirmed if you did not change any offering it uses and the held time is still open.
+A new `label` or `because` on the offering counts as a change.
+If the offering changed, the caller receives `policy.changed`. The hold keeps its place until the caller releases it or it expires. The caller can release it and hold again.
+
+Restart every Booking process after `apply`.
+A process that still serves the earlier policy confirms no hold. It answers `503 service.unavailable`, and the same request with the same `Idempotency-Key` works after the restart.
+
+If you lost the answer to an earlier confirmation, check whether Booking booked the appointment before starting again.
+An expired grant prevents another attempt but tells you nothing about the first one.
+Release an unused hold or wait for it to expire before making a new one.
+
+{/* Evidence: crates/registry-booking/tests/postgres_commitments.rs a_booking_stays_observable_by_reference_after_its_grant_expires. */}
+
+{/* Evidence: crates/registry-booking/src/store.rs, check_held_offerings, CommitError::PolicyStale;
+    crates/registry-booking/tests/postgres_commitments/hold_publication.rs,
+    a_hold_confirms_after_another_offering_changes,
+    a_hold_whose_offering_changed_is_refused_and_stays_live,
+    a_confirm_that_waited_for_a_publication_books_nothing_and_its_key_still_works. */}
+
+## Retention
+
+The built-in retention sweep enforces three keys under `retention` (each defaults to 7 days, a placeholder rather than a recommendation):
+
+- `receiptRetentionDays`: idempotency receipt lifetime (retries after expiry fail with `idempotency.expired`).
+- `claimOwnerRetentionDays`: how long the caller's issuer and subject remain on an ended appointment or lapsed hold.
+- `hookPayloadRetentionDays`: how long hook event payloads stay stored for retries and dead-letter inspection.
+
+`audit.retentionDays` (required for `destination: file`, 1 to 36,500) removes rotated audit files.
+
+:::danger
+Once `claimOwnerRetentionDays` passes, the appointment no longer belongs to anyone: its former owner can no longer read, list, or recover it, and no receipt for it can be replayed.
+Set the key to the period callers need to look up a booking again.
+:::
+
+## Upgrade
+
+Before 1.0, upgrade one release at a time. Install the next release and run `plan` to check pending changes.
+If a change is pending, take a backup and run `apply --backup` with its reference before restarting `serve`.
+A runtime refuses to start against an older schema.
+
+:::danger
+A schema migration cannot be undone by applying an earlier package.
+Restore the backup named in `--backup` instead.
+A release starting a fresh baseline states so in its notes and requires a new, empty database without carrying over the old ledger.
+:::
+
+## Next
+
+- [Registry Booking overview](../../start/booking/)
+- [Registry Booking API](../../reference/apis/registry-booking/)
+
+{/* Evidence: crates/registry-bookingctl/src/{activation,records,intents}.rs;
+    crates/registry-booking/src/store/activation.rs, publication and PolicyInUse;
+    crates/registry-booking/src/runtime.rs, startup ready() and check_active_package(), workers
+    and retention; crates/registry-booking/src/http.rs, ready();
+    crates/registry-bookingctl/src/project.rs, package(); crates/registry-platform-config/src/loader.rs,
+    validate_absolute_lexical_path(); crates/registry-booking/src/config.rs. */}

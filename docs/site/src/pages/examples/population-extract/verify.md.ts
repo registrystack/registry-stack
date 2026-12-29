@@ -11,7 +11,7 @@ export async function GET() {
   );
   const body = [
     'Scan the QR or enter the printed reference on the [verification page](./verify/).',
-    'Select a PDF there to compare its SHA-256 on your device. To check the digital signature, use the [Render signing guide](../../operate/registry-render/#create-a-test-signed-pdf).',
+    'Select a PDF there to compare its SHA-256 on your device. To check the digital signature, use the [Document Generation signing guide](../../operate/registry-document-generation/#create-a-test-signed-pdf).',
     '## Published fictional extracts',
     links.join('\n'),
   ].join('\n\n');

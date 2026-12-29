@@ -1,0 +1,497 @@
+---
+title: Deploy Registry Document Generation
+description: Install Registry Document Generation, write and check its runtime configuration, start serve mode behind your TLS proxy, answer callers, and keep its audit file.
+status: current
+owner: registry-docs
+source_repos:
+  - registry-stack
+last_reviewed: "2026-11-27"
+doc_type: how-to
+locale: en
+standards_referenced: [pades, rfc-3161]
+---
+
+import ConfigurationFormatChecks from '../../../components/ConfigurationFormatChecks.astro';
+
+Serve a packaged Registry Document Generation bundle behind your TLS proxy under OIDC authentication, with an
+audit journal shipped to append-only storage. Registry Document Generation is pre-1.0 and
+[experimental](../../reference/api-stability/#experimental-surfaces). Build a package first in
+[Render your first document](../../tutorials/first-document-generation/).
+
+{/* Evidence: release/scripts/release_roster.py, DOCUMENT_GENERATION_FIRST_RELEASE and document_generation_in_release. */}
+
+## What you provide
+
+- A read-only package directory. `serve` verifies it at startup and inside each render worker,
+  refusing any file modified after startup.
+- An OIDC issuer and explicit `allowedClients` list (production requires OIDC).
+- A writable audit directory (not group- or world-writable) or a collector on `stdout`.
+- A TLS-terminating proxy in front of the plain-HTTP listener (binds loopback, private, or
+  link-local only, ignores forwarded headers).
+- A host for `serve` and its supervised render workers (killed on timeout and address-space capped
+  on Linux).
+
+{/* Evidence: crates/registry-document-generation/src/runtime.rs; crates/registry-document-generation/src/server.rs;
+    crates/registry-document-generation/src/worker.rs; crates/registry-document-generation/tests/serve.rs;
+    crates/registry-document-generation/src/audit.rs. */}
+
+## Install the binary
+
+Choose a release that lists `registry-document-generation` for Linux amd64, Linux arm64, and macOS arm64. Choose a
+[numbered release](https://github.com/registrystack/registry-stack/releases/latest) and [verify its signature and files](https://github.com/registrystack/registry-stack/blob/main/release/VERIFY.md).
+Keep the previous binary for rollback. For Linux amd64, run the following in the verified directory.
+
+```sh
+tag="${TAG:?set TAG to a published tag that includes Registry Document Generation}"
+mkdir -p ~/.local/bin
+install -m 0755 "registry-document-generation-${tag}-linux-amd64" ~/.local/bin/registry-document-generation
+export PATH="$HOME/.local/bin:$PATH"
+registry-document-generation --version
+```
+
+Record the `--version` output (`registry-document-generation <version> (typst 0.15.1)`): every audit entry
+carries it, and a PDF's byte provenance is this binary plus the package digest. When building from
+source, always pass `--locked` to preserve the byte contract.
+
+Releases also publish `ghcr.io/registrystack/registry-document-generation:<tag>` (Distroless UID 65532, runs
+`registry-document-generation serve --runtime-config /etc/registry-document-generation/runtime.yaml`). Deploy by verified
+digest, mount the runtime file and package read-only, own the audit directory as UID 65532 mode
+`0700`, and bind `listener.bind` to the container's private address (`0.0.0.0` is refused).
+
+{/* Evidence: release/scripts/build-release-binaries.sh;
+    release/docker/Dockerfile.registry-document-generation; crates/registry-document-generation/src/lib.rs. */}
+
+## Write and check the runtime configuration
+
+Write one strict YAML file (unknown keys are refused, see the
+[configuration reference](../../reference/document-generation-configuration/) for every key):
+
+```yaml
+apiVersion: id.registrystack.org/formats/document-generation/runtime/v1alpha1
+kind: DocumentGenerationRuntimeConfig
+listener:
+  bind: 127.0.0.1:8080
+  shutdownGraceMilliseconds: 30000
+package:
+  root: /var/lib/registry-document-generation/package
+  expectedDigest: sha256:<package-digest>
+authentication:
+  oidc:
+    issuers:
+      main:
+        issuer: https://issuer.example.invalid
+        audience: urn:example:document-generation
+        allowedClients: [portal]
+limits:
+  renderTimeoutSeconds: 20
+  maximumConcurrentRenders: 4
+audit:
+  path: /var/lib/registry-document-generation/audit/document-generation.jsonl
+  retentionDays: 90
+```
+
+Key rules beyond the schema tables:
+
+- `package.root` (no `.` or `..`), `audit.path`, and `secretProviders.file.root` must be absolute.
+  `secret:file/` files must satisfy the
+  [secret file rule](../../security/hardening-checklist/#secret-files) (`0400`/`0600`, single link,
+  owned by the serving user). `secret:env/` requires declaring `secretProviders.environment: {}`.
+- `${VAR}`, `${VAR:-default}`, and `${VAR:?message}` work in string fields except `apiKeyRef` and
+  `secretProviders`.
+- `audit.destination: stdout` takes no `path`.
+- Align your supervisor stop timeout with `shutdownGraceMilliseconds` (and seal
+  `attemptTimeoutMilliseconds`). Startup fails if `SIGTERM`/`Ctrl-C` handlers cannot be installed.
+
+Check offline before deploying (add `--environment` to evaluate `${VAR}`, `--bundle` to test
+another package, and `--require-audit-under <dir>` in container preflights):
+
+```sh
+registry-document-generation check --runtime-config /etc/registry-document-generation/runtime.yaml
+```
+
+Start serving (`runtime-invalid` exits 20), then verify `/health`, `/ready` (checks audit writer
+and OIDC key source), or `registry-document-generation healthcheck`:
+
+```sh
+registry-document-generation serve --runtime-config /etc/registry-document-generation/runtime.yaml
+curl -s http://127.0.0.1:8080/health
+curl -s http://127.0.0.1:8080/ready
+registry-document-generation healthcheck --runtime-config /etc/registry-document-generation/runtime.yaml
+```
+
+Give each replica its own audit file path: a second process on the same path fails startup on the
+single-writer lock (`*.lock`).
+
+{/* Evidence: crates/registry-document-generation/src/runtime.rs; crates/registry-document-generation/src/check.rs;
+    crates/registry-document-generation/src/server.rs; crates/registry-platform-audit/src/writer.rs. */}
+
+## Answer callers and authenticate with OIDC
+
+Callers `POST` JSON with a `Content-Length` header (chunked bodies are refused with
+`invalid-argument`) and a bearer token carrying `document-generation:render` (or `document-generation:seal` for sealing,
+unrelated task-grant claims confer no Document Generation authority):
+
+```sh
+curl -s -X POST http://127.0.0.1:8080/v1/render/<document-type> \
+  -H @auth.header -H "Content-Type: application/json" \
+  -d '{"issuedAt":"<issuance-time>","data":<document-data>}' \
+  -o document.pdf -D headers.txt
+```
+
+PDF answers include `x-registry-pdf-digest`, `x-registry-data-digest`, `x-registry-warning-count`,
+and `x-registry-document-version`. `Accept: application/json` returns `pdfDigest`, `dataDigest`,
+`documentVersion`, `warnings`, and `pdfBase64`. Document Generation takes no `Idempotency-Key`: rendering is
+deterministic, and clients do not auto-retry on transport uncertainty. A repeated seal request gives
+another valid file with its own signing time, so keep the first one you receive. Validate payloads
+offline with `registry-document-generation validate --bundle <package> --type <document-type> --data <file>`.
+Problems follow RFC 9457 with `Cache-Control: no-store`: `data-invalid`/`unknown-document` (400),
+`unauthorized` (401), forbidden scope (403), `body-too-large` (413), `render-timeout` (504), and
+`audit-failed` or missing OIDC keys (503). Audit `caller` stores a per-token fingerprint with no
+raw tokens or claims.
+
+To migrate from `authentication.apiKeyRef` (development loopback only with `--posture development`)
+to production OIDC: register a Document Generation audience with `document-generation:render`, replace `apiKeyRef` with
+`authentication.oidc` and explicit `allowedClients`, switch callers to bearer access tokens,
+restart, and retire the shared key.
+
+{/* Evidence: crates/registry-document-generation/src/server.rs; crates/registry-document-generation/src/problem.rs;
+    crates/registry-document-generation/src/openapi.rs; crates/registry-document-generation/src/auth.rs;
+    crates/registry-document-generation/tests/serve.rs. */}
+
+### Diagnose a Session call
+
+The [optional verifier](../../reference/document-generation-configuration/#verify-session-call-context) checks
+Session's signed `Txn-Token` after Document Generation admits the bearer. For `400 call-context.invalid`, look up
+the reason in the `request refused` log by the response's trace ID. Check for duplicate `Txn-Token`
+headers, then the mounted keys and `trustDomain`. The context must match the exact bearer and the
+audience configured on the issuer entry that verified it. Check both clocks and the signed lifetime
+of 1 to 60 seconds. The fixed 30-second tolerance applies only to expiry, a future issue time, and an
+optional not-before time.
+
+Document Generation cannot act for a party. Either [party header](../../security/document-generation/#authentication-and-refusal-recording)
+can trigger `403 acting-for.unsupported`, and a verified context naming a party without either
+header gives `400 call-context.invalid`. For both refusals, the audit entry carries the shared code
+in `record.reason` and the Document Generation title in `record.problem`.
+
+{/* Evidence: crates/registry-document-generation/src/server.rs, require_bearer, record_refusals, problem_answer;
+    products/document-generation/generated/registry-document-generation.openapi.json, crates/registry-document-generation/src/audit.rs, DocumentGenerationAuditEvent::refused;
+    crates/registry-platform-oidc/src/call_context.rs, MAX_CALL_CONTEXT_LIFETIME_SECS, CALL_CONTEXT_CLOCK_LEEWAY_SECS;
+    crates/registry-platform-oidc/src/call_context/verification.rs, verify_optional_header, verify_token_at;
+    crates/registry-platform-oidc/src/call_context/validation.rs, validate_lifetime, validate_at. */}
+
+## Seal documents
+
+With a `signing` block configured, `POST /v1/seal/<document-type>` renders and applies an
+invisible PAdES B-B or B-T signature to bytes Document Generation generated in the same request (never caller-supplied bytes).
+Qualified [electronic seal](../../reference/glossary/#electronic-seal) status depends on your
+certificate, issuer, and key custody.
+
+### Enable a seal
+
+Production sealing requires OIDC, a PEM certificate chain (leaf first), and a non-exportable,
+non-derived `ecdsa-p256` key (plaintext backups disabled) in Vault or OpenBao Transit reached over
+a local Unix socket proxy configured as in
+[Configure Transit signing](../../tutorials/move-evidence-to-production-signing/#create-the-transit-key-and-its-policy)
+with `use_auto_auth_token = "force"`, `socket_mode = "0660"`, `socket_group` set to Document Generation's
+group, `require_request_header = true`, and `num_retries = -1` (verify `srw-rw----` with `ls -l`
+before starting `serve`).
+
+Generate a CSR without the key leaving Transit (`registry-document-generation keygen --csr <file> --common-name
+<name> --transit-unix-socket-path <sock> --transit-mount <mount> --transit-key-name <key>
+--transit-key-version <ver>`), add `seal: ministry` to the document type in `document-generation.yaml`, and
+bind it in `runtime.yaml`:
+
+{/* Evidence: crates/registry-document-generation/src/runtime.rs,
+    the_documented_production_seal_loads, loads this block as written. */}
+
+```yaml
+authentication:
+  oidc:
+    issuers:
+      main:
+        issuer: https://issuer.example.invalid
+        audience: urn:example:document-generation
+        allowedClients: [portal, records-service]
+assuranceProfile: production
+signing:
+  seals:
+    ministry:
+      signer:
+        type: transit
+        unixSocketPath: /run/registry-document-generation/transit.sock
+        mount: transit
+        keyName: render-seal
+        keyVersion: 1
+        attemptTimeoutMilliseconds: 2000
+      certificateChainFile: /etc/registry-document-generation/seal/chain.pem
+      timestampAuthority:
+        url: https://tsa.example.invalid/tsr
+        attemptTimeoutMilliseconds: 10000
+      allowedClients: [records-service]
+```
+
+Key seal rules:
+
+- `assuranceProfile` is required when `signing` is declared: `production` requires `transit`
+  (refuses key files with `document-generation.runtime.signer-assurance-mismatch`). `local` requires
+  `local-jwk` in development.
+- `allowedClients` on each seal is required, never accepts `unrestricted` or wildcards, must match
+  admitted issuer clients, and callers must carry `document-generation:seal` (`document-generation:render` does not imply it).
+- Declare either `timestampAuthority` (PAdES B-T, set `caBundleRef` for a private TSA root, TSA
+  failures return `502 timestamp-failed` without falling back) or
+  `withoutTimestamp: seal-stops-validating-when-certificate-expires` (PAdES B-B).
+- Concurrent seals are capped by `limits.maximumConcurrentRenders` separately from render slots
+  (overflow returns `429 rate-limited`).
+- `check --bundle <pkg> --runtime-config runtime.yaml --environment` validates the chain and warns
+  within 30 days of expiry or missing document-signing EKU (`document-generation.runtime.seal-certificate-purpose`).
+  `serve` tests Transit key metadata and performs one startup signature check (exits 20 on
+  failure). Production refuses a package naming seals when `signing` is omitted.
+- Sealed responses return `X-Registry-Document-Digest`, `X-Registry-Signed-File-Digest`,
+  `X-Registry-Seal-Id`, `X-Registry-Seal-Level`, `X-Registry-Certificate-Digest`,
+  `X-Registry-Package-Digest`, and `X-Registry-Timestamped-At` (B-T). See the
+  [seal configuration reference](../../reference/document-generation-configuration/#seal-documents).
+
+To verify a delivered PDF offline against its delivery record and your institution's `seal-root.pem`
+(confirming leaf `certificateDigest` for shared CAs, and requiring `B-T` when timestamped):
+
+```bash
+printf '%s  %s\n' "${SIGNED_FILE_DIGEST#sha256:}" signed.pdf | sha256sum --check --strict
+uv run --script products/document-generation/scripts/validate-seal.py \
+  --pdf signed.pdf --trust-root seal-root.pem --document-digest "$DOCUMENT_DIGEST"
+```
+
+If signing externally instead, save incrementally so the signed file begins with Document Generation's exact
+bytes (`head -c "$(wc -c < render.pdf)" signed.pdf | cmp - render.pdf`).
+
+{/* Evidence: crates/registry-document-generation/src/server.rs, respond_sealed;
+    crates/registry-document-generation/src/seal.rs; crates/registry-document-generation/src/pdf_signature.rs;
+    products/document-generation/scripts/validate-seal.py; products/document-generation/scripts/test_signed_delivery.py. */}
+
+### Use a test seal in development
+
+For development sealing, set `assuranceProfile: local`, run `check` and `serve` with
+`--posture development` (production peers refuse development responses), and use
+`signer.type: local-jwk` with `privateKeyRef` under `secret:file/` (env refs refused with
+`document-generation.runtime.seal-key-requires-file-provider`). Test seals mark outputs everywhere:
+`signing.testOnly: true` in the template payload, `X-Registry-Seal-Test-Only: true`,
+`Registry-Posture: development`, `/ready` (`document-generation.posture.local-assurance`), audit entries, and
+signed PDF `/Reason (Registry Stack test seal: not an official document)`. Never copy a test seal
+runtime into production.
+
+### Create a test-signed PDF
+
+To generate a standalone signed specimen and paired temporary `test-root.pem` for reviewers, first
+prepare the bundle. After `registry-document-generation init ./letter`, add `seal: registry-office` to the
+`letter` entry in `letter/document-generation.yaml`. Use a fresh output directory for each specimen so
+`document.pdf` stays paired with its temporary `test-root.pem`:
+
+```bash
+registry-document-generation test-seal --posture development --bundle ./letter --type letter \
+  --data ./letter/fixtures/data.json --output ./letter-specimen
+```
+
+Open `letter-specimen/document.pdf` and review the test notice. The test seal uses PAdES B-B
+without a trusted timestamp and validates during the certificate's 90-day lifetime.
+
+Validate the specimen only against its paired `test-root.pem` rather than adding that root to a
+shared trust store. Run the offline validator from a Registry Stack source checkout:
+
+```bash
+uv run --script products/document-generation/scripts/validate-seal.py \
+  --pdf ./letter-specimen/document.pdf --trust-root ./letter-specimen/test-root.pem
+```
+
+To try a published sample, open the [fictional Population extract](../../examples/population-extract/issued/TEST-DBCF-00BC-A93D-ABB7-3A99/document.pdf)
+and check its reference on the [verification page](../../examples/population-extract/verify/).
+Pass its [public test certificate](../../examples/population-extract/issued/TEST-DBCF-00BC-A93D-ABB7-3A99/test-root.pem)
+to `validate-seal.py` to check the signature. Run `products/document-generation/examples/specimen-verification/`
+from a source checkout to issue your own scannable QR specimen.
+
+{/* Evidence: crates/registry-document-generation/src/test_seal.rs; crates/registry-document-generation/tests/test_seal.rs;
+    products/document-generation/scripts/validate-seal.py;
+    products/document-generation/examples/specimen-verification/;
+    docs/site/src/pages/examples/population-extract/verify.astro. */}
+
+### Make a test seal in ten minutes
+
+Document Generation refuses a CA certificate as a seal certificate, so create a test root and issue a leaf with
+`basicConstraints` `CA:FALSE` in an empty directory (requires OpenSSL and `registry-document-generation`):
+
+{/* Evidence: crates/registry-document-generation/tests/serve_seal.rs,
+    the_documented_test_seal_seals_with_a_keygen_key_and_a_test_root_leaf, runs this block and the
+    runtime below as written. */}
+
+```sh
+mkdir -m 700 secrets
+cat > test-root.cnf <<'EOF'
+[req]
+distinguished_name = subject
+x509_extensions = root
+prompt = no
+[subject]
+CN = Test seal root (development only)
+[root]
+basicConstraints = critical,CA:TRUE
+keyUsage = critical,keyCertSign,cRLSign
+subjectKeyIdentifier = hash
+EOF
+openssl req -x509 -config test-root.cnf -newkey ec -pkeyopt ec_paramgen_curve:P-256 \
+  -nodes -days 365 -keyout test-root.key -out test-root.pem
+registry-document-generation keygen --key secrets/seal.jwk --csr seal.csr \
+  --common-name "Test seal" --organization "Example Ministry (test)" --country FR
+cat > seal.ext <<'EOF'
+basicConstraints = critical,CA:FALSE
+keyUsage = critical,digitalSignature,nonRepudiation
+extendedKeyUsage = 1.3.6.1.5.5.7.3.36
+subjectKeyIdentifier = hash
+authorityKeyIdentifier = keyid
+EOF
+openssl x509 -req -in seal.csr -CA test-root.pem -CAkey test-root.key -CAcreateserial \
+  -days 90 -sha256 -extfile seal.ext -out seal.pem
+cat seal.pem test-root.pem > chain.pem
+```
+
+Set `secretProviders.file.root` to the absolute path of `secrets`, and bind the test seal
+alongside the `authentication` block from [Enable a seal](#enable-a-seal):
+
+```yaml
+assuranceProfile: local
+signing:
+  seals:
+    ministry:
+      signer:
+        type: local-jwk
+        privateKeyRef: secret:file/seal.jwk
+      certificateChainFile: /absolute/path/to/chain.pem
+      withoutTimestamp: seal-stops-validating-when-certificate-expires
+      allowedClients: [records-service]
+```
+
+Keep `test-root.key` out of every deployment and never trust `test-root.pem` outside development.
+
+### Renew the certificate
+
+Schedule `registry-document-generation check --environment` (warns 30 days before expiry with
+`document-generation.runtime.seal-certificate-expiring`). To renew, write the new leaf-first chain file (for a
+new Transit key version, rotate in Transit, run `keygen --transit-key-version`, get the new cert,
+and update `keyVersion` and `certificateChainFile` together) and restart `serve`. An expired seal
+stops only that seal while plain rendering continues.
+
+### Read readiness
+
+When seals are configured, `/ready` adds a `signing` map per seal ID (`ready` or `not-ready` with
+`certificate-expired`, `certificate-not-yet-valid`, or `signer-not-ready`) without failing HTTP
+readiness for plain rendering (seal calls return `503 signing-unavailable` or
+`seal-certificate-invalid`). Readiness does not call the TSA. After a Transit proxy outage fails a
+seal call, `/ready` and seal calls trigger bounded background probes (at most one in flight, >=1s
+apart) that restore the seal automatically without restarting `serve`.
+
+### Seal security limits
+
+- Document Generation workers are not sandboxes: a compromised worker could render arbitrary content to be
+  sealed or modify a `file` audit destination. When sealing, run on Linux (on macOS a worker can
+  read the parent's `${VAR}` and `secret:env` environment) and use `audit.destination: stdout`
+  shipped to storage the serving user cannot write.
+- Document Generation embeds no revocation data (no B-LT/B-LTA), does not pin TSA identity, and does not
+  validate your own template for PDF/A conformance (verify a sealed sample with veraPDF before
+  issuing).
+- Audit entries link `request` and `response` by `correlation`, recording `sealId`,
+  `documentDigest`, `signedFileDigest`, `certificateDigest`, and `timestampTokenDigest` (B-T),
+  never keys, tokens, or signer subjects.
+
+{/* Evidence: crates/registry-document-generation/src/runtime.rs; crates/registry-document-generation/src/seal.rs;
+    crates/registry-platform-crypto/src/lib.rs; crates/registry-document-generation/src/server.rs;
+    crates/registry-document-generation/src/audit.rs; crates/registry-document-generation/tests/serve_seal.rs;
+    crates/registry-document-generation/tests/check_seals.rs. */}
+
+## Watch the metrics
+
+Add `metricsListener: { bind: 127.0.0.1:9108 }` (loopback or private, never link-local or equal to
+`listener.bind`, in containers use `networkExposure: container-private` as in
+[Scrape metrics from a container](../stuck-work/#scrape-metrics-from-a-container)) to serve
+unauthenticated Prometheus text at `GET /metrics` on that socket only:
+
+| Series | Labels | Meaning |
+| --- | --- | --- |
+| `document_generation_documents_total` | `operation` (`render`, `seal`), `result` (`ok`, `refused`, `failed`) | Answered render and seal requests |
+| `document_generation_request_refusals_total` | `check` (fixed check names, initialised at zero) | Refused requests (also logged up to 5/min per check) |
+| `document_generation_audit_write_failures_total` | none | In-flight audit write failures (alert on any rise, `stdout` dropped-call failures surface on `/ready`) |
+| `document_generation_seal_certificate_expiry_seconds` | `seal` | Seconds until seal certificate expiry (negative once expired, alert under 30 days) |
+
+{/* Evidence: crates/registry-document-generation/src/metrics.rs; crates/registry-document-generation/src/audit.rs;
+    crates/registry-document-generation/src/server.rs; crates/registry-document-generation/tests/serve.rs. */}
+
+## Keep the audit file
+
+Entries follow `document-generation.registrystack.org/audit/v1` with `eventId`, `time`, `phase`, `posture`,
+`correlation`, and value-free `record` (versions, hashes, caller details, outcome). A render or
+seal writes a `request` before work starts and a `response` before sending the answer, paired by
+the server's `correlation`. Schema rejection during rendering still writes both, and a
+call dropped after it starts records `unfinished`. If a request or response write fails, Document Generation
+withholds the document and returns `503 document-generation.audit-failed`. Restore the audit destination before
+retrying.
+
+An access refusal (a wrong key, invalid context, or unsupported party) and an unknown document type
+write only a `response`. The early body checks do too, but if that refusal write fails, Document Generation logs
+the failure and still answers `413` for an excessive `Content-Length` or `400` for any
+`Transfer-Encoding`. A successful `GET /v1/document-types` checks the same headers but writes no
+audit entry.
+
+Match the trace ID in the response's `traceparent` to `record.traceId`. Document Generation continues one valid
+inbound trace and generates one for a missing, invalid, or repeated header. The trace appears on
+request and response entries, including refusals and `unfinished` outcomes, even without signed
+context.
+
+Only the `request` entry carries a verified `record.callContext`, even if the operation later
+fails, and Document Generation omits the field when there is no verified context. Match its signed `callId` to
+`record.callId` in Session's journal. The context names the `function`, its `declarationDigest`,
+the `callerKind`, and the route into Session (`via`). Depending on the call, it can also name
+`signIn`, `serviceRole`, or `callerRole`, run details in `runId`, `runStep`, and `runAttempt`, and
+`webhookEventId` for webhook calls. `record.caller` remains the credential fingerprint.
+
+Sealed files rotate at `rotateBytes` to `<path>.<sequence>` and delete after `retentionDays`: ship
+them (or `stdout`) to append-only storage first.
+
+:::danger
+Never rename, edit, or truncate the active file while the process runs. The writer then stops, and
+every render fails closed with `audit-failed` until a restart.
+:::
+
+{/* Evidence: crates/registry-document-generation/src/audit.rs; crates/registry-document-generation/src/server.rs;
+    crates/registry-platform-audit/src/writer.rs;
+    crates/registry-document-generation/src/server.rs, lifecycle_log, correlation_id, document_types,
+    require_bearer, refuse_access, refuse_oversized_bodies, render_route, seal_route;
+    crates/registry-document-generation/src/problem.rs, ProblemKind::AuditFailed, http_code;
+    crates/registry-document-generation/src/audit.rs, DocumentGenerationAuditEvent, unfinished();
+    crates/registry-platform-httpsec/src/server.rs, TraceContext::from_headers;
+    crates/registry-platform-oidc/src/call_context/verification.rs, VerifiedCallContext::to_audit;
+    crates/registry-platform-audit/src/call_context.rs, CallContextAudit;
+    crates/registry-session/src/journal.rs, callId. */}
+
+## Upgrade
+
+Before switching binaries, update strict `document-generation.registrystack.org/audit/v1` readers to accept
+optional `record.callContext` on requests and `record.traceId` on both phases. The
+[audit schema name](#keep-the-audit-file) stays the same. Keep accepting earlier entries without
+these fields.
+
+Typst, compression-library, or template changes can change output bytes. Build every change into a
+new package directory (`package` refuses existing directories) and compare `pdfDigest` on a stored
+request before cutting over. Compare package digests, not unpackaged source directories (whose
+`check` hash covers `document-generation.yaml` only).
+
+When calling Document Generation from a web application, keep Document Generation credentials server-side, enforce session,
+CSRF, and Origin checks on your calling route, serve only packaged bundles, and treat scanned QR
+URLs or hashes as granting no registry access.
+
+{/* Evidence: .github/workflows/document-generation-golden.yml; crates/registry-document-generation/tests/golden.rs;
+    crates/registry-document-generation/src/bundle.rs. */}
+
+## Check commands
+
+<ConfigurationFormatChecks product="document-generation" />
+
+## Next
+
+- [Registry Document Generation configuration reference](../../reference/document-generation-configuration/)
+- [Registry Document Generation overview](../../start/registry-document-generation/)

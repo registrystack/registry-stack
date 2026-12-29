@@ -28,7 +28,7 @@ release manifests, and docs.
 | Understand the product | [registrystack.org](https://registrystack.org/) |
 | Read the technical docs | [docs.registrystack.org](https://docs.registrystack.org/) |
 | Run a product locally with `rstack` (`rstack dev start`) | [Run a project with rstack dev](https://docs.registrystack.org/dev/configure/run-a-project-with-rstack-dev/) |
-| Get a first minimum-disclosure assertion | [Evidence Gateway overview](https://docs.registrystack.org/dev/start/evidence-quickstart/) |
+| Get a first minimum-disclosure assertion | [Registry Evidence overview](https://docs.registrystack.org/dev/start/evidence-quickstart/) |
 | Build a writable registry backed by PostgreSQL | [Create and query your first registry](https://docs.registrystack.org/dev/tutorials/first-breg/) |
 | Check a Registry Flow project or try a local permit decision | [Registry Flow from source](products/flow/README.md) |
 | Read the reference Kubernetes deployment on K3s | [Reference Helm chart](deploy/README.md) |
@@ -41,8 +41,7 @@ release manifests, and docs.
 
 ## What It Includes
 
-Registry Stack ships ten optional products on one release train. Each has
-its own deployment contract and adopter tooling.
+Choose the products you need. Each has its own deployment contract and tools.
 
 - **Base Registry Engine:** a configuration-defined writable registry backed by
   PostgreSQL. A registry project declares Record Types, relationships,
@@ -54,35 +53,28 @@ its own deployment contract and adopter tooling.
   host uses to read one verified citizen's own data and draft a Proposal,
   and `breg-review`, the page where that citizen reviews and submits the draft.
   Docs: [Citizen chat assistant](https://docs.registrystack.org/dev/configure/breg-mcp/).
-- **Evidence Gateway:** signed, minimum-disclosure assertions from fixed
+- **Registry Evidence:** signed, minimum-disclosure assertions from fixed
   requests to authoritative sources. Version 1 excludes credential lifecycles,
   documents, federation, and a general policy engine.
-  Docs: [Evidence Gateway overview](https://docs.registrystack.org/dev/start/evidence-quickstart/).
-- **Registry Discovery:** one immutable index built offline from an
-  operator-approved list of public provider descriptions. It is a catalog, not
-  a trust broker, authorization service, protocol adapter, or data proxy.
-  Docs: [Registry Discovery overview](https://docs.registrystack.org/dev/start/discovery/).
-- **Registry Manifest:** portable metadata that describes what a registry
-  exposes, rendered without touching the production source.
-  Docs: [Registry Manifest reference](https://docs.registrystack.org/dev/products/registry-manifest/reference/).
+  Docs: [Registry Evidence overview](https://docs.registrystack.org/dev/start/evidence-quickstart/).
 - **Registry Casework:** a bounded human-review service with policies fixed at acceptance,
   accountable tasks, and correlated results. It runs with submitted snapshots
   or read-only current-source context; the producer authorizes later changes.
   Docs: [Registry Casework overview](https://docs.registrystack.org/dev/start/casework/).
-- **Registry Scheduling:** a coordinated booking surface over anchored supply:
+- **Registry Booking:** lets people reserve an appointment. It supports
   published openings, exact-time offerings, arrival windows with channel
   subquotas, holds, and accountable appointments, with every capacity decision
   made inside one transaction under a task grant.
-  Docs: [Registry Scheduling API](https://docs.registrystack.org/reference/apis/registry-scheduling/).
-- **Registry Messaging:** sends one email or SMS to one recipient for an
+  Docs: [Registry Booking API](https://docs.registrystack.org/dev/reference/apis/registry-booking/).
+- **Registry Notifications:** sends one email or SMS to one recipient for an
   authorized caller, rendered from a reviewed template through a provider the
   operator connected, and reports what is known about delivery. Why and when
   to send, who the recipient is, and consent to be contacted stay with the
   caller's source of record.
-  Docs: [Registry Messaging API](https://docs.registrystack.org/reference/apis/registry-messaging/).
-- **Registry Render:** renders a PDF from registry data to the same bytes every
+  Docs: [Registry Notifications API](https://docs.registrystack.org/dev/reference/apis/registry-notifications/).
+- **Registry Document Generation:** renders a PDF from registry data to the same bytes every
   time, and can seal it with a PAdES signature.
-  Docs: [Registry Render overview](https://docs.registrystack.org/dev/start/registry-render/).
+  Docs: [Registry Document Generation overview](https://docs.registrystack.org/dev/start/registry-document-generation/).
 - **Registry Adapter:** a governed facade that exposes a standard registry API
   over a source an institution already operates, from reviewed, digest-pinned
   packs. Binaries and installer ship from v0.46.0.
@@ -92,11 +84,11 @@ its own deployment contract and adopter tooling.
   names. In Beta: binaries, installer and container image ship from v0.57.0.
   Docs: [Document Store](products/documents/README.md).
 
-Evidence Gateway reads its sources through reviewed Adapter pack routes, such
+Registry Evidence reads its sources through reviewed Adapter pack routes, such
 as a fixed Base Registry Engine route or another bounded HTTP endpoint, and
 keeps its own authorization either way. The stack also
 includes Registry Platform shared primitives, the `bregctl`, `caseworkctl`,
-`schedulingctl`, `messagingctl`, `adapterctl`,
+`bookingctl`, `notificationsctl`, `adapterctl`,
 `evidencectl`, and `discoveryctl` adopter tools, unified Node.js and Python
 clients, and release tooling for validating the public source model.
 
@@ -107,15 +99,15 @@ Use the product-owned projects to inspect each component separately:
 | Product | Example entry point |
 |---|---|
 | Base Registry Engine | [Minimal directory, reviewed change, and facility registry](products/breg/examples/README.md) |
-| Evidence Gateway | [Standalone HTTP assertions](products/evidence/examples/standalone/README.md) |
+| Registry Evidence | [Standalone HTTP assertions](products/evidence/examples/standalone/README.md) |
 | Registry Casework | [Standalone snapshot review](products/casework/examples/standalone-decision/casework.yaml) and [current-source review](products/casework/examples/canonical-review/README.md) |
 | Registry Flow (source preview) | [Check a permit decision](products/flow/README.md#check-a-project-offline) or [configure a question for an office](products/flow/owner-exports.md) |
-| Registry Scheduling | [Exact-time project](products/scheduling/examples/standalone-exact-time/) and [arrival-window project](products/scheduling/examples/standalone-arrival-window/), with [setup instructions](products/scheduling/README.md#start-from-an-authored-project) |
-| Registry Messaging | [Starter project](products/messaging/examples/starter/) and [local development instructions](products/messaging/README.md) |
+| Registry Booking | [Exact-time project](products/booking/examples/standalone-exact-time/) and [arrival-window project](products/booking/examples/standalone-arrival-window/), with [setup instructions](products/booking/README.md#start-from-an-authored-project) |
+| Registry Notifications | [Starter project](products/notifications/examples/starter/) and [local development instructions](products/notifications/README.md) |
 | Document Store | [Starter project](products/documents/examples/starter/) with three document policies and event hooks, in Beta from v0.57.0 ([product notes](products/documents/README.md)) |
 | Registry Discovery | [Offline catalog project](products/discovery/fixtures/project/README.md) |
 | Registry Manifest | [Static publication examples](products/manifest/examples/README.md) |
-| Registry Render | [Receipt, certificate, and card bundles](products/render/bundles/), with [compile instructions](products/render/README.md#the-10-minute-path) |
+| Registry Document Generation | [Receipt, certificate, and card bundles](products/document-generation/bundles/), with [compile instructions](products/document-generation/README.md#the-10-minute-path) |
 
 For a combined service, try the [Flow renewal example](products/flow/examples/renewal/).
 The register supplies a filing, Casework records a decision and the register
@@ -128,11 +120,22 @@ You can also try [BReg and Evidence](products/breg/evidence/README.md) or
 [Registry Flow](products/flow/README.md) is a single-office development
 preview built from source. It has no installer in the numbered release.
 
+### Publication and Discovery
+
+Use either component on its own.
+
+- [Registry Manifest](products/manifest/docs/validate-and-render.md) is a publishing toolkit. Check a description offline and publish files such as DCAT 3 JSON-LD without running an index.
+- [Registry Discovery](products/discovery/README.md) is a building block for applications. Search a read-only index of sources your operator approved. You can use [independently authored DCAT and OpenAPI files](products/discovery/examples/evidence-dcat/).
+
+Finding a provider grants no access to its records.
+
 ### Install a released build
 
 For a server, [check the release](https://docs.registrystack.org/dev/operate/advanced/check-a-release/) first
 and install it with `rstack`. From v0.63.0, `rstack` then checks who published each later release.
 The installers below compare checksums only.
+Check that your release lists the component under the name shown here.
+For an earlier release, follow its versioned documentation.
 
 ```bash
 # Base Registry Engine: breg and bregctl
@@ -141,22 +144,22 @@ curl -fsSL https://github.com/registrystack/registry-stack/releases/latest/downl
 # Registry Casework: casework and caseworkctl
 curl -fsSL https://github.com/registrystack/registry-stack/releases/latest/download/casework-install.sh | bash
 
-# Registry Scheduling: scheduling and schedulingctl
-curl -fsSL https://github.com/registrystack/registry-stack/releases/latest/download/scheduling-install.sh | bash
+# Registry Booking: booking and bookingctl
+curl -fsSL https://github.com/registrystack/registry-stack/releases/latest/download/booking-install.sh | bash
 
-# Evidence Gateway: evidence, evidencectl, and evidence-oid4vci
+# Registry Evidence: evidence, evidencectl, and evidence-oid4vci
 curl -fsSL https://github.com/registrystack/registry-stack/releases/latest/download/evidencectl-install.sh | bash
 ```
 
 Each installer verifies the binaries against the published `SHA256SUMS` before
 writing them to `$HOME/.local/bin`, or to the directory `BREG_INSTALL_DIR`,
-`CASEWORK_INSTALL_DIR`, `SCHEDULING_INSTALL_DIR`, or `EVIDENCECTL_INSTALL_DIR`
+`CASEWORK_INSTALL_DIR`, `BOOKING_INSTALL_DIR`, or `EVIDENCECTL_INSTALL_DIR`
 names. For other products and the BReg citizen services, find their installers
 and check binary availability for your platform in the assets for your
 [release tag](https://github.com/registrystack/registry-stack/releases).
 
-Container images for `breg`, `breg-mcp`, `breg-review`, `casework`, `scheduling`,
-`messaging`, `registry-render`, `evidence`, `evidence-oid4vci`, and `discovery`
+Container images for `breg`, `breg-mcp`, `breg-review`, `casework`, `booking`,
+`notifications`, `registry-document-generation`, `evidence`, `evidence-oid4vci`, and `discovery`
 are published as `ghcr.io/registrystack/<name>:<tag>`. See
 [platform support](https://docs.registrystack.org/dev/explanation/known-limitations/#platform-support)
 for runtime and installer requirements.
@@ -168,7 +171,7 @@ flowchart LR
     source["Existing registry source<br/>file, extract, database, platform"]
     manifest["Registry Manifest<br/>describe"]
     breg["Base Registry Engine<br/>hold and update records"]
-    evidence["Evidence Gateway<br/>minimum-disclosure assertions"]
+    evidence["Registry Evidence<br/>minimum-disclosure assertions"]
     discovery["Registry Discovery<br/>index published providers"]
     caller["Approved service or verifier"]
 
@@ -183,21 +186,21 @@ flowchart LR
 ## Repository Layout
 
 - `crates/`: Rust crates and runnable binaries for Base Registry Engine,
-  Evidence Gateway, Registry Casework, Registry Scheduling,
-  Registry Messaging, Registry Adapter, Registry Render,
+  Registry Evidence, Registry Casework, Registry Booking,
+  Registry Notifications, Registry Adapter, Registry Document Generation,
   the Document Store, Registry Discovery, Registry Manifest, Registry Platform,
-  and the `bregctl`, `caseworkctl`, `schedulingctl`, `messagingctl`,
+  and the `bregctl`, `caseworkctl`, `bookingctl`, `notificationsctl`,
   `adapterctl`, `documentsctl`, `evidencectl`, and
   `discoveryctl` adopter tools. Base Registry Engine lives in
-  `crates/registry-breg` with one `breg` binary, Evidence Gateway in
+  `crates/registry-breg` with one `breg` binary, Registry Evidence in
   `crates/registry-evidence` with one `evidence` binary, Registry Casework in
-  `crates/registry-casework` with one `casework` binary, Registry Scheduling
-  in `crates/registry-scheduling` with one `scheduling` binary, Registry
-  Messaging in `crates/registry-messaging` with one `messaging` binary,
+  `crates/registry-casework` with one `casework` binary, Registry Booking
+  in `crates/registry-booking` with one `booking` binary, Registry
+  Notifications in `crates/registry-notifications` with one `notifications` binary,
   Registry Adapter in
   `crates/registry-adapter` (`adapter`) and `crates/registry-adapter-job`
-  (`adapter-job`), Registry Render in `crates/registry-render` with one
-  `registry-render` binary, and the Document Store in
+  (`adapter-job`), Registry Document Generation in `crates/registry-document-generation` with one
+  `registry-document-generation` binary, and the Document Store in
   `crates/registry-documents` with one `documents` binary. The Base Registry
   Engine citizen services live in `crates/registry-breg-mcp` (`breg-mcp`) and
   `crates/registry-breg-review` (`breg-review`).
