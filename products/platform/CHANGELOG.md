@@ -58,6 +58,29 @@
   uses. After a failed `apply`, BReg does not serve until you run
   `bregctl migration reconcile --apply` with the same package and start BReg
   again. Then correct the links and apply once more.
+- BREAKING: `rstack service check` and `rstack service plan` run the offline
+  check of every project that the service names, with the tool that owns it.
+  Before, they accepted a service whose project its own tool refuses. They now
+  exit 1 with `rstack.service.project-refused` for each such project and name
+  the command that shows the owner's findings. They exit 3 with
+  `rstack.service.project-check-failed` when a tool gives no compatible report.
+  One run reports the findings of every part of the check. The commands also
+  compare the access profiles of the service's roles with the ones the BReg,
+  Casework and Notifications projects declare, and refuse a profile that no
+  named project has (`identity.deployment.unknown-profile`).
+
+  A tool that is not installed is the warning
+  `rstack.service.project-not-checked`. A role that names no project of the
+  service is the warning `rstack.service.profiles-not-compared`.
+  `--deny-warnings` refuses both, and `service plan` accepts that option too.
+  `service plan --format json` lists its warnings in `diagnostics`. The output
+  names the products whose role profiles were not compared, because their
+  offline check does not state them (`profilesNotCompared` in JSON). Check
+  those roles with `rstack identity check`.
+  - Migration: install the tool of each product the service names, for example
+    with `rstack install flow`, or set the variable the warning names. Run the
+    command in each refusal and correct the project or the role.
+  - Confirm: `rstack service check service.yaml --deny-warnings` passes.
 - `registry-platform-audit`: a writer that closes releases its stream lock at
   once. Before, a process that was starting a child at that moment could be
   refused with `sink-locked` when it opened the stream again. A write that is
