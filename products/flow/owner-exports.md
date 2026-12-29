@@ -193,6 +193,15 @@ the regenerated input bounds, projected result fields, action revision,
 effect names and approval requirements with the receiving owner.
 For each action, pin its guard at the same revision as its definition.
 
+A whole-number input takes its range from the action's own schema and from
+the `int-range` constraints of the fields it fills. `bregctl explain` states
+the second as `storedRange`. Where the owner states no end, the contract
+allows the numbers that JSON carries exactly, from -9007199254740991 to
+9007199254740991. The register still checks each value. `flow check` compares
+the contract with the form, so limit the question to the same range.
+A whole number that Flow reads needs both ends. Add an `int-range`
+constraint to the field before you select it.
+
 The export checks the results a process can receive. An office contract
 needs a status code for every decision of its policy. A decision that
 returns a filing needs the code `changes-requested` and by-key settlement.

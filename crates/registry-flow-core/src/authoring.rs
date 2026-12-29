@@ -975,6 +975,18 @@ impl Query {
                         .join(" or ")
                 ));
             }
+            // The right source with a wider range has its own repair.
+            let wider = step
+                .inputs
+                .get(&name)
+                .and_then(Mapping::source)
+                .filter(|_| candidates.is_empty() && !multiple)
+                .and_then(|from| Some((from, available(state, from)?)))
+                .and_then(|(from, source)| {
+                    let ((low, high), (least, most)) = (source.bounds()?, expected.bounds()?);
+                    (source.kind == expected.kind && (low < least || high > most))
+                        .then_some((from, low, high, least, most))
+                });
             let complete = exhaustive && !multiple;
             // The structured advice retains every verified source. Bound
             // the human preview independently from the search budget.
@@ -989,7 +1001,9 @@ impl Query {
             } else {
                 ""
             };
-            let reason = if multiple {
+            let reason = if let Some((from, _, _, least, most)) = wider {
+                format!("Limit {from} to a range within {least} to {most} where it is declared, then run flow check again. For a register field with a range that is too narrow, ask its owner to change it and export again.")
+            } else if multiple {
                 format!("Several inputs disagree, including {port}. Check the original filing, its version and the inputs together, then run flow check again. No single edit is established.")
             } else if !exhaustive {
                 let mut note = format!("The search for {port} is incomplete. {NARROW}");
@@ -1010,7 +1024,12 @@ impl Query {
                 "{} / {port} requires a {}{required}. {}",
                 p.id,
                 kind.as_str().unwrap_or("typed field"),
-                original.message
+                match wider {
+                    Some((from, low, high, least, most)) => format!(
+                        "{from} allows {low} to {high}, and the step accepts only {least} to {most}."
+                    ),
+                    None => original.message.clone(),
+                }
             );
             d.finding.suggested_action = reason.clone();
             let from = step

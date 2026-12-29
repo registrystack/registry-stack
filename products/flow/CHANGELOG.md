@@ -46,6 +46,13 @@
   code `committed`, which is the only result the host reports for it.
   `flow export` and `flow check` refuse any other code. The host refused such
   a contract before, at installation. Remove the code and its route.
+- `flow export` accepts a whole-number input without a stated range. It uses
+  the `storedRange` of the register's report and allows the numbers that JSON
+  carries exactly where the owner states no end. A number that Flow reads
+  still needs both ends. For a register field they can come from an `int-range`
+  constraint, and a refusal names the field that has none.
+- `flow check` states both ranges when a whole number from a form or a register
+  can fall outside what the step accepts, and names the field to limit.
 - `flow export` reports every operation it refuses in one run. Each finding
   names the member of the mapping, the reason and the change to make. The code
   is still `flow.export.incompatible`.
