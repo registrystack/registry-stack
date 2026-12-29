@@ -326,7 +326,7 @@ class HelmServiceBundleTest(unittest.TestCase):
 
         self.assertIn("helm_service_bundle.py", render().stderr)
         self.assertIn("helm_service_bundle.py", render(None).stderr)
-        products = ["breg", "casework", "messaging", "evidence"]
+        products = ["breg", "casework", "notifications", "evidence"]
         for extra, problem in ((["breg"], "one breg"), (["documents"], "documents"), ([], None)):
             self.plan.write_text(json.dumps({
                 "products": [{"product": name} for name in products + extra],
@@ -474,13 +474,13 @@ class HelmServiceBundleTest(unittest.TestCase):
             self.assert_rejected("one breg project per release", image=image)
 
     def test_refuses_an_unsupported_product_instead_of_omitting_it(self):
-        self.products.append({"id": "scheduling", "product": "scheduling", "project": "/opaque/other"})
+        self.products.append({"id": "booking", "product": "booking", "project": "/opaque/other"})
         self.write_plan()
-        self.assert_rejected("scheduling")
+        self.assert_rejected("booking")
 
     def test_refuses_retired_or_unsupported_bundle_products(self):
         baseline = self.products
-        for product in ("coordinator", "messaging", "documents", "evidenceOid4vp"):
+        for product in ("coordinator", "notifications", "documents", "evidenceOid4vp"):
             message = unsupported_bundle_message(product)
             self.values[product] = {"enabled": True, "serve": True}
             self.output = self.scratch / f"declared-{product}"
@@ -554,8 +554,8 @@ class HelmServiceBundleTest(unittest.TestCase):
         self.assertIn("file hashes differ", result.stderr)
         self.assertNotIn("Lease", result.stderr)
 
-    def test_operator_refuses_reviewed_coordinator_messaging_and_documents_values_before_accessing_kubernetes(self):
-        for product in ("coordinator", "messaging", "documents", "evidenceOid4vp"):
+    def test_operator_refuses_reviewed_coordinator_notifications_and_documents_values_before_accessing_kubernetes(self):
+        for product in ("coordinator", "notifications", "documents", "evidenceOid4vp"):
             self.output = self.scratch / product
             operator = self.operator_with_reviewed_input(
                 "values.json", lambda values: values.update({product: {"enabled": True, "serve": True}}),

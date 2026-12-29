@@ -147,6 +147,11 @@ def successor_job_values(deployed, target, active_runtime=None):
 
 
 def refuse_retired_workload(values):
+    if "messaging" in values:
+        raise OperationError(
+            "The chart now uses notifications. Stop the old sender with its original chart, "
+            "settle outstanding messages and migrate the recorded settings before continuing."
+        )
     if "coordinator" in values:
         raise OperationError("The chart no longer accepts coordinator settings. "
                              "Keep Coordinator cases on their original installation and use its operator.")
@@ -154,9 +159,11 @@ def refuse_retired_workload(values):
 
 def ordinary_recorded_values(values):
     """Old Helm releases can record disabled defaults that the current chart rejects."""
-    settings = values.get("coordinator")
-    if isinstance(settings, dict) and settings.get("enabled") is False:
-        return {key: value for key, value in values.items() if key != "coordinator"}
+    values = values.copy()
+    for retired in ("coordinator", "messaging"):
+        settings = values.get(retired)
+        if isinstance(settings, dict) and settings.get("enabled") is False:
+            del values[retired]
     refuse_retired_workload(values)
     return values
 
@@ -172,9 +179,14 @@ def require_supported_bundle_workloads(values, declared=(), *, status_only=False
             "Remove functions.provided.operation. Run provisioning separately before installation. "
             "Existing bundles need a separate shutdown procedure to avoid replaying the provisioning Job."
         )
+    if "messaging" in declared or "messaging" in values:
+        raise OperationError(
+            "Use the original operator to stop Messaging and migrate to notifications "
+            "with the ordinary chart deployment procedure."
+        )
     if "coordinator" in declared or "coordinator" in values:
         raise OperationError("Keep Coordinator cases on their original installation and use its operator.")
-    for product in ("messaging", "documents", "evidenceOid4vp"):
+    for product in ("notifications", "documents", "evidenceOid4vp"):
         if product == "evidenceOid4vp" and status_only:
             continue
         settings = values.get(product)
@@ -190,7 +202,7 @@ def release_values(target, *, serve):
     for module in ("breg", "casework", "evidence"):
         values.setdefault(module, {}).setdefault("operation", {})["enabled"] = False
     # Their operation Jobs render whenever enabled. Leave values without them unchanged.
-    for module in ("messaging", "documents"):
+    for module in ("notifications", "documents"):
         if module in values:
             values[module].setdefault("operation", {})["enabled"] = False
     if not serve:
@@ -1623,12 +1635,12 @@ class Installation:
 
     def adopt(self):
         refuse_retired_workload(self.target)
-        messaging = self.target.get("messaging") or {}
-        if messaging.get("enabled") and messaging.get("serve") and not self.args.confirm_messages_settled:
+        notifications = self.target.get("notifications") or {}
+        if notifications.get("enabled") and notifications.get("serve") and not self.args.confirm_messages_settled:
             raise OperationError(
-                "The values serve Messaging, and messages that waited in the backup would leave when it starts. "
-                "Nothing was changed. Set messaging.serve to false in the values file and run the command again. Then "
-                "mark the messages with `messagingctl messages park-restored` and settle them. If they are settled "
+                "The values serve Notifications, and messages that waited in the backup would leave when it starts. "
+                "Nothing was changed. Set notifications.serve to false in the values file and run the command again. Then "
+                "mark the messages with `notificationsctl messages park-restored` and settle them. If they are settled "
                 "already, run the command with --confirm-messages-settled."
             )
         physical = self.args.physical_copy
@@ -1656,7 +1668,7 @@ class Installation:
             "Could not confirm that every Pod of this release has ended. One of them may serve the restored database. "
             "Nothing was changed. Find out why they still run, then run the same command again. For a Pod on a lost "
             "server, confirm that the server is off, then remove the node or the Pod. `stop` does not stop "
-            "Messaging or the Document Store: set their serve values to false in the applied Helm "
+            "Notifications or the Document Store: set their serve values to false in the applied Helm "
             "values, and keep breg.serve false there.",
             notice=f"Waiting up to {self.args.timeout} seconds for the Pods of this release to end.",
         )
@@ -1829,7 +1841,7 @@ def main():
     restore.add_argument(
         "--confirm-messages-settled", action="store_true",
         help="States that the messages that waited in the backup are marked and settled. Required when the values "
-        "serve Messaging, because it sends the ones that still wait.",
+        "serve Notifications, because it sends the ones that still wait.",
     )
     args = parser.parse_args()
     explicit = (args.namespace, args.release, args.database_id, args.values, args.chart)

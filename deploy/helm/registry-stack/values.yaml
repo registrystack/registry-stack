@@ -225,7 +225,7 @@ casework:
   tolerations: []
   affinity: {}
 
-messaging:
+notifications:
   enabled: false
   # Serving remains fenced until the reviewed package is active.
   serve: false
@@ -246,10 +246,10 @@ messaging:
   package:
     existingClaim: ""
     expectedDigest: ""
-    mountPath: /var/lib/registry-messaging/package
+    mountPath: /var/lib/registry-notifications/package
   audit:
     existingClaim: ""
-    mountPath: /var/lib/registry-messaging/audit
+    mountPath: /var/lib/registry-notifications/audit
   service:
     type: ClusterIP
     port: 8107
@@ -270,7 +270,7 @@ messaging:
     limits:
       cpu: 500m
       memory: 512Mi
-  # One messagingctl command as a Job: plan, apply or status.
+  # One notificationsctl command as a Job: plan, apply or status.
   operation:
     enabled: false
     name: ""

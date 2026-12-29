@@ -6,7 +6,7 @@ The commands below show the Base Registry Engine (BReg) procedure on the
 reference K3s host. The BReg operator checks its ledger with `status`,
 verifies its activation on `install` and `upgrade`, and adopts its database
 claim on `adopt-restored`. Changes to serving state apply the full Helm release.
-Check Messaging, the Document Store and Session with their own
+Check Notifications, the Document Store and Session with their own
 procedures before enabling their serving values. Use the chart revision and images verified
 for your installation. [Chart release target](helm/registry-stack/README.md#which-release-the-chart-targets) · [Tested scope](helm/registry-stack/README.md#tested-scope)
 
@@ -15,12 +15,12 @@ for your installation. [Chart release target](helm/registry-stack/README.md#whic
 - Monitor the external HTTPS `/ready` of each BReg and Evidence instance and the App Kit `/health`. Check Casework's `/ready` endpoint. Alert on a TLS error, a non-200 response or approaching certificate expiry. Monitor from outside the node so ingress and DNS failures are visible.
 - Run the operator's `status` command with the same arguments as `install` to check the ready database, active package and split-role activation ledger. Check Pod readiness, recent events and failed operation Job logs with `kubectl -n <namespace> get pods,jobs`, `kubectl -n <namespace> events` and `kubectl -n <namespace> logs job/<name> -c bregctl`. Keep diagnostics that name infrastructure or users within the operator environment.
 - Monitor disk space and persistent-volume capacity, PostgreSQL replication and archive status if used, and app audit freshness. Use the installation's existing alerting channel and nominate a responder. The checks below can be called by the same scheduler.
-- Probe Messaging on its private service listener (default port 8107).
+- Probe Notifications on its private service listener (default port 8107).
   The chart probes `/health` and `/ready`. Use
-  `messagingctl status` to check the active package and inspect the journal
+  `notificationsctl status` to check the active package and inspect the journal
   for dispatch failures. If you configure a private metrics listener, watch
-  Messaging's unknown dispatches. The chart's
-  Services expose the application listeners only. [Messaging journal and metrics](../docs/site/src/content/docs/operate/messaging.mdx#watch-the-journal-and-metrics)
+  Notifications's unknown dispatches. The chart's
+  Services expose the application listeners only. [Notifications journal and metrics](../docs/site/src/content/docs/operate/notifications.mdx#watch-the-journal-and-metrics)
 - Probe the Document Store on its private service listener (default port
   8116). The chart probes `/health` and `/ready`. Use the chart's `status`
   operation Job to check the active package. Its dead-letter commands are not
@@ -100,27 +100,27 @@ Restarting the host cannot tell you what the provider did.
 
 Choose a recovery point and backup cadence with the service owner. The reference uses a brief maintenance window and encrypted Restic storage on a separate host or account. Restic runs on the server that holds the bundle, not on the backup host. Install it on the server and initialise the repository once with `restic init`. Set `RESTIC_REPOSITORY` to the repository location and `RESTIC_PASSWORD_FILE` to an owner-only file holding the repository password. Export both in the environment of every `snapshot`, `check-snapshot` and `restic restore` command. For a larger or continuously written database, use an institution-operated PostgreSQL point-in-time recovery service and [restore it as a physical copy](#restore-a-physical-copy). Rehearse a consistent restore of all participating state.
 
-For a release with Messaging, the Document Store or Session,
+For a release with Notifications, the Document Store or Session,
 close caller traffic and pause event producers and provider callbacks as
-applicable. Allow in-flight attempts and Messaging sends to finish. Retain
+applicable. Allow in-flight attempts and Notifications sends to finish. Retain
 evidence of any uncertain provider outcomes. Set
-`messaging.serve` and `documents.serve` to `false` in the applied Helm values
+`notifications.serve` and `documents.serve` to `false` in the applied Helm values
 for the maintenance window. The operator's `stop` command stops Session
 and the page and function host.
 Confirm those Pods and any other release workloads outside the BReg stop
 procedure are stopped before capture. Keep the approved serving values
-with the recovery set. [Messaging shutdown](../docs/site/src/content/docs/operate/messaging.mdx#record-and-serve-the-package) · [Document Store backup](../docs/site/src/content/docs/operate/documents.mdx#back-up-the-document-store)
+with the recovery set. [Notifications shutdown](../docs/site/src/content/docs/operate/notifications.mdx#record-and-serve-the-package) · [Document Store backup](../docs/site/src/content/docs/operate/documents.mdx#back-up-the-document-store)
 
 Include these inputs for every enabled component. Copy the retained audit
 claims and keep the shipped audit archives with the recovery set. Record
-the Messaging and Document Store runtime ConfigMap names and
+the Notifications and Document Store runtime ConfigMap names and
 keys, runtime and migration Secret names, package claims and digests, and
 audit claims. Keep the migration Secrets for the apply Jobs.
-[Messaging chart inputs](helm/registry-stack/README.md#messaging-input-contract) · [Document Store chart inputs](helm/registry-stack/README.md#document-store-input-contract)
+[Notifications chart inputs](helm/registry-stack/README.md#notifications-input-contract) · [Document Store chart inputs](helm/registry-stack/README.md#document-store-input-contract)
 
 | Component | State and inputs to retain |
 | --- | --- |
-| Messaging | Its PostgreSQL database and roles, which preserve the queue, idempotency records, attempts and receipts, and its exact sealed package and digest. Keep the runtime and operator audit streams, their audit key, and the provider account, callback and caller bindings. Retain the provider evidence needed to investigate uncertain sends. [Messaging journal and metrics](../docs/site/src/content/docs/operate/messaging.mdx#watch-the-journal-and-metrics) · [Settle an unknown send](../docs/site/src/content/docs/operate/messaging.mdx#settle-an-unknown-outcome) |
+| Notifications | Its PostgreSQL database and roles, which preserve the queue, idempotency records, attempts and receipts, and its exact sealed package and digest. Keep the runtime and operator audit streams, their audit key, and the provider account, callback and caller bindings. Retain the provider evidence needed to investigate uncertain sends. [Notifications journal and metrics](../docs/site/src/content/docs/operate/notifications.mdx#watch-the-journal-and-metrics) · [Settle an unknown send](../docs/site/src/content/docs/operate/notifications.mdx#settle-an-unknown-outcome) |
 | Document Store | Its PostgreSQL database and roles, which preserve custody records, grants, verification state, undelivered events and, with database storage, the document bytes. Copy its S3 bucket after the dump when the runtime file uses one. Keep its exact sealed package and digest, the runtime and operator audit streams, their audit hash key, and the verifier, hook and storage credentials. [Back up the Document Store](../docs/site/src/content/docs/operate/documents.mdx#back-up-the-document-store) |
 | Session | The runtime file and its exact generated `envoy.json` as a pair, their ConfigMap names and keys, the pinned Session and Envoy images, upstream mappings, TLS and trust inputs, OIDC client registrations, and recovery material for the runtime Secrets. Keep the retained audit claim and audit hash key. If you serve the page and function host, keep its image and the exact frozen application bundle and digest. Back up Session's PostgreSQL database and retain its roles and matching sealing keys. Keep key material separately protected. [Session, gateway and application inputs](helm/registry-stack/README.md#session-gateway-and-application-input-contract) · [Stored sign-ins and sessions](../docs/site/src/content/docs/security/session.mdx#stored-sign-ins-and-sessions) |
 | Functions | Back up any [service store and connection databases](helm/registry-stack/README.md#configure-function-connections) and their roles at the same recovery point. Keep the handler's receipts, caller and provider bindings, mapping revision and provider references to [check an unknown function outcome](#check-an-unknown-function-outcome). |
@@ -166,7 +166,7 @@ audit claims. Keep the migration Secrets for the apply Jobs.
    ```
 
    This copies the BReg inputs, including their TLS material, and the audit store. Add the other items above that you operate. The PostgreSQL CA key stays off the server with your other CA keys, and step 4 keeps the receipt off-host.
-3. Dump each application database into the bundle. Include one `--database` per database on the reference PostgreSQL instance, including Messaging and the Document Store when present. Capture databases on other instances with their own backup procedures at the coordinated recovery point. Record the role names and permissions to recreate before restore. The bundle manifest states what it leaves out: the persistent volumes behind the BReg audit and package claims, and any attachment or object storage. Copy their files into the `--files` directory to keep them with the bundle. In this example, run with a Kubeconfig that can administer the reference PostgreSQL Pod. The bundle is readable only by root, so run `snapshot` with the same privilege.
+3. Dump each application database into the bundle. Include one `--database` per database on the reference PostgreSQL instance, including Notifications and the Document Store when present. Capture databases on other instances with their own backup procedures at the coordinated recovery point. Record the role names and permissions to recreate before restore. The bundle manifest states what it leaves out: the persistent volumes behind the BReg audit and package claims, and any attachment or object storage. Copy their files into the `--files` directory to keep them with the bundle. In this example, run with a Kubeconfig that can administer the reference PostgreSQL Pod. The bundle is readable only by root, so run `snapshot` with the same privilege.
 
    ```bash
    sudo env KUBECONFIG=/etc/rancher/k3s/k3s.yaml python3 deploy/state_bundle.py \
@@ -216,11 +216,11 @@ For K3s control-plane recovery, take and export an embedded-etcd snapshot and pr
 
 ## Upgrade a release
 
-Read the target [Registry Stack release notes](https://github.com/registrystack/registry-stack/releases) and rehearse on an isolated restored copy before the maintenance window. Rebuild the other product packages against the exact active baseline and rebuild App Kit with the matching client. Rebuild the BReg package against the exact active baseline only when the target release's `bregctl plan` with the active package does not report `pending: false` with `appliesUnattended: true`, which happens when the release changes the tables BReg's engine owns, computes other row policies, or no longer rebuilds the active package to the same bytes; otherwise the new image is the whole BReg step. Build the BReg successor with `bregctl test --baseline-package <active package>` and `bregctl package --baseline-package <active package>`. Keep `project.version`, because BReg refuses a changed version for the life of the database. A change other than a compatible addition needs a reviewed migration. Follow the [BReg reviewed migration procedure](https://docs.registrystack.org/operate/breg-changes/). For Casework or Scheduling versions that require a fresh database, follow the product's cutover procedure and preserve the source database for reconciliation.
+Read the target [Registry Stack release notes](https://github.com/registrystack/registry-stack/releases) and rehearse on an isolated restored copy before the maintenance window. Rebuild the other product packages against the exact active baseline and rebuild App Kit with the matching client. Rebuild the BReg package against the exact active baseline only when the target release's `bregctl plan` with the active package does not report `pending: false` with `appliesUnattended: true`, which happens when the release changes the tables BReg's engine owns, computes other row policies, or no longer rebuilds the active package to the same bytes; otherwise the new image is the whole BReg step. Build the BReg successor with `bregctl test --baseline-package <active package>` and `bregctl package --baseline-package <active package>`. Keep `project.version`, because BReg refuses a changed version for the life of the database. A change other than a compatible addition needs a reviewed migration. Follow the [BReg reviewed migration procedure](https://docs.registrystack.org/operate/breg-changes/). For Casework or Booking versions that require a fresh database, follow the product's cutover procedure and preserve the source database for reconciliation.
 
 For a composed release, stage the other products as described under
 [Upgrade participating products](#upgrade-participating-products). Keep
-Messaging and the Document Store off in both the current Helm
+Notifications and the Document Store off in both the current Helm
 release and the BReg target values. Complete the product activation checks before enabling their
 workloads and verify their readiness before reopening callers. `upgrade`
 stops Session and the page and function host before BReg and starts them
@@ -338,16 +338,27 @@ each affected product. The Helm chart is a reference deployment. Rehearse
 the composed cutover and recovery on isolated infrastructure before relying
 on them. [Verify a release](../release/VERIFY.md) · [Chart release target](helm/registry-stack/README.md#which-release-the-chart-targets) · [Tested scope](helm/registry-stack/README.md#tested-scope)
 
-Render the Messaging and Document Store operations as separate
-named Jobs. Keep their operation flags off in the serving values and retain the operation
-reports before the Jobs expire. [Messaging chart Jobs](helm/registry-stack/README.md#messaging-input-contract)
+When upgrading a chart with a `messaging` section, first use the original
+chart and operator to stop the sender. Reconcile uncertain sends and retain
+the database, audit history, package and credentials. Keep a rollback copy of
+the old values. In a separate copy, move the settings to `notifications`,
+set `notifications.serve` to `false`, and select the matching Notifications
+image and runtime configuration. Preserve existing claim and Secret names.
+Check the rendered workload names, mount paths and NetworkPolicy selectors.
+Keep the original sender stopped when starting the replacement. The operator
+refuses active legacy settings in a recorded release. Use the ordinary chart
+procedure for that transition before resuming operator-managed upgrades.
 
-- **Messaging.** Pause senders and let their outstanding retries settle.
+Render the Notifications and Document Store operations as separate
+named Jobs. Keep their operation flags off in the serving values and retain the operation
+reports before the Jobs expire. [Notifications chart Jobs](helm/registry-stack/README.md#notifications-input-contract)
+
+- **Notifications.** Pause senders and let their outstanding retries settle.
   Preserve provider bindings for queued messages and review any provider
-  changes before activation. With serving off, use the Messaging chart Jobs
+  changes before activation. With serving off, use the Notifications chart Jobs
   for `plan`, `apply` and `status`, then start with the package the ledger
   names active. Verify readiness and the dispatch journal before resuming
-  senders. [Messaging changelog](../products/messaging/CHANGELOG.md) · [Change the active Messaging package](../docs/site/src/content/docs/operate/messaging.mdx#record-and-serve-the-package)
+  senders. [Notifications changelog](../products/notifications/CHANGELOG.md) · [Change the active Notifications package](../docs/site/src/content/docs/operate/notifications.mdx#record-and-serve-the-package)
 - **Document Store.** Let owning systems finish their uploads, then set
   `documents.serve: false` and wait until the Pod has gone: `apply` fails
   without activating while an old Pod holds a verification, erasure or
@@ -379,9 +390,9 @@ After any restore, the first start is always `adopt-restored`, never
 before BReg serves it.
 
 For a composed release, follow [Restore participating products](#restore-participating-products)
-alongside the BReg steps. Keep Messaging, the Document Store
+alongside the BReg steps. Keep Notifications, the Document Store
 and Session off in the values used for BReg adoption. Adoption applies the supplied serving
-values when its BReg checks pass. It refuses values that serve Messaging unless
+values when its BReg checks pass. It refuses values that serve Notifications unless
 `--confirm-messages-settled` states that the messages that waited in the backup
 are settled.
 
@@ -472,7 +483,7 @@ serves. The first start is always this command, never `install` or `upgrade`.
 #### Run a one-time Job
 
 The chart has no operation Job for some commands in these steps, for example
-`bregctl history erase` and `messagingctl messages park-restored`. Run each one
+`bregctl history erase` and `notificationsctl messages park-restored`. Run each one
 as a one-time Job. The function below renders the chart's `status` Job from your
 values and replaces its command. The Job therefore has the product's image,
 runtime file, Secrets, audit volume and network policy, and the label that
@@ -487,7 +498,7 @@ to the values file from step 3:
 NS=directory
 VALUES=/srv/registry-directory/inputs/values.json
 
-# one_time_job breg|messaging NAME COMMAND [OPTION...]
+# one_time_job breg|notifications NAME COMMAND [OPTION...]
 one_time_job() {
   local product=$1 name=$2 job="directory-registry-stack-$1-$2" state
   shift 2
@@ -529,7 +540,7 @@ has them.
    of them can reach the copy. Record who confirmed this and how.
 
    If you restore the database under the existing release, first set
-   `messaging.serve` and `documents.serve` to `false` in
+   `notifications.serve` and `documents.serve` to `false` in
    the applied Helm values. `stop` does not stop these products, and fails
    while one of their Pods runs. Then run the operator's `stop`, and replace
    the database only after it succeeds. From then on, keep `breg.serve: false`
@@ -546,7 +557,7 @@ has them.
 3. Prepare the values and check the copy. Use the values file that stages the
    package active at the recovery point. This can be an older package than the
    one Helm records, for example the one in `inputs-v1/values.json`. Use that
-   file in every command below. Keep Messaging, the Document Store
+   file in every command below. Keep Notifications, the Document Store
    and Session off.
 
    A copy and its original show the same activation, so check the database URLs
@@ -592,15 +603,15 @@ has them.
      Preview it with
      `one_time_job breg purge-001 external-projection purge --projection '<id>'`,
      then run it with a new name and `--apply`.
-   - **Messaging.** Mark the waiting messages. The Messaging image in your values
+   - **Notifications.** Mark the waiting messages. The Notifications image in your values
      must be v0.63.0 or later for this command:
 
-     `one_time_job messaging park-001 messages park-restored --accepted-before "$(date -u +%Y-%m-%dT%H:%M:%SZ)"`
+     `one_time_job notifications park-001 messages park-restored --accepted-before "$(date -u +%Y-%m-%dT%H:%M:%SZ)"`
 
      `acceptedLater` must be `0`. Then run it with a new name and `--apply`, and
      [settle the messages](../docs/site/src/content/docs/operate/advanced/back-up-and-restore.mdx#mark-messages-that-may-have-left).
-     Messaging stays off in step 5, so you can also do this later, but before
-     Messaging starts.
+     Notifications stays off in step 5, so you can also do this later, but before
+     Notifications starts.
 5. Decide whether you accept what goes out again. The chart cannot hold a
    restored BReg or Casework back. As soon as they serve:
 
@@ -646,8 +657,8 @@ has them.
    They stay on hold until you do.
 
    When the messages are settled,
-   [turn Messaging on](#turn-messaging-on-after-a-restore). Keep
-   `messaging.serve: false` until then.
+   [turn Notifications on](#turn-notifications-on-after-a-restore). Keep
+   `notifications.serve: false` until then.
 
 Continue with step 6 of [Restore to a clean target](#restore-to-a-clean-target)
 and with [Restore participating products](#restore-participating-products).
@@ -662,14 +673,14 @@ and with [Restore participating products](#restore-participating-products).
    For Functions, restore the service store and connection databases with
    the matching bundle and provider bindings. Keep callers paused while you
    [check each unknown function outcome](#check-an-unknown-function-outcome).
-2. Keep the Messaging worker off and outbound delivery fenced while you
+2. Keep the Notifications worker off and outbound delivery fenced while you
    compare the recovered queue and receipts with the caller's records and
    the provider's evidence, especially sends after the recovery point. An
    older backup can make work appear queued after the provider accepted it.
    Use the product's inspection and settlement procedures for recorded
    `unknown` outcomes. Keep delivery fenced if you cannot account for work
-   that could be sent again. [Operate messages](../docs/site/src/content/docs/operate/messaging.mdx#operate-messages) · [Settle an unknown send](../docs/site/src/content/docs/operate/messaging.mdx#settle-an-unknown-outcome)
-   When the messages are settled, [turn Messaging on](#turn-messaging-on-after-a-restore).
+   that could be sent again. [Operate messages](../docs/site/src/content/docs/operate/notifications.mdx#operate-messages) · [Settle an unknown send](../docs/site/src/content/docs/operate/notifications.mdx#settle-an-unknown-outcome)
+   When the messages are settled, [turn Notifications on](#turn-notifications-on-after-a-restore).
 3. Before you serve the Document Store, set `cleanup.erasure: paused` in its
    runtime file and keep its callers closed. Keep the audit stream written
    since the backup: it records the grant revocations and document removals
@@ -681,20 +692,20 @@ and with [Restore participating products](#restore-participating-products).
    inputs. Check the Pod probe, sign in again and verify public routing and
    audit continuity before reopening access. [Session chart inputs](helm/registry-stack/README.md#session-gateway-and-application-input-contract) · [Check a running Session service](../docs/site/src/content/docs/configure/session.mdx#4-runtime-calls-errors-and-sign-out)
 
-### Turn Messaging on after a restore
+### Turn Notifications on after a restore
 
 Do this only when the messages that waited in the backup are marked and settled.
 The `upgrade` command below does not ask for it.
 
 An adopted installation needs a new backup, because the earlier ones hold the
-state before the adoption. Use that backup to turn Messaging on:
+state before the adoption. Use that backup to turn Notifications on:
 
 1. Follow steps 1 to 4 of [Back up a consistent installation](#back-up-a-consistent-installation)
-   with Messaging still off. Use new names for the bundle and its receipt.
+   with Notifications still off. Use new names for the bundle and its receipt.
    Skip step 5 and leave the release stopped.
-2. Set `messaging.serve` to `true` in the values file. Change nothing else.
+2. Set `notifications.serve` to `true` in the values file. Change nothing else.
 3. Run `upgrade` with the new receipt. It keeps the active package, so it needs
-   no `--operator-reference`. It starts BReg and Messaging.
+   no `--operator-reference`. It starts BReg and Notifications.
 
    ```bash
    sudo env KUBECONFIG=/etc/rancher/k3s/k3s.yaml python3 deploy/stack_operator.py \
@@ -712,12 +723,12 @@ because the second adoption also ends every open import authority and holds the
 Record timers:
 
 1. Run the operator's `stop`.
-2. Set `messaging.serve` to `true` in the values file. Change nothing else.
+2. Set `notifications.serve` to `true` in the values file. Change nothing else.
 3. Run the command in step 5 of [Restore a physical copy](#restore-a-physical-copy)
    again, with `--confirm-messages-settled` added at the end. It starts BReg and
-   Messaging. If it stops after Messaging started, set `messaging.serve` to
+   Notifications. If it stops after Notifications started, set `notifications.serve` to
    `false` in the applied Helm values before you run `stop` and the command
-   again. `stop` does not stop Messaging itself.
+   again. `stop` does not stop Notifications itself.
 
 ## Renew certificates
 

@@ -1,28 +1,28 @@
-{{- if and .Values.messaging.enabled .Values.messaging.serve }}
+{{- if and .Values.notifications.enabled .Values.notifications.serve }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: {{ include "registry-stack.messagingName" . }}
+  name: {{ include "registry-stack.notificationsName" . }}
   namespace: {{ .Release.Namespace }}
   labels:
     {{- include "registry-stack.labels" . | nindent 4 }}
-    app.kubernetes.io/component: messaging
+    app.kubernetes.io/component: notifications
   annotations:
-    registrystack.org/package-digest: {{ .Values.messaging.package.expectedDigest | quote }}
+    registrystack.org/package-digest: {{ .Values.notifications.package.expectedDigest | quote }}
 spec:
   replicas: 1
   strategy:
     type: Recreate
   selector:
     matchLabels:
-      {{- include "registry-stack.selectorLabels" (dict "Chart" .Chart "Release" .Release "Values" .Values "component" "messaging") | nindent 6 }}
+      {{- include "registry-stack.selectorLabels" (dict "Chart" .Chart "Release" .Release "Values" .Values "component" "notifications") | nindent 6 }}
   template:
     metadata:
       labels:
-        {{- include "registry-stack.selectorLabels" (dict "Chart" .Chart "Release" .Release "Values" .Values "component" "messaging") | nindent 8 }}
+        {{- include "registry-stack.selectorLabels" (dict "Chart" .Chart "Release" .Release "Values" .Values "component" "notifications") | nindent 8 }}
         registrystack.org/database-client: "true"
       annotations:
-        registrystack.org/package-digest: {{ .Values.messaging.package.expectedDigest | quote }}
+        registrystack.org/package-digest: {{ .Values.notifications.package.expectedDigest | quote }}
     spec:
       automountServiceAccountToken: false
       securityContext:
@@ -63,16 +63,16 @@ spec:
             - name: secret-private
               mountPath: /work/secrets
       containers:
-        - name: messaging
-          {{- include "registry-stack.servingCommand" (dict "values" .Values "product" "messaging" "runtime" "/etc/registry-messaging/runtime.yaml") | nindent 10 }}
+        - name: notifications
+          {{- include "registry-stack.servingCommand" (dict "values" .Values "product" "notifications" "runtime" "/etc/registry-notifications/runtime.yaml") | nindent 10 }}
           ports:
             - name: http
               containerPort: 8107
               protocol: TCP
-          {{- with .Values.messaging.caBundleKey }}
+          {{- with .Values.notifications.caBundleKey }}
           env:
             - name: SSL_CERT_FILE
-              value: {{ printf "/etc/registry-messaging/secrets/%s" . | quote }}
+              value: {{ printf "/etc/registry-notifications/secrets/%s" . | quote }}
           {{- end }}
           livenessProbe:
             httpGet:
@@ -93,32 +93,32 @@ spec:
           securityContext:
             {{- include "registry-stack.containerSecurityContext" . | nindent 12 }}
           resources:
-            {{- toYaml .Values.messaging.resources | nindent 12 }}
+            {{- toYaml .Values.notifications.resources | nindent 12 }}
           volumeMounts:
             - name: runtime-private
-              mountPath: /etc/registry-messaging/runtime.yaml
+              mountPath: /etc/registry-notifications/runtime.yaml
               subPath: private/runtime.yaml
               readOnly: true
             - name: secret-private
-              mountPath: /etc/registry-messaging/secrets
+              mountPath: /etc/registry-notifications/secrets
               subPath: private
               readOnly: true
             - name: package
-              mountPath: {{ .Values.messaging.package.mountPath }}
+              mountPath: {{ .Values.notifications.package.mountPath }}
               readOnly: true
             - name: audit
-              mountPath: {{ .Values.messaging.audit.mountPath }}
+              mountPath: {{ .Values.notifications.audit.mountPath }}
       volumes:
         - name: runtime-source
           configMap:
-            name: {{ .Values.messaging.runtimeConfig.configMapName }}
+            name: {{ .Values.notifications.runtimeConfig.configMapName }}
             defaultMode: 0444
             items:
-              - key: {{ .Values.messaging.runtimeConfig.key }}
+              - key: {{ .Values.notifications.runtimeConfig.key }}
                 path: runtime.yaml
         - name: runtime-secret-source
           secret:
-            secretName: {{ .Values.messaging.runtimeSecrets.secretName }}
+            secretName: {{ .Values.notifications.runtimeSecrets.secretName }}
             defaultMode: 0444
         - name: runtime-private
           emptyDir:
@@ -128,20 +128,20 @@ spec:
             medium: Memory
         - name: package
           persistentVolumeClaim:
-            claimName: {{ .Values.messaging.package.existingClaim }}
+            claimName: {{ .Values.notifications.package.existingClaim }}
             readOnly: true
         - name: audit
           persistentVolumeClaim:
-            claimName: {{ .Values.messaging.audit.existingClaim }}
-      {{- with .Values.messaging.nodeSelector }}
+            claimName: {{ .Values.notifications.audit.existingClaim }}
+      {{- with .Values.notifications.nodeSelector }}
       nodeSelector:
         {{- toYaml . | nindent 8 }}
       {{- end }}
-      {{- with .Values.messaging.affinity }}
+      {{- with .Values.notifications.affinity }}
       affinity:
         {{- toYaml . | nindent 8 }}
       {{- end }}
-      {{- with .Values.messaging.tolerations }}
+      {{- with .Values.notifications.tolerations }}
       tolerations:
         {{- toYaml . | nindent 8 }}
       {{- end }}

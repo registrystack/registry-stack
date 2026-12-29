@@ -339,7 +339,7 @@ class LintTest(ChartTest):
 
 
 class ServiceRuntimeTest(ChartTest):
-    PRODUCTS = ("breg", "casework", "messaging", "evidence")
+    PRODUCTS = ("breg", "casework", "notifications", "evidence")
     IMAGE = "registry.example/service-runtime"
     DECLARATION = "c" * 64
 
@@ -2306,7 +2306,7 @@ class FunctionsConnectionsTest(ChartTest):
 
     PROVISION_NAME = "pilot-registry-stack-functions-provision-001"
     PRODUCTS = (FIXTURE, WORKFLOW, DOCUMENTS)
-    INACTIVE = NO_SERVE + ["--set", "messaging.serve=false,documents.serve=false"]
+    INACTIVE = NO_SERVE + ["--set", "notifications.serve=false,documents.serve=false"]
 
     def operation_docs(self, args=None, values=(ONE_HOST,)):
         docs = render(provision_args() if args is None else args, FUNCTIONS_JOB, values=values)
@@ -2491,7 +2491,7 @@ class FunctionsConnectionsTest(ChartTest):
     def test_provisioning_job_uses_the_first_enabled_product_image_and_tool(self):
         args = self.INACTIVE + provision_args()
         for product, digit in (("breg", "a"), ("casework", "e"),
-                               ("messaging", "4"), ("documents", "6")):
+                               ("notifications", "4"), ("documents", "6")):
             with self.subTest(product=product):
                 settings = {
                     "nodeSelector": {"pool": product}, "tolerations": [{"key": product}],
@@ -3884,21 +3884,21 @@ class CaseworkReviewDoorTest(ChartTest):
                             values=(*self.VALUES, CASEWORK_SENDER))
 
 
-class MessagingModuleTest(ChartTest):
-    """Messaging serving beside BReg and Casework."""
+class NotificationsModuleTest(ChartTest):
+    """Notifications serving beside BReg and Casework."""
 
     VALUES = (FIXTURE, WORKFLOW)
-    MESSAGING = "pilot-registry-stack-messaging"
+    NOTIFICATIONS = "pilot-registry-stack-notifications"
     EXPECTED = {
-        "messaging": {
-            "image": "ghcr.io/registrystack/messaging@sha256:" + "4" * 64,
-            "args": ["--runtime-config", "/etc/registry-messaging/runtime.yaml", "serve"],
+        "notifications": {
+            "image": "ghcr.io/registrystack/notifications@sha256:" + "4" * 64,
+            "args": ["--runtime-config", "/etc/registry-notifications/runtime.yaml", "serve"],
             "port": 8107,
             "mounts": {
-                "runtime-private": "/etc/registry-messaging/runtime.yaml",
-                "secret-private": "/etc/registry-messaging/secrets",
-                "package": "/var/lib/registry-messaging/package",
-                "audit": "/var/lib/registry-messaging/audit",
+                "runtime-private": "/etc/registry-notifications/runtime.yaml",
+                "secret-private": "/etc/registry-notifications/secrets",
+                "package": "/var/lib/registry-notifications/package",
+                "audit": "/var/lib/registry-notifications/audit",
             },
         },
     }
@@ -3934,13 +3934,13 @@ class MessagingModuleTest(ChartTest):
     def test_modules_are_off_by_default(self):
         names = {d["metadata"]["name"] for d in render()}
         self.assertNotIn("pilot-registry-stack-coordinator", names)
-        self.assertNotIn(self.MESSAGING, names)
+        self.assertNotIn(self.NOTIFICATIONS, names)
 
     def test_resource_inventory(self):
         found = sorted((d["kind"], d["metadata"]["name"]) for d in self.docs
-                       if d["metadata"]["name"] == self.MESSAGING)
+                       if d["metadata"]["name"] == self.NOTIFICATIONS)
         self.assertEqual(found, sorted(
-            [(kind, self.MESSAGING) for kind in ("Deployment", "Service", "NetworkPolicy")]
+            [(kind, self.NOTIFICATIONS) for kind in ("Deployment", "Service", "NetworkPolicy")]
         ))
 
     def test_serving_pods(self):
@@ -3962,11 +3962,11 @@ class MessagingModuleTest(ChartTest):
                 self.assertEqual(service["spec"]["type"], "ClusterIP")
                 self.assertEqual(service["spec"]["ports"][0]["port"], expected["port"])
 
-    def test_messaging_admits_only_explicit_peers(self):
-        self.assertEqual(self.ingress_ports("messaging"), [])
+    def test_notifications_admits_only_explicit_peers(self):
+        self.assertEqual(self.ingress_ports("notifications"), [])
         self.assertEqual(self.egress_to("casework", "coordinator"), [])
         docs = self.docs
-        for name in ("breg", "casework", "messaging"):
+        for name in ("breg", "casework", "notifications"):
             policy = named(docs, "NetworkPolicy", f"pilot-registry-stack-{name}")
             self.assertNotIn(self.peer("coordinator"), [p for r in policy["spec"]["ingress"] for p in r["from"]])
 
@@ -3976,12 +3976,12 @@ class MessagingModuleTest(ChartTest):
 
     def test_operations(self):
         cases = {
-            ("messaging", "plan"): ["/usr/local/bin/messagingctl", "plan", "--runtime-config",
-                                    "/etc/registry-messaging/runtime.yaml", "--format", "json"],
-            ("messaging", "status"): ["/usr/local/bin/messagingctl", "status", "--runtime-config",
-                                      "/etc/registry-messaging/runtime.yaml", "--format", "json"],
-            ("messaging", "apply"): ["/usr/local/bin/messagingctl", "apply", "--runtime-config",
-                                     "/etc/registry-messaging/runtime.yaml", "--format", "json",
+            ("notifications", "plan"): ["/usr/local/bin/notificationsctl", "plan", "--runtime-config",
+                                    "/etc/registry-notifications/runtime.yaml", "--format", "json"],
+            ("notifications", "status"): ["/usr/local/bin/notificationsctl", "status", "--runtime-config",
+                                      "/etc/registry-notifications/runtime.yaml", "--format", "json"],
+            ("notifications", "apply"): ["/usr/local/bin/notificationsctl", "apply", "--runtime-config",
+                                     "/etc/registry-notifications/runtime.yaml", "--format", "json",
                                      "--operator-reference", "CHANGE-1"],
         }
         for (product, kind), argv in cases.items():
@@ -3999,12 +3999,12 @@ class MessagingModuleTest(ChartTest):
 
     def test_refusals(self):
         cases = [
-            (["--set-string", "messaging.package.existingClaim="], "/messaging"),
-            (["--set", "messaging.operation.enabled=true", "--set-string", "messaging.operation.name=op1"],
-             "/messaging"),
-            (["--set", "messaging.serve=false", "--set", "messaging.operation.enabled=true",
-              "--set-string", "messaging.operation.name=op1", "--set-string", "messaging.migrationSecrets.secretName=",
-              "--set-string", "messaging.operation.kind=apply"], "/messaging"),
+            (["--set-string", "notifications.package.existingClaim="], "/notifications"),
+            (["--set", "notifications.operation.enabled=true", "--set-string", "notifications.operation.name=op1"],
+             "/notifications"),
+            (["--set", "notifications.serve=false", "--set", "notifications.operation.enabled=true",
+              "--set-string", "notifications.operation.name=op1", "--set-string", "notifications.migrationSecrets.secretName=",
+              "--set-string", "notifications.operation.kind=apply"], "/notifications"),
         ]
         for args, fragment in cases:
             with self.subTest(args=args):
@@ -4597,7 +4597,7 @@ class OneTimeJobExampleTest(ChartTest):
 
     GUIDE = CHART.parents[1] / "OPERATIONS.md"
     CATALOG = CHART.parents[2] / "crates" / "registry-cli-docs" / "catalog.json"
-    TOOLS = {"breg": "bregctl", "messaging": "messagingctl"}
+    TOOLS = {"breg": "bregctl", "notifications": "notificationsctl"}
     # Stands in for k3s: converts the manifests as kubectl does, refuses empty
     # input, keeps what the example creates and records every call.
     K3S = r"""#!/usr/bin/env bash
@@ -4625,7 +4625,7 @@ esac
         self.uses = [
             (product, name, shlex.split(command))
             for product, name, command in re.findall(
-                r"one_time_job (breg|messaging) (\S+) ([^`\n]+)", self.section)
+                r"one_time_job (breg|notifications) (\S+) ([^`\n]+)", self.section)
         ]
 
     def run_example(self, product, name, command, conversion="objects", conditions="Complete",
@@ -4634,10 +4634,10 @@ esac
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         record = Path(directory.name)
-        # The reader keeps Messaging off until BReg is adopted.
+        # The reader keeps Notifications off until BReg is adopted.
         layer = record / "overrides.json"
         layer.write_text(json.dumps(
-            overrides or {"messaging": {"serve": False}}))
+            overrides or {"notifications": {"serve": False}}))
         self.values = (*base, layer)
         k3s = record / "k3s"
         k3s.write_text(self.K3S.replace('"$CONVERT"', shlex.join(self.CONVERSIONS[conversion])))
@@ -4671,7 +4671,7 @@ esac
     def test_the_example_changes_only_the_command_and_one_volume(self):
         commands = {
             "breg": ["history", "erase", "--request-file", "/etc/breg-secrets/erase-001.json", "--apply"],
-            "messaging": ["messages", "settle", "message with spaces", "--outcome", "sent"],
+            "notifications": ["messages", "settle", "message with spaces", "--outcome", "sent"],
         }
         for product, command in commands.items():
             for conversion in self.CONVERSIONS:

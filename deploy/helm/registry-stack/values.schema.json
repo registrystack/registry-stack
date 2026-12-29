@@ -16,7 +16,7 @@
         "declarationDigest": {"type": "string", "pattern": "^[a-f0-9]{64}$"},
         "products": {
           "type": "array", "minItems": 1, "uniqueItems": true,
-          "items": {"enum": ["breg", "casework", "messaging", "evidence"]}
+          "items": {"enum": ["breg", "casework", "notifications", "evidence"]}
         }
       }
     },
@@ -405,7 +405,7 @@
         "affinity": {"type": "object"}
       }
     },
-    "messaging": {
+    "notifications": {
       "type": "object",
       "additionalProperties": false,
       "properties": {
@@ -429,7 +429,7 @@
           "properties": {
             "existingClaim": {"$ref": "#/definitions/dnsName"},
             "expectedDigest": {"$ref": "#/definitions/digest"},
-            "mountPath": {"const": "/var/lib/registry-messaging/package"}
+            "mountPath": {"const": "/var/lib/registry-notifications/package"}
           }
         },
         "audit": {
@@ -437,7 +437,7 @@
           "additionalProperties": false,
           "properties": {
             "existingClaim": {"$ref": "#/definitions/dnsName"},
-            "mountPath": {"const": "/var/lib/registry-messaging/audit"}
+            "mountPath": {"const": "/var/lib/registry-notifications/audit"}
           }
         },
         "service": {"allOf": [{"$ref": "#/definitions/service"}, {"properties": {"type": {"const": "ClusterIP"}}}]},
@@ -641,24 +641,24 @@
       "then": {"properties": {"casework": {"properties": {"serve": {"const": false}}}}}
     },
     {
-      "if": {"properties": {"messaging": {"properties": {"operation": {"properties": {"enabled": {"const": true}}}}}}},
-      "then": {"properties": {"messaging": {"properties": {"serve": {"const": false}}}}}
+      "if": {"properties": {"notifications": {"properties": {"operation": {"properties": {"enabled": {"const": true}}}}}}},
+      "then": {"properties": {"notifications": {"properties": {"serve": {"const": false}}}}}
     },
     {
-      "if": {"properties": {"messaging": {"properties": {"serve": {"const": true}}}}},
-      "then": {"properties": {"messaging": {"properties": {"enabled": {"const": true}}}}}
+      "if": {"properties": {"notifications": {"properties": {"serve": {"const": true}}}}},
+      "then": {"properties": {"notifications": {"properties": {"enabled": {"const": true}}}}}
     },
     {
-      "if": {"properties": {"messaging": {"properties": {"enabled": {"const": true}}}}},
-      "then": {"properties": {"staging": {"$ref": "#/definitions/requiredStaging"}, "messaging": {"$ref": "#/definitions/requiredPackagedService"}}}
+      "if": {"properties": {"notifications": {"properties": {"enabled": {"const": true}}}}},
+      "then": {"properties": {"staging": {"$ref": "#/definitions/requiredStaging"}, "notifications": {"$ref": "#/definitions/requiredPackagedService"}}}
     },
     {
-      "if": {"properties": {"messaging": {"properties": {"operation": {"properties": {"enabled": {"const": true}}}}}}},
-      "then": {"properties": {"staging": {"$ref": "#/definitions/requiredStaging"}, "messaging": {"$ref": "#/definitions/requiredPackagedServiceOperation"}}}
+      "if": {"properties": {"notifications": {"properties": {"operation": {"properties": {"enabled": {"const": true}}}}}}},
+      "then": {"properties": {"staging": {"$ref": "#/definitions/requiredStaging"}, "notifications": {"$ref": "#/definitions/requiredPackagedServiceOperation"}}}
     },
     {
-      "if": {"properties": {"messaging": {"properties": {"operation": {"properties": {"enabled": {"const": true}, "kind": {"const": "apply"}}}}}}},
-      "then": {"properties": {"messaging": {"properties": {"migrationSecrets": {"required": ["secretName"], "properties": {"secretName": {"$ref": "#/definitions/requiredDnsName"}}}}}}}
+      "if": {"properties": {"notifications": {"properties": {"operation": {"properties": {"enabled": {"const": true}, "kind": {"const": "apply"}}}}}}},
+      "then": {"properties": {"notifications": {"properties": {"migrationSecrets": {"required": ["secretName"], "properties": {"secretName": {"$ref": "#/definitions/requiredDnsName"}}}}}}}
     },
     {
       "if": {"properties": {"documents": {"properties": {"operation": {"properties": {"enabled": {"const": true}}}}}}},

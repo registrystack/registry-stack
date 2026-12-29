@@ -30,12 +30,12 @@
 {{- printf "%s-casework-%s" (include "registry-stack.fullname" .) .Values.casework.operation.name | trunc 63 | trimSuffix "-" }}
 {{- end }}
 
-{{- define "registry-stack.messagingName" -}}
-{{- printf "%s-messaging" (include "registry-stack.fullname" . | trunc 53 | trimSuffix "-") }}
+{{- define "registry-stack.notificationsName" -}}
+{{- printf "%s-notifications" (include "registry-stack.fullname" . | trunc 49 | trimSuffix "-") }}
 {{- end }}
 
-{{- define "registry-stack.messagingOperationName" -}}
-{{- printf "%s-messaging-%s" (include "registry-stack.fullname" .) .Values.messaging.operation.name | trunc 63 | trimSuffix "-" }}
+{{- define "registry-stack.notificationsOperationName" -}}
+{{- printf "%s-notifications-%s" (include "registry-stack.fullname" .) .Values.notifications.operation.name | trunc 63 | trimSuffix "-" }}
 {{- end }}
 
 {{- define "registry-stack.documentsName" -}}
@@ -247,7 +247,7 @@ args:
   {{- end }}
   - --runtime-config
   - {{ .runtime }}
-  {{- if and (not $common) (has .product (list "messaging" "casework")) }}
+  {{- if and (not $common) (has .product (list "notifications" "casework")) }}
   - serve
   {{- end }}
 {{- end }}
