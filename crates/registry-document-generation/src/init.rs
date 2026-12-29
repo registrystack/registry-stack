@@ -3,8 +3,10 @@
 
 use std::path::Path;
 
+use registry_platform_config::package::{REVISION_FILE, SUM_FILE};
 use registry_platform_yaml::LocalId;
 
+use crate::manifest::{MANIFEST_FILE, PREVIOUS_MANIFEST_FILE};
 use crate::problem::{DocumentGenerationProblem, ProblemKind};
 
 const MANIFEST: &str = r#"# yaml-language-server: $schema=https://id.registrystack.org/schemas/document-generation/project/project.v1alpha1.schema.json
@@ -171,6 +173,15 @@ pub fn scaffold(dir: &Path, labels: &[String]) -> Result<i32, DocumentGeneration
             ));
         }
     }
+    // Even adding a directory or a new file can invalidate an existing package.
+    for marker in [
+        MANIFEST_FILE,
+        PREVIOUS_MANIFEST_FILE,
+        SUM_FILE,
+        REVISION_FILE,
+    ] {
+        require_absent(&dir.join(marker))?;
+    }
     let labels = if labels.is_empty() {
         vec!["en".to_owned()]
     } else {
@@ -208,7 +219,7 @@ pub fn scaffold(dir: &Path, labels: &[String]) -> Result<i32, DocumentGeneration
         }
     };
     let template = TEMPLATE_HEAD.replace("{LOCALE}", &first_locale);
-    write_new(&dir.join(crate::manifest::MANIFEST_FILE), &manifest)?;
+    write_new(&dir.join(MANIFEST_FILE), &manifest)?;
     write_new(&dir.join("templates/letter.typ"), &template)?;
     write_new(&dir.join("schemas/letter.schema.json"), SCHEMA)?;
     for locale in &labels {
@@ -254,16 +265,22 @@ fn write_new(path: &Path, contents: &str) -> Result<(), DocumentGenerationProble
 }
 
 fn write_new_bytes(path: &Path, contents: &[u8]) -> Result<(), DocumentGenerationProblem> {
-    if path.exists() {
-        return Err(DocumentGenerationProblem::new(
+    require_absent(path)?;
+    std::fs::write(path, contents).map_err(io_problem)
+}
+
+fn require_absent(path: &Path) -> Result<(), DocumentGenerationProblem> {
+    match std::fs::symlink_metadata(path) {
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(io_problem(err)),
+        Ok(_) => Err(DocumentGenerationProblem::new(
             ProblemKind::InvalidArgument,
             format!(
                 "{} already exists; init refuses to overwrite",
                 path.display()
             ),
-        ));
+        )),
     }
-    std::fs::write(path, contents).map_err(io_problem)
 }
 
 fn io_problem(err: std::io::Error) -> DocumentGenerationProblem {

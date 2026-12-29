@@ -30,8 +30,8 @@ use serde::Serialize;
 use crate::bundle::{bundle_file_name, read_root_manifest, Bundle};
 use crate::labels::{labels_path, read_labels_with_warning};
 use crate::manifest::{
-    error_at, read_manifest, read_manifest_as, Manifest, MANIFEST_FILE, MANIFEST_KIND,
-    PREVIOUS_MANIFEST_FILE,
+    error_at, read_manifest, read_manifest_as, BundleFormat, Manifest, MANIFEST_FILE,
+    MANIFEST_KIND, PREVIOUS_MANIFEST_FILE,
 };
 use crate::problem::{DocumentGenerationProblem, ProblemKind};
 use crate::runtime::{RuntimeCheck, RUNTIME_KIND};
@@ -615,7 +615,7 @@ fn scan_unread_yaml(dir: &Path, bundle: &Bundle) -> (Vec<Diagnostic>, usize) {
         if let Some(findings) = identify(
             &bundle_file_name(dir, relative),
             bytes.as_slice(),
-            bundle.manifest.format().labels,
+            bundle.manifest.format(),
         ) {
             files += 1;
             diagnostics.extend(findings);
@@ -625,14 +625,21 @@ fn scan_unread_yaml(dir: &Path, bundle: &Bundle) -> (Vec<Diagnostic>, usize) {
 }
 
 /// What a YAML file no document reads holds, by its envelope.
-fn identify(
-    file: &str,
-    bytes: &[u8],
-    labels: &registry_platform_yaml::FormatSpec<'static>,
-) -> Option<Vec<Diagnostic>> {
+fn identify(file: &str, bytes: &[u8], format: BundleFormat) -> Option<Vec<Diagnostic>> {
+    let labels = format.labels;
+    // Only verified predecessor packages can select the old format. Keep their
+    // exact warning codes so approvals still match by code, file and pointer.
+    let (unread_code, unused_code) = if format.file == PREVIOUS_MANIFEST_FILE {
+        ("render.bundle.unread-file", "render.bundle.unused-labels")
+    } else {
+        (
+            "document-generation.bundle.unread-file",
+            "document-generation.bundle.unused-labels",
+        )
+    };
     let unread = |message: &str| {
         let mut diagnostic = Diagnostic::warning(
-            "document-generation.bundle.unread-file",
+            unread_code,
             "",
             message,
             "Keep it if a template reads it as data; otherwise give a label table the \
@@ -683,7 +690,7 @@ fn identify(
         kind if kind == labels.kind => {
             let mut unused = at_kind(
                 Severity::Warning,
-                "document-generation.bundle.unused-labels",
+                unused_code,
                 "no document reads this label table; a document reads labels/<locale>.yaml for \
                  each locale it declares",
                 "Move it to labels/<locale>.yaml and declare the locale on a document, or remove \
@@ -1094,7 +1101,7 @@ mod development_companion_tests {
         ] {
             let bytes = format!("apiVersion: {version}\nkind: {kind}\n");
             assert_eq!(
-                identify("dev.yaml", bytes.as_bytes(), &crate::labels::LABELS_FORMAT).is_none(),
+                identify("dev.yaml", bytes.as_bytes(), crate::manifest::CURRENT).is_none(),
                 accepted,
                 "{kind} {version}"
             );
