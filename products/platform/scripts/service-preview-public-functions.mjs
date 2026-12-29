@@ -6,7 +6,7 @@ import { setTimeout as wait } from 'node:timers/promises'
 
 const serviceId = 'public-services'
 const registryAudience = 'urn:example:public-services:directory'
-const schedulingAudience = 'urn:example:public-services:scheduling'
+const bookingAudience = 'urn:example:public-services:booking'
 const visibleName = 'Cedar Books'
 const withheldName = 'Hidden Registry Fixture'
 const withheldCode = 'withheld-code-canary'
@@ -16,29 +16,29 @@ const visitorCanaries = ['visitor-canary', trace, visitorAddress]
 const registrySource = new URL('../../../crates/registry-breg/tests/fixtures/public-read-ceiling/registry.yaml', import.meta.url)
 
 const client = role => `${serviceId}-functions-${role}`
-const scope = { 'registry-read': 'registry.read', 'schedule-read': 'scheduling:public-availability' }
+const scope = { 'registry-read': 'registry.read', 'schedule-read': 'booking:public-availability' }
 const file = value => JSON.stringify(value, null, 2) + '\n'
 
 export async function stagePublicFunctionsPreview(project, generateSchedule) {
   const service = {
     apiVersion: 'id.registrystack.org/formats/rstack/service/v1alpha1', kind: 'RStackService',
     service: { manifest: 'manifest.yaml', publicService: serviceId },
-    products: { breg: { projects: { directory: { path: 'directory' } } }, scheduling: { path: 'scheduling' } },
+    products: { breg: { projects: { directory: { path: 'directory' } } }, booking: { path: 'booking' } },
     session: 'session.yaml', ui: { project: 'ui', output: 'dist' },
     roles: {
       'registry-read': { actorKind: 'service', accessProfiles: { breg: ['reader'] } },
-      'schedule-read': { actorKind: 'service', accessProfiles: { scheduling: ['availability'] } },
+      'schedule-read': { actorKind: 'service', accessProfiles: { booking: ['availability'] } },
       staff: { actorKind: 'human', accessProfiles: { breg: ['operator'] } },
     },
     functions: {
       search: { callers: { public: {} }, asService: { role: 'registry-read', products: ['directory'] } },
-      slots: { callers: { public: {} }, asService: { role: 'schedule-read', products: ['scheduling'] } },
+      slots: { callers: { public: {} }, asService: { role: 'schedule-read', products: ['booking'] } },
       staff: { callers: { page: { roles: ['staff'] } }, asCaller: ['directory'] },
     },
   }
   const dev = {
     apiVersion: 'id.registrystack.org/formats/rstack/dev/v1alpha1', kind: 'RStackDev', issuer: 'run',
-    audiences: { directory: registryAudience, scheduling: schedulingAudience },
+    audiences: { directory: registryAudience, booking: bookingAudience },
     journeyFile: 'dev-journeys.yaml',
     people: { staff: { subject: '00000000-0000-4000-8000-000000000101', client: 'staff-client', roles: ['staff'] } },
     preview: { page: '/public/index.html', actors: { staff: { breg: { get: ['/v1/records/items'] } } } },
@@ -51,12 +51,12 @@ export async function stagePublicFunctionsPreview(project, generateSchedule) {
     pages: [{ prefix: '/public/', public: true }, { prefix: '/staff/index.html', signIn: 'staff' }],
     modules: [
       { id: 'directory', product: 'breg', audience: registryAudience, prefix: '/registry/directory/', signIns: ['staff'] },
-      { id: 'scheduling', product: 'scheduling', audience: schedulingAudience, prefix: '/registry/scheduling/', signIns: [] },
+      { id: 'booking', product: 'booking', audience: bookingAudience, prefix: '/registry/booking/', signIns: [] },
     ],
     functions: {
       serviceId,
       declarationDigest: 'sha256:' + createHash('sha256').update(serviceContent).digest('hex'),
-      serviceIdentities: [['registry-read', 'directory'], ['schedule-read', 'scheduling']].map(([role, product]) => ({
+      serviceIdentities: [['registry-read', 'directory'], ['schedule-read', 'booking']].map(([role, product]) => ({
         role, clientId: client(role), signingKeyRef: `secret:file/${role}`, requiredScopes: { [product]: [scope[role]] },
       })),
       entries: {
@@ -66,7 +66,7 @@ export async function stagePublicFunctionsPreview(project, generateSchedule) {
         },
         slots: {
           prefix: '/api/functions/slots', callers: { public: {} }, asCaller: [],
-          asService: { role: 'schedule-read', products: [{ product: 'scheduling', module: 'scheduling' }] },
+          asService: { role: 'schedule-read', products: [{ product: 'booking', module: 'booking' }] },
         },
         staff: {
           prefix: '/api/functions/staff', callers: { page: { signIns: ['staff'] } },
@@ -137,15 +137,15 @@ export async function stagePublicFunctionsPreview(project, generateSchedule) {
     })\n`,
     'functions/slots/index.ts': definition + `export default defineFunction('slots', async (request, ctx) => {
       const query = new URL(request.url).searchParams
-      const scheduling = ctx.asService.scheduling
+      const booking = ctx.asService.booking
       const time = { start: query.get('start')!, end: query.get('end')! }
       switch (query.get('probe')) {
-        case 'catalogue': await scheduling.call('listOfferings'); break
-        case 'appointment': await scheduling.call('getAppointment', { path: { appointmentId: '00000000-0000-4000-8000-000000000001' } }); break
-        case 'release': await scheduling.call('releaseHold', { path: { holdId: '00000000-0000-4000-8000-000000000001' } }); break
-        case 'preview': await scheduling.call('previewAvailability', { body: { offering: 'registry-update-30', start: time.start } }); break
+        case 'catalogue': await booking.call('listOfferings'); break
+        case 'appointment': await booking.call('getAppointment', { path: { appointmentId: '00000000-0000-4000-8000-000000000001' } }); break
+        case 'release': await booking.call('releaseHold', { path: { holdId: '00000000-0000-4000-8000-000000000001' } }); break
+        case 'preview': await booking.call('previewAvailability', { body: { offering: 'registry-update-30', start: time.start } }); break
       }
-      const answer = await scheduling.call('searchAvailability', { query: { offering: 'registry-update-30', ...time, limit: 2 } })
+      const answer = await booking.call('searchAvailability', { query: { offering: 'registry-update-30', ...time, limit: 2 } })
       return Response.json(answer.data)
     })\n`,
     'functions/staff/index.ts': definition + `export default defineFunction('staff', async (_request, ctx) => {
@@ -158,7 +158,7 @@ export async function stagePublicFunctionsPreview(project, generateSchedule) {
     await mkdir(dirname(path), { recursive: true })
     await writeFile(path, content)
   }
-  await generateSchedule(join(project, 'scheduling'))
+  await generateSchedule(join(project, 'booking'))
 }
 
 async function verifyPublicAudit(report) {

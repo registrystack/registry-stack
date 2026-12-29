@@ -3,7 +3,7 @@
   "bregProfile": "issuance-applier",
   "caseworkUrl": "https://casework.example.org/",
   "caseworkProfile": "staff",
-  "messagingUrl": "https://messaging.example.org/",
+  "notificationsUrl": "https://notifications.example.org/",
   "tokens": {
     "breg": {
       "headerFile": "/run/secrets/app/breg.headers",
@@ -19,11 +19,11 @@
         "casework:staff"
       ]
     },
-    "messaging": {
-      "headerFile": "/run/secrets/app/messaging.headers",
-      "resource": "urn:example:messaging",
+    "notifications": {
+      "headerFile": "/run/secrets/app/notifications.headers",
+      "resource": "urn:example:notifications",
       "scopes": [
-        "messaging:send"
+        "notifications:send"
       ]
     }
   },

@@ -3,7 +3,7 @@
 This reference application uses the `registry-stack-client` wheel from the
 matching Registry Stack release to prepare a BReg Proposal, expose Casework
 reviewer operations, apply an exact approved source version, and submit one
-reviewed notice to Messaging. Choose only the products
+reviewed notice to Notifications. Choose only the products
 your application uses; this example's apply-and-notify command deliberately uses
 all three.
 
@@ -82,7 +82,7 @@ uv run --locked --with "$sdk" service.py --config staff.json review-context <tas
 ```
 
 The first command returns the Proposal id, exact submission version, and
-effect digest. Register those immutable values with a complete Messaging
+effect digest. Register those immutable values with a complete Notifications
 request in `notice.json`:
 
 ```sh
@@ -111,7 +111,7 @@ from BReg, keeps the registered version and effect digest, and consumes matching
 hints only after that authoritative binding check. It uses the source-issued
 Apply capability. Timer passes scan registered jobs even without a hook.
 After source application is confirmed, it records `notice-uncertain` before
-submitting the unchanged notice under one Messaging key, a random UUID stored
+submitting the unchanged notice under one Notifications key, a random UUID stored
 with the job when it is registered. An inbox file made before the job stored
 this key does not work with this version. Finish its jobs with the version that
 made it, then name a new `inbox` file. If the response
@@ -121,7 +121,7 @@ native failure with `outcome_unknown=false` restores the prepared state for a
 bounded retry, except an expired or conflicting original key, which requires
 investigation. Unknown outcomes and untyped failures retain uncertainty. An unresolved or expired receipt leaves
 the job uncertain and requires investigation; it does not establish no effect.
-A submission receipt proves admission, not delivery; read Messaging's message
+A submission receipt proves admission, not delivery; read Notifications’ message
 state when delivery matters.
 
 Run a single reconciliation process for this small example. A per-job refusal
@@ -157,5 +157,5 @@ horizon and data retention still apply.
 acceptance, restart persistence, replay conflicts, the current native constructors,
 review context authority, HTTP acknowledgment ordering, and uncertain notice
 receipt recovery. Live composition proof requires configured BReg, Casework, and
-Messaging instances, separate least-privilege callers, and a real reviewed
+Notifications instances, separate least-privilege callers, and a real reviewed
 issuance Action. Unit tests and an import smoke do not establish that journey.

@@ -29,13 +29,13 @@ CONTRACTS = {
         "registry_cargo_build",
         "registry_prepare_cargo_runtime",
     ),
-    "products/scheduling/scripts/check-checkpoint.sh": (
-        "SCHEDULINGCTL_BIN",
+    "products/booking/scripts/check-checkpoint.sh": (
+        "BOOKINGCTL_BIN",
         "cargo-runtime-library-path.sh",
         "registry_prepare_cargo_runtime",
     ),
-    "products/messaging/scripts/check-checkpoint.sh": (
-        "MESSAGINGCTL_BIN",
+    "products/notifications/scripts/check-checkpoint.sh": (
+        "NOTIFICATIONSCTL_BIN",
         "cargo-runtime-library-path.sh",
         "registry_cargo_build",
     ),

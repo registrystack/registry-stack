@@ -29,7 +29,7 @@ Use the editor's record read authority. Address the starter register and record 
 
 Use the staff profile to list review policies on the managed path. Use the requester profile on the own-provider path. Select the profile in the request, since the service and human callers have distinct authority.
 
-## messaging
+## notifications
 
 Use the configured sender profile and an authorized caller. Send the starter reminder with its reviewed template, destination and idempotency key. Read the receipt with the same request and key when the managed starter has already submitted it.
 
@@ -37,7 +37,7 @@ Use the configured sender profile and an authorized caller. Send the starter rem
 
 Use an authorized caller to read the available assertion definitions. Check that the selected issuer admits that caller. The starter binds a fixture source for the service to use when answering an assertion request.
 
-## scheduling
+## booking
 
 Read the catalogue with the catalogue reader's token. Booking authority is a separate task grant with the resource, scope, and offering location fixed by the approved task.
 
@@ -49,7 +49,7 @@ Use the custodian caller and read the configured custody policies. The staff pro
 
 Start the fixture source and use an allowed caller. Read the effective contract on the managed path. Submit the starter JSON request to the configured operation on the own-provider path. The facade uses its own binding when it calls the source.
 
-## render
+## document-generation
 
 Package the starter bundle and use the authorized render caller. Read the document types on the managed path. On the own-provider path, select a declared type, send the fixture fields and issuance time, and check the returned PDF.
 
@@ -65,6 +65,6 @@ Create a contact with the editor, wait for the signed creation event and retain 
 
 Reserve a version using the custody policy, the content digest and the byte length calculated from the file. Upload the bytes at the returned path and check delivery of the ready event. After restart, use the same document identifier to retrieve the exact ready version.
 
-## messaging-keep
+## notifications-keep
 
 Send a second reminder with a distinct idempotency key. Retain the receipt identifier, restart the managed process and read that same receipt with the authenticated caller.

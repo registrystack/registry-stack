@@ -79,7 +79,7 @@ passes:
     basis: observed
     observedOn: "journey run 20261129030903-2f82"
   - journey: own-provider-thunderid
-    product: messaging
+    product: notifications
     basis: observed
     observedOn: "journey run 20261129030903-2f82"
   - journey: own-provider-thunderid
@@ -87,7 +87,7 @@ passes:
     basis: observed
     observedOn: "journey run 20261129030903-2f82"
   - journey: own-provider-thunderid
-    product: scheduling
+    product: booking
     basis: observed
     observedOn: "journey run 20261129030903-2f82"
   - journey: own-provider-thunderid
@@ -99,6 +99,6 @@ passes:
     basis: observed
     observedOn: "journey run 20261129030903-2f82"
   - journey: own-provider-thunderid
-    product: render
+    product: document-generation
     basis: observed
     observedOn: "journey run 20261129030903-2f82"

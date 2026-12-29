@@ -57,12 +57,12 @@ products:
       ownProvider: recipe-gap
     verifiedIsolatedDiagnostics:
       crates/registry-casework/tests/refusal_golden.rs#authentication_and_profile_refusals_match_the_checked_in_answers: [wrong-audience, missing-scope, expired-token]
-  - id: messaging
+  - id: notifications
     tier: primary
-    binary: messaging
-    crate: registry-messaging
-    ctl: registry-messagingctl
-    cargoPackages: [registry-messaging, registry-messagingctl]
+    binary: notifications
+    crate: registry-notifications
+    ctl: registry-notificationsctl
+    cargoPackages: [registry-notifications, registry-notificationsctl]
     cargoFeatures: []
     usesPostgres: true
     verifiesTokens: true
@@ -71,7 +71,7 @@ products:
       rstackDev: recipe
       ownProvider: recipe-gap
     verifiedIsolatedDiagnostics:
-      crates/registry-messaging/src/http.rs#each_refusal_is_counted_and_logged_under_the_check_that_failed: [wrong-audience, missing-scope, expired-token]
+      crates/registry-notifications/src/http.rs#each_refusal_is_counted_and_logged_under_the_check_that_failed: [wrong-audience, missing-scope, expired-token]
   - id: evidence
     tier: primary
     binary: evidence
@@ -88,12 +88,12 @@ products:
     verifiedIsolatedDiagnostics:
       crates/registry-evidence/src/refusal_recording_tests.rs#every_refusal_is_counted_logged_once_by_its_check_and_answered_as_before: [wrong-audience, expired-token]
       crates/registry-evidence/src/refusal_recording_tests.rs#a_scope_refusal_logs_the_declared_values_and_none_of_the_tokens: [missing-scope]
-  - id: scheduling
+  - id: booking
     tier: primary
-    binary: scheduling
-    crate: registry-scheduling
-    ctl: registry-schedulingctl
-    cargoPackages: [registry-scheduling, registry-schedulingctl]
+    binary: booking
+    crate: registry-booking
+    ctl: registry-bookingctl
+    cargoPackages: [registry-booking, registry-bookingctl]
     cargoFeatures: []
     usesPostgres: true
     verifiesTokens: true
@@ -102,7 +102,7 @@ products:
       rstackDev: recipe-gap
       ownProvider: recipe-gap
     verifiedIsolatedDiagnostics:
-      crates/registry-scheduling/tests/postgres_commitments.rs#catalogue_fault_controls_name_the_claim_or_setting_to_change: [wrong-audience, missing-scope, expired-token]
+      crates/registry-booking/tests/postgres_commitments.rs#catalogue_fault_controls_name_the_claim_or_setting_to_change: [wrong-audience, missing-scope, expired-token]
   - id: documents
     tier: primary
     binary: documents
@@ -135,12 +135,12 @@ products:
     verifiedIsolatedDiagnostics:
       crates/registry-adapter/tests/facade_refusals.rs#every_refusal_keeps_its_answer_and_is_counted_and_logged_under_its_check: [wrong-audience, expired-token]
       crates/registry-adapter/tests/facade_refusals.rs#a_served_scope_refusal_logs_the_verifying_issuers_scope_claim: [missing-scope]
-  - id: render
+  - id: document-generation
     tier: primary
-    binary: registry-render
-    crate: registry-render
+    binary: registry-document-generation
+    crate: registry-document-generation
     ctl: null
-    cargoPackages: [registry-render]
+    cargoPackages: [registry-document-generation]
     cargoFeatures: []
     usesPostgres: false
     verifiesTokens: true
@@ -149,7 +149,7 @@ products:
       rstackDev: inapplicable-stateless
       ownProvider: inapplicable-stateless
     verifiedIsolatedDiagnostics:
-      crates/registry-render/src/server.rs#each_refusal_is_counted_and_logged_under_its_check: [wrong-audience, missing-scope, expired-token]
+      crates/registry-document-generation/src/server.rs#each_refusal_is_counted_and_logged_under_its_check: [wrong-audience, missing-scope, expired-token]
   - id: discovery
     tier: primary
     binary: discovery

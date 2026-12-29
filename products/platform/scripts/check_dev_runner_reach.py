@@ -21,9 +21,9 @@ ALLOWLIST = {
         "registry-discoveryctl": "Hosts Discovery development runs.",
         "registry-documentsctl": "Hosts Document Store development runs.",
         "registry-evidencectl": "Hosts Evidence development runs.",
-        "registry-messagingctl": "Hosts Messaging development runs.",
-        "registry-render": "Hosts Render development runs in the CLI.",
-        "registry-schedulingctl": "Hosts Scheduling development runs.",
+        "registry-notificationsctl": "Hosts Notifications development runs.",
+        "registry-document-generation": "Hosts Document Generation development runs in the CLI.",
+        "registry-bookingctl": "Hosts Booking development runs.",
     },
     "registry-platform-testing": {
         "registry-adapter-job": "Enables connector test support only through native-test-support.",
@@ -38,11 +38,11 @@ ALLOWLIST = {
         "registry-discoveryctl": "Hosts development function signing through the development runner.",
         "registry-documentsctl": "Authors Document Store identity configuration.",
         "registry-evidencectl": "Authors Evidence identity configuration.",
-        "registry-messagingctl": "Authors Messaging identity configuration and local sessions.",
-        "registry-render": "Authors Render identity configuration in the CLI.",
+        "registry-notificationsctl": "Authors Notifications identity configuration and local sessions.",
+        "registry-document-generation": "Authors Document Generation identity configuration in the CLI.",
         "registry-rstack": "Provides shared identity authoring commands.",
         "registry-rstack-dev": "Signs function calls for adopter development hosts.",
-        "registry-schedulingctl": "Authors Scheduling identity configuration.",
+        "registry-bookingctl": "Authors Booking identity configuration.",
     },
 }
 
@@ -59,7 +59,7 @@ RUNNER_REFERENCE = re.compile(
 )
 
 RUNTIME_REFERENCES = {
-    "registry-render": {"main.rs", "cli.rs", "bundle.rs", "check.rs"},
+    "registry-document-generation": {"main.rs", "cli.rs", "bundle.rs", "check.rs"},
     "registry-compact": set(),
     "registry-service-runtime": set(),
 }

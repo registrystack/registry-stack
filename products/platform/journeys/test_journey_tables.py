@@ -90,8 +90,8 @@ class ProductsTable(unittest.TestCase):
             if product["tier"] != "primary":
                 continue
             product_id = product["id"]
-            special = {"render": "inapplicable-stateless", "discovery": "inapplicable-public-index"}
-            managed = "recipe" if product_id in {"breg", "documents", "messaging"} else "recipe-gap"
+            special = {"document-generation": "inapplicable-stateless", "discovery": "inapplicable-public-index"}
+            managed = "recipe" if product_id in {"breg", "documents", "notifications"} else "recipe-gap"
             self.assertEqual(product["t2"], {
                 "rstackDev": special.get(product_id, managed),
                 "ownProvider": special.get(product_id, "recipe-gap"),
@@ -140,7 +140,10 @@ class ProductsTable(unittest.TestCase):
         plan = (REPO / "crates/registry-rstack-dev/src/plan.rs").read_text(encoding="utf-8")
         match = re.search(r"pub\(super\) enum Product \{(.*?)\}", plan, re.S)
         self.assertIsNotNone(match, "plan.rs no longer has the Product enum")
-        members = {m.lower() for m in re.findall(r"\b([A-Z][a-z]+)\b,", match.group(1))}
+        members = {
+            re.sub(r"(?<!^)(?=[A-Z])", "-", member).lower()
+            for member in re.findall(r"\b([A-Z][A-Za-z]+)\b,", match.group(1))
+        }
         flagged = {p["id"] for p in self.products if p["rstackDevPlan"]}
         self.assertEqual(flagged, members)
 
@@ -153,20 +156,20 @@ class ProductsTable(unittest.TestCase):
         self.assertEqual(issuer["image"], match.group(1))
 
 
-class SchedulingAcceptance(unittest.TestCase):
+class BookingAcceptance(unittest.TestCase):
     def test_stock_table_stops_at_hook_and_thunderid_requires_pass(self):
         stock = load("expected-failures.yaml")
-        self.assertFalse(any(cell(row) == ("own-provider", "scheduling")
+        self.assertFalse(any(cell(row) == ("own-provider", "booking")
                              for row in stock["expectedFailures"]))
         self.assertEqual(
             ["hook"],
             [row["step"] for row in stock["unreached"]
-             if cell(row) == ("own-provider", "scheduling")],
+             if cell(row) == ("own-provider", "booking")],
         )
-        self.assertTrue(any(cell(row) == ("own-provider-thunderid", "scheduling")
+        self.assertTrue(any(cell(row) == ("own-provider-thunderid", "booking")
                             for row in load("expected-failures-thunderid.yaml")["passes"]))
 
-    def test_scheduling_rejects_missing_proof_even_when_stop_passes(self):
+    def test_booking_rejects_missing_proof_even_when_stop_passes(self):
         script = (TABLES / "own-provider.sh").read_text(encoding="utf-8")
         functions = []
         for name in ("step_hook", "walk_product"):
@@ -196,24 +199,24 @@ step_issuer() { :; }
 step_database() { :; }
 step_start() { :; }
 step_token() { :; }
-step_call() { scheduling_catalogue_ok=$catalogue; }
+step_call() { booking_catalogue_ok=$catalogue; }
 step_stop() { journey_pass stop; }
-composed_scheduling_hook() { scheduling_hook_verified=$hook; }
-walk_product scheduling
+composed_booking_hook() { booking_hook_verified=$hook; }
+walk_product booking
 """
         # The fake steps deliver only the selected witnesses. They start no
         # service. The real walk decides whether the cell may finish.
         for issuer, catalogue, hook, code, diagnostic in (
-            ("keycloak", 0, 0, 3, "Scheduling catalogue"),
+            ("keycloak", 0, 0, 3, "Booking catalogue"),
             ("keycloak", 1, 0, 0, "hook unreached"),
-            ("thunderid", 1, 0, 3, "Scheduling signed hook"),
-            ("thunderid", 0, 1, 3, "Scheduling catalogue"),
+            ("thunderid", 1, 0, 3, "Booking signed hook"),
+            ("thunderid", 0, 1, 3, "Booking catalogue"),
             ("thunderid", 1, 1, 0, "stop passed"),
         ):
             with self.subTest(issuer=issuer, catalogue=catalogue, hook=hook):
                 result = subprocess.run(
                     ["bash", "-eu", "-c", "\n".join(functions) + driver,
-                     "scheduling-proof", issuer, str(catalogue), str(hook)],
+                     "booking-proof", issuer, str(catalogue), str(hook)],
                     capture_output=True, text=True,
                     check=False,
                 )
@@ -257,7 +260,7 @@ journey_http() {
     *) return 1 ;;
     esac
 }
-journey_scheduling_appointment http://127.0.0.1:49192 "$scratch" "$scratch/hold-request.json" approved_booking appointment
+journey_booking_appointment http://127.0.0.1:49192 "$scratch" "$scratch/hold-request.json" approved_booking appointment
 printf '%s\n' "$appointment"
 """
         for mode, code, steps in (
@@ -266,7 +269,7 @@ printf '%s\n' "$appointment"
         ):
             with self.subTest(mode=mode), tempfile.TemporaryDirectory() as directory:
                 result = subprocess.run(
-                    ["bash", "-euo", "pipefail", "-c", driver, "scheduling-booking", str(TABLES), directory, mode],
+                    ["bash", "-euo", "pipefail", "-c", driver, "booking-booking", str(TABLES), directory, mode],
                     capture_output=True, text=True, timeout=10,
                     check=False,
                 )
@@ -447,7 +450,7 @@ class JourneyFiles(unittest.TestCase):
         self.assertEqual(len(sections), len(by_id))
         expected = {
             "rstack-dev", "own-provider", "keycloak", "thunderid",
-            "breg-keep", "documents-keep", "messaging-keep",
+            "breg-keep", "documents-keep", "notifications-keep",
         } | {
             row["id"] for row in load("products.yaml")["products"] if row["tier"] == "primary"
         }
@@ -477,7 +480,7 @@ class JourneyFiles(unittest.TestCase):
                     log = json.dumps({"fields": fields}) + "\n"
                 else:
                     log = (
-                        '\x1b[32mINFO\x1b[0m scheduling: request refused decision="refused" '
+                        '\x1b[32mINFO\x1b[0m booking: request refused decision="refused" '
                         f'failed_check="{fields["failed_check"]}" suppressed=0 '
                         f'remedy="{fields["remedy"]}" trace_id={fields["trace_id"]}\n'
                     )
@@ -552,12 +555,12 @@ class KeycloakRecipe(unittest.TestCase):
         cases = (
             ("breg", "directory-client", ["directory-client"]),
             ("casework", "casework-client", ["casework-client"]),
-            ("messaging", "case-system", ["case-system", "operations-console"]),
-            ("scheduling", "scheduling-booking-agent", ["scheduling-booking-agent"]),
+            ("notifications", "case-system", ["case-system", "operations-console"]),
+            ("booking", "booking-booking-agent", ["booking-booking-agent"]),
             ("documents", "civil-registry-app", ["civil-registry-app", "citizen-portal", "case-portal", "partner-portal"]),
             ("adapter", "registry-adapter-example-client", ["registry-adapter-example-client"]),
             ("evidence", "evidence-client", "unrestricted"),
-            ("render", "portal", ["portal"]),
+            ("document-generation", "portal", ["portal"]),
         )
         for product, client, clients in cases:
             with self.subTest(product=product), tempfile.TemporaryDirectory() as directory:
@@ -603,27 +606,27 @@ class ServerStderrTail(unittest.TestCase):
     def run_composed_start(self, server: str, timeout: str = "90"):
         script = (TABLES / "own-provider.sh").read_text(encoding="utf-8")
         functions = ""
-        for name in ("report_server_stderr", "start_composed_scheduling"):
+        for name in ("report_server_stderr", "start_composed_booking"):
             match = re.search(rf"^{name}\(\) \{{\n.*?^\}}\n", script, re.M | re.S)
             self.assertIsNotNone(match, name)
             functions += match.group(0)
         functions = functions.replace("--timeout 90", f"--timeout {timeout}")
         driver = r"""
 source "$1/lib.sh"
-journey_init own-provider -- --product scheduling --out "$2/run"
-journey_cell_begin scheduling
-SECRETS=$JOURNEY_OUT/secrets SERVER_BIN=$2/scheduling
-journey_secret_new scheduling-fixture-secret 32
-export FIXTURE_SECRET=$SECRETS/scheduling-fixture-secret
-start_composed_scheduling "$2/runtime.yaml" http://127.0.0.1:9
+journey_init own-provider -- --product booking --out "$2/run"
+journey_cell_begin booking
+SECRETS=$JOURNEY_OUT/secrets SERVER_BIN=$2/booking
+journey_secret_new booking-fixture-secret 32
+export FIXTURE_SECRET=$SECRETS/booking-fixture-secret
+start_composed_booking "$2/runtime.yaml" http://127.0.0.1:9
 """
         with tempfile.TemporaryDirectory() as directory:
-            binary = Path(directory) / "scheduling"
+            binary = Path(directory) / "booking"
             binary.write_text("#!/usr/bin/env bash\n" + server, encoding="utf-8")
             binary.chmod(0o755)
             result = subprocess.run(
                 ["bash", "-euo", "pipefail", "-c", functions + driver,
-                 "composed-scheduling-start", str(TABLES), directory],
+                 "composed-booking-start", str(TABLES), directory],
                 env={**os.environ, "JOURNEY_TABLES_DIR": str(TABLES)},
                 capture_output=True, text=True, timeout=30,
                 check=False,
@@ -637,20 +640,20 @@ start_composed_scheduling "$2/runtime.yaml" http://127.0.0.1:9
             "echo early >&2; printf 'x%.0s' {1..8192} >&2\n"
             'cat "$FIXTURE_SECRET" >&2; echo "cannot reach the issuer" >&2; exit 7\n'
         )
-        heading = "comp-scheduling stderr tail (exit 7):\n"
+        heading = "comp-booking stderr tail (exit 7):\n"
         self.assertIn(heading, stderr)
         tail = stderr.split(heading, 1)[1].split("journey: harness failure:", 1)[0]
         self.assertLessEqual(len(tail.encode()), 4097)
         self.assertNotIn("early", tail)
-        self.assertIn("[redacted:scheduling-fixture-secret]", tail)
+        self.assertIn("[redacted:booking-fixture-secret]", tail)
         self.assertIn("cannot reach the issuer", tail)
-        self.assertIn("harness failure: composed Scheduling failed to start", stderr)
+        self.assertIn("harness failure: composed Booking failed to start", stderr)
 
     def test_a_server_that_never_becomes_ready_reports_its_log_and_not_the_probe(self):
         stderr = self.run_composed_start('echo "waiting for the issuer" >&2; exec sleep 20\n', timeout="2")
-        self.assertIn("comp-scheduling stderr tail (still running):\nwaiting for the issuer\n", stderr)
+        self.assertIn("comp-booking stderr tail (still running):\nwaiting for the issuer\n", stderr)
         self.assertNotIn("curl:", stderr)
-        self.assertIn("harness failure: composed Scheduling did not become ready", stderr)
+        self.assertIn("harness failure: composed Booking did not become ready", stderr)
 
 
 class DocumentsReceiver(unittest.TestCase):
@@ -812,18 +815,18 @@ class ProductionOutcome(unittest.TestCase):
         cases = (
             ("casework", "started", 0, "", "compatible"),
             ("documents", "started", 0, "", "compatible"),
-            ("messaging", "started", 0, "", "compatible"),
-            ("scheduling", "started", 0, "", "compatible"),
-            ("render", "started", 0, "", "compatible"),
+            ("notifications", "started", 0, "", "compatible"),
+            ("booking", "started", 0, "", "compatible"),
+            ("document-generation", "started", 0, "", "compatible"),
             ("adapter", "started", 0, "", "compatible"),
             ("adapter", "refused", 1, "config.refused", "remediate"),
             ("adapter", "started", 1, "", "invalid"),
-            ("render", "refused", 1, "render.config.refused", "remediate"),
+            ("document-generation", "refused", 1, "document-generation.config.refused", "remediate"),
             ("breg", "started", 0, "", "missing-refusal"),
-            ("messaging", "started", 1, "", "invalid"),
-            ("scheduling", "refused", 1, "", "invalid"),
-            ("messaging", "refused", 0, "config.dev-only", "invalid"),
-            ("messaging", "started", 1, "config.dev-only", "invalid"),
+            ("notifications", "started", 1, "", "invalid"),
+            ("booking", "refused", 1, "", "invalid"),
+            ("notifications", "refused", 0, "config.dev-only", "invalid"),
+            ("notifications", "started", 1, "config.dev-only", "invalid"),
         )
         for product, state, status, codes, expected in cases:
             with self.subTest(product=product, state=state, status=status, codes=codes):
@@ -1319,12 +1322,12 @@ class ThunderIdRecipe(unittest.TestCase):
         cases = (
             ("breg", "directory-client", ["directory-client"]),
             ("casework", "casework-client", ["casework-client"]),
-            ("messaging", "case-system", ["case-system", "operations-console"]),
-            ("scheduling", "scheduling-booking-agent", ["scheduling-booking-agent"]),
+            ("notifications", "case-system", ["case-system", "operations-console"]),
+            ("booking", "booking-booking-agent", ["booking-booking-agent"]),
             ("documents", "civil-registry-app", ["civil-registry-app", "citizen-portal", "case-portal", "partner-portal"]),
             ("adapter", "registry-adapter-example-client", ["registry-adapter-example-client"]),
             ("evidence", "evidence-client", "unrestricted"),
-            ("render", "portal", ["portal"]),
+            ("document-generation", "portal", ["portal"]),
         )
         edit = """edit() {
             perl -0777 -i -pe 'BEGIN { ($from, $to) = splice @ARGV, 0, 2 }
@@ -1606,7 +1609,7 @@ RSTACK_ATTACHMENTS=loopback
 printf '{"authentication":{"oidc":{"issuers":{"fixture":{}}}},"audit":{"path":"%s/audit.jsonl", "retentionDays": 90}}\n' \
     "$scratch" >"$scratch/runtime.json"
 : >"$scratch/audit.jsonl"
-: >"$scratch/audit.schedulingctl.jsonl"
+: >"$scratch/audit.bookingctl.jsonl"
 write_starter() { mkdir -p "$1"; : >"$1/dev.yaml"; }
 init_command() { INIT_COMMAND=(write_starter "$2"); }
 add_contact_hook() { :; }
@@ -1733,7 +1736,7 @@ journey_http() {
     call)
         measure_reader_action "$1"
         JOURNEY_STEP_STDOUT=$scratch/response.json
-        if [[ "$CELL" == messaging ]]; then
+        if [[ "$CELL" == notifications ]]; then
             case "${@: -2:1} ${!#}" in
             'POST http://127.0.0.1:49192/v1/messages/receipt')
                 [[ " $* " == *' Idempotency-Key: send-a-reminder-sms '* ]]
@@ -1766,7 +1769,7 @@ journey_http() {
         ;;
     keep)
         printf '%s\n' 'read retained record' >>"$trace"
-        if [[ "$CELL" == messaging ]]; then
+        if [[ "$CELL" == notifications ]]; then
             printf '%s\n' '{"id":"retained-id"}' >"$JOURNEY_STEP_STDOUT"
         else
             printf '%s\n' '{"recordId":"retained-id"}' >"$JOURNEY_STEP_STDOUT"
@@ -1824,7 +1827,7 @@ journey_finish
             return result, outcomes, trace
 
     def test_starter_first_read_uses_four_reader_commands(self):
-        result, outcomes, trace = self.walk("scheduling", "first-hour")
+        result, outcomes, trace = self.walk("booking", "first-hour")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(trace[-1], "4")
         self.assertIn(("plan", "pass"), outcomes)
@@ -1839,15 +1842,15 @@ journey_finish
                                  "read retained record", "attach private Compose database",
                                  "Compose services outlive rstack"])
 
-    def test_messaging_reads_the_starter_receipt_in_four_reader_commands(self):
-        result, _, trace = self.walk("messaging", "first-hour")
+    def test_notifications_reads_the_starter_receipt_in_four_reader_commands(self):
+        result, _, trace = self.walk("notifications", "first-hour")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual(trace[0], "read starter message receipt")
-        example = REPO / "products/messaging/examples/starter/dev-journeys.yaml"
+        example = REPO / "products/notifications/examples/starter/dev-journeys.yaml"
         starter = yaml.safe_load(example.read_text(encoding="utf-8"))
         journey = next(journey for journey in starter["journeys"] if journey["id"] == "send-a-reminder-sms")
         self.assertEqual(json.loads(trace[1]), journey["steps"][0]["body"])
-        self.assertEqual(trace[2], "write messaging")
+        self.assertEqual(trace[2], "write notifications")
         self.assertEqual(trace[-1], "4")
 
     def test_evidence_first_read_uses_the_checked_start(self):
@@ -1885,14 +1888,14 @@ exit "$status"
         self.assertEqual(result.stderr, "")
         self.assertEqual(result.stdout.splitlines(), ["diagnostic evidencectl.domain-refusal", f"stop {run}"])
 
-    def test_scheduling_reports_unexercised_and_keeps_walking(self):
-        result, outcomes, trace = self.walk("scheduling", "no")
+    def test_booking_reports_unexercised_and_keeps_walking(self):
+        result, outcomes, trace = self.walk("booking", "no")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("needs a verified task grant and its assertion issuer binding", result.stdout)
         self.assertEqual([row for row in outcomes if row[0] == "hook"], [("hook", "unexercised")])
-        self.assertIn("scheduling hook: unexercised", result.stderr)
+        self.assertIn("booking hook: unexercised", result.stderr)
         self.assertEqual(outcomes[-3:], [("keep", "pass"), ("attach", "pass"), ("stop", "pass")])
-        self.assertEqual(trace, ["write scheduling", "read retained record"])
+        self.assertEqual(trace, ["write booking", "read retained record"])
 
     def test_breg_passes_hook_after_payload_arrives(self):
         result, outcomes, trace = self.walk("breg", "yes")
@@ -1931,9 +1934,9 @@ exit "$status"
                 self.assertEqual(trace, expected)
 
     def test_final_step_cannot_be_unexercised(self):
-        result, outcomes, _ = self.walk("scheduling", "terminal-step")
+        result, outcomes, _ = self.walk("booking", "terminal-step")
         self.assertEqual(result.returncode, 3, result.stdout + result.stderr)
-        self.assertIn("the final step of scheduling cannot be marked unexercised", result.stderr)
+        self.assertIn("the final step of booking cannot be marked unexercised", result.stderr)
         self.assertEqual(outcomes, [])
 
     def test_documents_keeps_the_same_ready_version_after_one_upload(self):
@@ -2056,15 +2059,15 @@ class DevelopmentAttachments(unittest.TestCase):
             self.assertNotIn("postgresql://", refused.stderr)
 
 
-class ManagedSchedulingStartup(unittest.TestCase):
+class ManagedBookingStartup(unittest.TestCase):
     def run_interrupted_start(self, mode, stop_failure=False):
         source = (TABLES / "own-provider.sh").read_text(encoding="utf-8")
         managed = source[source.index("COMPOSED_MANAGED_RUN=''\n"):
-                         source.index("composed_scheduling_url() {")]
+                         source.index("composed_booking_url() {")]
         driver = r"""
 source "$1/lib.sh"
-journey_init own-provider -- --product scheduling --out "$FIXTURE/run"
-journey_cell_begin scheduling
+journey_init own-provider -- --product booking --out "$FIXTURE/run"
+journey_cell_begin booking
 SECRETS=$JOURNEY_OUT/secrets
 ADMIN_URL_FILE=$FIXTURE/admin-url
 COMPOSED_RSTACK_BIN=$FIXTURE/launcher
@@ -2077,7 +2080,7 @@ if [[ "$2" == timeout ]]; then
     }
 fi
 """ + managed + r"""
-start_composed_managed_scheduling "$FIXTURE" "$FIXTURE/start.json"
+start_composed_managed_booking "$FIXTURE" "$FIXTURE/start.json"
 journey_finish
 """
         launcher = r"""#!/usr/bin/env python3
@@ -2092,7 +2095,7 @@ from pathlib import Path
 fixture = Path(os.environ["FIXTURE"])
 run = Path(os.environ["RSTACK_DEV_STATE_DIR"]) / ("a" * 32)
 if sys.argv[6] == "stop":
-    if os.environ.get("RSTACK_SCHEDULINGCTL_BIN") != sys.argv[0]:
+    if os.environ.get("RSTACK_BOOKINGCTL_BIN") != sys.argv[0]:
         sys.exit(6)
     if sys.argv[7] != run.name or not (run / "recovery").exists():
         sys.exit(7)
@@ -2131,7 +2134,7 @@ finally:
             pids = fixture / "pids"
             with subprocess.Popen(
                 ["bash", "-euo", "pipefail", "-c", driver,
-                 "managed-scheduling-start", str(TABLES), mode],
+                 "managed-booking-start", str(TABLES), mode],
                 env={**os.environ, "JOURNEY_TABLES_DIR": str(TABLES),
                      "FIXTURE": directory, "STOP_FAILURE": str(int(stop_failure))},
                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
@@ -2149,7 +2152,7 @@ finally:
                     _, errors = process.communicate(timeout=10)
                     term_seen = (fixture / "term").exists()
                     stop_seen = (fixture / "stop").exists()
-                    managed_root = fixture / "run/secrets/scheduling-managed"
+                    managed_root = fixture / "run/secrets/booking-managed"
                     retained = (managed_root / "state" / ("a" * 32) / "recovery").is_file()
                     live = []
                     for pid in pids.read_text(encoding="utf-8").split():
@@ -2171,13 +2174,13 @@ finally:
                     self.assertEqual(managed_root.exists(), stop_failure)
                     failures = report["cleanup"]["failures"]
                     self.assertEqual(
-                        "cleanup hook cleanup_composed_managed_scheduling failed" in failures,
+                        "cleanup hook cleanup_composed_managed_booking failed" in failures,
                         stop_failure, failures,
                     )
                     if not stop_failure:
                         self.assertEqual(failures, [], errors)
                     else:
-                        self.assertIn(f"managed Scheduling recovery state retained at {managed_root}", failures)
+                        self.assertIn(f"managed Booking recovery state retained at {managed_root}", failures)
                 finally:
                     # The group contains only the fixture. Reap any escaped
                     # fake launcher and child when running against a broken runner.
@@ -2239,7 +2242,7 @@ class HookReceiverAndAdapterSource(unittest.TestCase):
         self.assertIsNotNone(match, "lib must define assert_signed_hook_acceptance")
         good = {
             "event": "signed-hook-accepted",
-            "path": "/scheduling-events",
+            "path": "/booking-events",
             "eventType": "appointment-observer",
             "eventId": "evt-1",
             "signatureVerified": True,
@@ -2261,7 +2264,7 @@ class HookReceiverAndAdapterSource(unittest.TestCase):
                 log_path.write_text(content, encoding="utf-8")
                 result = subprocess.run(
                     ["bash", "-eu", "-c",
-                     match.group(0) + 'assert_signed_hook_acceptance "$1" /scheduling-events appointment-observer',
+                     match.group(0) + 'assert_signed_hook_acceptance "$1" /booking-events appointment-observer',
                      "bash", str(log_path)],
                     capture_output=True,
                     text=True,
@@ -2314,7 +2317,7 @@ class HookReceiverAndAdapterSource(unittest.TestCase):
             self.assertEqual(cw_rt["listener"]["bind"], "0.0.0.0:18100")
             self.assertEqual(cw_rt["listener"]["networkExposure"], "container-private")
 
-    def test_managed_scheduling_fixture_names_one_grant_and_live_status_client(self):
+    def test_managed_booking_fixture_names_one_grant_and_live_status_client(self):
         script = TABLES / "projects" / "composed_fixtures.py"
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -2326,8 +2329,8 @@ class HookReceiverAndAdapterSource(unittest.TestCase):
             project = root / "managed"
             project.mkdir()
             example = project / "runtime.example.yaml"
-            example.write_text("kind: SchedulingRuntimeConfig\ndestinations: {}\n", encoding="utf-8")
-            command = ["python3", str(script), "scheduling-managed-plan", str(project),
+            example.write_text("kind: BookingRuntimeConfig\ndestinations: {}\n", encoding="utf-8")
+            command = ["python3", str(script), "booking-managed-plan", str(project),
                        "--issuer", issuer, "--jwks", jwks, "--casework-port", "18100",
                        "--agent-subject", "fixture-agent", "--status-key", str(key)]
             rejected = command.copy()
@@ -2345,26 +2348,26 @@ class HookReceiverAndAdapterSource(unittest.TestCase):
             subprocess.run(command, check=True, capture_output=True)
             plan = json.loads((project / "dev.yaml").read_text(encoding="utf-8"))
             self.assertEqual(plan["externalJwksUri"], jwks)
-            self.assertEqual(plan["products"], {"scheduling": {"path": "."}})
-            self.assertEqual(plan["audiences"], {"scheduling": "urn:example:journey:scheduling"})
+            self.assertEqual(plan["products"], {"booking": {"path": "."}})
+            self.assertEqual(plan["audiences"], {"booking": "urn:example:journey:booking"})
             # The task agent holds only the reader role, which the service
-            # inventory declares as Scheduling's read profile.
+            # inventory declares as Booking's read profile.
             self.assertEqual(plan["people"], {"task-agent": {
                 "subject": "fixture-agent", "client": "task-agent", "roles": ["reader"],
             }})
             service = json.loads((project / "service.yaml").read_text(encoding="utf-8"))
             self.assertEqual(service["kind"], "RStackService")
             self.assertEqual(service["roles"], {"reader": {
-                "actorKind": "service", "accessProfiles": {"scheduling": ["reads"]},
+                "actorKind": "service", "accessProfiles": {"booking": ["reads"]},
             }})
-            self.assertEqual(plan["externalScheduling"], {"taskGrant": {
+            self.assertEqual(plan["externalBooking"], {"taskGrant": {
                 "sourceIssuer": "https://casework.journey.example", "assertionClient": "task-agent",
                 "statusUrl": "http://127.0.0.1:18100", "tokenEndpoint": issuer + "/oauth2/token",
-                "statusClient": "scheduling-status", "statusKeyRef": "secret:file/scheduling-status.jwk",
+                "statusClient": "booking-status", "statusKeyRef": "secret:file/booking-status.jwk",
                 "statusResource": "urn:example:journey:casework",
             }})
             self.assertEqual(json.loads((project / plan["journeyFile"]).read_text())["journeys"], [])
-            copied = project / "fixture/scheduling-status.jwk"
+            copied = project / "fixture/booking-status.jwk"
             self.assertEqual(copied.read_bytes(), key.read_bytes())
             self.assertEqual(copied.stat().st_mode & 0o777, 0o600)
             self.assertEqual(copied.parent.stat().st_mode & 0o777, 0o700)
@@ -2601,7 +2604,7 @@ class FirstHourReceiptTests(unittest.TestCase):
         for product, scope, status, verdict in (
             ("breg", "recipe", "missing", "UNAVAILABLE"),
             ("casework", "recipe-gap", "recipe-gap", "UNAVAILABLE"),
-            ("render", "inapplicable-stateless", "inapplicable", "MET"),
+            ("document-generation", "inapplicable-stateless", "inapplicable", "MET"),
             ("discovery", "inapplicable-public-index", "inapplicable", "INAPPLICABLE"),
             ("adapter-job", "inapplicable-supporting", "inapplicable", "INAPPLICABLE"),
         ):

@@ -2,7 +2,7 @@
 
 use std::process::{Command, Output};
 
-const MEMBERS: [&str; 4] = ["breg", "casework", "messaging", "evidence"];
+const MEMBERS: [&str; 4] = ["breg", "casework", "notifications", "evidence"];
 const CONFIG: &str = "/missing-service-runtime/runtime.yaml";
 const CANARY: &str = "sensitive-canary";
 
@@ -13,7 +13,7 @@ fn runtime() -> Command {
         "REGISTRY_EVIDENCE_RUNTIME",
         "BREG_LOG",
         "CASEWORK_LOG",
-        "MESSAGING_LOG",
+        "NOTIFICATIONS_LOG",
         "EVIDENCE_LOG",
     ] {
         command.env_remove(variable);
@@ -49,7 +49,7 @@ fn only_one_explicit_product_and_one_absolute_runtime_file() {
         &["admin", "--runtime-config", CONFIG],
         &["migrate", "--runtime-config", CONFIG],
         &[
-            "messaging",
+            "notifications",
             "--runtime-config",
             CONFIG,
             "--posture",
@@ -126,7 +126,7 @@ fn the_selected_products_closed_log_level_is_enforced() {
     for (member, setting) in [
         ("breg", "BREG_LOG"),
         ("casework", "CASEWORK_LOG"),
-        ("messaging", "MESSAGING_LOG"),
+        ("notifications", "NOTIFICATIONS_LOG"),
         ("evidence", "EVIDENCE_LOG"),
     ] {
         let output = runtime()

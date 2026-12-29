@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise rstack dev with real BReg, Casework, Evidence, Messaging and a disposable TLS PostgreSQL.
+"""Exercise rstack dev with real BReg, Casework, Evidence, Notifications and a disposable TLS PostgreSQL.
 
 Run with the repository's pinned YAML parser:
 
@@ -630,7 +630,7 @@ def verify_evidence_alone(root, bin_dir):
     print("evidence discovery returned the caller's definitions with the source stopped")
 
 
-MESSAGING = STACK / "products/messaging/examples/starter"
+NOTIFICATIONS = STACK / "products/notifications/examples/starter"
 
 
 def post_json(url, headers, body):
@@ -653,14 +653,14 @@ def get_json(url):
         return json.loads(response.read())
 
 
-def verify_messaging_alone(root, bin_dir):
-    """Messaging runs from its own starter with no other product. The run's own
+def verify_notifications_alone(root, bin_dir):
+    """Notifications runs from its own starter with no other product. The run's own
     PostgreSQL server and a Mailpit for the smtp provider run in Docker, the
     http provider sends to the run's in-process gateway, and every one of them
     goes with the run."""
-    checkout = root / "alone-messaging"
-    shutil.copytree(MESSAGING, checkout)
-    state = root / "messaging-runs"
+    checkout = root / "alone-notifications"
+    shutil.copytree(NOTIFICATIONS, checkout)
+    state = root / "notifications-runs"
     missing = str(root / "no-such-binary")
     env = {
         **{
@@ -669,8 +669,8 @@ def verify_messaging_alone(root, bin_dir):
             if key not in {"RSTACK_DEV_DATABASE_URL", "RSTACK_DEV_DATABASE_CA"}
         },
         "RSTACK_DEV_STATE_DIR": str(state),
-        "RSTACK_MESSAGINGCTL_BIN": str(bin_dir / "messagingctl"),
-        "RSTACK_MESSAGING_BIN": str(bin_dir / "messaging"),
+        "RSTACK_NOTIFICATIONSCTL_BIN": str(bin_dir / "notificationsctl"),
+        "RSTACK_NOTIFICATIONS_BIN": str(bin_dir / "notifications"),
         **{
             f"RSTACK_{name}_BIN": missing
             for name in ("BREGCTL", "BREG", "CASEWORKCTL", "CASEWORK", "EVIDENCECTL")
@@ -690,8 +690,8 @@ def verify_messaging_alone(root, bin_dir):
         report = dev(bin_dir, env, checkout, "start", ".")
         run = report["run_id"]
         assert report["scenarios"][-1]["result"] == "passed", report
-        assert list(report["products"]) == ["messaging"], report
-        config = Path(report["runtimeConfigs"]["messaging"])
+        assert list(report["products"]) == ["notifications"], report
+        config = Path(report["runtimeConfigs"]["notifications"])
         assert config.is_absolute() and config.is_file(), report
         sinks = report["sinks"]
         assert sorted(sinks) == ["mail-relay", "sms-gateway"], report
@@ -726,7 +726,7 @@ def verify_messaging_alone(root, bin_dir):
         recipient = f"{actor}@example.invalid"
         headers = credential(bin_dir, env, checkout, run, "case-system")
         status, answer = post_json(
-            report["products"]["messaging"] + "/v1/messages",
+            report["products"]["notifications"] + "/v1/messages",
             {**headers, "Idempotency-Key": "harness-email"},
             {
                 "senderProfile": "transactional",
@@ -753,7 +753,7 @@ def verify_messaging_alone(root, bin_dir):
         assert not project_volumes(checkout, state)
         assert labelled_containers(run) == set()
         assert labelled_containers() == baseline
-        for address in (gateway, mailpit_url, report["products"]["messaging"]):
+        for address in (gateway, mailpit_url, report["products"]["notifications"]):
             eventually(
                 lambda address=address: not accepts_connections(address),
                 f"{address} is still listening",
@@ -761,7 +761,7 @@ def verify_messaging_alone(root, bin_dir):
         nothing_left_behind(state)
         run = None
         print(
-            "messaging alone sent an SMS to the run's gateway and an email to its Mailpit, "
+            "notifications alone sent an SMS to the run's gateway and an email to its Mailpit, "
             "then removed every container"
         )
 
@@ -2013,7 +2013,7 @@ def verify_restart(root, bin_dir, product):
     checkout = root / product
     source = (
         MINIMAL if product == "breg"
-        else STACK / "products/scheduling/examples/standalone-exact-time"
+        else STACK / "products/booking/examples/standalone-exact-time"
     )
     shutil.copytree(source, checkout)
     state = root / f"{product}-runs"
@@ -2068,7 +2068,7 @@ def verify_restart(root, bin_dir, product):
                 "locations:\n", "locations:\n  retained-counter:\n    timezone: UTC\n", 1,
             ))
             checked(
-                bin_dir / "schedulingctl", "records", "apply",
+                bin_dir / "bookingctl", "records", "apply",
                 "--posture", "development", "--runtime-config", runtime, inventory, env=env,
             )
             path, expected = "/v1/locations", "retained-counter"
@@ -2077,7 +2077,7 @@ def verify_restart(root, bin_dir, product):
         held = dev(bin_dir, env, checkout, "start", ".", "--clean", expected=1)
         assert "live development run holds this project" in held["error"]["message"], held
         dev(bin_dir, env, checkout, "stop", first_id)
-        journal = audit if product == "breg" else audit.with_suffix(".schedulingctl.jsonl")
+        journal = audit if product == "breg" else audit.with_suffix(".bookingctl.jsonl")
         prior = journal.read_bytes()
         assert prior.endswith(b"\n")
         volume = first["database"]["volume"]
@@ -2124,7 +2124,7 @@ def verify_restart(root, bin_dir, product):
             finally:
                 registry.write_text(original)
 
-        authored = checkout / ("registry.yaml" if product == "breg" else "scheduling.yaml")
+        authored = checkout / ("registry.yaml" if product == "breg" else "booking.yaml")
         before = authored.read_text()
         if product == "breg":
             after = before.replace("\nactions:\n", """
@@ -2149,7 +2149,7 @@ actions:
         current = yaml.safe_load(new_runtime.read_text())
         assert current["identity"]["databaseId"] == config["identity"]["databaseId"]
         assert current["audit"]["path"] == str(audit)
-        if product == "scheduling":
+        if product == "booking":
             assert current["package"]["root"] != config["package"]["root"]
         assert first["database"]["volume"] == second["database"]["volume"]
         if product == "breg":
@@ -2169,7 +2169,7 @@ actions:
         assert updated.startswith(prior) and updated != prior
         for line in updated[len(prior):].splitlines():
             assert json.loads(line)["eventId"]
-        if product == "scheduling":
+        if product == "booking":
             checked("docker", "volume", "rm", volume)
             clean = dev(bin_dir, env, checkout, "start", ".")
             assert clean["database"]["replacedMissingVolume"], clean
@@ -2213,11 +2213,11 @@ PRODUCTION_STARTERS = {
     "breg": ("bregctl", "init"),
     "casework": ("caseworkctl", "init"),
     "evidence": ("evidencectl", "init", "--profile", "local", "--template-dir", EVIDENCE),
-    "messaging": ("messagingctl", "init"),
-    "scheduling": ("schedulingctl", "init", "--template", "standalone-exact-time"),
+    "notifications": ("notificationsctl", "init"),
+    "booking": ("bookingctl", "init", "--template", "standalone-exact-time"),
     "documents": ("documentsctl", "init"),
     "adapter": ("adapterctl", "init"),
-    "render": ("registry-render", "init"),
+    "document-generation": ("registry-document-generation", "init"),
     "discovery": ("discoveryctl", "init"),
 }
 
@@ -2301,13 +2301,13 @@ def verify_production_refusal(root, bin_dir, product):
             "      - {id: list, product: evidence, as: caller, method: GET, "
             "path: /v1/evidence-definitions, expect: {status: 200}}\n"
         )
-    runtime_name = "registry-render" if product == "render" else product
+    runtime_name = "registry-document-generation" if product == "document-generation" else product
     state = root / "runs"
-    env.update({
-        "RSTACK_DEV_STATE_DIR": str(state),
-        f"RSTACK_{product.upper()}CTL_BIN": str(bin_dir / init_tool),
-        f"RSTACK_{product.upper()}_BIN": str(bin_dir / runtime_name),
-    })
+    prefix = product.upper().replace("-", "_")
+    env["RSTACK_DEV_STATE_DIR"] = str(state)
+    if init_tool != runtime_name:
+        env[f"RSTACK_{prefix}CTL_BIN"] = str(bin_dir / init_tool)
+    env[f"RSTACK_{prefix}_BIN"] = str(bin_dir / runtime_name)
     source = None
     source_thread = None
     if product == "discovery" or external:
@@ -2365,11 +2365,11 @@ def verify_production_refusal(root, bin_dir, product):
             "breg": ("bregctl", "verify", ("--runtime-config", runtime)),
             "casework": ("caseworkctl", "check", (checkout, "--runtime-config", runtime)),
             "evidence": ("evidence", "check", ("--runtime-config", runtime)),
-            "messaging": ("messagingctl", "check", ("--runtime-config", runtime)),
-            "scheduling": ("schedulingctl", "check", (checkout, "--runtime-config", runtime)),
+            "notifications": ("notificationsctl", "check", ("--runtime-config", runtime)),
+            "booking": ("bookingctl", "check", (checkout, "--runtime-config", runtime)),
             "documents": ("documentsctl", "check", ("--runtime-config", runtime)),
             "adapter": ("adapterctl", "check", (checkout, "--runtime-config", runtime)),
-            "render": ("registry-render", "check", ("--runtime-config", runtime)),
+            "document-generation": ("registry-document-generation", "check", ("--runtime-config", runtime)),
             "discovery": ("discoveryctl", "check", ("--runtime-config", runtime)),
         }[product]
         code, pointer = {
@@ -3121,16 +3121,16 @@ def main():
     parser.add_argument("--application-ui", nargs=2, type=Path, metavar=("CLIENT_ARCHIVE", "BROWSER_MODULE"),
                         help="verify the scope-free application fixture with an external frontend in Chromium")
     parser.add_argument("--spatial", action="store_true", help="also verify PostGIS")
-    parser.add_argument("--restart", choices=("breg", "scheduling"), help="verify one managed restart with an authored edit")
+    parser.add_argument("--restart", choices=("breg", "booking"), help="verify one managed restart with an authored edit")
     parser.add_argument(
         "--evidence",
         action="store_true",
         help="only verify Evidence alone, which needs no database and no Docker",
     )
     parser.add_argument(
-        "--messaging",
+        "--notifications",
         action="store_true",
-        help="only verify Messaging alone, which runs its own PostgreSQL server "
+        help="only verify Notifications alone, which runs its own PostgreSQL server "
         "and a Mailpit in Docker",
     )
     parser.add_argument(
@@ -3166,11 +3166,11 @@ def main():
         with tempfile.TemporaryDirectory(prefix="m4b-rstack-dev-", dir=args.scratch_parent) as directory:
             verify_restart(Path(directory), args.bin_dir.resolve(), args.restart)
         return
-    if args.messaging:
+    if args.notifications:
         with tempfile.TemporaryDirectory(
             prefix="rstack-dev-", dir=args.scratch_parent
         ) as directory:
-            verify_messaging_alone(Path(directory), args.bin_dir.resolve())
+            verify_notifications_alone(Path(directory), args.bin_dir.resolve())
         return
     if args.evidence:
         with tempfile.TemporaryDirectory(

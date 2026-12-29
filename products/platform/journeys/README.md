@@ -28,7 +28,7 @@ The own-provider journey supports two identity providers through `--issuer`:
 
 The `rstack dev` journey uses the issuer the run starts and does not start an
 identity provider. Have `uv` on PATH when running this journey or the
-own-provider journey's managed Scheduling proof. These checks use PyYAML to
+own-provider journey's managed Booking proof. These checks use PyYAML to
 read the runtime files that `rstack dev` generates.
 
 ## Files
@@ -46,9 +46,9 @@ read the runtime files that `rstack dev` generates.
 | `rstack-dev.sh` | The `rstack dev` journey, with a recipe per product for the steps from `start` on. |
 | `own-provider.sh` | The own-provider journey: a stock Keycloak (`--issuer keycloak`) or pinned ThunderID (`--issuer thunderid`) plus a stock PostgreSQL started on loopback, then each product from its starter to authenticated calls and hooks. |
 | `lib-assists.sh` | The assists, sourced only when `--assist` names one: `sql` (provisioning statements through psql), `certificate` (a private CA and a TLS server certificate for the pg container), `token-type` (Keycloak's at+jwt header setting) and `mapper` (a hardcoded actor-kind claim mapper). The only journey file allowed to call psql, openssl or docker exec. Each use counts as a pass-rule violation. |
-| `promote.sh` | The promote journey: `promote.sh --from RUN_DIR --bin-dir DIR`, paired with a kept Keycloak `own-provider.sh` run directory (`run.json` journey `own-provider` and `own-provider.json` issuer `keycloak`). Mismatched provider run directories (such as `--issuer thunderid`) are refused explicitly. It tries the files in place with no development declaration, compares startup and check diagnostics, and applies each remedy. Adapter, Casework, Messaging, Scheduling, Documents, and Render inputs that start successfully and pass the production check with zero diagnostics continue to a fresh production process and repeat the authenticated call. A product whose development cell did not finish stops at `input`. |
+| `promote.sh` | The promote journey: `promote.sh --from RUN_DIR --bin-dir DIR`, paired with a kept Keycloak `own-provider.sh` run directory (`run.json` journey `own-provider` and `own-provider.json` issuer `keycloak`). Mismatched provider run directories (such as `--issuer thunderid`) are refused explicitly. It tries the files in place with no development declaration, compares startup and check diagnostics, and applies each remedy. Adapter, Casework, Notifications, Booking, Documents, and Document Generation inputs that start successfully and pass the production check with zero diagnostics continue to a fresh production process and repeat the authenticated call. A product whose development cell did not finish stops at `input`. |
 | `keycloak/realm.json` | The realm the Keycloak own-provider journey imports: per product, one caller client with a service account and one API client for the product's audience. Documents also has a service-account client that exercises the human staff profile's refusal. The realm holds no protocol mappers. |
-| `projects/` | The runtime files and pure-data fixture helpers the own-provider journey uses (Render, loopback hook and source receivers, and the composed BReg + Casework + Scheduling fixture writer). |
+| `projects/` | The runtime files and pure-data fixture helpers the own-provider journey uses (Document Generation, loopback hook and source receivers, and the composed BReg + Casework + Booking fixture writer). |
 
 ## ThunderID configuration and coverage
 
@@ -59,8 +59,8 @@ tokens are asserted to carry a JSON string scalar `aud` claim (rejecting arrays,
 including one-element arrays), whereas the Keycloak comparator accounts
 separately for Keycloak's documented client-role audience shape (string or array
 of strings containing the target audience). Every
-primary token-verifying product (`breg`, `casework`, `messaging`, `evidence`,
-`scheduling`, `documents`, `adapter`, and `render`) is exercised
+primary token-verifying product (`breg`, `casework`, `notifications`, `evidence`,
+`booking`, `documents`, `adapter`, and `document-generation`) is exercised
 through positive authenticated requests plus closed refusals on missing bearer
 and wrong-audience tokens:
 
@@ -73,9 +73,9 @@ and wrong-audience tokens:
 - **Adapter** exercises `POST /v1/records/person` over a loopback Basic-Auth
   source (`projects/adapter-source.py`) using colon-delimited scopes
   (`records:write`) and URI audience (`urn:example:adapter`).
-- **Scheduling** reads `GET /v1/locations` standalone and, in its `hook` step,
-  runs a live BReg + Casework + Scheduling composition on a dedicated session so
-  Scheduling commits a hold and appointment with an approved, exchanged Casework
+- **Booking** reads `GET /v1/locations` standalone and, in its `hook` step,
+  runs a live BReg + Casework + Booking composition on a dedicated session so
+  Booking commits a hold and appointment with an approved, exchanged Casework
   task grant and delivers a signed `appointment-observer` hook verified under
   receiver HMAC-SHA256 authority without inbound bearer credentials. Before the
   positive exchange, the journey verifies that a distinct wrong-agent client can
@@ -98,27 +98,27 @@ The hook step requires Python 3. It uploads a disposable document under institut
 obtains a rejection from a loopback verifier, and checks the exact signed rejection event at the
 loopback observer.
 
-The strict stock Keycloak Scheduling cell requires HTTP 200 on the authenticated
+The strict stock Keycloak Booking cell requires HTTP 200 on the authenticated
 `GET /v1/locations` and records the `hook` step as unreached. Stock Keycloak
 has no supported exact-resource exchange for the Casework-approved assertion
 needed to commit an appointment. Promotion repeats the catalogue request in a
 fresh production process using the saved Keycloak run.
 
 The acceptance aggregate also requires a separate strict ThunderID leg with
-its own table. The Scheduling cell must complete the live Casework approval
+its own table. The Booking cell must complete the live Casework approval
 and grant exchange, commit a hold and an appointment, and verify a signed
 appointment hook correlated to that appointment. A skipped hook cannot
 satisfy the ThunderID cell.
 
-Run the same composed check with a managed Scheduling runtime by passing
-`--issuer thunderid --product scheduling --scheduling-runtime managed` to
-`own-provider.sh`, using a prebuilt `rstack`, `schedulingctl`, and the composed
+Run the same composed check with a managed Booking runtime by passing
+`--issuer thunderid --product booking --booking-runtime managed` to
+`own-provider.sh`, using a prebuilt `rstack`, `bookingctl`, and the composed
 fixture tools. Use `expected-failures-thunderid.yaml` for the strict run. The
 managed dev plan binds the named `task-agent` client to the exact Casework
 assertion issuer and uses a separate status client to check live Casework
 grant status. The journey checks the missing and wrong authority, an ordinary
 bearer without a grant, and the signed hook for the confirmed appointment.
-The generic `rstack-dev.sh` Scheduling smoke reports its hook as unexercised
+The generic `rstack-dev.sh` Booking smoke reports its hook as unexercised
 without this composed fixture.
 
 ## Adapter promotion
@@ -223,9 +223,9 @@ T1 is captured at the first successful authenticated read. If the first
 operation is a write, its authenticated readback can provide T1. T2 requires
 an accepted write, a restart, a readback and, on paths that exercise a hook,
 delivery. The product table gives the T2 recipe status for each path.
-Managed BReg, Documents and Messaging have a recipe. A path
+Managed BReg, Documents and Notifications have a recipe. A path
 marked `recipe-gap` still needs the documented sequence. A path marked
-`recipe` without a snapshot has unavailable measurement evidence. Render's
+`recipe` without a snapshot has unavailable measurement evidence. Document Generation's
 stateless rendering and Discovery's public index mark T2 as inapplicable on
 both paths. Discovery's public read also makes authenticated T1 and the
 bearer diagnostics inapplicable. Supporting runtimes share their parent's

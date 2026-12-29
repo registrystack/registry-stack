@@ -42,30 +42,30 @@ formats:
       - id.registrystack.org/formats/casework/runtime/v1alpha1
       - registry.registrystack.org/casework-runtime/v1alpha1
 
-  scheduling/project:
-    init: {command: "schedulingctl init --template standalone-exact-time {directory}", file: scheduling.yaml}
-  scheduling/fixture:
-    project: products/scheduling/examples/standalone-arrival-window
-    init: {command: "schedulingctl init --template standalone-exact-time {directory}", file: fixtures/counter-stations.yaml}
-  scheduling/runtime:
-    init: {command: "schedulingctl init --template standalone-exact-time {directory}", file: runtime.example.yaml}
+  booking/project:
+    init: {command: "bookingctl init --template standalone-exact-time {directory}", file: booking.yaml}
+  booking/fixture:
+    project: products/booking/examples/standalone-arrival-window
+    init: {command: "bookingctl init --template standalone-exact-time {directory}", file: fixtures/counter-stations.yaml}
+  booking/runtime:
+    init: {command: "bookingctl init --template standalone-exact-time {directory}", file: runtime.example.yaml}
     removedKeys:
       - /database/testOnlyPlaintext
 
-  messaging/project:
-    project: products/messaging/examples/starter
-    init: {command: "messagingctl init {directory}", file: messaging.yaml}
-  messaging/template:
-    project: products/messaging/examples/starter
-    init: {command: "messagingctl init {directory}", file: templates/appointment-reminder/1/template.yaml}
-  messaging/provider:
-    project: products/messaging/examples/starter
-    init: {command: "messagingctl init {directory}", file: providers/sms-gateway/provider.yaml}
+  notifications/project:
+    project: products/notifications/examples/starter
+    init: {command: "notificationsctl init {directory}", file: notifications.yaml}
+  notifications/template:
+    project: products/notifications/examples/starter
+    init: {command: "notificationsctl init {directory}", file: templates/appointment-reminder/1/template.yaml}
+  notifications/provider:
+    project: products/notifications/examples/starter
+    init: {command: "notificationsctl init {directory}", file: providers/sms-gateway/provider.yaml}
   # The runtime file is checked against the editable project, with no built
   # package.
-  messaging/runtime:
-    project: products/messaging/examples/starter
-    init: {command: "messagingctl init {directory}", file: runtime.example.yaml}
+  notifications/runtime:
+    project: products/notifications/examples/starter
+    init: {command: "notificationsctl init {directory}", file: runtime.example.yaml}
     removedKeys:
       - /database/testOnlyPlaintext
 
@@ -86,13 +86,13 @@ formats:
 
   # The maintained bundles are packages, so the staged copy's SHA256SUMS is
   # refreshed after each mutation.
-  render/project:
+  document-generation/project:
     digests: SHA256SUMS
-    init: {command: "registry-render init {directory}", file: render.yaml}
-  render/labels:
-    project: products/render/bundles/certificate
+    init: {command: "registry-document-generation init {directory}", file: document-generation.yaml}
+  document-generation/labels:
+    project: products/document-generation/bundles/certificate
     digests: SHA256SUMS
-    init: {command: "registry-render init {directory}", file: labels/en.yaml}
+    init: {command: "registry-document-generation init {directory}", file: labels/en.yaml}
 
   # The normalized example ships without private key material. Generate a
   # disposable signer for the complete local target before fixture evaluation.
@@ -167,8 +167,8 @@ formats:
     retiredApiVersions:
       - id.registrystack.org/formats/casework/project/v1alpha1
       - registry.registrystack.org/casework/v1alpha1
-  scheduling/records:
-    init: {command: "schedulingctl init --template standalone-exact-time {directory}", file: records.yaml}
+  booking/records:
+    init: {command: "bookingctl init --template standalone-exact-time {directory}", file: records.yaml}
   flow/target:
     project: products/flow/examples/quote
     copies:

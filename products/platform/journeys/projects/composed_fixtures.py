@@ -1,4 +1,4 @@
-"""Pure-data fixture writer for the live BReg + Casework + Scheduling composition.
+"""Pure-data fixture writer for the live BReg + Casework + Booking composition.
 
 Writes only JSON/YAML configuration documents; starts no process or container.
 """
@@ -16,7 +16,7 @@ SOURCE = "journey-source"
 AUTHORITY = "https://casework.journey.example"
 BREG_RESOURCE = "urn:example:journey:breg"
 CASEWORK_RESOURCE = "urn:example:journey:casework"
-SCHEDULING_RESOURCE = "urn:example:journey:scheduling"
+BOOKING_RESOURCE = "urn:example:journey:booking"
 
 TENANT_CLAIMS = {"tenant_claim": "tenant-a", "registry_purpose": "review"}
 CASEWORK_PRINCIPALS = {
@@ -95,7 +95,7 @@ def cmd_issuer_registration(args: argparse.Namespace) -> None:
             "id": "task-agent",
             "scopes": ["casework:grants:assert"],
             "claims": {"registry_actor_kind": "agent"},
-            "grants": [{"audience": SCHEDULING_RESOURCE, "scopes": ["scheduling:read"]}],
+            "grants": [{"audience": BOOKING_RESOURCE, "scopes": ["booking:read"]}],
         },
         {
             "id": "other-agent",
@@ -108,7 +108,7 @@ def cmd_issuer_registration(args: argparse.Namespace) -> None:
             "claims": {"registry_actor_kind": "service"},
         },
         {
-            "id": "scheduling-status",
+            "id": "booking-status",
             "scopes": ["casework:grants:status"],
             "claims": {"registry_actor_kind": "service"},
         },
@@ -129,8 +129,8 @@ def cmd_issuer_registration(args: argparse.Namespace) -> None:
                     ],
                 },
                 {
-                    "audience": SCHEDULING_RESOURCE,
-                    "scopes": ["scheduling:read", "scheduling:commit"],
+                    "audience": BOOKING_RESOURCE,
+                    "scopes": ["booking:read", "booking:commit"],
                 },
             ],
             "clientResources": {
@@ -141,7 +141,7 @@ def cmd_issuer_registration(args: argparse.Namespace) -> None:
                 "task-agent": CASEWORK_RESOURCE,
                 "other-agent": CASEWORK_RESOURCE,
                 "breg-status": CASEWORK_RESOURCE,
-                "scheduling-status": CASEWORK_RESOURCE,
+                "booking-status": CASEWORK_RESOURCE,
             },
             "exchangeClients": ["task-agent", "other-agent"],
             "exchangeIssuers": [
@@ -584,14 +584,14 @@ def cmd_casework_project(args: argparse.Namespace) -> None:
                 "reviewPolicies": ["external-review"],
                 "agent": {"issuer": args.issuer, "subject": args.agent_subject},
                 "client": "task-agent",
-                "resource": SCHEDULING_RESOURCE,
-                "scopes": ["scheduling:read", "scheduling:commit"],
+                "resource": BOOKING_RESOURCE,
+                "scopes": ["booking:read", "booking:commit"],
                 "purpose": "review",
                 "authorizationMode": "deferred",
                 "lifetimeSeconds": 3600,
                 "subjects": {},
                 "bounds": {
-                    "type": "scheduling",
+                    "type": "booking",
                     "permissions": [
                         {
                             "service": "application-review",
@@ -639,7 +639,7 @@ def cmd_casework_runtime(args: argparse.Namespace) -> None:
                             "task-agent",
                             "other-agent",
                             "breg-status",
-                            "scheduling-status",
+                            "booking-status",
                         ],
                         "jwksSource": {"type": "discovery"},
                     }
@@ -666,21 +666,21 @@ def cmd_casework_runtime(args: argparse.Namespace) -> None:
             "signingKeyRef": "secret:file/comp-task-authority-key",
             "statusClients": {
                 "breg-status": BREG_RESOURCE,
-                "scheduling-status": SCHEDULING_RESOURCE,
+                "booking-status": BOOKING_RESOURCE,
             },
         },
     }
     write_json(Path(args.output), runtime)
 
 
-def cmd_scheduling_project(args: argparse.Namespace) -> None:
+def cmd_booking_project(args: argparse.Namespace) -> None:
     root = Path(args.directory)
     write_json(
-        root / "scheduling.yaml",
+        root / "booking.yaml",
         {
-            "apiVersion": "id.registrystack.org/formats/scheduling/project/v1alpha1",
-            "kind": "SchedulingProject",
-            "project": {"id": "journey-composed-scheduling", "version": "1"},
+            "apiVersion": "id.registrystack.org/formats/booking/project/v1alpha1",
+            "kind": "BookingProject",
+            "project": {"id": "journey-composed-booking", "version": "1"},
             "services": {"application-review": {"label": "Synthetic application review"}},
             "offerings": {
                 "application-review": {
@@ -733,15 +733,15 @@ def cmd_scheduling_project(args: argparse.Namespace) -> None:
     write_json(
         root / "records.yaml",
         {
-            "apiVersion": "id.registrystack.org/formats/scheduling/records/v1alpha1",
-            "kind": "SchedulingRecords",
+            "apiVersion": "id.registrystack.org/formats/booking/records/v1alpha1",
+            "kind": "BookingRecords",
             "locations": {"fixture-desk": {"timezone": "UTC"}},
             "pools": {"fixture-resources": {"members": {"fixture-one": {"available": True}}}},
         },
     )
 
 
-def cmd_scheduling_managed_plan(args: argparse.Namespace) -> None:
+def cmd_booking_managed_plan(args: argparse.Namespace) -> None:
     root = Path(args.directory)
     issuer = urlsplit(args.issuer)
     jwks = urlsplit(args.jwks)
@@ -749,20 +749,20 @@ def cmd_scheduling_managed_plan(args: argparse.Namespace) -> None:
         or issuer.path or issuer.query or issuer.fragment or issuer.username
         or (jwks.scheme, jwks.netloc) != (issuer.scheme, issuer.netloc)
         or not jwks.path or jwks.query or jwks.fragment):
-        raise SystemExit("managed Scheduling requires the exact numeric loopback issuer and its same-origin JWKS")
+        raise SystemExit("managed Booking requires the exact numeric loopback issuer and its same-origin JWKS")
 
     example = root / "runtime.example.yaml"
     example_source = example.read_text(encoding="utf-8")
     empty_destinations = "\ndestinations: {}\n"
     if example_source.count(empty_destinations) != 1:
-        raise SystemExit("managed Scheduling needs the starter's empty runtime destinations")
+        raise SystemExit("managed Booking needs the starter's empty runtime destinations")
 
     fixture = root / "fixture"
-    key_name = "scheduling-status.jwk"
+    key_name = "booking-status.jwk"
     with os.fdopen(os.open(args.status_key, os.O_RDONLY | os.O_NOFOLLOW), "rb") as source:
         metadata = os.fstat(source.fileno())
         if not stat.S_ISREG(metadata.st_mode) or metadata.st_uid != os.getuid() or metadata.st_mode & 0o077:
-            raise SystemExit("managed Scheduling needs an owner-only fixture status key")
+            raise SystemExit("managed Booking needs an owner-only fixture status key")
         fixture.mkdir(mode=0o700)
         fd = os.open(fixture / key_name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         with os.fdopen(fd, "wb") as destination:
@@ -784,36 +784,36 @@ destinations:
     write_json(root / "service.yaml", {
         "apiVersion": "id.registrystack.org/formats/rstack/service/v1alpha1",
         "kind": "RStackService",
-        "roles": {"reader": {"actorKind": "service", "accessProfiles": {"scheduling": ["reads"]}}},
+        "roles": {"reader": {"actorKind": "service", "accessProfiles": {"booking": ["reads"]}}},
     })
     write_json(root / "dev.yaml", {
         "apiVersion": "id.registrystack.org/formats/rstack/dev/v1alpha1",
         "kind": "RStackDev",
         "issuer": args.issuer,
         "externalJwksUri": args.jwks,
-        "products": {"scheduling": {"path": "."}},
-        "audiences": {"scheduling": SCHEDULING_RESOURCE},
+        "products": {"booking": {"path": "."}},
+        "audiences": {"booking": BOOKING_RESOURCE},
         "people": {"task-agent": {
             "subject": args.agent_subject, "client": "task-agent", "roles": ["reader"],
         }},
         "journeyFile": "dev-journeys.yaml",
-        "externalScheduling": {"taskGrant": {
+        "externalBooking": {"taskGrant": {
             "sourceIssuer": AUTHORITY,
             "assertionClient": "task-agent",
             "statusUrl": f"http://127.0.0.1:{args.casework_port}",
             "tokenEndpoint": f"{args.issuer}/oauth2/token",
-            "statusClient": "scheduling-status",
+            "statusClient": "booking-status",
             "statusKeyRef": f"secret:file/{key_name}",
             "statusResource": CASEWORK_RESOURCE,
         }},
     })
 
 
-def cmd_scheduling_runtime(args: argparse.Namespace) -> None:
+def cmd_booking_runtime(args: argparse.Namespace) -> None:
     runtime = {
-        "apiVersion": "id.registrystack.org/formats/scheduling/runtime/v1alpha1",
-        "kind": "SchedulingRuntimeConfig",
-        "identity": {"databaseId": "journey-composed-scheduling"},
+        "apiVersion": "id.registrystack.org/formats/booking/runtime/v1alpha1",
+        "kind": "BookingRuntimeConfig",
+        "identity": {"databaseId": "journey-composed-booking"},
         "package": {"root": args.package},
         "listener": {
             "bind": f"127.0.0.1:{args.port}",
@@ -829,11 +829,11 @@ def cmd_scheduling_runtime(args: argparse.Namespace) -> None:
         },
         "authentication": {
             "oidc": {
-                "readsScope": "scheduling:read",
+                "readsScope": "booking:read",
                 "issuers": {
                     "main": {
                         "issuer": args.issuer,
-                        "audience": SCHEDULING_RESOURCE,
+                        "audience": BOOKING_RESOURCE,
                         "accessTokenType": "at+jwt",
                         "scopeClaim": "scope",
                         "allowedClients": ["task-agent", "other-agent"],
@@ -852,7 +852,7 @@ def cmd_scheduling_runtime(args: argparse.Namespace) -> None:
                 "baseUrl": f"http://127.0.0.1:{args.casework_port}",
                 "tokenEndpoint": f"{args.issuer}/oauth2/token",
                 "clientAssertionAudience": args.issuer,
-                "clientId": "scheduling-status",
+                "clientId": "booking-status",
                 "privateKeyRef": "secret:file/comp-sched-status-key",
                 "statusResource": CASEWORK_RESOURCE,
             }
@@ -864,7 +864,7 @@ def cmd_scheduling_runtime(args: argparse.Namespace) -> None:
         "destinations": {
             "hooks": {
                 "appointment-events": {
-                    "url": f"http://127.0.0.1:{args.hook_port}/scheduling-events",
+                    "url": f"http://127.0.0.1:{args.hook_port}/booking-events",
                     "hmacSha256KeyRef": "secret:file/comp-sched-hook-hmac",
                     "attemptTimeoutMilliseconds": 5000,
                     "maximumAttempts": 4,
@@ -892,13 +892,13 @@ def cmd_task_connection(args: argparse.Namespace) -> None:
         "clients": {
             "task-agent": {
                 "assertionKeyRef": "secret:file/comp-task-agent-key",
-                "resource": SCHEDULING_RESOURCE,
-                "scopes": ["scheduling:read", "scheduling:commit"],
+                "resource": BOOKING_RESOURCE,
+                "scopes": ["booking:read", "booking:commit"],
             },
             "other-agent": {
                 "assertionKeyRef": "secret:file/comp-other-agent-key",
-                "resource": SCHEDULING_RESOURCE,
-                "scopes": ["scheduling:read", "scheduling:commit"],
+                "resource": BOOKING_RESOURCE,
+                "scopes": ["booking:read", "booking:commit"],
             },
         },
     }
@@ -948,21 +948,21 @@ def main() -> None:
     p.add_argument("--breg-port", type=int, required=True)
     p.set_defaults(func=cmd_casework_runtime)
 
-    p = sub.add_parser("scheduling-project")
+    p = sub.add_parser("booking-project")
     p.add_argument("directory")
     p.add_argument("--day", required=True)
-    p.set_defaults(func=cmd_scheduling_project)
+    p.set_defaults(func=cmd_booking_project)
 
-    p = sub.add_parser("scheduling-managed-plan")
+    p = sub.add_parser("booking-managed-plan")
     p.add_argument("directory")
     p.add_argument("--issuer", required=True)
     p.add_argument("--jwks", required=True)
     p.add_argument("--casework-port", type=int, required=True)
     p.add_argument("--agent-subject", required=True)
     p.add_argument("--status-key", required=True)
-    p.set_defaults(func=cmd_scheduling_managed_plan)
+    p.set_defaults(func=cmd_booking_managed_plan)
 
-    p = sub.add_parser("scheduling-runtime")
+    p = sub.add_parser("booking-runtime")
     p.add_argument("output")
     p.add_argument("--port", type=int, required=True)
     p.add_argument("--metrics-port", type=int, required=True)
@@ -972,7 +972,7 @@ def main() -> None:
     p.add_argument("--issuer", required=True)
     p.add_argument("--casework-port", type=int, required=True)
     p.add_argument("--hook-port", type=int, required=True)
-    p.set_defaults(func=cmd_scheduling_runtime)
+    p.set_defaults(func=cmd_booking_runtime)
 
     p = sub.add_parser("task-connection")
     p.add_argument("output")

@@ -1015,23 +1015,23 @@ formats:
         whenOmitted: closed
       - pointer: /preview/breg/post
         whenOmitted: closed
-      - pointer: /externalScheduling
+      - pointer: /externalBooking
         whenOmitted: closed
-      - pointer: /externalScheduling/taskGrant/assertionClient
+      - pointer: /externalBooking/taskGrant/assertionClient
         whenOmitted: refused
-      - pointer: /externalScheduling/taskGrant/sourceIssuer
+      - pointer: /externalBooking/taskGrant/sourceIssuer
         whenOmitted: refused
-      - pointer: /externalScheduling/taskGrant/statusUrl
+      - pointer: /externalBooking/taskGrant/statusUrl
         whenOmitted: refused
-      - pointer: /externalScheduling/taskGrant/tokenEndpoint
+      - pointer: /externalBooking/taskGrant/tokenEndpoint
         whenOmitted: refused
-      - pointer: /externalScheduling/taskGrant/statusClient
+      - pointer: /externalBooking/taskGrant/statusClient
         whenOmitted: refused
-      - pointer: /externalScheduling/taskGrant/statusKeyRef
+      - pointer: /externalBooking/taskGrant/statusKeyRef
         whenOmitted: refused
-      - pointer: /externalScheduling/taskGrant/statusResource
+      - pointer: /externalBooking/taskGrant/statusResource
         whenOmitted: refused
-    restrictingMembers: [/issuer, /application/client, /application/callbackPath, /audiences/*, /people/*/roles, /externalScheduling/taskGrant/assertionClient, /externalScheduling/taskGrant/sourceIssuer, /externalScheduling/taskGrant/statusUrl, /externalScheduling/taskGrant/tokenEndpoint, /externalScheduling/taskGrant/statusClient, /externalScheduling/taskGrant/statusKeyRef, /externalScheduling/taskGrant/statusResource]
+    restrictingMembers: [/issuer, /application/client, /application/callbackPath, /audiences/*, /people/*/roles, /externalBooking/taskGrant/assertionClient, /externalBooking/taskGrant/sourceIssuer, /externalBooking/taskGrant/statusUrl, /externalBooking/taskGrant/tokenEndpoint, /externalBooking/taskGrant/statusClient, /externalBooking/taskGrant/statusKeyRef, /externalBooking/taskGrant/statusResource]
   - id: rstack/journeys
     product: rstack
     title: Registry Stack authored development journeys
@@ -1996,37 +1996,37 @@ formats:
     conformance: none
     securityMembers: []
     restrictingMembers: []
-  # scheduling
-  - id: scheduling/project
-    product: scheduling
-    title: Scheduling project
-    files: [scheduling.yaml]
+  # booking
+  - id: booking/project
+    product: booking
+    title: Booking project
+    files: [booking.yaml]
     syntax: yaml
     audience: authored
     stability: experimental
     topLevel: project
     current:
-      apiVersion: id.registrystack.org/formats/scheduling/project/v1alpha1
-      kind: SchedulingProject
+      apiVersion: id.registrystack.org/formats/booking/project/v1alpha1
+      kind: BookingProject
       checkedBy:
-        file: crates/registry-scheduling-core/src/naming.rs
-        symbol: SCHEDULING_POLICY_API_VERSION
+        file: crates/registry-booking-core/src/naming.rs
+        symbol: BOOKING_POLICY_API_VERSION
     target:
-      apiVersion: id.registrystack.org/formats/scheduling/project/v1alpha1
-      kind: SchedulingProject
+      apiVersion: id.registrystack.org/formats/booking/project/v1alpha1
+      kind: BookingProject
     schema:
-      path: products/scheduling/generated/project/project.schema.json
-      id: https://id.registrystack.org/schemas/scheduling/project/project.v1alpha1.schema.json
+      path: products/booking/generated/project/project.schema.json
+      id: https://id.registrystack.org/schemas/booking/project/project.v1alpha1.schema.json
       origin: generated
-      generator: cargo run -p registry-scheduling-core --features schema --example authoring-schemas -- --output products/scheduling/generated
-      driftCheck: crates/registry-scheduling-core/src/schema.rs
+      generator: cargo run -p registry-booking-core --features schema --example authoring-schemas -- --output products/booking/generated
+      driftCheck: crates/registry-booking-core/src/schema.rs
     reader:
-      crate: registry-scheduling-core
-      file: crates/registry-scheduling-core/src/policy.rs
+      crate: registry-booking-core
+      file: crates/registry-booking-core/src/policy.rs
       function: read
-      type: SchedulingPolicy
-    check: schedulingctl check {project}
-    example: products/scheduling/examples/standalone-exact-time/scheduling.yaml
+      type: BookingPolicy
+    check: bookingctl check {project}
+    example: products/booking/examples/standalone-exact-time/booking.yaml
     conformance:
       requiredText: /project/id
       optionalText: /offerings/registry-update-30/duplicateActiveKey
@@ -2037,35 +2037,35 @@ formats:
       reference: /offerings/registry-update-30/service
     securityMembers: []
     restrictingMembers: []
-  - id: scheduling/records
-    product: scheduling
-    title: Scheduling supply records
+  - id: booking/records
+    product: booking
+    title: Booking supply records
     files: [records.yaml]
     syntax: yaml
     audience: authored
     stability: experimental
     current:
-      apiVersion: id.registrystack.org/formats/scheduling/records/v1alpha1
-      kind: SchedulingRecords
+      apiVersion: id.registrystack.org/formats/booking/records/v1alpha1
+      kind: BookingRecords
       checkedBy:
-        file: crates/registry-scheduling-core/src/naming.rs
-        symbol: SCHEDULING_RECORDS_API_VERSION
+        file: crates/registry-booking-core/src/naming.rs
+        symbol: BOOKING_RECORDS_API_VERSION
     target:
-      apiVersion: id.registrystack.org/formats/scheduling/records/v1alpha1
-      kind: SchedulingRecords
+      apiVersion: id.registrystack.org/formats/booking/records/v1alpha1
+      kind: BookingRecords
     schema:
-      path: products/scheduling/generated/records/records.schema.json
-      id: https://id.registrystack.org/schemas/scheduling/records/records.v1alpha1.schema.json
+      path: products/booking/generated/records/records.schema.json
+      id: https://id.registrystack.org/schemas/booking/records/records.v1alpha1.schema.json
       origin: generated
-      generator: cargo run -p registry-scheduling-core --features schema --example authoring-schemas -- --output products/scheduling/generated
-      driftCheck: crates/registry-scheduling-core/src/schema.rs
+      generator: cargo run -p registry-booking-core --features schema --example authoring-schemas -- --output products/booking/generated
+      driftCheck: crates/registry-booking-core/src/schema.rs
     reader:
-      crate: registry-scheduling-core
-      file: crates/registry-scheduling-core/src/model.rs
+      crate: registry-booking-core
+      file: crates/registry-booking-core/src/model.rs
       function: read
-      type: SchedulingRecords
-    check: schedulingctl check {project}
-    example: products/scheduling/examples/standalone-exact-time/records.yaml
+      type: BookingRecords
+    check: bookingctl check {project}
+    example: products/booking/examples/standalone-exact-time/records.yaml
     conformance:
       requiredText: none
       optionalText: none
@@ -2075,35 +2075,35 @@ formats:
       reference: /exceptions/hall-prep/location
     securityMembers: []
     restrictingMembers: []
-  - id: scheduling/fixture
-    product: scheduling
-    title: Scheduling fixture
+  - id: booking/fixture
+    product: booking
+    title: Booking fixture
     files: [fixtures/*.yaml, fixtures/*.yml]
     syntax: yaml
     audience: authored
     stability: unpromised
     current:
-      apiVersion: id.registrystack.org/formats/scheduling/fixture/v1alpha1
-      kind: SchedulingFixture
+      apiVersion: id.registrystack.org/formats/booking/fixture/v1alpha1
+      kind: BookingFixture
       checkedBy:
-        file: crates/registry-scheduling-core/src/naming.rs
-        symbol: SCHEDULING_FIXTURE_API_VERSION
+        file: crates/registry-booking-core/src/naming.rs
+        symbol: BOOKING_FIXTURE_API_VERSION
     target:
-      apiVersion: id.registrystack.org/formats/scheduling/fixture/v1alpha1
-      kind: SchedulingFixture
+      apiVersion: id.registrystack.org/formats/booking/fixture/v1alpha1
+      kind: BookingFixture
     schema:
-      path: products/scheduling/generated/fixture/fixture.schema.json
-      id: https://id.registrystack.org/schemas/scheduling/fixture/fixture.v1alpha1.schema.json
+      path: products/booking/generated/fixture/fixture.schema.json
+      id: https://id.registrystack.org/schemas/booking/fixture/fixture.v1alpha1.schema.json
       origin: generated
-      generator: cargo run -p registry-scheduling-core --features schema --example authoring-schemas -- --output products/scheduling/generated
-      driftCheck: crates/registry-scheduling-core/src/schema.rs
+      generator: cargo run -p registry-booking-core --features schema --example authoring-schemas -- --output products/booking/generated
+      driftCheck: crates/registry-booking-core/src/schema.rs
     reader:
-      crate: registry-scheduling-core
-      file: crates/registry-scheduling-core/src/fixture.rs
+      crate: registry-booking-core
+      file: crates/registry-booking-core/src/fixture.rs
       function: read
-      type: SchedulingFixture
-    check: schedulingctl check {project}
-    example: products/scheduling/examples/standalone-arrival-window/fixtures/household-afternoon.yaml
+      type: BookingFixture
+    check: bookingctl check {project}
+    example: products/booking/examples/standalone-arrival-window/fixtures/household-afternoon.yaml
     conformance:
       requiredText: /name
       optionalText: none
@@ -2112,35 +2112,35 @@ formats:
       idList: /facts/windows
     securityMembers: []
     restrictingMembers: []
-  - id: scheduling/runtime
-    product: scheduling
-    title: Scheduling runtime configuration
+  - id: booking/runtime
+    product: booking
+    title: Booking runtime configuration
     files: [runtime.yaml, runtime.example.yaml]
     syntax: yaml
     audience: operator
     stability: experimental
     current:
-      apiVersion: id.registrystack.org/formats/scheduling/runtime/v1alpha1
-      kind: SchedulingRuntimeConfig
+      apiVersion: id.registrystack.org/formats/booking/runtime/v1alpha1
+      kind: BookingRuntimeConfig
       checkedBy:
-        file: crates/registry-scheduling-core/src/naming.rs
-        symbol: SCHEDULING_RUNTIME_API_VERSION
+        file: crates/registry-booking-core/src/naming.rs
+        symbol: BOOKING_RUNTIME_API_VERSION
     target:
-      apiVersion: id.registrystack.org/formats/scheduling/runtime/v1alpha1
-      kind: SchedulingRuntimeConfig
+      apiVersion: id.registrystack.org/formats/booking/runtime/v1alpha1
+      kind: BookingRuntimeConfig
     schema:
-      path: products/scheduling/generated/runtime/runtime.schema.json
-      id: https://id.registrystack.org/schemas/scheduling/runtime/runtime.v1alpha1.schema.json
+      path: products/booking/generated/runtime/runtime.schema.json
+      id: https://id.registrystack.org/schemas/booking/runtime/runtime.v1alpha1.schema.json
       origin: generated
-      generator: cargo run -p registry-scheduling --features schema --example runtime-schema -- --output products/scheduling/generated/runtime
-      driftCheck: crates/registry-scheduling/src/schema.rs
+      generator: cargo run -p registry-booking --features schema --example runtime-schema -- --output products/booking/generated/runtime
+      driftCheck: crates/registry-booking/src/schema.rs
     reader:
-      crate: registry-scheduling
-      file: crates/registry-scheduling/src/config.rs
+      crate: registry-booking
+      file: crates/registry-booking/src/config.rs
       function: load
       type: RuntimeConfig
-    check: schedulingctl check {project} --runtime-config {file}
-    example: products/scheduling/examples/standalone-exact-time/runtime.example.yaml
+    check: bookingctl check {project} --runtime-config {file}
+    example: products/booking/examples/standalone-exact-time/runtime.example.yaml
     conformance:
       requiredText: /authentication/oidc/issuers/main/audience
       optionalText: /audit/path
@@ -2182,64 +2182,64 @@ formats:
       - pointer: /destinations/hooks/*/allowedPrivateCidrs
         whenOmitted: closed
     restrictingMembers: [/authentication/oidc/issuers/*/allowedClients, /authentication/oidc/issuers/*/assertionIssuers, /taskGrantStatus]
-  - id: scheduling/ctl-report
-    product: scheduling
-    title: schedulingctl --format json report
+  - id: booking/ctl-report
+    product: booking
+    title: bookingctl --format json report
     files: []
     syntax: json
     audience: generated
     stability: experimental
     current:
-      apiVersion: id.registrystack.org/formats/scheduling/ctl-report/v1alpha1
-      kind: SchedulingCtlReport
+      apiVersion: id.registrystack.org/formats/booking/ctl-report/v1alpha1
+      kind: BookingCtlReport
       checkedBy:
-        file: crates/registry-scheduling-core/src/naming.rs
-        symbol: SCHEDULING_CTL_REPORT_API_VERSION
+        file: crates/registry-booking-core/src/naming.rs
+        symbol: BOOKING_CTL_REPORT_API_VERSION
     target:
-      apiVersion: id.registrystack.org/formats/scheduling/ctl-report/v1alpha1
-      kind: SchedulingCtlReport
+      apiVersion: id.registrystack.org/formats/booking/ctl-report/v1alpha1
+      kind: BookingCtlReport
     schema: none
     reader: none
     emittedBy:
-      file: crates/registry-schedulingctl/src/report.rs
+      file: crates/registry-bookingctl/src/report.rs
       symbol: write
     check: none
-    example: products/scheduling/examples/formats/ctl-report.json
+    example: products/booking/examples/formats/ctl-report.json
     conformance: none
     securityMembers: []
     restrictingMembers: []
 
-  # messaging
-  - id: messaging/project
-    product: messaging
-    title: Messaging project
-    files: [messaging.yaml]
+  # notifications
+  - id: notifications/project
+    product: notifications
+    title: Notifications project
+    files: [notifications.yaml]
     syntax: yaml
     audience: authored
     stability: experimental
     topLevel: project
     current:
-      apiVersion: id.registrystack.org/formats/messaging/project/v1alpha1
-      kind: MessagingProject
+      apiVersion: id.registrystack.org/formats/notifications/project/v1alpha1
+      kind: NotificationsProject
       checkedBy:
-        file: crates/registry-messaging-core/src/naming.rs
-        symbol: MESSAGING_PROJECT_API_VERSION
+        file: crates/registry-notifications-core/src/naming.rs
+        symbol: NOTIFICATIONS_PROJECT_API_VERSION
     target:
-      apiVersion: id.registrystack.org/formats/messaging/project/v1alpha1
-      kind: MessagingProject
+      apiVersion: id.registrystack.org/formats/notifications/project/v1alpha1
+      kind: NotificationsProject
     schema:
-      path: products/messaging/generated/authoring/project.schema.json
-      id: https://id.registrystack.org/schemas/messaging/project/project.v1alpha1.schema.json
+      path: products/notifications/generated/authoring/project.schema.json
+      id: https://id.registrystack.org/schemas/notifications/project/project.v1alpha1.schema.json
       origin: generated
-      generator: cargo run -p registry-messaging --features schema --example authoring-schema -- --output products/messaging/generated/authoring
-      driftCheck: crates/registry-messaging/src/schema.rs
+      generator: cargo run -p registry-notifications --features schema --example authoring-schema -- --output products/notifications/generated/authoring
+      driftCheck: crates/registry-notifications/src/schema.rs
     reader:
-      crate: registry-messaging
-      file: crates/registry-messaging/src/package.rs
+      crate: registry-notifications
+      file: crates/registry-notifications/src/package.rs
       function: load_contents
-      type: MessagingProject
-    check: messagingctl check {project}
-    example: products/messaging/examples/starter/messaging.yaml
+      type: NotificationsProject
+    check: notificationsctl check {project}
+    example: products/notifications/examples/starter/notifications.yaml
     conformance:
       requiredText: /project/id
       optionalText: /accessProfiles/case-notices/actorKind
@@ -2252,35 +2252,35 @@ formats:
       - pointer: /accessProfiles/*/requiredScopes
         whenOmitted: refused
     restrictingMembers: [/accessProfiles/*/requiredScopes]
-  - id: messaging/template
-    product: messaging
-    title: Messaging template version
+  - id: notifications/template
+    product: notifications
+    title: Notifications template version
     files: [templates/*/*/template.yaml]
     syntax: yaml
     audience: authored
     stability: experimental
     current:
-      apiVersion: id.registrystack.org/formats/messaging/template/v1alpha1
-      kind: MessagingTemplate
+      apiVersion: id.registrystack.org/formats/notifications/template/v1alpha1
+      kind: NotificationsTemplate
       checkedBy:
-        file: crates/registry-messaging-core/src/naming.rs
-        symbol: MESSAGING_TEMPLATE_API_VERSION
+        file: crates/registry-notifications-core/src/naming.rs
+        symbol: NOTIFICATIONS_TEMPLATE_API_VERSION
     target:
-      apiVersion: id.registrystack.org/formats/messaging/template/v1alpha1
-      kind: MessagingTemplate
+      apiVersion: id.registrystack.org/formats/notifications/template/v1alpha1
+      kind: NotificationsTemplate
     schema:
-      path: products/messaging/generated/authoring/template.schema.json
-      id: https://id.registrystack.org/schemas/messaging/template/template.v1alpha1.schema.json
+      path: products/notifications/generated/authoring/template.schema.json
+      id: https://id.registrystack.org/schemas/notifications/template/template.v1alpha1.schema.json
       origin: generated
-      generator: cargo run -p registry-messaging --features schema --example authoring-schema -- --output products/messaging/generated/authoring
-      driftCheck: crates/registry-messaging/src/schema.rs
+      generator: cargo run -p registry-notifications --features schema --example authoring-schema -- --output products/notifications/generated/authoring
+      driftCheck: crates/registry-notifications/src/schema.rs
     reader:
-      crate: registry-messaging
-      file: crates/registry-messaging/src/package.rs
+      crate: registry-notifications
+      file: crates/registry-notifications/src/package.rs
       function: read_version
       type: TemplateDocument
-    check: messagingctl check {project}
-    example: products/messaging/examples/starter/templates/appointment-reminder/1/template.yaml
+    check: notificationsctl check {project}
+    example: products/notifications/examples/starter/templates/appointment-reminder/1/template.yaml
     conformance:
       requiredText: none
       optionalText: none
@@ -2289,35 +2289,35 @@ formats:
       set: /locales
     securityMembers: []
     restrictingMembers: []
-  - id: messaging/provider
-    product: messaging
-    title: Messaging HTTP provider package
+  - id: notifications/provider
+    product: notifications
+    title: Notifications HTTP provider package
     files: [providers/*/provider.yaml]
     syntax: yaml
     audience: authored
     stability: experimental
     current:
-      apiVersion: id.registrystack.org/formats/messaging/provider/v1alpha1
-      kind: MessagingProvider
+      apiVersion: id.registrystack.org/formats/notifications/provider/v1alpha1
+      kind: NotificationsProvider
       checkedBy:
-        file: crates/registry-messaging-core/src/naming.rs
-        symbol: MESSAGING_PROVIDER_API_VERSION
+        file: crates/registry-notifications-core/src/naming.rs
+        symbol: NOTIFICATIONS_PROVIDER_API_VERSION
     target:
-      apiVersion: id.registrystack.org/formats/messaging/provider/v1alpha1
-      kind: MessagingProvider
+      apiVersion: id.registrystack.org/formats/notifications/provider/v1alpha1
+      kind: NotificationsProvider
     schema:
-      path: products/messaging/generated/authoring/provider.schema.json
-      id: https://id.registrystack.org/schemas/messaging/provider/provider.v1alpha1.schema.json
+      path: products/notifications/generated/authoring/provider.schema.json
+      id: https://id.registrystack.org/schemas/notifications/provider/provider.v1alpha1.schema.json
       origin: generated
-      generator: cargo run -p registry-messaging --features schema --example authoring-schema -- --output products/messaging/generated/authoring
-      driftCheck: crates/registry-messaging/src/schema.rs
+      generator: cargo run -p registry-notifications --features schema --example authoring-schema -- --output products/notifications/generated/authoring
+      driftCheck: crates/registry-notifications/src/schema.rs
     reader:
-      crate: registry-messaging
-      file: crates/registry-messaging/src/package.rs
+      crate: registry-notifications
+      file: crates/registry-notifications/src/package.rs
       function: read_provider
       type: HttpProviderPackage
-    check: messagingctl check {project}
-    example: products/messaging/examples/starter/providers/sms-gateway/provider.yaml
+    check: notificationsctl check {project}
+    example: products/notifications/examples/starter/providers/sms-gateway/provider.yaml
     conformance:
       requiredText: /prepareScript
       optionalText: /interpretScript
@@ -2326,35 +2326,35 @@ formats:
       relativePath: /prepareScript
     securityMembers: []
     restrictingMembers: []
-  - id: messaging/runtime
-    product: messaging
-    title: Messaging runtime configuration
+  - id: notifications/runtime
+    product: notifications
+    title: Notifications runtime configuration
     files: [runtime.yaml, runtime.example.yaml]
     syntax: yaml
     audience: operator
     stability: experimental
     current:
-      apiVersion: id.registrystack.org/formats/messaging/runtime/v1alpha1
-      kind: MessagingRuntimeConfig
+      apiVersion: id.registrystack.org/formats/notifications/runtime/v1alpha1
+      kind: NotificationsRuntimeConfig
       checkedBy:
-        file: crates/registry-messaging-core/src/naming.rs
-        symbol: MESSAGING_RUNTIME_API_VERSION
+        file: crates/registry-notifications-core/src/naming.rs
+        symbol: NOTIFICATIONS_RUNTIME_API_VERSION
     target:
-      apiVersion: id.registrystack.org/formats/messaging/runtime/v1alpha1
-      kind: MessagingRuntimeConfig
+      apiVersion: id.registrystack.org/formats/notifications/runtime/v1alpha1
+      kind: NotificationsRuntimeConfig
     schema:
-      path: products/messaging/generated/runtime/runtime.schema.json
-      id: https://id.registrystack.org/schemas/messaging/runtime/runtime.v1alpha1.schema.json
+      path: products/notifications/generated/runtime/runtime.schema.json
+      id: https://id.registrystack.org/schemas/notifications/runtime/runtime.v1alpha1.schema.json
       origin: generated
-      generator: cargo run -p registry-messaging --features schema --example runtime-schema -- --output products/messaging/generated/runtime
-      driftCheck: crates/registry-messaging/src/schema.rs
+      generator: cargo run -p registry-notifications --features schema --example runtime-schema -- --output products/notifications/generated/runtime
+      driftCheck: crates/registry-notifications/src/schema.rs
     reader:
-      crate: registry-messaging
-      file: crates/registry-messaging/src/config.rs
+      crate: registry-notifications
+      file: crates/registry-notifications/src/config.rs
       function: load
       type: RuntimeConfig
-    check: messagingctl check {project} --runtime-config {file}
-    example: products/messaging/examples/starter/runtime.example.yaml
+    check: notificationsctl check {project} --runtime-config {file}
+    example: products/notifications/examples/starter/runtime.example.yaml
     conformance:
       requiredText: /authentication/oidc/issuers/main/audience
       optionalText: /audit/path
@@ -2377,9 +2377,9 @@ formats:
       - pointer: /package/expectedDigest
         whenOmitted: open
     restrictingMembers: [/authentication/oidc/issuers/*/allowedClients, /authentication/oidc/issuers/*/assertionIssuers]
-  - id: messaging/template-schema
-    product: messaging
-    title: Messaging template data schema
+  - id: notifications/template-schema
+    product: notifications
+    title: Notifications template data schema
     files: [templates/*/*/schema.json]
     syntax: json
     audience: authored
@@ -2392,8 +2392,8 @@ formats:
     target: none
     schema: none
     reader:
-      crate: registry-messaging
-      file: crates/registry-messaging/src/package.rs
+      crate: registry-notifications
+      file: crates/registry-notifications/src/package.rs
       function: read_version
       type: untyped
     check: none
@@ -2405,55 +2405,55 @@ formats:
       boolean: none
     securityMembers: []
     restrictingMembers: []
-  - id: messaging/template-contracts
-    product: messaging
-    title: Messaging template contracts
+  - id: notifications/template-contracts
+    product: notifications
+    title: Notifications template contracts
     files: [template-contracts.json]
     syntax: json
     audience: generated
     stability: unpromised
     current:
-      apiVersion: id.registrystack.org/formats/messaging/template-contracts/v1
-      kind: MessagingTemplateContracts
+      apiVersion: id.registrystack.org/formats/notifications/template-contracts/v1
+      kind: NotificationsTemplateContracts
       checkedBy:
-        file: crates/registry-messagingctl/src/template_contracts.rs
+        file: crates/registry-notificationsctl/src/template_contracts.rs
         symbol: API_VERSION
     target:
-      apiVersion: id.registrystack.org/formats/messaging/template-contracts/v1
-      kind: MessagingTemplateContracts
+      apiVersion: id.registrystack.org/formats/notifications/template-contracts/v1
+      kind: NotificationsTemplateContracts
     schema: none
     reader: none
     emittedBy:
-      file: crates/registry-messagingctl/src/template_contracts.rs
+      file: crates/registry-notificationsctl/src/template_contracts.rs
       symbol: write
     check: none
-    example: products/messaging/examples/formats/template-contracts.json
+    example: products/notifications/examples/formats/template-contracts.json
     conformance: none
     securityMembers: []
     restrictingMembers: []
-  - id: messaging/ctl-report
-    product: messaging
-    title: messagingctl --format json report
+  - id: notifications/ctl-report
+    product: notifications
+    title: notificationsctl --format json report
     files: []
     syntax: json
     audience: generated
     stability: experimental
     current:
-      apiVersion: id.registrystack.org/formats/messaging/ctl-report/v1alpha1
-      kind: MessagingCtlReport
+      apiVersion: id.registrystack.org/formats/notifications/ctl-report/v1alpha1
+      kind: NotificationsCtlReport
       checkedBy:
-        file: crates/registry-messaging-core/src/naming.rs
-        symbol: MESSAGING_CTL_REPORT_API_VERSION
+        file: crates/registry-notifications-core/src/naming.rs
+        symbol: NOTIFICATIONS_CTL_REPORT_API_VERSION
     target:
-      apiVersion: id.registrystack.org/formats/messaging/ctl-report/v1alpha1
-      kind: MessagingCtlReport
+      apiVersion: id.registrystack.org/formats/notifications/ctl-report/v1alpha1
+      kind: NotificationsCtlReport
     schema: none
     reader: none
     emittedBy:
-      file: crates/registry-messagingctl/src/report.rs
+      file: crates/registry-notificationsctl/src/report.rs
       symbol: write
     check: none
-    example: products/messaging/examples/formats/ctl-report.json
+    example: products/notifications/examples/formats/ctl-report.json
     conformance: none
     securityMembers: []
     restrictingMembers: []
@@ -2640,38 +2640,38 @@ formats:
     securityMembers: []
     restrictingMembers: []
 
-  # render
-  - id: render/project
-    product: render
-    title: Render project
-    files: [render.yaml]
+  # document-generation
+  - id: document-generation/project
+    product: document-generation
+    title: Document Generation project
+    files: [document-generation.yaml]
     syntax: yaml
     audience: authored
     stability: experimental
     topLevel: project
     current:
-      apiVersion: id.registrystack.org/formats/render/project/v1alpha1
-      kind: RenderProject
+      apiVersion: id.registrystack.org/formats/document-generation/project/v1alpha1
+      kind: DocumentGenerationProject
       checkedBy:
-        file: crates/registry-render/src/manifest.rs
+        file: crates/registry-document-generation/src/manifest.rs
         symbol: MANIFEST_API_VERSION
     target:
-      apiVersion: id.registrystack.org/formats/render/project/v1alpha1
-      kind: RenderProject
+      apiVersion: id.registrystack.org/formats/document-generation/project/v1alpha1
+      kind: DocumentGenerationProject
     schema:
-      path: products/render/schemas/project.schema.json
-      id: https://id.registrystack.org/schemas/render/project/project.v1alpha1.schema.json
+      path: products/document-generation/schemas/project.schema.json
+      id: https://id.registrystack.org/schemas/document-generation/project/project.v1alpha1.schema.json
       origin: generated
-      generator: cargo run -p registry-render --features schema --example render-schema -- --output products/render/schemas
-      driftCheck: crates/registry-render/src/schema.rs
-      differentialTest: crates/registry-render/src/schema.rs
+      generator: cargo run -p registry-document-generation --features schema --example document-generation-schema -- --output products/document-generation/schemas
+      driftCheck: crates/registry-document-generation/src/schema.rs
+      differentialTest: crates/registry-document-generation/src/schema.rs
     reader:
-      crate: registry-render
-      file: crates/registry-render/src/manifest.rs
+      crate: registry-document-generation
+      file: crates/registry-document-generation/src/manifest.rs
       function: read_manifest
       type: ManifestFile
-    check: registry-render check --bundle {project}
-    example: products/render/bundles/receipt/render.yaml
+    check: registry-document-generation check --bundle {project}
+    example: products/document-generation/bundles/receipt/document-generation.yaml
     conformance:
       requiredText: /project/version
       optionalText: none
@@ -2682,36 +2682,36 @@ formats:
       relativePath: /documentTypes/0/entryFile
     securityMembers: []
     restrictingMembers: []
-  - id: render/labels
-    product: render
-    title: Render label catalogue
+  - id: document-generation/labels
+    product: document-generation
+    title: Document Generation label catalogue
     files: [labels/*.yaml]
     syntax: yaml
     audience: authored
     stability: experimental
     current:
-      apiVersion: id.registrystack.org/formats/render/labels/v1alpha1
-      kind: RenderLabels
+      apiVersion: id.registrystack.org/formats/document-generation/labels/v1alpha1
+      kind: DocumentGenerationLabels
       checkedBy:
-        file: crates/registry-render/src/labels.rs
+        file: crates/registry-document-generation/src/labels.rs
         symbol: LABELS_API_VERSION
     target:
-      apiVersion: id.registrystack.org/formats/render/labels/v1alpha1
-      kind: RenderLabels
+      apiVersion: id.registrystack.org/formats/document-generation/labels/v1alpha1
+      kind: DocumentGenerationLabels
     schema:
-      path: products/render/schemas/labels.schema.json
-      id: https://id.registrystack.org/schemas/render/labels/labels.v1alpha1.schema.json
+      path: products/document-generation/schemas/labels.schema.json
+      id: https://id.registrystack.org/schemas/document-generation/labels/labels.v1alpha1.schema.json
       origin: generated
-      generator: cargo run -p registry-render --features schema --example render-schema -- --output products/render/schemas
-      driftCheck: crates/registry-render/src/schema.rs
-      differentialTest: crates/registry-render/src/schema.rs
+      generator: cargo run -p registry-document-generation --features schema --example document-generation-schema -- --output products/document-generation/schemas
+      driftCheck: crates/registry-document-generation/src/schema.rs
+      differentialTest: crates/registry-document-generation/src/schema.rs
     reader:
-      crate: registry-render
-      file: crates/registry-render/src/labels.rs
+      crate: registry-document-generation
+      file: crates/registry-document-generation/src/labels.rs
       function: read_labels
       type: LabelsFile
-    check: registry-render check --bundle {project}
-    example: products/render/bundles/certificate/labels/en.yaml
+    check: registry-document-generation check --bundle {project}
+    example: products/document-generation/bundles/certificate/labels/en.yaml
     conformance:
       requiredText: none
       optionalText: none
@@ -2719,36 +2719,36 @@ formats:
       boolean: none
     securityMembers: []
     restrictingMembers: []
-  - id: render/runtime
-    product: render
-    title: Render runtime configuration
+  - id: document-generation/runtime
+    product: document-generation
+    title: Document Generation runtime configuration
     files: [runtime.yaml]
     syntax: yaml
     audience: operator
     stability: experimental
     current:
-      apiVersion: id.registrystack.org/formats/render/runtime/v1alpha1
-      kind: RenderRuntimeConfig
+      apiVersion: id.registrystack.org/formats/document-generation/runtime/v1alpha1
+      kind: DocumentGenerationRuntimeConfig
       checkedBy:
-        file: crates/registry-render/src/runtime.rs
+        file: crates/registry-document-generation/src/runtime.rs
         symbol: RUNTIME_API_VERSION
     target:
-      apiVersion: id.registrystack.org/formats/render/runtime/v1alpha1
-      kind: RenderRuntimeConfig
+      apiVersion: id.registrystack.org/formats/document-generation/runtime/v1alpha1
+      kind: DocumentGenerationRuntimeConfig
     schema:
-      path: products/render/schemas/runtime.schema.json
-      id: https://id.registrystack.org/schemas/render/runtime/runtime.v1alpha1.schema.json
+      path: products/document-generation/schemas/runtime.schema.json
+      id: https://id.registrystack.org/schemas/document-generation/runtime/runtime.v1alpha1.schema.json
       origin: generated
-      generator: cargo run -p registry-render --features schema --example render-schema -- --output products/render/schemas
-      driftCheck: crates/registry-render/src/schema.rs
-      differentialTest: crates/registry-render/src/schema.rs
+      generator: cargo run -p registry-document-generation --features schema --example document-generation-schema -- --output products/document-generation/schemas
+      driftCheck: crates/registry-document-generation/src/schema.rs
+      differentialTest: crates/registry-document-generation/src/schema.rs
     reader:
-      crate: registry-render
-      file: crates/registry-render/src/runtime.rs
+      crate: registry-document-generation
+      file: crates/registry-document-generation/src/runtime.rs
       function: load
-      type: RenderRuntime
-    check: registry-render check --runtime-config {file}
-    example: products/render/examples/runtime.yaml
+      type: DocumentGenerationRuntime
+    check: registry-document-generation check --runtime-config {file}
+    example: products/document-generation/examples/runtime.yaml
     conformance:
       requiredText: /package/root
       optionalText: /audit/path
@@ -2794,9 +2794,9 @@ formats:
       - pointer: /assuranceProfile
         whenOmitted: refused
     restrictingMembers: [/authentication/oidc/issuers/*/allowedClients, /authentication/oidc/issuers/*/assertionIssuers, /signing/seals/*/allowedClients]
-  - id: render/data-schema
-    product: render
-    title: Render document data schema
+  - id: document-generation/data-schema
+    product: document-generation
+    title: Document Generation document data schema
     files: [schemas/*.schema.json]
     syntax: json
     audience: authored
@@ -2809,8 +2809,8 @@ formats:
     target: none
     schema: none
     reader:
-      crate: registry-render
-      file: crates/registry-render/src/bundle.rs
+      crate: registry-document-generation
+      file: crates/registry-document-generation/src/bundle.rs
       function: assemble
       type: untyped
     check: none
@@ -2822,29 +2822,29 @@ formats:
       boolean: none
     securityMembers: []
     restrictingMembers: []
-  - id: render/ctl-report
-    product: render
-    title: registry-render check --format json report
+  - id: document-generation/ctl-report
+    product: document-generation
+    title: registry-document-generation check --format json report
     files: []
     syntax: json
     audience: generated
     stability: unpromised
     current:
-      apiVersion: id.registrystack.org/formats/render/ctl-report/v1alpha1
-      kind: RenderCtlReport
+      apiVersion: id.registrystack.org/formats/document-generation/ctl-report/v1alpha1
+      kind: DocumentGenerationCtlReport
       checkedBy:
-        file: crates/registry-render/src/check.rs
+        file: crates/registry-document-generation/src/check.rs
         symbol: CTL_REPORT_API_VERSION
     target:
-      apiVersion: id.registrystack.org/formats/render/ctl-report/v1alpha1
-      kind: RenderCtlReport
+      apiVersion: id.registrystack.org/formats/document-generation/ctl-report/v1alpha1
+      kind: DocumentGenerationCtlReport
     schema: none
     reader: none
     emittedBy:
-      file: crates/registry-render/src/check.rs
+      file: crates/registry-document-generation/src/check.rs
       symbol: run
     check: none
-    example: products/render/examples/ctl-report/check.json
+    example: products/document-generation/examples/ctl-report/check.json
     conformance: none
     securityMembers: []
     restrictingMembers: []
@@ -5707,9 +5707,9 @@ outOfScope:
     reason: Docs tooling metadata.
   - files: '**/PIN.yaml'
     reason: Repository pin metadata.
-  - files: products/messaging/examples/providers/*/connection.example.yaml
-    reason: Fragment of messaging/runtime providers.<id>; governed by that format.
+  - files: products/notifications/examples/providers/*/connection.example.yaml
+    reason: Fragment of notifications/runtime providers.<id>; governed by that format.
   - files: products/evidence/fixtures/conformance/**
     reason: Evidence conformance vectors, governed by the Evidence contracts.
-  - files: products/render/bundles/*/schemas/*.schema.json
-    reason: Render data schemas; registered as render/data-schema (external-format).
+  - files: products/document-generation/bundles/*/schemas/*.schema.json
+    reason: Document Generation data schemas; registered as document-generation/data-schema (external-format).

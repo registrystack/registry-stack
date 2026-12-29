@@ -115,7 +115,7 @@ INIT_JOURNEY_NAME=own-provider
 INIT_DEFAULT_EXPECTED=$JOURNEY_LIB_DIR/expected-failures.yaml
 select_journey_init_args "$@"
 journey_init "$INIT_JOURNEY_NAME" --default-expected "$INIT_DEFAULT_EXPECTED" \
-	--value-option issuer --value-option scheduling-runtime -- "$@"
+	--value-option issuer --value-option booking-runtime -- "$@"
 
 REALM=registry-journey
 POSTGRES_IMAGE=postgres:18.7@sha256:2ea8630df176ad090ec92136dee850397c5af8781e4bcf2e4162593691c61bbc
@@ -126,7 +126,7 @@ SECRETS=$JOURNEY_OUT/secrets
 STAGES=' header algorithm token-type key signature issuer audience time client scope profile unavailable '
 # Every product a token reaches. The realm names a caller client for each, so
 # every one of their client secrets is generated even when fewer are selected.
-TOKEN_PRODUCTS='breg casework messaging scheduling documents adapter evidence render'
+TOKEN_PRODUCTS='breg casework notifications booking documents adapter evidence document-generation'
 
 # ---------------------------------------------------------------------------
 # The issuer the run uses
@@ -142,15 +142,15 @@ keycloak | thunderid) ;;
 	;;
 esac
 
-journey_option_value scheduling-runtime SCHEDULING_RUNTIME
-SCHEDULING_RUNTIME=${SCHEDULING_RUNTIME:-standalone}
-case "$SCHEDULING_RUNTIME" in
+journey_option_value booking-runtime BOOKING_RUNTIME
+BOOKING_RUNTIME=${BOOKING_RUNTIME:-standalone}
+case "$BOOKING_RUNTIME" in
 standalone) ;;
 managed)
-	[[ "$ISSUER_KIND" == thunderid && $JOURNEY_KEEP -eq 0 && "${JOURNEY_PRODUCTS[*]}" == scheduling ]] ||
-		journey_usage_error "--scheduling-runtime managed requires --issuer thunderid --product scheduling and no --keep"
+	[[ "$ISSUER_KIND" == thunderid && $JOURNEY_KEEP -eq 0 && "${JOURNEY_PRODUCTS[*]}" == booking ]] ||
+		journey_usage_error "--booking-runtime managed requires --issuer thunderid --product booking and no --keep"
 	;;
-*) journey_usage_error "--scheduling-runtime $SCHEDULING_RUNTIME: choose standalone or managed" ;;
+*) journey_usage_error "--booking-runtime $BOOKING_RUNTIME: choose standalone or managed" ;;
 esac
 
 KEYCLOAK_IMAGE=''
@@ -419,9 +419,9 @@ stop_thunderid_sessions() {
 journey_at_cleanup stop_thunderid_sessions
 
 COMPOSED_MANAGED_RUN=''
-COMPOSED_MANAGED_ROOT=$SECRETS/scheduling-managed
+COMPOSED_MANAGED_ROOT=$SECRETS/booking-managed
 
-stop_composed_managed_scheduling() {
+stop_composed_managed_booking() {
 	local state=$COMPOSED_MANAGED_ROOT/state run_id=$COMPOSED_MANAGED_RUN run
 	[[ ! -L "$COMPOSED_MANAGED_ROOT" && ! -L "$state" ]] || return 1
 	if [[ -z "$run_id" ]]; then
@@ -436,26 +436,26 @@ stop_composed_managed_scheduling() {
 	[[ -n "$run_id" ]] || return 0
 	run=$state/$run_id
 	if [[ -L "$run" ]] ||
-		! RSTACK_DEV_STATE_DIR="$state" RSTACK_SCHEDULING_BIN="$SERVER_BIN" RSTACK_SCHEDULINGCTL_BIN="$TOOL_BIN" \
+		! RSTACK_DEV_STATE_DIR="$state" RSTACK_BOOKING_BIN="$SERVER_BIN" RSTACK_BOOKINGCTL_BIN="$TOOL_BIN" \
 			"$COMPOSED_RSTACK_BIN" --install-root "$COMPOSED_MANAGED_ROOT/install" --format json dev stop "$run_id" >/dev/null ||
 		[[ -e "$run" || -L "$run" ]]; then
-		printf 'Managed Scheduling did not stop. Recovery state retained at %s.\n' "$run" >&2
+		printf 'Managed Booking did not stop. Recovery state retained at %s.\n' "$run" >&2
 		return 1
 	fi
 	COMPOSED_MANAGED_RUN=''
 }
 
-cleanup_composed_managed_scheduling() {
-	if ! stop_composed_managed_scheduling; then
-		journey__cleanup_problem "managed Scheduling recovery state retained at $COMPOSED_MANAGED_ROOT"
+cleanup_composed_managed_booking() {
+	if ! stop_composed_managed_booking; then
+		journey__cleanup_problem "managed Booking recovery state retained at $COMPOSED_MANAGED_ROOT"
 		return 1
 	fi
 	[[ ! -d "$COMPOSED_MANAGED_ROOT" ]] ||
 		python3 -c 'import shutil, sys; shutil.rmtree(sys.argv[1])' "$COMPOSED_MANAGED_ROOT"
 }
-journey_at_cleanup cleanup_composed_managed_scheduling
+journey_at_cleanup cleanup_composed_managed_booking
 
-start_composed_managed_scheduling() {
+start_composed_managed_booking() {
 	local _cms_project=$1 _cms_report=$2 _cms_url=''
 	# rstack start can spend up to 60 seconds stopping its supervisor after TERM.
 	local JOURNEY_KILL_GRACE=$((JOURNEY_KILL_GRACE < 65 ? 65 : JOURNEY_KILL_GRACE))
@@ -463,28 +463,28 @@ start_composed_managed_scheduling() {
 		journey_harness_failure "cannot read the disposable PostgreSQL admin URL"
 	# env execs rstack in the same PID watched by journey_step.
 	RSTACK_DEV_DATABASE_URL="$_cms_url?sslmode=disable" RSTACK_DEV_STATE_DIR="$COMPOSED_MANAGED_ROOT/state" \
-		RSTACK_SCHEDULING_BIN="$SERVER_BIN" RSTACK_SCHEDULINGCTL_BIN="$TOOL_BIN" \
+		RSTACK_BOOKING_BIN="$SERVER_BIN" RSTACK_BOOKINGCTL_BIN="$TOOL_BIN" \
 		journey_step hook --timeout 120 --typed "rstack dev start $_cms_project" -- \
 		env -u RSTACK_DEV_DATABASE_CA "$COMPOSED_RSTACK_BIN" --install-root "$COMPOSED_MANAGED_ROOT/install" \
 		--format json dev start "$_cms_project" ||
-		journey_harness_failure "managed Scheduling did not start; see $JOURNEY_STEP_STDERR"
+		journey_harness_failure "managed Booking did not start; see $JOURNEY_STEP_STDERR"
 	COMPOSED_MANAGED_RUN=$(jq -er '.run_id | strings | select(test("^[0-9a-f]{32}$"))' "$JOURNEY_STEP_STDOUT") ||
-		journey_harness_failure "managed Scheduling start report has no run ID"
+		journey_harness_failure "managed Booking start report has no run ID"
 	copy_file "$JOURNEY_STEP_STDOUT" "$_cms_report"
 }
 
-composed_scheduling_url() {
-	jq -er '.products.scheduling | select(test("^http://127[.]0[.]0[.]1:[0-9]+$"))' "$1"
+composed_booking_url() {
+	jq -er '.products.booking | select(test("^http://127[.]0[.]0[.]1:[0-9]+$"))' "$1"
 }
 
-assert_composed_scheduling_authority_refused() {
+assert_composed_booking_authority_refused() {
 	local origin=$1 request=$2 key=$3
 	journey_http hook --expect-status 401 --bearer exchanged_token \
 		--header 'Content-Type: application/json' --header "Idempotency-Key: $key" \
 		--data-file "$request" POST "$origin/v1/holds" ||
-		journey_harness_failure "managed Scheduling did not refuse the exchanged bearer with HTTP 401"
+		journey_harness_failure "managed Booking did not refuse the exchanged bearer with HTTP 401"
 	jq -e '.code == "authentication.refused" and .failedCheck == "token-assertion-issuer"' "$JOURNEY_STEP_STDOUT" >/dev/null ||
-		journey_harness_failure "managed Scheduling did not refuse at token-assertion-issuer"
+		journey_harness_failure "managed Booking did not refuse at token-assertion-issuer"
 }
 
 # read_secret NAME VAR: the value of a generated secret into VAR.
@@ -780,24 +780,24 @@ product_specs = {
             }
         ],
     },
-    "messaging": {
-        "audience": "urn:example:messaging",
-        "scopes": ["messaging:send"],
+    "notifications": {
+        "audience": "urn:example:notifications",
+        "scopes": ["notifications:send"],
         "clients": [
             {
                 "id": "case-system",
-                "scopes": ["messaging:send"],
+                "scopes": ["notifications:send"],
                 "claims": {"registry_actor_kind": "service"},
             }
         ],
     },
-    "scheduling": {
-        "audience": "urn:example:scheduling",
-        "scopes": ["scheduling:read"],
+    "booking": {
+        "audience": "urn:example:booking",
+        "scopes": ["booking:read"],
         "clients": [
             {
-                "id": "scheduling-booking-agent",
-                "scopes": ["scheduling:read"],
+                "id": "booking-booking-agent",
+                "scopes": ["booking:read"],
                 "claims": {"registry_actor_kind": "service"},
             }
         ],
@@ -844,13 +844,13 @@ product_specs = {
             }
         ],
     },
-    "render": {
-        "audience": "urn:example:render",
-        "scopes": ["render:render"],
+    "document-generation": {
+        "audience": "urn:example:document-generation",
+        "scopes": ["document-generation:render"],
         "clients": [
             {
                 "id": "portal",
-                "scopes": ["render:render"],
+                "scopes": ["document-generation:render"],
                 "claims": {"registry_actor_kind": "service"},
             }
         ],
@@ -1005,12 +1005,12 @@ recipe() {
 		TOOL=caseworkctl CLIENT=casework-client AUDIENCE=urn:example:casework SCOPE=casework:request
 		CALL_PATH='/v1/review-policies?accessProfile=requester'
 		;;
-	messaging)
-		TOOL=messagingctl CLIENT=case-system AUDIENCE=urn:example:messaging SCOPE=messaging:send
+	notifications)
+		TOOL=notificationsctl CLIENT=case-system AUDIENCE=urn:example:notifications SCOPE=notifications:send
 		CALL_METHOD=POST CALL_PATH=/v1/messages
 		;;
-	scheduling)
-		TOOL=schedulingctl CLIENT=scheduling-booking-agent AUDIENCE=urn:example:scheduling SCOPE=scheduling:read
+	booking)
+		TOOL=bookingctl CLIENT=booking-booking-agent AUDIENCE=urn:example:booking SCOPE=booking:read
 		CALL_PATH=/v1/locations CLAIMS=registry_actor_kind
 		;;
 	documents)
@@ -1030,8 +1030,8 @@ recipe() {
 		TOOL=evidencectl CLIENT=evidence-client AUDIENCE=urn:example:audience:local-evidence SCOPE=evidence:request
 		CALL_PATH=/v1/evidence-definitions CLAIMS='evidence_audience evidence_tags'
 		;;
-	render)
-		TOOL=registry-render CLIENT=portal AUDIENCE=urn:example:render SCOPE=render:render
+	document-generation)
+		TOOL=registry-document-generation CLIENT=portal AUDIENCE=urn:example:document-generation SCOPE=document-generation:render
 		CALL_METHOD=POST CALL_PATH=/v1/render/letter
 		;;
 	*) journey_harness_failure "no recipe is written for product $product; add one to recipe in own-provider.sh" ;;
@@ -1186,8 +1186,8 @@ step_prepare() {
 		edit "$RUNTIME_FILE" "  bind: 127.0.0.1:8100" "  bind: 127.0.0.1:$PORT" listener-bind
 		harness_edit "$RUNTIME_FILE" "    root: $PROJECT/secrets" "    root: $SECRETS"
 		;;
-	messaging | scheduling | documents)
-		if [[ "$product" == scheduling ]]; then
+	notifications | booking | documents)
+		if [[ "$product" == booking ]]; then
 			reader_command prepare --concepts project -- "$TOOL_BIN" init --template standalone-exact-time "$PROJECT"
 		else
 			reader_command prepare --concepts project -- "$TOOL_BIN" init "$PROJECT"
@@ -1207,8 +1207,8 @@ step_prepare() {
 		[[ $CELL_OVER -eq 0 ]] || return 0
 		local api metrics
 		case "$product" in
-		messaging) api=8107 metrics=9107 ;;
-		scheduling) api=8105 metrics=9105 ;;
+		notifications) api=8107 metrics=9107 ;;
+		booking) api=8105 metrics=9105 ;;
 		documents) api=8116 metrics=9116 ;;
 		esac
 		edit "$RUNTIME_FILE" "  root: /srv/registry-$product/package" "  root: $package" package
@@ -1280,14 +1280,14 @@ PY
 			edit "$RUNTIME_FILE" "        maximumTokenLifetimeSeconds: 300" "        maximumTokenLifetimeSeconds: 3600"
 		fi
 		;;
-	render)
+	document-generation)
 		reader_command prepare --concepts project -- "$TOOL_BIN" init "$PROJECT"
 		[[ $CELL_OVER -eq 0 ]] || return 0
 		reader_command prepare --concepts package -- "$TOOL_BIN" package --bundle "$PROJECT" --output "$package"
 		[[ $CELL_OVER -eq 0 ]] || return 0
 		RUNTIME_FILE=$WORK/runtime.yaml
 		journey_write_file "$RUNTIME_FILE" --concepts runtime-file,listener-bind,package,audience,allowed-clients < <(
-			fill_template "$PROJECTS_DIR/render/runtime.yaml" "PORT=$PORT" "WORK=$WORK"
+			fill_template "$PROJECTS_DIR/document-generation/runtime.yaml" "PORT=$PORT" "WORK=$WORK"
 		)
 		;;
 	esac
@@ -1417,10 +1417,10 @@ step_issuer() {
 		fi
 		reader_command issuer -- "$TOOL_BIN" --format json check "$PROJECT" --runtime-config "$RUNTIME_FILE"
 		;;
-	messaging | documents)
+	notifications | documents)
 		reader_command issuer -- "$TOOL_BIN" --format json check --runtime-config "$RUNTIME_FILE"
 		;;
-	casework | scheduling)
+	casework | booking)
 		reader_command issuer -- "$TOOL_BIN" --format json check "$PROJECT" --runtime-config "$RUNTIME_FILE"
 		;;
 	adapter)
@@ -1465,7 +1465,7 @@ step_issuer() {
 			reader_command issuer -- "$TOOL_BIN" check "$PROJECT" --target "$RUNTIME_FILE" --format json
 		fi
 		;;
-	render)
+	document-generation)
 		reader_command issuer -- "$TOOL_BIN" check --runtime-config "$RUNTIME_FILE" --format json
 		;;
 	esac
@@ -1641,11 +1641,11 @@ step_database() {
 	database_step database.provision "$TOOL ${provision[*]}" -- "$TOOL_BIN" "${provision[@]}"
 	[[ $CELL_OVER -eq 0 ]] || return 0
 	case "$product" in
-	casework | messaging | documents)
+	casework | notifications | documents)
 		database_step database.connect "$TOOL apply --runtime-config $RUNTIME_FILE" -- \
 			"$TOOL_BIN" apply --runtime-config "$RUNTIME_FILE" --format json
 		;;
-	scheduling)
+	booking)
 		if [[ "$ISSUER_KIND" == thunderid && -f "$PROJECT/records.yaml" ]]; then
 			reader_command database.connect -- "$TOOL_BIN" apply --runtime-config "$RUNTIME_FILE" --format json
 			[[ $CELL_OVER -eq 0 ]] || return 0
@@ -1707,8 +1707,8 @@ serve_command() {
 	local product=$1
 	case "$product" in
 	breg) SERVE_COMMAND=("$SERVER_BIN" --runtime-config "$RUNTIME_FILE") ;;
-	casework | messaging | scheduling | documents) SERVE_COMMAND=("$SERVER_BIN" --runtime-config "$RUNTIME_FILE" serve) ;;
-	render) SERVE_COMMAND=("$SERVER_BIN" serve --runtime-config "$RUNTIME_FILE") ;;
+	casework | notifications | booking | documents) SERVE_COMMAND=("$SERVER_BIN" --runtime-config "$RUNTIME_FILE" serve) ;;
+	document-generation) SERVE_COMMAND=("$SERVER_BIN" serve --runtime-config "$RUNTIME_FILE") ;;
 	adapter)
 		SERVE_COMMAND=("$SERVER_BIN" serve --runtime-config "$RUNTIME_FILE"
 			--project "$PROJECT"
@@ -1756,22 +1756,22 @@ report_server_stderr() {
 	fi
 }
 
-# start_composed_scheduling RUNTIME_FILE URL: serve the composed Scheduling
+# start_composed_booking RUNTIME_FILE URL: serve the composed Booking
 # runtime and wait until it is ready.
-start_composed_scheduling() {
+start_composed_booking() {
 	local runtime_file=$1 url=$2 server_err
-	journey_start hook comp-scheduling --settle 2 -- "$SERVER_BIN" --posture development --runtime-config "$runtime_file" serve || {
-		report_server_stderr comp-scheduling "$JOURNEY_STEP_STDERR"
-		journey_harness_failure "composed Scheduling failed to start"
+	journey_start hook comp-booking --settle 2 -- "$SERVER_BIN" --posture development --runtime-config "$runtime_file" serve || {
+		report_server_stderr comp-booking "$JOURNEY_STEP_STDERR"
+		journey_harness_failure "composed Booking failed to start"
 	}
 	server_err=$JOURNEY_STEP_STDERR
-	journey_ready hook comp-scheduling --typed '' --timeout 90 -- \
+	journey_ready hook comp-booking --typed '' --timeout 90 -- \
 		curl --silent --show-error --fail --output /dev/null "$url/ready" || {
-		if journey_process_running comp-scheduling; then
-			journey_process_log comp-scheduling server_err
+		if journey_process_running comp-booking; then
+			journey_process_log comp-booking server_err
 		fi
-		report_server_stderr comp-scheduling "$server_err"
-		journey_harness_failure "composed Scheduling did not become ready"
+		report_server_stderr comp-booking "$server_err"
+		journey_harness_failure "composed Booking did not become ready"
 	}
 }
 
@@ -1797,7 +1797,7 @@ stop_named_after_failure() {
 # lib.sh's cleanup then collects its exit status and saves its log.
 stop_server_after_failure() {
 	local pid='' product name helper
-	for helper in adapter-source comp-scheduling comp-casework comp-breg comp-hook-receiver breg-hook-receiver; do
+	for helper in adapter-source comp-booking comp-casework comp-breg comp-hook-receiver breg-hook-receiver; do
 		stop_named_after_failure "$helper"
 	done
 	journey_process_running server || return 0
@@ -1974,11 +1974,11 @@ logged_stage() {
 call_request() {
 	local -a options=()
 	case "$CELL" in
-	messaging)
+	notifications)
 		options+=(--header 'Content-Type: application/json' --header 'Idempotency-Key: journey-first-call'
 			--data-file "$WORK/call-body.json")
 		;;
-	render)
+	document-generation)
 		options+=(--header 'Content-Type: application/json' --data-file "$WORK/request.json")
 		;;
 	adapter)
@@ -1990,8 +1990,8 @@ call_request() {
 	local status=0
 	journey_http call --bearer ACCESS_TOKEN "${options[@]+"${options[@]}"}" "$CALL_METHOD" "http://127.0.0.1:$PORT$CALL_PATH" || status=$?
 	[[ $status -eq 0 ]] || return "$status"
-	if [[ "$CELL" == scheduling && "$CALL_METHOD" == GET && "$CALL_PATH" == /v1/locations && "$JOURNEY_HTTP_STATUS" == 200 ]]; then
-		scheduling_catalogue_ok=1
+	if [[ "$CELL" == booking && "$CALL_METHOD" == GET && "$CALL_PATH" == /v1/locations && "$JOURNEY_HTTP_STATUS" == 200 ]]; then
+		booking_catalogue_ok=1
 	fi
 	if [[ "$CELL" == adapter ]]; then
 		[[ "$JOURNEY_HTTP_STATUS" == 201 ]] ||
@@ -2005,7 +2005,7 @@ call_request() {
 	journey_claim_names ACCESS_TOKEN >"$WORK/call.claims"
 }
 
-# render_request DATA TARGET: the request body of the Render tutorial.
+# render_request DATA TARGET: the request body of the Document Generation tutorial.
 render_request() {
 	jq -c '{issuedAt: "2026-09-16T10:32:00Z", data: .}' "$1" >"$2"
 }
@@ -2052,11 +2052,11 @@ check_thunderid_negative_auth() {
 	local trace before=0
 	local -a options=()
 	case "$CELL" in
-	messaging)
+	notifications)
 		options+=(--header 'Content-Type: application/json' --header 'Idempotency-Key: journey-negative-call'
 			--data-file "$WORK/call-body.json")
 		;;
-	render)
+	document-generation)
 		options+=(--header 'Content-Type: application/json' --data-file "$WORK/request.json")
 		;;
 	adapter)
@@ -2128,14 +2128,14 @@ breg_no_mapper_control() {
 step_call() {
 	local status=0 stage='' missing attempt
 	case "$CELL" in
-	messaging)
+	notifications)
 		journey_write_file "$WORK/call-body.json" < <(printf '%s\n' \
 			'{"senderProfile":"reminders-sms","to":{"phone":"+15555550100"},"template":{"id":"appointment-reminder-sms","version":"1"},"locale":"en","data":{"name":"Ada Lovelace","day":"2026-10-01","office":"Central Registry Office"}}')
 		;;
-	render)
+	document-generation)
 		journey_step call --typed "jq -c '{issuedAt: \"2026-09-16T10:32:00Z\", data: .}' fixtures/data.json > request.json" -- \
 			render_request "$PROJECT/fixtures/data.json" "$WORK/request.json" ||
-			journey_harness_failure "cannot build the Render request body; see $JOURNEY_STEP_STDERR"
+			journey_harness_failure "cannot build the Document Generation request body; see $JOURNEY_STEP_STDERR"
 		;;
 	adapter)
 		journey_write_file "$WORK/adapter-call-body.json" < <(printf '%s\n' \
@@ -2389,12 +2389,12 @@ breg_hook() {
 	fi
 }
 
-# composed_scheduling_hook: exercise a real BReg + Casework + Scheduling
-# composition on a dedicated 3-resource ThunderID session so Scheduling commits
+# composed_booking_hook: exercise a real BReg + Casework + Booking
+# composition on a dedicated 3-resource ThunderID session so Booking commits
 # a hold + appointment with a real approved and exchanged Casework task grant
 # (using Casework's live /.well-known/jwks.json) and delivers a signed
 # Standard Webhooks appointment-observer event.
-composed_scheduling_hook() {
+composed_booking_hook() {
 	local comp=$WORK/composed breg_bin bregctl_bin cw_bin cwctl_bin
 	local breg_port cw_port sched_port sched_metrics_port hook_port
 	local comp_reg comp_tid_root comp_tid_issuer saved_tid_root saved_tid_reg saved_tid_port saved_tid_issuer saved_active_issuer
@@ -2407,8 +2407,8 @@ composed_scheduling_hook() {
 	local cw_check=$comp/casework-check.json
 	local breg_final=$comp/breg-final breg_final_rt=$comp/breg-final-runtime.yaml breg_final_build=$comp/breg-final-build
 	local sched_proj=$comp/sched-project sched_pkg=$comp/sched-package sched_rt=$comp/sched-runtime.yaml
-	local task_conn=$comp/task-connection.json receipt=$comp/scheduling-hook.json
-	local managed_report=$comp/managed-scheduling.json bound_plan=$comp/managed-dev-plan.json
+	local task_conn=$comp/task-connection.json receipt=$comp/booking-hook.json
+	local managed_report=$comp/managed-booking.json bound_plan=$comp/managed-dev-plan.json
 	local day start_time
 	local breg_url cw_url sched_url comp_hook_out='' comp_cw_out=''
 	# shellcheck disable=SC2034 # journey_process_log sets comp_cw_err while refreshing comp_cw_out
@@ -2491,7 +2491,7 @@ composed_scheduling_hook() {
 	for pair in \
 		"producer:comp-producer-key" \
 		"source-reader:comp-source-reader-key" \
-		"scheduling-status:comp-sched-status-key" \
+		"booking-status:comp-sched-status-key" \
 		"task-agent:comp-task-agent-key" \
 		"other-agent:comp-other-agent-key"; do
 		src_client=${pair%%:*}
@@ -2614,58 +2614,58 @@ JSON
 	journey_step hook -- "$cwctl_bin" apply --runtime-config "$cw_rt" --posture development --format json ||
 		journey_harness_failure "composed Casework apply failed; see $JOURNEY_STEP_STDERR"
 
-	# 5) Build, package, provision & apply composed Scheduling with appointment-observer hook.
+	# 5) Build, package, provision & apply composed Booking with appointment-observer hook.
 	day=$(python3 -c 'from datetime import datetime, timedelta, timezone; print((datetime.now(timezone.utc) + timedelta(days=2)).strftime("%Y-%m-%d"))')
 	start_time="${day}T10:00:00Z"
-	if [[ "$SCHEDULING_RUNTIME" == managed ]]; then
+	if [[ "$BOOKING_RUNTIME" == managed ]]; then
 		mkdir -m 700 -- "$COMPOSED_MANAGED_ROOT" "$COMPOSED_MANAGED_ROOT/state" "$COMPOSED_MANAGED_ROOT/install"
 		sched_proj=$COMPOSED_MANAGED_ROOT/project
 		journey_step hook -- "$TOOL_BIN" init --template standalone-exact-time "$COMPOSED_MANAGED_ROOT/starter" ||
-			journey_harness_failure "cannot initialize the managed Scheduling fixture"
+			journey_harness_failure "cannot initialize the managed Booking fixture"
 		mkdir -m 700 -- "$sched_proj"
 		copy_file "$COMPOSED_MANAGED_ROOT/starter/runtime.example.yaml" "$sched_proj/runtime.example.yaml"
 	fi
-	python3 "$PROJECTS_DIR/composed_fixtures.py" scheduling-project "$sched_proj" --day "$day" ||
-		journey_harness_failure "cannot write composed Scheduling project"
-	if [[ "$SCHEDULING_RUNTIME" == managed ]]; then
-		python3 "$PROJECTS_DIR/composed_fixtures.py" scheduling-managed-plan "$sched_proj" \
+	python3 "$PROJECTS_DIR/composed_fixtures.py" booking-project "$sched_proj" --day "$day" ||
+		journey_harness_failure "cannot write composed Booking project"
+	if [[ "$BOOKING_RUNTIME" == managed ]]; then
+		python3 "$PROJECTS_DIR/composed_fixtures.py" booking-managed-plan "$sched_proj" \
 			--issuer "$comp_tid_issuer" --jwks "$comp_tid_issuer/oauth2/jwks" \
 			--casework-port "$cw_port" --agent-subject "$agent_sub" --status-key "$SECRETS/comp-sched-status-key" ||
-			journey_harness_failure "cannot write the managed Scheduling plan"
+			journey_harness_failure "cannot write the managed Booking plan"
 		copy_file "$sched_proj/dev.yaml" "$bound_plan"
 	else
 		journey_step hook -- "$TOOL_BIN" package --output "$sched_pkg" "$sched_proj" ||
-			journey_harness_failure "composed Scheduling package failed; see $JOURNEY_STEP_STDERR"
-		python3 "$PROJECTS_DIR/composed_fixtures.py" scheduling-runtime "$sched_rt" \
+			journey_harness_failure "composed Booking package failed; see $JOURNEY_STEP_STDERR"
+		python3 "$PROJECTS_DIR/composed_fixtures.py" booking-runtime "$sched_rt" \
 			--port "$sched_port" --metrics-port "$sched_metrics_port" --secrets "$SECRETS" \
 			--package "$sched_pkg" --audit "$comp/sched-audit.ndjson" \
 			--issuer "$comp_tid_issuer" --casework-port "$cw_port" --hook-port "$hook_port" ||
-			journey_harness_failure "cannot write composed Scheduling runtime"
+			journey_harness_failure "cannot write composed Booking runtime"
 		journey_step hook -- "$TOOL_BIN" provision --runtime-config "$sched_rt" --admin-url-file "$ADMIN_URL_FILE" --posture development ||
-			journey_harness_failure "composed Scheduling provision failed; see $JOURNEY_STEP_STDERR"
+			journey_harness_failure "composed Booking provision failed; see $JOURNEY_STEP_STDERR"
 		journey_step hook -- "$TOOL_BIN" apply --runtime-config "$sched_rt" --posture development --format json ||
-			journey_harness_failure "composed Scheduling apply failed; see $JOURNEY_STEP_STDERR"
+			journey_harness_failure "composed Booking apply failed; see $JOURNEY_STEP_STDERR"
 		journey_step hook -- "$TOOL_BIN" records apply --runtime-config "$sched_rt" "$sched_proj/records.yaml" --posture development --format json ||
-			journey_harness_failure "composed Scheduling records apply failed; see $JOURNEY_STEP_STDERR"
+			journey_harness_failure "composed Booking records apply failed; see $JOURNEY_STEP_STDERR"
 	fi
 
 	python3 "$PROJECTS_DIR/composed_fixtures.py" task-connection "$task_conn" \
 		--casework-port "$cw_port" --issuer "$comp_tid_issuer" --secrets "$SECRETS" ||
 		journey_harness_failure "cannot write composed task connection"
 
-	# 6) Start hook receiver + composed BReg + composed Casework + composed Scheduling.
+	# 6) Start hook receiver + composed BReg + composed Casework + composed Booking.
 	breg_url=http://127.0.0.1:$breg_port
 	cw_url=http://127.0.0.1:$cw_port
 	sched_url=http://127.0.0.1:$sched_port
 
-	if [[ "$SCHEDULING_RUNTIME" == standalone ]]; then
+	if [[ "$BOOKING_RUNTIME" == standalone ]]; then
 		journey_start hook comp-hook-receiver -- python3 "$PROJECTS_DIR/hook-receiver.py" \
-			"$hook_port" /scheduling-events appointment-observer "$SECRETS/comp-sched-hook-hmac" "$receipt" ||
-			journey_harness_failure "composed Scheduling hook receiver failed to start"
+			"$hook_port" /booking-events appointment-observer "$SECRETS/comp-sched-hook-hmac" "$receipt" ||
+			journey_harness_failure "composed Booking hook receiver failed to start"
 		comp_hook_out=$JOURNEY_STEP_STDOUT
 		journey_ready hook comp-hook-receiver --typed '' --timeout 30 -- \
 			curl --silent --show-error --fail --output /dev/null "http://127.0.0.1:$hook_port/ready" ||
-			journey_harness_failure "composed Scheduling hook receiver did not answer /ready"
+			journey_harness_failure "composed Booking hook receiver did not answer /ready"
 	fi
 
 	journey_start hook comp-breg --settle 2 -- "$breg_bin" --posture development --runtime-config "$breg_final_rt" ||
@@ -2685,8 +2685,8 @@ JSON
 		jq -e '[.keys[]? | select(.kid == "journey-task-authority")] | length == 1' >/dev/null ||
 		journey_harness_failure "composed Casework did not publish journey-task-authority on /.well-known/jwks.json"
 
-	if [[ "$SCHEDULING_RUNTIME" == standalone ]]; then
-		start_composed_scheduling "$sched_rt" "$sched_url"
+	if [[ "$BOOKING_RUNTIME" == standalone ]]; then
+		start_composed_booking "$sched_rt" "$sched_url"
 	fi
 
 	# 7) Bootstrap Casework directory.
@@ -2848,56 +2848,56 @@ JSON
 		journey_harness_failure "exchanged grant header carried no Bearer token"
 	journey_secret_register comp-exchanged-grant exchanged_token
 	token_verify_header exchanged_token RS256 at+jwt ||
-		journey_harness_failure "exchanged Scheduling task grant token lacks RS256 / at+jwt"
-	token_has_scalar_audience exchanged_token "urn:example:journey:scheduling" ||
-		journey_harness_failure "exchanged Scheduling task grant token lacks scalar Scheduling audience"
+		journey_harness_failure "exchanged Booking task grant token lacks RS256 / at+jwt"
+	token_has_scalar_audience exchanged_token "urn:example:journey:booking" ||
+		journey_harness_failure "exchanged Booking task grant token lacks scalar Booking audience"
 
-	# 13) Negative check: ordinary task-agent token without a task grant is refused by Scheduling POST /v1/holds.
-	if [[ "$SCHEDULING_RUNTIME" == managed ]]; then
+	# 13) Negative check: ordinary task-agent token without a task grant is refused by Booking POST /v1/holds.
+	if [[ "$BOOKING_RUNTIME" == managed ]]; then
 		# The same real exchanged bearer must be refused without an explicit
 		# assertion-authority binding. Use a separate stopped/restarted run.
-		jq 'del(.externalScheduling)' "$bound_plan" >"$sched_proj/dev.yaml" ||
-			journey_harness_failure "cannot assemble the unbound managed Scheduling control"
-		start_composed_managed_scheduling "$sched_proj" "$comp/unbound-scheduling.json"
-		sched_url=$(composed_scheduling_url "$comp/unbound-scheduling.json") ||
-			journey_harness_failure "the unbound Scheduling run has no loopback address"
+		jq 'del(.externalBooking)' "$bound_plan" >"$sched_proj/dev.yaml" ||
+			journey_harness_failure "cannot assemble the unbound managed Booking control"
+		start_composed_managed_booking "$sched_proj" "$comp/unbound-booking.json"
+		sched_url=$(composed_booking_url "$comp/unbound-booking.json") ||
+			journey_harness_failure "the unbound Booking run has no loopback address"
 	fi
-	thunderid_fetch_token "$comp_tid_root" "$comp_reg" task-agent ordinary_agent_token "urn:example:journey:scheduling"
-	token_has_scalar_audience ordinary_agent_token "urn:example:journey:scheduling" ||
-		journey_harness_failure "composed ordinary task-agent token lacks string scalar Scheduling audience"
+	thunderid_fetch_token "$comp_tid_root" "$comp_reg" task-agent ordinary_agent_token "urn:example:journey:booking"
+	token_has_scalar_audience ordinary_agent_token "urn:example:journey:booking" ||
+		journey_harness_failure "composed ordinary task-agent token lacks string scalar Booking audience"
 	local sched_rev=''
 	journey_http hook --bearer ordinary_agent_token --capture .policyRevision sched_rev \
-		GET "$sched_url/v1/scheduling" ||
-		journey_harness_failure "composed Scheduling policy metadata read failed (HTTP $JOURNEY_HTTP_STATUS)"
+		GET "$sched_url/v1/booking" ||
+		journey_harness_failure "composed Booking policy metadata read failed (HTTP $JOURNEY_HTTP_STATUS)"
 	jq -cn --arg start "$start_time" --arg app "$app_id" --arg duplicate_key "cross-product-$app_id" --argjson rev "$sched_rev" \
 		'{offering:"application-review",start:$start,party:{recipients:1,attendees:1},channel:"assisted",duplicateKey:$duplicate_key,policyRevision:$rev,windowRevision:null,capabilities:[],prerequisites:[],externalReferences:[{product:"breg",recordType:"application",identifier:$app}]}' \
 		>"$comp/hold-request.json"
-	if [[ "$SCHEDULING_RUNTIME" == managed ]]; then
-		assert_composed_scheduling_authority_refused "$sched_url" "$comp/hold-request.json" journey-comp-unbound-authority
-		stop_composed_managed_scheduling || journey_harness_failure "cannot stop the unbound managed Scheduling control"
+	if [[ "$BOOKING_RUNTIME" == managed ]]; then
+		assert_composed_booking_authority_refused "$sched_url" "$comp/hold-request.json" journey-comp-unbound-authority
+		stop_composed_managed_booking || journey_harness_failure "cannot stop the unbound managed Booking control"
 
 		# The genuine exchanged token also fails when the same named client is
 		# bound to a different authority. Only this disposable plan is varied.
-		jq '.externalScheduling.taskGrant.sourceIssuer = "https://unrelated.casework.journey.example"' \
+		jq '.externalBooking.taskGrant.sourceIssuer = "https://unrelated.casework.journey.example"' \
 			"$bound_plan" >"$sched_proj/dev.yaml" ||
-			journey_harness_failure "cannot assemble the wrong-authority managed Scheduling control"
-		start_composed_managed_scheduling "$sched_proj" "$comp/wrong-authority-scheduling.json"
-		sched_url=$(composed_scheduling_url "$comp/wrong-authority-scheduling.json") ||
-			journey_harness_failure "the wrong-authority Scheduling run has no loopback address"
-		assert_composed_scheduling_authority_refused "$sched_url" "$comp/hold-request.json" journey-comp-wrong-authority
-		stop_composed_managed_scheduling || journey_harness_failure "cannot stop the wrong-authority managed Scheduling control"
+			journey_harness_failure "cannot assemble the wrong-authority managed Booking control"
+		start_composed_managed_booking "$sched_proj" "$comp/wrong-authority-booking.json"
+		sched_url=$(composed_booking_url "$comp/wrong-authority-booking.json") ||
+			journey_harness_failure "the wrong-authority Booking run has no loopback address"
+		assert_composed_booking_authority_refused "$sched_url" "$comp/hold-request.json" journey-comp-wrong-authority
+		stop_composed_managed_booking || journey_harness_failure "cannot stop the wrong-authority managed Booking control"
 
 		copy_file "$bound_plan" "$sched_proj/dev.yaml"
-		start_composed_managed_scheduling "$sched_proj" "$managed_report"
-		sched_url=$(composed_scheduling_url "$managed_report") ||
-			journey_harness_failure "the managed Scheduling run has no loopback address"
+		start_composed_managed_booking "$sched_proj" "$managed_report"
+		sched_url=$(composed_booking_url "$managed_report") ||
+			journey_harness_failure "the managed Booking run has no loopback address"
 		local managed_config
-		managed_config=$(jq -er '.runtimeConfigs.scheduling' "$managed_report") ||
-			journey_harness_failure "the managed Scheduling run did not report its runtime configuration"
+		managed_config=$(jq -er '.runtimeConfigs.booking' "$managed_report") ||
+			journey_harness_failure "the managed Booking run did not report its runtime configuration"
 		journey_runtime_json "$managed_config" | jq -e --slurpfile plan "$bound_plan" '
-			$plan[0].externalScheduling.taskGrant as $binding |
+			$plan[0].externalBooking.taskGrant as $binding |
 			.authentication.oidc.issuers.main as $issuer |
-			$issuer.issuer == $plan[0].issuer and $issuer.audience == $plan[0].audiences.scheduling and
+			$issuer.issuer == $plan[0].issuer and $issuer.audience == $plan[0].audiences.booking and
 			$issuer.allowedClients == [$binding.assertionClient] and
 			$issuer.assertionIssuers == {($binding.assertionClient): [$binding.sourceIssuer]} and
 			(.taskGrantStatus | type == "array" and length == 1) and
@@ -2905,63 +2905,63 @@ JSON
 			 .tokenEndpoint == $binding.tokenEndpoint and .clientAssertionAudience == $issuer.issuer and
 			 .clientId == $binding.statusClient and .statusResource == $binding.statusResource and
 			 (.privateKeyRef | startswith("secret:file/")))' >"$comp/managed-status-binding.json" ||
-			journey_harness_failure "managed Scheduling did not project the exact live Casework status binding"
-		journey_http hook --bearer ordinary_agent_token GET "$sched_url/v1/scheduling" ||
-			journey_harness_failure "the managed Scheduling policy metadata request failed"
+			journey_harness_failure "managed Booking did not project the exact live Casework status binding"
+		journey_http hook --bearer ordinary_agent_token GET "$sched_url/v1/booking" ||
+			journey_harness_failure "the managed Booking policy metadata request failed"
 		jq -e --argjson revision "$sched_rev" '.policyRevision == $revision' "$JOURNEY_STEP_STDOUT" >/dev/null ||
-			journey_harness_failure "the managed Scheduling run did not load the same booking policy revision"
+			journey_harness_failure "the managed Booking run did not load the same booking policy revision"
 	fi
 	journey_http hook --expect-status 403 --bearer ordinary_agent_token \
 		--header 'Content-Type: application/json' \
 		--header 'Idempotency-Key: journey-comp-hold-no-grant' \
 		--data-file "$comp/hold-request.json" \
 		POST "$sched_url/v1/holds" ||
-		journey_harness_failure "composed Scheduling did not refuse grantless hold with HTTP 403 (got HTTP $JOURNEY_HTTP_STATUS)"
+		journey_harness_failure "composed Booking did not refuse grantless hold with HTTP 403 (got HTTP $JOURNEY_HTTP_STATUS)"
 	[[ "$JOURNEY_HTTP_PROBLEM_CODE" == operation.not-authorized ]] ||
-		journey_harness_failure "composed Scheduling returned an unexpected grantless hold problem code"
-	if [[ "$SCHEDULING_RUNTIME" == managed ]]; then
+		journey_harness_failure "composed Booking returned an unexpected grantless hold problem code"
+	if [[ "$BOOKING_RUNTIME" == managed ]]; then
 		jq -e '.failedCheck == "task-grant-missing"' "$JOURNEY_STEP_STDOUT" >/dev/null ||
-			journey_harness_failure "managed Scheduling grantless hold did not refuse at task-grant-missing"
+			journey_harness_failure "managed Booking grantless hold did not refuse at task-grant-missing"
 	fi
 
 	# 14) Positive check: create hold and confirm appointment with the exchanged grant,
 	#     then verify signed Standard Webhooks appointment-observer delivery.
 	local appt_id=''
-	journey_scheduling_appointment "$sched_url" "$comp" "$comp/hold-request.json" exchanged_token appt_id
-	[[ -n "$appt_id" ]] || journey_harness_failure "composed Scheduling appointment response carried no appointmentId"
+	journey_booking_appointment "$sched_url" "$comp" "$comp/hold-request.json" exchanged_token appt_id
+	[[ -n "$appt_id" ]] || journey_harness_failure "composed Booking appointment response carried no appointmentId"
 
-	if [[ "$SCHEDULING_RUNTIME" == managed ]]; then
+	if [[ "$BOOKING_RUNTIME" == managed ]]; then
 		local sink expected
-		sink=$(jq -er '.hookSinks.scheduling.receivedUrl | select(test("^http://127[.]0[.]0[.]1:[0-9]+/received$"))' "$managed_report") ||
-			journey_harness_failure "managed Scheduling did not report a loopback hook sink"
-		expected=$(jq -cn --arg id "$appt_id" '{type:"appointment-observer", source:"urn:registrystack:scheduling:journey-composed-scheduling",data:{appointmentId:$id,state:"confirmed"}}')
+		sink=$(jq -er '.hookSinks.booking.receivedUrl | select(test("^http://127[.]0[.]0[.]1:[0-9]+/received$"))' "$managed_report") ||
+			journey_harness_failure "managed Booking did not report a loopback hook sink"
+		expected=$(jq -cn --arg id "$appt_id" '{type:"appointment-observer", source:"urn:registrystack:booking:journey-composed-booking",data:{appointmentId:$id,state:"confirmed"}}')
 		journey_poll 45 -- signed_hook_received "$sink" "$expected" ||
-			journey_harness_failure "the managed Scheduling hook sink did not receive the signed appointment"
-		journey_http hook GET "$sink" || journey_harness_failure "the managed Scheduling hook sink did not answer"
+			journey_harness_failure "the managed Booking hook sink did not receive the signed appointment"
+		journey_http hook GET "$sink" || journey_harness_failure "the managed Booking hook sink did not answer"
 		signed_hook_matches "$expected" "$JOURNEY_STEP_STDOUT" ||
-			journey_harness_failure "the managed Scheduling hook receipt does not match the confirmed appointment"
+			journey_harness_failure "the managed Booking hook receipt does not match the confirmed appointment"
 		# A subsequent write with the same issued bearer needs a fresh status
 		# result. Stop our disposable Casework after proving the appointment.
 		journey_stop hook comp-casework || journey_harness_failure "composed Casework ignored SIGTERM"
 		journey_http hook --expect-status 503 --bearer exchanged_token \
 			--header 'Content-Type: application/json' --header 'Idempotency-Key: journey-comp-status-unavailable' \
 			--data-file "$comp/hold-request.json" POST "$sched_url/v1/holds" ||
-			journey_harness_failure "managed Scheduling returned HTTP $JOURNEY_HTTP_STATUS when live status was unavailable"
+			journey_harness_failure "managed Booking returned HTTP $JOURNEY_HTTP_STATUS when live status was unavailable"
 		[[ "$JOURNEY_HTTP_PROBLEM_CODE" == service.unavailable ]] ||
-			journey_harness_failure "managed Scheduling did not report service.unavailable for the stopped status authority"
-		stop_composed_managed_scheduling || journey_harness_failure "managed Scheduling did not stop"
+			journey_harness_failure "managed Booking did not report service.unavailable for the stopped status authority"
+		stop_composed_managed_booking || journey_harness_failure "managed Booking did not stop"
 	else
 		journey_ready hook comp-hook-receiver --typed '' --timeout 45 -- test -s "$receipt" ||
-			journey_harness_failure "composed Scheduling hook receiver did not accept the signed appointment-observer hook"
+			journey_harness_failure "composed Booking hook receiver did not accept the signed appointment-observer hook"
 		# shellcheck disable=SC2016 # jq binds its own variables
 		journey_step hook --typed '' -- jq -e --arg appt "$appt_id" \
 			'.type == "appointment-observer" and .data.appointmentId == $appt and .data.state == "confirmed"' \
 			"$receipt" ||
-			journey_harness_failure "composed Scheduling signed hook did not carry appointment-observer for appointment $appt_id"
-		journey_stop hook comp-scheduling || journey_harness_failure "composed Scheduling ignored SIGTERM"
-		journey_stop hook comp-hook-receiver || journey_harness_failure "composed Scheduling hook receiver ignored SIGTERM"
-		journey_step hook --typed '' -- assert_signed_hook_acceptance "$comp_hook_out" /scheduling-events appointment-observer ||
-			journey_harness_failure "composed Scheduling signed hook acceptance record did not confirm HMAC receiver authority without inbound credential headers"
+			journey_harness_failure "composed Booking signed hook did not carry appointment-observer for appointment $appt_id"
+		journey_stop hook comp-booking || journey_harness_failure "composed Booking ignored SIGTERM"
+		journey_stop hook comp-hook-receiver || journey_harness_failure "composed Booking hook receiver ignored SIGTERM"
+		journey_step hook --typed '' -- assert_signed_hook_acceptance "$comp_hook_out" /booking-events appointment-observer ||
+			journey_harness_failure "composed Booking signed hook acceptance record did not confirm HMAC receiver authority without inbound credential headers"
 		journey_stop hook comp-casework || journey_harness_failure "composed Casework ignored SIGTERM"
 	fi
 
@@ -2975,7 +2975,7 @@ JSON
 	TID_PORT=$saved_tid_port
 	TID_ISSUER=$saved_tid_issuer
 	ACTIVE_ISSUER=$saved_active_issuer
-	scheduling_hook_verified=1
+	booking_hook_verified=1
 }
 
 # hook: the products whose runtime format has hook destinations need a hook
@@ -2987,11 +2987,11 @@ step_hook() {
 		breg_hook
 		journey_pass hook
 		;;
-	scheduling)
-		[[ $scheduling_catalogue_ok -eq 1 ]] ||
-			journey_harness_failure "Scheduling catalogue proof requires an authenticated GET /v1/locations with HTTP 200"
+	booking)
+		[[ $booking_catalogue_ok -eq 1 ]] ||
+			journey_harness_failure "Booking catalogue proof requires an authenticated GET /v1/locations with HTTP 200"
 		if [[ "$ISSUER_KIND" == thunderid ]]; then
-			composed_scheduling_hook
+			composed_booking_hook
 			journey_pass hook
 		else
 			journey_unreached hook "Stock Keycloak has no supported exact-resource exchange for the Casework-approved assertion required to commit the appointment and deliver its signed hook."
@@ -3023,7 +3023,7 @@ step_stop() {
 walk_product() {
 	local product=$1 step
 	# Only the authenticated catalogue call and completed composition can set these witnesses.
-	local scheduling_catalogue_ok=0 scheduling_hook_verified=0
+	local booking_catalogue_ok=0 booking_hook_verified=0
 	CELL=$product
 	CELL_OVER=0
 	RUNTIME_FILE=''
@@ -3052,9 +3052,9 @@ walk_product() {
 		"step_$step" "$product"
 		[[ $CELL_OVER -eq 0 ]] || break
 	done
-	if [[ "$product" == scheduling && "$ISSUER_KIND" == thunderid && $CELL_OVER -eq 0 ]]; then
-		[[ $scheduling_hook_verified -eq 1 ]] ||
-			journey_harness_failure "Scheduling signed hook proof did not complete"
+	if [[ "$product" == booking && "$ISSUER_KIND" == thunderid && $CELL_OVER -eq 0 ]]; then
+		[[ $booking_hook_verified -eq 1 ]] ||
+			journey_harness_failure "Booking signed hook proof did not complete"
 	fi
 	stop_server_after_failure
 	journey_cell_end
@@ -3119,7 +3119,7 @@ if [[ ${#PRIMARY[@]} -gt 0 ]]; then
 	BIN_OPTS=()
 	if [[ "$ISSUER_KIND" == thunderid ]]; then
 		for product in "${PRIMARY[@]}"; do
-			if [[ "$product" == scheduling ]]; then
+			if [[ "$product" == booking ]]; then
 				BIN_OPTS+=(--package registry-breg --package registry-bregctl --feature registry-breg/runtime
 					--package registry-casework --package registry-caseworkctl)
 				NEEDS_POSTGRES=1
@@ -3127,9 +3127,9 @@ if [[ ${#PRIMARY[@]} -gt 0 ]]; then
 			fi
 		done
 	fi
-	[[ "$SCHEDULING_RUNTIME" != managed ]] || BIN_OPTS+=(--package registry-rstack)
+	[[ "$BOOKING_RUNTIME" != managed ]] || BIN_OPTS+=(--package registry-rstack)
 	journey_resolve_binaries ${BIN_OPTS[@]+"${BIN_OPTS[@]}"} "${PRIMARY[@]}"
-	[[ "$SCHEDULING_RUNTIME" != managed ]] || journey_bin rstack COMPOSED_RSTACK_BIN
+	[[ "$BOOKING_RUNTIME" != managed ]] || journey_bin rstack COMPOSED_RSTACK_BIN
 	if [[ "$ISSUER_KIND" == thunderid && $NEEDS_ISSUER -eq 1 ]]; then
 		journey_resolve_example registry-thunderid-tooling session journey-issuer JOURNEY_ISSUER_BIN
 	fi

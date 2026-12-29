@@ -195,7 +195,7 @@ locate_input() {
 	PROJECT=$FROM/work/$product/$product
 	case "$product" in
 	evidence) RUNTIME_FILE=$PROJECT/local-target.yaml ;;
-	render) RUNTIME_FILE=$FROM/work/render/runtime.yaml ;;
+	document-generation) RUNTIME_FILE=$FROM/work/document-generation/runtime.yaml ;;
 	*) RUNTIME_FILE=$PROJECT/runtime.yaml ;;
 	esac
 	[[ -f "$RUNTIME_FILE" ]] || journey_harness_failure "the input of $product holds no runtime file at $RUNTIME_FILE"
@@ -213,32 +213,32 @@ recipe() {
 	case "$product" in
 	breg) tool=bregctl ;;
 	casework) tool=caseworkctl ;;
-	messaging) tool=messagingctl ;;
-	scheduling) tool=schedulingctl ;;
+	notifications) tool=notificationsctl ;;
+	booking) tool=bookingctl ;;
 	documents) tool=documentsctl ;;
 	adapter) tool=adapterctl ;;
 	evidence) tool=evidencectl ;;
-	render) tool=registry-render ;;
+	document-generation) tool=registry-document-generation ;;
 	*) journey_harness_failure "no recipe is written for product $product; add one to recipe in promote.sh" ;;
 	esac
 	journey_bin "$tool" TOOL_BIN
 	journey_bin "$server" SERVER_BIN
 	case "$product" in
 	breg) SERVE_COMMAND=("$SERVER_BIN" --runtime-config "$RUNTIME_FILE") ;;
-	casework | messaging | scheduling | documents) SERVE_COMMAND=("$SERVER_BIN" --runtime-config "$RUNTIME_FILE" serve) ;;
+	casework | notifications | booking | documents) SERVE_COMMAND=("$SERVER_BIN" --runtime-config "$RUNTIME_FILE" serve) ;;
 	adapter)
 		SERVE_COMMAND=("$SERVER_BIN" serve --runtime-config "$RUNTIME_FILE"
 			--project "$PROJECT"
 			--profile "$JOURNEY_ROOT/products/adapter/profiles/breg-records/profile.yaml"
 			--pack "$PROJECT/pack.yaml")
 		;;
-	render) SERVE_COMMAND=("$SERVER_BIN" serve --runtime-config "$RUNTIME_FILE") ;;
+	document-generation) SERVE_COMMAND=("$SERVER_BIN" serve --runtime-config "$RUNTIME_FILE") ;;
 	*) journey_harness_failure "no start recipe is written for $product; add one to recipe in promote.sh" ;;
 	esac
 	case "$product" in
-	breg | casework | scheduling) CHECK_COMMAND=("$TOOL_BIN" --format json check "$PROJECT" --runtime-config "$RUNTIME_FILE") ;;
-	messaging | documents) CHECK_COMMAND=("$TOOL_BIN" --format json check --runtime-config "$RUNTIME_FILE") ;;
-	render) CHECK_COMMAND=("$TOOL_BIN" check --runtime-config "$RUNTIME_FILE" --format json) ;;
+	breg | casework | booking) CHECK_COMMAND=("$TOOL_BIN" --format json check "$PROJECT" --runtime-config "$RUNTIME_FILE") ;;
+	notifications | documents) CHECK_COMMAND=("$TOOL_BIN" --format json check --runtime-config "$RUNTIME_FILE") ;;
+	document-generation) CHECK_COMMAND=("$TOOL_BIN" check --runtime-config "$RUNTIME_FILE" --format json) ;;
 	adapter)
 		CHECK_COMMAND=("$TOOL_BIN" --format json check "$PROJECT/project.yaml"
 			--profile "$JOURNEY_ROOT/products/adapter/profiles/breg-records/profile.yaml"
@@ -365,7 +365,7 @@ production_outcome() {
 		printf '%s\n' remediate
 	elif [[ "$state" == started && "$status" == 0 && -z "$codes" ]]; then
 		case "$product" in
-		casework | messaging | scheduling | documents | render | adapter) printf '%s\n' compatible ;;
+		casework | notifications | booking | documents | document-generation | adapter) printf '%s\n' compatible ;;
 		*) printf '%s\n' missing-refusal ;;
 		esac
 	else
@@ -405,7 +405,7 @@ call_recipe() {
 		CLIENT="casework-client"
 		CALL_PATH='/v1/review-policies?accessProfile=requester'
 		;;
-	messaging)
+	notifications)
 		CLIENT="case-system"
 		CALL_METHOD=POST
 		CALL_PATH=/v1/messages
@@ -413,8 +413,8 @@ call_recipe() {
 			journey_write_file "$work/call-body.json"
 		CALL_OPTIONS=(--header 'Content-Type: application/json' --header 'Idempotency-Key: journey-first-call' --data-file "$work/call-body.json")
 		;;
-	scheduling)
-		CLIENT="scheduling-booking-agent"
+	booking)
+		CLIENT="booking-booking-agent"
 		CALL_PATH=/v1/locations
 		;;
 	documents)
@@ -431,12 +431,12 @@ call_recipe() {
 			--header 'Idempotency-Key: journey-adapter-first-call'
 			--data-file "$FROM/work/adapter/adapter-call-body.json")
 		;;
-	render)
+	document-generation)
 		CLIENT="portal"
 		CALL_METHOD=POST
 		CALL_PATH=/v1/render/letter
-		[[ -f "$FROM/work/render/request.json" ]] || journey_harness_failure "the input of render holds no request.json"
-		CALL_OPTIONS=(--header 'Content-Type: application/json' --data-file "$FROM/work/render/request.json")
+		[[ -f "$FROM/work/document-generation/request.json" ]] || journey_harness_failure "the input of document-generation holds no request.json"
+		CALL_OPTIONS=(--header 'Content-Type: application/json' --data-file "$FROM/work/document-generation/request.json")
 		;;
 	*) journey_harness_failure "no call recipe is written for $product; add one to call_recipe in promote.sh" ;;
 	esac

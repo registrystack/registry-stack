@@ -2366,8 +2366,8 @@ document.documentElement.dataset.previewLoaded = 'true'
     await mkdir(state, { mode: 0o700 })
     if (plan.includes('public-functions')) {
       const project = await installProject('medical-renewal', 'public-functions')
-      const schedulingctl = env.RSTACK_SCHEDULINGCTL_BIN ?? join(dirname(rstack), 'schedulingctl')
-      await stagePublicFunctionsPreview(project, path => command(schedulingctl, ['init', path, '--template', 'standalone-exact-time'], env))
+      const bookingctl = env.RSTACK_BOOKINGCTL_BIN ?? join(dirname(rstack), 'bookingctl')
+      await stagePublicFunctionsPreview(project, path => command(bookingctl, ['init', path, '--template', 'standalone-exact-time'], env))
       keepScratch = true
       assert.equal((await dev('check', project)).ok, true)
       const { result } = await runProject(project, 'search', null, undefined, publicFunctionsPreview)
