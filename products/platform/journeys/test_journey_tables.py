@@ -1644,7 +1644,7 @@ RSTACK_ATTACHMENTS=loopback
 printf '{"authentication":{"oidc":{"issuers":{"fixture":{}}}},"audit":{"path":"%s/audit.jsonl", "retentionDays": 90}}\n' \
     "$scratch" >"$scratch/runtime.json"
 : >"$scratch/audit.jsonl"
-: >"$scratch/audit.bookingctl.jsonl"
+: >"$scratch/audit.schedulingctl.jsonl"
 write_starter() { mkdir -p "$1"; : >"$1/dev.yaml"; }
 init_command() { INIT_COMMAND=(write_starter "$2"); }
 add_contact_hook() { :; }

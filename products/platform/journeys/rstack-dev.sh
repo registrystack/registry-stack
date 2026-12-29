@@ -733,7 +733,7 @@ walk_product() {
 		breg) audit=$(journey_runtime_json "$runtime_file" | jq -er '.audit.path') ;;
 		booking)
 			audit=$(journey_runtime_json "$runtime_file" | jq -er '.audit.path')
-			audit=${audit%.jsonl}.bookingctl.jsonl
+			audit=${audit%.jsonl}.schedulingctl.jsonl
 			;;
 		esac
 		journey_step keep --typed "rstack dev stop $run" -- rstack_dev stop "$run"

@@ -325,7 +325,7 @@ impl Deployment {
 
     /// Every activation audit entry, in write order.
     fn activation_audit(&self) -> Vec<Value> {
-        std::fs::read_to_string(self.root.path().join("audit.bookingctl.ndjson"))
+        std::fs::read_to_string(self.root.path().join("audit.schedulingctl.ndjson"))
             .unwrap_or_default()
             .lines()
             .map(|line| serde_json::from_str::<Value>(line).expect("an audit entry is JSON"))
@@ -684,7 +684,7 @@ async fn apply_records_one_row_per_activation_and_a_previous_package_is_a_new_ro
     assert_eq!(row.get::<_, Vec<String>>(1), ["snapshot-2026-09-27"]);
     assert_eq!(row.get::<_, String>(2), "initial");
     let audit_text =
-        std::fs::read_to_string(deployment.root.path().join("audit.bookingctl.ndjson")).unwrap();
+        std::fs::read_to_string(deployment.root.path().join("audit.schedulingctl.ndjson")).unwrap();
     assert!(
         !audit_text.contains("CHG-4242"),
         "the raw reference was audited"
@@ -1449,7 +1449,7 @@ async fn apply_refuses_to_activate_without_its_audit_destination() {
     let deployment = Deployment::single("activation_audit").await;
     let package = deployment.package("package", POLICY);
     let config = deployment.config("runtime.yaml", &package, ConfigOptions::default());
-    std::fs::create_dir(deployment.root.path().join("audit.bookingctl.ndjson")).unwrap();
+    std::fs::create_dir(deployment.root.path().join("audit.schedulingctl.ndjson")).unwrap();
 
     let error = refusal(apply(&config));
     assert!(

@@ -2077,7 +2077,7 @@ def verify_restart(root, bin_dir, product):
         held = dev(bin_dir, env, checkout, "start", ".", "--clean", expected=1)
         assert "live development run holds this project" in held["error"]["message"], held
         dev(bin_dir, env, checkout, "stop", first_id)
-        journal = audit if product == "breg" else audit.with_suffix(".bookingctl.jsonl")
+        journal = audit if product == "breg" else audit.with_suffix(".schedulingctl.jsonl")
         prior = journal.read_bytes()
         assert prior.endswith(b"\n")
         volume = first["database"]["volume"]
