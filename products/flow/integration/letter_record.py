@@ -500,7 +500,7 @@ def reference(service, stamp, expected, other_address):
     status, pdf, headers = service.request("document-generation", "/v1/render/letter", "document-generation-reader", method="POST",
                                           body=body, expected=(400,) if excess else (200,))
     if excess:
-        assert pdf["code"] == "render.data-invalid" and pdf["pointers"] == ["/data/inspections"]
+        assert pdf["code"] == "document-generation.data-invalid" and pdf["pointers"] == ["/data/inspections"]
         return None
     assert status == 200 and headers.get_content_type() == "application/pdf"
     assert headers["X-Registry-Document-Version"] == "letter v3"

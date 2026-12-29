@@ -96,12 +96,13 @@ class LetterRecord(unittest.TestCase):
                 suite.check_excess(dict(effects, **bad))
 
     def test_only_the_native_inspection_bound_counts_as_render_refusal(self):
-        response = dict(code="render.data-invalid", pointers=["/data/inspections"])
+        response = dict(code="document-generation.data-invalid", pointers=["/data/inspections"])
         owner = Mock()
         owner.request.return_value = (400, response, {})
         data = dict(inspections=[{}, {}, {}])
         suite.reference(owner, "2026-03-08T15:04:07Z", data, "Other Road")
-        for change in (dict(code="render.unknown-document"), dict(pointers=["/data/address"])):
+        for change in (dict(code="document-generation.unknown-document"), dict(code="render.data-invalid"),
+                       dict(pointers=["/data/address"])):
             with self.subTest(change=change), self.assertRaises(AssertionError):
                 owner.request.return_value = (400, dict(response, **change), {})
                 suite.reference(owner, "2026-03-08T15:04:07Z", data, "Other Road")
