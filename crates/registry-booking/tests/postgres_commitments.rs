@@ -2542,6 +2542,153 @@ async fn observer_hook_response_posture_is_enforced_by_the_activated_worker() {
     }
 }
 
+// The v0.62.0 appointment.confirmed projection in observer_policy(), with its
+// original registry.scheduling-hook-data/v1 digest. The delivery row stores
+// the schema independently of the outbox payload.
+const PREDECESSOR_OBSERVER_SCHEMA: &str =
+    "urn:registrystack:scheduling:hook-data:sha256:ce35fa9613b9d1fb37da5a29061044e32e3cac1e3d2847fddb9625c7c790de9d";
+const PREDECESSOR_OBSERVER_SOURCE: &str = "urn:registrystack:scheduling:commitments-test";
+
+/// Construct a retained row using the fixture owner. Recompute the digest
+/// even for the negative cases so a digest mismatch cannot mask a bad source.
+async fn seed_observer_envelope(
+    fx: &Fixture,
+    source: &str,
+    body_schema: &str,
+    retained_schema: &str,
+) -> (String, Vec<u8>) {
+    booked(fx, 300, 440, "hook-retained").await;
+    let (_, _, _, _, mut envelope, _) = captured_hook_envelopes(fx).await.pop().unwrap();
+    assert_eq!(
+        envelope.source,
+        format!("urn:registrystack:booking:{PROJECT_ID}")
+    );
+    assert!(envelope
+        .dataschema
+        .starts_with("urn:registrystack:booking:hook-data:"));
+    envelope.source = source.to_owned();
+    envelope.dataschema = body_schema.to_owned();
+    let bytes = envelope
+        .to_canonical_bytes(&EnvelopeLimits::tightened_to(16 * 1024))
+        .unwrap();
+    assert_eq!(
+        fx.admin
+            .execute(
+                "WITH changed AS (
+                 UPDATE registry_outbox SET payload = $1 RETURNING event_id, payload
+             )
+             UPDATE registry_webhook_deliveries d
+                SET data_schema = $2, payload_digest = sha256(changed.payload)
+               FROM changed WHERE d.event_id = changed.event_id",
+                &[&bytes, &retained_schema],
+            )
+            .await
+            .unwrap(),
+        1
+    );
+    (envelope.id, bytes)
+}
+
+#[tokio::test]
+async fn retained_observer_hook_retries_the_original_signed_body_after_restart() {
+    use registry_platform_config::Posture;
+
+    let receiver = MockServer::start().await;
+    for (priority, status) in [(1, 503), (2, 204)] {
+        Mock::given(method("POST"))
+            .and(path("/booking-hooks"))
+            .respond_with(ResponseTemplate::new(status))
+            .with_priority(priority)
+            .up_to_n_times(1)
+            .expect(1)
+            .mount(&receiver)
+            .await;
+    }
+    let fx = hook_fixture_postures(
+        &format!("{}/booking-hooks", receiver.uri()),
+        Posture::Production,
+        Posture::Production,
+        2,
+    )
+    .await;
+    let (id, bytes) = seed_observer_envelope(
+        &fx,
+        PREDECESSOR_OBSERVER_SOURCE,
+        PREDECESSOR_OBSERVER_SCHEMA,
+        PREDECESSOR_OBSERVER_SCHEMA,
+    )
+    .await;
+    let worker = || {
+        fx.hooks
+            .delivery_service(fx.store.clone(), fx.audit.clone())
+    };
+    assert_eq!(
+        worker().deliver_once().await.unwrap(),
+        DeliveryOutcome::RetryScheduled
+    );
+    assert_eq!(receiver.received_requests().await.unwrap().len(), 1);
+    assert_eq!(
+        fx.admin.execute(
+            "UPDATE registry_webhook_delivery_state SET next_attempt_at = transaction_timestamp()
+              WHERE state = 'pending' AND attempt = 1", &[],
+        ).await.unwrap(), 1
+    );
+    assert_eq!(
+        worker().deliver_once().await.unwrap(),
+        DeliveryOutcome::Delivered
+    );
+    assert_eq!(
+        worker().deliver_once().await.unwrap(),
+        DeliveryOutcome::Idle
+    );
+    let requests = receiver.received_requests().await.unwrap();
+    assert_eq!(requests.len(), 2);
+    for request in requests {
+        assert_eq!(request.body, bytes);
+        let content = signed_webhook_content(&request.headers, &request.body);
+        assert_eq!(content.id, id);
+        verify(
+            &webhook_keys(b"0123456789abcdef0123456789abcdef"),
+            content,
+            std::time::SystemTime::now(),
+            DELIVERY_TOLERANCE,
+        )
+        .unwrap();
+    }
+}
+
+#[tokio::test]
+async fn retained_observer_hook_refuses_unbound_sources_before_http() {
+    let receiver = MockServer::start().await;
+    let url = format!("{}/booking-hooks", receiver.uri());
+    let old = PREDECESSOR_OBSERVER_SCHEMA;
+    let current = "urn:registrystack:booking:hook-data:sha256:742801b0fdfbaade8f8505d2fbc84b70589973c6faa25611739b4ac17beadf9a";
+    let malformed = "urn:registrystack:scheduling:hook-data:sha256:abc";
+    for (source, body_schema, stored_schema) in [
+        ("urn:registrystack:scheduling:other-project", old, old),
+        ("urn:registrystack:booking:commitments-test", old, old),
+        (PREDECESSOR_OBSERVER_SOURCE, current, current),
+        (PREDECESSOR_OBSERVER_SOURCE, old, current),
+        (PREDECESSOR_OBSERVER_SOURCE, malformed, malformed),
+    ] {
+        let fx = hook_fixture_at(&url).await;
+        seed_observer_envelope(&fx, source, body_schema, stored_schema).await;
+        let worker = fx
+            .hooks
+            .delivery_service(fx.store.clone(), fx.audit.clone());
+        assert_eq!(
+            worker.deliver_once().await.unwrap(),
+            DeliveryOutcome::DeadLettered,
+            "{source} / {stored_schema}"
+        );
+        assert_eq!(
+            hook_delivery_entries(&fx)[1]["record"]["outcome"],
+            "payload-refused"
+        );
+        assert!(receiver.received_requests().await.unwrap().is_empty());
+    }
+}
+
 #[tokio::test]
 async fn production_observer_hook_retries_a_development_response_after_backoff() {
     use registry_platform_config::Posture;
