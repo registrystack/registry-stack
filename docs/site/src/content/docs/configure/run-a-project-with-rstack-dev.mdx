@@ -571,6 +571,7 @@ Put each handler at `functions/<id>/index.ts` exporting `defineFunction('<id>', 
 It also runs the offline check of each project the service names, with the tool that owns the project. For a refused project it prints the command that shows the findings.
 It refuses a Flow provider contract that was made for another version of a register or policy, and says how to write it again.
 Install the tool of each product you use: a missing tool is a warning, and `--deny-warnings` refuses it.
+The tools check for production by default. For a project with local addresses, set `REGISTRY_STACK_POSTURE=development` for this command.
 
 From the page, call functions with `functions.attempt('<id>')` from `generated/routes.js`:
 
