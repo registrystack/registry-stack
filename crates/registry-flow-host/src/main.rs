@@ -74,7 +74,7 @@ async fn main() -> ExitCode {
                 |posture, environment| {
                     Installation::check_offline(&cli.installation, posture, environment)
                 },
-                |_| Vec::new(),
+                Installation::check_grants,
             )
         }
         (

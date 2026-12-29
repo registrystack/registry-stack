@@ -263,6 +263,8 @@ impl Variant {
 }
 
 impl Grant {
+    pub(crate) const VARIANT_COUNT: std::ops::RangeInclusive<usize> = 1..=128;
+
     pub(crate) fn external(&self) -> bool {
         self.variants
             .as_ref()
@@ -315,7 +317,7 @@ impl Grant {
     pub(crate) fn check_variants(&self, ops: &[Operation], versioned: bool) -> Result<()> {
         match &self.variants {
             None if !versioned && self.reconciliation_role.is_none() => Ok(()),
-            Some(variants) if versioned && (1..=128).contains(&variants.len()) => {
+            Some(variants) if versioned && Self::VARIANT_COUNT.contains(&variants.len()) => {
                 let mut actions = std::collections::BTreeMap::new();
                 for variant in variants {
                     if let Some(register) = &variant.register {

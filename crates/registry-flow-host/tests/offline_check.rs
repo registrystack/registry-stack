@@ -159,3 +159,22 @@ fn installation_check_accepts_the_published_second_version_only_with_its_declare
     let unknown = example.replace("installation/v1alpha2", "installation/v9");
     assert_eq!(invalid(&unknown)["code"], "config.unsupported-api-version");
 }
+
+#[test]
+fn offline_grants_enforce_the_installed_limits_and_private_ranges() {
+    let source = include_str!("../../../products/flow/examples/installation-v2/installation.yaml");
+    assert_eq!(check_source(source, 0)["ok"], true);
+    let (prefix, rest) = source.split_once("        variants:\n").unwrap();
+    let (entry, suffix) = rest.split_once("hooks:").unwrap();
+    let path = "/providers/directory/operations/hours/variants";
+    for list in [" []\n".to_string(), format!("\n{}", entry.repeat(129))] {
+        let problem = invalid(&format!("{prefix}        variants:{list}hooks:{suffix}"));
+        assert_eq!(problem["path"], path, "{problem}");
+    }
+    let problem = invalid(&source.replace("172.29.183.3/32", "172.29.183.3/33"));
+    assert_eq!(
+        problem["path"],
+        format!("{path}/0/external/allowedPrivateCidrs/0")
+    );
+    assert!(problem["source"]["line"].is_number());
+}
