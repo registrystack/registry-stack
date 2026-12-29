@@ -2680,6 +2680,10 @@ def classify(
         or any(matches(
             path,
             "release/docker/Dockerfile.registry-service-runtime",
+            "release/docker/Dockerfile.registry-service-runtime-standard",
+            "release/docker/Dockerfile.registry-service-tools",
+            "release/docker/service-entrypoint.rs",
+            "release/scripts/candidate_host_inputs.py",
             "release/docker/Dockerfile.registry-compact",
             "release/scripts/install-runtime-packages.sh",
             "deploy/examples/business-registration/**",

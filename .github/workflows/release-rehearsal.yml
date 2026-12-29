@@ -438,6 +438,13 @@ jobs:
             test "$(dist/image-bin/registry-service-runtime --version)" = \
               "registry-service-runtime ${REHEARSAL_VERSION}"
           fi
+          standard_service_images="$(python3 release/scripts/release_roster.py \
+            standard-service-images "${REHEARSAL_VERSION}")"
+          if [[ "${standard_service_images}" == true ]]; then
+            for binary in registry-service-tools bregctl caseworkctl documentsctl evidencectl notificationsctl bookingctl evidence; do
+              test "$("dist/image-bin/$binary" --version)" = "$binary $REHEARSAL_VERSION"
+            done
+          fi
           compact_in_release="$(python3 release/scripts/release_roster.py \
             compact-in-release "${REHEARSAL_VERSION}")"
           if [[ "${compact_in_release}" == true ]]; then
