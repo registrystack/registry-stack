@@ -82,6 +82,22 @@ class AssembleClientPackagesTest(unittest.TestCase):
                               "registry_document_generation_client_native-", "document-generation-client.linux-x64-gnu.node"):
                     self.assertEqual(token in result.stdout, include, token)
 
+    def test_wrong_generation_flags_are_refused_before_staging(self):
+        for version, option, suggestion in (
+            ("0.62.0", "booking", "scheduling"),
+            ("0.63.0", "messaging", "notifications"),
+            ("0.63.0", "render", "document-generation"),
+        ):
+            with self.subTest(version=version, option=option):
+                result = subprocess.run([
+                    sys.executable, str(SCRIPT), "--version", version,
+                    "--artifacts", "node", "--dry-run", "--output-dir", "/out",
+                    f"--include-{option}",
+                ], capture_output=True, text=True)
+                self.assertEqual(result.returncode, 2)
+                self.assertIn(f"--include-{suggestion}", result.stderr)
+                self.assertEqual(result.stdout, "")
+
     def test_default_roster_omits_held_document_generation_for_every_artifact_family(self) -> None:
         for artifacts in ("node", "python", "all"):
             with self.subTest(artifacts=artifacts):

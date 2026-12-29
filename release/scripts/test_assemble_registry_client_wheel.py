@@ -141,6 +141,12 @@ class AssembleRegistryClientWheelTest(TestCase):
             for product in ("booking", "notifications"):
                 self.assertIn(f"registry_client/{product}/native.abi3.so", archive.namelist())
 
+    def test_notifications_cannot_be_filled_with_another_products_wheel(self) -> None:
+        self.wheels["notifications"] = self.wheels["booking"]
+        result = self.run_assembler()
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("registry_notifications_client/", result.stderr)
+
     def test_opt_in_requires_the_document_generation_wheel(self) -> None:
         self.wheels.pop("document_generation")
         result = self.run_assembler()
@@ -324,7 +330,7 @@ class AssembleRegistryClientWheelTest(TestCase):
         self.assertIn("facade version does not match 99.0.0", result.stderr)
 
     def test_0_29_refuses_the_casework_facade_without_explicit_selection(self) -> None:
-        result = self.run_assembler(version="0.29.0")
+        result = self.run_assembler(version="0.29.0", include_document_generation=False)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("explicit --include-casework", result.stderr)
 

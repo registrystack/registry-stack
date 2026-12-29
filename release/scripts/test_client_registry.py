@@ -36,10 +36,13 @@ def write_npm_package(
     binary: str | tuple[str, ...] | None = None,
     optional_dependencies: dict[str, str] | None = None,
     facade_namespaces: tuple[str, ...] = (),
+    exports: dict[str, str] | None = None,
 ) -> None:
     metadata: dict[str, object] = {"name": name, "version": version}
     if optional_dependencies is not None:
         metadata["optionalDependencies"] = optional_dependencies
+    if exports is not None:
+        metadata["exports"] = exports
     entries = {
         "package/package.json": json.dumps(metadata).encode(),
         "package/LICENSE": b"license\n",
@@ -250,7 +253,9 @@ class ClientRegistryTest(unittest.TestCase):
                 self.assertEqual("./document-generation" in manifest["exports"], include_render)
                 self.assertEqual("exports.documentGeneration" in (staged / "index.js").read_text(), include_render)
                 self.assertEqual("documentGeneration" in (staged / "index.d.ts").read_text(), include_render)
-                self.assertEqual("document-generation" in (staged / "native.js").read_text().splitlines()[3], include_render)
+                loader = next(line for line in (staged / "native.js").read_text().splitlines()
+                              if line.startswith("const PRODUCTS = "))
+                self.assertEqual("document-generation" in loader, include_render)
                 for platform in self.module.NPM_PLATFORM_NAMES:
                     index = (staged / "npm" / platform / "index.js").read_text()
                     self.assertEqual("documentGeneration:" in index, include_render)
@@ -259,6 +264,19 @@ class ClientRegistryTest(unittest.TestCase):
                     self.assertNotIn("*.node", files)
                     self.assertEqual(f"document-generation-client.{platform}.node" in files, include_render)
         self.assertIn("exports.documentGeneration", (source / "index.js").read_text())
+
+    def test_default_node_archive_rejects_a_leaked_document_generation_export(self) -> None:
+        self.version = "0.63.0"
+        self._write_distribution("stack")
+        root = self.module.npm_tarballs(self.directory, self.version, "stack")[-1]
+        write_npm_package(
+            root, name="@registrystack/client-node", version=self.version,
+            optional_dependencies=self.module.expected_optional_dependencies("stack", self.version),
+            facade_namespaces=self.module.stack_node_namespaces(self.version),
+            exports={"./document-generation": "./document-generation/client.js"},
+        )
+        with self.assertRaisesRegex(self.module.ClientRegistryError, "document-generation"):
+            self.module.validate_npm_packages(self.directory, self.version, "stack")
 
     def test_documents_is_a_node_only_candidate_until_its_own_release(self) -> None:
         self.version = "0.61.0"
@@ -287,7 +305,7 @@ class ClientRegistryTest(unittest.TestCase):
         root = self.module.npm_tarballs(self.directory, self.version, "stack")[-1]
         for include, error in (
             (True, "incomplete documents facade"),
-            (False, "unexpectedly exposes documents"),
+            (False, "unexpectedly exposes the documents facade"),
         ):
             with self.subTest(include=include):
                 self._write_distribution("stack", include_documents=include)
@@ -358,9 +376,12 @@ class ClientRegistryTest(unittest.TestCase):
                 reader("0.63.0", include_coordinator=True)
 
     def test_public_package_readers_reject_coordinator_on_the_wrong_side_of_retirement(self) -> None:
-        for version, wrong in (("0.62.0", "0.63.0"), ("0.63.0", "0.62.0")):
+        for version in ("0.62.0", "0.63.0"):
             with self.subTest(version=version):
                 self.version = version
+                # Change only Coordinator, keeping all three product names in
+                # the original release vocabulary on either side of v0.63.
+                wrong = set(self.module.stack_node_namespaces(version)) ^ {"coordinator"}
                 self._write_distribution("stack")
                 self.module.validate_distribution(self.directory, version, "stack")
                 write_npm_package(
@@ -368,14 +389,14 @@ class ClientRegistryTest(unittest.TestCase):
                     name=self.module.client_definition("stack", version).npm_root_package,
                     version=version,
                     optional_dependencies=self.module.expected_optional_dependencies("stack", version),
-                    facade_namespaces=self.module.stack_node_namespaces(wrong),
+                    facade_namespaces=tuple(sorted(wrong)),
                 )
                 with self.assertRaisesRegex(self.module.ClientRegistryError, "coordinator"):
                     self.module.validate_npm_packages(self.directory, version, "stack")
                 write_wheel(
                     self.module.wheel_paths(self.directory, version, "stack")[0],
                     project="registry-stack-client", version=version,
-                    namespaces=self.module.stack_python_namespaces(wrong),
+                    namespaces=tuple(sorted(wrong)),
                 )
                 with self.assertRaisesRegex(self.module.ClientRegistryError, "coordinator"):
                     self.module.validate_wheels(self.directory, version, "stack")
@@ -1185,9 +1206,10 @@ class CheckedInClientManifestTest(unittest.TestCase):
             "discovery": repo / "crates/registry-discovery-client-node",
             "evidence": repo / "crates/registry-evidence-client-node",
             "casework": repo / "crates/registry-casework-client-node",
-            "messaging": repo / "crates/registry-messaging-client-node",
-            "scheduling": repo / "crates/registry-scheduling-client-node",
+            "notifications": repo / "crates/registry-notifications-client-node",
+            "booking": repo / "crates/registry-booking-client-node",
             "documents": repo / "crates/registry-documents-client-node",
+            "document-generation": repo / "crates/registry-document-generation-client-node",
             "stack": repo / "crates/registry-stack-client-node",
         }
         for client, root in roots.items():
@@ -1238,14 +1260,14 @@ class ClientReadmeInstallTest(unittest.TestCase):
             "registry-discovery-client-node": "@registrystack/client-node",
             "registry-documents-client-node": "@registrystack/client-node",
             "registry-evidence-client-node": "@registrystack/client-node",
-            "registry-messaging-client-node": "@registrystack/client-node",
-            "registry-scheduling-client-node": "@registrystack/client-node",
+            "registry-notifications-client-node": "@registrystack/client-node",
+            "registry-booking-client-node": "@registrystack/client-node",
             "registry-breg-client-py": "registry-stack-client",
             "registry-casework-client-py": "registry-stack-client",
             "registry-discovery-client-py": "registry-stack-client",
             "registry-evidence-client-py": "registry-stack-client",
-            "registry-messaging-client-py": "registry-stack-client",
-            "registry-scheduling-client-py": "registry-stack-client",
+            "registry-notifications-client-py": "registry-stack-client",
+            "registry-booking-client-py": "registry-stack-client",
         }
         for readme in self.readmes():
             crate = readme.parent.name
