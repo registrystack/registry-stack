@@ -54,6 +54,7 @@ use serde_json::{json, Value};
 
 mod action_handler_test;
 mod active_registry;
+mod agent_rules;
 mod apply_lifecycle;
 mod check;
 mod consent_module;

@@ -453,6 +453,10 @@
 - A usage error of `bregctl` about a number out of range gives the accepted
   range, for example `must be in 1..=1000`, without the number. An argument
   after `--` is not named, because it is a value.
+- `bregctl init` also writes an `AGENTS.md`, for a plain project, a template and
+  a derived one. It tells an AI coding tool how to find the documentation of the
+  installed version. `check`, `package` and the registry revision do not read
+  it, so you can edit or delete it. A project you already have gets no file.
 
 ## 0.62.0
 

@@ -3081,6 +3081,7 @@ fn init_creates_the_complete_canonical_minimal_project_that_checks_immediately()
 
     assert!(output.status.success(), "{output:?}");
     let files = [
+        ("AGENTS.md", "text/markdown"),
         ("README.md", "text/markdown"),
         ("dev-journeys.yaml", "text/yaml"),
         ("dev.yaml", "text/yaml"),
@@ -5336,6 +5337,7 @@ fn init_from_publicschema_starter_writes_a_derived_project_that_checks_immediate
     assert_eq!(
         artifacts,
         [
+            "AGENTS.md",
             "README.md",
             "dev-journeys.yaml",
             "dev.yaml",
@@ -6090,7 +6092,7 @@ fn init_from_publicschema_reports_the_derived_project_in_the_report_shape() {
     let stdout = String::from_utf8(output.stdout).expect("init stdout is UTF-8");
     assert!(
         stdout.starts_with(
-            "Initialized a registry project. 8 artifacts written.\n  revision  sha256:"
+            "Initialized a registry project. 9 artifacts written.\n  revision  sha256:"
         ),
         "a derived project opens with the report lead sentence: {stdout}"
     );
@@ -14209,4 +14211,116 @@ accessProfiles:
             }
         }
     }
+}
+
+#[test]
+fn every_way_to_init_writes_the_same_agent_rules() {
+    let project = TestProject::asset_fixture();
+    let model = project.path().join("office.json");
+    fs::write(
+        &model,
+        r#"{"title":"Office","type":"object","properties":{"label":{"type":"string"}},"required":["label"]}"#,
+    )
+    .unwrap();
+    let mut rules = Vec::new();
+    for (name, options) in [
+        ("plain", &[][..]),
+        ("template", &["--template", "facility-registry"]),
+        (
+            "publicschema",
+            &["--from", "publicschema", "--selection-preset", "household"],
+        ),
+        ("model", &["--from", path(&model)]),
+    ] {
+        let destination = project.path().join(name);
+        let mut arguments = vec!["--format", "json", "init", path(&destination)];
+        arguments.extend_from_slice(options);
+        let output = bregctl(&arguments);
+        assert!(output.status.success(), "{name}: {output:?}");
+        rules.push(fs::read_to_string(destination.join("AGENTS.md")).expect(name));
+        for start in ["service.yaml", "registry.yaml"] {
+            assert!(rules[0].contains(&format!("`{start}`")), "{start} is named");
+            assert!(destination.join(start).is_file(), "{name}: {start}");
+        }
+        assert!(
+            json_stdout(&output)["artifacts"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|artifact| artifact["path"] == "AGENTS.md"),
+            "{name}: the report names every file init wrote"
+        );
+    }
+    assert!(rules.iter().all(|text| *text == rules[0]), "{rules:?}");
+    assert!(rules[0].starts_with("<!-- BEGIN:bregctl-agent-rules -->\n"));
+    assert!(rules[0].ends_with("<!-- END:bregctl-agent-rules -->\n"));
+}
+
+#[test]
+fn init_leaves_an_existing_folder_and_its_agent_rules_alone() {
+    let project = TestProject::asset_fixture();
+    let destination = project.path().join("existing");
+    fs::create_dir(&destination).unwrap();
+    fs::write(destination.join("AGENTS.md"), "Our own rules.\n").unwrap();
+
+    for options in [
+        &[][..],
+        &["--template", "facility-registry"],
+        &["--from", "publicschema", "--selection-preset", "household"],
+    ] {
+        let mut arguments = vec!["--format", "json", "init", path(&destination)];
+        arguments.extend_from_slice(options);
+        let output = bregctl(&arguments);
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        assert_eq!(
+            json_stdout(&output)["diagnostics"][0]["code"],
+            "output.destination.invalid"
+        );
+        assert_eq!(tree(&destination).len(), 1);
+        assert_eq!(
+            fs::read_to_string(destination.join("AGENTS.md")).unwrap(),
+            "Our own rules.\n"
+        );
+    }
+}
+
+#[test]
+fn agent_rules_change_neither_the_revision_nor_the_package() {
+    let project = packaging_project();
+    let fingerprint = format!("sha256:{}", "2".repeat(64));
+    let candidate = prepare_packaging_candidate(&project, &fingerprint);
+    let receipt = project.path().join("receipt.json");
+    fs::write(
+        &receipt,
+        schema_test_receipt_bytes(&candidate, &["package-record-list"]),
+    )
+    .unwrap();
+    let checked = || {
+        let output = bregctl(&["--format", "json", "check", path(project.path())]);
+        assert!(output.status.success(), "{output:?}");
+        json_stdout(&output)
+    };
+    let packaged = |name: &str| {
+        let build = project.path().join(name);
+        let output = bregctl(&[
+            "--format",
+            "json",
+            "package",
+            path(project.path()),
+            "--test-receipt",
+            path(&receipt),
+            "--output",
+            path(&build),
+        ]);
+        assert!(output.status.success(), "{output:?}");
+        tree(&build)
+    };
+
+    let check_without = checked();
+    let package_without = packaged("without");
+    fs::write(project.path().join("AGENTS.md"), "Any rules.\n").unwrap();
+
+    assert!(check_without["revision"].is_string(), "{check_without}");
+    assert_eq!(checked(), check_without);
+    assert_eq!(packaged("with"), package_without);
 }

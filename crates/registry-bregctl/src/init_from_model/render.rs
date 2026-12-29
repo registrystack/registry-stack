@@ -1302,6 +1302,12 @@ fn write_access_and_files(out: &mut String, plan: &Plan) {
     );
     let _ = writeln!(
         out,
+        "| `{}` | Tells an AI coding tool how to find the documentation of the installed version; \
+         not read by any command. |",
+        crate::agent_rules::PATH
+    );
+    let _ = writeln!(
+        out,
         "| `runtime.example.yaml` | An example runtime configuration for a deployment; not \
          read by any command. |"
     );

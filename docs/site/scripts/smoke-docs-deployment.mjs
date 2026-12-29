@@ -144,10 +144,11 @@ export async function smokeDocsDeployment({
     '/index.md',
     '/dev/llms.txt',
     '/dev/index.md',
-    // The AGENTS.md of a new registry project names this page in each tree.
-    '/configure/breg.md',
-    '/dev/configure/breg.md',
-    `${versionPath}configure/breg.md`,
+    // The AGENTS.md of a new registry project names these pages in each tree.
+    ...['/', '/dev/', versionPath].flatMap((tree) => [
+      `${tree}configure/breg.md`,
+      `${tree}configure/run-a-project-with-rstack-dev.md`,
+    ]),
   ]) {
     await requireRoute(read, route);
   }

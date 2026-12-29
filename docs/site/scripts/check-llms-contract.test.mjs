@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
 import { test } from 'node:test';
@@ -61,6 +61,7 @@ test('current corpus contract samples retained products', () => {
   );
   assert.deepEqual(sampleMarkdownFiles(docset), [
     'configure/breg.md',
+    'configure/run-a-project-with-rstack-dev.md',
     'explanation/architecture.md',
     'index.md',
     'products/registry-manifest.md',
@@ -77,6 +78,22 @@ test('historical Relay docset keeps its original Relay corpus checks', () => {
   );
   assert.ok(sampleMarkdownFiles(docset).includes('products/registry-relay.md'));
   assert.ok(sampleMarkdownFiles(docset).includes('tutorials/publish-governed-sqlite-registry.md'));
+});
+
+// check-llms.mjs runs on /dev/ and on both trees of a release, so a file named
+// here exists at each address the text gives.
+test('every documentation file that AGENTS.md of a registry project names is checked in each tree', async () => {
+  const source = new URL('../../../crates/registry-bregctl/src/agent_rules.rs', import.meta.url);
+  const text = (await readFile(source, 'utf8')).match(/const TEXT: &str = "([\s\S]+?)";/)[1];
+  assert.deepEqual(text.match(/https:[^`]+/g), [
+    'https://docs.registrystack.org/v/VERSION/',
+    'https://docs.registrystack.org/dev/',
+    'https://docs.registrystack.org/',
+  ]);
+  const pages = ['configure/run-a-project-with-rstack-dev.md', 'configure/breg.md'];
+  assert.deepEqual([...text.matchAll(/`([\w/-]+\.(?:md|txt))`/g)].map(([, file]) => file), ['llms.txt', ...pages]);
+  const checked = sampleMarkdownFiles(checkedDocset(manifest, {}));
+  for (const page of pages) assert.ok(checked.includes(page), page);
 });
 
 test('older historical docset keeps its Registry Notary corpus check', () => {

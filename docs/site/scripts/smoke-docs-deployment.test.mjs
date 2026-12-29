@@ -14,6 +14,10 @@ import {
 
 const origin = 'https://docs.registrystack.org';
 const releasedTag = 'v1.2.3';
+const agentRulesRoutes = ['/', '/dev/', '/v/1.2.3/'].flatMap((tree) => [
+  `${tree}configure/breg.md`,
+  `${tree}configure/run-a-project-with-rstack-dev.md`,
+]);
 
 function html(canonical, extra = '') {
   return Buffer.from(
@@ -39,9 +43,7 @@ function fixture(overrides = {}) {
     ['/sitemap-index.xml', Buffer.from('<sitemapindex/>')],
     ['/llms.txt', Buffer.from(`# Docs\n\n- [Everything](${origin}/llms-full.txt): all pages\n`)],
     ['/llms-full.txt', Buffer.from('all docs')],
-    ['/configure/breg.md', Buffer.from('# Configure')],
-    ['/dev/configure/breg.md', Buffer.from('# Configure')],
-    ['/v/1.2.3/configure/breg.md', Buffer.from('# Configure')],
+    ...agentRulesRoutes.map((route) => [route, Buffer.from('# Configure')]),
     ['/index.md', Buffer.from('# Docs')],
     ['/dev/llms.txt', Buffer.from('dev docs')],
     ['/dev/index.md', Buffer.from('# Dev docs')],
@@ -129,11 +131,11 @@ test('requires an index of the version once the released root lists its pages', 
   );
 });
 
-test('requires the page that the AGENTS.md of a registry project names', async () => {
-  for (const route of ['/configure/breg.md', '/dev/configure/breg.md', '/v/1.2.3/configure/breg.md']) {
+test('requires the pages that the AGENTS.md of a registry project names', async () => {
+  for (const route of agentRulesRoutes) {
     await assert.rejects(
       smokeDocsDeployment({ read: fixture({ [route]: undefined }), releasedTag }),
-      /configure\/breg\.md returned HTTP 404/,
+      (error) => error.message.startsWith(`${route} returned HTTP 404`),
     );
   }
 });
