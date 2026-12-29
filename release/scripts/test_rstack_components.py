@@ -57,7 +57,25 @@ class ComponentManifestTests(unittest.TestCase):
         old = rstack_components.build_component_manifest("0.62.0", payloads("0.62.0"))
         new = rstack_components.build_component_manifest("0.63.0", payloads("0.63.0"))
         self.assertIn("coordinator", old["components"])
-        self.assertEqual(set(old["components"]) - {"coordinator"}, set(new["components"]))
+        renamed = {"scheduling": "booking", "messaging": "notifications", "render": "document-generation"}
+        self.assertEqual(
+            {renamed.get(name, name) for name in old["components"] if name != "coordinator"},
+            set(new["components"]),
+        )
+        for product, tool in (("booking", "bookingctl"), ("notifications", "notificationsctl"),
+                              ("document-generation", "registry-document-generation")):
+            component = new["components"][product]
+            self.assertEqual(component["entrypoint"], tool)
+            self.assertEqual(set(component["platforms"]), set(rstack_components.PLATFORMS))
+            for platform in component["platforms"].values():
+                self.assertTrue(platform["capabilities"]["runtime"])
+                self.assertEqual(len(platform["assets"]), 1 if product == "document-generation" else 2)
+        for src, dst, name in (("0.62.0", "0.63.0", "schedulingctl"), ("0.63.0", "0.62.0", "bookingctl")):
+            foreign = next(row for row in payloads(src) if row["name"].startswith(f"{name}-"))
+            with self.assertRaisesRegex(ValueError, "unclassified"):
+                rstack_components.build_component_manifest(dst, payloads(dst) + [
+                    {**foreign, "name": foreign["name"].replace(src, dst)}
+                ])
         with self.assertRaisesRegex(ValueError, "unclassified"):
             rstack_components.build_component_manifest("0.63.0", payloads("0.63.0") + [
                 {**row, "name": row["name"].replace("0.62.0", "0.63.0")}
