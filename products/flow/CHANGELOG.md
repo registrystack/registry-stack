@@ -28,6 +28,12 @@
   the action, the inputs and one source for the handle. An exported step is
   pinned to the revision of its action, and the host compares that pin at
   installation. An exported Apply still needs its own grant at the register.
+- `flow check --template-contracts FILE` compares the values of document and
+  message steps with the templates that receive them. Create the file with
+  `registry-document-generation generate templates` or `notificationsctl
+  generate templates`, and repeat the option for each owner. A missing value,
+  an unknown value and a type or length that the template refuses are errors.
+  Names that only an installation can connect are a warning.
 - `flow export` reports every operation it refuses in one run. Each finding
   names the member of the mapping, the reason and the change to make. The code
   is still `flow.export.incompatible`.

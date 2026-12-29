@@ -208,6 +208,10 @@ impl Field {
         Some((chars.min(bytes), bytes.min(4 * chars)))
     }
 
+    pub(crate) fn maximum_chars(&self) -> Option<u32> {
+        self.string_limits().map(|(chars, _)| chars)
+    }
+
     pub fn accepts(&self, v: &Value) -> bool {
         let string = v.as_str().unwrap_or_default();
         match self.kind {
