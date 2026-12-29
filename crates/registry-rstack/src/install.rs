@@ -1404,7 +1404,7 @@ pub(crate) fn version_output_matches(output: &[u8], binary: &str, expected_versi
     let Ok(output) = std::str::from_utf8(output) else {
         return false;
     };
-    if binary != "registry-render" {
+    if !matches!(binary, "registry-render" | "registry-document-generation") {
         return output == format!("{binary} {expected_version}\n");
     }
 
@@ -1489,6 +1489,25 @@ mod tests {
             result.unwrap_err().kind(),
             io::ErrorKind::ExecutableFileBusy
         );
+    }
+
+    #[test]
+    fn document_generation_accepts_the_exact_typst_version_decoration() {
+        let binary = "registry-document-generation";
+        assert!(version_output_matches(
+            b"registry-document-generation 0.63.0 (typst 0.15.1)\n",
+            binary,
+            "0.63.0",
+        ));
+        for output in [
+            b"registry-document-generation 0.63.0\n".as_slice(),
+            b"registry-document-generation 0.64.0 (typst 0.15.1)\n",
+            b"registry-render 0.63.0 (typst 0.15.1)\n",
+            b"registry-document-generation 0.63.0 (typst 00.15.1)\n",
+            b"registry-document-generation 0.63.0 (typst 0.15.1) extra\n",
+        ] {
+            assert!(!version_output_matches(output, binary, "0.63.0"));
+        }
     }
 
     #[test]
