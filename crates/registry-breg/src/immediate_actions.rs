@@ -2265,7 +2265,7 @@ fn compile_target(
                 errors.push(Diagnostic::error(
                     "breg.action.effect-target-unknown",
                     "actions[].plan.effects[].target.entity",
-                    "an Action create target refers to an unknown entity",
+                    "an Action create target refers to an unknown Record type",
                 ));
                 return None;
             };
@@ -2314,7 +2314,7 @@ fn compile_target(
             errors.push(Diagnostic::error(
                 "breg.action.effect-target-invalid",
                 "actions[].plan.effects[].target",
-                "create effects must name an entity and patch effects must name one reference input",
+                "create effects must name a Record type with `recordType` and patch effects must name one reference input with `fromInput`",
             ));
             None
         }
@@ -2333,7 +2333,7 @@ fn validate_mutable_target(
         errors.push(Diagnostic::error(
             "breg.action.effect-operation-unavailable",
             "actions[].plan.effects[].operation",
-            "Actions cannot patch create-only entities",
+            "Actions cannot patch a create-only Record type",
         ));
         return None;
     }
@@ -2393,7 +2393,7 @@ fn compile_value(
                 errors.push(Diagnostic::error(
                     "breg.action.effect-value-input-unknown",
                     "actions[].plan.effects[].set",
-                    "fromField must refer to a declared action input",
+                    "`fromInput` must refer to a declared action input",
                 ));
                 return None;
             };
@@ -2408,7 +2408,7 @@ fn compile_value(
                 errors.push(Diagnostic::error(
                     "breg.action.effect-value-type-mismatch",
                     format!("actions[].plan.effects[].set.{target_field}"),
-                    "fromField input type must match the target field type",
+                    "the type of the `fromInput` input must match the target field type",
                 ));
                 return None;
             }
@@ -2454,7 +2454,7 @@ fn compile_value(
             errors.push(Diagnostic::error(
                 "breg.action.effect-value-invalid",
                 "actions[].plan.effects[].set",
-                "effect mappings must declare exactly one fromField or fromEffect source",
+                "effect mappings must declare exactly one of `fromInput`, `fromEffect` and `value`",
             ));
             None
         }
@@ -2758,7 +2758,11 @@ fn compile_permissions(
                 errors.push(Diagnostic::error(
                     "breg.action.permission-operation-invalid",
                     "project.accessProfiles[].permissions.actions[].operations",
-                    "Action permissions support only the invoke operation",
+                    if action.is_proposal() {
+                        "an Action in proposal mode needs exactly the `start` operation here. Grant what a caller may do with the Proposal under `permissions.proposals`"
+                    } else {
+                        "an Action in immediate mode needs exactly the `invoke` operation here"
+                    },
                 ));
             }
             let target_locks = compile_permission_targets(
@@ -2844,14 +2848,14 @@ fn compile_permission_targets(
             errors.push(Diagnostic::error(
                 "breg.action.permission-target-duplicate",
                 "project.accessProfiles[].permissions.actions[].targets[].entity",
-                "action target permissions must be unique per entity",
+                "action target permissions must be unique per Record type",
             ));
         }
         let Some(entity) = entities.get(&target.entity) else {
             errors.push(Diagnostic::error(
                 "breg.action.permission-target-unknown",
                 "project.accessProfiles[].permissions.actions[].targets[].entity",
-                "an action target grant refers to an unknown entity",
+                "an action target grant refers to an unknown Record type",
             ));
             continue;
         };
@@ -2962,7 +2966,7 @@ fn discriminate_permission_targets(
             errors.push(Diagnostic::error(
                 "breg.action.permission-targets-unused",
                 "project.accessProfiles[].permissions.actions[].targets",
-                "action permission targets must name an entity the action creates, patches, or references",
+                "action permission targets must name a Record type the action creates, patches, or references",
             ));
         }
     }
@@ -2982,7 +2986,7 @@ fn validate_permission_covers_uses(
             errors.push(Diagnostic::error(
                 "breg.action.permission-targets-incomplete",
                 "project.accessProfiles[].permissions.actions[].targets",
-                "action permissions must cover every created, patched, and referenced target entity",
+                "action permissions must cover every created, patched, and referenced Record type",
             ));
         }
     }
@@ -3269,7 +3273,7 @@ fn validate_field_type_bounds(
             errors.push(Diagnostic::error(
                 "breg.action.input-reference-target-invalid",
                 path,
-                "a reference input must name a target entity",
+                "a reference input must name a target Record type",
             ));
         }
         FieldTypeSource::Crs84Point { precision, bbox }
