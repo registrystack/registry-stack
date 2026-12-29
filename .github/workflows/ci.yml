@@ -45,16 +45,16 @@ env:
     breg_contracts
     breg_postgres_18
     casework_postgres
-    scheduling_postgres
-    scheduling_managed_journey
+    booking_postgres
+    booking_managed_journey
     evidence_doctor
     evidence_contracts
     evidence_assurance
     evidence_postgres
     standalone_contracts
-    scheduling_contracts
-    messaging_contracts
-    messaging_postgres
+    booking_contracts
+    notifications_contracts
+    notifications_postgres
     documents_contracts
     documents_postgres
     adapter_contracts
@@ -73,10 +73,10 @@ env:
     evidence_tutorial
     breg_tutorial
     casework_tutorial
-    messaging_tutorial
+    notifications_tutorial
     documents_tutorial
-    render_tutorial
-    scheduling_tutorial
+    document_generation_tutorial
+    booking_tutorial
     breg_evidence_composition
     acceptance_journeys
     identifiers
@@ -130,16 +130,16 @@ jobs:
       breg_contracts_lanes: ${{ steps.filter.outputs.breg_contracts_lanes }}
       breg_postgres_18: ${{ steps.filter.outputs.breg_postgres_18 }}
       casework_postgres: ${{ steps.filter.outputs.casework_postgres }}
-      scheduling_postgres: ${{ steps.filter.outputs.scheduling_postgres }}
-      scheduling_managed_journey: ${{ steps.filter.outputs.scheduling_managed_journey }}
+      booking_postgres: ${{ steps.filter.outputs.booking_postgres }}
+      booking_managed_journey: ${{ steps.filter.outputs.booking_managed_journey }}
       evidence_doctor: ${{ steps.filter.outputs.evidence_doctor }}
       evidence_contracts: ${{ steps.filter.outputs.evidence_contracts }}
       evidence_assurance: ${{ steps.filter.outputs.evidence_assurance }}
       evidence_postgres: ${{ steps.filter.outputs.evidence_postgres }}
       standalone_contracts: ${{ steps.filter.outputs.standalone_contracts }}
-      scheduling_contracts: ${{ steps.filter.outputs.scheduling_contracts }}
-      messaging_contracts: ${{ steps.filter.outputs.messaging_contracts }}
-      messaging_postgres: ${{ steps.filter.outputs.messaging_postgres }}
+      booking_contracts: ${{ steps.filter.outputs.booking_contracts }}
+      notifications_contracts: ${{ steps.filter.outputs.notifications_contracts }}
+      notifications_postgres: ${{ steps.filter.outputs.notifications_postgres }}
       documents_contracts: ${{ steps.filter.outputs.documents_contracts }}
       documents_postgres: ${{ steps.filter.outputs.documents_postgres }}
       adapter_contracts: ${{ steps.filter.outputs.adapter_contracts }}
@@ -158,10 +158,10 @@ jobs:
       evidence_tutorial: ${{ steps.filter.outputs.evidence_tutorial }}
       breg_tutorial: ${{ steps.filter.outputs.breg_tutorial }}
       casework_tutorial: ${{ steps.filter.outputs.casework_tutorial }}
-      messaging_tutorial: ${{ steps.filter.outputs.messaging_tutorial }}
+      notifications_tutorial: ${{ steps.filter.outputs.notifications_tutorial }}
       documents_tutorial: ${{ steps.filter.outputs.documents_tutorial }}
-      render_tutorial: ${{ steps.filter.outputs.render_tutorial }}
-      scheduling_tutorial: ${{ steps.filter.outputs.scheduling_tutorial }}
+      document_generation_tutorial: ${{ steps.filter.outputs.document_generation_tutorial }}
+      booking_tutorial: ${{ steps.filter.outputs.booking_tutorial }}
       breg_evidence_composition: ${{ steps.filter.outputs.breg_evidence_composition }}
       acceptance_journeys: ${{ steps.filter.outputs.acceptance_journeys }}
       identifiers: ${{ steps.filter.outputs.identifiers }}
@@ -436,8 +436,8 @@ jobs:
           python3 products/breg/scripts/test_local_postgres_tls.py
           uv run --no-project --with PyYAML==6.0.2 python products/evidence/reference/deployment-targets/test_key_separation.py
           python3 products/evidence/scripts/test_generate_package_sums.py
-          python3 products/render/scripts/test_validate_seal.py
-          python3 products/scheduling/demo/support/test_demo.py
+          python3 products/document-generation/scripts/test_validate_seal.py
+          python3 products/booking/demo/support/test_demo.py
           (cd products/adapter/examples/offline-graph && uv run --frozen python -W error -m unittest -v test_check.py)
           node --test scripts/run-node-tests.test.mjs \
             products/evidence/scripts/compat/waltid-status.test.mjs \
@@ -1090,12 +1090,12 @@ jobs:
           python3 products/platform/scripts/check-mcp-dependencies.py
           python3 products/casework/scripts/check_dependency_direction.py
 
-      - name: Test Scheduling integrations
+      - name: Test Booking integrations
         run: |
-          uv run --locked --directory products/scheduling/integrations/calendar-busy \
+          uv run --locked --directory products/booking/integrations/calendar-busy \
             python -m unittest -v test_calendar_busy.py
-          python3 -m unittest discover -s products/scheduling/integrations/finite-series -p 'test_*.py'
-          python3 -m unittest discover -s products/scheduling/integrations/operational-reporting -p 'test_*.py'
+          python3 -m unittest discover -s products/booking/integrations/finite-series -p 'test_*.py'
+          python3 -m unittest discover -s products/booking/integrations/operational-reporting -p 'test_*.py'
 
       - name: Flow dependency direction
         run: |
@@ -1227,11 +1227,11 @@ jobs:
             -p registry-caseworkctl \
             -p registry-evidencectl \
             -p registry-evidence \
-            -p registry-messagingctl \
-            -p registry-schedulingctl \
+            -p registry-notificationsctl \
+            -p registry-bookingctl \
             -p registry-documentsctl \
             -p registry-adapterctl \
-            -p registry-render \
+            -p registry-document-generation \
             -p registry-discoveryctl
 
       # The evidencectl packaging tests resolve the matching evidence binary
@@ -1253,7 +1253,7 @@ jobs:
           cargo clippy --locked --manifest-path crates/registry-flow/Cargo.toml --workspace --all-targets -- -D warnings
           cargo clippy --locked --manifest-path crates/registry-flow/Cargo.toml --workspace --all-targets --all-features -- -D warnings
           cargo test --locked --manifest-path crates/registry-flow/Cargo.toml -p registry-flow -p registry-flow-host --features registry-flow/schema,registry-flow-host/schema
-          cargo build --locked --bins -p registry-documents -p registry-documentsctl -p registry-messaging -p registry-messagingctl -p registry-render
+          cargo build --locked --bins -p registry-documents -p registry-documentsctl -p registry-notifications -p registry-notificationsctl -p registry-document-generation
           FLOW_TEST_BIN_DIR="$(cargo metadata --locked --no-deps --format-version 1 | jq -r '.target_directory')/debug"
           export FLOW_TEST_BIN_DIR
           bash .github/scripts/install-apt-packages.sh poppler-utils
@@ -1319,9 +1319,9 @@ jobs:
         if: contains(matrix.shards, 'mcp') && contains(matrix.packages, 'registry-mcp')
         run: cargo test --locked -p registry-mcp --features schema --lib schema::tests
 
-      - name: Reproduce the Render schemas
-        if: contains(matrix.shards, 'render')
-        run: cargo test --locked -p registry-render --features schema --lib schema::tests
+      - name: Reproduce the Document Generation schemas
+        if: contains(matrix.shards, 'document-generation')
+        run: cargo test --locked -p registry-document-generation --features schema --lib schema::tests
 
       - name: Reproduce the task connection schema
         if: contains(matrix.shards, 'developer-tools') && contains(matrix.packages, 'registry-thunderid-tooling')
@@ -1734,7 +1734,7 @@ jobs:
         env:
           POSTGRES_CONTAINER_ID: ${{ job.services.postgres.id }}
         run: docker exec "$POSTGRES_CONTAINER_ID" createdb -U casework casework_task_approval
-      - name: Casework task approval through stock issuer to Evidence, BReg, and Scheduling
+      - name: Casework task approval through stock issuer to Evidence, BReg, and Booking
         if: matrix.part == 'services'
         # An inexact name filter that selects nothing still exits 0, so the
         # step names each test exactly and fails unless it reports one pass.
@@ -1744,15 +1744,15 @@ jobs:
           BREG_TEST_DATABASE_URL: postgresql://casework:casework_test@localhost:${{ job.services.postgres.ports['5432'] }}/casework_task_approval
         run: |
           set -euo pipefail
-          cargo build --locked -p registry-scheduling \
-            --example scheduling-auth-probe
-          SCHEDULING_AUTH_PROBE_BIN="${GITHUB_WORKSPACE}/target/debug/examples/scheduling-auth-probe" \
+          cargo build --locked -p registry-booking \
+            --example booking-auth-probe
+          BOOKING_AUTH_PROBE_BIN="${GITHUB_WORKSPACE}/target/debug/examples/booking-auth-probe" \
             cargo test --locked -p registry-casework \
               --features postgres-test --lib \
               -- --ignored --exact \
-              task_grants::native_exchange_tests::approved_casework_tasks_reach_evidence_breg_and_scheduling_through_stock_thunderid \
+              task_grants::native_exchange_tests::approved_casework_tasks_reach_evidence_breg_and_booking_through_stock_thunderid \
               | tee "${RUNNER_TEMP}/casework-task-approval.log"
-          grep -q 'test result: ok\. 1 passed' "${RUNNER_TEMP}/casework-task-approval.log" || { echo "::error::expected exactly one passing test for approved_casework_tasks_reach_evidence_breg_and_scheduling_through_stock_thunderid"; exit 1; }
+          grep -q 'test result: ok\. 1 passed' "${RUNNER_TEMP}/casework-task-approval.log" || { echo "::error::expected exactly one passing test for approved_casework_tasks_reach_evidence_breg_and_booking_through_stock_thunderid"; exit 1; }
 
       - name: Compile cache report
         if: always()
@@ -1760,12 +1760,12 @@ jobs:
         with:
           index: ${{ strategy.job-index }}
 
-  scheduling-contracts:
-    name: Scheduling product contracts
+  booking-contracts:
+    name: Booking product contracts
     needs: changes
     # Reads the cited tests from their source and needs no database, so it
     # answers before the PostgreSQL suites do.
-    if: needs.changes.outputs.scheduling_contracts == 'true'
+    if: needs.changes.outputs.booking_contracts == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -1790,11 +1790,11 @@ jobs:
         with:
           version: "0.11.16"
 
-      - name: Scheduling contract consistency
-        run: uv run --no-project --with PyYAML==6.0.2 products/scheduling/scripts/check-contracts.sh
+      - name: Booking contract consistency
+        run: uv run --no-project --with PyYAML==6.0.2 products/booking/scripts/check-contracts.sh
 
-      - name: Check Scheduling schemas against their generators
-        run: products/scheduling/scripts/check-schemas.sh
+      - name: Check Booking schemas against their generators
+        run: products/booking/scripts/check-schemas.sh
 
       - name: Compile cache report
         if: always()
@@ -1802,21 +1802,21 @@ jobs:
         with:
           index: ${{ strategy.job-index }}
 
-  scheduling-postgres:
-    name: Scheduling PostgreSQL transactions
+  booking-postgres:
+    name: Booking PostgreSQL transactions
     needs: [changes, rust-policy]
-    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.scheduling_postgres == 'true' }}
+    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.booking_postgres == 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     services:
       postgres:
         image: docker.io/library/postgres:17.11@sha256:67f41722b7a8cbdb868a44a4995c846eddfdc2973bccb291ce937dce88ad5675
         env:
-          POSTGRES_DB: scheduling
-          POSTGRES_USER: scheduling
-          POSTGRES_PASSWORD: scheduling_test
+          POSTGRES_DB: booking
+          POSTGRES_USER: booking
+          POSTGRES_PASSWORD: booking_test
         options: >-
-          --health-cmd "pg_isready -U scheduling -d scheduling"
+          --health-cmd "pg_isready -U booking -d booking"
           --health-interval 10s
           --health-timeout 5s
           --health-retries 5
@@ -1846,63 +1846,63 @@ jobs:
         with:
           version: "0.11.16"
 
-      - name: Build the Scheduling authoring tool
-        run: cargo build --locked -p registry-schedulingctl
-      - name: Verify Scheduling product contracts and offline authoring journeys
+      - name: Build the Booking authoring tool
+        run: cargo build --locked -p registry-bookingctl
+      - name: Verify Booking product contracts and offline authoring journeys
         env:
-          SCHEDULINGCTL_BIN: ${{ github.workspace }}/target/debug/schedulingctl
-          CONTRACTS_CHECKED_SEPARATELY: ${{ needs.changes.outputs.scheduling_contracts }}
-        run: uv run --no-project --with PyYAML==6.0.2 products/scheduling/scripts/check-checkpoint.sh
+          BOOKINGCTL_BIN: ${{ github.workspace }}/target/debug/bookingctl
+          CONTRACTS_CHECKED_SEPARATELY: ${{ needs.changes.outputs.booking_contracts }}
+        run: uv run --no-project --with PyYAML==6.0.2 products/booking/scripts/check-checkpoint.sh
       - name: Verify commitment ledger transactions
         env:
-          SCHEDULING_TEST_DATABASE_URL: postgresql://scheduling:scheduling_test@localhost:${{ job.services.postgres.ports['5432'] }}/scheduling
-        run: cargo test --locked -p registry-scheduling --features postgres-test --test postgres_commitments
+          BOOKING_TEST_DATABASE_URL: postgresql://booking:booking_test@localhost:${{ job.services.postgres.ports['5432'] }}/booking
+        run: cargo test --locked -p registry-booking --features postgres-test --test postgres_commitments
       - name: Create isolated authoring-apply test database
         env:
           POSTGRES_CONTAINER_ID: ${{ job.services.postgres.id }}
-        run: docker exec "$POSTGRES_CONTAINER_ID" createdb -U scheduling scheduling_records_apply
+        run: docker exec "$POSTGRES_CONTAINER_ID" createdb -U booking booking_records_apply
       - name: Verify offline authoring record application
         env:
-          SCHEDULING_TEST_DATABASE_URL: postgresql://scheduling:scheduling_test@localhost:${{ job.services.postgres.ports['5432'] }}/scheduling_records_apply
-        run: cargo test --locked -p registry-schedulingctl --features postgres-test --test records_apply_postgres --test records_apply_busy_sources
+          BOOKING_TEST_DATABASE_URL: postgresql://booking:booking_test@localhost:${{ job.services.postgres.ports['5432'] }}/booking_records_apply
+        run: cargo test --locked -p registry-bookingctl --features postgres-test --test records_apply_postgres --test records_apply_busy_sources
       - name: Create isolated delivery-intent test database
         env:
           POSTGRES_CONTAINER_ID: ${{ job.services.postgres.id }}
-        run: docker exec "$POSTGRES_CONTAINER_ID" createdb -U scheduling scheduling_intents
+        run: docker exec "$POSTGRES_CONTAINER_ID" createdb -U booking booking_intents
       - name: Verify undelivered delivery intent reads
         env:
-          SCHEDULING_TEST_DATABASE_URL: postgresql://scheduling:scheduling_test@localhost:${{ job.services.postgres.ports['5432'] }}/scheduling_intents
-        run: cargo test --locked -p registry-schedulingctl --features postgres-test --test intents_postgres
+          BOOKING_TEST_DATABASE_URL: postgresql://booking:booking_test@localhost:${{ job.services.postgres.ports['5432'] }}/booking_intents
+        run: cargo test --locked -p registry-bookingctl --features postgres-test --test intents_postgres
       - name: Create isolated package-activation test database
         env:
           POSTGRES_CONTAINER_ID: ${{ job.services.postgres.id }}
-        run: docker exec "$POSTGRES_CONTAINER_ID" createdb -U scheduling scheduling_activation
+        run: docker exec "$POSTGRES_CONTAINER_ID" createdb -U booking booking_activation
       - name: Verify package activation, role separation, and startup refusals
         env:
-          SCHEDULING_TEST_DATABASE_URL: postgresql://scheduling:scheduling_test@localhost:${{ job.services.postgres.ports['5432'] }}/scheduling_activation
-        run: cargo test --locked -p registry-schedulingctl --features postgres-test --test activation_postgres
+          BOOKING_TEST_DATABASE_URL: postgresql://booking:booking_test@localhost:${{ job.services.postgres.ports['5432'] }}/booking_activation
+        run: cargo test --locked -p registry-bookingctl --features postgres-test --test activation_postgres
       - name: Verify shared package activation primitives
         env:
-          ACTIVATION_TEST_DATABASE_URL: postgresql://scheduling:scheduling_test@localhost:${{ job.services.postgres.ports['5432'] }}/scheduling_activation
+          ACTIVATION_TEST_DATABASE_URL: postgresql://booking:booking_test@localhost:${{ job.services.postgres.ports['5432'] }}/booking_activation
         run: cargo test --locked -p registry-platform-activation --features postgres-test --test postgres_activation
       - name: Create isolated dispatch-core test database
         env:
           POSTGRES_CONTAINER_ID: ${{ job.services.postgres.id }}
-        run: docker exec "$POSTGRES_CONTAINER_ID" createdb -U scheduling dispatch
+        run: docker exec "$POSTGRES_CONTAINER_ID" createdb -U booking dispatch
       - name: Verify the shared dispatch core's fenced lease transitions
         env:
-          DISPATCH_TEST_DATABASE_URL: postgresql://scheduling:scheduling_test@localhost:${{ job.services.postgres.ports['5432'] }}/dispatch
+          DISPATCH_TEST_DATABASE_URL: postgresql://booking:booking_test@localhost:${{ job.services.postgres.ports['5432'] }}/dispatch
         run: cargo test --locked -p registry-platform-dispatch --features postgres-test
       - name: Create isolated hook-delivery test database
         env:
           POSTGRES_CONTAINER_ID: ${{ job.services.postgres.id }}
-        run: docker exec "$POSTGRES_CONTAINER_ID" createdb -U scheduling hooks
+        run: docker exec "$POSTGRES_CONTAINER_ID" createdb -U booking hooks
       - name: Verify the shared hook delivery schema installs and reinstalls
         # These tests are ignored without a database, and a run that selects
         # nothing still exits 0, so the step fails unless at least one passes.
         shell: bash
         env:
-          HOOKS_TEST_DATABASE_URL: postgresql://scheduling:scheduling_test@localhost:${{ job.services.postgres.ports['5432'] }}/hooks
+          HOOKS_TEST_DATABASE_URL: postgresql://booking:booking_test@localhost:${{ job.services.postgres.ports['5432'] }}/hooks
         run: |
           set -euo pipefail
           cargo test --locked -p registry-platform-hooks --features postgres --lib \
@@ -1916,12 +1916,12 @@ jobs:
         with:
           index: ${{ strategy.job-index }}
 
-  messaging-contracts:
-    name: Messaging product contracts and vendor neutrality
+  notifications-contracts:
+    name: Notifications product contracts and vendor neutrality
     needs: changes
     # Reads the cited tests from their source and needs no database, so it
     # answers before the PostgreSQL suites do.
-    if: needs.changes.outputs.messaging_contracts == 'true'
+    if: needs.changes.outputs.notifications_contracts == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -1943,33 +1943,33 @@ jobs:
         with:
           version: "0.11.16"
 
-      - name: Messaging contract consistency
-        run: uv run --no-project --with PyYAML==6.0.2 products/messaging/scripts/check-contracts.sh
+      - name: Notifications contract consistency
+        run: uv run --no-project --with PyYAML==6.0.2 products/notifications/scripts/check-contracts.sh
 
-      - name: Self-test the Messaging vendor-neutrality gate
-        run: products/messaging/scripts/test-check-vendor-neutrality.sh
+      - name: Self-test the Notifications vendor-neutrality gate
+        run: products/notifications/scripts/test-check-vendor-neutrality.sh
 
-      - name: Self-test the Messaging role-assignment check
-        run: products/messaging/scripts/test-check-role-assignment.sh
+      - name: Self-test the Notifications role-assignment check
+        run: products/notifications/scripts/test-check-role-assignment.sh
 
-      - name: Enforce Messaging vendor neutrality
-        run: products/messaging/scripts/check-vendor-neutrality.sh
+      - name: Enforce Notifications vendor neutrality
+        run: products/notifications/scripts/check-vendor-neutrality.sh
 
-  messaging-postgres:
-    name: Messaging PostgreSQL runtime
+  notifications-postgres:
+    name: Notifications PostgreSQL runtime
     needs: [changes, rust-policy]
-    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.messaging_postgres == 'true' }}
+    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.notifications_postgres == 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     services:
       postgres:
         image: docker.io/library/postgres:17.11@sha256:67f41722b7a8cbdb868a44a4995c846eddfdc2973bccb291ce937dce88ad5675
         env:
-          POSTGRES_DB: messaging
-          POSTGRES_USER: messaging
-          POSTGRES_PASSWORD: messaging_test
+          POSTGRES_DB: notifications
+          POSTGRES_USER: notifications
+          POSTGRES_PASSWORD: notifications_test
         options: >-
-          --health-cmd "pg_isready -U messaging -d messaging"
+          --health-cmd "pg_isready -U notifications -d notifications"
           --health-interval 10s
           --health-timeout 5s
           --health-retries 5
@@ -1999,57 +1999,57 @@ jobs:
         with:
           version: "0.11.16"
 
-      - name: Build the Messaging operator tool
-        run: cargo build --locked -p registry-messagingctl
-      - name: Verify Messaging product contracts and offline configuration checks
+      - name: Build the Notifications operator tool
+        run: cargo build --locked -p registry-notificationsctl
+      - name: Verify Notifications product contracts and offline configuration checks
         env:
-          MESSAGINGCTL_BIN: ${{ github.workspace }}/target/debug/messagingctl
-          CONTRACTS_CHECKED_SEPARATELY: ${{ needs.changes.outputs.messaging_contracts }}
-        run: uv run --no-project --with PyYAML==6.0.2 products/messaging/scripts/check-checkpoint.sh
-      - name: Verify the native Messaging role assignment that rstack dev check reads
+          NOTIFICATIONSCTL_BIN: ${{ github.workspace }}/target/debug/notificationsctl
+          CONTRACTS_CHECKED_SEPARATELY: ${{ needs.changes.outputs.notifications_contracts }}
+        run: uv run --no-project --with PyYAML==6.0.2 products/notifications/scripts/check-checkpoint.sh
+      - name: Verify the native Notifications role assignment that rstack dev check reads
         env:
-          MESSAGINGCTL_BIN: ${{ github.workspace }}/target/debug/messagingctl
-        run: products/messaging/scripts/check-role-assignment.sh
+          NOTIFICATIONSCTL_BIN: ${{ github.workspace }}/target/debug/notificationsctl
+        run: products/notifications/scripts/check-role-assignment.sh
       - name: Verify migrations, readiness, and the served runtime
         env:
-          MESSAGING_TEST_DATABASE_URL: postgresql://messaging:messaging_test@localhost:${{ job.services.postgres.ports['5432'] }}/messaging
-        run: cargo test --locked -p registry-messaging --features postgres-test --test postgres_migrate --test plaintext_config
+          NOTIFICATIONS_TEST_DATABASE_URL: postgresql://notifications:notifications_test@localhost:${{ job.services.postgres.ports['5432'] }}/notifications
+        run: cargo test --locked -p registry-notifications --features postgres-test --test postgres_migrate --test plaintext_config
       - name: Verify package activation and template stability
         env:
-          MESSAGING_TEST_DATABASE_URL: postgresql://messaging:messaging_test@localhost:${{ job.services.postgres.ports['5432'] }}/messaging
-        run: cargo test --locked -p registry-messaging --features postgres-test --test postgres_package
+          NOTIFICATIONS_TEST_DATABASE_URL: postgresql://notifications:notifications_test@localhost:${{ job.services.postgres.ports['5432'] }}/notifications
+        run: cargo test --locked -p registry-notifications --features postgres-test --test postgres_package
       - name: Verify message submission, visibility, and cancellation routes
         env:
-          MESSAGING_TEST_DATABASE_URL: postgresql://messaging:messaging_test@localhost:${{ job.services.postgres.ports['5432'] }}/messaging
-        run: cargo test --locked -p registry-messaging --features postgres-test --test postgres_messages
+          NOTIFICATIONS_TEST_DATABASE_URL: postgresql://notifications:notifications_test@localhost:${{ job.services.postgres.ports['5432'] }}/notifications
+        run: cargo test --locked -p registry-notifications --features postgres-test --test postgres_messages
       - name: Verify dispatch worker outcomes and settlement
         env:
-          MESSAGING_TEST_DATABASE_URL: postgresql://messaging:messaging_test@localhost:${{ job.services.postgres.ports['5432'] }}/messaging
-        run: cargo test --locked -p registry-messaging --features postgres-test --test postgres_dispatch
+          NOTIFICATIONS_TEST_DATABASE_URL: postgresql://notifications:notifications_test@localhost:${{ job.services.postgres.ports['5432'] }}/notifications
+        run: cargo test --locked -p registry-notifications --features postgres-test --test postgres_dispatch
       - name: Verify provider callbacks and delivery reports
         env:
-          MESSAGING_TEST_DATABASE_URL: postgresql://messaging:messaging_test@localhost:${{ job.services.postgres.ports['5432'] }}/messaging
-        run: cargo test --locked -p registry-messaging --features postgres-test --test postgres_callbacks
+          NOTIFICATIONS_TEST_DATABASE_URL: postgresql://notifications:notifications_test@localhost:${{ job.services.postgres.ports['5432'] }}/notifications
+        run: cargo test --locked -p registry-notifications --features postgres-test --test postgres_callbacks
       - name: Verify retention erasure
         env:
-          MESSAGING_TEST_DATABASE_URL: postgresql://messaging:messaging_test@localhost:${{ job.services.postgres.ports['5432'] }}/messaging
-        run: cargo test --locked -p registry-messaging --features postgres-test --test postgres_retention
-      - name: Verify messagingctl messages commands
+          NOTIFICATIONS_TEST_DATABASE_URL: postgresql://notifications:notifications_test@localhost:${{ job.services.postgres.ports['5432'] }}/notifications
+        run: cargo test --locked -p registry-notifications --features postgres-test --test postgres_retention
+      - name: Verify notificationsctl messages commands
         env:
-          MESSAGING_TEST_DATABASE_URL: postgresql://messaging:messaging_test@localhost:${{ job.services.postgres.ports['5432'] }}/messaging
+          NOTIFICATIONS_TEST_DATABASE_URL: postgresql://notifications:notifications_test@localhost:${{ job.services.postgres.ports['5432'] }}/notifications
         # The provisioning journey needs a TLS server and runs in the
         # provisioning lane.
         run: >-
-          cargo test --locked -p registry-messagingctl --features postgres-test --tests
+          cargo test --locked -p registry-notificationsctl --features postgres-test --tests
           -- --skip provision_then_apply_then_serve_with_split_roles
-      - name: Build the Messaging development runner
-        run: cargo build --locked -p registry-rstack -p registry-messaging -p registry-messagingctl
+      - name: Build the Notifications development runner
+        run: cargo build --locked -p registry-rstack -p registry-notifications -p registry-notificationsctl
       - name: Send one email and one SMS through rstack dev
         env:
           RSTACK_BIN: ${{ github.workspace }}/target/debug/rstack
-          MESSAGING_BIN: ${{ github.workspace }}/target/debug/messaging
-          MESSAGINGCTL_BIN: ${{ github.workspace }}/target/debug/messagingctl
-        run: products/messaging/scripts/test-dev.sh
+          NOTIFICATIONS_BIN: ${{ github.workspace }}/target/debug/notifications
+          NOTIFICATIONSCTL_BIN: ${{ github.workspace }}/target/debug/notificationsctl
+        run: products/notifications/scripts/test-dev.sh
 
       - name: Compile cache report
         if: always()
@@ -2138,12 +2138,12 @@ jobs:
         env:
           DOCUMENTS_TEST_DATABASE_URL: postgresql://documents:documents_test@localhost:${{ job.services.postgres.ports['5432'] }}/documents
         run: cargo test --locked -p registry-documentsctl --features postgres-test --test postgres_cli
-      - name: Build Registry Render for the golden journey
-        run: cargo build --locked -p registry-render
+      - name: Build Registry Document Generation for the golden journey
+        run: cargo build --locked -p registry-document-generation
       - name: Verify the golden journey from a rendered document to an expired share
         env:
           DOCUMENTS_TEST_DATABASE_URL: postgresql://documents:documents_test@localhost:${{ job.services.postgres.ports['5432'] }}/documents
-          REGISTRY_RENDER_BIN: ${{ github.workspace }}/target/debug/registry-render
+          REGISTRY_DOCUMENT_GENERATION_BIN: ${{ github.workspace }}/target/debug/registry-document-generation
         run: cargo test --locked -p registry-documents --features postgres-test --test postgres_journey
       - name: Verify document events are captured on commit and delivered to observers
         env:
@@ -2583,10 +2583,10 @@ jobs:
         with:
           index: ${{ strategy.job-index }}
 
-  messaging-smtp:
-    name: Messaging SMTP provider
+  notifications-smtp:
+    name: Notifications SMTP provider
     needs: [changes, rust-policy]
-    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.messaging_postgres == 'true' }}
+    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.notifications_postgres == 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     services:
@@ -2617,9 +2617,9 @@ jobs:
 
       - name: Verify the SMTP provider against a real relay
         env:
-          MESSAGING_SMTP_TEST_MAILPIT_SMTP: 127.0.0.1:${{ job.services.mailpit.ports['1025'] }}
-          MESSAGING_SMTP_TEST_MAILPIT_API: http://127.0.0.1:${{ job.services.mailpit.ports['8025'] }}
-        run: cargo test --locked -p registry-messaging --features smtp-test --test smtp_mailpit
+          NOTIFICATIONS_SMTP_TEST_MAILPIT_SMTP: 127.0.0.1:${{ job.services.mailpit.ports['1025'] }}
+          NOTIFICATIONS_SMTP_TEST_MAILPIT_API: http://127.0.0.1:${{ job.services.mailpit.ports['8025'] }}
+        run: cargo test --locked -p registry-notifications --features smtp-test --test smtp_mailpit
 
       - name: Compile cache report
         if: always()
@@ -3041,15 +3041,15 @@ jobs:
           export PROVISION_TEST_DATABASE_URL="postgresql://breg:breg_test@localhost:${DATABASE_PORT}/postgres?sslmode=verify-full"
           export PROVISION_TEST_DATABASE_CA="${BREG_TEST_TLS_CA_PEM_PATH}"
           packages=(
-            registry-documentsctl registry-messagingctl registry-schedulingctl
+            registry-documentsctl registry-notificationsctl registry-bookingctl
             registry-adapterctl registry-bregctl registry-caseworkctl registry-evidencectl
           )
           cargo test --locked -p registry-documentsctl --features postgres-test --test provision_postgres \
             | tee "${RUNNER_TEMP}/provision-journey-registry-documentsctl.log"
-          cargo test --locked -p registry-messagingctl --features postgres-test --test provision_postgres \
-            | tee "${RUNNER_TEMP}/provision-journey-registry-messagingctl.log"
-          cargo test --locked -p registry-schedulingctl --features postgres-test --test provision_postgres \
-            | tee "${RUNNER_TEMP}/provision-journey-registry-schedulingctl.log"
+          cargo test --locked -p registry-notificationsctl --features postgres-test --test provision_postgres \
+            | tee "${RUNNER_TEMP}/provision-journey-registry-notificationsctl.log"
+          cargo test --locked -p registry-bookingctl --features postgres-test --test provision_postgres \
+            | tee "${RUNNER_TEMP}/provision-journey-registry-bookingctl.log"
           cargo test --locked -p registry-adapterctl --features postgres-test --test provision_postgres \
             | tee "${RUNNER_TEMP}/provision-journey-registry-adapterctl.log"
           cargo build --locked -p registry-adapter-job --bin adapter-job
@@ -3380,9 +3380,9 @@ jobs:
       - name: Build configuration check commands
         run: >-
           cargo build --locked --bins
-          -p registry-bregctl -p registry-caseworkctl -p registry-schedulingctl
+          -p registry-bregctl -p registry-caseworkctl -p registry-bookingctl
           -p registry-flowctl
-          -p registry-messagingctl -p registry-discoveryctl -p registry-render
+          -p registry-notificationsctl -p registry-discoveryctl -p registry-document-generation
           -p registry-documentsctl -p registry-adapterctl
           -p registry-evidence -p registry-evidencectl -p registry-manifest-cli
           -p registry-breg-mcp -p registry-breg-review -p registry-evidence-oid4vci -p registry-mcp
@@ -3537,11 +3537,11 @@ jobs:
       - breg-postgres-18
       - identifiers
       - casework-postgres
-      - scheduling-postgres
-      - scheduling-contracts
-      - messaging-postgres
-      - messaging-contracts
-      - messaging-smtp
+      - booking-postgres
+      - booking-contracts
+      - notifications-postgres
+      - notifications-contracts
+      - notifications-smtp
       - documents-contracts
       - documents-postgres
       - adapter-contracts
@@ -3624,10 +3624,10 @@ jobs:
       - name: Test release helper
         run: uv run --no-project --with PyYAML==6.0.2 python3 -m unittest release/scripts/test_registry_release.py
 
-      - name: Test release scheduling
+      - name: Test release booking
         run: uv run --no-project --with PyYAML==6.0.2 python3 -m unittest release/scripts/test_release_ci_overlap.py
 
-      - name: Test release docs scheduling
+      - name: Test release docs booking
         run: uv run --no-project --with PyYAML==6.0.2 python3 -m unittest release/scripts/test_release_docs_scheduling.py
 
       - name: Test release-note drafting
@@ -3988,9 +3988,9 @@ jobs:
           python3 release/scripts/assemble-registry-client-packages.py \
             --artifacts python \
             --include-casework \
-            --include-messaging \
-            --include-scheduling \
-            --include-render \
+            --include-notifications \
+            --include-booking \
+            --include-document-generation \
             --python-profile ci \
             --output-dir "${out_dir}" \
             --work-dir "${RUNNER_TEMP}/client-assembly" \
@@ -4474,7 +4474,7 @@ jobs:
             --scratch-parent "${RUNNER_TEMP}" \
             --evidence
 
-      - name: Verify that Messaging runs alone with Mailpit and a mock gateway
+      - name: Verify that Notifications runs alone with Mailpit and a mock gateway
         if: matrix.database == 'managed'
         shell: bash
         run: |
@@ -4482,7 +4482,7 @@ jobs:
           uv run --no-project --with PyYAML==6.0.2 python3 products/platform/scripts/test-rstack-dev.py \
             --bin-dir "${GITHUB_WORKSPACE}/target/debug" \
             --scratch-parent "${RUNNER_TEMP}" \
-            --messaging
+            --notifications
 
       - name: Install docs dependencies
         if: matrix.database == 'managed'
@@ -4510,12 +4510,12 @@ jobs:
           # container.
           node docs/site/scripts/run-tutorial.mjs --gate casework
 
-  messaging-tutorial:
-    name: Registry Messaging tutorial from source
+  notifications-tutorial:
+    name: Registry Notifications tutorial from source
     needs:
       - changes
       - rust-policy
-    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.messaging_tutorial == 'true' }}
+    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.notifications_tutorial == 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -4544,24 +4544,24 @@ jobs:
 
       - name: Test the tutorial gate helpers
         working-directory: docs/site
-        run: npm run test:tutorial:messaging
+        run: npm run test:tutorial:notifications
 
       - name: Check tutorial command drift
         working-directory: docs/site
-        run: npm run check:tutorial:messaging:dry-run
+        run: npm run check:tutorial:notifications:dry-run
 
-      - name: Build the Registry Messaging toolset under test
+      - name: Build the Registry Notifications toolset under test
         shell: bash
         run: |
           set -euo pipefail
-          cargo build --locked -p registry-messagingctl -p registry-messaging -p registry-rstack --bins
+          cargo build --locked -p registry-notificationsctl -p registry-notifications -p registry-rstack --bins
 
-      - name: Execute the Registry Messaging tutorial from a reader directory
+      - name: Execute the Registry Notifications tutorial from a reader directory
         shell: bash
         env:
           RSTACK_BIN: ${{ github.workspace }}/target/debug/rstack
-          MESSAGING_BIN: ${{ github.workspace }}/target/debug/messaging
-          MESSAGINGCTL_BIN: ${{ github.workspace }}/target/debug/messagingctl
+          NOTIFICATIONS_BIN: ${{ github.workspace }}/target/debug/notifications
+          NOTIFICATIONSCTL_BIN: ${{ github.workspace }}/target/debug/notificationsctl
         run: |
           set -euo pipefail
           # The tutorial passes no port flags, and this runner listens on
@@ -4569,7 +4569,7 @@ jobs:
           # The session the page starts runs PostgreSQL and Mailpit in
           # containers of its own, which is why the replay stays on the
           # Docker runner rather than inside a clean read-only container.
-          bash docs/site/scripts/check-messaging-tutorial.sh
+          bash docs/site/scripts/check-notifications-tutorial.sh
 
       - name: Compile cache report
         if: always()
@@ -4642,12 +4642,12 @@ jobs:
         with:
           index: ${{ strategy.job-index }}
 
-  render-tutorial:
-    name: Registry Render tutorial from source
+  document-generation-tutorial:
+    name: Registry Document Generation tutorial from source
     needs:
       - changes
       - rust-policy
-    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.render_tutorial == 'true' }}
+    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.document_generation_tutorial == 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -4682,15 +4682,15 @@ jobs:
 
       - name: Check tutorial command drift
         working-directory: docs/site
-        run: npm run check:tutorial:render:dry-run
+        run: npm run check:tutorial:document-generation:dry-run
 
-      - name: Build registry-render under test
+      - name: Build registry-document-generation under test
         shell: bash
         run: |
           set -euo pipefail
-          cargo build --locked -p registry-render
+          cargo build --locked -p registry-document-generation
 
-      - name: Execute the Registry Render tutorial from a reader directory
+      - name: Execute the Registry Document Generation tutorial from a reader directory
         working-directory: docs/site
         shell: bash
         run: |
@@ -4699,7 +4699,7 @@ jobs:
           # built above stands in for it. The journey starts no container and
           # listens on loopback only.
           export PATH="$GITHUB_WORKSPACE/target/debug:$PATH"
-          npm run check:tutorial:render
+          npm run check:tutorial:document-generation
 
       - name: Compile cache report
         if: always()
@@ -4707,12 +4707,12 @@ jobs:
         with:
           index: ${{ strategy.job-index }}
 
-  scheduling-tutorial:
-    name: Registry Scheduling tutorial from source
+  booking-tutorial:
+    name: Registry Booking tutorial from source
     needs:
       - changes
       - rust-policy
-    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.scheduling_tutorial == 'true' }}
+    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.booking_tutorial == 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -4747,26 +4747,26 @@ jobs:
 
       - name: Check tutorial command drift
         working-directory: docs/site
-        run: npm run check:tutorial:scheduling:dry-run
+        run: npm run check:tutorial:booking:dry-run
 
-      - name: Build scheduling and schedulingctl under test
+      - name: Build booking and bookingctl under test
         shell: bash
         run: |
           set -euo pipefail
-          cargo build --locked -p registry-scheduling -p registry-schedulingctl --bins
+          cargo build --locked -p registry-booking -p registry-bookingctl --bins
 
-      - name: Execute the Registry Scheduling tutorial from a reader directory
+      - name: Execute the Registry Booking tutorial from a reader directory
         working-directory: docs/site
         shell: bash
         env:
-          SCHEDULING_BIN: ${{ github.workspace }}/target/debug/scheduling
-          SCHEDULINGCTL_BIN: ${{ github.workspace }}/target/debug/schedulingctl
+          BOOKING_BIN: ${{ github.workspace }}/target/debug/booking
+          BOOKINGCTL_BIN: ${{ github.workspace }}/target/debug/bookingctl
         run: |
           set -euo pipefail
           # The pages' own install step is skipped by the runner; the binaries
           # built above stand in for it. The journey starts no service and no
           # container.
-          npm run check:tutorial:scheduling
+          npm run check:tutorial:booking
 
       - name: Compile cache report
         if: always()
@@ -4871,10 +4871,10 @@ jobs:
           -p registry-documents -p registry-documentsctl
           -p registry-evidence -p registry-evidence-oid4vci -p registry-evidence-oid4vp -p registry-evidencectl
           -p registry-mcp
-          -p registry-messaging -p registry-messagingctl
-          -p registry-render
+          -p registry-notifications -p registry-notificationsctl
+          -p registry-document-generation
           -p registry-rstack
-          -p registry-scheduling -p registry-schedulingctl
+          -p registry-booking -p registry-bookingctl
           --features registry-breg/runtime,registry-discovery/server
           --bins
 
@@ -5001,18 +5001,18 @@ jobs:
           --expected products/platform/journeys/expected-failures-thunderid.yaml --strict
           --out "${RUNNER_TEMP}/journeys/own-provider-thunderid"
 
-      # The managed Scheduling task-authority journey reuses this leg's image
+      # The managed Booking task-authority journey reuses this leg's image
       # pull and binary builds: a strict ThunderID run whose rstack dev
-      # Scheduling runtime is bound to one live Casework task authority. The
+      # Booking runtime is bound to one live Casework task authority. The
       # product script fails unless the run proves all four outcomes and
       # leaves no container behind.
-      - name: Run the managed Scheduling task-authority journey
-        if: matrix.leg == 'own-provider-thunderid' && needs.changes.outputs.scheduling_managed_journey == 'true'
+      - name: Run the managed Booking task-authority journey
+        if: matrix.leg == 'own-provider-thunderid' && needs.changes.outputs.booking_managed_journey == 'true'
         run: >-
           uv run --no-project --with PyYAML==6.0.2
-          products/scheduling/scripts/run_managed_task_authority_journey.py
+          products/booking/scripts/run_managed_task_authority_journey.py
           --bin-dir "${GITHUB_WORKSPACE}/target/debug"
-          --out "${RUNNER_TEMP}/journeys/scheduling-managed"
+          --out "${RUNNER_TEMP}/journeys/booking-managed"
 
       - name: Run the rstack dev journey
         if: matrix.leg == 'rstack-dev'
@@ -5248,9 +5248,9 @@ jobs:
             crates/registry-evidence-client-node/package-lock.json
             crates/registry-breg-client-node/package-lock.json
             crates/registry-casework-client-node/package-lock.json
-            crates/registry-messaging-client-node/package-lock.json
-            crates/registry-scheduling-client-node/package-lock.json
-            crates/registry-render-client-node/package-lock.json
+            crates/registry-notifications-client-node/package-lock.json
+            crates/registry-booking-client-node/package-lock.json
+            crates/registry-document-generation-client-node/package-lock.json
             crates/registry-documents-client-node/package-lock.json
             crates/registry-stack-client-node/package-lock.json
 
@@ -5269,7 +5269,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          for client in registry-discovery-client-node registry-evidence-client-node registry-breg-client-node registry-casework-client-node registry-messaging-client-node registry-scheduling-client-node registry-render-client-node registry-documents-client-node; do
+          for client in registry-discovery-client-node registry-evidence-client-node registry-breg-client-node registry-casework-client-node registry-notifications-client-node registry-booking-client-node registry-document-generation-client-node registry-documents-client-node; do
             (
               cd "crates/${client}"
               npm ci
@@ -5293,7 +5293,7 @@ jobs:
         run: |
           set -euo pipefail
           # Each suite's bootstrap builds and imports its own locked extension.
-          for client in registry-discovery-client-py registry-evidence-client-py registry-breg-client-py registry-casework-client-py registry-messaging-client-py registry-scheduling-client-py registry-render-client-py; do
+          for client in registry-discovery-client-py registry-evidence-client-py registry-breg-client-py registry-casework-client-py registry-notifications-client-py registry-booking-client-py registry-document-generation-client-py; do
             (
               cd "crates/${client}"
               python3 -m unittest discover -s tests/python -v
@@ -5389,9 +5389,9 @@ jobs:
             crates/registry-evidence-client-node/package-lock.json
             crates/registry-breg-client-node/package-lock.json
             crates/registry-casework-client-node/package-lock.json
-            crates/registry-messaging-client-node/package-lock.json
-            crates/registry-scheduling-client-node/package-lock.json
-            crates/registry-render-client-node/package-lock.json
+            crates/registry-notifications-client-node/package-lock.json
+            crates/registry-booking-client-node/package-lock.json
+            crates/registry-document-generation-client-node/package-lock.json
             crates/registry-documents-client-node/package-lock.json
             crates/registry-stack-client-node/package-lock.json
 
@@ -5409,7 +5409,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          for client in discovery evidence breg casework messaging scheduling render documents; do
+          for client in discovery evidence breg casework notifications booking document-generation documents; do
             client_dir="${GITHUB_WORKSPACE}/crates/registry-${client}-client-node"
             (cd "${client_dir}" && npm ci)
             release/scripts/build-linux-node-client \
@@ -5417,21 +5417,21 @@ jobs:
               --target "${{ matrix.target }}" \
               --napi-platform "${{ matrix.napi_platform }}" \
               --zig-python "${RUNNER_TEMP}/maturin/bin/python"
-            if [[ "${client}" == breg || "${client}" == casework || "${client}" == messaging || "${client}" == scheduling || "${client}" == render || "${client}" == documents ]]; then
+            if [[ "${client}" == breg || "${client}" == casework || "${client}" == notifications || "${client}" == booking || "${client}" == document-generation || "${client}" == documents ]]; then
               class_name=BaseRegistryClient
               base_url=https://registry.invalid
               if [[ "${client}" == casework ]]; then
                 class_name=CaseworkClient
                 base_url=https://casework.invalid
-              elif [[ "${client}" == messaging ]]; then
-                class_name=MessagingClient
-                base_url=https://messaging.invalid
-              elif [[ "${client}" == scheduling ]]; then
-                class_name=SchedulingClient
-                base_url=https://scheduling.invalid
-              elif [[ "${client}" == render ]]; then
-                class_name=RenderClient
-                base_url=https://render.invalid
+              elif [[ "${client}" == notifications ]]; then
+                class_name=NotificationsClient
+                base_url=https://notifications.invalid
+              elif [[ "${client}" == booking ]]; then
+                class_name=BookingClient
+                base_url=https://booking.invalid
+              elif [[ "${client}" == document-generation ]]; then
+                class_name=DocumentGenerationClient
+                base_url=https://document-generation.invalid
               elif [[ "${client}" == documents ]]; then
                 class_name=DocumentsClient
                 base_url=https://documents.invalid
@@ -5449,7 +5449,7 @@ jobs:
           done
           client_dir="${GITHUB_WORKSPACE}/crates/registry-stack-client-node"
           platform_dir="${client_dir}/npm/${{ matrix.napi_platform }}"
-          for client in discovery evidence breg casework messaging scheduling render documents; do
+          for client in discovery evidence breg casework notifications booking document-generation documents; do
             cp "${GITHUB_WORKSPACE}/crates/registry-${client}-client-node/${client}-client.${{ matrix.napi_platform }}.node" \
               "${platform_dir}/"
           done
@@ -5704,8 +5704,8 @@ jobs:
           RSTACK_CASEWORKCTL_BIN: ${{ runner.temp }}/ci-binaries/caseworkctl
           RSTACK_DOCUMENTS_BIN: ${{ runner.temp }}/ci-binaries/documents
           RSTACK_DOCUMENTSCTL_BIN: ${{ runner.temp }}/ci-binaries/documentsctl
-          RSTACK_SCHEDULING_BIN: ${{ runner.temp }}/ci-binaries/scheduling
-          RSTACK_SCHEDULINGCTL_BIN: ${{ runner.temp }}/ci-binaries/schedulingctl
+          RSTACK_BOOKING_BIN: ${{ runner.temp }}/ci-binaries/booking
+          RSTACK_BOOKINGCTL_BIN: ${{ runner.temp }}/ci-binaries/bookingctl
           RSTACK_SESSION_BIN: ${{ runner.temp }}/ci-binaries/registry-session
         run: |
           set -euo pipefail
@@ -5835,8 +5835,8 @@ jobs:
           -p registry-discovery -p registry-discoveryctl -p registry-documents
           -p registry-documentsctl -p registry-evidence -p registry-evidence-oid4vci
           -p registry-evidence-oid4vp -p registry-evidencectl -p registry-mcp
-          -p registry-messaging -p registry-messagingctl -p registry-render
-          -p registry-rstack -p registry-scheduling -p registry-schedulingctl -p registry-session
+          -p registry-notifications -p registry-notificationsctl -p registry-document-generation
+          -p registry-rstack -p registry-booking -p registry-bookingctl -p registry-session
 
       - name: Build the TypeScript package and install Chromium
         working-directory: clients/typescript
@@ -5910,11 +5910,11 @@ jobs:
           cargo build --locked --profile ci --bins --features registry-breg/runtime \
             -p registry-rstack -p registry-session -p registry-breg -p registry-bregctl \
             -p registry-casework -p registry-caseworkctl \
-            -p registry-messaging -p registry-messagingctl \
+            -p registry-notifications -p registry-notificationsctl \
             -p registry-documents -p registry-documentsctl \
-            -p registry-scheduling -p registry-schedulingctl
+            -p registry-booking -p registry-bookingctl
           mkdir -p "${RUNNER_TEMP}/ci-binaries"
-          for binary in rstack registry-session breg bregctl casework caseworkctl messaging messagingctl documents documentsctl scheduling schedulingctl; do
+          for binary in rstack registry-session breg bregctl casework caseworkctl notifications notificationsctl documents documentsctl booking bookingctl; do
             install -s -m 0755 "target/ci/${binary}" "${RUNNER_TEMP}/ci-binaries/${binary}"
           done
           # A tar keeps the executable bits an artifact upload would drop.
@@ -6261,9 +6261,9 @@ jobs:
       - evidence-postgres
       - discovery-contracts
       - casework-postgres
-      - scheduling-contracts
-      - scheduling-postgres
-      - messaging-postgres
+      - booking-contracts
+      - booking-postgres
+      - notifications-postgres
       - documents-postgres
       - adapter-contracts
       - adapter-job-postgres
@@ -6272,7 +6272,7 @@ jobs:
       - adapter-native-payment
       - adapter-openbao
       - session-gateway
-      - messaging-smtp
+      - notifications-smtp
       - breg-contracts
       - breg-postgres-18
       - identifiers
@@ -6281,10 +6281,10 @@ jobs:
       - evidence-tutorials
       - breg-tutorial
       - casework-tutorial
-      - messaging-tutorial
+      - notifications-tutorial
       - documents-tutorial
-      - render-tutorial
-      - scheduling-tutorial
+      - document-generation-tutorial
+      - booking-tutorial
       - breg-evidence-composition
       - journey-binaries
       - client-bindings
@@ -6352,11 +6352,11 @@ jobs:
       - breg-postgres-18
       - identifiers
       - casework-postgres
-      - scheduling-postgres
-      - scheduling-contracts
-      - messaging-postgres
-      - messaging-contracts
-      - messaging-smtp
+      - booking-postgres
+      - booking-contracts
+      - notifications-postgres
+      - notifications-contracts
+      - notifications-smtp
       - documents-contracts
       - documents-postgres
       - adapter-contracts
@@ -6375,10 +6375,10 @@ jobs:
       - breg-tutorial
       - casework-tutorial
       - casework-development
-      - messaging-tutorial
+      - notifications-tutorial
       - documents-tutorial
-      - render-tutorial
-      - scheduling-tutorial
+      - document-generation-tutorial
+      - booking-tutorial
       - breg-evidence-composition
       - journey-binaries
       - acceptance-journeys
@@ -6438,10 +6438,10 @@ jobs:
               "client-bindings": "client_bindings",
               "breg-postgres-18": "breg_postgres_18",
               "casework-postgres": "casework_postgres",
-              "scheduling-contracts": "scheduling_contracts",
-              "scheduling-postgres": "scheduling_postgres",
-              "messaging-contracts": "messaging_contracts",
-              "messaging-postgres": "messaging_postgres",
+              "booking-contracts": "booking_contracts",
+              "booking-postgres": "booking_postgres",
+              "notifications-contracts": "notifications_contracts",
+              "notifications-postgres": "notifications_postgres",
               "documents-postgres": "documents_postgres",
               "evidence-doctor": "evidence_doctor",
               "adapter-contracts": "adapter_contracts",

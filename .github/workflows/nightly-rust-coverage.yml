@@ -248,11 +248,11 @@ jobs:
                 -p registry-caseworkctl \
                 -p registry-evidencectl \
                 -p registry-evidence \
-                -p registry-messagingctl \
-                -p registry-schedulingctl \
+                -p registry-notificationsctl \
+                -p registry-bookingctl \
                 -p registry-documentsctl \
                 -p registry-adapterctl \
-                -p registry-render \
+                -p registry-document-generation \
                 -p registry-discoveryctl
             )
           fi

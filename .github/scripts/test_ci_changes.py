@@ -57,13 +57,13 @@ from ci_changes import (
     CASEWORK_PACKAGES,
     DOCUMENTS_PACKAGES,
     ADAPTER_PACKAGES,
-    MESSAGING_PACKAGES,
-    MESSAGING_TUTORIAL_INPUTS,
+    NOTIFICATIONS_PACKAGES,
+    NOTIFICATIONS_TUTORIAL_INPUTS,
     NATIVE_BINDING_PACKAGES,
     PROVISION_JOURNEY_INPUTS,
     PROVISION_JOURNEY_PACKAGES,
-    RENDER_TUTORIAL_INPUTS,
-    SCHEDULING_TUTORIAL_INPUTS,
+    DOCUMENT_GENERATION_TUTORIAL_INPUTS,
+    BOOKING_TUTORIAL_INPUTS,
     STACK_CLIENT_PACKAGES,
     CONFIG_CHECK_PACKAGES,
     CONFIG_CONFORMANCE_INPUTS,
@@ -433,6 +433,19 @@ def replayed_tutorial_pages(toolset: str) -> list[str]:
             if declaration.get("toolset") == toolset and "skip" not in declaration:
                 slugs.append(page.relative_to(docs).with_suffix("").as_posix())
     return slugs
+
+
+class ProductNamesTest(unittest.TestCase):
+    def test_renamed_crates_have_one_ci_shard_and_select_their_runtime_tools(self):
+        for product, binaries in (("booking", {"booking", "bookingctl"}),
+                                  ("notifications", {"notifications", "notificationsctl"}),
+                                  ("document-generation", set())):
+            with self.subTest(product=product):
+                self.assertIn(f"registry-{product}", SHARDS[product])
+                self.assertIn(f"registry-{product}-client-py", SHARDS[product])
+                self.assertIn(f"registry-{product}-client-node", SHARDS[product])
+                self.assertTrue(binaries <= set(CI_BINARIES))
+        self.assertFalse(set(SHARDS) & {"scheduling", "messaging", "render"})
 
 
 class CiRetirementTest(unittest.TestCase):
@@ -859,7 +872,7 @@ class RustGateInventoryTest(unittest.TestCase):
             self.assert_inventory(self.workflow)
 
     def test_rstack_host_build_requires_every_host(self) -> None:
-        packages = self.dev_host_packages - {"registry-render"}
+        packages = self.dev_host_packages - {"registry-document-generation"}
         self.step("build")["run"] = "cargo build --locked --bins " + " ".join(
             f"-p {package}" for package in sorted(packages)
         )
@@ -1097,8 +1110,8 @@ class CiChangesTest(unittest.TestCase):
             "adapter-native-payment",
             "breg-tutorial",
             "casework-tutorial",
-            "scheduling-contracts",
-            "messaging-contracts",
+            "booking-contracts",
+            "notifications-contracts",
             "adapter-live-postgres",
         }
         direct = {
@@ -1127,12 +1140,12 @@ class CiChangesTest(unittest.TestCase):
     ) -> None:
         selectors = {
             "evidence-doctor": "needs.changes.outputs.evidence_doctor == 'true'",
-            "scheduling-postgres": (
-                "needs.changes.outputs.scheduling_postgres == 'true'"
+            "booking-postgres": (
+                "needs.changes.outputs.booking_postgres == 'true'"
             ),
             "platform-hygiene": "needs.changes.outputs.platform_hygiene == 'true'",
-            "messaging-postgres": (
-                "needs.changes.outputs.messaging_postgres == 'true'"
+            "notifications-postgres": (
+                "needs.changes.outputs.notifications_postgres == 'true'"
             ),
             "session-gateway": "needs.changes.outputs.session_gateway == 'true'",
             "documents-contracts": (
@@ -1150,8 +1163,8 @@ class CiChangesTest(unittest.TestCase):
             "evidence-postgres": (
                 "needs.changes.outputs.evidence_postgres == 'true'"
             ),
-            "messaging-smtp": (
-                "needs.changes.outputs.messaging_postgres == 'true'"
+            "notifications-smtp": (
+                "needs.changes.outputs.notifications_postgres == 'true'"
             ),
             "platform-fuzz": "needs.changes.outputs.platform_assurance == 'true'",
             "evidence-fuzz": "needs.changes.outputs.evidence_assurance == 'true'",
@@ -1165,15 +1178,15 @@ class CiChangesTest(unittest.TestCase):
                 "needs.changes.outputs.release_source_proof == 'true'"
             ),
             "tutorial-runner": "needs.changes.outputs.tutorial_runner == 'true'",
-            "messaging-tutorial": (
-                "needs.changes.outputs.messaging_tutorial == 'true'"
+            "notifications-tutorial": (
+                "needs.changes.outputs.notifications_tutorial == 'true'"
             ),
             "documents-tutorial": (
                 "needs.changes.outputs.documents_tutorial == 'true'"
             ),
-            "render-tutorial": "needs.changes.outputs.render_tutorial == 'true'",
-            "scheduling-tutorial": (
-                "needs.changes.outputs.scheduling_tutorial == 'true'"
+            "document-generation-tutorial": "needs.changes.outputs.document_generation_tutorial == 'true'",
+            "booking-tutorial": (
+                "needs.changes.outputs.booking_tutorial == 'true'"
             ),
             "breg-evidence-composition": (
                 "needs.changes.outputs.breg_evidence_composition == 'true'"
@@ -1217,8 +1230,8 @@ class CiChangesTest(unittest.TestCase):
                 "casework-postgres",
                 "documents-postgres",
                 "evidence-postgres",
-                "messaging-postgres",
-                "scheduling-postgres",
+                "notifications-postgres",
+                "booking-postgres",
             },
             relaxed,
         )
@@ -1235,10 +1248,10 @@ class CiChangesTest(unittest.TestCase):
                 self.assertEqual(f'bash {script} "$POSTGRES_CONTAINER_ID"', step["run"])
         # Every database suite depends on the script, so a change runs them all.
         self.assertTrue(classify(self.workspace, (script,))["breg_contracts"])
-        self.assertTrue(classify(self.workspace, (script,))["scheduling_postgres"])
+        self.assertTrue(classify(self.workspace, (script,))["booking_postgres"])
 
     def test_postgres_checkpoints_cover_the_standalone_contracts(self) -> None:
-        for product in ("scheduling", "messaging", "documents"):
+        for product in ("booking", "notifications", "documents"):
             with self.subTest(product=product):
                 scripts = Path("products") / product / "scripts"
                 checkpoint = (scripts / "check-checkpoint.sh").read_text()
@@ -1247,10 +1260,10 @@ class CiChangesTest(unittest.TestCase):
                 self.assertNotIn("if", step)
                 self.assertIn(f"python3 {scripts}/validate_contracts.py", checkpoint)
                 self.assertIn(f"python3 -m unittest discover -s {scripts} -p 'test_*.py'", checkpoint)
-                if product == "scheduling":
+                if product == "booking":
                     self.assertIn(f"{scripts}/check-schemas.sh", checkpoint)
-        messaging = {step["name"]: step for step in self.workflow_jobs["messaging-contracts"]["steps"]}
-        self.assertNotIn("if", messaging["Enforce Messaging vendor neutrality"])
+        notifications = {step["name"]: step for step in self.workflow_jobs["notifications-contracts"]["steps"]}
+        self.assertNotIn("if", notifications["Enforce Notifications vendor neutrality"])
 
     def test_configuration_checks_are_split_and_each_half_is_required(self) -> None:
         verdict = self.workflow_jobs["ci-result"]["steps"][0]["run"]
@@ -1341,7 +1354,7 @@ class CiChangesTest(unittest.TestCase):
             )
 
     def test_long_contract_checks_run_beside_their_postgres_suites(self) -> None:
-        for product in ("scheduling", "messaging"):
+        for product in ("booking", "notifications"):
             with self.subTest(product=product):
                 selector = f"needs.changes.outputs.{product}_contracts"
                 contracts = self.workflow_jobs[f"{product}-contracts"]
@@ -1372,7 +1385,7 @@ class CiChangesTest(unittest.TestCase):
     def test_changed_contract_entry_points_run_even_with_postgres(self) -> None:
         self.assertTrue(classify(self.workspace, (), full_sweep=True)["standalone_contracts"])
         self.assertFalse(classify(self.workspace, ("products/adapter/scripts/check-contracts.sh",))["standalone_contracts"])
-        for product in ("scheduling", "messaging", "documents"):
+        for product in ("booking", "notifications", "documents"):
             ordinary = classify(self.workspace, (f"crates/registry-{product}/src/lib.rs",))
             self.assertFalse(ordinary["standalone_contracts"])
             for script in ("check-contracts.sh", "check-checkpoint.sh"):
@@ -1387,7 +1400,7 @@ class CiChangesTest(unittest.TestCase):
             with self.subTest(script=script):
                 out = classify(self.workspace, (f".github/scripts/{script}",))
                 self.assertTrue(out["standalone_contracts"])
-                for product in ("scheduling", "messaging", "documents"):
+                for product in ("booking", "notifications", "documents"):
                     self.assertTrue(out[f"{product}_contracts"])
                     self.assertFalse(out[f"{product}_postgres"])
 
@@ -1433,7 +1446,7 @@ class CiChangesTest(unittest.TestCase):
             self.workflow_jobs["casework-tutorial"]["if"],
         )
 
-    def test_ci_scheduling_graph_retains_every_job_and_aggregate_dependency(
+    def test_ci_booking_graph_retains_every_job_and_aggregate_dependency(
         self,
     ) -> None:
         expected_jobs = {
@@ -1460,11 +1473,11 @@ class CiChangesTest(unittest.TestCase):
             "config-schemas",
             "rust-result",
             "casework-postgres",
-            "scheduling-contracts",
-            "scheduling-postgres",
-            "messaging-contracts",
-            "messaging-postgres",
-            "messaging-smtp",
+            "booking-contracts",
+            "booking-postgres",
+            "notifications-contracts",
+            "notifications-postgres",
+            "notifications-smtp",
             "documents-contracts",
             "documents-postgres",
             "adapter-contracts",
@@ -1483,10 +1496,10 @@ class CiChangesTest(unittest.TestCase):
             "breg-tutorial",
             "casework-tutorial",
             "casework-development",
-            "messaging-tutorial",
+            "notifications-tutorial",
             "documents-tutorial",
-            "render-tutorial",
-            "scheduling-tutorial",
+            "document-generation-tutorial",
+            "booking-tutorial",
             "breg-evidence-composition",
             "journey-binaries",
             "acceptance-journeys",
@@ -1523,11 +1536,11 @@ class CiChangesTest(unittest.TestCase):
                 "breg-postgres-18",
                 "identifiers",
                 "casework-postgres",
-                "scheduling-postgres",
-                "scheduling-contracts",
-                "messaging-postgres",
-                "messaging-contracts",
-                "messaging-smtp",
+                "booking-postgres",
+                "booking-contracts",
+                "notifications-postgres",
+                "notifications-contracts",
+                "notifications-smtp",
                 "documents-contracts",
                 "documents-postgres",
                 "adapter-contracts",
@@ -1562,11 +1575,11 @@ class CiChangesTest(unittest.TestCase):
                 "breg-postgres-18",
                 "identifiers",
                 "casework-postgres",
-                "scheduling-postgres",
-                "scheduling-contracts",
-                "messaging-postgres",
-                "messaging-contracts",
-                "messaging-smtp",
+                "booking-postgres",
+                "booking-contracts",
+                "notifications-postgres",
+                "notifications-contracts",
+                "notifications-smtp",
                 "documents-contracts",
                 "documents-postgres",
                 "adapter-contracts",
@@ -1585,10 +1598,10 @@ class CiChangesTest(unittest.TestCase):
                 "breg-tutorial",
                 "casework-tutorial",
                 "casework-development",
-                "messaging-tutorial",
+                "notifications-tutorial",
                 "documents-tutorial",
-                "render-tutorial",
-                "scheduling-tutorial",
+                "document-generation-tutorial",
+                "booking-tutorial",
                 "breg-evidence-composition",
                 "journey-binaries",
                 "acceptance-journeys",
@@ -1641,10 +1654,10 @@ class CiChangesTest(unittest.TestCase):
             "evidence-tutorials",
             "breg-tutorial",
             "casework-tutorial",
-            "messaging-tutorial",
+            "notifications-tutorial",
             "documents-tutorial",
-            "render-tutorial",
-            "scheduling-tutorial",
+            "document-generation-tutorial",
+            "booking-tutorial",
             "breg-evidence-composition",
             "acceptance-journeys",
             "evidence-anchors",
@@ -1790,21 +1803,21 @@ class CiChangesTest(unittest.TestCase):
             "crates/registry-breg-mcp/src/config.rs",
             "crates/registry-breg-review/src/config.rs",
             "crates/registry-platform-config/src/blocks.rs",
-            "crates/registry-messaging/src/config.rs",
-            "products/messaging/generated/runtime/runtime.schema.json",
+            "crates/registry-notifications/src/config.rs",
+            "products/notifications/generated/runtime/runtime.schema.json",
             "crates/registry-breg/src/runtime_config.rs",
-            "crates/registry-render/src/manifest.rs",
+            "crates/registry-document-generation/src/manifest.rs",
             "crates/registry-discovery/src/startup.rs",
             "crates/registry-evidence/src/config.rs",
             "crates/registry-casework/src/config.rs",
-            "crates/registry-scheduling/src/config.rs",
+            "crates/registry-booking/src/config.rs",
             "products/platform/generated/runtime-config-blocks.schema.json",
             "products/platform/scripts/check-config-conformance.py",
             "products/breg/generated/runtime/runtime.schema.json",
             "products/breg/generated/mcp-runtime/mcp-runtime.schema.json",
             "products/breg/generated/review-runtime/review-runtime.schema.json",
             "products/casework/generated/runtime/runtime.schema.json",
-            "products/scheduling/generated/runtime/runtime.schema.json",
+            "products/booking/generated/runtime/runtime.schema.json",
         ):
             with self.subTest(path=path):
                 self.assertTrue(
@@ -1829,11 +1842,11 @@ class CiChangesTest(unittest.TestCase):
             "products/platform/scripts/test_check_api_conventions.py",
             # A schema nobody registered yet must reach the lint, which
             # refuses it until it is registered or declared out of scope.
-            "products/render/generated/bundle/bundle.schema.json",
+            "products/document-generation/generated/bundle/bundle.schema.json",
             "products/casework/contracts/cli/NewReport.schema.json",
             "products/evidence/contracts/new.schema.yaml",
             "products/discovery/schemas/new.schema.json",
-            "crates/registry-render/schemas/new.schema.json",
+            "crates/registry-document-generation/schemas/new.schema.json",
             # Reader crates outside the runtime conformance rows.
             "crates/registry-bregctl/src/lib.rs",
             "crates/registry-manifest-cli/src/main.rs",
@@ -1969,8 +1982,8 @@ class CiChangesTest(unittest.TestCase):
             for target in package["targets"]
             if "bin" in target["kind"]
         }
-        self.assertIn("messagingctl", programs)
-        self.assertIn("registry-render", programs)
+        self.assertIn("notificationsctl", programs)
+        self.assertIn("registry-document-generation", programs)
         self.assertLessEqual(programs, set(binaries))
         flow_checks = {pkg["name"] for pkg in self.flow_packages}
         self.assertEqual(
@@ -2058,8 +2071,8 @@ class CiChangesTest(unittest.TestCase):
             "breg-contracts": "breg_contracts",
             "client-bindings": "client_bindings",
             "casework-postgres": "casework_postgres",
-            "scheduling-postgres": "scheduling_postgres",
-            "messaging-postgres": "messaging_postgres",
+            "booking-postgres": "booking_postgres",
+            "notifications-postgres": "notifications_postgres",
             "documents-postgres": "documents_postgres",
             "evidence-doctor": "evidence_doctor",
             "adapter-contracts": "adapter_contracts",
@@ -2442,7 +2455,7 @@ class CiChangesTest(unittest.TestCase):
         for path in (
             "crates/registry-evidence/examples/problem-catalog.rs",
             "crates/registry-evidence/src/problem.rs",
-            "crates/registry-scheduling-core/examples/problem-catalog.rs",
+            "crates/registry-booking-core/examples/problem-catalog.rs",
             "crates/registry-breg/src/schema.rs",
             "crates/registry-manifest-core/src/lib.rs",
         ):
@@ -2485,40 +2498,40 @@ class CiChangesTest(unittest.TestCase):
         self.assertIn("registry-casework-client-py", python["rust_packages"])
         self.assertTrue(python["casework_postgres"])
 
-    def test_messaging_product_and_core_select_the_checkpoint_crates(self) -> None:
-        product = classify(self.workspace, ("products/messaging/README.md",))
-        self.assertLessEqual(set(MESSAGING_PACKAGES), set(product["rust_packages"]))
+    def test_notifications_product_and_core_select_the_checkpoint_crates(self) -> None:
+        product = classify(self.workspace, ("products/notifications/README.md",))
+        self.assertLessEqual(set(NOTIFICATIONS_PACKAGES), set(product["rust_packages"]))
         selected = {row["name"] for row in rust_shards(product)}
-        self.assertIn("messaging", selected)
-        self.assertTrue(product["messaging_contracts"])
-        self.assertTrue(product["messaging_postgres"])
-        core = classify(self.workspace, ("crates/registry-messaging-core/src/access.rs",))
-        self.assertLessEqual(set(MESSAGING_PACKAGES), set(core["rust_packages"]))
-        self.assertTrue(core["messaging_contracts"])
-        self.assertTrue(core["messaging_postgres"])
-        unrelated = classify(self.workspace, ("crates/registry-scheduling/src/lib.rs",))
-        self.assertFalse(unrelated["messaging_contracts"])
-        self.assertFalse(unrelated["messaging_postgres"])
+        self.assertIn("notifications", selected)
+        self.assertTrue(product["notifications_contracts"])
+        self.assertTrue(product["notifications_postgres"])
+        core = classify(self.workspace, ("crates/registry-notifications-core/src/access.rs",))
+        self.assertLessEqual(set(NOTIFICATIONS_PACKAGES), set(core["rust_packages"]))
+        self.assertTrue(core["notifications_contracts"])
+        self.assertTrue(core["notifications_postgres"])
+        unrelated = classify(self.workspace, ("crates/registry-booking/src/lib.rs",))
+        self.assertFalse(unrelated["notifications_contracts"])
+        self.assertFalse(unrelated["notifications_postgres"])
 
-    def test_rstack_dev_change_runs_the_native_messaging_role_check(self) -> None:
+    def test_rstack_dev_change_runs_the_native_notifications_role_check(self) -> None:
         # The check is an ignored registry-rstack-dev test that needs the
-        # messagingctl the Messaging PostgreSQL job already builds. messagingctl
+        # notificationsctl the Notifications PostgreSQL job already builds. notificationsctl
         # links registry-rstack-dev, so a change on either side selects that job.
         for path in (
             "crates/registry-rstack-dev/src/dev_facts.rs",
-            "products/messaging/scripts/check-role-assignment.sh",
+            "products/notifications/scripts/check-role-assignment.sh",
         ):
             with self.subTest(path=path):
                 outputs = classify(self.workspace, (path,), pull_request=True)
-                self.assertTrue(outputs["messaging_postgres"])
+                self.assertTrue(outputs["notifications_postgres"])
         unrelated = classify(
-            self.workspace, ("crates/registry-scheduling/src/lib.rs",), pull_request=True
+            self.workspace, ("crates/registry-booking/src/lib.rs",), pull_request=True
         )
-        self.assertFalse(unrelated["messaging_postgres"])
+        self.assertFalse(unrelated["notifications_postgres"])
 
-    def test_messaging_role_check_runs_on_the_built_messagingctl(self) -> None:
-        script = "products/messaging/scripts/check-role-assignment.sh"
-        steps = self.workflow_jobs["messaging-postgres"]["steps"]
+    def test_notifications_role_check_runs_on_the_built_notificationsctl(self) -> None:
+        script = "products/notifications/scripts/check-role-assignment.sh"
+        steps = self.workflow_jobs["notifications-postgres"]["steps"]
         runs = [str(step.get("run", "")) for step in steps]
         carriers = [index for index, run in enumerate(runs) if script in run]
         self.assertEqual(1, len(carriers))
@@ -2527,21 +2540,21 @@ class CiChangesTest(unittest.TestCase):
         self.assertNotIn("if", step)
         self.assertNotIn("continue-on-error", step)
         self.assertEqual(
-            "${{ github.workspace }}/target/debug/messagingctl",
-            step["env"]["MESSAGINGCTL_BIN"],
+            "${{ github.workspace }}/target/debug/notificationsctl",
+            step["env"]["NOTIFICATIONSCTL_BIN"],
         )
         builds = [
             index
             for index, run in enumerate(runs)
-            if run.startswith("cargo build") and "-p registry-messagingctl" in run
+            if run.startswith("cargo build") and "-p registry-notificationsctl" in run
         ]
         self.assertTrue(builds and builds[0] < carriers[0])
-        self_test = "products/messaging/scripts/test-check-role-assignment.sh"
+        self_test = "products/notifications/scripts/test-check-role-assignment.sh"
         self.assertIn(
             self_test,
             [
                 str(step.get("run", ""))
-                for step in self.workflow_jobs["messaging-contracts"]["steps"]
+                for step in self.workflow_jobs["notifications-contracts"]["steps"]
             ],
         )
 
@@ -2559,10 +2572,10 @@ class CiChangesTest(unittest.TestCase):
                 )
                 self.assertTrue(outputs["documents_contracts"])
                 self.assertTrue(outputs["documents_postgres"])
-                self.assertFalse(outputs["messaging_postgres"])
+                self.assertFalse(outputs["notifications_postgres"])
         product = classify(self.workspace, ("products/documents/README.md",))
         self.assertLessEqual(set(DOCUMENTS_PACKAGES), set(product["rust_packages"]))
-        unrelated = classify(self.workspace, ("crates/registry-messaging/src/lib.rs",))
+        unrelated = classify(self.workspace, ("crates/registry-notifications/src/lib.rs",))
         self.assertFalse(unrelated["documents_contracts"])
         self.assertFalse(unrelated["documents_postgres"])
 
@@ -2863,14 +2876,14 @@ class CiChangesTest(unittest.TestCase):
                 self.assertFalse(outputs["documents_postgres"])
         for path in (
             "crates/registry-evidencectl/src/main.rs",
-            "crates/registry-messaging/src/lib.rs",
+            "crates/registry-notifications/src/lib.rs",
         ):
             with self.subTest(path=path):
                 self.assertFalse(classify(self.workspace, (path,))["evidence_postgres"])
 
-    def test_registry_render_selects_the_document_store_postgres_journey(self) -> None:
-        """The journey suite drives the real registry-render binary."""
-        outputs = classify(self.workspace, ("crates/registry-render/src/main.rs",))
+    def test_registry_document_generation_selects_the_document_store_postgres_journey(self) -> None:
+        """The journey suite drives the real registry-document-generation binary."""
+        outputs = classify(self.workspace, ("crates/registry-document-generation/src/main.rs",))
         self.assertTrue(outputs["documents_postgres"])
         self.assertFalse(outputs["documents_contracts"])
 
@@ -3004,7 +3017,7 @@ class CiChangesTest(unittest.TestCase):
                     )
                     self.assertTrue(outputs["session_gateway"])
         for path in (
-            "crates/registry-messaging/src/lib.rs",
+            "crates/registry-notifications/src/lib.rs",
             "clients/typescript/README.md",
             "README.md",
         ):
@@ -3247,8 +3260,8 @@ class CiChangesTest(unittest.TestCase):
             "crates/registry-casework-client-py/src/lib.rs",
             "crates/registry-discovery-client-py/src/lib.rs",
             "crates/registry-evidence-client-py/src/lib.rs",
-            "crates/registry-messaging-client-py/src/lib.rs",
-            "crates/registry-scheduling-client-py/src/lib.rs",
+            "crates/registry-notifications-client-py/src/lib.rs",
+            "crates/registry-booking-client-py/src/lib.rs",
         ):
             with self.subTest(path=path):
                 self.assertTrue(
@@ -3275,7 +3288,7 @@ class CiChangesTest(unittest.TestCase):
             for output in re.findall(r"needs\.changes\.outputs\.(\w+)", self.workflow_jobs[name]["if"])
         ]
         self.assertCountEqual(TUTORIAL_RUNNER_CONSUMERS, selectors)
-        for path in ("products/messaging/README.md", "crates/registry-render/src/lib.rs",
+        for path in ("products/notifications/README.md", "crates/registry-document-generation/src/lib.rs",
                      "docs/site/scripts/tutorial-runner/page.mjs", "README.md", "Cargo.toml"):
             for pull_request in (True, False):
                 outputs = classify(self.workspace, (path,), pull_request=pull_request)
@@ -3393,12 +3406,12 @@ class CiChangesTest(unittest.TestCase):
     ) -> None:
         workflow = Path(".github/workflows/ci.yml").read_text()
         casework_job = workflow.split("\n  casework-postgres:\n", 1)[1].split(
-            "\n  scheduling-contracts:\n", 1
+            "\n  booking-contracts:\n", 1
         )[0]
         cases = (
             (
                 "task_grants::native_exchange_tests::"
-                "approved_casework_tasks_reach_evidence_breg_and_scheduling_through_stock_thunderid",
+                "approved_casework_tasks_reach_evidence_breg_and_booking_through_stock_thunderid",
                 "casework-task-approval.log",
             ),
         )
@@ -3435,7 +3448,7 @@ class CiChangesTest(unittest.TestCase):
             "\n  breg-postgres-18:\n", 1
         )[0]
         casework_job = workflow.split("\n  casework-postgres:\n", 1)[1].split(
-            "\n  scheduling-contracts:\n", 1
+            "\n  booking-contracts:\n", 1
         )[0]
         self.assertIn(
             "if: matrix.lane == 'contracts-journeys'\n"
@@ -3615,12 +3628,12 @@ class CiChangesTest(unittest.TestCase):
         )
         self.assertLessEqual(provision_test_variables(), set(env))
 
-    def test_source_client_tutorial_includes_messaging_before_release_admission(self) -> None:
+    def test_source_client_tutorial_includes_notifications_before_release_admission(self) -> None:
         script = next(
             step["run"] for step in self.workflow_jobs["evidence-tutorials"]["steps"]
             if step.get("name") == "Assemble the client package the application tutorial imports"
         )
-        self.assertIn("--include-messaging", script)
+        self.assertIn("--include-notifications", script)
         self.assertIn("--python-profile ci", script)
 
     def test_shared_activation_selects_every_database_consumer_on_pull_requests(self) -> None:
@@ -3632,11 +3645,11 @@ class CiChangesTest(unittest.TestCase):
         for package in (
             "registry-platform-activation",
             "registry-casework",
-            "registry-scheduling",
-            "registry-messaging",
+            "registry-booking",
+            "registry-notifications",
         ):
             self.assertIn(package, outputs["rust_packages"])
-        for lane in ("casework_postgres", "scheduling_postgres", "messaging_postgres"):
+        for lane in ("casework_postgres", "booking_postgres", "notifications_postgres"):
             self.assertTrue(outputs[lane], lane)
 
     def test_breg_tutorial_inputs_cover_every_replayed_tutorial(self) -> None:
@@ -3804,7 +3817,7 @@ class CiChangesTest(unittest.TestCase):
             "Install docs dependencies",
             "Verify the combined licensing development run with its own PostgreSQL in Docker",
             "Verify that Evidence runs alone with no database and no Docker",
-            "Verify that Messaging runs alone with Mailpit and a mock gateway",
+            "Verify that Notifications runs alone with Mailpit and a mock gateway",
             "Execute the Registry Casework tutorials from a reader directory",
         }, managed)
         self.assertEqual({None} | {f"matrix.database == '{name}'" for name in ("native", "managed")},
@@ -3813,7 +3826,7 @@ class CiChangesTest(unittest.TestCase):
         build = next(step for step in self.workflow_jobs["journey-binaries"]["steps"]
                      if step.get("name") == "Build the journey binaries")
         for package in ("casework", "caseworkctl", "breg", "bregctl", "rstack", "evidence", "evidencectl",
-                        "messaging", "messagingctl"):
+                        "notifications", "notificationsctl"):
             self.assertIn(f" -p registry-{package} ", folded_command(build))
         self.assertIn("registry-breg/runtime", folded_command(build))
 
@@ -3933,15 +3946,15 @@ class CiChangesTest(unittest.TestCase):
                 "casework_tutorial"
             ]
         )
-        # The job also runs Evidence alone and Messaging alone under
+        # The job also runs Evidence alone and Notifications alone under
         # `rstack dev`, so their runtimes, tools and example projects reach it.
         for path in (
             "crates/registry-evidence/src/main.rs",
             "crates/registry-evidencectl/src/main.rs",
-            "crates/registry-messaging/src/lib.rs",
-            "crates/registry-messagingctl/src/main.rs",
+            "crates/registry-notifications/src/lib.rs",
+            "crates/registry-notificationsctl/src/main.rs",
             "products/evidence/examples/standalone/dev.yaml",
-            "products/messaging/examples/starter/dev.yaml",
+            "products/notifications/examples/starter/dev.yaml",
         ):
             with self.subTest(path=path):
                 self.assertTrue(classify(self.workspace, (path,))["casework_tutorial"])
@@ -3955,21 +3968,21 @@ class CiChangesTest(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertFalse(classify(self.workspace, (path,))["casework_tutorial"])
 
-    def test_messaging_tutorial_inputs_cover_every_registered_tutorial(self) -> None:
+    def test_notifications_tutorial_inputs_cover_every_registered_tutorial(self) -> None:
         # The gate's registry is the source of truth for which tutorials it
         # replays. A tutorial missing here would not trigger the job that
         # replays it, so it could break without any pull request noticing.
         gate = (
             Path(__file__).resolve().parents[2]
-            / "docs/site/scripts/check-messaging-tutorial.sh"
+            / "docs/site/scripts/check-notifications-tutorial.sh"
         )
         registry = re.search(
-            r"^MESSAGING_TUTORIALS=\((.*?)^\)",
+            r"^NOTIFICATIONS_TUTORIALS=\((.*?)^\)",
             gate.read_text(),
             re.DOTALL | re.MULTILINE,
         )
         if registry is None:
-            self.fail("the gate must declare MESSAGING_TUTORIALS")
+            self.fail("the gate must declare NOTIFICATIONS_TUTORIALS")
         slugs = registry.group(1).split()
         self.assertTrue(slugs, "the gate must register at least one tutorial")
         for slug in slugs:
@@ -3978,48 +3991,48 @@ class CiChangesTest(unittest.TestCase):
                 self.assertTrue(
                     any(
                         fnmatch.fnmatchcase(page, pattern)
-                        for pattern in MESSAGING_TUTORIAL_INPUTS
+                        for pattern in NOTIFICATIONS_TUTORIAL_INPUTS
                     )
                 )
 
-    def test_messaging_tutorial_routing(self) -> None:
+    def test_notifications_tutorial_routing(self) -> None:
         infrastructure = (
-            "docs/site/scripts/check-messaging-tutorial.sh",
-            "docs/site/scripts/check-messaging-tutorial.test.mjs",
-            "docs/site/src/content/docs/tutorials/first-messaging.mdx",
+            "docs/site/scripts/check-notifications-tutorial.sh",
+            "docs/site/scripts/check-notifications-tutorial.test.mjs",
+            "docs/site/src/content/docs/tutorials/first-notifications.mdx",
             "docs/site/package.json",
         )
         for path in infrastructure:
             with self.subTest(path=path):
-                self.assertTrue(classify(self.workspace, (path,))["messaging_tutorial"])
-        # The replay builds Messaging and its CLI, and starts the service
+                self.assertTrue(classify(self.workspace, (path,))["notifications_tutorial"])
+        # The replay builds Notifications and its CLI, and starts the service
         # with the shared development runner.
         for path in (
-            "crates/registry-messaging/src/runtime.rs",
-            "crates/registry-rstack-dev/src/messaging.rs",
-            "crates/registry-messagingctl/src/lib.rs",
-            "crates/registry-messagingctl/src/starter.rs",
+            "crates/registry-notifications/src/runtime.rs",
+            "crates/registry-rstack-dev/src/notifications.rs",
+            "crates/registry-notificationsctl/src/lib.rs",
+            "crates/registry-notificationsctl/src/starter.rs",
         ):
             with self.subTest(path=path):
-                self.assertTrue(classify(self.workspace, (path,))["messaging_tutorial"])
+                self.assertTrue(classify(self.workspace, (path,))["notifications_tutorial"])
         # The source-neutral core is linked by the runtime, so a change to it
         # reaches the replay through reverse dependencies.
         self.assertTrue(
-            classify(self.workspace, ("crates/registry-messaging-core/src/lib.rs",))[
-                "messaging_tutorial"
+            classify(self.workspace, ("crates/registry-notifications-core/src/lib.rs",))[
+                "notifications_tutorial"
             ]
         )
         # Pages that share the tutorials directory and reach none of the
-        # Registry Messaging replay.
+        # Registry Notifications replay.
         for path in (
             "docs/site/src/content/docs/tutorials/first-casework.mdx",
             "docs/site/scripts/check-casework-tutorial.sh",
         ):
             with self.subTest(path=path):
-                self.assertFalse(classify(self.workspace, (path,))["messaging_tutorial"])
+                self.assertFalse(classify(self.workspace, (path,))["notifications_tutorial"])
 
-    def test_render_tutorial_inputs_cover_the_replayed_tutorial(self) -> None:
-        # The Render page runs under the runner's `none` toolset from the
+    def test_document_generation_tutorial_inputs_cover_the_replayed_tutorial(self) -> None:
+        # The Document Generation page runs under the runner's `none` toolset from the
         # package.json script, so the script is the registry of what it
         # replays.
         package = json.loads(
@@ -4027,7 +4040,7 @@ class CiChangesTest(unittest.TestCase):
                 Path(__file__).resolve().parents[2] / "docs/site/package.json"
             ).read_text()
         )
-        script = package["scripts"]["check:tutorial:render"]
+        script = package["scripts"]["check:tutorial:document-generation"]
         pages = [
             f"docs/site/{word}" for word in script.split() if word.endswith(".mdx")
         ]
@@ -4037,24 +4050,24 @@ class CiChangesTest(unittest.TestCase):
                 self.assertTrue(
                     any(
                         fnmatch.fnmatchcase(page, pattern)
-                        for pattern in RENDER_TUTORIAL_INPUTS
+                        for pattern in DOCUMENT_GENERATION_TUTORIAL_INPUTS
                     )
                 )
 
-    def test_render_tutorial_routing(self) -> None:
+    def test_document_generation_tutorial_routing(self) -> None:
         infrastructure = (
             "docs/site/scripts/run-tutorial.mjs",
             "docs/site/scripts/tutorial-runner/toolsets.mjs",
-            "docs/site/src/content/docs/tutorials/first-render-document.mdx",
+            "docs/site/src/content/docs/tutorials/first-document-generation.mdx",
             "docs/site/package.json",
-            "crates/registry-render/src/server.rs",
+            "crates/registry-document-generation/src/server.rs",
         )
         for path in infrastructure:
             with self.subTest(path=path):
-                self.assertTrue(classify(self.workspace, (path,))["render_tutorial"])
+                self.assertTrue(classify(self.workspace, (path,))["document_generation_tutorial"])
         self.assertFalse(
-            classify(self.workspace, ("docs/site/src/content/docs/start/registry-render.mdx",))[
-                "render_tutorial"
+            classify(self.workspace, ("docs/site/src/content/docs/start/registry-document-generation.mdx",))[
+                "document_generation_tutorial"
             ]
         )
 
@@ -4107,51 +4120,51 @@ class CiChangesTest(unittest.TestCase):
             ]
         )
 
-    def test_scheduling_tutorial_inputs_cover_every_replayed_tutorial(self) -> None:
+    def test_booking_tutorial_inputs_cover_every_replayed_tutorial(self) -> None:
         # Each page's tutorial_test frontmatter is the source of truth for
         # which pages the gate replays; a replayed page missing here would not
         # trigger the job that replays it.
-        slugs = replayed_tutorial_pages("scheduling")
-        self.assertIn("tutorials/first-scheduling", slugs)
-        self.assertIn("configure/scheduling", slugs)
+        slugs = replayed_tutorial_pages("booking")
+        self.assertIn("tutorials/first-booking", slugs)
+        self.assertIn("configure/booking", slugs)
         for slug in slugs:
             with self.subTest(slug=slug):
                 page = f"docs/site/src/content/docs/{slug}.mdx"
                 self.assertTrue(
                     any(
                         fnmatch.fnmatchcase(page, pattern)
-                        for pattern in SCHEDULING_TUTORIAL_INPUTS
+                        for pattern in BOOKING_TUTORIAL_INPUTS
                     )
                 )
 
-    def test_scheduling_tutorial_routing(self) -> None:
+    def test_booking_tutorial_routing(self) -> None:
         infrastructure = (
             "docs/site/scripts/run-tutorial.mjs",
             "docs/site/scripts/tutorial-runner/toolsets.mjs",
-            "docs/site/src/content/docs/tutorials/first-scheduling.mdx",
-            "docs/site/src/content/docs/configure/scheduling.mdx",
+            "docs/site/src/content/docs/tutorials/first-booking.mdx",
+            "docs/site/src/content/docs/configure/booking.mdx",
             "docs/site/package.json",
-            "crates/registry-schedulingctl/src/lib.rs",
-            "crates/registry-scheduling/src/http.rs",
+            "crates/registry-bookingctl/src/lib.rs",
+            "crates/registry-booking/src/http.rs",
         )
         for path in infrastructure:
             with self.subTest(path=path):
-                self.assertTrue(classify(self.workspace, (path,))["scheduling_tutorial"])
+                self.assertTrue(classify(self.workspace, (path,))["booking_tutorial"])
         # The source-neutral core is linked by both binaries, so a change to
         # it reaches the replay through reverse dependencies.
         self.assertTrue(
-            classify(self.workspace, ("crates/registry-scheduling-core/src/lib.rs",))[
-                "scheduling_tutorial"
+            classify(self.workspace, ("crates/registry-booking-core/src/lib.rs",))[
+                "booking_tutorial"
             ]
         )
         # Pages that share the directories and reach none of the replay.
         for path in (
-            "docs/site/src/content/docs/start/scheduling.mdx",
+            "docs/site/src/content/docs/start/booking.mdx",
             "docs/site/src/content/docs/tutorials/first-casework.mdx",
-            "docs/site/scripts/check-messaging-tutorial.sh",
+            "docs/site/scripts/check-notifications-tutorial.sh",
         ):
             with self.subTest(path=path):
-                self.assertFalse(classify(self.workspace, (path,))["scheduling_tutorial"])
+                self.assertFalse(classify(self.workspace, (path,))["booking_tutorial"])
 
     def test_breg_evidence_composition_routing(self) -> None:
         # The proof drives bregctl, evidencectl and the Evidence runtime over
@@ -4288,9 +4301,9 @@ class CiChangesTest(unittest.TestCase):
                 self.assertTrue(outputs["platform_assurance"])
 
     def test_dispatch_changes_select_the_job_running_its_postgres_suite(self) -> None:
-        # The dispatch core's PostgreSQL suite runs in the Scheduling
+        # The dispatch core's PostgreSQL suite runs in the Booking
         # PostgreSQL job, whose service database it borrows. A dispatch
-        # change must schedule that job whether or not a Scheduling crate
+        # change must schedule that job whether or not a Booking crate
         # happens to depend on dispatch.
         for path in (
             "crates/registry-platform-dispatch/src/postgres/dispatcher.rs",
@@ -4299,7 +4312,7 @@ class CiChangesTest(unittest.TestCase):
             with self.subTest(path=path):
                 outputs = classify(self.workspace, (path,))
                 self.assertIn("registry-platform-dispatch", outputs["rust_packages"])
-                self.assertTrue(outputs["scheduling_postgres"])
+                self.assertTrue(outputs["booking_postgres"])
 
     def test_ci_workflow_change_runs_the_complete_matrix(self) -> None:
         outputs = classify(self.workspace, (".github/workflows/ci.yml",))
@@ -4397,20 +4410,20 @@ class CiChangesTest(unittest.TestCase):
                     f"casework-postgres invokes missing test target {target}",
                 )
 
-    def test_messaging_postgres_job_names_existing_integration_test_targets(
+    def test_notifications_postgres_job_names_existing_integration_test_targets(
         self,
     ) -> None:
         commands = "\n".join(
             str(step.get("run", ""))
-            for step in self.workflow_jobs["messaging-postgres"]["steps"]
+            for step in self.workflow_jobs["notifications-postgres"]["steps"]
         )
         targets = set(re.findall(r"--test\s+([a-zA-Z0-9_-]+)", commands))
         self.assertTrue(targets)
         for target in targets:
             with self.subTest(target=target):
                 self.assertTrue(
-                    Path("crates/registry-messaging/tests", f"{target}.rs").is_file(),
-                    f"messaging-postgres invokes missing test target {target}",
+                    Path("crates/registry-notifications/tests", f"{target}.rs").is_file(),
+                    f"notifications-postgres invokes missing test target {target}",
                 )
 
     def test_evidence_postgres_job_names_existing_integration_test_targets(
@@ -4433,26 +4446,26 @@ class CiChangesTest(unittest.TestCase):
                         f"evidence-postgres invokes missing test target {target}",
                     )
 
-    def test_messaging_checkpoint_is_the_one_schema_drift_step(self) -> None:
+    def test_notifications_checkpoint_is_the_one_schema_drift_step(self) -> None:
         # The checkpoint runs every schema-feature test of the runtime crate,
         # the drift tests among them, so no second step repeats them. That
         # leaves the checkpoint step as the only drift gate: it must run
         # unconditionally, unfiltered, and in a job that review selects.
-        checkpoint = "products/messaging/scripts/check-checkpoint.sh"
-        drift_scripts = (checkpoint, "products/messaging/scripts/check-schemas.sh")
+        checkpoint = "products/notifications/scripts/check-checkpoint.sh"
+        drift_scripts = (checkpoint, "products/notifications/scripts/check-schemas.sh")
         carriers = [
             (name, step)
             for name, job in self.workflow_jobs.items()
             for step in job.get("steps", ())
             if any(script in str(step.get("run", "")) for script in drift_scripts)
         ]
-        self.assertEqual(["messaging-postgres"], [name for name, _ in carriers])
+        self.assertEqual(["notifications-postgres"], [name for name, _ in carriers])
         step = carriers[0][1]
         self.assertEqual(f"{PinnedYamlGateStepTest.PINNED} {checkpoint}", step["run"])
         self.assertNotIn("if", step)
         self.assertNotIn("continue-on-error", step)
         self.assertEqual(
-            ["cargo test --locked --quiet -p registry-messaging --features schema"],
+            ["cargo test --locked --quiet -p registry-notifications --features schema"],
             [
                 line.strip()
                 for line in Path(checkpoint).read_text().splitlines()
@@ -4460,16 +4473,16 @@ class CiChangesTest(unittest.TestCase):
             ],
         )
         for path in (
-            "crates/registry-messaging/src/schema.rs",
-            "crates/registry-messaging-core/src/lib.rs",
-            "products/messaging/generated/registry-messaging.openapi.json",
-            "products/messaging/generated/authoring/project.schema.json",
-            "products/messaging/generated/runtime/runtime.schema.json",
+            "crates/registry-notifications/src/schema.rs",
+            "crates/registry-notifications-core/src/lib.rs",
+            "products/notifications/generated/registry-notifications.openapi.json",
+            "products/notifications/generated/authoring/project.schema.json",
+            "products/notifications/generated/runtime/runtime.schema.json",
         ):
             with self.subTest(path=path):
                 self.assertTrue(
                     classify(self.workspace, (path,), pull_request=True)[
-                        "messaging_postgres"
+                        "notifications_postgres"
                     ]
                 )
 
@@ -4738,9 +4751,9 @@ class CiChangesTest(unittest.TestCase):
         self,
     ) -> None:
         # The casework-postgres job owns the stock-issuer task approval
-        # journey through Evidence, BReg, and Scheduling. It must run on every
+        # journey through Evidence, BReg, and Booking. It must run on every
         # change that selects the BReg product gate and on every change to the
-        # Scheduling runtime whose probe example the journey builds. A change
+        # Booking runtime whose probe example the journey builds. A change
         # that joins the BReg contracts lane only for another product's
         # provisioning journey does not select the BReg product gate.
         paths = [f"{root}/src/lib.rs" for root in self.workspace.roots.values()]
@@ -4750,8 +4763,8 @@ class CiChangesTest(unittest.TestCase):
                 "crates/registry-casework/src/task_grants.rs",
                 "crates/registry-casework-core/src/task_grant.rs",
                 "crates/registry-thunderid-tooling/src/local.rs",
-                "crates/registry-scheduling/examples/scheduling-auth-probe.rs",
-                "crates/registry-scheduling-core/src/lib.rs",
+                "crates/registry-booking/examples/booking-auth-probe.rs",
+                "crates/registry-booking-core/src/lib.rs",
             )
         )
         for path in paths:
@@ -4761,14 +4774,14 @@ class CiChangesTest(unittest.TestCase):
                     set(outputs["rust_packages"]) & BREG_PACKAGES
                 )
                 if (outputs["breg_contracts"] and not provisioning_only) or (
-                    "registry-scheduling" in outputs["rust_packages"]
+                    "registry-booking" in outputs["rust_packages"]
                 ):
                     self.assertTrue(outputs["casework_postgres"])
-        scheduling = classify(
+        booking = classify(
             self.workspace,
-            ("crates/registry-scheduling/examples/scheduling-auth-probe.rs",),
+            ("crates/registry-booking/examples/booking-auth-probe.rs",),
         )
-        self.assertTrue(scheduling["casework_postgres"])
+        self.assertTrue(booking["casework_postgres"])
 
     def test_issuer_tooling_change_runs_the_replacement_journeys(self) -> None:
         outputs = classify(self.workspace, ("crates/registry-thunderid-tooling/src/local.rs",))
@@ -5002,7 +5015,7 @@ class CiChangesTest(unittest.TestCase):
         for path in (
             "crates/registry-discovery/openapi.json",
             "products/evidence/generated/registry-evidence-oid4vp.openapi.json",
-            "products/render/generated/registry-render.openapi.json",
+            "products/document-generation/generated/registry-document-generation.openapi.json",
             "clients/typescript/core.ts",
             "clients/typescript/package-lock.json",
             "clients/typescript/tests/webhook.test.ts",
@@ -5012,14 +5025,14 @@ class CiChangesTest(unittest.TestCase):
             "products/casework/generated/registry-casework.openapi.json",
             "products/documents/generated/registry-documents.openapi.json",
             "products/evidence/generated/registry-evidence.openapi.json",
-            "products/messaging/generated/registry-messaging.openapi.json",
-            "products/scheduling/generated/registry-scheduling.openapi.json",
+            "products/notifications/generated/registry-notifications.openapi.json",
+            "products/booking/generated/registry-booking.openapi.json",
             "products/breg/generated/minimal/generated/openapi.json",
             "products/breg/generated/facility/generated/openapi.json",
             "products/breg/examples/minimal/registry.yaml",
             "products/casework/examples/standalone-decision/casework.yaml",
             "products/documents/examples/development-starter/documents.yaml",
-            "products/messaging/examples/starter/messaging.yaml",
+            "products/notifications/examples/starter/notifications.yaml",
             "products/adapter/examples/dhis2-tracker/generated/openapi.json",
             "crates/registry-mcp-edge/tests/golden/refusals.json",
             "crates/registry-platform-crypto/tests/fixtures/standard-webhooks.json",
@@ -5073,7 +5086,7 @@ class CiChangesTest(unittest.TestCase):
         for path in (
             "prototypes/compact/uv.lock",
             "crates/registry-compact/src/main.rs",
-            "products/messaging/examples/starter/templates/appointment-reminder/1/template.yaml",
+            "products/notifications/examples/starter/templates/appointment-reminder/1/template.yaml",
             "products/platform/examples/service-previews/permit-review/service.yaml",
             "clients/typescript/preview/host.mjs",
             "deploy/examples/business-registration/host.mjs",
@@ -5189,25 +5202,25 @@ class CiChangesTest(unittest.TestCase):
                     self.assertEqual(mixed["rust_packages"], classify(self.workspace, (source,))["rust_packages"])
         out = classify(self.workspace, ("products/new/CHANGELOG.md",))
         self.assertEqual(set(self.workspace.package_names), set(out["rust_packages"]))
-        out = classify(self.workspace, ("products/render/nested/CHANGELOG.md",))
+        out = classify(self.workspace, ("products/document-generation/nested/CHANGELOG.md",))
         self.assertEqual(
-            self.workspace.affected_packages({"registry-render"}) | {"registry-rstack"},
+            self.workspace.affected_packages({"registry-document-generation"}) | {"registry-rstack"},
             set(out["rust_packages"]),
         )
 
-    def test_changelogs_do_not_suppress_scheduling_integration_tests(self) -> None:
-        out = classify(self.workspace, ("products/scheduling/CHANGELOG.md", "crates/registry-scheduling/src/lib.rs"))
+    def test_changelogs_do_not_suppress_booking_integration_tests(self) -> None:
+        out = classify(self.workspace, ("products/booking/CHANGELOG.md", "crates/registry-booking/src/lib.rs"))
         self.assertTrue(out["release_tool"])
         self.assertTrue(out["rust"])
         steps = {step["name"]: step for step in self.workflow_jobs["rust-policy"]["steps"]}
         self.assertNotIn("if", steps["Install uv"])
-        self.assertNotIn("if", steps["Test Scheduling integrations"])
+        self.assertNotIn("if", steps["Test Booking integrations"])
         for suite in ("calendar-busy", "finite-series", "operational-reporting"):
-            self.assertIn(suite, steps["Test Scheduling integrations"]["run"])
+            self.assertIn(suite, steps["Test Booking integrations"]["run"])
 
     def test_assembled_clients_keep_native_packaging_and_tutorial_coverage(self) -> None:
         for path in (
-            "crates/registry-stack-client-node/render/client.js",
+            "crates/registry-stack-client-node/document-generation/client.js",
             "crates/registry-stack-client-node/package.json",
             "crates/registry-stack-client-py/python/registry_client/__init__.py",
             "crates/registry-stack-client-py/pyproject.toml",
@@ -5315,9 +5328,9 @@ class CiChangesTest(unittest.TestCase):
 
     def test_render_bindings_and_facades_run_native_clients(self) -> None:
         for path in (
-            "crates/registry-render-client-node/src/lib.rs",
-            "crates/registry-render-client-py/src/lib.rs",
-            "crates/registry-stack-client-node/render/client.js",
+            "crates/registry-document-generation-client-node/src/lib.rs",
+            "crates/registry-document-generation-client-py/src/lib.rs",
+            "crates/registry-stack-client-node/document-generation/client.js",
             "crates/registry-stack-client-py/python/registry_client/__init__.py",
         ):
             with self.subTest(path=path):
@@ -5343,51 +5356,51 @@ class CiChangesTest(unittest.TestCase):
             )["evidence_tutorial"]
         )
 
-    def test_messaging_bindings_run_the_native_client_job(self) -> None:
-        # The Messaging bindings are covered only by the shared native-client
+    def test_notifications_bindings_run_the_native_client_job(self) -> None:
+        # The Notifications bindings are covered only by the shared native-client
         # job, and the Python one also ships in the assembled package the
         # application tutorial imports.
         for path in (
-            "crates/registry-messaging-client-node/src/lib.rs",
-            "crates/registry-messaging-client-py/src/lib.rs",
+            "crates/registry-notifications-client-node/src/lib.rs",
+            "crates/registry-notifications-client-py/src/lib.rs",
         ):
             with self.subTest(path=path):
                 outputs = classify(self.workspace, (path,))
                 self.assertTrue(outputs["client_bindings"])
-                self.assertTrue(outputs["messaging_contracts"])
+                self.assertTrue(outputs["notifications_contracts"])
         self.assertTrue(
             classify(
-                self.workspace, ("crates/registry-messaging-client-py/src/lib.rs",)
+                self.workspace, ("crates/registry-notifications-client-py/src/lib.rs",)
             )["evidence_tutorial"]
         )
 
-    def test_scheduling_bindings_run_the_native_client_job(self) -> None:
-        # The Scheduling bindings are covered only by the shared native-client
+    def test_booking_bindings_run_the_native_client_job(self) -> None:
+        # The Booking bindings are covered only by the shared native-client
         # job, and the Python one also ships in the assembled package the
         # application tutorial imports.
         for path in (
-            "crates/registry-scheduling-client-node/src/lib.rs",
-            "crates/registry-scheduling-client-py/src/lib.rs",
+            "crates/registry-booking-client-node/src/lib.rs",
+            "crates/registry-booking-client-py/src/lib.rs",
         ):
             with self.subTest(path=path):
                 outputs = classify(self.workspace, (path,))
                 self.assertTrue(outputs["client_bindings"])
-                self.assertTrue(outputs["scheduling_contracts"])
+                self.assertTrue(outputs["booking_contracts"])
         self.assertTrue(
             classify(
-                self.workspace, ("crates/registry-scheduling-client-py/src/lib.rs",)
+                self.workspace, ("crates/registry-booking-client-py/src/lib.rs",)
             )["evidence_tutorial"]
         )
 
-    def test_a_scheduling_client_change_also_runs_the_binding_job(self) -> None:
+    def test_a_booking_client_change_also_runs_the_binding_job(self) -> None:
         # Both bindings are Cargo path-dependents of the Rust client, so a
         # client change can alter the native surface the packages wrap.
         outputs = classify(
-            self.workspace, ("crates/registry-scheduling-client/src/lib.rs",)
+            self.workspace, ("crates/registry-booking-client/src/lib.rs",)
         )
         self.assertTrue(outputs["client_bindings"])
-        self.assertIn("registry-scheduling-client-node", outputs["rust_packages"])
-        self.assertIn("registry-scheduling-client-py", outputs["rust_packages"])
+        self.assertIn("registry-booking-client-node", outputs["rust_packages"])
+        self.assertIn("registry-booking-client-py", outputs["rust_packages"])
 
     def test_an_sdk_or_verifier_change_also_runs_the_binding_job(self) -> None:
         # Both bindings are Cargo path-dependents of the SDK and the verifier,
@@ -5710,20 +5723,20 @@ on:
                 self.assertIn("casework", selected)
                 self.assertIn("developer-tools", selected)
 
-    def test_messaging_command_changes_select_the_catalog_test_and_product_checks(
+    def test_notifications_command_changes_select_the_catalog_test_and_product_checks(
         self,
     ) -> None:
         for path in (
-            "crates/registry-messaging/src/runtime.rs",
-            "crates/registry-messagingctl/src/lib.rs",
-            "crates/registry-messagingctl/src/main.rs",
+            "crates/registry-notifications/src/runtime.rs",
+            "crates/registry-notificationsctl/src/lib.rs",
+            "crates/registry-notificationsctl/src/main.rs",
         ):
             with self.subTest(path=path):
                 outputs = classify(self.workspace, (path,))
                 self.assertFalse(outputs["docs"])
-                self.assertTrue(outputs["messaging_postgres"])
+                self.assertTrue(outputs["notifications_postgres"])
                 selected = {row["name"] for row in rust_shards(outputs)}
-                self.assertIn("messaging", selected)
+                self.assertIn("notifications", selected)
                 self.assertIn("developer-tools", selected)
 
     def test_rstack_dev_changes_run_the_harnesses_that_drive_it(self) -> None:
@@ -5752,9 +5765,9 @@ on:
             ("crates/registry-discoveryctl/src/lib.rs", {"registry-rstack"}),
             ("crates/registry-documentsctl/src/lib.rs", {"registry-rstack"}),
             ("crates/registry-evidencectl/src/lib.rs", {"registry-rstack"}),
-            ("crates/registry-messagingctl/src/lib.rs", {"registry-rstack"}),
-            ("crates/registry-render/src/cli.rs", {"registry-rstack"}),
-            ("crates/registry-schedulingctl/src/lib.rs", {"registry-rstack"}),
+            ("crates/registry-notificationsctl/src/lib.rs", {"registry-rstack"}),
+            ("crates/registry-document-generation/src/cli.rs", {"registry-rstack"}),
+            ("crates/registry-bookingctl/src/lib.rs", {"registry-rstack"}),
         ):
             with self.subTest(path=path):
                 outputs = classify(self.workspace, (path,))
@@ -5849,7 +5862,7 @@ on:
             "products/breg/scripts/test-delegate-invitation.py",
             "products/breg/acceptance/reviewed-evidence-journey/casework/casework.yaml",
             "products/casework/contracts/source-pair-routes.json",
-            "crates/registry-messaging/src/lib.rs",
+            "crates/registry-notifications/src/lib.rs",
         ):
             with self.subTest(path=path):
                 self.assertTrue(classify(self.workspace, (path,))["reference_host_smoke"])
@@ -6165,8 +6178,8 @@ on:
             "crates/registry-casework/src/lib.rs",
             "crates/registry-caseworkctl/src/main.rs",
             "crates/registry-session/src/lib.rs",
-            "crates/registry-scheduling/src/lib.rs",
-            "crates/registry-schedulingctl/src/main.rs",
+            "crates/registry-booking/src/lib.rs",
+            "crates/registry-bookingctl/src/main.rs",
         ):
             with self.subTest(path=path):
                 outputs = classify(self.workspace, (path,))
@@ -6213,12 +6226,12 @@ on:
         self.assertIn("dev export-preview", dhis2["run"])
         for package in (
             "registry-casework", "registry-caseworkctl", "registry-session",
-            "registry-scheduling", "registry-schedulingctl", "registry-documents", "registry-documentsctl",
+            "registry-booking", "registry-bookingctl", "registry-documents", "registry-documentsctl",
         ):
             self.assertIn(package, CI_BINARY_PACKAGES)
         for binary in (
             "breg", "bregctl", "casework", "caseworkctl", "registry-session",
-            "scheduling", "schedulingctl", "documents", "documentsctl",
+            "booking", "bookingctl", "documents", "documentsctl",
         ):
             self.assertIn(binary, CI_BINARIES)
             name = binary.removeprefix("registry-").upper()
@@ -6303,28 +6316,28 @@ on:
                 self.assertTrue(outputs["docs"])
                 self.assertTrue(outputs["breg_contracts"])
 
-    def test_scheduling_config_schema_change_runs_docs(self) -> None:
-        """The docs Scheduling configuration page is generated from these files."""
+    def test_booking_config_schema_change_runs_docs(self) -> None:
+        """The docs Booking configuration page is generated from these files."""
         for path in (
-            "products/scheduling/generated/project/project.schema.json",
-            "products/scheduling/generated/records/records.schema.json",
-            "products/scheduling/generated/fixture/fixture.schema.json",
-            "products/scheduling/generated/runtime/runtime.schema.json",
+            "products/booking/generated/project/project.schema.json",
+            "products/booking/generated/records/records.schema.json",
+            "products/booking/generated/fixture/fixture.schema.json",
+            "products/booking/generated/runtime/runtime.schema.json",
         ):
             with self.subTest(path=path):
                 self.assertTrue(Path(path).is_file())
                 self.assertTrue(classify(self.workspace, (path,))["docs"])
 
-    def test_messaging_and_render_schema_changes_run_docs(self) -> None:
+    def test_notifications_and_render_schema_changes_run_docs(self) -> None:
         """The docs configuration reference pages are generated from these files."""
         for path in (
-            "products/messaging/generated/authoring/project.schema.json",
-            "products/messaging/generated/authoring/template.schema.json",
-            "products/messaging/generated/authoring/provider.schema.json",
-            "products/messaging/generated/runtime/runtime.schema.json",
-            "products/render/schemas/project.schema.json",
-            "products/render/schemas/labels.schema.json",
-            "products/render/schemas/runtime.schema.json",
+            "products/notifications/generated/authoring/project.schema.json",
+            "products/notifications/generated/authoring/template.schema.json",
+            "products/notifications/generated/authoring/provider.schema.json",
+            "products/notifications/generated/runtime/runtime.schema.json",
+            "products/document-generation/schemas/project.schema.json",
+            "products/document-generation/schemas/labels.schema.json",
+            "products/document-generation/schemas/runtime.schema.json",
         ):
             with self.subTest(path=path):
                 self.assertTrue(Path(path).is_file())
@@ -6443,7 +6456,7 @@ on:
             re.findall(r"^  '[\w-]+': '([^']+\.openapi\.json)',$", fetcher, re.MULTILINE)
         )
         self.assertIn(
-            "products/scheduling/generated/registry-scheduling.openapi.json", sources
+            "products/booking/generated/registry-booking.openapi.json", sources
         )
         # Archived documentation still reads this file from its release tag.
         archived = "products/coordinator/generated/openapi/coordinator.openapi.json"
@@ -6459,17 +6472,17 @@ on:
         self.assertTrue(Path(path).is_file())
         self.assertTrue(classify(self.workspace, (path,))["docs"])
 
-    def test_scheduling_and_render_command_changes_select_the_catalog_test(
+    def test_booking_and_render_command_changes_select_the_catalog_test(
         self,
     ) -> None:
         """The command catalog holds these Clap trees with the others."""
         for path in (
             "crates/registry-cli-reference/src/lib.rs",
-            "crates/registry-render/src/cli.rs",
-            "crates/registry-render/src/check.rs",
-            "crates/registry-scheduling/src/runtime.rs",
-            "crates/registry-schedulingctl/src/lib.rs",
-            "crates/registry-schedulingctl/src/main.rs",
+            "crates/registry-document-generation/src/cli.rs",
+            "crates/registry-document-generation/src/check.rs",
+            "crates/registry-booking/src/runtime.rs",
+            "crates/registry-bookingctl/src/lib.rs",
+            "crates/registry-bookingctl/src/main.rs",
         ):
             with self.subTest(path=path):
                 self.assertTrue(Path(path).is_file())
@@ -6486,8 +6499,8 @@ on:
             "registry-bregctl",
             "registry-evidencectl",
             "registry-caseworkctl",
-            "registry-messagingctl",
-            "registry-schedulingctl",
+            "registry-notificationsctl",
+            "registry-bookingctl",
             "registry-discoveryctl",
             "registry-manifest-cli",
             "registry-cli-docs",
@@ -6502,8 +6515,8 @@ on:
             "registry-bregctl",
             "registry-evidencectl",
             "registry-caseworkctl",
-            "registry-messagingctl",
-            "registry-schedulingctl",
+            "registry-notificationsctl",
+            "registry-bookingctl",
             "registry-discoveryctl",
             "registry-cli-docs",
         ):
@@ -6855,15 +6868,15 @@ on:
             "products/platform/journeys/own-provider.sh",
             "products/platform/journeys/keycloak/realm.json",
             "crates/registry-thunderid-tooling/thunderid-version.json",
-            "products/platform/journeys/projects/scheduling/runtime.yaml",
+            "products/platform/journeys/projects/booking/runtime.yaml",
             "products/platform/scripts/test-rstack-dev.py",
             "crates/registry-bregctl/src/starters.rs",
             "crates/registry-documentsctl/src/starter.rs",
-            "crates/registry-messagingctl/src/starter.rs",
+            "crates/registry-notificationsctl/src/starter.rs",
             "crates/registry-evidencectl/templates/starter/README.md",
             "products/breg/evidence/starter/README.md",
             "products/documents/examples/starter/documents.yaml",
-            "products/messaging/examples/starter/dev.yaml",
+            "products/notifications/examples/starter/dev.yaml",
         ):
             with self.subTest(path=path):
                 self.assertTrue(classify(edgeless, (path,))["acceptance_journeys"])
@@ -6884,14 +6897,14 @@ on:
             )["acceptance_journeys"]
         )
 
-    def test_scheduling_managed_journey_routing(self) -> None:
-        # Scheduling, the shared task-grant code it links, the rstack dev
+    def test_booking_managed_journey_routing(self) -> None:
+        # Booking, the shared task-grant code it links, the rstack dev
         # runner, Casework and the ThunderID fixture select the managed journey
         # in the merge queue, and selecting it selects the acceptance journeys
-        # whose ThunderID leg runs it. It never selects scheduling-postgres.
+        # whose ThunderID leg runs it. It never selects booking-postgres.
         for package in (
-            "registry-scheduling",
-            "registry-schedulingctl",
+            "registry-booking",
+            "registry-bookingctl",
             "registry-platform-oidc",
             "registry-platform-authcommon",
             "registry-rstack",
@@ -6902,7 +6915,7 @@ on:
             path = f"{self.workspace.roots[package]}/Cargo.toml"
             with self.subTest(path=path):
                 outputs = classify(self.workspace, (path,))
-                self.assertTrue(outputs["scheduling_managed_journey"])
+                self.assertTrue(outputs["booking_managed_journey"])
                 self.assertTrue(outputs["acceptance_journeys"])
 
         edgeless = Workspace(without_dependency_edges(self.metadata))
@@ -6910,41 +6923,41 @@ on:
             "products/platform/journeys/own-provider.sh",
             "products/platform/journeys/projects/composed_fixtures.py",
             "products/platform/journeys/expected-failures-thunderid.yaml",
-            "products/scheduling/scripts/run_managed_task_authority_journey.py",
+            "products/booking/scripts/run_managed_task_authority_journey.py",
             "crates/registry-thunderid-tooling/thunderid-version.json",
         ):
             with self.subTest(path=path):
                 outputs = classify(edgeless, (path,))
-                self.assertTrue(outputs["scheduling_managed_journey"])
+                self.assertTrue(outputs["booking_managed_journey"])
                 self.assertTrue(outputs["acceptance_journeys"])
         # The ThunderID pin selects only the journey, which no longer starts
-        # scheduling-postgres.
+        # booking-postgres.
         pinned = classify(edgeless, ("crates/registry-thunderid-tooling/thunderid-version.json",))
-        self.assertTrue(pinned["scheduling_managed_journey"])
-        self.assertFalse(pinned["scheduling_postgres"])
+        self.assertTrue(pinned["booking_managed_journey"])
+        self.assertFalse(pinned["booking_postgres"])
 
         # Unrelated products and the Keycloak-only inputs do not select it.
         for path in (
-            "crates/registry-messaging/Cargo.toml",
+            "crates/registry-notifications/Cargo.toml",
             "products/platform/journeys/keycloak/realm.json",
         ):
             with self.subTest(path=path):
-                self.assertFalse(classify(edgeless, (path,))["scheduling_managed_journey"])
+                self.assertFalse(classify(edgeless, (path,))["booking_managed_journey"])
         # Review defers it with the rest of the integration tier.
         self.assertFalse(
             classify(
                 self.workspace,
-                ("crates/registry-scheduling/Cargo.toml",),
+                ("crates/registry-booking/Cargo.toml",),
                 pull_request=True,
-            )["scheduling_managed_journey"]
+            )["booking_managed_journey"]
         )
         self.assertTrue(
             classify(
                 self.workspace,
-                ("crates/registry-scheduling/Cargo.toml",),
+                ("crates/registry-booking/Cargo.toml",),
                 pull_request=True,
                 ci_full=True,
-            )["scheduling_managed_journey"]
+            )["booking_managed_journey"]
         )
 
     def test_thunderid_leg_runs_the_managed_journey_when_selected(self) -> None:
@@ -6953,9 +6966,9 @@ on:
         names = [step.get("name") for step in steps]
         selected = (
             "matrix.leg == 'own-provider-thunderid' && "
-            "needs.changes.outputs.scheduling_managed_journey == 'true'"
+            "needs.changes.outputs.booking_managed_journey == 'true'"
         )
-        run = names.index("Run the managed Scheduling task-authority journey")
+        run = names.index("Run the managed Booking task-authority journey")
         # It reuses the leg's image pull and the shared binaries and fixture,
         # and follows the leg's own ThunderID journey.
         for earlier in (
@@ -6973,15 +6986,15 @@ on:
         build = shlex.split(folded_command(builds["Build the journey binaries"]))
         for package in (
             "registry-breg", "registry-bregctl", "registry-casework", "registry-caseworkctl",
-            "registry-scheduling", "registry-schedulingctl", "registry-rstack",
+            "registry-booking", "registry-bookingctl", "registry-rstack",
         ):
             self.assertIn(package, build)
         words = shlex.split(folded_command(steps[run]))
-        self.assertIn("products/scheduling/scripts/run_managed_task_authority_journey.py", words)
+        self.assertIn("products/booking/scripts/run_managed_task_authority_journey.py", words)
         self.assertEqual("${GITHUB_WORKSPACE}/target/debug", words[words.index("--bin-dir") + 1])
 
-        # scheduling-postgres keeps its 30-minute limit and runs no journey.
-        postgres = self.workflow_jobs["scheduling-postgres"]
+        # booking-postgres keeps its 30-minute limit and runs no journey.
+        postgres = self.workflow_jobs["booking-postgres"]
         self.assertEqual(30, postgres["timeout-minutes"])
         self.assertFalse(any(
             "run_managed_task_authority_journey" in step.get("run", "") for step in postgres["steps"]
@@ -7023,7 +7036,7 @@ on:
         for journey_step in (
             "Run the own-provider journey",
             "Run the ThunderID own-provider journey",
-            "Run the managed Scheduling task-authority journey",
+            "Run the managed Booking task-authority journey",
             "Run the rstack dev journey",
         ):
             with self.subTest(step=journey_step):
@@ -7377,12 +7390,12 @@ on:
             "crates/registry-adapter-engine/src/job_sources.rs",
             "crates/registry-casework/migrations/0001_review_baseline.sql",
             "crates/registry-documents/migrations/0001_documents.sql",
-            "crates/registry-messaging/migrations/0001_messaging.sql",
-            "crates/registry-scheduling/migrations/0001_scheduling.sql",
+            "crates/registry-notifications/migrations/0001_notifications.sql",
+            "crates/registry-booking/migrations/0001_booking.sql",
             "crates/registry-casework/src/activation.rs",
             "crates/registry-documents/src/activation.rs",
-            "crates/registry-messaging/src/activation.rs",
-            "crates/registry-scheduling/src/store/activation.rs",
+            "crates/registry-notifications/src/activation.rs",
+            "crates/registry-booking/src/store/activation.rs",
             *(
                 f"crates/{package}/src/lib.rs"
                 for package in journeys
@@ -7609,7 +7622,7 @@ on:
                             checked += 1
                             for test in tests:
                                 self.assertIn(f"--skip {test}", command)
-        # The Messaging lane's messagingctl run is one such command.
+        # The Notifications lane's notificationsctl run is one such command.
         self.assertGreaterEqual(checked, 1)
 
 
@@ -7681,18 +7694,18 @@ class LockfileSelectionTest(unittest.TestCase):
 
     def test_lock_only_leaf_bump_selects_only_its_consumers(self) -> None:
         change = self.change(bump_lock_package(self.lock, "pdf-writer", "0.15.1"))
-        self.assertEqual(change.members, frozenset({"registry-render"}))
+        self.assertEqual(change.members, frozenset({"registry-document-generation"}))
         self.assertFalse(change.native)
 
         outputs = classify(self.workspace, ("Cargo.lock",), lock_change=change)
-        expected = sorted(self.workspace.affected_packages({"registry-render"}) | {"registry-rstack"})
+        expected = sorted(self.workspace.affected_packages({"registry-document-generation"}) | {"registry-rstack"})
         self.assertEqual(outputs["rust_packages"], expected)
         self.assertLess(len(expected), len(self.workspace.package_names))
         self.assertFalse(outputs["platform_assurance"])
         self.assertFalse(outputs["platform_hygiene"])
         self.assertFalse(outputs["docs_archives"])
         self.assertFalse(outputs["breg_contracts"])
-        # registry-render's command tree is in the CLI catalog. The snapshot
+        # registry-document-generation's command tree is in the CLI catalog. The snapshot
         # test covers it; the docs job reads the catalog, not the lock.
         self.assertIn("registry-cli-docs", outputs["rust_packages"])
         self.assertFalse(outputs["docs"])
@@ -7719,7 +7732,7 @@ class LockfileSelectionTest(unittest.TestCase):
                     "registry-evidence-authoring",
                     "registry-evidencectl",
                     "registry-flow-core",
-                    "registry-messaging",
+                    "registry-notifications",
                     "registry-platform-hooks",
                     "registry-platform-script",
                 }
@@ -7734,7 +7747,7 @@ class LockfileSelectionTest(unittest.TestCase):
         )
         self.assertTrue(review["breg_contracts"])
         self.assertTrue(outputs["evidence_contracts"])
-        self.assertTrue(outputs["messaging_contracts"])
+        self.assertTrue(outputs["notifications_contracts"])
 
     def test_sys_bump_forces_full(self) -> None:
         change = self.change(bump_lock_package(self.lock, "libsqlite3-sys", "0.38.3"))
@@ -7872,9 +7885,9 @@ class ManifestSelectionTest(unittest.TestCase):
             'pdf-writer = { version = "0.15.0", features = ["std"] }',
         )
         change = self.change(head)
-        self.assertEqual(frozenset({"registry-render"}), change.members)
+        self.assertEqual(frozenset({"registry-document-generation"}), change.members)
         outputs = self.select(change)
-        expected = self.workspace.affected_packages({"registry-render"})
+        expected = self.workspace.affected_packages({"registry-document-generation"})
         self.assertEqual(
             expected | RUST_POLICY_CARRIER_PACKAGES | {"registry-rstack"},
             set(outputs["rust_packages"]),
@@ -7894,13 +7907,13 @@ class ManifestSelectionTest(unittest.TestCase):
             'pdf-writer = { version = "0.15.0" }\n'
             'pdf-alias = { package = "pdf-writer", version = "0.15.0" }',
         )
-        self.assertEqual(frozenset({"registry-render"}), self.change(renamed).members)
+        self.assertEqual(frozenset({"registry-document-generation"}), self.change(renamed).members)
 
     def test_member_edits_select_the_added_member(self) -> None:
-        member = '    "crates/registry-render",\n'
+        member = '    "crates/registry-document-generation",\n'
         base = self.edited(member, "")
         added = self.change(self.manifest, base)
-        self.assertEqual(frozenset({"registry-render"}), added.members)
+        self.assertEqual(frozenset({"registry-document-generation"}), added.members)
         # Nothing at the head can still use a removed member.
         self.assertEqual(frozenset(), self.change(base, self.manifest).members)
         unknown = self.edited(member, member + '    "crates/registry-*",\n')
@@ -7942,14 +7955,14 @@ class ManifestSelectionTest(unittest.TestCase):
         self.assert_full(self.select(None))
 
     def test_a_routed_manifest_change_does_not_hide_other_paths(self) -> None:
-        change = ManifestChange(frozenset({"registry-render"}), "test")
+        change = ManifestChange(frozenset({"registry-document-generation"}), "test")
         self.assert_full(self.select(change, "rust-toolchain.toml"))
         self.assert_full(self.select(change, "Cargo.lock"))
         self.assertIn(
             "registry-session",
             self.select(change, "crates/registry-session/src/lib.rs")["rust_packages"],
         )
-        lock = LockChange(frozenset({"registry-render"}), False, "test")
+        lock = LockChange(frozenset({"registry-document-generation"}), False, "test")
         both = classify(
             self.workspace, ("Cargo.toml", "Cargo.lock"),
             lock_change=lock, manifest_change=change,
@@ -7986,12 +7999,12 @@ class ProductFileReadersTest(unittest.TestCase):
         ("crates/registry-evidencectl/tests/file_check.rs", "products"): (),
         ("crates/registry-language-server/tests/starter_projects.rs", "products"): (),
         ("crates/registry-mcp/src/schema.rs", "products/platform"): (),
-        ("crates/registry-render/src/check_matches_startup_tests.rs", "products/render"): (
-            "products/render/examples/runtime.yaml",
-            "products/render/bundles/certificate/*",
-            "products/render/schemas/runtime.schema.json",
+        ("crates/registry-document-generation/src/check_matches_startup_tests.rs", "products/document-generation"): (
+            "products/document-generation/examples/runtime.yaml",
+            "products/document-generation/bundles/certificate/*",
+            "products/document-generation/schemas/runtime.schema.json",
         ),
-        ("crates/registry-render/src/schema.rs", "products/render"): (),
+        ("crates/registry-document-generation/src/schema.rs", "products/document-generation"): (),
         ("crates/registry-rstack-dev/src/plan.rs", "products"): (),
         ("crates/registry-rstack/tests/dev_run.rs", "products"): (),
         ("crates/registry-session/src/schema.rs", "products/platform"): (),
@@ -8031,8 +8044,8 @@ class ProductFileReadersTest(unittest.TestCase):
                 'std::env::var("RSTACK_ROLE_BASELINE_ROOT")', ()
             )
             for target in (
-                "products/render/examples/starter",
-                "products/render/examples/starter/dev.yaml",
+                "products/document-generation/examples/starter",
+                "products/document-generation/examples/starter/dev.yaml",
             )
         },
     }
@@ -8051,7 +8064,7 @@ class ProductFileReadersTest(unittest.TestCase):
         # The archives rebuild for the archive recipe's own inputs only.
         ("docs-archives", "products/platform/config-formats.yaml"): "docs job reads it",
         ("docs-archives", "products/platform/generated/dev/*"): "docs job reads it",
-        ("docs-archives", "products/render/generated/registry-render.openapi.json"):
+        ("docs-archives", "products/document-generation/generated/registry-document-generation.openapi.json"):
             "docs job reads it",
     }
 
@@ -8157,7 +8170,7 @@ class ProductFileReadersTest(unittest.TestCase):
         sources = {source for source, _, _ in missed}
         for source in (
             "crates/registry-session/src/schema.rs",
-            "crates/registry-render/src/schema.rs",
+            "crates/registry-document-generation/src/schema.rs",
             "crates/registry-thunderid-tooling/src/render.rs",
             "crates/registry-breg/src/member_coverage/member_coverage_tests.rs",
             "crates/registry-evidence-client-py/tests/python/test_errors.py",
@@ -8212,8 +8225,8 @@ class ProductFileReadersTest(unittest.TestCase):
              {"rust", "platform_assurance", "release_tool"}),
             ("products/platform/fuzz/fuzz_targets/yaml_reader.rs", set(),
              {"platform_assurance", "platform_hygiene"}),
-            ("products/render/generated/registry-render.openapi.json",
-             {"registry-render"}, {"docs", "typescript_clients", "render_tutorial"}),
+            ("products/document-generation/generated/registry-document-generation.openapi.json",
+             {"registry-document-generation"}, {"docs", "typescript_clients", "document_generation_tutorial"}),
             ("products/identity/thunderid/branding/branding.json",
              {"registry-thunderid-tooling"}, {"rust"}),
             ("products/identity/scripts/test-thunderid-integration.py", set(), set()),
@@ -8628,7 +8641,7 @@ class EventScopedSelectionTest(unittest.TestCase):
     def test_heavy_integration_waits_for_the_merge_queue_or_ci_full(self) -> None:
         heavy = (
             "casework_postgres",
-            "scheduling_postgres",
+            "booking_postgres",
             "evidence_tutorial",
             "breg_tutorial",
             "casework_tutorial",
@@ -8640,7 +8653,7 @@ class EventScopedSelectionTest(unittest.TestCase):
             "crates/registry-breg/src/lib.rs",
             "crates/registry-evidence/src/lib.rs",
             "crates/registry-casework/src/lib.rs",
-            "crates/registry-scheduling/src/lib.rs",
+            "crates/registry-booking/src/lib.rs",
         )
         reviewed = classify(self.workspace, paths, pull_request=True)
         for name in heavy:
@@ -9167,10 +9180,10 @@ class PinnedYamlGateStepTest(unittest.TestCase):
     GATES = {
         "ci.yml": (
             ("evidence-contracts", "products/evidence/scripts/check-config-key-paths.sh", ""),
-            ("scheduling-contracts", "products/scheduling/scripts/check-contracts.sh", ""),
-            ("scheduling-postgres", "products/scheduling/scripts/check-checkpoint.sh", ""),
-            ("messaging-contracts", "products/messaging/scripts/check-contracts.sh", ""),
-            ("messaging-postgres", "products/messaging/scripts/check-checkpoint.sh", ""),
+            ("booking-contracts", "products/booking/scripts/check-contracts.sh", ""),
+            ("booking-postgres", "products/booking/scripts/check-checkpoint.sh", ""),
+            ("notifications-contracts", "products/notifications/scripts/check-contracts.sh", ""),
+            ("notifications-postgres", "products/notifications/scripts/check-checkpoint.sh", ""),
             ("breg-contracts", "products/breg/scripts/check-contracts.sh", ""),
             ("release-tool", "release/scripts/registry-release validate-current", "python3 "),
             ("release-tool", "release/scripts/registry-release validate-docsets", "python3 "),

@@ -74,7 +74,7 @@ class WorkflowReaderTest(unittest.TestCase):
         # output it reads is affected, and treats a new job as not proven.
         self.assertEqual(
             {
-                "acceptance-journeys": {"acceptance_journeys", "scheduling_managed_journey"},
+                "acceptance-journeys": {"acceptance_journeys", "booking_managed_journey"},
                 "breg-contracts": {"breg_contracts", "breg_contracts_lanes", "rust_packages"},
                 "casework-postgres": {"casework_postgres", "rust_packages"},
                 "config-schemas": {"config_conformance"} | baseline,
@@ -83,13 +83,13 @@ class WorkflowReaderTest(unittest.TestCase):
                     "documents_contracts", "documents_postgres", "standalone_contracts",
                 },
                 "journey-binaries": {"acceptance_journeys", "journey_binaries"},
-                "messaging-postgres": {"messaging_contracts", "messaging_postgres"},
+                "notifications-postgres": {"notifications_contracts", "notifications_postgres"},
                 "platform-quality": {"rust", "rust_packages"},
                 "release-tool": {"release_tool"} | baseline,
                 "rust-policy": {"release_tool", "rust_policy"},
                 "rust-quality": {"rust", "rust_packages"},
                 "rust-tests": {"rust", "rust_matrix"},
-                "scheduling-postgres": {"scheduling_contracts", "scheduling_postgres"},
+                "booking-postgres": {"booking_contracts", "booking_postgres"},
                 "typescript-clients": {"service_previews", "typescript_clients"},
             },
             coupled,
@@ -227,7 +227,7 @@ class SelectionTest(unittest.TestCase):
             "breg": ("crates/registry-breg/src/lib.rs",),
             "documents": ("crates/registry-documents/src/lib.rs",),
             "document entry point": ("products/documents/scripts/check-contracts.sh",),
-            "scheduling entry point": ("products/scheduling/scripts/check-checkpoint.sh",),
+            "booking entry point": ("products/booking/scripts/check-checkpoint.sh",),
             "test reader": (".github/scripts/cited_tests.py",),
             "previews": ("products/platform/scripts/test-service-previews.mjs",),
             "clients": ("clients/typescript/tests/runtime.test.ts",),
@@ -341,13 +341,13 @@ class SelectionTest(unittest.TestCase):
     def test_a_later_change_brings_back_what_it_selects(self) -> None:
         selected = classify(self.workspace, (
             "crates/registry-breg/src/lib.rs", "docs/site/src/content/docs/index.mdx",
-            "crates/registry-render/src/lib.rs",
+            "crates/registry-document-generation/src/lib.rs",
         ))
         done = WORKFLOW.units(selected, "merge_group")
-        changed = classify(self.workspace, ("crates/registry-render/src/lib.rs",))
+        changed = classify(self.workspace, ("crates/registry-document-generation/src/lib.rs",))
         affected = WORKFLOW.affected_units(done, changed)
         outputs = remaining_outputs(WORKFLOW, selected, done - affected, "merge_group")
-        self.assertIn("registry-render", outputs["rust_packages"])
+        self.assertIn("registry-document-generation", outputs["rust_packages"])
         self.assertNotIn("registry-breg", outputs["rust_packages"])
         self.assertTrue(outputs["rust_policy"])
         self.assertFalse(outputs["breg_contracts"])

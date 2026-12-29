@@ -31,7 +31,7 @@ from ci_workflow import Workflow
 ROOT = Path(__file__).resolve().parents[2]
 BREG = "crates/registry-breg/src/lib.rs"
 DOCS = "docs/site/src/content/docs/index.mdx"
-RENDER = "crates/registry-render/src/lib.rs"
+RENDER = "crates/registry-document-generation/src/lib.rs"
 CI_YML = ".github/workflows/ci.yml"
 WORKFLOW_TEXT = (ROOT / CI_YML).read_text(encoding="utf-8")
 WORKFLOW = Workflow(WORKFLOW_TEXT)
@@ -329,11 +329,11 @@ class EventRoutingTest(RoutingRepository):
             'name = "pdf-writer"\nversion = "0.15.1"\n', 1,
         )
         self.assertNotEqual(bumped, lock)
-        # registry-render hosts `rstack dev`, so its change also runs the
+        # registry-document-generation hosts `rstack dev`, so its change also runs the
         # registry-rstack dev_run harness.
-        self.assertIn("registry-render", RSTACK_DEV_HOST_PACKAGES)
+        self.assertIn("registry-document-generation", RSTACK_DEV_HOST_PACKAGES)
         expected = sorted(
-            self.workspace.affected_packages({"registry-render"}) | {"registry-rstack"}
+            self.workspace.affected_packages({"registry-document-generation"}) | {"registry-rstack"}
         )
         for event_name, (event, head) in self.change_events("Cargo.lock", bumped).items():
             with self.subTest(event=event_name):
@@ -363,7 +363,7 @@ class EventRoutingTest(RoutingRepository):
                 selection = select_event(self.repo, event_name, event, head)
                 self.assertEqual(selection.manifest_texts, (manifest, edited))
                 outputs = selection_outputs(self.workspace, selection)
-                self.assertIn("registry-render", outputs["rust_packages"])
+                self.assertIn("registry-document-generation", outputs["rust_packages"])
                 self.assertNotIn("registry-breg", outputs["rust_packages"])
                 self.assertTrue(outputs["rust_policy"])
                 self.assertTrue(outputs["platform_hygiene"])
@@ -470,7 +470,7 @@ class EventRoutingTest(RoutingRepository):
             "another base": [self.queue_run(other, head)],
             "another event": [self.queue_run(base, head, event="pull_request")],
             "another workflow": [
-                self.queue_run(base, head, path=".github/workflows/render-golden.yml")
+                self.queue_run(base, head, path=".github/workflows/document-generation-golden.yml")
             ],
             "another branch": [
                 self.queue_run(base, head, head_branch=f"feature/pr-12-{base}")
@@ -491,7 +491,7 @@ class EventRoutingTest(RoutingRepository):
     def test_a_push_of_merged_together_entries_follows_every_queue_run(self) -> None:
         base = self.base
         breg = self.commit("crates/registry-breg/src/lib.rs", "one\n")
-        render = self.commit("crates/registry-render/src/lib.rs", "two\n")
+        render = self.commit("crates/registry-document-generation/src/lib.rs", "two\n")
         head = self.commit("docs/site/src/content/docs/index.mdx", "three\n")
         event = {"before": base}
         runs = [
@@ -502,7 +502,7 @@ class EventRoutingTest(RoutingRepository):
         ordinary = selection_outputs(
             self.workspace, select_event(self.repo, "push", event, head)
         )
-        self.assertTrue(ordinary["breg_contracts"] and ordinary["render_tutorial"])
+        self.assertTrue(ordinary["breg_contracts"] and ordinary["document_generation_tutorial"])
         outputs, supplied = route(
             self.workspace, select_event(self.repo, "push", event, head, queue_runs=runs)
         )
@@ -882,11 +882,11 @@ class ReusedRunTest(RoutingRepository):
     def test_a_queue_that_moved_reruns_what_the_difference_selects(self) -> None:
         head = self.push_topic({BREG: "change\n", RENDER: "change\n", DOCS: "change\n"})
         self.review(head, 1, "ci:full")
-        self.advance_main("crates/registry-render/src/other.rs")
+        self.advance_main("crates/registry-document-generation/src/other.rs")
         queued, supplied = self.queue(head)
-        self.assertIn("registry-render", queued["rust_packages"])
+        self.assertIn("registry-document-generation", queued["rust_packages"])
         self.assertNotIn("registry-breg", queued["rust_packages"])
-        self.assertTrue(queued["render_tutorial"])
+        self.assertTrue(queued["document_generation_tutorial"])
         self.assertTrue(queued["rust_policy"])
         self.assertFalse(queued["breg_contracts"])
         self.assertFalse(queued["docs"])
@@ -1062,7 +1062,7 @@ class ReusedRunTest(RoutingRepository):
         self.assertEqual({2}, set(supplied))
         self.assertIn("rust-tests[registry-breg]", supplied[2])
         self.assertIn("docs", supplied[2])
-        self.assertIn("registry-render", outputs["rust_packages"])
+        self.assertIn("registry-document-generation", outputs["rust_packages"])
         self.assertNotIn("registry-breg", outputs["rust_packages"])
         # A push that changes the same product again tests it again.
         fourth = self.push_topic({BREG: "again\n"})
@@ -1080,7 +1080,7 @@ class ReusedRunTest(RoutingRepository):
         outputs, supplied = self.review(self.push_topic({"Cargo.toml": edited}), 2)
         self.assertIn("rust-tests[registry-breg]", supplied[1])
         self.assertNotIn("registry-breg", outputs["rust_packages"])
-        self.assertIn("registry-render", outputs["rust_packages"])
+        self.assertIn("registry-document-generation", outputs["rust_packages"])
         self.assertTrue(outputs["rust_policy"])
         lints = edited + "\n[profile.dev.package.hex]\nopt-level = 1\n"
         self.assertEqual({}, self.review(self.push_topic({"Cargo.toml": lints}), 3)[1])
@@ -1123,7 +1123,7 @@ class ReusedRunTest(RoutingRepository):
         self.assertEqual({1}, set(supplied))
         self.assertTrue(outputs["docs"])
         self.assertFalse(outputs["breg_contracts"])
-        self.assertIn("registry-render", outputs["rust_packages"])
+        self.assertIn("registry-document-generation", outputs["rust_packages"])
         self.assertNotIn("registry-breg", outputs["rust_packages"])
         # GitHub listed no result for this job, so it runs.
         self.assertTrue(outputs["breg_postgres_18"])
@@ -1252,14 +1252,14 @@ class ReusedRunTest(RoutingRepository):
     def test_a_ci_edit_keeps_what_the_other_paths_select(self) -> None:
         head = self.push_topic({CI_YML: edit_job("casework-postgres"), RENDER: "change\n"})
         outputs, _ = self.review(head, 1)
-        self.assertIn("registry-render", outputs["rust_packages"])
-        self.assertTrue(outputs["render_tutorial"])
+        self.assertIn("registry-document-generation", outputs["rust_packages"])
+        self.assertTrue(outputs["document_generation_tutorial"])
         self.assertTrue(outputs["casework_postgres"])
-        self.assertFalse(outputs["scheduling_postgres"])
+        self.assertFalse(outputs["booking_postgres"])
         # A later edit of another job repeats that job only.
-        text = edit_job("scheduling-postgres", edit_job("casework-postgres"))
+        text = edit_job("booking-postgres", edit_job("casework-postgres"))
         outputs, supplied = self.review(self.push_topic({CI_YML: text}), 2)
-        self.assertTrue(outputs["scheduling_postgres"])
+        self.assertTrue(outputs["booking_postgres"])
         self.assertFalse(outputs["casework_postgres"])
         self.assertFalse(outputs["rust"])
         self.assertIn("casework-postgres", supplied[1])

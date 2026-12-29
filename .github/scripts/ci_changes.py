@@ -90,21 +90,21 @@ SHARDS = {
         "registry-casework-client-node",
         "registry-casework-client-py",
     ),
-    "scheduling": (
-        "registry-scheduling-core",
-        "registry-scheduling",
-        "registry-schedulingctl",
-        "registry-scheduling-client",
-        "registry-scheduling-client-node",
-        "registry-scheduling-client-py",
+    "booking": (
+        "registry-booking-core",
+        "registry-booking",
+        "registry-bookingctl",
+        "registry-booking-client",
+        "registry-booking-client-node",
+        "registry-booking-client-py",
     ),
-    "messaging": (
-        "registry-messaging-core",
-        "registry-messaging",
-        "registry-messagingctl",
-        "registry-messaging-client",
-        "registry-messaging-client-node",
-        "registry-messaging-client-py",
+    "notifications": (
+        "registry-notifications-core",
+        "registry-notifications",
+        "registry-notificationsctl",
+        "registry-notifications-client",
+        "registry-notifications-client-node",
+        "registry-notifications-client-py",
     ),
     "documents": (
         "registry-documents-core",
@@ -153,7 +153,7 @@ SHARDS = {
         "registry-cli-report",
         "registry-language-server",
     ),
-    "render": ("registry-render", "registry-render-client", "registry-render-client-node", "registry-render-client-py"),
+    "document-generation": ("registry-document-generation", "registry-document-generation-client", "registry-document-generation-client-node", "registry-document-generation-client-py"),
 }
 
 @dataclass(frozen=True)
@@ -192,7 +192,7 @@ RUST_TEST_PARTS: dict[str, RustTestPart] = {
 RUST_TEST_JOBS: tuple[tuple[str, ...], ...] = (
     ("breg",),
     ("evidence", "platform", "discovery", "mcp", "stack-client"),
-    ("adapter", "render", "scheduling", "messaging", "documents", "manifest"),
+    ("adapter", "document-generation", "booking", "notifications", "documents", "manifest"),
     ("developer-tools",),
     # Flow also builds the separately locked worker and the delivery owners.
     ("flow",),
@@ -208,12 +208,12 @@ PLATFORM_PACKAGES = frozenset(SHARDS["platform"])
 MANIFEST_PACKAGES = frozenset(SHARDS["manifest"])
 BREG_PACKAGES = frozenset(SHARDS["breg"])
 CASEWORK_PACKAGES = frozenset(SHARDS["casework"])
-SCHEDULING_PACKAGES = frozenset(SHARDS["scheduling"])
-MESSAGING_PACKAGES = frozenset(SHARDS["messaging"])
+BOOKING_PACKAGES = frozenset(SHARDS["booking"])
+NOTIFICATIONS_PACKAGES = frozenset(SHARDS["notifications"])
 DOCUMENTS_PACKAGES = frozenset(SHARDS["documents"])
 ADAPTER_PACKAGES = frozenset(SHARDS["adapter"])
-# The Document Store PostgreSQL journey drives the real registry-render binary.
-DOCUMENTS_POSTGRES_PACKAGES = DOCUMENTS_PACKAGES | {"registry-render"}
+# The Document Store PostgreSQL journey drives the real registry-document-generation binary.
+DOCUMENTS_POSTGRES_PACKAGES = DOCUMENTS_PACKAGES | {"registry-document-generation"}
 # The credential status ledger and the OID4VCI store run their PostgreSQL
 # suites in one job. A change to any package they depend on reaches them
 # through the affected closure.
@@ -272,7 +272,7 @@ def literal_assignments(path: Path) -> dict[str, Any]:
 
 
 # The service previews start these products: BReg in every example, Casework
-# in permit-review, and Scheduling in public-functions.
+# in permit-review, and Booking in public-functions.
 SERVICE_PREVIEW_PRODUCT_PACKAGES = frozenset({
     "registry-breg",
     "registry-bregctl",
@@ -280,8 +280,8 @@ SERVICE_PREVIEW_PRODUCT_PACKAGES = frozenset({
     "registry-caseworkctl",
     "registry-documents",
     "registry-documentsctl",
-    "registry-scheduling",
-    "registry-schedulingctl",
+    "registry-booking",
+    "registry-bookingctl",
     "registry-session",
 })
 # One job builds these CI-profile binaries for every job that runs them,
@@ -295,17 +295,17 @@ CI_BINARY_PACKAGES = (
     "registry-bregctl",
     "registry-casework",
     "registry-caseworkctl",
-    "registry-messaging",
-    "registry-messagingctl",
+    "registry-notifications",
+    "registry-notificationsctl",
     "registry-documents",
     "registry-documentsctl",
-    "registry-scheduling",
-    "registry-schedulingctl",
+    "registry-booking",
+    "registry-bookingctl",
 )
 CI_BINARIES = (
     "rstack", "registry-session", "breg", "bregctl", "casework", "caseworkctl",
-    "messaging", "messagingctl",
-    "documents", "documentsctl", "scheduling", "schedulingctl",
+    "notifications", "notificationsctl",
+    "documents", "documentsctl", "booking", "bookingctl",
 )
 CI_BINARY_CONSUMERS: tuple[str, ...] = ("reference_host_smoke", "chart_cluster", "deployment", "service_previews")
 # The journey-binaries job follows the same rule for the jobs that run its build.
@@ -314,7 +314,7 @@ JOURNEY_BINARY_CONSUMERS: tuple[str, ...] = ("acceptance_journeys", "casework_tu
 # once for all of them, in the tutorial-runner job.
 TUTORIAL_RUNNER_CONSUMERS: tuple[str, ...] = (
     "discovery_contracts", "evidence_tutorial", "breg_tutorial", "casework_tutorial",
-    "messaging_tutorial", "documents_tutorial", "render_tutorial", "scheduling_tutorial",
+    "notifications_tutorial", "documents_tutorial", "document_generation_tutorial", "booking_tutorial",
 )
 # The shared dependency gate owns the list of development runner hosts; it
 # is read as data, and test_ci_changes.py holds it equal to the gate's own.
@@ -352,11 +352,11 @@ JOURNEY_PACKAGES = frozenset(
         "registry-evidence-oid4vp",
         "registry-evidencectl",
         "registry-mcp",
-        "registry-messaging",
-        "registry-messagingctl",
-        "registry-render",
-        "registry-scheduling",
-        "registry-schedulingctl",
+        "registry-notifications",
+        "registry-notificationsctl",
+        "registry-document-generation",
+        "registry-booking",
+        "registry-bookingctl",
         "registry-thunderid-tooling",
     }
 ) | RSTACK_DEV_HARNESS_PACKAGES
@@ -381,13 +381,13 @@ SESSION_GATEWAY_BROWSER_INPUTS = (
     ".github/scripts/install-chromium.sh",
 )
 
-# The managed Scheduling task-authority journey: the ThunderID own-provider
-# journey with an rstack dev Scheduling runtime bound to one live Casework task
-# authority. Scheduling, the shared task-grant code that Scheduling links (the
+# The managed Booking task-authority journey: the ThunderID own-provider
+# journey with an rstack dev Booking runtime bound to one live Casework task
+# authority. Booking, the shared task-grant code that Booking links (the
 # reverse-dependency closure reaches it), the rstack dev runner, Casework as
 # the grant issuer and the ThunderID fixture select it, and so do the harness
 # files the run reads. It runs in the ThunderID leg of the acceptance journeys.
-SCHEDULING_MANAGED_JOURNEY_PACKAGES = frozenset(
+BOOKING_MANAGED_JOURNEY_PACKAGES = frozenset(
     {
         "registry-casework",
         "registry-caseworkctl",
@@ -396,12 +396,12 @@ SCHEDULING_MANAGED_JOURNEY_PACKAGES = frozenset(
         "registry-thunderid-tooling",
     }
 )
-SCHEDULING_MANAGED_JOURNEY_INPUTS = (
+BOOKING_MANAGED_JOURNEY_INPUTS = (
     "products/platform/journeys/own-provider.sh",
     "products/platform/journeys/lib.sh",
     "products/platform/journeys/projects/composed_fixtures.py",
     "products/platform/journeys/expected-failures-thunderid.yaml",
-    "products/scheduling/scripts/run_managed_task_authority_journey.py",
+    "products/booking/scripts/run_managed_task_authority_journey.py",
     "crates/registry-thunderid-tooling/thunderid-version.json",
 )
 
@@ -422,9 +422,9 @@ TOKEN_FIXTURE_PACKAGES = frozenset(
         "registry-evidence-oid4vci",
         "registry-evidence-oid4vp",
         "registry-mcp-edge",
-        "registry-messaging",
-        "registry-render",
-        "registry-scheduling",
+        "registry-notifications",
+        "registry-document-generation",
+        "registry-booking",
     }
 )
 
@@ -447,9 +447,9 @@ CONFIG_CONFORMANCE_PACKAGES = frozenset(
         "registry-evidence-oid4vci",
         # The root dependency graph cannot see this edge into flow-host.
         "registry-flow-delivery",
-        "registry-render",
-        "registry-scheduling",
-        "registry-messaging",
+        "registry-document-generation",
+        "registry-booking",
+        "registry-notifications",
         "registry-documents",
     }
 )
@@ -473,10 +473,10 @@ CONFIG_CHECK_PACKAGES = frozenset(
         "registry-flowctl",
         "registry-manifest-cli",
         "registry-mcp",
-        "registry-messagingctl",
-        "registry-render",
+        "registry-notificationsctl",
+        "registry-document-generation",
         "registry-rstack",
-        "registry-schedulingctl",
+        "registry-bookingctl",
     }
 )
 CONFIG_CONFORMANCE_INPUTS = (
@@ -491,8 +491,8 @@ CONFIG_CONFORMANCE_INPUTS = (
     "products/breg/generated/mcp-runtime/*",
     "products/breg/generated/review-runtime/*",
     "products/casework/generated/runtime/*",
-    "products/scheduling/generated/runtime/*",
-    "products/messaging/generated/runtime/*",
+    "products/booking/generated/runtime/*",
+    "products/notifications/generated/runtime/*",
     "products/documents/generated/runtime/*",
     "products/evidence/generated/oid4vci-runtime/*",
 )
@@ -592,7 +592,7 @@ PRODUCT_CHANGELOGS = frozenset(
     f"products/{name}/CHANGELOG.md"
     for name in (
         "adapter", "breg", "casework", "discovery", "documents",
-        "evidence", "flow", "manifest", "messaging", "platform", "render", "scheduling",
+        "evidence", "flow", "manifest", "notifications", "platform", "document-generation", "booking",
     )
 )
 UNIFIED_CLIENT_DIRS = ("crates/registry-stack-client-node/", "crates/registry-stack-client-py/")
@@ -625,18 +625,18 @@ COMPACT_LAUNCHER_INPUTS = (
     "products/breg/examples/minimal/**",
     "products/casework/examples/standalone-decision/**",
     "products/evidence/examples/standalone/**",
-    "products/messaging/examples/starter/**",
+    "products/notifications/examples/starter/**",
 )
 # The TypeScript clients generate from these OpenAPI documents, verify the
 # shared Standard Webhooks vectors, and check the documents against what the
 # clients assume.
 TYPESCRIPT_CLIENT_INPUTS = COMPACT_LAUNCHER_INPUTS + (
     # The live plan test stages this project.
-    "products/render/bundles/receipt/*",
+    "products/document-generation/bundles/receipt/*",
     "crates/registry-stack-client-node/package.json",
     "crates/registry-discovery/openapi.json",
     "products/evidence/generated/registry-evidence-oid4vp.openapi.json",
-    "products/render/generated/registry-render.openapi.json",
+    "products/document-generation/generated/registry-document-generation.openapi.json",
     "clients/typescript/**",
     # The job runs the reference host store, migrations and store parity case
     # against its PostgreSQL service. The parity case imports the helpers below it.
@@ -653,14 +653,14 @@ TYPESCRIPT_CLIENT_INPUTS = COMPACT_LAUNCHER_INPUTS + (
     "products/documents/generated/registry-documents.openapi.json",
     "products/evidence/generated/registry-evidence.openapi.json",
     "products/evidence/generated/registry-evidence-oid4vci.openapi.json",
-    "products/messaging/generated/registry-messaging.openapi.json",
-    "products/scheduling/generated/registry-scheduling.openapi.json",
+    "products/notifications/generated/registry-notifications.openapi.json",
+    "products/booking/generated/registry-booking.openapi.json",
     "products/breg/generated/minimal/generated/openapi.json",
     "products/breg/generated/facility/generated/openapi.json",
     "products/breg/examples/minimal/registry.yaml",
     "products/casework/examples/standalone-decision/casework.yaml",
     "products/documents/examples/development-starter/documents.yaml",
-    "products/messaging/examples/starter/messaging.yaml",
+    "products/notifications/examples/starter/notifications.yaml",
     "products/adapter/examples/dhis2-tracker/generated/openapi.json",
     "crates/registry-mcp-edge/tests/golden/refusals.json",
     "crates/registry-platform-crypto/tests/fixtures/standard-webhooks.json",
@@ -787,37 +787,37 @@ CASEWORK_TUTORIAL_INPUTS = (
     "products/platform/examples/licensing/**",
     *RSTACK_DEV_SCRIPTS,
     "products/evidence/examples/standalone/**",
-    "products/messaging/examples/starter/**",
+    "products/notifications/examples/starter/**",
 )
 
-# Every input the Registry Messaging tutorial gate replays or is built from.
+# Every input the Registry Notifications tutorial gate replays or is built from.
 # The gate starts the local session the page tells a reader to run; that
 # session and the starter project the page initializes are both written by
-# registry-messagingctl, so package routing already carries them.
-MESSAGING_TUTORIAL_INPUTS = (
+# registry-notificationsctl, so package routing already carries them.
+NOTIFICATIONS_TUTORIAL_INPUTS = (
     "Cargo.lock",
     "Cargo.toml",
     "docs/site/package-lock.json",
     "docs/site/package.json",
-    "docs/site/scripts/check-messaging-tutorial.sh",
-    "docs/site/scripts/check-messaging-tutorial.test.mjs",
+    "docs/site/scripts/check-notifications-tutorial.sh",
+    "docs/site/scripts/check-notifications-tutorial.test.mjs",
     "docs/site/scripts/tutorial-runner/excerpt.mjs",
-    "docs/site/src/content/docs/tutorials/first-messaging.mdx",
-    "docs/site/src/content/docs/configure/messaging.mdx",
-    "docs/site/src/content/docs/operate/messaging.mdx",
+    "docs/site/src/content/docs/tutorials/first-notifications.mdx",
+    "docs/site/src/content/docs/configure/notifications.mdx",
+    "docs/site/src/content/docs/operate/notifications.mdx",
 )
 
-# Every input the Registry Render tutorial gate replays or is built from. The
-# page runs against the registry-render binary built from the workspace and
+# Every input the Registry Document Generation tutorial gate replays or is built from. The
+# page runs against the registry-document-generation binary built from the workspace and
 # starts no container; package routing carries the crate itself.
-RENDER_TUTORIAL_INPUTS = (
+DOCUMENT_GENERATION_TUTORIAL_INPUTS = (
     "Cargo.lock",
     "Cargo.toml",
     "docs/site/package-lock.json",
     "docs/site/package.json",
     "docs/site/scripts/run-tutorial.mjs",
     "docs/site/scripts/tutorial-runner/**",
-    "docs/site/src/content/docs/tutorials/first-render-document.mdx",
+    "docs/site/src/content/docs/tutorials/first-document-generation.mdx",
 )
 
 # Every input the Document Store tutorial gate replays or is built from. The
@@ -833,18 +833,18 @@ DOCUMENTS_TUTORIAL_INPUTS = (
     "docs/site/src/content/docs/tutorials/first-documents.mdx",
 )
 
-# Every input the Registry Scheduling tutorial gate replays or is built from.
-# The pages run offline against schedulingctl built from the workspace and
+# Every input the Registry Booking tutorial gate replays or is built from.
+# The pages run offline against bookingctl built from the workspace and
 # start no service or container; package routing carries the crates.
-SCHEDULING_TUTORIAL_INPUTS = (
+BOOKING_TUTORIAL_INPUTS = (
     "Cargo.lock",
     "Cargo.toml",
     "docs/site/package-lock.json",
     "docs/site/package.json",
     "docs/site/scripts/run-tutorial.mjs",
     "docs/site/scripts/tutorial-runner/**",
-    "docs/site/src/content/docs/configure/scheduling.mdx",
-    "docs/site/src/content/docs/tutorials/first-scheduling.mdx",
+    "docs/site/src/content/docs/configure/booking.mdx",
+    "docs/site/src/content/docs/tutorials/first-booking.mdx",
 )
 
 # This guide explains the authoring form across three intentionally separate
@@ -907,21 +907,21 @@ BREG_BINDING_PACKAGES = frozenset(
 CASEWORK_BINDING_PACKAGES = frozenset(
     {"registry-casework-client-node", "registry-casework-client-py"}
 )
-MESSAGING_BINDING_PACKAGES = frozenset(
-    {"registry-messaging-client-node", "registry-messaging-client-py"}
+NOTIFICATIONS_BINDING_PACKAGES = frozenset(
+    {"registry-notifications-client-node", "registry-notifications-client-py"}
 )
-SCHEDULING_BINDING_PACKAGES = frozenset(
-    {"registry-scheduling-client-node", "registry-scheduling-client-py"}
+BOOKING_BINDING_PACKAGES = frozenset(
+    {"registry-booking-client-node", "registry-booking-client-py"}
 )
 NATIVE_BINDING_PACKAGES = (
     DISCOVERY_BINDING_PACKAGES
     | EVIDENCE_BINDING_PACKAGES
     | BREG_BINDING_PACKAGES
     | CASEWORK_BINDING_PACKAGES
-    | MESSAGING_BINDING_PACKAGES
-    | SCHEDULING_BINDING_PACKAGES
+    | NOTIFICATIONS_BINDING_PACKAGES
+    | BOOKING_BINDING_PACKAGES
     | frozenset({"registry-documents-client-node"})
-    | frozenset({"registry-render-client-node", "registry-render-client-py"})
+    | frozenset({"registry-document-generation-client-node", "registry-document-generation-client-py"})
 )
 
 # The breg-contracts matrix lanes, each sized for about ten minutes. Review runs
@@ -939,8 +939,8 @@ PROVISION_JOURNEY_PACKAGES = (
     "registry-caseworkctl",
     "registry-documentsctl",
     "registry-evidencectl",
-    "registry-messagingctl",
-    "registry-schedulingctl",
+    "registry-notificationsctl",
+    "registry-bookingctl",
 )
 PROVISION_JOURNEY_INPUTS = (
     *(
@@ -968,15 +968,15 @@ PROVISION_JOURNEY_INPUTS = (
     "crates/registry-caseworkctl/tests/provision.rs",
     "crates/registry-casework/migrations/**",
     "crates/registry-documents/migrations/**",
-    "crates/registry-messaging/migrations/**",
-    "crates/registry-scheduling/migrations/**",
+    "crates/registry-notifications/migrations/**",
+    "crates/registry-booking/migrations/**",
     # What `apply` grants and what the start check reads, per product.
     # The Adapter migrates and grants when it serves, not in a separate apply.
     "crates/registry-adapter/src/serve.rs",
     "crates/registry-casework/src/activation.rs",
     "crates/registry-documents/src/activation.rs",
-    "crates/registry-messaging/src/activation.rs",
-    "crates/registry-scheduling/src/store/activation.rs",
+    "crates/registry-notifications/src/activation.rs",
+    "crates/registry-booking/src/store/activation.rs",
     # Each product dispatches the provisioning tool from its library.
     *(
         f"crates/{package}/src/lib.rs"
@@ -1038,7 +1038,7 @@ BREG_TUTORIAL_PACKAGES = frozenset(
 # starts and seeds the local session, and issuer tooling, because every call the
 # reader makes carries a token that session issued. The clients in the Casework
 # shard are not on the replayed path.
-# The job also runs Evidence alone and Messaging alone under `rstack dev`.
+# The job also runs Evidence alone and Notifications alone under `rstack dev`.
 CASEWORK_TUTORIAL_PACKAGES = frozenset(
     {
         "registry-casework",
@@ -1049,27 +1049,27 @@ CASEWORK_TUTORIAL_PACKAGES = frozenset(
         "registry-thunderid-tooling",
         "registry-evidence",
         "registry-evidencectl",
-        "registry-messaging",
-        "registry-messagingctl",
+        "registry-notifications",
+        "registry-notificationsctl",
     }
 )
 
-# The gate builds and runs exactly messagingctl, which links the Messaging
+# The gate builds and runs exactly notificationsctl, which links the Notifications
 # runtime in process for its local session and issues every token the reader's
-# calls carry. The client crates in the Messaging shard are not on the
+# calls carry. The client crates in the Notifications shard are not on the
 # replayed path.
-MESSAGING_TUTORIAL_PACKAGES = frozenset({"registry-messaging", "registry-messagingctl"})
+NOTIFICATIONS_TUTORIAL_PACKAGES = frozenset({"registry-notifications", "registry-notificationsctl"})
 
 # The Document Store tutorial replays against the one registry-documentsctl
 # binary.
 DOCUMENTS_TUTORIAL_PACKAGES = frozenset({"registry-documentsctl"})
 
-# The Render tutorial replays against the one registry-render binary.
-RENDER_TUTORIAL_PACKAGES = frozenset({"registry-render"})
+# The Document Generation tutorial replays against the one registry-document-generation binary.
+DOCUMENT_GENERATION_TUTORIAL_PACKAGES = frozenset({"registry-document-generation"})
 
-# The Scheduling tutorial builds and runs schedulingctl and scheduling; the
+# The Booking tutorial builds and runs bookingctl and booking; the
 # runner also needs the runtime binary on its path.
-SCHEDULING_TUTORIAL_PACKAGES = frozenset({"registry-scheduling", "registry-schedulingctl"})
+BOOKING_TUTORIAL_PACKAGES = frozenset({"registry-booking", "registry-bookingctl"})
 
 # The offline proof of the native BReg to Evidence composition drives bregctl,
 # evidencectl and the Evidence runtime over the reviewed teaching inputs. It
@@ -1136,7 +1136,7 @@ PREVIEWS = "products/platform/examples/service-previews/"
 # or a job selector does not send to it.
 ROUTED_PRODUCT_DIRECTORIES = (
     "products/platform/",
-    "products/render/",
+    "products/document-generation/",
     "products/identity/",
 )
 PRODUCT_FILE_READERS: tuple[tuple[tuple[str, ...], frozenset[str]], ...] = (
@@ -1249,7 +1249,7 @@ PRODUCT_FILE_READERS: tuple[tuple[tuple[str, ...], frozenset[str]], ...] = (
                 "registry-breg-review",
                 "registry-discoveryctl",
                 "registry-mcp",
-                "registry-render",
+                "registry-document-generation",
                 "registry-session",
                 "registry-thunderid-tooling",
             }
@@ -1348,7 +1348,7 @@ PRODUCT_FILE_READERS: tuple[tuple[tuple[str, ...], frozenset[str]], ...] = (
         (f"{PREVIEWS}permit-review/casework/*",),
         frozenset({"registry-caseworkctl"}),
     ),
-    (("products/render/*",), frozenset({"registry-render"})),
+    (("products/document-generation/*",), frozenset({"registry-document-generation"})),
 )
 
 # A Cargo.lock-only change is routed through the workspace members that reach
@@ -1419,9 +1419,9 @@ DOCS_ARCHIVE_INPUTS = frozenset(
         "docs/site/scripts/generate-configuration-formats.mjs",
         "docs/site/scripts/generate-documents-configuration.mjs",
         "docs/site/scripts/generate-evidence-configuration.mjs",
-        "docs/site/scripts/generate-messaging-configuration.mjs",
-        "docs/site/scripts/generate-render-configuration.mjs",
-        "docs/site/scripts/generate-scheduling-configuration.mjs",
+        "docs/site/scripts/generate-notifications-configuration.mjs",
+        "docs/site/scripts/generate-document-generation-configuration.mjs",
+        "docs/site/scripts/generate-booking-configuration.mjs",
         "docs/site/scripts/retry.mjs",
         "docs/site/src/data/archive-lock.yaml",
         "docs/site/src/data/docsets.yaml",
@@ -2190,10 +2190,10 @@ def classify(
                 seeds.update(BREG_PACKAGES)
             elif path.startswith("products/casework/"):
                 seeds.update(CASEWORK_PACKAGES)
-            elif path.startswith("products/scheduling/"):
-                seeds.update(SCHEDULING_PACKAGES)
-            elif path.startswith("products/messaging/"):
-                seeds.update(MESSAGING_PACKAGES)
+            elif path.startswith("products/booking/"):
+                seeds.update(BOOKING_PACKAGES)
+            elif path.startswith("products/notifications/"):
+                seeds.update(NOTIFICATIONS_PACKAGES)
             elif path.startswith("products/documents/"):
                 seeds.update(DOCUMENTS_PACKAGES)
             elif path.startswith("products/adapter/"):
@@ -2371,23 +2371,23 @@ def classify(
             "products/evidence/generated/oid4vp-runtime/*",
             "products/breg/generated/authoring/*",
             "products/breg/generated/runtime/*",
-            # The Scheduling configuration reference page is generated from
+            # The Booking configuration reference page is generated from
             # these schemas.
-            "products/scheduling/generated/project/*",
-            "products/scheduling/generated/records/*",
-            "products/scheduling/generated/fixture/*",
-            "products/scheduling/generated/runtime/*",
-            # The Messaging, Document Store and Render
+            "products/booking/generated/project/*",
+            "products/booking/generated/records/*",
+            "products/booking/generated/fixture/*",
+            "products/booking/generated/runtime/*",
+            # The Notifications, Document Store and Document Generation
             # configuration reference pages are generated from these schemas.
-            "products/messaging/generated/authoring/*",
-            "products/messaging/generated/runtime/*",
+            "products/notifications/generated/authoring/*",
+            "products/notifications/generated/runtime/*",
             "products/documents/generated/project/*",
             "products/documents/generated/runtime/*",
-            "products/render/schemas/*",
-            # The Render API reference, and the reference format the population
-            # extract verifier page shares with the Render example.
-            "products/render/generated/registry-render.openapi.json",
-            "products/render/examples/specimen-verification/reference.mjs",
+            "products/document-generation/schemas/*",
+            # The Document Generation API reference, and the reference format the population
+            # extract verifier page shares with the Document Generation example.
+            "products/document-generation/generated/registry-document-generation.openapi.json",
+            "products/document-generation/examples/specimen-verification/reference.mjs",
             # The BReg configuration generator publishes the `rstack dev`
             # schemas, and the vocabulary check reads the convention's table.
             "products/platform/generated/dev/*",
@@ -2404,9 +2404,9 @@ def classify(
             # The API reference pages are generated from these descriptions,
             # as the Evidence one is from its own above.
             "products/casework/generated/registry-casework.openapi.json",
-            "products/messaging/generated/registry-messaging.openapi.json",
+            "products/notifications/generated/registry-notifications.openapi.json",
             "products/documents/generated/registry-documents.openapi.json",
-            "products/scheduling/generated/registry-scheduling.openapi.json",
+            "products/booking/generated/registry-booking.openapi.json",
             # The client capabilities page imports this inventory at build.
             "products/breg/contracts/client-capabilities.json",
             "products/breg/evidence/**",
@@ -2507,10 +2507,10 @@ def classify(
         or bool(affected & CASEWORK_TUTORIAL_PACKAGES)
     )
 
-    messaging_tutorial = (
+    notifications_tutorial = (
         complete
-        or any(matches(path, *MESSAGING_TUTORIAL_INPUTS) for path in paths)
-        or bool(affected & MESSAGING_TUTORIAL_PACKAGES)
+        or any(matches(path, *NOTIFICATIONS_TUTORIAL_INPUTS) for path in paths)
+        or bool(affected & NOTIFICATIONS_TUTORIAL_PACKAGES)
     )
 
     documents_tutorial = (
@@ -2519,16 +2519,16 @@ def classify(
         or bool(affected & DOCUMENTS_TUTORIAL_PACKAGES)
     )
 
-    render_tutorial = (
+    document_generation_tutorial = (
         complete
-        or any(matches(path, *RENDER_TUTORIAL_INPUTS) for path in paths)
-        or bool(affected & RENDER_TUTORIAL_PACKAGES)
+        or any(matches(path, *DOCUMENT_GENERATION_TUTORIAL_INPUTS) for path in paths)
+        or bool(affected & DOCUMENT_GENERATION_TUTORIAL_PACKAGES)
     )
 
-    scheduling_tutorial = (
+    booking_tutorial = (
         complete
-        or any(matches(path, *SCHEDULING_TUTORIAL_INPUTS) for path in paths)
-        or bool(affected & SCHEDULING_TUTORIAL_PACKAGES)
+        or any(matches(path, *BOOKING_TUTORIAL_INPUTS) for path in paths)
+        or bool(affected & BOOKING_TUTORIAL_PACKAGES)
     )
 
     breg_evidence_composition = integration and (
@@ -2537,15 +2537,15 @@ def classify(
         or bool(affected & BREG_EVIDENCE_COMPOSITION_PACKAGES)
     )
 
-    scheduling_managed_journey = integration and (
+    booking_managed_journey = integration and (
         complete
-        or any(matches(path, *SCHEDULING_MANAGED_JOURNEY_INPUTS) for path in paths)
-        or bool(affected & (SCHEDULING_PACKAGES | SCHEDULING_MANAGED_JOURNEY_PACKAGES))
+        or any(matches(path, *BOOKING_MANAGED_JOURNEY_INPUTS) for path in paths)
+        or bool(affected & (BOOKING_PACKAGES | BOOKING_MANAGED_JOURNEY_PACKAGES))
     )
 
     # The managed journey runs in the ThunderID leg, so selecting it selects
     # the acceptance journeys.
-    acceptance_journeys = scheduling_managed_journey or (
+    acceptance_journeys = booking_managed_journey or (
         integration
         and (
             complete
@@ -2652,7 +2652,7 @@ def classify(
         # A checkpoint includes the contract tests. Exercise the standalone
         # wrappers as well when either entry point changes or on a full sweep.
         "standalone_contracts": full_sweep or run_all or cited_test_reader or any(
-            path.startswith(("products/scheduling/", "products/messaging/", "products/documents/"))
+            path.startswith(("products/booking/", "products/notifications/", "products/documents/"))
             and path.endswith(("/check-contracts.sh", "/check-checkpoint.sh", "/check-schemas.sh"))
             for path in paths
         ),
@@ -2674,7 +2674,7 @@ def classify(
         or bool(affected & (RSTACK_DEV_HARNESS_PACKAGES | {
             "registry-session", "registry-breg", "registry-bregctl",
             "registry-casework", "registry-caseworkctl",
-            "registry-messaging", "registry-messagingctl",
+            "registry-notifications", "registry-notificationsctl",
             "registry-service-runtime", "registry-compact",
         }))
         or any(matches(
@@ -2741,25 +2741,25 @@ def classify(
         or manifest_members is not None,
         "evidence_assurance": evidence_assurance,
         "evidence_postgres": bool(affected & EVIDENCE_POSTGRES_PACKAGES),
-        "scheduling_contracts": cited_test_reader or bool(affected & SCHEDULING_PACKAGES),
+        "booking_contracts": cited_test_reader or bool(affected & BOOKING_PACKAGES),
         "breg_contracts_lanes": list(breg_contracts_lanes),
         # The Casework task approval journey drives the stock issuer through
-        # Evidence, BReg, and the Scheduling authorization probe, so it runs on
-        # every input of the BReg product gate and of the Scheduling runtime.
+        # Evidence, BReg, and the Booking authorization probe, so it runs on
+        # every input of the BReg product gate and of the Booking runtime.
         # The report file journey drives the Document Store programs.
         "casework_postgres": (integration or "registry-platform-activation" in affected)
         and (
             bool(affected & CASEWORK_PACKAGES)
             or breg_contracts
-            or "registry-scheduling" in affected
+            or "registry-booking" in affected
             or bool(affected & {"registry-documents", "registry-documentsctl"})
         ),
-        "scheduling_postgres": (
+        "booking_postgres": (
             integration or "registry-platform-activation" in affected
-        ) and bool(affected & (SCHEDULING_PACKAGES | {"registry-platform-dispatch"})),
-        "scheduling_managed_journey": scheduling_managed_journey,
-        "messaging_contracts": cited_test_reader or bool(affected & MESSAGING_PACKAGES),
-        "messaging_postgres": bool(affected & MESSAGING_PACKAGES),
+        ) and bool(affected & (BOOKING_PACKAGES | {"registry-platform-dispatch"})),
+        "booking_managed_journey": booking_managed_journey,
+        "notifications_contracts": cited_test_reader or bool(affected & NOTIFICATIONS_PACKAGES),
+        "notifications_postgres": bool(affected & NOTIFICATIONS_PACKAGES),
         "documents_contracts": cited_test_reader or bool(affected & DOCUMENTS_PACKAGES),
         "documents_postgres": bool(affected & DOCUMENTS_POSTGRES_PACKAGES),
         "adapter_contracts": adapter_contracts,
@@ -2782,10 +2782,10 @@ def classify(
         "evidence_tutorial": evidence_tutorial,
         "breg_tutorial": breg_tutorial,
         "casework_tutorial": casework_tutorial,
-        "messaging_tutorial": messaging_tutorial,
+        "notifications_tutorial": notifications_tutorial,
         "documents_tutorial": documents_tutorial,
-        "render_tutorial": render_tutorial,
-        "scheduling_tutorial": scheduling_tutorial,
+        "document_generation_tutorial": document_generation_tutorial,
+        "booking_tutorial": booking_tutorial,
         "breg_evidence_composition": breg_evidence_composition,
         "acceptance_journeys": acceptance_journeys,
         "identifiers": identifiers,

@@ -19,11 +19,11 @@ CASEWORK_CHECKPOINT_RUNNER = (
 CASEWORK_SCHEMA_RUNNER = (
     ROOT / "products" / "casework" / "scripts" / "check-schemas.sh"
 )
-SCHEDULING_CHECKPOINT_RUNNER = (
-    ROOT / "products" / "scheduling" / "scripts" / "check-checkpoint.sh"
+BOOKING_CHECKPOINT_RUNNER = (
+    ROOT / "products" / "booking" / "scripts" / "check-checkpoint.sh"
 )
-MESSAGING_CHECKPOINT_RUNNER = (
-    ROOT / "products" / "messaging" / "scripts" / "check-checkpoint.sh"
+NOTIFICATIONS_CHECKPOINT_RUNNER = (
+    ROOT / "products" / "notifications" / "scripts" / "check-checkpoint.sh"
 )
 DOCUMENTS_CHECKPOINT_RUNNER = (
     ROOT / "products" / "documents" / "scripts" / "check-checkpoint.sh"
@@ -325,7 +325,7 @@ REQUIRED_GATES: tuple[tuple[str, str], ...] = (
         "casework-postgres:\n    name: Casework PostgreSQL transactions (${{ matrix.part }})",
     ),
     (
-        # Casework and Scheduling run the same pinned PostgreSQL image, so each
+        # Casework and Booking run the same pinned PostgreSQL image, so each
         # pin names the job it belongs to. A bare digest would be satisfied by
         # the other product's copy and would stop reporting its own removal.
         "Casework PostgreSQL 17 image pin",
@@ -412,8 +412,8 @@ REQUIRED_GATES: tuple[tuple[str, str], ...] = (
         "registry-breg-client-py registry-casework-client-py",
     ),
     (
-        "Casework task approval through Evidence, BReg, and Scheduling",
-        "approved_casework_tasks_reach_evidence_breg_and_scheduling_through_stock_thunderid",
+        "Casework task approval through Evidence, BReg, and Booking",
+        "approved_casework_tasks_reach_evidence_breg_and_booking_through_stock_thunderid",
     ),
     (
         "Casework task approval result assertion",
@@ -421,142 +421,142 @@ REQUIRED_GATES: tuple[tuple[str, str], ...] = (
         '"${RUNNER_TEMP}/casework-task-approval.log"',
     ),
     (
-        "Messaging Python client binding coverage",
-        "registry-casework-client-py registry-messaging-client-py",
+        "Notifications Python client binding coverage",
+        "registry-casework-client-py registry-notifications-client-py",
     ),
     (
-        "Scheduling Python client binding coverage",
-        "registry-messaging-client-py registry-scheduling-client-py",
+        "Booking Python client binding coverage",
+        "registry-notifications-client-py registry-booking-client-py",
     ),
     (
-        "Scheduling Node client binding coverage",
-        "registry-messaging-client-node registry-scheduling-client-node",
+        "Booking Node client binding coverage",
+        "registry-notifications-client-node registry-booking-client-node",
     ),
     (
-        "Render Python client binding coverage",
-        "registry-scheduling-client-py registry-render-client-py",
+        "Document Generation Python client binding coverage",
+        "registry-booking-client-py registry-document-generation-client-py",
     ),
     (
-        "Render Node client binding coverage",
-        "registry-scheduling-client-node registry-render-client-node",
+        "Document Generation Node client binding coverage",
+        "registry-booking-client-node registry-document-generation-client-node",
     ),
     (
         "Document Store Node client binding coverage",
-        "registry-render-client-node registry-documents-client-node",
+        "registry-document-generation-client-node registry-documents-client-node",
     ),
     (
-        "Scheduling contract path filter",
-        "scheduling_contracts: ${{ steps.filter.outputs.scheduling_contracts }}",
+        "Booking contract path filter",
+        "booking_contracts: ${{ steps.filter.outputs.booking_contracts }}",
     ),
     (
-        "Scheduling contract gate",
-        "scheduling-contracts:\n    name: Scheduling product contracts",
+        "Booking contract gate",
+        "booking-contracts:\n    name: Booking product contracts",
     ),
     (
-        "Scheduling contract reproduction",
-        "run: uv run --no-project --with PyYAML==6.0.2 products/scheduling/scripts/check-contracts.sh",
+        "Booking contract reproduction",
+        "run: uv run --no-project --with PyYAML==6.0.2 products/booking/scripts/check-contracts.sh",
     ),
     (
         # The schema drift tests need no database, so they run in the
-        # contracts job on every pull request that reaches Scheduling.
-        "Scheduling generated schema drift check",
-        "run: products/scheduling/scripts/check-schemas.sh",
+        # contracts job on every pull request that reaches Booking.
+        "Booking generated schema drift check",
+        "run: products/booking/scripts/check-schemas.sh",
     ),
     (
-        "Scheduling PostgreSQL path filter",
-        "scheduling_postgres: ${{ steps.filter.outputs.scheduling_postgres }}",
+        "Booking PostgreSQL path filter",
+        "booking_postgres: ${{ steps.filter.outputs.booking_postgres }}",
     ),
     (
-        "Scheduling PostgreSQL gate",
-        "scheduling-postgres:\n    name: Scheduling PostgreSQL transactions",
+        "Booking PostgreSQL gate",
+        "booking-postgres:\n    name: Booking PostgreSQL transactions",
     ),
     (
-        "Scheduling PostgreSQL 17 image pin",
+        "Booking PostgreSQL 17 image pin",
         "image: docker.io/library/postgres:17.11@sha256:67f41722b7a8cbdb868a44a4995c846eddfdc2973bccb291ce937dce88ad5675\n"
         "        env:\n"
-        "          POSTGRES_DB: scheduling",
+        "          POSTGRES_DB: booking",
     ),
     (
-        "Scheduling product checkpoint wrapper",
-        "run: uv run --no-project --with PyYAML==6.0.2 products/scheduling/scripts/check-checkpoint.sh",
+        "Booking product checkpoint wrapper",
+        "run: uv run --no-project --with PyYAML==6.0.2 products/booking/scripts/check-checkpoint.sh",
     ),
     (
-        "Scheduling HTTP contract drift check",
-        "python3 products/scheduling/scripts/generate_openapi.py --check",
+        "Booking HTTP contract drift check",
+        "python3 products/booking/scripts/generate_openapi.py --check",
     ),
     (
-        "Scheduling dependency-direction guard",
-        "python3 products/scheduling/scripts/check_dependency_direction.py",
+        "Booking dependency-direction guard",
+        "python3 products/booking/scripts/check_dependency_direction.py",
     ),
     (
-        "Scheduling database test isolation guard",
-        "python3 products/scheduling/scripts/check_database_test_isolation.py",
+        "Booking database test isolation guard",
+        "python3 products/booking/scripts/check_database_test_isolation.py",
     ),
     (
-        "Scheduling product script tests",
-        "python3 -m unittest discover -s products/scheduling/scripts -p 'test_*.py'",
+        "Booking product script tests",
+        "python3 -m unittest discover -s products/booking/scripts -p 'test_*.py'",
     ),
     (
-        "Scheduling offline authoring journeys",
-        '"$schedulingctl_bin" test "$work/$template"',
+        "Booking offline authoring journeys",
+        '"$bookingctl_bin" test "$work/$template"',
     ),
     (
-        "Scheduling commitment ledger suite",
-        "cargo test --locked -p registry-scheduling --features postgres-test --test postgres_commitments",
+        "Booking commitment ledger suite",
+        "cargo test --locked -p registry-booking --features postgres-test --test postgres_commitments",
     ),
     (
-        "Scheduling authoring record application suite",
-        "cargo test --locked -p registry-schedulingctl --features postgres-test --test records_apply_postgres",
+        "Booking authoring record application suite",
+        "cargo test --locked -p registry-bookingctl --features postgres-test --test records_apply_postgres",
     ),
     (
-        "Scheduling delivery intent suite",
-        "cargo test --locked -p registry-schedulingctl --features postgres-test --test intents_postgres",
+        "Booking delivery intent suite",
+        "cargo test --locked -p registry-bookingctl --features postgres-test --test intents_postgres",
     ),
     (
-        "Scheduling package activation suite",
-        "cargo test --locked -p registry-schedulingctl --features postgres-test --test activation_postgres",
+        "Booking package activation suite",
+        "cargo test --locked -p registry-bookingctl --features postgres-test --test activation_postgres",
     ),
     (
-        "Messaging contract path filter",
-        "messaging_contracts: ${{ steps.filter.outputs.messaging_contracts }}",
+        "Notifications contract path filter",
+        "notifications_contracts: ${{ steps.filter.outputs.notifications_contracts }}",
     ),
     (
-        "Messaging contract gate",
-        "messaging-contracts:\n    name: Messaging product contracts",
+        "Notifications contract gate",
+        "notifications-contracts:\n    name: Notifications product contracts",
     ),
     (
-        "Messaging contract reproduction",
-        "run: uv run --no-project --with PyYAML==6.0.2 products/messaging/scripts/check-contracts.sh",
+        "Notifications contract reproduction",
+        "run: uv run --no-project --with PyYAML==6.0.2 products/notifications/scripts/check-contracts.sh",
     ),
     (
-        "Messaging PostgreSQL path filter",
-        "messaging_postgres: ${{ steps.filter.outputs.messaging_postgres }}",
+        "Notifications PostgreSQL path filter",
+        "notifications_postgres: ${{ steps.filter.outputs.notifications_postgres }}",
     ),
     (
-        "Messaging PostgreSQL gate",
-        "messaging-postgres:\n    name: Messaging PostgreSQL runtime",
+        "Notifications PostgreSQL gate",
+        "notifications-postgres:\n    name: Notifications PostgreSQL runtime",
     ),
     (
-        "Messaging PostgreSQL 17 image pin",
+        "Notifications PostgreSQL 17 image pin",
         "image: docker.io/library/postgres:17.11@sha256:67f41722b7a8cbdb868a44a4995c846eddfdc2973bccb291ce937dce88ad5675\n"
         "        env:\n"
-        "          POSTGRES_DB: messaging",
+        "          POSTGRES_DB: notifications",
     ),
     (
-        "Messaging product checkpoint wrapper",
-        "run: uv run --no-project --with PyYAML==6.0.2 products/messaging/scripts/check-checkpoint.sh",
+        "Notifications product checkpoint wrapper",
+        "run: uv run --no-project --with PyYAML==6.0.2 products/notifications/scripts/check-checkpoint.sh",
     ),
     (
-        "Messaging dependency-direction guard",
-        "python3 products/messaging/scripts/check_dependency_direction.py",
+        "Notifications dependency-direction guard",
+        "python3 products/notifications/scripts/check_dependency_direction.py",
     ),
     (
-        "Messaging database test isolation guard",
-        "python3 products/messaging/scripts/check_database_test_isolation.py",
+        "Notifications database test isolation guard",
+        "python3 products/notifications/scripts/check_database_test_isolation.py",
     ),
     (
-        "Messaging product script tests",
-        "python3 -m unittest discover -s products/messaging/scripts -p 'test_*.py'",
+        "Notifications product script tests",
+        "python3 -m unittest discover -s products/notifications/scripts -p 'test_*.py'",
     ),
     (
         "Document Store contract path filter",
@@ -633,20 +633,20 @@ REQUIRED_GATES: tuple[tuple[str, str], ...] = (
         "cargo test --locked -p registry-documents --features postgres-test --test postgres_content_verifier --test postgres_metrics --test refusal_golden --test refusal_key_source --test staff_scope_guard",
     ),
     (
-        "Messaging security contract validation",
-        "python3 products/messaging/scripts/validate_contracts.py",
+        "Notifications security contract validation",
+        "python3 products/notifications/scripts/validate_contracts.py",
     ),
     (
-        "Messaging generated document drift check",
-        "cargo test --locked --quiet -p registry-messaging --features schema",
+        "Notifications generated document drift check",
+        "cargo test --locked --quiet -p registry-notifications --features schema",
     ),
     (
-        "Messaging configuration refusal journeys",
+        "Notifications configuration refusal journeys",
         "expect_refusal unknown-key /listener/port config.unknown-key",
     ),
     (
-        "Messaging runtime PostgreSQL suite",
-        "cargo test --locked -p registry-messaging --features postgres-test --test postgres_migrate",
+        "Notifications runtime PostgreSQL suite",
+        "cargo test --locked -p registry-notifications --features postgres-test --test postgres_migrate",
     ),
     (
         "Release Linux Node client path filter",
@@ -831,16 +831,16 @@ REQUIRED_GATES: tuple[tuple[str, str], ...] = (
         '"docs/site/src/content/docs/tutorials/first-casework.mdx",',
     ),
     (
-        "Registry Messaging tutorial replay",
-        "bash docs/site/scripts/check-messaging-tutorial.sh",
+        "Registry Notifications tutorial replay",
+        "bash docs/site/scripts/check-notifications-tutorial.sh",
     ),
     (
-        "Registry Messaging tutorial command drift",
-        "run: npm run check:tutorial:messaging:dry-run",
+        "Registry Notifications tutorial command drift",
+        "run: npm run check:tutorial:notifications:dry-run",
     ),
     (
-        "Registry Messaging tutorial path filter",
-        '"docs/site/scripts/check-messaging-tutorial.sh",',
+        "Registry Notifications tutorial path filter",
+        '"docs/site/scripts/check-notifications-tutorial.sh",',
     ),
 )
 
@@ -1314,6 +1314,9 @@ REQUIRED_RELEASE_SECURITY_GATES = (
             '    "evidence-oid4vp",\n',
             '    "registry-compact",\n',
             '    "registry-render",\n',
+            '    "booking",\n',
+            '    "notifications",\n',
+            '    "registry-document-generation",\n',
             '    "registry-service-runtime",\n',
             '    "mint",\n',
             '    "breg",\n',
@@ -1584,8 +1587,8 @@ def missing_gates(
     classifier_text: str | None = None,
     platform_fuzz_runner_text: str | None = None,
     casework_checkpoint_runner_text: str | None = None,
-    scheduling_checkpoint_runner_text: str | None = None,
-    messaging_checkpoint_runner_text: str | None = None,
+    booking_checkpoint_runner_text: str | None = None,
+    notifications_checkpoint_runner_text: str | None = None,
     casework_schema_runner_text: str | None = None,
     documents_checkpoint_runner_text: str | None = None,
 ) -> list[str]:
@@ -1609,16 +1612,16 @@ def missing_gates(
             if CASEWORK_SCHEMA_RUNNER.is_file()
             else ""
         )
-    if scheduling_checkpoint_runner_text is None:
-        scheduling_checkpoint_runner_text = (
-            SCHEDULING_CHECKPOINT_RUNNER.read_text(encoding="utf-8")
-            if SCHEDULING_CHECKPOINT_RUNNER.is_file()
+    if booking_checkpoint_runner_text is None:
+        booking_checkpoint_runner_text = (
+            BOOKING_CHECKPOINT_RUNNER.read_text(encoding="utf-8")
+            if BOOKING_CHECKPOINT_RUNNER.is_file()
             else ""
         )
-    if messaging_checkpoint_runner_text is None:
-        messaging_checkpoint_runner_text = (
-            MESSAGING_CHECKPOINT_RUNNER.read_text(encoding="utf-8")
-            if MESSAGING_CHECKPOINT_RUNNER.is_file()
+    if notifications_checkpoint_runner_text is None:
+        notifications_checkpoint_runner_text = (
+            NOTIFICATIONS_CHECKPOINT_RUNNER.read_text(encoding="utf-8")
+            if NOTIFICATIONS_CHECKPOINT_RUNNER.is_file()
             else ""
         )
     if documents_checkpoint_runner_text is None:
@@ -1630,7 +1633,7 @@ def missing_gates(
     inventory_text = (
         f"{workflow_text}\n{classifier_text}\n{platform_fuzz_runner_text}\n"
         f"{casework_checkpoint_runner_text}\n{casework_schema_runner_text}\n"
-        f"{scheduling_checkpoint_runner_text}\n{messaging_checkpoint_runner_text}\n"
+        f"{booking_checkpoint_runner_text}\n{notifications_checkpoint_runner_text}\n"
         f"{documents_checkpoint_runner_text}"
     )
     return [name for name, snippet in REQUIRED_GATES if snippet not in inventory_text]
