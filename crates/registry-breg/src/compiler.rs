@@ -6257,7 +6257,7 @@ fn infer_read_path_refs(
     }
 }
 
-fn valid_relative_sql_path(path: &str) -> bool {
+pub(crate) fn valid_relative_sql_path(path: &str) -> bool {
     !path.is_empty()
         && path.len() <= 256
         && path.ends_with(".sql")

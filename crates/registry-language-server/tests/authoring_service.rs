@@ -262,6 +262,149 @@ fn standalone_field_evidence_has_no_service_or_handler() {
 }
 
 #[test]
+fn implicit_row_id_uses_the_record_owner_for_access_and_impact() {
+    macro_rules! business {
+        ($path:literal) => {
+            (
+                $path,
+                include_str!(concat!(
+                    "../../../products/breg/acceptance/business-establishments/",
+                    $path
+                )),
+            )
+        };
+    }
+    let files = [
+        business!("registry.yaml"),
+        business!("modules/business-establishments-core/module.yaml"),
+        business!("modules/business-establishment-summary/module.yaml"),
+        business!("modules/business-establishment-summary/sql/establishment-summary.sql"),
+    ];
+    let profile = json!({"product":"breg","project":"registry.yaml",
+        "kind":"access-profile","key":"business-viewer"});
+    let access_for = |sources: &[(&str, &str)]| {
+        let result = query(
+            "registry.yaml",
+            sources,
+            "access",
+            json!({"target":profile}),
+        );
+        let text = result.to_string();
+        assert!(!text.contains("registry_source"));
+        assert!(!text.contains("private-sql-marker"));
+        result
+    };
+    let mut changed = files;
+    let edited = format!("{}\n-- private-sql-marker\n", files[3].1);
+    changed[3].1 = &edited;
+    for incomplete in [&files[..3], &changed[..]] {
+        let result = access_for(incomplete);
+        assert_eq!(result["coverage"]["status"], "partial", "{result}");
+        assert_eq!(result["facts"], json!([]), "{result}");
+        assert!(
+            result["coverage"]["reasons"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("register-unavailable")),
+            "{result}"
+        );
+    }
+    let access = access_for(&files);
+    let fact = &access["facts"][0];
+    assert_eq!(fact["recordType"], "business", "{access}");
+    assert_eq!(fact["operations"], json!(["get", "lookup"]));
+    assert_eq!(
+        fact["readableFields"],
+        json!([
+            "business-code",
+            "local-registration-number",
+            "registered-name",
+            "administrative-area",
+            "business-type"
+        ])
+    );
+    assert_eq!(
+        fact["rowBoundaries"],
+        json!([{"field":"id","operator":"equals","condition":"claim"}])
+    );
+    assert!(!access.to_string().contains("business_id"));
+    let locations = access["locations"].as_array().unwrap();
+    let boundary = locations
+        .iter()
+        .find(|l| l["relationship"] == "row-boundary")
+        .unwrap();
+    assert_eq!(boundary["file"], "registry.yaml");
+    let field = &boundary["target"];
+    assert_eq!(field["module"], "business-establishments-core");
+    assert_eq!(field["container"], "business");
+    assert_eq!(field["key"], "id");
+    let declaration = locations
+        .iter()
+        .find(|l| l["relationship"] == "field" && l["target"] == *field)
+        .unwrap();
+    assert_eq!(declaration["file"], files[1].0);
+    let start = &boundary["range"]["start"];
+    let native = query(
+        "registry.yaml",
+        &files,
+        "definition",
+        json!({
+            "position":{"file":"registry.yaml","line":start["line"],"character":start["character"],"version":1}
+        }),
+    );
+    assert_eq!(native["target"], *field, "{native}");
+    assert_eq!(
+        declaration["range"], native["locations"][0]["range"],
+        "{native}"
+    );
+    let impact = query("registry.yaml", &files, "impact", json!({"target":field}));
+    assert!(!impact.to_string().contains("registry_source"));
+    assert_eq!(impact["facts"][0]["impactPath"][0], *field, "{impact}");
+    assert_eq!(impact["facts"][0]["profile"], "business-viewer");
+}
+
+#[test]
+fn only_row_boundaries_can_use_the_implicit_record_id() {
+    let input = |source: &str| {
+        query(
+            "app/service.yaml",
+            &[
+                ("app/service.yaml", SERVICE),
+                ("licences/registry.yaml", source),
+                ("app/functions/search-licences/index.ts", ""),
+            ],
+            "access",
+            position(SERVICE, "search-licences:"),
+        )
+    };
+    let source = REGISTER.replace(
+        "field: status, operator: equals, value: active",
+        "field: id, operator: equals, claim: licence_id",
+    );
+    let result = input(&source);
+    assert_eq!(result["facts"][0]["profile"], "public-search", "{result}");
+    for unsupported in [
+        source.replace("field: id", "field: missing"),
+        source.replace("holder-name]", "id]"),
+        source.replace(
+            "filterableFields: [licence-number]",
+            "filterableFields: [id]",
+        ),
+        source.replace("fields: [licence-number]", "fields: [id]"),
+    ] {
+        let result = input(&unsupported);
+        assert_eq!(result["facts"], json!([]), "{result}");
+        assert!(
+            result["coverage"]["reasons"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("field-unavailable")),
+            "{result}"
+        );
+    }
+}
+
+#[test]
 fn one_profile_reference_with_two_eligible_bindings_is_ambiguous() {
     let service = SERVICE.replace("products: [licences]", "products: [licences, archive]");
     let answer = service_query(&service, "definition", position(&service, "public-search]"));

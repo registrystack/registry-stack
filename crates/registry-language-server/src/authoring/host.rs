@@ -3,7 +3,7 @@
 //! from cursor queries, stdio, and disk queries exposed to an agent.
 use super::{service, Basis, Failure, Snapshot, BUILD, PROTOCOL};
 use registry_breg::{
-    access_comparison::{compare_profile, AccessChangeDirection},
+    access_comparison::{compare_consent, compare_profile, AccessChangeDirection},
     compile_project_with_assets, contract, CompileProfile, CompiledRegistry,
 };
 use registry_platform_config::service_compiler::{
@@ -52,26 +52,33 @@ fn registry(
     // Use only the references selected by the owner and the exact bytes in
     // the capture. Script compilation never invokes an entry point.
     let mut assets = vec![];
-    let mut seen = BTreeSet::new();
-    for (module, functions) in std::iter::once((None, &project.functions))
-        .chain(modules.iter().map(|m| (Some(m.id.as_str()), &m.functions)))
-    {
-        let root = module.map_or_else(|| dir.to_string(), |id| format!("{dir}modules/{id}/"));
-        for function in functions {
-            let path = format!("{root}{}", function.source);
-            if seen.insert(path.clone()) {
-                assets.push(contract::ModuleAssetSource {
-                    module: module.map(str::to_owned),
-                    path: function.source.clone(),
-                    bytes: snapshot.source(&path)?.text()?.into_bytes(),
-                });
-            }
+    for function in &project.functions {
+        let path = format!("{dir}{}", function.source);
+        if dependencies.insert(path.clone()) {
+            assets.push(contract::ModuleAssetSource {
+                module: None,
+                path: function.source.clone(),
+                bytes: snapshot.source(&path)?.text()?.into_bytes(),
+            });
         }
+    }
+    for module in &modules {
+        let root = format!("{dir}modules/{}/", module.id);
+        let declared = registry_breg::rhai_planner::authoring::module_assets(module, |_, name| {
+            snapshot
+                .source(&format!("{root}{name}"))
+                .ok()?
+                .text()
+                .ok()
+                .map(String::into_bytes)
+        })
+        .ok_or(Failure::Unavailable)?;
+        dependencies.extend(declared.iter().map(|asset| format!("{root}{}", asset.path)));
+        assets.extend(declared);
     }
     let compiled =
         compile_project_with_assets(&project, &modules, &assets, CompileProfile::Authoring)
             .map_err(|_may_quote_source| Failure::Unavailable)?;
-    dependencies.extend(seen);
     Ok((compiled, dependencies))
 }
 
@@ -215,6 +222,31 @@ fn register_changes(
                 .map(|a| (&a.id, &a.permissions, &a.execution)))
         || before.access().mandate_checks != after.access().mandate_checks;
     possible.truncate(MAX_CHANGES);
+    for detail in compare_consent(before, after) {
+        // We can show the owner's guard, but cannot infer which existing
+        // consents or callers are affected from the two declarations.
+        incomplete = true;
+        if changes.len() == MAX_CHANGES {
+            return Ok(Comparison {
+                changes,
+                possible,
+                readable: "unknown",
+                partial: true,
+            });
+        }
+        let label = match detail.field.as_str() {
+            "clients" => "Organization clients",
+            "members" => "Group members",
+            "maximumDurationDays" => "Maximum consent duration",
+            _ => "Consent policy",
+        };
+        let mut change = json!({"label":label,"owner":"register","subject":"consent",
+            "direction":detail.direction});
+        if let Some(reason) = detail.reason {
+            change["reason"] = json!(reason.replace("; ", ". "));
+        }
+        changes.push(change);
+    }
     let profiles = |registry: &CompiledRegistry| {
         registry
             .entities()
