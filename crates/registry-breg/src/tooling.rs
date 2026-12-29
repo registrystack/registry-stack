@@ -31,25 +31,8 @@ pub struct ClassifiedRegistryChange {
     pub access_details: Vec<AccessChangeDetail>,
 }
 
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
-pub struct AccessChangeDetail {
-    pub field: String,
-    pub direction: AccessChangeDirection,
-    pub before: serde_json::Value,
-    pub after: serde_json::Value,
-    /// Why a guard asks for review, when the direction alone does not say.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub reason: Option<String>,
-}
-
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum AccessChangeDirection {
-    Widening,
-    Narrowing,
-    ReviewRequired,
-}
+use crate::access_comparison::{access_direction, adds_items, compare_fields, object_details};
+pub use crate::access_comparison::{AccessChangeDetail, AccessChangeDirection};
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
@@ -58,6 +41,72 @@ pub struct CompiledRegistryDiff {
     pub baseline_registry_revision: String,
     pub candidate_registry_revision: String,
     pub changes: Vec<ClassifiedRegistryChange>,
+}
+
+/// A value-free view for an authorized comparison of two compiled registries.
+/// A missing detail has no guard direction, regardless of the change class.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AccessEvidence<'a> {
+    pub baseline_registry_revision: &'a str,
+    pub candidate_registry_revision: &'a str,
+    pub changes: Vec<AccessFinding<'a>>,
+    pub truncated: bool,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AccessFinding<'a> {
+    pub target: &'a crate::package::CompiledRegistryChangeTarget,
+    pub code: CompiledRegistryChangeCode,
+    pub classification: DiffClassification,
+    pub field: Option<&'a str>,
+    pub direction: Option<AccessChangeDirection>,
+    pub reason: Option<&'a str>,
+}
+
+impl CompiledRegistryDiff {
+    /// Project the result of [`classify_registry_diff`] produced by the owner.
+    /// Never use a client-supplied report as evidence. Exclude before/after
+    /// payloads, which may include row literals or identity-provider settings.
+    pub fn access_evidence(&self, limit: usize) -> AccessEvidence<'_> {
+        let mut evidence = AccessEvidence {
+            baseline_registry_revision: &self.baseline_registry_revision,
+            candidate_registry_revision: &self.candidate_registry_revision,
+            changes: Vec::new(),
+            truncated: false,
+        };
+        for change in &self.changes {
+            if change.access_details.is_empty()
+                && change.change.class != CompiledRegistryChangeClass::AccessOrDisclosureChange
+                && !matches!(
+                    change.classification,
+                    DiffClassification::AccessChange
+                        | DiffClassification::DisclosureWidening
+                        | DiffClassification::DisclosureNarrowing
+                        | DiffClassification::Unsupported
+                )
+            {
+                continue;
+            }
+            for index in 0..change.access_details.len().max(1) {
+                if evidence.changes.len() >= limit.min(256) {
+                    evidence.truncated = true;
+                    return evidence;
+                }
+                let detail = change.access_details.get(index);
+                evidence.changes.push(AccessFinding {
+                    target: &change.change.target,
+                    code: change.change.code,
+                    classification: change.classification,
+                    field: detail.map(|d| d.field.as_str()),
+                    direction: detail.map(|d| d.direction),
+                    reason: detail.and_then(|d| d.reason.as_deref()),
+                });
+            }
+        }
+        evidence
+    }
 }
 
 /// Compare the rederived package Registry with an authoring candidate.
@@ -381,46 +430,15 @@ fn access_change_details(
         }
         _ => return vec![],
     };
-    if before.is_null() || after.is_null() {
-        return vec![AccessChangeDetail {
-            field: "profileOrRequirements".into(),
-            direction: AccessChangeDirection::ReviewRequired,
-            before,
-            after,
-            reason: None,
-        }];
-    }
     // A gated profile id is a consent scope: every subject consented to the
     // scope as it stood, so nothing may widen under the same id.
     let gated = change.code == Code::AccessProfileChanged
         && before_entity
             .and_then(|e| e.access_profiles.get(member))
             .is_some_and(|profile| !profile.require_consent.is_empty());
-    object_details(&before, &after, |field, left, right| {
-        let direction = if change.code == Code::EventChanged {
-            AccessChangeDirection::ReviewRequired
-        } else {
-            access_direction(field, left, right)
-        };
-        if !gated {
-            (direction, None)
-        } else if field == "requireConsent" && right.is_null() {
-            (AccessChangeDirection::ReviewRequired, Some(UNGATED_SCOPE))
-        } else if direction == AccessChangeDirection::Widening
-            || (matches!(field, "lookups" | "readPaths") && adds_items(left, right))
-        {
-            (
-                AccessChangeDirection::ReviewRequired,
-                Some(GATED_SCOPE_WIDENED),
-            )
-        } else {
-            (direction, None)
-        }
-    })
+    compare_fields(before, after, gated, change.code == Code::EventChanged)
 }
 
-const GATED_SCOPE_WIDENED: &str = "this profile is a consent scope and subjects consented to the narrower scope; a new profile id is a new scope and asks again";
-const UNGATED_SCOPE: &str = "removing requireConsent reads without the consent the scope was declared under; rename the profile and list the old id in retiredConsentScopes instead";
 const CLIENT_ADDED: &str = "a new client extends every existing consent given to this organization, and to every group it belongs to, onto the new client";
 const GROUP_MEMBERS_CHANGED: &str = "changing a group's members changes who holds every existing consent given to the group; prefer a new group id with a new notice clause";
 const MAX_DURATION_RAISED: &str =
@@ -429,49 +447,6 @@ const CODE_REMOVED: &str = "consent vocabulary codes are append-only; retire the
 const STEWARD_ISSUER: &str = "steward actions create consent without the subject's principal";
 const ACTION_CODES_CHANGED: &str = "the Action's accepted input codes changed; review the revised frozen execution contract and the codes it may write";
 const CONSENT_INDEXES_REBUILT: &str = "the migration builds these consent indexes with a plain CREATE INDEX inside its transaction, which blocks writes to the consent table until it commits, and dropping a prior index blocks reads as well; apply it when the table can wait";
-
-/// Whether `after` holds an item `before` lacks, reading an omitted list as empty.
-fn adds_items(before: &serde_json::Value, after: &serde_json::Value) -> bool {
-    let before = before.as_array().map(Vec::as_slice).unwrap_or_default();
-    after
-        .as_array()
-        .is_some_and(|after| after.iter().any(|item| !before.contains(item)))
-}
-
-/// One detail per changed key of two serialized objects, each with its guard.
-fn object_details(
-    before: &serde_json::Value,
-    after: &serde_json::Value,
-    guard: impl Fn(
-        &str,
-        &serde_json::Value,
-        &serde_json::Value,
-    ) -> (AccessChangeDirection, Option<&'static str>),
-) -> Vec<AccessChangeDetail> {
-    let keys = before
-        .as_object()
-        .into_iter()
-        .flat_map(|v| v.keys())
-        .chain(after.as_object().into_iter().flat_map(|v| v.keys()))
-        .collect::<std::collections::BTreeSet<_>>();
-    keys.into_iter()
-        .filter_map(|field| {
-            let left = &before[field];
-            let right = &after[field];
-            if left == right {
-                return None;
-            }
-            let (direction, reason) = guard(field, left, right);
-            Some(AccessChangeDetail {
-                field: field.clone(),
-                direction,
-                before: left.clone(),
-                after: right.clone(),
-                reason: reason.map(str::to_owned),
-            })
-        })
-        .collect()
-}
 
 fn recipient_details(
     baseline: &CompiledRegistry,
@@ -763,63 +738,6 @@ fn target_boundary_details(
         }
     }
     details
-}
-
-fn access_direction(
-    field: &str,
-    before: &serde_json::Value,
-    after: &serde_json::Value,
-) -> AccessChangeDirection {
-    use AccessChangeDirection::{Narrowing, ReviewRequired, Widening};
-    // Empty membership requirements are omitted from the serialized profile.
-    // Compare them as an empty conjunction when the first or last rule changes.
-    let empty = serde_json::Value::Array(Vec::new());
-    let before = if field == "membershipBoundaries" && before.is_null() {
-        &empty
-    } else {
-        before
-    };
-    let after = if field == "membershipBoundaries" && after.is_null() {
-        &empty
-    } else {
-        after
-    };
-    let reverse = matches!(
-        field,
-        "requiredScopes" | "rowBoundaries" | "membershipBoundaries"
-    );
-    if let (Some(before), Some(after)) = (before.as_array(), after.as_array()) {
-        if matches!(field, "requiredPurposes" | "allowedPurposes") {
-            if after.is_empty() {
-                return Widening;
-            }
-            if before.is_empty() {
-                return Narrowing;
-            }
-        }
-        if matches!(field, "lookups" | "readPaths") {
-            return ReviewRequired;
-        }
-        let added_only = before.iter().all(|item| after.contains(item));
-        let removed_only = after.iter().all(|item| before.contains(item));
-        if added_only && removed_only {
-            return ReviewRequired;
-        }
-        if added_only {
-            return if reverse { Narrowing } else { Widening };
-        }
-        if removed_only {
-            return if reverse { Widening } else { Narrowing };
-        }
-    }
-    if matches!(field, "allowCount" | "revisionAccess" | "allowDataExport") {
-        return if after == &serde_json::Value::Bool(true) {
-            Widening
-        } else {
-            Narrowing
-        };
-    }
-    ReviewRequired
 }
 
 fn access_profile_direction(

@@ -1,0 +1,33 @@
+{
+  "file": "registry.yaml",
+  "selection": {"start": {"line": 6, "character": 42}, "end": {"line": 6, "character": 56}},
+  "saved": {"key": "licence-number", "definition": {"start": {"line": 8, "character": 11}, "end": {"line": 8, "character": 25}},
+            "revision": "9cf3799262d58745917dbb14af7515193331f31ed32a79bbf9c2c86093984a65",
+            "sha256": "522bb96d1525cc030e4439efb9d42448808015ceccd3a0467f5a84280c60edd3"},
+  "editing": {"key": "holder-name", "definition": {"start": {"line": 9, "character": 11}, "end": {"line": 9, "character": 22}},
+              "revision": "fdd36127944426bd04eb92d95e53246fc71ee3ad34ed45d1fad7f633a3dc8850",
+              "sha256": "84d3afac4a83adf424e49b20c72ff7a2d7aa0bdc2e3f45d3cb035b4862df6890"},
+  "lines": [
+    "\ufeffapiVersion: id.registrystack.org/formats/breg/project/v1\r\n",
+    "kind: BRegProject\n",
+    "project: {id: quay, defaultLanguage: en, version: '1', canonicalBaseIri: 'https://quay.example.test'}  \r\n",
+    "package: {sourceRevision: quay-1}\n",
+    "datasets: {permits: {}}\r\n",
+    "recordTypes:\n",
+    "  licence: {label: 'Quay 🛟', titleField: licence-number, route: licences,  \r\n",
+    "    primaryDataset: permits, mutationMode: mutable, fields: [\n",
+    "      {id: licence-number, type: string, required: true, maximumLength: 16, classification: public},  \r\n",
+    "      {id: holder-name, type: string, required: true, maximumLength: 80, classification: public}\n",
+    "    ]}\r\n",
+    "accessProfiles:\n",
+    "  reader:\r\n",
+    "    principalClaim: sub\n",
+    "    requiredScopes: [registry:quay:read]\r\n",
+    "    permissions:\n",
+    "      records:\r\n",
+    "        - recordType: licence\n",
+    "          operations: [get]\r\n",
+    "          readableFields: [licence-number, holder-name]\n",
+    "          rowBoundaries: [{field: licence-number, operator: equals, claim: permit}]  \r\n"
+  ]
+}

@@ -19,9 +19,14 @@ pub(crate) struct YamlScalar {
 /// inside, so what goes there brings whatever punctuation it needs.
 ///
 /// A block scalar is not here because [`scalar_from_node`] indexes none: its text is not its value,
-/// so nothing points at one, nothing is offered at one, and there is no place for a fourth answer.
+/// so nothing points at one and nothing is offered at one.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum ScalarStyle {
+    /// Insertion between a YAML indicator and the next token, never a declaration.
+    Empty {
+        flow_list: bool,
+        before_comment: bool,
+    },
     Plain,
     SingleQuoted,
     DoubleQuoted,
@@ -38,6 +43,7 @@ pub(crate) fn written_as(value: &str, style: ScalarStyle) -> Option<String> {
         return None;
     }
     Some(match style {
+        ScalarStyle::Empty { .. } => return written_as(value, ScalarStyle::Plain),
         ScalarStyle::Plain if is_plain(value) => value.to_owned(),
         // A plain scalar that would not read back as itself is written as a quoted one instead. The
         // range covers the whole of what the author wrote and none of a quote, so the delimiters go
@@ -106,6 +112,8 @@ pub(crate) struct YamlPair {
 
 #[derive(Clone, Debug)]
 pub(crate) enum YamlValue {
+    /// Unlike an authored scalar, a gap is visible only to reference completion.
+    Empty(YamlScalar),
     Scalar(YamlScalar),
     Mapping(Vec<YamlPair>),
     Sequence(Vec<YamlValue>),
@@ -123,6 +131,13 @@ impl YamlValue {
     pub(crate) fn as_sequence(&self) -> Option<&[YamlValue]> {
         match self {
             Self::Sequence(entries) => Some(entries),
+            Self::Empty(YamlScalar {
+                style:
+                    ScalarStyle::Empty {
+                        flow_list: true, ..
+                    },
+                ..
+            }) => Some(&[]),
             _ => None,
         }
     }
@@ -335,6 +350,27 @@ fn first_syntax_error(root: Node<'_>, source_map: &SourceMap<'_>) -> Option<Rang
     }
 }
 
+/// Keep the whitespace as a cursor hit area. An edit is always zero width, so
+/// it never rewrites trailing spaces, a comment, or the following line ending.
+fn empty_value(source_map: &SourceMap<'_>, start: usize, flow_list: bool) -> YamlValue {
+    let Some(rest) = source_map.source.get(start..) else {
+        return YamlValue::Other;
+    };
+    let end = start
+        + rest
+            .bytes()
+            .take_while(|byte| matches!(byte, b' ' | b'\t'))
+            .count();
+    YamlValue::Empty(YamlScalar {
+        value: String::new(),
+        range: source_map.range(start, end),
+        style: ScalarStyle::Empty {
+            flow_list,
+            before_comment: source_map.source.as_bytes().get(end) == Some(&b'#'),
+        },
+    })
+}
+
 fn value_from_node(
     node: Node<'_>,
     source: &str,
@@ -345,6 +381,9 @@ fn value_from_node(
         return YamlValue::Other;
     }
     match node.kind() {
+        "block_sequence_item" if meaningful_named_children(node).is_empty() => {
+            empty_value(source_map, node.start_byte() + 1, false)
+        }
         "stream"
         | "document"
         | "block_node"
@@ -373,13 +412,23 @@ fn value_from_node(
                 let value = pair
                     .child_by_field_name("value")
                     .map(|value| value_from_node(value, source, source_map, depth + 1))
-                    .unwrap_or(YamlValue::Other);
+                    .unwrap_or_else(|| {
+                        let mut cursor = pair.walk();
+                        let colon = pair.children(&mut cursor).find(|child| child.kind() == ":");
+                        colon.map_or(YamlValue::Other, |colon| {
+                            empty_value(source_map, colon.end_byte(), false)
+                        })
+                    });
                 entries.push(YamlPair { key, value });
             }
             YamlValue::Mapping(entries)
         }
         "block_sequence" | "flow_sequence" => {
-            let values = meaningful_named_children(node)
+            let children = meaningful_named_children(node);
+            if node.kind() == "flow_sequence" && children.is_empty() {
+                return empty_value(source_map, node.start_byte() + 1, true);
+            }
+            let values = children
                 .into_iter()
                 .map(|child| value_from_node(child, source, source_map, depth + 1))
                 .collect();
@@ -598,7 +647,7 @@ mod tests {
                     .unwrap_or(0)
             }
             YamlValue::Sequence(entries) => 1 + entries.iter().map(value_depth).max().unwrap_or(0),
-            YamlValue::Scalar(_) | YamlValue::Other => 1,
+            YamlValue::Empty(_) | YamlValue::Scalar(_) | YamlValue::Other => 1,
         }
     }
 

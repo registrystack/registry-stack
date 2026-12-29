@@ -1,0 +1,23 @@
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/rstack/service/service.v1alpha1.schema.json
+apiVersion: id.registrystack.org/formats/rstack/service/v1alpha1
+kind: RStackService
+products:
+  breg:
+    projects:
+      licences:
+        path: licences
+      archive:
+        path: archive
+functions:
+  search-licences:
+    asService:
+      role: public-searcher
+      products: [licences]
+    callers:
+      public: {}
+roles:
+  public-searcher:
+    actorKind: service
+    accessProfiles:
+      breg: [public-search]
+service: {manifest: manifest.yaml, publicService: search-licences}

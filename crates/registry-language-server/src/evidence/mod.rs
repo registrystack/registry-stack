@@ -36,9 +36,12 @@ fn holds_a_bundle(directory: &Path) -> bool {
     else {
         return false;
     };
-    String::from_utf8(bytes)
+    String::from_utf8(bytes).is_ok_and(|source| is_bundle(&source))
+}
+
+pub(crate) fn is_bundle(source: &str) -> bool {
+    crate::yaml::parse_yaml(source)
         .ok()
-        .and_then(|source| crate::yaml::parse_yaml(&source).ok())
         .and_then(|document| {
             document
                 .value
@@ -47,6 +50,15 @@ fn holds_a_bundle(directory: &Path) -> bool {
         })
         .is_some_and(|kind| kind == BUNDLE_KIND)
 }
+/// A supplied service capture may also contain ordinary function source.
+pub(crate) fn accepts_source(path: &Path, source: &str) -> bool {
+    !path.extension().is_some_and(|x| x == "ts" || x == "py")
+        || source
+            .lines()
+            .next()
+            .is_some_and(|line| line.contains("Generated from the normalized EvidenceProject."))
+}
+
 pub(crate) fn is_project_document(root: &Path, path: &Path) -> bool {
     path.strip_prefix(root)
         .ok()
@@ -86,12 +98,16 @@ pub(crate) fn scan_bounded_directory(
     Ok(None)
 }
 pub(crate) fn load_project_documents(root: &Path) -> Result<LoadedProjectDocuments> {
+    load_selected(root, root)
+}
+
+pub(crate) fn load_selected(authority: &Path, root: &Path) -> Result<LoadedProjectDocuments> {
     let mut candidates = Vec::new();
     let mut directories = vec![root.to_path_buf()];
     // Bound names as well as bytes, and never follow symbolic links or enter private state.
     let mut enumerated = 0usize;
     while let Some(directory) = directories.pop() {
-        if !secure_directory(root, &directory)? {
+        if !secure_directory(authority, &directory)? {
             continue;
         }
         for entry in fs::read_dir(&directory)? {
@@ -125,7 +141,7 @@ pub(crate) fn load_project_documents(root: &Path) -> Result<LoadedProjectDocumen
     let mut diagnostics = Vec::new();
     let mut indexed_bytes = 0usize;
     for path in candidates {
-        let Some(file) = secure_regular_file(root, &path)? else {
+        let Some(file) = secure_regular_file(authority, &path)? else {
             continue;
         };
         let ceiling = document_ceiling(root, &path);
@@ -133,11 +149,7 @@ pub(crate) fn load_project_documents(root: &Path) -> Result<LoadedProjectDocumen
             Ok(SecureFileRead::Bytes(bytes)) => match String::from_utf8(bytes) {
                 Ok(source) => {
                     // Only files emitted by the shared generator are navigable generated code.
-                    if path.extension().is_some_and(|x| x == "ts" || x == "py")
-                        && !source.lines().next().is_some_and(|line| {
-                            line.contains("Generated from the normalized EvidenceProject.")
-                        })
-                    {
+                    if !accepts_source(&path, &source) {
                         continue;
                     }
                     indexed_bytes = indexed_bytes.saturating_add(source.len());

@@ -9,6 +9,7 @@ use crate::{
         bounded_message, EvidenceKind, IndexedDiagnostic, IndexedLocation, IndexedProject,
         IndexedReference, IndexedSymbol, SymbolKey, SymbolQuery, DOCUMENT_START,
     },
+    workspace::inventory::Inventory,
     yaml::{ParsedDocument, ScalarStyle, SourceMap, YamlScalar, YamlValue},
 };
 use registry_evidence_authoring::{formats::finding_code, project, target};
@@ -24,6 +25,7 @@ pub(crate) fn build_index(
     documents: &BTreeMap<PathBuf, String>,
     parsed: &BTreeMap<PathBuf, ParsedDocument>,
     _dropped: &BTreeSet<PathBuf>,
+    inventory: &mut Inventory<'_>,
 ) -> IndexedProject {
     let path = root.join(project::PROJECT_FILE);
     let (Some(source), Some(document)) = (documents.get(&path), parsed.get(&path)) else {
@@ -31,6 +33,7 @@ pub(crate) fn build_index(
     };
     let read = project::read_project(&path.to_string_lossy(), source.as_bytes());
     let mut builder = Builder {
+        inventory,
         root,
         index: IndexedProject::default(),
         files: BTreeSet::new(),
@@ -454,13 +457,14 @@ pub(crate) fn build_index(
     }
     builder.index
 }
-struct Builder<'a> {
+struct Builder<'a, 'disk> {
+    inventory: &'a mut Inventory<'disk>,
     root: &'a Path,
     index: IndexedProject,
     files: BTreeSet<SymbolKey>,
     function_interfaces: BTreeMap<String, String>,
 }
-impl Builder<'_> {
+impl Builder<'_, '_> {
     fn define(&mut self, key: SymbolKey, path: &Path, at: &YamlScalar) {
         self.index.symbols.push(IndexedSymbol {
             name: key.name.clone(),
@@ -560,7 +564,7 @@ impl Builder<'_> {
         };
         let name = relative.to_string_lossy().into_owned();
         let key = SymbolKey::global(EvidenceKind::AuthorityFile, &name);
-        if crate::safety::is_safe_authored_file(self.root, &target) {
+        if self.inventory.contains(&target) {
             if self.files.insert(key.clone()) {
                 self.define(
                     key,
@@ -600,7 +604,7 @@ impl Builder<'_> {
         }
         let target = self.root.join(&at.value);
         let key = SymbolKey::global(kind, &at.value);
-        let exists = crate::safety::is_safe_authored_file(self.root, &target);
+        let exists = self.inventory.contains(&target);
         if exists && self.files.insert(key.clone()) {
             let start = YamlScalar {
                 value: at.value.clone(),
@@ -622,25 +626,9 @@ impl Builder<'_> {
             });
         }
         let mut offers = BTreeSet::new();
-        if let Some(directory) = target.parent().filter(|directory| {
-            crate::safety::secure_directory(self.root, directory).unwrap_or(false)
-        }) {
-            if let Ok(entries) = std::fs::read_dir(directory) {
-                let entries = entries
-                    .take(crate::workspace::MAX_INDEXED_PROJECT_DOCUMENTS + 1)
-                    .collect::<Vec<_>>();
-                if entries.len() <= crate::workspace::MAX_INDEXED_PROJECT_DOCUMENTS {
-                    for entry in entries.into_iter().flatten() {
-                        let candidate = entry.path();
-                        if candidate.extension() == target.extension()
-                            && crate::safety::is_safe_authored_file(self.root, &candidate)
-                        {
-                            if let Ok(relative) = candidate.strip_prefix(self.root) {
-                                offers.insert(relative.to_string_lossy().into_owned());
-                            }
-                        }
-                    }
-                }
+        for candidate in self.inventory.siblings(&target) {
+            if let Ok(relative) = candidate.strip_prefix(self.root) {
+                offers.insert(relative.to_string_lossy().into_owned());
             }
         }
         self.reference(

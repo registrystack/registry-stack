@@ -13,7 +13,7 @@ use tower_lsp_server::ls_types::{
 };
 
 use crate::{
-    workspace::ProjectFamily,
+    workspace::{inventory::Inventory, ProjectFamily},
     yaml::{written_as, ScalarStyle},
 };
 
@@ -418,7 +418,27 @@ impl ProjectIndex {
         family: ProjectFamily,
         root: &Path,
         documents: &BTreeMap<PathBuf, String>,
+        diagnostics: Vec<IndexedDiagnostic>,
+    ) -> Self {
+        let entry = match family {
+            ProjectFamily::Evidence => Some(root.join(crate::evidence::PROJECT_FILE)),
+            ProjectFamily::Product(product) => crate::products::entry_path(root, product),
+        };
+        Self::from_inventory(
+            family,
+            root,
+            documents,
+            diagnostics,
+            &mut Inventory::disk(root, entry),
+        )
+    }
+
+    pub(crate) fn from_inventory(
+        family: ProjectFamily,
+        root: &Path,
+        documents: &BTreeMap<PathBuf, String>,
         mut diagnostics: Vec<IndexedDiagnostic>,
+        inventory: &mut Inventory<'_>,
     ) -> Self {
         let root = root.to_path_buf();
         let mut parsed = BTreeMap::new();
@@ -452,7 +472,7 @@ impl ProjectIndex {
             .cloned()
             .collect::<BTreeSet<_>>();
 
-        let walked = family.build_index(&root, documents, &parsed, &dropped);
+        let walked = family.build_index(&root, documents, &parsed, &dropped, inventory);
 
         let mut index = Self {
             root,
@@ -540,6 +560,73 @@ impl ProjectIndex {
                         .as_ref()
                         .is_some_and(|container| container.to_lowercase().contains(&query))
             })
+            .collect()
+    }
+
+    /// Return every exact declaration at this position, retaining duplicate
+    /// symbols so a single-target client can report ambiguity. An implicit
+    /// BReg id shares a record's name token but does not declare that token.
+    pub fn declarations_at(&self, path: &Path, position: Position) -> Vec<&IndexedSymbol> {
+        if let Some(reference) = self.reference_at(path, position) {
+            let mut symbols = self
+                .references
+                .iter()
+                .filter(|r| r.location == reference.location)
+                .flat_map(|r| self.definitions_for(&r.target))
+                .collect::<Vec<_>>();
+            if symbols.iter().any(|s| s.kind.label() != "authored file") {
+                symbols.retain(|s| s.kind.label() != "authored file");
+            }
+            symbols.sort_by(|a, b| {
+                location_cmp(&a.location, &b.location).then_with(|| a.key.cmp(&b.key))
+            });
+            symbols.dedup();
+            return symbols;
+        }
+        let mut symbols = self
+            .symbols
+            .iter()
+            .filter(|s| {
+                s.resolvable
+                    && s.location.path == path
+                    && range_contains(s.location.range, position)
+            })
+            .collect::<Vec<_>>();
+        if symbols.iter().any(|s| s.kind.label() == "BReg record type") {
+            symbols.retain(|s| s.kind.label() != "BReg field");
+        }
+        symbols
+    }
+
+    /// Find only uses which uniquely resolve to this exact declaration.
+    pub fn uses_of(&self, symbol: &IndexedSymbol) -> Vec<IndexedLocation> {
+        let mut result = self
+            .references
+            .iter()
+            .filter(|r| {
+                !r.target.name.is_empty() && self.query_can_resolve_to(&r.target, &symbol.key)
+            })
+            .filter(|r| self.definitions_for(&r.target).as_slice() == [symbol])
+            .map(|r| r.location.clone())
+            .collect::<Vec<_>>();
+        result.sort_by(location_cmp);
+        result.dedup();
+        result
+    }
+
+    /// A menu item can be inserted even when it has no unique definition.
+    pub fn completion_targets(
+        &self,
+        path: &Path,
+        position: Position,
+        name: &str,
+    ) -> Vec<&IndexedSymbol> {
+        let Some(r) = self.completion_reference_at(path, position) else {
+            return Vec::new();
+        };
+        self.symbols
+            .iter()
+            .filter(|s| s.resolvable && s.name == name && self.query_can_offer(&r.target, &s.key))
             .collect()
     }
 
@@ -680,6 +767,21 @@ impl ProjectIndex {
             // finding rather than a second menu entry.
             candidates.sort_by(|left, right| left.filter_text.cmp(&right.filter_text));
             candidates.dedup_by(|left, right| left.filter_text == right.filter_text);
+            if let ScalarStyle::Empty {
+                flow_list,
+                before_comment,
+            } = reference.style
+            {
+                for candidate in &mut candidates {
+                    if !flow_list && position == reference.location.range.start {
+                        candidate.new_text.insert(0, ' ');
+                    }
+                    if before_comment && position == reference.location.range.end {
+                        candidate.new_text.push(' ');
+                    }
+                    candidate.range = Range::new(position, position);
+                }
+            }
             return candidates;
         }
 
@@ -756,7 +858,9 @@ impl ProjectIndex {
 
     fn reference_at(&self, path: &Path, position: Position) -> Option<&IndexedReference> {
         self.references.iter().find(|reference| {
-            reference.location.path == path && range_contains(reference.location.range, position)
+            reference.location.path == path
+                && !reference.target.name.is_empty()
+                && range_contains(reference.location.range, position)
         })
     }
 

@@ -498,3 +498,59 @@ fn a_changed_revoke_set_says_it_rebuilds_the_consent_indexes() {
         "{record:#?}"
     );
 }
+
+#[test]
+fn access_projection_keeps_filter_only_changes_and_the_owner_consent_decision() {
+    let mut after = source();
+    food_targeting_person(&mut after)["filterableFields"] = json!(["district", "given-name"]);
+    after["accessProfiles"][STEWARD]["permissions"]["records"][0]["filterableFields"] =
+        json!(["district"]);
+    let diff = classify(&source(), &after);
+    let evidence = diff.access_evidence(64);
+    assert!(!evidence.truncated);
+    for (profile, expected) in [
+        (FOOD_TARGETING, AccessChangeDirection::ReviewRequired),
+        (STEWARD, AccessChangeDirection::Widening),
+    ] {
+        let owner = profile_change(&diff, "person", profile);
+        let filter = detail(owner, "filterableFields");
+        let row = evidence
+            .changes
+            .iter()
+            .find(|row| row.target == &owner.change.target && row.field == Some("filterableFields"))
+            .unwrap();
+        assert_eq!(row.classification, owner.classification);
+        assert_eq!(row.code, owner.change.code);
+        assert_eq!(row.direction, Some(expected));
+        assert_eq!(row.reason, filter.reason.as_deref());
+        assert!(!evidence
+            .changes
+            .iter()
+            .any(|row| row.target == &owner.change.target && row.field == Some("readableFields")));
+    }
+    assert!(diff.access_evidence(1).truncated);
+    let json = serde_json::to_string(&evidence).unwrap();
+    assert!(!json.contains("given-name"));
+    assert!(!json.contains("district"));
+    assert!(json.contains("new profile id"));
+}
+
+#[test]
+fn missing_guard_details_never_imply_a_direction() {
+    let mut after = source();
+    food_targeting_person(&mut after)["filterableFields"] = json!(["district", "given-name"]);
+    let mut diff = classify(&source(), &after);
+    // A change without a detail still needs an owner route, with no guessed direction.
+    for item in &mut diff.changes {
+        item.access_details.clear();
+    }
+    let evidence = diff.access_evidence(64);
+    let row = evidence
+        .changes
+        .iter()
+        .find(|row| row.code == Code::AccessProfileChanged)
+        .unwrap();
+    assert_eq!(row.direction, None);
+    assert_eq!(row.reason, None);
+    assert_eq!(row.field, None);
+}

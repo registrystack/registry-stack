@@ -22,6 +22,15 @@
       "types": "./dist/functions/index.d.ts",
       "default": "./dist/functions/index.js"
     },
+    "./function-authoring": {
+      "types": "./dist/function-authoring.d.ts",
+      "default": "./dist/function-authoring.js"
+    },
+    "./generate-function-declarations": {
+      "types": "./dist/generate-function-declarations.d.ts",
+      "default": "./dist/generate-function-declarations.js"
+    },
+    "./function-declarations-cli": "./dist/function-declarations-cli.js",
     "./functions/testing": {
       "types": "./dist/functions/testing.d.ts",
       "default": "./dist/functions/testing.js"

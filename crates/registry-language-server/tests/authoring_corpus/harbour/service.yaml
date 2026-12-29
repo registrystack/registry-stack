@@ -1,0 +1,22 @@
+apiVersion: id.registrystack.org/formats/rstack/service/v1alpha1
+kind: RStackService
+service:
+  manifest: manifest.yaml
+  publicService: harbour-search
+products:
+  breg:
+    projects:
+      licences:
+        path: licences
+functions:
+  search-licences:
+    callers:
+      public: {}
+    asService:
+      role: public-searcher
+      products: [licences]
+roles:
+  public-searcher:
+    actorKind: service
+    accessProfiles:
+      breg: [public-search]

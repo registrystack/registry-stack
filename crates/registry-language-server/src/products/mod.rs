@@ -12,10 +12,10 @@ use crate::{
         document_rule_diagnostic, IndexedLocation, IndexedProject, IndexedReference, IndexedSymbol,
         SymbolKey, SymbolKind, SymbolQuery,
     },
-    safety::{is_safe_authored_file, plain_directory, secure_regular_file, SecureFileRead},
+    safety::{is_safe_authored_file, secure_directory, secure_regular_file, SecureFileRead},
     workspace::{
-        LoadedProjectDocuments, MAX_INDEXED_PROJECT_BYTES, MAX_INDEXED_PROJECT_DOCUMENTS,
-        PROJECT_CEILING_MESSAGE,
+        inventory::Inventory, LoadedProjectDocuments, MAX_INDEXED_PROJECT_BYTES,
+        MAX_INDEXED_PROJECT_DOCUMENTS, PROJECT_CEILING_MESSAGE,
     },
     yaml::{parse_yaml, ParsedDocument, YamlScalar, YamlValue},
 };
@@ -240,15 +240,34 @@ struct Match<'a> {
 }
 
 fn at_path<'a>(value: &'a YamlValue, path: &str) -> Vec<Match<'a>> {
+    matches_at(value, path, false)
+}
+
+fn matches_at<'a>(value: &'a YamlValue, path: &str, include_slots: bool) -> Vec<Match<'a>> {
     fn walk<'a>(
         value: &'a YamlValue,
         parts: &[&str],
         parents: &mut Vec<&'a YamlValue>,
         keys: &mut Vec<&'a str>,
         output: &mut Vec<Match<'a>>,
+        include_slots: bool,
     ) {
-        if parts.is_empty() {
-            if let Some(scalar) = value.as_scalar() {
+        let scalar = match value {
+            YamlValue::Empty(slot) if include_slots => {
+                let list = matches!(
+                    slot.style,
+                    crate::yaml::ScalarStyle::Empty {
+                        flow_list: true,
+                        ..
+                    }
+                );
+                ((list && parts == ["*"]) || (!list && parts.is_empty())).then_some(slot)
+            }
+            _ if parts.is_empty() => value.as_scalar(),
+            _ => None,
+        };
+        if parts.is_empty() || scalar.is_some() {
+            if let Some(scalar) = scalar {
                 output.push(Match {
                     scalar,
                     parents: parents.iter().rev().copied().collect(),
@@ -274,18 +293,18 @@ fn at_path<'a>(value: &'a YamlValue, path: &str) -> Vec<Match<'a>> {
             }
             "**" => {
                 parents.pop();
-                walk(value, &parts[1..], parents, keys, output);
+                walk(value, &parts[1..], parents, keys, output, include_slots);
                 parents.push(value);
                 match value {
                     YamlValue::Sequence(items) => {
                         for item in items {
-                            walk(item, parts, parents, keys, output);
+                            walk(item, parts, parents, keys, output, include_slots);
                         }
                     }
                     YamlValue::Mapping(items) => {
                         for item in items {
                             keys.push(item.key.value.as_str());
-                            walk(&item.value, parts, parents, keys, output);
+                            walk(&item.value, parts, parents, keys, output, include_slots);
                             keys.pop();
                         }
                     }
@@ -295,13 +314,20 @@ fn at_path<'a>(value: &'a YamlValue, path: &str) -> Vec<Match<'a>> {
             "*" => match value {
                 YamlValue::Sequence(items) => {
                     for item in items {
-                        walk(item, &parts[1..], parents, keys, output);
+                        walk(item, &parts[1..], parents, keys, output, include_slots);
                     }
                 }
                 YamlValue::Mapping(items) => {
                     for item in items {
                         keys.push(item.key.value.as_str());
-                        walk(&item.value, &parts[1..], parents, keys, output);
+                        walk(
+                            &item.value,
+                            &parts[1..],
+                            parents,
+                            keys,
+                            output,
+                            include_slots,
+                        );
                         keys.pop();
                     }
                 }
@@ -309,7 +335,7 @@ fn at_path<'a>(value: &'a YamlValue, path: &str) -> Vec<Match<'a>> {
             },
             key => {
                 if let Some(child) = value.get(key) {
-                    walk(child, &parts[1..], parents, keys, output);
+                    walk(child, &parts[1..], parents, keys, output, include_slots);
                 }
             }
         }
@@ -322,6 +348,7 @@ fn at_path<'a>(value: &'a YamlValue, path: &str) -> Vec<Match<'a>> {
         &mut Vec::new(),
         &mut Vec::new(),
         &mut output,
+        include_slots,
     );
     output
 }
@@ -456,12 +483,14 @@ fn file_target(root: &Path, path: &Path, found: &Match<'_>, rule: FileRule) -> O
 }
 
 fn scan_pattern(
+    authority: &Path,
     root: &Path,
     pattern: &str,
     output: &mut BTreeSet<PathBuf>,
     visited: &mut usize,
 ) -> Result<()> {
     fn scan(
+        authority: &Path,
         dir: &Path,
         parts: &[&str],
         output: &mut BTreeSet<PathBuf>,
@@ -470,33 +499,35 @@ fn scan_pattern(
         if *visited > MAX_INDEXED_PROJECT_DOCUMENTS || parts.is_empty() {
             return Ok(());
         }
-        if !plain_directory(dir) {
+        if !secure_directory(authority, dir)? {
             return Ok(());
         }
         if parts[0] == "**" {
-            scan(dir, &parts[1..], output, visited)?;
+            scan(authority, dir, &parts[1..], output, visited)?;
         }
         if !parts[0].contains('*') {
             let path = dir.join(parts[0]);
             if parts.len() == 1 {
                 output.insert(path);
             } else {
-                scan(&path, &parts[1..], output, visited)?;
+                scan(authority, &path, &parts[1..], output, visited)?;
             }
         } else {
             let mut entries = fs::read_dir(dir)?
                 .take(MAX_INDEXED_PROJECT_DOCUMENTS.saturating_sub(*visited) + 1)
-                .filter_map(|entry| entry.ok())
-                .map(|entry| entry.path())
-                .collect::<Vec<_>>();
+                .map(|entry| entry.map(|entry| entry.path()))
+                .collect::<std::io::Result<Vec<_>>>()?;
             entries.sort();
             for path in entries {
                 *visited += 1;
                 if *visited > MAX_INDEXED_PROJECT_DOCUMENTS {
                     break;
                 }
+                if !crate::workspace::inventory::visible(authority, &path) {
+                    continue;
+                }
                 if parts[0] == "**" {
-                    scan(&path, parts, output, visited)?;
+                    scan(authority, &path, parts, output, visited)?;
                 } else if component_matches(
                     parts[0],
                     path.file_name()
@@ -506,7 +537,7 @@ fn scan_pattern(
                     if parts.len() == 1 {
                         output.insert(path);
                     } else {
-                        scan(&path, &parts[1..], output, visited)?;
+                        scan(authority, &path, &parts[1..], output, visited)?;
                     }
                 }
             }
@@ -514,6 +545,7 @@ fn scan_pattern(
         Ok(())
     }
     scan(
+        authority,
         root,
         &pattern.split('/').collect::<Vec<_>>(),
         output,
@@ -526,12 +558,22 @@ pub(crate) fn load_documents(
     product: ProductKind,
     overrides: &BTreeMap<PathBuf, String>,
 ) -> Result<LoadedProjectDocuments> {
+    load_selected(root, root, product, entry_path(root, product), overrides)
+}
+
+pub(crate) fn load_selected(
+    authority: &Path,
+    root: &Path,
+    product: ProductKind,
+    entry: Option<PathBuf>,
+    overrides: &BTreeMap<PathBuf, String>,
+) -> Result<LoadedProjectDocuments> {
     let mut loaded = LoadedProjectDocuments {
         documents: BTreeMap::new(),
         diagnostics: Vec::new(),
         indexing_ceiling_path: None,
     };
-    let Some(entry) = entry_path(root, product) else {
+    let Some(entry) = entry else {
         return Ok(loaded);
     };
     let mut pending = BTreeSet::from([entry.clone()]);
@@ -543,7 +585,7 @@ pub(crate) fn load_documents(
         .filter(|pattern| !pattern.starts_with('@'))
         .collect::<BTreeSet<_>>();
     for pattern in patterns {
-        scan_pattern(root, pattern, &mut pending, &mut visited)?;
+        scan_pattern(authority, root, pattern, &mut pending, &mut visited)?;
     }
     let mut seen = BTreeSet::new();
     let mut bytes = 0usize;
@@ -564,7 +606,10 @@ pub(crate) fn load_documents(
             ));
             break;
         }
-        let Some(file) = secure_regular_file(root, &path)? else {
+        if !crate::workspace::inventory::visible(authority, &path) {
+            continue;
+        }
+        let Some(file) = secure_regular_file(authority, &path)? else {
             continue;
         };
         let source = if let Some(source) = overrides.get(&path) {
@@ -573,7 +618,13 @@ pub(crate) fn load_documents(
             match file.read_bounded(MAX_DOCUMENT_BYTES)? {
                 SecureFileRead::Bytes(bytes) => match String::from_utf8(bytes) {
                     Ok(source) => source,
-                    Err(_) => continue,
+                    Err(_) => {
+                        loaded.diagnostics.push(crate::refs::document_diagnostic(
+                            &path,
+                            "Project document is not valid UTF-8 and cannot be indexed",
+                        ));
+                        continue;
+                    }
                 },
                 SecureFileRead::TooLarge => {
                     loaded.diagnostics.push(document_rule_diagnostic(
@@ -611,13 +662,67 @@ pub(crate) fn load_documents(
     Ok(loaded)
 }
 
+pub(crate) fn product_for_entry(entry: &Path) -> Option<ProductKind> {
+    let file = entry.file_name()?.to_str()?;
+    ProductKind::ALL
+        .into_iter()
+        .find(|kind| spec(*kind).marker == file)
+}
+
+pub(crate) fn holds_source(entry: &Path, path: &Path, product: ProductKind) -> bool {
+    entry.parent().is_some_and(|root| {
+        is_authoring_document(path) && !document_rules(root, path, entry, product).is_empty()
+    })
+}
+
+/// Only an explicitly declared action plan can carry source bytes. Other
+/// scripts, including neighbours with the same extension, stay names.
+pub(crate) fn plan_sources(
+    root: &Path,
+    entry: &Path,
+    path: &Path,
+    document: &ParsedDocument,
+) -> Vec<PathBuf> {
+    let mut paths = Vec::new();
+    for rules in document_rules(root, path, entry, ProductKind::Breg) {
+        for rule in rules
+            .files
+            .iter()
+            .filter(|rule| rule.path == "actionPlans/*/source")
+        {
+            for found in at_path(&document.value, rule.path) {
+                if let Some(target) = file_target(root, path, &found, *rule) {
+                    if target.extension().is_some_and(|ext| ext == "rhai") {
+                        paths.push(target);
+                    }
+                }
+            }
+        }
+    }
+    paths
+}
+
 pub(crate) fn build_index(
     root: &Path,
     product: ProductKind,
     parsed: &BTreeMap<PathBuf, ParsedDocument>,
 ) -> IndexedProject {
+    // The legacy workspace reader supplies parsed documents only.
+    let mut inventory =
+        Inventory::snapshot(root.join(spec(product).marker), parsed.keys().cloned());
+    let mut indexed = build_with_inventory(root, product, parsed, &mut inventory);
+    indexed.references.retain(|r| !r.target.name.is_empty());
+    indexed
+}
+
+pub(crate) fn build_with_inventory(
+    root: &Path,
+    product: ProductKind,
+    parsed: &BTreeMap<PathBuf, ParsedDocument>,
+    inventory: &mut Inventory<'_>,
+) -> IndexedProject {
     let mut output = IndexedProject::default();
-    let Some(entry) = entry_path(root, product) else {
+    let Some(entry) = inventory.entry.clone() else {
         return output;
     };
     if product == ProductKind::Breg {
@@ -656,7 +761,7 @@ pub(crate) fn build_index(
                 .and_then(Path::to_str)
                 .is_some_and(|relative| matches_pattern("templates/*/*/template.yaml", relative))
         {
-            notifications_template_files(root, path, &document.value, &mut output);
+            notifications_template_files(path, &document.value, &mut output, inventory);
         }
         if product == ProductKind::Breg {
             for entity in at_path(&document.value, "recordTypes/$key") {
@@ -715,7 +820,7 @@ pub(crate) fn build_index(
                 }
             }
             for rule in rules.references {
-                for found in at_path(&document.value, rule.path) {
+                for found in matches_at(&document.value, rule.path, true) {
                     let (Some(name), Some(scope)) =
                         (name(&found, *rule), scope(&found, rule.scope, path))
                     else {
@@ -731,7 +836,8 @@ pub(crate) fn build_index(
                             path: path.clone(),
                             range: found.scalar.range,
                         },
-                        reports_unresolved: rule.reports_unresolved,
+                        reports_unresolved: rule.reports_unresolved
+                            && !found.scalar.value.is_empty(),
                         style: found.scalar.style,
                         offers: None,
                     });
@@ -758,7 +864,7 @@ pub(crate) fn build_index(
                         .unwrap_or_default(),
                     );
                     for candidate in file_candidates::sibling_candidates(
-                        root,
+                        inventory,
                         &target,
                         &found.scalar.value,
                         *rule,
@@ -787,7 +893,7 @@ pub(crate) fn build_index(
                         scope: scope.clone(),
                         name: found.scalar.value.clone(),
                     };
-                    if is_safe_authored_file(root, &target)
+                    if inventory.contains(&target)
                         && !output.symbols.iter().any(|symbol| symbol.key == key)
                     {
                         output.symbols.push(IndexedSymbol {
@@ -826,10 +932,10 @@ pub(crate) fn build_index(
 /// TemplateDocument names locales and parts; the product fixes the schema/sample basenames.
 /// Body bytes belong to Jinja tooling and are never interpreted by this YAML server.
 fn notifications_template_files(
-    root: &Path,
     path: &Path,
     document: &YamlValue,
     output: &mut IndexedProject,
+    inventory: &mut Inventory<'_>,
 ) {
     let Some(directory) = path.parent() else {
         return;
@@ -858,7 +964,7 @@ fn notifications_template_files(
             ] {
                 let kind = SymbolKind::Product(ProductKind::Notifications, kind);
                 let key = SymbolKey::scoped(kind, &scope, &scalar.value);
-                if is_safe_authored_file(root, &target) {
+                if inventory.contains(&target) {
                     output.symbols.push(IndexedSymbol {
                         name: scalar.value.clone(),
                         kind,
@@ -886,7 +992,7 @@ fn notifications_template_files(
     }
     for basename in ["schema.json", "sample.json"] {
         let target = directory.join(basename);
-        if is_safe_authored_file(root, &target) {
+        if inventory.contains(&target) {
             let kind = SymbolKind::Product(ProductKind::Notifications, "authored file");
             output.symbols.push(IndexedSymbol {
                 name: basename.to_owned(),
@@ -955,6 +1061,27 @@ mod tests {
             fs::write(path, contents).unwrap();
         }
         directory
+    }
+
+    #[test]
+    fn parsed_snapshot_never_resolves_modules_or_siblings_from_disk() {
+        let directory = project(&[
+            ("modules/extra/module.yaml", "id: extra"),
+            ("plans/use.rhai", "unavailable"),
+            ("plans/other.rhai", "unavailable"),
+        ]);
+        let root = directory.path().canonicalize().unwrap();
+        let parsed = BTreeMap::from([(root.join("registry.yaml"), parse_yaml(
+            "kind: BRegProject\nmodules: {extra: {}}\nactionPlans: {plan: {source: plans/use.rhai}}\n",
+        ).unwrap())]);
+        let index = build_index(&root, ProductKind::Breg, &parsed);
+        assert!(
+            !index
+                .symbols
+                .iter()
+                .any(|symbol| symbol.kind.label() == "authored file"),
+            "the parsed documents alone grant no access to neighbouring files"
+        );
     }
 
     fn loaded(directory: &TempDir, product: ProductKind) -> BTreeSet<String> {

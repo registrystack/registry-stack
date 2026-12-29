@@ -281,6 +281,8 @@ interface Settings {
   coreImport?: string
   schemaImport?: string
   allowUnconstrained?: readonly string[]
+  /** Record the literal overload at the point where the BReg operation becomes a client method. */
+  onAction?: (id: string, method: string, argument: number) => void
 }
 
 export function generate(source: string, settings: Settings = {}): string {
@@ -1158,6 +1160,7 @@ export function generate(source: string, settings: Settings = {}): string {
   const actionMethods: string[] = []
   if (breg) {
     for (const action of invoke) {
+      settings.onAction?.(action.id, 'invoke', 0)
       const body = '(' + action.body + ')'
       const fields = ['accessProfile?: ' + action.profile,
         action.keys?.length ? 'preconditions: NonNullable<' + body + '["preconditions"]>' : 'preconditions?: never']
