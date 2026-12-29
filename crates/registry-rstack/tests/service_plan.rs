@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use serde_json::{json, Value};
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -806,6 +807,57 @@ fn check_and_plan_refuse_a_flow_contract_made_for_another_register_version() {
             action.contains(&format!("bregctl explain model {}", register.display())),
             "{action}"
         );
+    }
+}
+
+#[test]
+fn check_and_plan_refuse_a_value_that_a_document_template_does_not_take() {
+    let fixture = Fixture::new();
+    let service = write_several_projects(&fixture);
+    let letters = fixture.root.join("letters");
+    fs::create_dir(&letters).unwrap();
+    fs::write(letters.join("document-generation.yaml"), "").unwrap();
+    let declaration = fs::read_to_string(&service).unwrap();
+    fs::write(
+        &service,
+        declaration.replace("roles:", "  documentGeneration: {path: ../letters}\nroles:"),
+    )
+    .unwrap();
+    fs::write(
+        fixture.root.join("steps/owner-contracts.json"),
+        json!({"letters": {"provider": "letters", "operations": {"create": [{
+            "activity": "render-document",
+        }]}}})
+        .to_string(),
+    )
+    .unwrap();
+    let files = || {
+        ["steps", "letters", "portal"]
+            .iter()
+            .flat_map(|project| fs::read_dir(fixture.root.join(project)).unwrap())
+            .map(|entry| entry.unwrap().path())
+            .collect::<BTreeSet<_>>()
+    };
+    for command in ["check", "plan"] {
+        let run = || {
+            service_command(&fixture, command)
+                .args(["--format", "json", "--deny-warnings"])
+                .output()
+                .unwrap()
+        };
+        let before = files();
+        let accepted = run();
+        assert!(accepted.status.success(), "{accepted:?}");
+        // The exports are never written into a project.
+        assert_eq!(files(), before);
+        let refusal = fixture.root.join("steps/refuse-templates");
+        fs::write(&refusal, "").unwrap();
+        assert_refusal(
+            run(),
+            "rstack.service.template-values-refused",
+            "/products/flow/projects/steps/path",
+        );
+        fs::remove_file(refusal).unwrap();
     }
 }
 

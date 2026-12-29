@@ -598,6 +598,7 @@ Put each handler at `functions/<id>/index.ts` exporting `defineFunction('<id>', 
 `rstack service check` validates every declaration and prints the JSON pointer and remedy for every finding.
 It also runs the offline check of each project the service names, with the tool that owns the project. For a refused project it prints the command that shows the findings.
 It refuses a Flow provider contract that was made for another version of a register or policy, and says how to write it again.
+It also refuses a Flow step whose values do not fit the document or message template of the service, and prints the commands that show each value.
 Install the tool of each product you use: a missing tool is a warning, and `--deny-warnings` refuses it.
 The tools check for production by default. For a project with local addresses, set `REGISTRY_STACK_POSTURE=development` for this command.
 
