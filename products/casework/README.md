@@ -14,6 +14,15 @@ reference](https://docs.registrystack.org/reference/casework-configuration/) and
 cover deployment bindings. The [task grant reference](https://docs.registrystack.org/reference/casework-task-grants/) covers bounded
 institutional agents. The generated [OpenAPI contract](generated/registry-casework.openapi.json)
 and [CLI report contract](contracts/cli/README.md) own exact wire shapes.
+
+When moving task grants to Booking, stop issuing grants under the old
+template and account for any unexpired grants. Keep stored grants and their
+template digests intact. A listed grant can still report `type: scheduling`.
+Casework refuses to sign a new assertion for that grant. Give the replacement
+template a new version, set `type: booking`, and review the Booking scopes,
+audience and permissions before activation. Revoke or let outstanding grants
+expire, then issue fresh grants after activation.
+
 The [stage outcomes example](examples/stage-outcomes/README.md) keeps one review
 history while offering different decisions at local and final review.
 The [applicant asks example](examples/applicant-asks/README.md) shows how stages
@@ -760,15 +769,15 @@ build prerequisites. Focused product contract checks run with
 `python3 products/casework/scripts/test_product_contracts.py`.
 
 The cross-product task-grant journey is an ignored Rust test owned by the Casework
-maintainer and the `casework-postgres` CI job. CI builds the Scheduling probe and runs the
+maintainer and the `casework-postgres` CI job. CI builds the Booking probe and runs the
 exact ignored test against its disposable database and stock ThunderID. The journey loads
-Evidence through its runtime configuration and crosses into Scheduling through its maintained
+Evidence through its runtime configuration and crosses into Booking through its maintained
 probe. To reproduce it locally, build the probe, export the inputs named by the test's ignore
 reason, then run:
 
 ```sh
 cargo test --locked -p registry-casework --features postgres-test --lib \
-  approved_casework_tasks_reach_evidence_breg_and_scheduling_through_stock_thunderid \
+  approved_casework_tasks_reach_evidence_breg_and_booking_through_stock_thunderid \
   -- --ignored
 ```
 

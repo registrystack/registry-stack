@@ -44,15 +44,15 @@ class TokenExchangeTests(unittest.TestCase):
             # The neutral auth facade aliases this canonical provider. Separate
             # instances request and cache only their configured resource token.
             casework = PrivateKeyJwt({**config, 'resource':'urn:test:casework', 'scopes':['casework:request']})
-            messaging = PrivateKeyJwt({**config, 'resource':'urn:test:messaging', 'scopes':['messaging:send']})
+            notifications = PrivateKeyJwt({**config, 'resource':'urn:test:notifications', 'scopes':['notifications:send']})
             self.assertEqual(casework.bearer_token(), 'service-token')
-            self.assertEqual(messaging.bearer_token(), 'service-token')
+            self.assertEqual(notifications.bearer_token(), 'service-token')
             self.assertEqual(casework.bearer_token(), 'service-token')
             self.assertEqual(len(requests), 5)
             self.assertEqual(requests[3]['resource'], ['urn:test:casework'])
             self.assertEqual(requests[3]['scope'], ['casework:request'])
-            self.assertEqual(requests[4]['resource'], ['urn:test:messaging'])
-            self.assertEqual(requests[4]['scope'], ['messaging:send'])
+            self.assertEqual(requests[4]['resource'], ['urn:test:notifications'])
+            self.assertEqual(requests[4]['scope'], ['notifications:send'])
             for form in requests[1:3]:
                 self.assertEqual(form['grant_type'], ['urn:ietf:params:oauth:grant-type:token-exchange'])
                 self.assertEqual(form['subject_token_type'], ['urn:ietf:params:oauth:token-type:jwt'])

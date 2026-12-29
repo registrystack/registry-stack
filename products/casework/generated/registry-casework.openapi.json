@@ -237,6 +237,30 @@
         ],
         "type": "object"
       },
+      "BookingTaskPermission": {
+        "additionalProperties": false,
+        "description": "Exact Booking commitment authority copied into a task grant.\n\nThis duplicates the public wire shape deliberately: Casework is an\nauthority for governed templates, not a dependency on Booking's runtime\nor model crate.",
+        "properties": {
+          "actions": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "location": {
+            "type": "string"
+          },
+          "service": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "service",
+          "location",
+          "actions"
+        ],
+        "type": "object"
+      },
       "BootstrapDirectoryRequest": {
         "additionalProperties": false,
         "properties": {
@@ -7592,30 +7616,6 @@
         ],
         "type": "object"
       },
-      "SchedulingTaskPermission": {
-        "additionalProperties": false,
-        "description": "Exact Scheduling commitment authority copied into a task grant.\n\nThis duplicates the public wire shape deliberately: Casework is an\nauthority for governed templates, not a dependency on Scheduling's runtime\nor model crate.",
-        "properties": {
-          "actions": {
-            "items": {
-              "type": "string"
-            },
-            "type": "array"
-          },
-          "location": {
-            "type": "string"
-          },
-          "service": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "service",
-          "location",
-          "actions"
-        ],
-        "type": "object"
-      },
       "SignedReviewForm": {
         "additionalProperties": false,
         "properties": {
@@ -8071,7 +8071,85 @@
             "properties": {
               "permissions": {
                 "items": {
-                  "$ref": "#/components/schemas/SchedulingTaskPermission"
+                  "$ref": "#/components/schemas/BookingTaskPermission"
+                },
+                "type": "array"
+              },
+              "type": {
+                "const": "booking",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "permissions"
+            ],
+            "type": "object"
+          }
+        ]
+      },
+      "TaskGrantBoundsWire": {
+        "description": "The serialized form of [`TaskGrantBounds`], kept byte-identical to the\nstored and published shape.",
+        "oneOf": [
+          {
+            "properties": {
+              "requirement": {
+                "type": "string"
+              },
+              "type": {
+                "const": "evidence",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "requirement"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "permissions": {
+                "items": {
+                  "$ref": "#/components/schemas/TaskPermission"
+                },
+                "type": "array"
+              },
+              "type": {
+                "const": "breg",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "permissions"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "permissions": {
+                "items": {
+                  "$ref": "#/components/schemas/BookingTaskPermission"
+                },
+                "type": "array"
+              },
+              "type": {
+                "const": "booking",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "permissions"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "permissions": {
+                "items": {
+                  "$ref": "#/components/schemas/BookingTaskPermission"
                 },
                 "type": "array"
               },
@@ -8203,7 +8281,8 @@
             "description": "Immediate authorizations last at most fifteen minutes. Deferred is an\nexplicit governed window of at most seven days; assertion TTL stays sixty seconds."
           },
           "bounds": {
-            "$ref": "#/components/schemas/TaskGrantBounds"
+            "$ref": "#/components/schemas/TaskGrantBoundsWire",
+            "description": "Retained grants report their original discriminator, including after invalidation."
           },
           "client": {
             "type": "string"

@@ -24,14 +24,14 @@ class EvidenceTaskBounds(TypedDict):
 class BregTaskBounds(TypedDict):
     type: Literal["breg"]
     permissions: list[TaskPermission]
-class SchedulingTaskPermission(TypedDict):
+class BookingTaskPermission(TypedDict):
     service: str
     location: str
     actions: list[str]
-class SchedulingTaskBounds(TypedDict):
-    type: Literal["scheduling"]
-    permissions: list[SchedulingTaskPermission]
-TaskGrantBounds: TypeAlias = EvidenceTaskBounds | BregTaskBounds | SchedulingTaskBounds
+class BookingTaskBounds(TypedDict):
+    type: Literal["booking"]
+    permissions: list[BookingTaskPermission]
+TaskGrantBounds: TypeAlias = EvidenceTaskBounds | BregTaskBounds | BookingTaskBounds
 class EvidenceRequesterContext(TypedDict):
     requesterTags: list[str]
     audience: str
@@ -58,6 +58,9 @@ class TaskTemplatePreview(_TaskGrantOptional):
 class TaskTemplatePreviews(TypedDict):
     taskRevision: int
     templates: list[TaskTemplatePreview]
+class RetainedSchedulingBounds(TypedDict):
+    type: Literal["scheduling"]
+    permissions: list[BookingTaskPermission]
 class TaskGrantView(_TaskGrantOptional):
     id: str
     templateId: str
@@ -67,7 +70,7 @@ class TaskGrantView(_TaskGrantOptional):
     resource: str
     scopes: list[str]
     purpose: str
-    bounds: TaskGrantBounds
+    bounds: TaskGrantBounds | RetainedSchedulingBounds
     expiresAt: int
     invalidated: bool
 class TaskGrantList(TypedDict):

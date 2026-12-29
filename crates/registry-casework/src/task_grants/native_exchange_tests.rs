@@ -1,10 +1,10 @@
 //! Actual Casework approval -> native RFC 8693 exchange -> Evidence, BREG, and
-//! Scheduling's real bearer authenticator, without a product crate dependency.
+//! Booking's real bearer authenticator, without a product crate dependency.
 //! Credentials and protected response bodies stay in memory and never enter logs or argv.
-//! Set the two disposable database variables and absolute Scheduling probe path
+//! Set the two disposable database variables and absolute Booking probe path
 //! named by the ignore reason, then run
 //! `cargo test --locked -p registry-casework --features postgres-test --lib
-//! approved_casework_tasks_reach_evidence_breg_and_scheduling_through_stock_thunderid -- --ignored`.
+//! approved_casework_tasks_reach_evidence_breg_and_booking_through_stock_thunderid -- --ignored`.
 use super::native_resource as resource;
 use super::split_database::SplitDatabase;
 use super::*;
@@ -37,12 +37,12 @@ use wiremock::{
 const CASEWORK_RESOURCE: &str = "urn:casework:native-task";
 const BREG_RESOURCE: &str = "urn:breg:task-test";
 const EVIDENCE_RESOURCE: &str = "urn:registry:evidence:fixture";
-const SCHEDULING_RESOURCE: &str = "urn:registry:scheduling:fixture";
+const BOOKING_RESOURCE: &str = "urn:registry:booking:fixture";
 const EVIDENCE_REQUIREMENT: &str = "urn:example:fixture:requirement:adult-status:v1";
 const EVIDENCE_AUDIENCE: &str = "https://relying.invalid/procedure";
 const EVIDENCE_TAG: &str = "fixture-agency";
 pub(super) const AUTHORITY: &str = "https://casework.example";
-const SCHEDULING_AUTH_PROBE_ENV: &str = "SCHEDULING_AUTH_PROBE_BIN";
+const BOOKING_AUTH_PROBE_ENV: &str = "BOOKING_AUTH_PROBE_BIN";
 const OIDC_NETWORK_PROBE_ENV: &str = "BREG_OIDC_NETWORK_PROBE_BIN";
 const OIDC_NETWORK_PROBE_IMAGE_ENV: &str = "BREG_OIDC_NETWORK_PROBE_IMAGE";
 const EVIDENCE_SIGNING_KEY: &str = r#"{"kty":"EC","crv":"P-256","d":"MInq88dvxx-e1-MEfmdes4I6Gt2QbsKoEmYyk2j0Oj4","x":"3kpzAK6fK6xyfqbdp0HvfZCqfgz7MajMviKyM6bsNE4","y":"GkSdSn8xqge52rp9Sv-4qPaw1Q9TJ2eMUyY22flavLU","alg":"ES256","kid":"_QkPweRjMZxmIHnz7v8tj3coTKx-90L2LRsZbkeP_Bo"}"#;
@@ -639,18 +639,18 @@ fn prepare_issuer(
     });
     description.resource_servers.push(ResourceServer {
         id: Uuid::new_v4().to_string(),
-        name: "Scheduling task target".into(),
-        identifier: SCHEDULING_RESOURCE.into(),
-        description: "Scheduling booking reached only after task exchange".into(),
+        name: "Booking task target".into(),
+        identifier: BOOKING_RESOURCE.into(),
+        description: "Booking booking reached only after task exchange".into(),
         resources: vec![Resource {
-            name: "Scheduling".into(),
-            handle: "scheduling".into(),
+            name: "Booking".into(),
+            handle: "booking".into(),
             parent: None,
-            description: "Scheduling commitment".into(),
+            description: "Booking commitment".into(),
             actions: vec![Action {
                 name: "Commit".into(),
                 handle: "commit".into(),
-                description: "Commit bounded Scheduling capacity".into(),
+                description: "Commit bounded Booking capacity".into(),
             }],
         }],
     });
@@ -1088,22 +1088,22 @@ fn payload(token: &str) -> Value {
     .unwrap()
 }
 
-/// Cross the process boundary into Scheduling without introducing a product
+/// Cross the process boundary into Booking without introducing a product
 /// crate dependency. The credential and public verifier material travel only
 /// over stdin; the probe returns one non-sensitive verdict on stdout.
-fn prove_scheduling_authentication(token: &str, issuer: &Issuer) {
+fn prove_booking_authentication(token: &str, issuer: &Issuer) {
     let probe = PathBuf::from(
-        std::env::var_os(SCHEDULING_AUTH_PROBE_ENV)
-            .expect("the absolute Scheduling authentication probe path is required"),
+        std::env::var_os(BOOKING_AUTH_PROBE_ENV)
+            .expect("the absolute Booking authentication probe path is required"),
     );
     assert!(
         probe.is_absolute(),
-        "the Scheduling probe path must be absolute"
+        "the Booking probe path must be absolute"
     );
     let input = serde_json::to_vec(&json!({
         "token": token,
         "issuer": issuer.url(),
-        "audience": SCHEDULING_RESOURCE,
+        "audience": BOOKING_RESOURCE,
         "client": "task-agent",
         "assertionIssuer": AUTHORITY,
         "jwks": issuer.jwks,
@@ -1117,19 +1117,19 @@ fn prove_scheduling_authentication(token: &str, issuer: &Issuer) {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .expect("the Scheduling authentication probe starts");
+        .expect("the Booking authentication probe starts");
     child
         .stdin
         .take()
-        .expect("the Scheduling authentication probe has stdin")
+        .expect("the Booking authentication probe has stdin")
         .write_all(&input)
-        .expect("the Scheduling authentication probe reads its bounded input");
+        .expect("the Booking authentication probe reads its bounded input");
     let output = child
         .wait_with_output()
-        .expect("the Scheduling authentication probe finishes");
+        .expect("the Booking authentication probe finishes");
     assert!(
         output.status.success(),
-        "the exact exchanged bearer was refused by Scheduling"
+        "the exact exchanged bearer was refused by Booking"
     );
     assert_eq!(output.stdout, b"allowed\n");
     assert!(output.stderr.is_empty());
@@ -1182,7 +1182,7 @@ async fn fixture(
         breg["accessProfiles"]["submitter"]["permissions"]["actions"][0]["operations"].clone();
     let template:TaskTemplate=serde_json::from_value(json!({"id":"draft","version":"1","label":"Prepare correction draft","eligibleTeams":["team"],"eligibleProfiles":["staff"],"source":"source","reviewPolicies":["external-review"],"agent":{"issuer":issuer.url(),"subject":agent},"client":"task-agent","resource":BREG_RESOURCE,"purpose":"review","scopes":["records:get"],"bounds":{"type":"breg","permissions":[{"collection":"sites","operations":["get"]},{"collection":"correction-requests","operations":["get"]},{"collection":"action:file-correction","operations":operations}]},"subjects":{"tenant_claim":"tenant"},"lifetimeSeconds":900})).unwrap();
     let evidence_template:TaskTemplate=serde_json::from_value(json!({"id":"evidence-check","version":"1","label":"Check adult status","eligibleTeams":["team"],"eligibleProfiles":["staff"],"source":"source","reviewPolicies":["external-review"],"agent":{"issuer":issuer.url(),"subject":evidence_agent},"client":"evidence-task-agent","resource":EVIDENCE_RESOURCE,"purpose":"fixture-eligibility","scopes":["evidence:invoke"],"bounds":{"type":"evidence","requirement":EVIDENCE_REQUIREMENT},"evidenceContext":{"requesterTags":[EVIDENCE_TAG],"audience":EVIDENCE_AUDIENCE},"subjects":{"birth_date":"birth_date","family_name":"family_name","given_name":"given_name"},"lifetimeSeconds":900})).unwrap();
-    let scheduling_template:TaskTemplate=serde_json::from_value(json!({"id":"schedule-update","version":"1","label":"Book a registry update","eligibleTeams":["team"],"eligibleProfiles":["staff"],"source":"source","reviewPolicies":["external-review"],"agent":{"issuer":issuer.url(),"subject":agent},"client":"task-agent","resource":SCHEDULING_RESOURCE,"purpose":"schedule-registry-update","scopes":["scheduling:commit"],"bounds":{"type":"scheduling","permissions":[{"service":"registry-update","location":"bangkok-counter","actions":["appointment.create"]}]},"subjects":{"tenant_claim":"tenant"},"lifetimeSeconds":900})).unwrap();
+    let booking_template:TaskTemplate=serde_json::from_value(json!({"id":"schedule-update","version":"1","label":"Book a registry update","eligibleTeams":["team"],"eligibleProfiles":["staff"],"source":"source","reviewPolicies":["external-review"],"agent":{"issuer":issuer.url(),"subject":agent},"client":"task-agent","resource":BOOKING_RESOURCE,"purpose":"schedule-registry-update","scopes":["booking:commit"],"bounds":{"type":"booking","permissions":[{"service":"registry-update","location":"bangkok-counter","actions":["appointment.create"]}]},"subjects":{"tenant_claim":"tenant"},"lifetimeSeconds":900})).unwrap();
     let mut context_schema = json!({
         "$id": "urn:registry:breg:review-context:source:synthetic-request:synthetic-review-context",
         "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -1219,7 +1219,7 @@ async fn fixture(
     context_export.check().unwrap();
     let context_export_path = "context-providers/source.json";
     let mut project:CaseworkProject=serde_json::from_value(json!({"apiVersion":CASEWORK_API_VERSION,"kind":CASEWORK_KIND,"project":{"id":"native-tasks","version":"1"},"accessProfiles":{"staff":{"principalClaim":"sub","requiredScopes":["casework:staff"],"actsAs":"staff"},"supervisor":{"principalClaim":"sub","requiredScopes":["casework:supervisor"],"actsAs":"supervisor"},"administrator":{"principalClaim":"sub","requiredScopes":["casework:admin"],"actsAs":"administrator"},"producer":{"principalClaim":"sub","requiredScopes":["casework:reviews:request"],"actsAs":"requester"}},"queues":{"review":{"label":"Review"}},"teams":{"team":{"label":"Review team","serves":["review"],"memberProfiles":["staff"],"supervisorProfiles":["supervisor"]}},"contextProviders":{"source":{"deploymentRef":"source","sourceNamespace":"source","description":context_export_path,"capabilities":["human-display","service-status","task-grant-context"],"serviceProfiles":{"service-status":"status-reader","task-grant-context":"task-reader"}}},"reviewPolicies":{"external-review":{"version":"1","purpose":"approval","context":{"mode":"current-source","provider":"source","contract":context_contract},"stages":[{"id":"review","queue":"review","decidingProfiles":["staff"],"requiredApprovals":1,"excludeInitiator":true,"excludePreviousStageReviewers":false}],"retention":{"terminalRetentionDays":30,"accountabilityRetentionDays":90},"displaySchema":context_schema,"outcomes":{"approved":{"label":"Approve","settlement":"approved","reasonRequired":false,"publicReason":"optional"}}}},"trustedProducers":{"producer":{"profile":"producer","issuer":issuer.url(),"subject":"native-producer","trustedInitiatorIssuer":issuer.url(),"trustedInitiatorPrincipalClaim":"sub","sourceNamespaces":["source"],"reviewPolicies":["external-review"],"retention":{"receiptRetentionDays":7}}}})).unwrap();
-    project.task_templates = vec![template, evidence_template, scheduling_template];
+    project.task_templates = vec![template, evidence_template, booking_template];
     project.check().unwrap();
 
     let runtime_root = root.join("casework-runtime");
@@ -1458,9 +1458,9 @@ async fn assert_development_grant_refused(issuer: &Issuer, bearer: &str, grant_i
     );
 }
 
-#[ignore = "requires Docker, disposable CASEWORK_ASSIGNMENT_TEST_DATABASE_URL and BREG_TEST_DATABASE_URL, and absolute SCHEDULING_AUTH_PROBE_BIN"]
+#[ignore = "requires Docker, disposable CASEWORK_ASSIGNMENT_TEST_DATABASE_URL and BREG_TEST_DATABASE_URL, and absolute BOOKING_AUTH_PROBE_BIN"]
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn approved_casework_tasks_reach_evidence_breg_and_scheduling_through_stock_thunderid() {
+async fn approved_casework_tasks_reach_evidence_breg_and_booking_through_stock_thunderid() {
     let root = canonical_tempdir();
     let listener = tokio::net::TcpListener::bind("0.0.0.0:0").await.unwrap();
     let casework_port = listener.local_addr().unwrap().port();
@@ -1767,7 +1767,7 @@ async fn approved_casework_tasks_reach_evidence_breg_and_scheduling_through_stoc
         payload(&wrong_breg_token)["registry_grant_client"],
         "task-agent"
     );
-    let (code, scheduling_grant) = request(
+    let (code, booking_grant) = request(
         &f.app,
         "POST",
         &base,
@@ -1775,47 +1775,44 @@ async fn approved_casework_tasks_reach_evidence_breg_and_scheduling_through_stoc
         true,
         Some(&human_source),
         Some(json!({"templateId":"schedule-update","templateVersion":"1"})),
-        Some("native-scheduling-approval"),
+        Some("native-booking-approval"),
     )
     .await;
     assert_eq!(code, StatusCode::OK);
-    let scheduling_grant_id = scheduling_grant["id"].as_str().unwrap();
-    let scheduling_connection = write_task_connection(
+    let booking_grant_id = booking_grant["id"].as_str().unwrap();
+    let booking_connection = write_task_connection(
         root.path(),
-        "scheduling-task",
+        "booking-task",
         "task-agent",
         &agent_key,
-        SCHEDULING_RESOURCE,
-        &["scheduling:commit"],
+        BOOKING_RESOURCE,
+        &["booking:commit"],
         casework_port,
         &issuer.url(),
     );
-    let scheduling_output = root.path().join("scheduling-private");
-    let scheduling_acquired = acquire_to_header(
-        &scheduling_connection,
-        &scheduling_output,
+    let booking_output = root.path().join("booking-private");
+    let booking_acquired = acquire_to_header(
+        &booking_connection,
+        &booking_output,
         "task-agent",
-        scheduling_grant_id,
+        booking_grant_id,
     )
     .await
     .unwrap();
-    let scheduling_token = acquired_bearer(&scheduling_acquired.header_file);
-    let scheduling_claims = payload(&scheduling_token);
+    let booking_token = acquired_bearer(&booking_acquired.header_file);
+    let booking_claims = payload(&booking_token);
     assert_eq!(
-        scheduling_claims["registry_grant_bounds"],
-        json!({"type":"scheduling","permissions":[{
+        booking_claims["registry_grant_bounds"],
+        json!({"type":"booking","permissions":[{
             "service":"registry-update",
             "location":"bangkok-counter",
             "actions":["appointment.create"]
         }]})
     );
-    assert_eq!(
-        scheduling_claims["registry_grant_resource"],
-        SCHEDULING_RESOURCE
-    );
-    assert_eq!(scheduling_claims["registry_grant_client"], "task-agent");
-    assert_eq!(scheduling_claims["scope"], "scheduling:commit");
-    prove_scheduling_authentication(&scheduling_token, &issuer);
+    assert_eq!(booking_claims["registry_grant_resource"], BOOKING_RESOURCE);
+    assert_eq!(booking_claims["registry_grant_client"], "task-agent");
+    assert_eq!(booking_claims["scope"], "booking:commit");
+    prove_booking_authentication(&booking_token, &issuer);
     let evidence = start_evidence(root.path(), &issuer).await;
     let (code, evidence_grant) = request(
         &f.app,

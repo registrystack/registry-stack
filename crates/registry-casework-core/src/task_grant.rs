@@ -169,8 +169,15 @@ pub enum TaskGrantBounds {
     Breg {
         permissions: Vec<TaskPermission>,
     },
-    Scheduling {
-        permissions: Vec<SchedulingTaskPermission>,
+    Booking {
+        permissions: Vec<BookingTaskPermission>,
+    },
+    /// Existing grants keep their immutable template digest. Authoring and
+    /// signing reject this discriminator until the operator issues a new version.
+    #[serde(rename = "scheduling")]
+    #[cfg_attr(feature = "schema", schemars(skip))]
+    LegacyScheduling {
+        permissions: Vec<BookingTaskPermission>,
     },
 }
 registry_platform_yaml::tagged_union!(TaskGrantBounds);
@@ -187,8 +194,12 @@ enum TaskGrantBoundsWire<'a> {
     Breg {
         permissions: &'a [TaskPermission],
     },
-    Scheduling {
-        permissions: &'a [SchedulingTaskPermission],
+    Booking {
+        permissions: &'a [BookingTaskPermission],
+    },
+    #[serde(rename = "scheduling")]
+    LegacyScheduling {
+        permissions: &'a [BookingTaskPermission],
     },
 }
 
@@ -197,7 +208,10 @@ impl Serialize for TaskGrantBounds {
         match self {
             Self::Evidence { requirement } => TaskGrantBoundsWire::Evidence { requirement },
             Self::Breg { permissions } => TaskGrantBoundsWire::Breg { permissions },
-            Self::Scheduling { permissions } => TaskGrantBoundsWire::Scheduling { permissions },
+            Self::Booking { permissions } => TaskGrantBoundsWire::Booking { permissions },
+            Self::LegacyScheduling { permissions } => {
+                TaskGrantBoundsWire::LegacyScheduling { permissions }
+            }
         }
         .serialize(serializer)
     }
@@ -211,15 +225,15 @@ pub struct TaskPermission {
     pub operations: Vec<String>,
 }
 
-/// Exact Scheduling commitment authority copied into a task grant.
+/// Exact Booking commitment authority copied into a task grant.
 ///
 /// This duplicates the public wire shape deliberately: Casework is an
-/// authority for governed templates, not a dependency on Scheduling's runtime
+/// authority for governed templates, not a dependency on Booking's runtime
 /// or model crate.
 #[derive(Clone, Deserialize, Eq, PartialEq, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct SchedulingTaskPermission {
+pub struct BookingTaskPermission {
     pub service: String,
     pub location: String,
     pub actions: Vec<String>,
@@ -291,7 +305,13 @@ impl TaskGrantBounds {
                     }
                 }
             }
-            Self::Scheduling { permissions } => {
+            Self::LegacyScheduling { .. } => findings.push(
+                "casework.task-template.invalid-bounds",
+                "/type",
+                "scheduling bounds are reserved for retained grants",
+                "Use booking with a new template version and issue new grants.",
+            ),
+            Self::Booking { permissions } => {
                 permission_count_findings(&mut findings, permissions.len());
                 findings.repeated(
                     permissions.iter().enumerate().map(|(index, permission)| {
@@ -315,7 +335,7 @@ impl TaskGrantBounds {
                                 "casework.task-template.invalid-bounds",
                                 format!("{at}/{member}"),
                                 GRANT_IDENTIFIER_MESSAGE,
-                                "Write the Scheduling identifier.",
+                                "Write the Booking identifier.",
                             );
                         }
                     }
@@ -331,7 +351,7 @@ impl TaskGrantBounds {
                                 "casework.task-template.invalid-operation",
                                 format!("{at}/actions/{action_index}"),
                                 "expected 1 to 128 characters: a lowercase letter, then lowercase letters, digits, '.', '_', ':', or '-'",
-                                "Write a Scheduling action, such as appointment.book.",
+                                "Write a Booking action, such as appointment.book.",
                             );
                         }
                     }
@@ -677,7 +697,7 @@ impl TaskTemplate {
                 "casework.task-template.deferred-evidence",
                 "/authorizationMode",
                 "a deferred grant cannot carry bounds of type evidence",
-                "Remove authorizationMode, or use BREG or Scheduling bounds.",
+                "Remove authorizationMode, or use BREG or Booking bounds.",
             );
         }
         findings.extend_under("/bounds", self.bounds.findings());
@@ -691,7 +711,12 @@ impl TaskTemplate {
                 "an Evidence grant carries an evidenceContext",
                 "Add evidenceContext with requesterTags and audience.",
             ),
-            (TaskGrantBounds::Breg { .. } | TaskGrantBounds::Scheduling { .. }, Some(_)) => {
+            (
+                TaskGrantBounds::Breg { .. }
+                | TaskGrantBounds::Booking { .. }
+                | TaskGrantBounds::LegacyScheduling { .. },
+                Some(_),
+            ) => {
                 findings.push(
                     "casework.task-template.unexpected-evidence-context",
                     "/evidenceContext",
@@ -699,7 +724,12 @@ impl TaskTemplate {
                     "Remove evidenceContext.",
                 );
             }
-            (TaskGrantBounds::Breg { .. } | TaskGrantBounds::Scheduling { .. }, None) => {}
+            (
+                TaskGrantBounds::Breg { .. }
+                | TaskGrantBounds::Booking { .. }
+                | TaskGrantBounds::LegacyScheduling { .. },
+                None,
+            ) => {}
         }
         findings.into_vec()
     }
@@ -879,6 +909,8 @@ pub struct TaskGrantView {
     pub resource: String,
     pub scopes: Vec<String>,
     pub purpose: String,
+    /// Retained grants report their original discriminator, including after invalidation.
+    #[cfg_attr(feature = "schema", schemars(with = "TaskGrantBoundsWire<'static>"))]
     pub bounds: TaskGrantBounds,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub evidence_context: Option<EvidenceRequesterContext>,

@@ -5715,7 +5715,7 @@ mod tests {
         template
     }
 
-    fn scheduling_task_template(
+    fn booking_task_template(
         id: &str,
         resource: &str,
         authorization_mode: registry_casework_core::TaskAuthorizationMode,
@@ -5724,9 +5724,9 @@ mod tests {
         let mut template = base_task_template(
             id,
             resource,
-            "scheduling:appointment:write",
-            registry_casework_core::TaskGrantBounds::Scheduling {
-                permissions: vec![registry_casework_core::SchedulingTaskPermission {
+            "booking:appointment:write",
+            registry_casework_core::TaskGrantBounds::Booking {
+                permissions: vec![registry_casework_core::BookingTaskPermission {
                     service: "inspection".to_owned(),
                     location: "central".to_owned(),
                     actions: vec!["appointment.book".to_owned()],
@@ -6135,34 +6135,34 @@ mod tests {
     }
 
     #[test]
-    fn scheduling_task_templates_remain_exempt_from_status_client_coverage() {
-        let scheduling_only = task_template_project(vec![
-            scheduling_task_template(
+    fn booking_task_templates_remain_exempt_from_status_client_coverage() {
+        let booking_only = task_template_project(vec![
+            booking_task_template(
                 "slot-immediate",
-                "urn:scheduling:appointments",
+                "urn:booking:appointments",
                 registry_casework_core::TaskAuthorizationMode::Immediate,
                 900,
             ),
-            scheduling_task_template(
+            booking_task_template(
                 "slot-deferred",
-                "urn:scheduling:appointments",
+                "urn:booking:appointments",
                 registry_casework_core::TaskAuthorizationMode::Deferred,
                 3600,
             ),
         ]);
         let (_temp, path) =
-            write_task_authority_fixture(&scheduling_only, &["agent-client"], json!({}), |_| {});
+            write_task_authority_fixture(&booking_only, &["agent-client"], json!({}), |_| {});
         assert_task_authority_passes(
             &path,
-            &scheduling_only,
-            "Scheduling templates must remain exempt from statusClients coverage",
+            &booking_only,
+            "Booking templates must remain exempt from statusClients coverage",
         );
 
         let mixed = task_template_project(vec![
             breg_task_template("facility-write", "urn:breg:facility-registry", &["update"]),
-            scheduling_task_template(
+            booking_task_template(
                 "slot-deferred",
-                "urn:scheduling:appointments",
+                "urn:booking:appointments",
                 registry_casework_core::TaskAuthorizationMode::Deferred,
                 3600,
             ),
@@ -6176,7 +6176,7 @@ mod tests {
         assert_task_authority_passes(
             &path,
             &mixed,
-            "Scheduling templates must stay exempt alongside a covered BReg template",
+            "Booking templates must stay exempt alongside a covered BReg template",
         );
     }
 
