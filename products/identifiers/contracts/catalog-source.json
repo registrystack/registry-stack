@@ -411,6 +411,12 @@
       "reason": "Manifest profile identifiers in fixtures are not Registry Stack resolver contracts."
     },
     {
+      "path": "release/scripts/fixtures/scheduling-v0.55.1/records.yaml",
+      "uri": "https://id.registrystack.org/schemas/scheduling/records/records.v1alpha1.schema.json",
+      "classification": "historical-fixture",
+      "reason": "The v0.55.1 upgrade fixture must retain its original records schema identifier."
+    },
+    {
       "path": "products/notifications/CHANGELOG.md",
       "uri": "https://id.registrystack.org/problems/registry-messaging/",
       "classification": "historical-documentation",
