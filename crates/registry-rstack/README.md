@@ -162,7 +162,8 @@ service-role bindings or the deployment changes.
 project the service names, with the tool that owns it. They refuse a service
 with a refused project and name the command that shows the owner's findings.
 They also compare the access profiles of the roles with the BReg, Casework and
-Notifications projects. A tool that is not installed is a warning. Pass
+Notifications projects, and the provider contracts of Flow projects with the
+register and policy versions they were made for. A tool that is not installed is a warning. Pass
 `--deny-warnings` to refuse it.
 
 `rstack service check` lists each public function with its service role,

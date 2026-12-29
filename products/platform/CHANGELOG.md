@@ -70,6 +70,17 @@
     with `rstack install flow`, or set the variable the warning names. Run the
     command in each refusal and correct the project or the role.
   - Confirm: `rstack service check service.yaml --deny-warnings` passes.
+- BREAKING: `rstack service check` and `rstack service plan` compare the
+  provider contracts of each Flow project with the BReg and Casework projects
+  of the service. A contract that `flow export` wrote for another version of a
+  register or policy is refused with `rstack.service.action-contract-outdated`.
+  The message says which Action or policy has changed, or that only something
+  else in the register has. A contract that names no version, or a project that
+  the service does not have, is the warning
+  `rstack.service.action-contracts-not-compared`.
+  - Migration: review the change, then write the contract again with the
+    `explain` and `flow export` commands in the message, and run `flow test`.
+  - Confirm: `rstack service check service.yaml --deny-warnings` passes.
 - `registry-platform-audit`: a writer that closes releases its stream lock at
   once. Before, a process that was starting a child at that moment could be
   refused with `sink-locked` when it opened the stream again. A write that is
