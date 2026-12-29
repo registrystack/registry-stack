@@ -69,6 +69,8 @@
   - Migration: install the tool of each product the service names, for example
     with `rstack install flow`, or set the variable the warning names. Run the
     command in each refusal and correct the project or the role.
+    The tools check for production unless `REGISTRY_STACK_POSTURE` is
+    `development`.
   - Confirm: `rstack service check service.yaml --deny-warnings` passes.
 - BREAKING: `rstack service check` and `rstack service plan` compare the
   provider contracts of each Flow project with the BReg and Casework projects
