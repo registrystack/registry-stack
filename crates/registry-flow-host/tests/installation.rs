@@ -311,3 +311,129 @@ fn the_host_accepts_work_with_settlement_and_rejects_undeclared_legacy_extension
         .remove("settlement");
     assert!(decode(&doc).is_err());
 }
+
+#[test]
+fn delivery_roles_match_identity_facts_without_changing_provider_pins() {
+    use registry_flow_core::Index;
+    use registry_platform_config::{
+        identity_facts::{Admission, IdentityFacts},
+        service_roles::decode_service_roles,
+    };
+    let project = registry_flow_core::load("../../products/flow/examples/documents").unwrap();
+    let service = br#"apiVersion: id.registrystack.org/formats/rstack/service/v1alpha1
+kind: RStackService
+roles:
+  counter-intake: {actorKind: service, accessProfiles: {flow: [intake]}}
+  certificate-worker:
+    actorKind: service
+    accessProfiles:
+      casework: [producer]
+      document-generation: [render]
+      documents: [custodian-app]
+      notifications: [case-notices]
+"#;
+    let roles = decode_service_roles("service.yaml", service).unwrap();
+    let mut facts = Index::new();
+    for (provider, product, profile, scope) in [
+        (
+            "casework.municipal",
+            "casework",
+            "producer",
+            "casework:produce",
+        ),
+        (
+            "render.certificates",
+            "document-generation",
+            "render",
+            "document-generation:render",
+        ),
+        (
+            "documents.municipal",
+            "documents",
+            "custodian-app",
+            "documents:store",
+        ),
+        (
+            "messaging.counter",
+            "notifications",
+            "case-notices",
+            "notifications:send",
+        ),
+    ] {
+        let mut entry = IdentityFacts::new(
+            product,
+            "https://issuer.example.test",
+            "urn:example:counter",
+            Admission::Clients(vec!["worker".into()]),
+        );
+        entry.access_profiles.push(
+            serde_json::from_value(json!({
+                "id": profile, "scopes": [scope], "actorKind": "service"
+            }))
+            .unwrap(),
+        );
+        facts.insert(provider.to_owned(), entry);
+    }
+    let authority = project
+        .plan
+        .service_authority("approve_document", &roles, "worker", &Index::new(), &facts)
+        .unwrap();
+    assert_eq!(
+        authority.products["document-generation"].scopes,
+        ["document-generation:render"]
+    );
+    assert_eq!(
+        authority.products["notifications"].scopes,
+        ["notifications:send"]
+    );
+
+    let mut config = install();
+    config["providers"] = json!({});
+    let mut exports = Index::new();
+    for (alias, provider, operation, profile, bytes) in [
+        ("renderer", "render.certificates", "render", "render", include_bytes!("../../../products/flow/examples/documents/contracts/providers/render.certificates.json").as_slice()),
+        ("notices", "messaging.counter", "send", "case-notices", include_bytes!("../../../products/flow/examples/documents/contracts/providers/messaging.counter.json").as_slice()),
+    ] {
+        exports.insert(provider.to_owned(), bytes);
+        config["providers"][alias] = json!({
+            "provider":provider,"contractRef":"secret:env/EXPORT","expectedDigest":sha256_uri(bytes),
+            "audience":format!("urn:example:{alias}"),
+            "operations":{(operation):{"profile":profile,"role":"certificate-worker",
+                "tokenRef":"secret:env/TOKEN","attemptTimeoutMilliseconds":2000}}
+        });
+    }
+    let site = serde_json::from_value::<Installation>(config).unwrap();
+    let catalogue = |roles: &registry_platform_config::service_roles::ServiceRoles| {
+        site.catalogue(roles, |p| Ok(exports[p.provider.as_str()].to_vec()))
+    };
+    project.plan.check_roles(&roles).unwrap();
+    let report = catalogue(&roles).unwrap();
+    for (alias, id, product, retired) in [
+        (
+            "renderer",
+            "render.certificates",
+            "document-generation",
+            "render",
+        ),
+        ("notices", "messaging.counter", "notifications", "messaging"),
+    ] {
+        assert_eq!(report["providers"][alias]["provider"], id);
+        assert_eq!(
+            report["providers"][alias]["expectedDigest"],
+            sha256_uri(exports[id])
+        );
+        let mut wrong = roles.clone();
+        let profiles = &mut wrong.get_mut("certificate-worker").unwrap().access_profiles;
+        let grant = profiles.remove(product).unwrap();
+        profiles.insert(retired.into(), grant);
+        assert!(project.plan.check_roles(&wrong).is_err());
+        assert!(catalogue(&wrong).is_err());
+        let mut other = roles.clone();
+        other
+            .get_mut("certificate-worker")
+            .unwrap()
+            .access_profiles
+            .insert(product.into(), vec!["other".into()]);
+        assert!(catalogue(&other).is_err());
+    }
+}

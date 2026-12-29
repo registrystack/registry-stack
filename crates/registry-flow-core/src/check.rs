@@ -513,7 +513,8 @@ impl Plan {
                 let assigned = role(&s.role)?;
                 for product in &s.products {
                     let provider = &self.contracts[product.as_str()].provider;
-                    let kind = provider.split('.').next().unwrap();
+                    let kind =
+                        crate::provider_role_product(provider).ok_or_else(|| missing(&p.id))?;
                     if !assigned.profiles.contains_key(product.as_str())
                         && !assigned.profiles.contains_key(kind)
                     {

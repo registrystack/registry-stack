@@ -24,11 +24,11 @@ PINS = {
     "messaging.counter": "ff6d91a50eda3bdf8b81058f15bba7825e48c2f4b2431cdcb12666ef56e37fb7",
 }
 GRANTS = {
-    "register": ("breg.events", "events", {"read": "permit_review_attendance", "action": "permit_issuer"}),
-    "offices": ("casework.municipal", "municipal", {"ask": "producer", "review": "producer"}),
-    "renderer": ("render.certificates", "document-generation", {"render": "render"}),
-    "store": ("documents.municipal", "documents", {"reserve_and_upload": "custodian-app", "grant": "custodian-app"}),
-    "notices": ("messaging.counter", "notifications", {"send": "case-notices"}),
+    "register": ("breg.events", "breg", "events", {"read": "permit_review_attendance", "action": "permit_issuer"}),
+    "offices": ("casework.municipal", "casework", "municipal", {"ask": "producer", "review": "producer"}),
+    "renderer": ("render.certificates", "document-generation", "document-generation", {"render": "render"}),
+    "store": ("documents.municipal", "documents", "documents", {"reserve_and_upload": "custodian-app", "grant": "custodian-app"}),
+    "notices": ("messaging.counter", "notifications", "notifications", {"send": "case-notices"}),
 }
 
 
@@ -36,7 +36,7 @@ def expected():
     return dict(providers={
         alias: dict(provider=identity, expectedDigest="sha256:" + PINS[identity],
                     operations={op: dict(role=ROLE) for op in profiles})
-        for alias, (identity, _, profiles) in GRANTS.items()
+        for alias, (identity, _, _, profiles) in GRANTS.items()
     }, hooks={"request": dict(provider="register", eventType="application_submitted", version="1")})
 
 
@@ -51,11 +51,10 @@ def catalogue(host):
     env = {name: os.environ[name] for name in ("HOME", "PATH", "LD_LIBRARY_PATH", "TMPDIR")
            if name in os.environ}
     providers, profiles = {}, {}
-    for alias, (identity, audience, operations) in GRANTS.items():
+    for alias, (identity, product, audience, operations) in GRANTS.items():
         raw = (RESOURCES / (identity + ".json")).read_bytes()
         if hashlib.sha256(raw).hexdigest() != PINS[identity]:
             raise ValueError("unrecognised provider export")
-        product = identity.split(".")[0]
         profiles[product] = sorted(set(operations.values()))
         name = alias.upper() + "_EXPORT"
         env[name] = raw.decode()

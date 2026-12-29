@@ -104,8 +104,8 @@ def configuration(service, project, env, scenario):
         raw = (project / "contracts/providers" / (identity + ".json")).read_bytes()
         ref = alias.upper() + "_EXPORT"
         env[ref] = raw.decode()
-        # Flow authorises the pinned provider. The local product selects its endpoint and audience.
-        profiles[identity.partition(".")[0]] = [profile]
+        # Authorize the current product while retaining the pinned provider identity.
+        profiles[product] = [profile]
         grants = {}
         for op, contracts in json.loads(raw)["operations"].items():
             name = alias.upper() + "_" + op.upper() + "_TOKEN"
