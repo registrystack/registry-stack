@@ -565,6 +565,27 @@ def exercise(base, actors, entities, container, root):
         raise SystemExit("expected one invitation for the resident")
     print("PASS resident-issues-invitation")
 
+    # one-account-for-each-person-and-principal
+    relinked = register("Resident with an ended link", "register-relinked")
+    accounts = "/v1/records/person-accounts"
+    link = {"person": relinked, "principal": resident_subject}
+    request(
+        "add-ended-link", registrar, f"{accounts}?accessProfile=registrar", 201,
+        {"data": {**link, "active": False}}, "add-ended-link",
+    )
+    _, problem = request(
+        "add-active-link-beside-it", registrar, f"{accounts}?accessProfile=registrar", 409,
+        {"data": {**link, "active": True}}, "add-active-link-beside-it",
+    )
+    if problem["code"] != "mutation.conflict":
+        raise SystemExit("expected mutation.conflict for a second link of one account")
+    request(
+        "find-account", service,
+        f"{accounts}:lookup?accessProfile=delegation-redeemer", 200,
+        {"selector": "by-person-and-principal", "values": link},
+    )
+    print("PASS one-account-for-each-person-and-principal")
+
     # issue-for-another-party-is-refused
     holder_subject, holder = actors["holder", "resident"]
     own = register("Account holder", "register-holder")
