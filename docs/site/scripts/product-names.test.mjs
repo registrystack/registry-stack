@@ -73,3 +73,10 @@ test('saved section links still find their destination after a heading changes',
     }
   }
 });
+
+test('the rules table points to the owning project schema and command names', () => {
+  const table = read('src/content/docs/explanation/where-each-rule-lives.mdx');
+  assert.ok(table.includes('products/document-generation/schemas/project.schema.json'));
+  assert.ok(table.includes('notificationsctl generate templates'));
+  assert.ok(table.includes('bookingctl explain'));
+});
