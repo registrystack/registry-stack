@@ -12,7 +12,7 @@ fn output_accepts(field: &Field, source: &Value) -> bool {
     }
     match (source["type"].as_str(), field.kind) {
         (Some("integer"), Type::Integer) => {
-            field.accepts(&source["minimum"]) && field.accepts(&source["maximum"])
+            field.accepts_integer_range(&source["minimum"], &source["maximum"])
         }
         (Some("boolean"), Type::Boolean) => true,
         (Some("string"), Type::Date) => source["format"] == "date",
@@ -476,5 +476,24 @@ impl Office {
                 .keys()
                 .all(|id| policy.outcomes.iter().any(|o| o.id == id.as_str())),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stepped_returns_need_evidence_for_the_interior() {
+        let slots: Field = serde_json::from_value(json!({
+            "type":"integer", "minimum":5, "maximum":35, "step":15, "origin":5
+        }))
+        .unwrap();
+        assert!(!output_accepts(
+            &slots,
+            &json!({"type":"integer","minimum":5,"maximum":35})
+        ));
+        assert!(output_accepts(&slots, &json!({"enum":[5,20,35]})));
+        assert!(!output_accepts(&slots, &json!({"enum":[5,15,35]})));
     }
 }

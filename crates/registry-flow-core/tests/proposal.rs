@@ -105,6 +105,7 @@ fn rejects_broadened_authority_or_incomplete_projection() {
             json!("breg.another"),
         ),
         ("cancel", "/inputs/revision/basis", json!("proposed")),
+        ("cancel", "/inputs/revision/step", json!(2)),
         ("rebase", "/origins/revision/group", json!("other")),
         (
             "apply",

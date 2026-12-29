@@ -117,16 +117,14 @@ impl Decision {
                 values.extend(f.codes.iter().map(|v| Some(json!(v))));
             }
             Type::Integer => {
-                let (a, b) = f.bounds().ok_or_else(error)?;
-                let mut splits = BTreeSet::from([a]);
+                let domain = f.integer_domain().ok_or_else(error)?;
+                let mut splits = BTreeSet::from([domain.first]);
                 for rule in &self.rules {
                     if let Test::Interval(lo, hi) = rule.predicates[key] {
-                        if lo > a && lo <= b {
-                            splits.insert(lo);
-                        }
-                        if hi >= a && hi < b {
-                            splits.insert(hi + 1);
-                        }
+                        // A predicate may change between members. Only the
+                        // first legal input after each cut is a witness.
+                        splits.extend(domain.at_or_after(lo));
+                        splits.extend(hi.checked_add(1).and_then(|n| domain.at_or_after(n)));
                     }
                 }
                 values.extend(splits.into_iter().map(|x| Some(encoded(x, f))));

@@ -253,3 +253,13 @@ fn text_must_fit_both_the_character_and_byte_limits() {
         fire_policy(|p| p["resultSchema"]["properties"]["conditions"]["minLength"] = json!(1));
     assert_eq!(nonblank.check_result(&policy), Err(Error::Denied));
 }
+
+#[test]
+fn dense_capacity_cannot_feed_a_stepped_answer_with_matching_endpoints() {
+    let policy = fire_policy(|p| {
+        p["resultSchema"]["properties"]["capacity"] =
+            json!({"type":"integer","minimum":0,"maximum":10_000});
+    });
+    let stepped = pin_with_outputs("fire_safety", |out| out["capacity"]["step"] = json!(2));
+    assert_eq!(stepped.check_result(&policy), Err(Error::Denied));
+}

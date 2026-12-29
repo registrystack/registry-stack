@@ -1308,7 +1308,7 @@ impl Plan {
             step.roles = roles;
             step.item_identity = item_identity;
             step.local_outputs = local_outputs;
-            if self.composition.is_some() {
+            if self.composition.is_some() || decision_inputs.values().any(|f| f.step.is_some()) {
                 step.decision_inputs = decision_inputs;
             }
             step.initiator = hidden;

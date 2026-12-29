@@ -3,6 +3,7 @@
 
 pub mod authoring;
 mod evidence;
+pub mod native_authoring;
 mod products;
 mod refs;
 mod safety;

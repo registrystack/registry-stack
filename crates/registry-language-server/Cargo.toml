@@ -22,6 +22,7 @@ serde.workspace = true
 serde_json.workspace = true
 serde_norway.workspace = true
 sha2.workspace = true
+tempfile.workspace = true
 tokio = { workspace = true, features = ["io-std"] }
 tower-lsp-server.workspace = true
 tree-sitter.workspace = true
@@ -30,7 +31,6 @@ tree-sitter-yaml.workspace = true
 [dev-dependencies]
 futures.workspace = true
 jsonschema.workspace = true
-tempfile.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
 tower = { workspace = true, features = ["util"] }
 
