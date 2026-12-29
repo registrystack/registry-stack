@@ -309,11 +309,10 @@ fn service_changes(pair: &Pair) -> Result<Comparison, Failure> {
             possible.push(json!({"label":scope.function,"via":via}));
         }
         let subject = match scope.member {
+            ChangeMember::ServiceRole { .. } | ChangeMember::ServiceProfile { .. } => "role",
             ChangeMember::PageRole { .. }
             | ChangeMember::MachineRole { .. }
-            | ChangeMember::ServiceRole { .. }
-            | ChangeMember::ServiceProfile { .. } => "role",
-            ChangeMember::PageCallers
+            | ChangeMember::PageCallers
             | ChangeMember::MachineCallers
             | ChangeMember::PublicCallers
             | ChangeMember::WebhookCallers
