@@ -161,6 +161,10 @@
   answers `503` until you finish, and gives both ways on: the same `apply` with
   a higher limit, or `bregctl migration reconcile`. A new
   `temporal-non-overlap` constraint on a very large Record type can need this.
+- Fixed: `bregctl test`, and with it `rstack dev start`, runs the journeys of a
+  project with encrypted fields. Before, each step on such a Record type got
+  `503`. Each test run encrypts with a random key of its own that exists only
+  in memory. It never reads the `fieldEncryption` key of the runtime file.
 - Fixed: the language server finds the slot that `additions` of a Proposal
   Action declares. Before, it reported `readableAttachments` and
   `writableAttachments` that name it as unknown.

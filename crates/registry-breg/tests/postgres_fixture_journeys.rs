@@ -664,6 +664,150 @@ async fn fixture_journeys_accept_the_real_conditional_rule_refusals() {
     database.cleanup().await;
 }
 
+const ENCRYPTED_FIELD_PROJECT_SOURCE: &[u8] = br#"apiVersion: id.registrystack.org/formats/breg/project/v1
+kind: BRegProject
+project: {id: journey-encrypted-fields, version: '1', defaultLanguage: en, canonicalBaseIri: 'https://journey-encrypted-fields.example.test'}
+package: {sourceRevision: fixture-project-source}
+datasets: {holders: {}}
+recordTypes:
+  holder:
+    route: holders
+    primaryDataset: holders
+    mutationMode: mutable
+    classification: restricted
+    lookups:
+      - {id: by-secret, fields: [secret]}
+    fields:
+      - {id: label, type: string, maximumLength: 40, required: true, classification: internal}
+      - {id: secret, type: string, maximumLength: 40, classification: restricted, encrypted: true, lookup: {normalization: [trim, uppercase], unique: true}}
+accessProfiles:
+  clerk:
+    default: true
+    principalClaim: registry_principal
+    requiredScopes: ["notes:file"]
+    requiredPurposes: [note-handling]
+    permissions:
+      records:
+        - recordType: holder
+          operations: [create, get, list, patch, lookup, revisions]
+          revisionAccess: true
+          readableFields: [label, secret]
+          writableFields: [label, secret]
+          rowBoundaries: unrestricted
+          lookups:
+            - {selector: by-secret, valueOrigin: request}
+"#;
+
+const ENCRYPTED_FIELD_JOURNEY_SOURCE: &[u8] =
+    br#"apiVersion: id.registrystack.org/formats/breg/journeys/v1
+kind: BRegJourneys
+journeys:
+  - id: encrypted-holder
+    steps:
+      - id: create-holder
+        recordType: holder
+        accessProfile: clerk
+        claims: {principal: synthetic-clerk, scopes: ["notes:file"], purpose: note-handling}
+        request: {type: create, data: {label: first, secret: Canary-7}}
+        expect: {outcome: success, status: 201, fields: {label: first, secret: Canary-7}}
+        capture: holder
+      - id: get-holder
+        recordType: holder
+        accessProfile: clerk
+        claims: {principal: synthetic-clerk, scopes: ["notes:file"], purpose: note-handling}
+        request: {type: get, recordCapture: holder}
+        expect: {outcome: success, status: 200, fields: {label: first, secret: Canary-7}}
+      - id: list-holders
+        recordType: holder
+        accessProfile: clerk
+        claims: {principal: synthetic-clerk, scopes: ["notes:file"], purpose: note-handling}
+        request: {type: list}
+        expect: {outcome: success, status: 200, count: 1}
+      - id: find-holder
+        recordType: holder
+        accessProfile: clerk
+        claims: {principal: synthetic-clerk, scopes: ["notes:file"], purpose: note-handling}
+        request: {type: lookup, selector: by-secret, values: {secret: canary-7}}
+        expect: {outcome: success, status: 200, fields: {secret: Canary-7}}
+      - id: correct-holder
+        recordType: holder
+        accessProfile: clerk
+        claims: {principal: synthetic-clerk, scopes: ["notes:file"], purpose: note-handling}
+        request:
+          type: patch
+          recordCapture: holder
+          etagCapture: holder
+          changes: [{field: secret, value: Canary-8}]
+        expect: {outcome: success, status: 200, fields: {label: first, secret: Canary-8}}
+"#;
+
+/// The schema test has a key of its own, so it needs no `fieldEncryption` in
+/// the runtime file, and leaves no key and no plain value behind.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn fixture_journeys_run_against_encrypted_fields_with_a_key_of_their_own() {
+    let compiled = compile_project(
+        &parse_project_yaml(ENCRYPTED_FIELD_PROJECT_SOURCE).expect("encrypted project parses"),
+        &[],
+        CompileProfile::Authoring,
+    )
+    .expect("encrypted project compiles");
+    let schema_fingerprint = measure_compiled_schema_fingerprint(&compiled).await;
+    let package = package_fixture_with_modules(
+        ENCRYPTED_FIELD_PROJECT_SOURCE,
+        &schema_fingerprint,
+        ENCRYPTED_FIELD_JOURNEY_SOURCE,
+        Vec::new(),
+    );
+    let suite = validate_fixture_journeys(ENCRYPTED_FIELD_JOURNEY_SOURCE, &compiled)
+        .expect("encrypted journeys preflight");
+    let database = TestDatabase::create(8).await;
+    database.provision_policy_roles(&compiled).await;
+    let idp = MockIdp::start().await;
+    let config_path = package.write_runtime_config(&database, &idp);
+    let config =
+        load_runtime_config(&config_path, DEVELOPMENT_POSTURE).expect("runtime config loads");
+    let prepared_database = prepare_schema_test_database_with_connection_configs_for_test(
+        &config,
+        &package.prepared,
+        &database.migration_config,
+        &database.runtime_config,
+    )
+    .await
+    .expect("database prepares");
+    let credentials = credential_bindings_for_tokens(
+        &suite,
+        [
+            "create-holder",
+            "get-holder",
+            "list-holders",
+            "find-holder",
+            "correct-holder",
+        ]
+        .map(|step| ("encrypted-holder", step, clerk_token(&idp))),
+    );
+    let receipt = execute_schema_test(
+        prepared_database,
+        &config,
+        &package.prepared,
+        &suite,
+        credentials,
+    )
+    .await
+    .expect("every step reaches the encrypted field");
+    assert_eq!(receipt.successful_journey_ids(), ["encrypted-holder"]);
+
+    let audit =
+        fs::read_to_string(package.directory.join("audit").join("audit.jsonl")).unwrap_or_default();
+    let receipt = String::from_utf8(receipt.canonical_bytes().expect("receipt canonicalizes"))
+        .expect("receipt is UTF-8");
+    for written in [audit, receipt] {
+        assert!(!written.to_lowercase().contains("canary-"), "{written}");
+    }
+    idp.stop().await;
+    drop(package);
+    database.cleanup().await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn fixture_test_runs_strict_journeys_through_the_real_postgres_router() {
     let database = TestDatabase::create(8).await;
