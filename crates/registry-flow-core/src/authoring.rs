@@ -12,6 +12,9 @@ use registry_platform_config::sha256_uri;
 use serde::Serialize;
 use std::{collections::BTreeSet, path::Path};
 
+mod navigation;
+pub use navigation::{navigate, Binding, Navigation};
+
 mod wiring;
 pub use wiring::Wiring;
 

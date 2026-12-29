@@ -2,7 +2,8 @@
   "extends": "./tsconfig.json",
   "compilerOptions": {
     "noEmit": false,
+    "declaration": true,
     "outDir": "dist"
   },
-  "include": ["generate-project.ts"]
+  "include": ["generate-project.ts", "function-provider.ts", "function-declarations-cli.ts"]
 }

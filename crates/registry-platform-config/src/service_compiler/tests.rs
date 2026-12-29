@@ -3527,3 +3527,133 @@ fn postgres_names_match_design_vectors_and_bounds() {
     assert!(saw_maximum);
     assert!(saw_store);
 }
+
+#[test]
+fn declaration_projection_uses_owner_bindings_without_resolving_files() {
+    let source = format!(
+        "{SERVICE_HEADER}{FUNCTION_SERVICE}functions:
+  find:
+    callers: {{public: {{}}}}
+    asService: {{role: intake, products: [permits]}}
+  list:
+    callers: {{page: {{roles: [officer]}}}}
+    asCaller: [casework]
+"
+    );
+    let declaration = access_report::Declaration::read("service.yaml", source.as_bytes()).unwrap();
+    let register = &declaration.projects[0];
+    assert_eq!(register.instance.as_str(), "permits");
+    assert_eq!(register.product, "breg");
+    assert_eq!(register.entry, Path::new("registry/registry.yaml"));
+    assert_eq!(register.pointer, "/products/breg/projects/permits/path");
+    assert_eq!(
+        declaration.projects[1].entry,
+        Path::new("casework/casework.yaml")
+    );
+    let function = &declaration.functions[0];
+    assert_eq!(function.entry, Path::new("functions/find/index.ts"));
+    assert!(function.public);
+    assert!(function.as_caller.is_empty());
+    let identity = function.as_service.as_ref().unwrap();
+    assert_eq!(identity.role.as_str(), "intake");
+    assert_eq!(
+        identity.products[0].project.as_ref().unwrap().as_str(),
+        "permits"
+    );
+    assert_eq!(declaration.roles["intake"]["breg"], ["permit-intake"]);
+    assert_eq!(
+        declaration.functions[1].as_caller[0].name.as_str(),
+        "casework"
+    );
+    assert_eq!(
+        declaration.functions[1].page.as_ref().unwrap().roles[0].as_str(),
+        "officer"
+    );
+    for invalid in [
+        source.replace(
+            "roles:\n",
+            "roles:\n  officer: {actorKind: human, accessProfiles: {breg: [reader]}}\n",
+        ),
+        source.replace("role: intake", "role: missing"),
+        source.replace("permits: {path: registry}", "casework: {path: registry}"),
+    ] {
+        assert!(access_report::Declaration::read("service.yaml", invalid.as_bytes()).is_err());
+    }
+}
+
+#[test]
+fn changes_keep_structured_subjects_without_changing_the_saved_report() {
+    use access_report::{AccessReport, ChangeMember, Direction};
+    let source = format!(
+        "{SERVICE_HEADER}{FUNCTION_SERVICE}functions:
+  find:
+    callers: {{public: {{}}}}
+    asService: {{role: intake, products: [permits]}}
+"
+    );
+    let report =
+        |text: &str| AccessReport::from_declaration("service.yaml", text.as_bytes()).unwrap();
+    let old = report(&source);
+    let new = report(&source.replace("[permit-intake]", "[permit-intake, extra]"));
+    let changes = new.changes_from(&old);
+    assert_eq!(changes.len(), 1);
+    let subject = changes[0].subject().unwrap();
+    assert_eq!(subject.function.as_str(), "find");
+    assert!(
+        matches!(&subject.member, ChangeMember::ServiceProfile { product, profile }
+        if product.as_str() == "permits" && profile.as_str() == "extra")
+    );
+    assert_eq!(changes[0].direction(), Direction::Widened);
+    let saved = new.into_json(Some(changes)).unwrap();
+    let parsed: Value = serde_json::from_str(&saved).unwrap();
+    assert_eq!(
+        parsed["changes"][0],
+        json!({
+            "direction": "widened",
+            "detail": "find adds service access profile extra for permits"
+        })
+    );
+    let earlier = report(&source.replace(
+        "    callers: {public: {}}",
+        "    callers: {machine: {}}\n    secrets: [private-token]",
+    ));
+    let comparison = old.changes_from(&earlier);
+    let subjects: Vec<_> = comparison.iter().map(|c| c.subject().unwrap()).collect();
+    assert!(subjects
+        .iter()
+        .any(|s| matches!(s.member, ChangeMember::PublicCallers)));
+    assert!(subjects
+        .iter()
+        .any(|s| matches!(s.member, ChangeMember::Secret)));
+    assert!(!serde_json::to_string(&subjects)
+        .unwrap()
+        .contains("private-token"));
+}
+
+#[test]
+fn service_access_evidence_is_bounded_and_does_not_publish_connection_or_secret_names() {
+    let source = format!(
+        "{SERVICE_HEADER}{FUNCTION_SERVICE}functions:
+  intake-job:
+    callers: {{machine: {{}}}}
+    asService: {{role: intake, products: [permits]}}
+"
+    );
+    let report = |text: &str| {
+        access_report::AccessReport::from_declaration("service.yaml", text.as_bytes()).unwrap()
+    };
+    let before = report(&source);
+    let after = report(&format!(
+        "{source}    secrets: [private-token]\n    limits: {{timeoutSeconds: 29}}\n"
+    ));
+    let one = after.access_evidence(&before, 1);
+    assert_eq!(one.changes.len(), 1);
+    assert!(one.truncated);
+    let all = after.access_evidence(&before, 16);
+    assert_eq!(all.changes.len(), 2);
+    assert!(!all.truncated);
+    let encoded = serde_json::to_string(&all).unwrap();
+    assert!(encoded.contains("timeoutSeconds"));
+    assert!(!encoded.contains("private-token"));
+    assert!(before.access_evidence(&before, 0).changes.is_empty());
+}

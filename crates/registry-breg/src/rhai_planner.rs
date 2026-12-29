@@ -2,6 +2,8 @@
 //! Bounded Rhai kernel shared by Action plans and callbacks. The platform owns
 //! execution mechanics; BReg owns inputs and plan validation.
 
+pub mod authoring;
+
 use registry_platform_script::rhai as platform;
 use rhai::{Array, Dynamic, Engine, EvalAltResult, ImmutableString, Map, Position, AST, INT};
 use serde_json::Value;
@@ -280,3 +282,6 @@ pub(crate) fn json_to_dynamic(value: &Value, depth: usize) -> Result<Dynamic, Pl
 #[cfg(test)]
 #[path = "tests/rhai_planner_sandbox_tests.rs"]
 mod rhai_planner_sandbox_tests;
+
+#[cfg(test)]
+mod authoring_tests;

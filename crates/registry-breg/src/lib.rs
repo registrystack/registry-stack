@@ -3,6 +3,7 @@
 #![doc = include_str!("../README.md")]
 
 pub mod access;
+pub mod access_comparison;
 #[cfg(all(feature = "runtime", feature = "tooling"))]
 pub mod access_preview;
 pub(crate) mod acting_for;

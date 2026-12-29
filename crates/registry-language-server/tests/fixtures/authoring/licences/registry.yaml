@@ -1,0 +1,57 @@
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/breg/project/project.v1.schema.json
+apiVersion: id.registrystack.org/formats/breg/project/v1
+kind: BRegProject
+project:
+  id: licences
+  canonicalBaseIri: https://licences.example.org
+  version: 0.1.0
+  defaultLanguage: en
+  label: Licences
+  description: Synthetic licence search.
+package:
+  sourceRevision: licences-0.1.0
+datasets:
+  directory:
+    label: Directory
+    description: Synthetic licences.
+recordTypes:
+  licence:
+    route: licences
+    primaryDataset: directory
+    mutationMode: mutable
+    label: Licence
+    description: A licence issued for a fixed term.
+    fields:
+      - id: licence-number
+        type: string
+        required: true
+        maximumLength: 64
+        classification: public
+      - id: holder-name
+        type: string
+        required: true
+        maximumLength: 120
+        classification: public
+      - id: status
+        type: string
+        required: true
+        maximumLength: 24
+        classification: public
+accessProfiles:
+  public-search:
+    actorKind: service
+    principalClaim: sub
+    requiredScopes: ["registry:licences:search"]
+    permissions:
+      records:
+        - recordType: licence
+          operations: [list]
+          readableFields: [licence-number, holder-name]
+          filterableFields: [licence-number]
+          requiredFilters:
+            - fields: [licence-number]
+              minimumLength: 4
+          rowBoundaries:
+            - field: status
+              value: active
+              operator: equals
