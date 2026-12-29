@@ -3,19 +3,22 @@
 //! error at the node it concerns (CFG-SCHEMA-8, CFG-DIAG-5).
 //!
 //! The decoder refuses unknown keys in every struct whatever its serde
-//! attributes say, records unknown and removed keys and carries on, and stops
-//! at the first other error. An error a visitor reports without a position
-//! is placed at the node the visitor was decoding; the visitor's own text is
+//! attributes say, records unknown and removed keys and carries on. serde
+//! gives up on a value at its first other error, so [`Ctx::refuse`] sets the
+//! refused node aside and the caller decodes again without it, until a pass
+//! finds nothing more. An error a visitor reports without a position is
+//! placed at the node the visitor was decoding; the visitor's own text is
 //! never passed through, only the reader's sentences.
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::rc::Rc;
 
 use serde::de::{self, DeserializeSeed, Visitor};
 use serde::forward_to_deserialize_any;
 
+use crate::diagnostic::Diagnostic;
 use crate::messages::{self, Found, NullPlace, Problem, Problems, EXPECT_DATA_LITERAL};
 use crate::node::{
     escape_pointer_segment, Entry, Node, NodeValue, Position, ScalarStyle, Span, Unrepresentable,
@@ -272,8 +275,18 @@ fn serde_unknown_field(text: &str) -> Option<&str> {
 pub(crate) struct Error(Box<Inner>);
 
 enum Inner {
-    Located(Problem),
+    Located(Refusal),
     Unlocated(Kind),
+}
+
+/// A problem placed at a node, and what the next pass does about it.
+pub(crate) struct Refusal {
+    problem: Problem,
+    /// The node the next pass leaves out: usually the problem's own.
+    aside: String,
+    /// The error may exist only because an earlier pass set a node aside, so
+    /// it is never reported.
+    follow_on: bool,
 }
 
 #[derive(Debug)]
@@ -290,27 +303,49 @@ enum Kind {
 
 impl Error {
     fn located(problem: Problem) -> Error {
-        Error(Box::new(Inner::Located(problem)))
+        let aside = problem.pointer.clone();
+        Error::refusal(problem, aside, false)
+    }
+
+    fn refusal(problem: Problem, aside: String, follow_on: bool) -> Error {
+        Error(Box::new(Inner::Located(Refusal {
+            problem,
+            aside,
+            follow_on,
+        })))
     }
 
     fn unlocated(kind: Kind) -> Error {
         Error(Box::new(Inner::Unlocated(kind)))
     }
 
-    /// The problem, placed at `node` when the error has no position yet.
-    pub(crate) fn into_problem(self, node: &Node, path: &str) -> Problem {
+    /// This error placed at `site` when it has no position yet.
+    fn placed(self, site: &Site<'_>, ctx: &Ctx, buffered: bool) -> Error {
         match *self.0 {
-            Inner::Located(problem) => problem,
+            Inner::Located(refusal) => Error(Box::new(Inner::Located(refusal))),
             Inner::Unlocated(kind) => {
-                let site = Site {
-                    node,
-                    path: path.to_string(),
-                    key_span: None,
-                    member: None,
-                    place: Place::Root,
-                };
-                describe(&site, kind, false)
+                let problem = describe(site, kind, buffered);
+                // An unknown key is one whatever else was set aside.
+                let follow_on =
+                    problem.code != "config.unknown-key" && ctx.is_incomplete(&site.path);
+                let aside = problem.pointer.clone();
+                Error::refusal(problem, aside, follow_on)
             }
+        }
+    }
+
+    /// The refusal, placed at `node` when the error has no position yet.
+    pub(crate) fn into_refusal(self, node: &Node, path: &str, ctx: &Ctx) -> Refusal {
+        let site = Site {
+            node,
+            path: path.to_string(),
+            key_span: None,
+            member: None,
+            place: Place::Root,
+        };
+        match *self.placed(&site, ctx, false).0 {
+            Inner::Located(refusal) => refusal,
+            Inner::Unlocated(_) => unreachable!("a placed error is located"),
         }
     }
 }
@@ -326,7 +361,7 @@ impl fmt::Debug for Error {
 impl fmt::Display for Error {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match &*self.0 {
-            Inner::Located(problem) => formatter.write_str(&problem.message),
+            Inner::Located(refusal) => formatter.write_str(&refusal.problem.message),
             Inner::Unlocated(kind) => formatter.write_str(match kind {
                 Kind::InvalidType(_) => "invalid type",
                 Kind::InvalidValue(_) | Kind::Custom(_) => "invalid value",
@@ -383,12 +418,21 @@ impl de::Error for Error {
 
 // ----- decoding state -----
 
-/// State shared by one decode.
+/// State shared by the passes of one decode.
 pub(crate) struct Ctx {
-    /// Unknown and removed keys, recorded while decoding continues.
+    /// Every problem found so far.
     sink: RefCell<Problems>,
-    /// Pointers of keys already reported as removed.
-    removed: HashSet<String>,
+    /// Where each problem found before decoding is, and its fix.
+    known: Vec<(String, String)>,
+    /// Pointers the decode leaves out: keys reported as removed or unknown,
+    /// and the nodes in `refused`.
+    aside: RefCell<HashSet<String>>,
+    /// The nodes earlier passes refused with an error. A shared block and a
+    /// missing member are not nodes: [`not_a_node`] names them.
+    refused: RefCell<HashSet<String>>,
+    /// The shared blocks of each host, by the host's pointer. A block that was
+    /// set aside still says which members are its own.
+    blocks: RefCell<HashMap<String, Rc<Blocks>>>,
     /// How many lists and mappings a self-describing visitor has taken
     /// whole. An error that arrives after one did may concern any node
     /// inside it.
@@ -399,13 +443,27 @@ pub(crate) struct Ctx {
 }
 
 impl Ctx {
-    pub(crate) fn new(removed: Vec<Problem>) -> Ctx {
+    pub(crate) fn new(removed: Vec<Problem>, found: &[Diagnostic]) -> Ctx {
+        let known = removed
+            .iter()
+            .map(|problem| (problem.pointer.clone(), problem.action.clone()))
+            .chain(
+                found
+                    .iter()
+                    .map(|found| (found.path.clone(), found.suggested_action.clone())),
+            )
+            .collect();
         Ctx {
-            removed: removed
-                .iter()
-                .map(|problem| problem.pointer.clone())
-                .collect(),
+            known,
+            aside: RefCell::new(
+                removed
+                    .iter()
+                    .map(|problem| problem.pointer.clone())
+                    .collect(),
+            ),
             sink: RefCell::new(removed.into()),
+            refused: RefCell::default(),
+            blocks: RefCell::default(),
             buffered: Cell::new(0),
             claims: RefCell::new(Vec::new()),
         }
@@ -419,9 +477,82 @@ impl Ctx {
         self.sink.into_inner()
     }
 
-    fn record(&self, problem: Problem) {
-        self.sink.borrow_mut().push(problem);
+    pub(crate) fn is_clean(&self) -> bool {
+        self.sink.borrow().is_empty()
     }
+
+    /// Report an unknown key and leave it out from here on.
+    fn record_unknown(&self, problem: Problem) {
+        self.aside.borrow_mut().insert(problem.pointer.clone());
+        if !self.is_known(&problem) {
+            self.sink.borrow_mut().push(problem);
+        }
+    }
+
+    /// Whether `problem` repeats one found before decoding: one at the same
+    /// path, or one at a key below it whose fix also fixes `problem`.
+    fn is_known(&self, problem: &Problem) -> bool {
+        self.known.iter().any(|(pointer, action)| {
+            pointer
+                .strip_prefix(problem.pointer.as_str())
+                .is_some_and(|below| match below.matches('/').count() {
+                    0 => below.is_empty(),
+                    1 => messages::adds_missing_member(action, problem),
+                    _ => messages::changes_list_to_mapping(action, problem),
+                })
+        })
+    }
+
+    /// Report the error that ended a pass over the node at `base`, and set the
+    /// refused node aside for the next pass. False when nothing is left to
+    /// decode without it.
+    pub(crate) fn refuse(&self, refusal: Refusal, base: &str) -> bool {
+        let mut refused = self.refused.borrow_mut();
+        let mut at = refusal.aside;
+        // The same node again is the same error: its parent has no way to
+        // leave the node out, as a union has none for its tag. The parent is
+        // then what the next pass leaves out.
+        if !refusal.follow_on && !refused.contains(&at) && !self.is_known(&refusal.problem) {
+            self.sink.borrow_mut().push(refusal.problem);
+        }
+        while refused.contains(&at) {
+            if at.len() <= base.len() {
+                return false;
+            }
+            at.truncate(at.rfind('/').unwrap_or(0));
+        }
+        self.aside.borrow_mut().insert(at.clone());
+        let left = at.len() > base.len();
+        refused.insert(at);
+        left
+    }
+
+    fn is_aside(&self, pointer: &str) -> bool {
+        let aside = self.aside.borrow();
+        !aside.is_empty() && aside.contains(pointer)
+    }
+
+    fn is_refused(&self, pointer: &str) -> bool {
+        let refused = self.refused.borrow();
+        !refused.is_empty() && refused.contains(pointer)
+    }
+
+    /// Whether a node below `path` was refused, so what is decoded there is not
+    /// what the file says.
+    fn is_incomplete(&self, path: &str) -> bool {
+        self.refused.borrow().iter().any(|pointer| {
+            pointer
+                .strip_prefix(path)
+                .is_some_and(|rest| rest.starts_with('/'))
+        })
+    }
+}
+
+/// The pointer [`Ctx`] keeps the shared block or missing member `field` of the
+/// mapping at `path` under. An escaped pointer holds no `~` before a letter, so
+/// no node has it.
+fn not_a_node(path: &str, field: &str) -> String {
+    format!("{path}/~{}", escape_pointer_segment(field))
 }
 
 /// Where a node sits, for the null message and the envelope members.
@@ -604,12 +735,9 @@ impl<'a> NodeDe<'a> {
         }
         let before = self.ctx.buffered.get();
         let result = body(&self);
-        result.map_err(|error| match *error.0 {
-            Inner::Located(problem) => Error::located(problem),
-            Inner::Unlocated(kind) => {
-                let buffered = self.ctx.buffered.get() != before;
-                Error::located(describe(&self.site, kind, buffered))
-            }
+        result.map_err(|error| {
+            let buffered = self.ctx.buffered.get() != before;
+            error.placed(&self.site, self.ctx, buffered)
         })
     }
 
@@ -618,15 +746,10 @@ impl<'a> NodeDe<'a> {
     /// set's duplicate check.
     fn seed<'de, S: DeserializeSeed<'de>>(self, seed: S) -> Result<S::Value, Error> {
         let site = self.site.clone();
-        let before = self.ctx.buffered.get();
-        let buffered = &self.ctx.buffered;
+        let ctx = self.ctx;
+        let before = ctx.buffered.get();
         let result = seed.deserialize(self);
-        result.map_err(|error| match *error.0 {
-            Inner::Located(problem) => Error::located(problem),
-            Inner::Unlocated(kind) => {
-                Error::located(describe(&site, kind, buffered.get() != before))
-            }
-        })
+        result.map_err(|error| error.placed(&site, ctx, ctx.buffered.get() != before))
     }
 
     fn fail(&self, code: &str, text: messages::Text) -> Error {
@@ -737,10 +860,6 @@ impl<'a> NodeDe<'a> {
         }
     }
 
-    fn is_removed(&self, pointer: &str) -> bool {
-        !self.ctx.removed.is_empty() && self.ctx.removed.contains(pointer)
-    }
-
     fn visit_items<'de, V: Visitor<'de>>(
         &self,
         items: &'a [Node],
@@ -760,17 +879,25 @@ impl<'a> NodeDe<'a> {
             parent: self,
             items,
             index: 0,
+            // The place of an item in a tuple says what it holds, so none can
+            // be left out.
+            positional: exact.is_some(),
         };
         let value = visitor.visit_seq(&mut access)?;
+        access.pass_over();
         if access.index < items.len() {
             let expected = format!("at most {} items", access.index);
             let item = &items[access.index];
-            return Err(Error::located(Problem::error(
+            let problem = Problem::error(
                 "config.invalid-length",
                 format!("{}/{}", self.site.path, access.index),
                 Some(item.span.start),
                 messages::invalid_length(&expected),
-            )));
+            );
+            // Every later item is one too many as well: say so once.
+            let path = self.site.path.clone();
+            let follow_on = self.ctx.is_incomplete(&path);
+            return Err(Error::refusal(problem, path, follow_on));
         }
         Ok(value)
     }
@@ -1360,7 +1487,7 @@ impl<'de, 'a> de::Deserializer<'de> for NodeDe<'a> {
             let mut access = StructAccess::new(de, entries, fields);
             let result = visitor.visit_map(&mut access);
             access.finish();
-            result.map_err(|error| access.place_duplicate(error))
+            result.map_err(|error| access.place(error))
         })
     }
 
@@ -1425,6 +1552,21 @@ struct SeqAccess<'p, 'a> {
     parent: &'p NodeDe<'a>,
     items: &'a [Node],
     index: usize,
+    positional: bool,
+}
+
+impl SeqAccess<'_, '_> {
+    /// Move past the items set aside.
+    fn pass_over(&mut self) {
+        let NodeDe { site, ctx, .. } = self.parent;
+        while !self.positional
+            && self.index < self.items.len()
+            && !ctx.refused.borrow().is_empty()
+            && ctx.is_aside(&format!("{}/{}", site.path, self.index))
+        {
+            self.index += 1;
+        }
+    }
 }
 
 impl<'de> de::SeqAccess<'de> for SeqAccess<'_, '_> {
@@ -1434,6 +1576,7 @@ impl<'de> de::SeqAccess<'de> for SeqAccess<'_, '_> {
         &mut self,
         seed: T,
     ) -> Result<Option<T::Value>, Error> {
+        self.pass_over();
         let Some(item) = self.items.get(self.index) else {
             return Ok(None);
         };
@@ -1476,7 +1619,7 @@ impl<'de> de::MapAccess<'de> for MapAccess<'_, '_> {
         while let Some(entry) = self.entries.get(self.index) {
             self.index += 1;
             let path = self.parent.site.child_path(&entry.key);
-            if self.parent.is_removed(&path) {
+            if self.parent.ctx.is_aside(&path) {
                 continue;
             }
             self.pending = Some(entry);
@@ -1509,8 +1652,9 @@ impl<'de> de::MapAccess<'de> for MapAccess<'_, '_> {
 
 enum Pending<'a> {
     None,
-    Block,
+    Block(&'static str),
     Entry(&'a Entry),
+    InPlace,
 }
 
 enum Disposition {
@@ -1530,6 +1674,9 @@ struct StructAccess<'p, 'a> {
     is_view: bool,
     block_index: usize,
     index: usize,
+    /// The members set aside, then what [`not_a_node`] names, once every other
+    /// member was read.
+    in_place: Option<std::vec::IntoIter<&'a str>>,
     pending: Pending<'a>,
     /// The line of the unknown key that listed the accepted keys, so later
     /// unknown keys of this mapping point at it instead of repeating it.
@@ -1557,10 +1704,20 @@ impl<'p, 'a> StructAccess<'p, 'a> {
                         claimed.insert(entry.key.clone());
                     }
                 }
-                blocks.fields.borrow_mut().extend(fields.iter().copied());
+                let mut listed = blocks.fields.borrow_mut();
+                for field in &fields {
+                    if !listed.contains(field) {
+                        listed.push(*field);
+                    }
+                }
                 Some(Rc::clone(blocks))
             }
-            None if !blocks_fields.is_empty() => Some(Rc::new(Blocks::default())),
+            None if !blocks_fields.is_empty() => {
+                let mut hosts = parent.ctx.blocks.borrow_mut();
+                Some(Rc::clone(
+                    hosts.entry(parent.site.path.clone()).or_default(),
+                ))
+            }
             None => None,
         };
         StructAccess {
@@ -1572,14 +1729,33 @@ impl<'p, 'a> StructAccess<'p, 'a> {
             is_view,
             block_index: 0,
             index: 0,
+            in_place: None,
             pending: Pending::None,
             listed_at: Cell::new(None),
         }
     }
 
+    /// The members a pass reads a stand-in for: those refused, and those the
+    /// mapping lacks. They come last, because a type that takes no stand-in
+    /// ends the reading of the mapping.
+    fn refused_members(&self) -> std::vec::IntoIter<&'a str> {
+        let NodeDe { site, ctx, .. } = self.parent;
+        let written = self.entries.iter().map(|entry| entry.key.as_str());
+        let mut members: Vec<&'a str> = written
+            .filter(|key| self.fields.contains(key) && ctx.is_refused(&site.child_path(key)))
+            .collect();
+        members.extend(
+            self.blocks_fields
+                .iter()
+                .chain(&self.fields)
+                .filter(|field| ctx.is_refused(&not_a_node(&site.path, field))),
+        );
+        members.into_iter()
+    }
+
     fn disposition(&self, entry: &Entry, path: &str) -> Disposition {
         let key = entry.key.as_str();
-        if self.parent.exclude == Some(key) || self.parent.is_removed(path) {
+        if self.parent.exclude == Some(key) || self.parent.ctx.is_aside(path) {
             return Disposition::Skip;
         }
         let known = self.fields.contains(&key);
@@ -1625,7 +1801,7 @@ impl<'p, 'a> StructAccess<'p, 'a> {
             self.listed_at.set(Some(entry.key_span.start.line));
             messages::unknown_key(&entry.key, Some(&accepted))
         };
-        self.parent.ctx.record(Problem::error(
+        self.parent.ctx.record_unknown(Problem::error(
             "config.unknown-key",
             path,
             Some(entry.key_span.start),
@@ -1633,22 +1809,31 @@ impl<'p, 'a> StructAccess<'p, 'a> {
         ));
     }
 
-    /// Place a member given twice at the key that repeated it. Two keys of
+    /// Place the errors a struct's own visitor raises about its members.
+    ///
+    /// A member given twice is placed at the key that repeated it. Two keys of
     /// one mapping are never equal (the reader refused that before
     /// decoding), so the repeat is an accepted alternative spelling, and the
     /// visitor refused it as soon as its key was read.
-    fn place_duplicate(&self, error: Error) -> Error {
+    ///
+    /// A missing member is missing whatever else was set aside. The next pass
+    /// reads a value in its place, since the visitor names one at a time.
+    fn place(&self, error: Error) -> Error {
+        let site = &self.parent.site;
         match (*error.0, &self.pending) {
-            (Inner::Located(problem), _) => Error::located(problem),
             (Inner::Unlocated(Kind::DuplicateField(field)), Pending::Entry(entry)) => {
                 Error::located(Problem::error(
                     "config.duplicate-key",
-                    self.parent.site.child_path(&entry.key),
+                    site.child_path(&entry.key),
                     Some(entry.key_span.start),
                     messages::duplicate_member(field),
                 ))
             }
-            (Inner::Unlocated(kind), _) => Error::unlocated(kind),
+            (Inner::Unlocated(Kind::MissingField(field)), _) => {
+                let problem = describe(site, Kind::MissingField(field), false);
+                Error::refusal(problem, not_a_node(&site.path, field), false)
+            }
+            (other, _) => Error(Box::new(other)),
         }
     }
 
@@ -1676,9 +1861,13 @@ impl<'de> de::MapAccess<'de> for StructAccess<'_, '_> {
         &mut self,
         seed: K,
     ) -> Result<Option<K::Value>, Error> {
-        if let Some(name) = self.blocks_fields.get(self.block_index) {
+        while let Some(name) = self.blocks_fields.get(self.block_index).copied() {
             self.block_index += 1;
-            self.pending = Pending::Block;
+            let block = not_a_node(&self.parent.site.path, name);
+            if self.parent.ctx.is_refused(&block) {
+                continue;
+            }
+            self.pending = Pending::Block(name);
             let key: de::value::StrDeserializer<'_, Error> = de::value::StrDeserializer::new(name);
             return seed.deserialize(key).map(Some);
         }
@@ -1694,17 +1883,42 @@ impl<'de> de::MapAccess<'de> for StructAccess<'_, '_> {
                 Disposition::Unknown => self.report_unknown(entry, path),
             }
         }
+        if self.in_place.is_none() {
+            self.in_place = Some(self.refused_members());
+        }
+        if let Some(name) = self.in_place.as_mut().and_then(Iterator::next) {
+            self.pending = Pending::InPlace;
+            let key: de::value::StrDeserializer<'_, Error> = de::value::StrDeserializer::new(name);
+            return seed.deserialize(key).map(Some);
+        }
         Ok(None)
     }
 
     fn next_value_seed<T: DeserializeSeed<'de>>(&mut self, seed: T) -> Result<T::Value, Error> {
         match std::mem::replace(&mut self.pending, Pending::None) {
             Pending::Entry(entry) => self.parent.child(entry).seed(seed),
-            Pending::Block => {
+            Pending::Block(name) => {
                 let mut block = self.parent.clone();
                 block.view = self.blocks.clone();
-                block.seed(seed)
+                block.seed(seed).map_err(|error| match *error.0 {
+                    // The block has no node of its own. Leaving out its host
+                    // would leave the host's other members unread.
+                    Inner::Located(refusal) if refusal.aside == self.parent.site.path => {
+                        let block = not_a_node(&self.parent.site.path, name);
+                        Error::refusal(refusal.problem, block, refusal.follow_on)
+                    }
+                    other => Error(Box::new(other)),
+                })
             }
+            Pending::InPlace => seed.deserialize(InPlace).map_err(|error| {
+                // No value fits: the mapping is left out instead.
+                let site = &self.parent.site;
+                let problem = match *error.0 {
+                    Inner::Located(refusal) => refusal.problem,
+                    Inner::Unlocated(kind) => describe(site, kind, false),
+                };
+                Error::refusal(problem, site.path.clone(), true)
+            }),
             Pending::None => panic!("serde asks for a value only after its key"),
         }
     }
@@ -1716,10 +1930,112 @@ struct KeyDe<'a> {
     path: String,
 }
 
+/// A value read in place of a member that is missing or was set aside, so the
+/// visitor of its mapping does not stop there. It takes the plainest form the type
+/// asks for, and what it decodes to is never returned.
+#[derive(Clone, Copy)]
+struct InPlace;
+
+impl<'de> de::IntoDeserializer<'de, Error> for InPlace {
+    type Deserializer = InPlace;
+
+    fn into_deserializer(self) -> InPlace {
+        self
+    }
+}
+
+macro_rules! read_as {
+    ($method:ident: $($other:ident)*) => {$(
+        fn $other<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Error> {
+            self.$method(visitor)
+        }
+    )*};
+}
+
+impl<'de> de::Deserializer<'de> for InPlace {
+    type Error = Error;
+
+    fn deserialize_any<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Error> {
+        visitor.visit_unit()
+    }
+
+    fn deserialize_bool<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Error> {
+        visitor.visit_bool(false)
+    }
+
+    fn deserialize_u64<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Error> {
+        visitor.visit_u64(1)
+    }
+
+    fn deserialize_f64<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Error> {
+        visitor.visit_f64(1.0)
+    }
+
+    fn deserialize_str<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Error> {
+        visitor.visit_str("a")
+    }
+
+    fn deserialize_option<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Error> {
+        visitor.visit_none()
+    }
+
+    fn deserialize_newtype_struct<V: Visitor<'de>>(
+        self,
+        name: &'static str,
+        visitor: V,
+    ) -> Result<V::Value, Error> {
+        // The type records what it reads (see `gated_site`), and this value
+        // is not in the file.
+        if name == DEVELOPMENT_ONLY {
+            return self.deserialize_any(visitor);
+        }
+        visitor.visit_newtype_struct(self)
+    }
+
+    fn deserialize_seq<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Error> {
+        visitor.visit_seq(de::value::SeqDeserializer::new(
+            std::iter::empty::<InPlace>(),
+        ))
+    }
+
+    fn deserialize_map<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Error> {
+        self.deserialize_struct("", &[], visitor)
+    }
+
+    fn deserialize_struct<V: Visitor<'de>>(
+        self,
+        _name: &'static str,
+        fields: &'static [&'static str],
+        visitor: V,
+    ) -> Result<V::Value, Error> {
+        visitor.visit_map(de::value::MapDeserializer::new(
+            fields.iter().map(|field| (*field, InPlace)),
+        ))
+    }
+
+    fn deserialize_enum<V: Visitor<'de>>(
+        self,
+        _name: &'static str,
+        variants: &'static [&'static str],
+        visitor: V,
+    ) -> Result<V::Value, Error> {
+        let first = variants.first().copied().unwrap_or_default();
+        visitor.visit_enum(de::value::StrDeserializer::new(first))
+    }
+
+    read_as!(deserialize_u64: deserialize_i8 deserialize_i16 deserialize_i32 deserialize_i64
+        deserialize_i128 deserialize_u8 deserialize_u16 deserialize_u32 deserialize_u128);
+    read_as!(deserialize_f64: deserialize_f32);
+    read_as!(deserialize_str: deserialize_char deserialize_string deserialize_bytes
+        deserialize_byte_buf);
+
+    forward_to_deserialize_any! { unit unit_struct tuple tuple_struct identifier ignored_any }
+}
+
 impl KeyDe<'_> {
     fn locate(&self, error: Error) -> Error {
         match *error.0 {
-            Inner::Located(problem) => Error::located(problem),
+            located @ Inner::Located(_) => Error(Box::new(located)),
             Inner::Unlocated(kind) => {
                 let at = Some(self.entry.key_span.start);
                 let path = self.path.clone();
@@ -2069,10 +2385,10 @@ impl<'de> de::VariantAccess<'de> for TaggedVariant<'_> {
         let entries = self.de.mapping()?;
         for entry in entries {
             let path = self.de.site.child_path(&entry.key);
-            if entry.key == self.tag || self.de.is_removed(&path) {
+            if entry.key == self.tag || self.de.ctx.is_aside(&path) {
                 continue;
             }
-            self.de.ctx.record(Problem::error(
+            self.de.ctx.record_unknown(Problem::error(
                 "config.unknown-key",
                 path,
                 Some(entry.key_span.start),
@@ -2180,7 +2496,7 @@ mod tests {
             .collect();
         let built = crate::structure::build(&format!("bind: a\n{unknown}"), None);
         let root = built.root.expect("the document has a root");
-        let ctx = Ctx::new(Vec::new());
+        let ctx = Ctx::new(Vec::new(), &[]);
         let de = NodeDe::new(&root, String::new(), None, None, Place::Root, &ctx);
         Listener::deserialize(de).expect("unknown keys are recorded, not returned");
         assert_eq!(

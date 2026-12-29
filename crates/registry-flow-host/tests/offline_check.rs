@@ -104,12 +104,16 @@ fn variant_checks_keep_the_location_of_invalid_members() {
             "        profile: notify",
             &format!("        profile: notify\n        variants:\n          - {variant}"),
         );
-        let problem = invalid(&source);
+        let report = check_source(&source, 1);
+        let path = format!("/providers/receiver/operations/notify/variants/0/{member}");
+        // The read also names the required members a short variant leaves out.
+        let problem = report["diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|problem| problem["path"] == path)
+            .unwrap_or_else(|| panic!("no problem at {path}: {report}"));
         assert_eq!(problem["code"], code, "{problem}");
-        assert_eq!(
-            problem["path"],
-            format!("/providers/receiver/operations/notify/variants/0/{member}")
-        );
         let line = problem["source"]["line"].as_u64().unwrap() as usize;
         assert!(source
             .lines()

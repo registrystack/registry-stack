@@ -54,9 +54,12 @@
 //! - every struct refuses unknown keys, whatever its serde attributes say
 //!   (except through serde's `flatten`, below), and every unknown key the
 //!   decoder reaches is reported, not only the first;
-//! - decoding stops at the first other error, which is placed at the node
-//!   it concerns; the rest of the mapping it stopped in is still checked
-//!   for unknown keys (CFG-DIAG-5);
+//! - every other error is placed at the node it concerns and reported too: the
+//!   decoder reads the document again without the refused node until nothing
+//!   more is found (CFG-DIAG-5). A `Deserialize` implementation therefore runs
+//!   more than once on a refused document, and a refused required member is
+//!   read as a plain stand-in, so an implementation must have no side effect
+//!   that a second read repeats;
 //! - null is refused everywhere except inside [`DataLiteral`] or an explicit
 //!   [`ForeignValue`] subtree (CFG-EMPTY-1, CFG-EMBED-2);
 //!   an optional member is written by leaving the key out;

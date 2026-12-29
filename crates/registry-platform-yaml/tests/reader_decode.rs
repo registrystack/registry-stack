@@ -4,14 +4,14 @@
 
 mod common;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use common::*;
 use registry_platform_yaml::{
     shape_union, tagged_union, ApiVersion, BoundedU32, BoundedU64, DataLiteral, Digest,
     EnvelopeRule, Expect, ExternalId, FormatSpec, Identified, Invalid, LocalId, ProjectIdentity,
-    Reader, Refusal, Related, Report, ScalarHook, ScalarSite, Severity, UniqueIdList, UniqueList,
-    Url, CODES, MAXIMUM_DIAGNOSTICS_PER_FILE,
+    Reader, Refusal, Related, RemovedKey, Report, ScalarHook, ScalarSite, Severity, UniqueIdList,
+    UniqueList, Url, CODES, MAXIMUM_DIAGNOSTICS_PER_FILE,
 };
 use serde::de::Error as _;
 use serde::{Deserialize, Deserializer};
@@ -1595,27 +1595,465 @@ fn cfg_diag_2_a_long_path_is_shortened_in_human_output_and_kept_whole_in_json() 
 
 // ----- CFG-DIAG-5 -----
 
-#[test]
-fn cfg_diag_5_unknown_keys_are_recorded_until_decoding_stops_at_the_first_type_error() {
-    let body = "nmae: a\nport: \"1\"\nenabled: maybe\nlistener:\n  bind: a\n  extra: 1\nother: 2\n";
-    let report = refusal::<Settings>(body);
+/// Every diagnostic's code and path, in the order reported, after checking
+/// that the order is the file's and that none is repeated.
+fn found(report: &Report) -> Vec<(&str, &str)> {
+    let positions: Vec<_> = report.diagnostics().iter().map(at).collect();
+    assert!(positions.is_sorted(), "{report}");
     let found: Vec<(&str, &str)> = report
         .diagnostics()
         .iter()
-        .map(|d| (d.code.as_str(), d.path.as_str()))
+        .map(|diagnostic| (diagnostic.code.as_str(), diagnostic.path.as_str()))
+        .collect();
+    let distinct: BTreeSet<_> = found.iter().collect();
+    assert_eq!(distinct.len(), found.len(), "{report}");
+    found
+}
+
+#[test]
+fn cfg_diag_5_every_unknown_key_and_every_type_error_is_reported_in_one_read() {
+    let body = "nmae: a\nport: \"1\"\nenabled: maybe\nlistener:\n  bind: a\n  extra: 1\nother: 2\n";
+    let report = refusal::<Settings>(body);
+    assert_eq!(
+        found(&report),
+        [
+            ("config.unknown-key", "/nmae"),
+            ("config.expected-integer", "/port"),
+            ("config.expected-boolean", "/enabled"),
+            ("config.unknown-key", "/listener/extra"),
+            ("config.unknown-key", "/other"),
+        ]
+    );
+    assert_eq!(report.summary(), "5 errors, 0 warnings in 1 file");
+}
+
+/// A product that rewrites part of a document before decoding it reports what
+/// it refused and what the decoder refuses together, each at its authored
+/// place, and no path twice.
+#[test]
+fn cfg_diag_5_a_rewritten_document_reports_every_problem_where_it_was_written() {
+    let text = with_envelope("name: 5\nport: a\nshort: one\nlistener:\n  ref: shared\n");
+    let (document, removed) = Reader::new(FILE)
+        .read_for_rewrite(
+            text.as_bytes(),
+            &Expect::one(&FormatSpec {
+                removed_keys: &[RemovedKey {
+                    pointer: "/short",
+                    replacement: "Rename `short` to `name`.",
+                }],
+                ..FORMAT
+            }),
+        )
+        .unwrap();
+    assert_eq!(removed.len(), 1);
+    let mut value = document.to_json_value();
+    value["listener"] = serde_json::json!({"bind": 1, "extra": true});
+    let report = document
+        .decode_rewritten::<Settings>(&value, removed)
+        .unwrap_err();
+    let places: Vec<_> = report
+        .diagnostics()
+        .iter()
+        .map(|diagnostic| {
+            let source = diagnostic.source.as_ref().unwrap();
+            (
+                diagnostic.code.as_str(),
+                diagnostic.path.as_str(),
+                source.line.unwrap(),
+                source.column.unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        places,
+        [
+            ("config.expected-string", "/name", 3, 7),
+            ("config.expected-integer", "/port", 4, 7),
+            ("config.removed-key", "/short", 5, 1),
+            ("config.unknown-key", "/listener/extra", 7, 3),
+            ("config.expected-string", "/listener/bind", 7, 3),
+        ]
+    );
+}
+
+/// The fix for a removed key may be the fix for what the decoder misses. The
+/// two are one mistake, and any other mistake beside them is still reported.
+#[test]
+fn cfg_diag_5_a_removed_key_covers_the_member_and_the_shape_that_replace_it() {
+    #[derive(Debug, Deserialize)]
+    #[allow(dead_code)]
+    struct Renamed {
+        listener: Listener,
+        #[serde(deserialize_with = "registry_platform_yaml::id_keyed_by_local_id")]
+        steps: Vec<Step>,
+    }
+    let format = FormatSpec {
+        removed_keys: &[
+            RemovedKey {
+                pointer: "/listener/address",
+                replacement: "Rename `address` to `bind`.",
+            },
+            RemovedKey {
+                pointer: "/steps/*/id",
+                replacement: "Write steps as a mapping from each id to the rest of its entry.",
+            },
+        ],
+        ..FORMAT
+    };
+    let report = |body: &str| {
+        Reader::new(FILE)
+            .decode::<Renamed>(with_envelope(body).as_bytes(), &Expect::one(&format))
+            .unwrap_err()
+    };
+    let covered = report("listener: {address: a, port: b}\nsteps:\n  - id: first\n");
+    assert_eq!(
+        found(&covered),
+        [
+            ("config.removed-key", "/listener/address"),
+            ("config.expected-integer", "/listener/port"),
+            ("config.removed-key", "/steps/0/id"),
+        ]
+    );
+    let other = report("listener: {}\nsteps: [first]\n");
+    assert_eq!(
+        found(&other),
+        [
+            ("config.missing-key", "/listener"),
+            ("config.invalid-type", "/steps"),
+        ]
+    );
+}
+
+/// A document type with each construct a refused value can sit in.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[allow(dead_code)]
+struct Plan {
+    title: String,
+    mode: Mode,
+    offices: Vec<Office>,
+    #[serde(default)]
+    limits: BTreeMap<LocalId, Office>,
+    #[serde(default)]
+    sources: Vec<Source>,
+    #[serde(default)]
+    auth: Option<Auth>,
+    #[serde(default)]
+    scopes: Option<Scopes>,
+    #[serde(default)]
+    tags: Option<UniqueList<LocalId>>,
+    #[serde(default)]
+    steps: Option<UniqueIdList<Step>>,
+    #[serde(default)]
+    span: Option<(String, u32)>,
+}
+
+#[derive(Debug, Deserialize)]
+#[allow(dead_code)]
+struct Office {
+    seats: BoundedU32<1, 500>,
+    open: bool,
+    #[serde(default)]
+    note: Option<String>,
+}
+
+const PLAN: &str = "title: Plan\nmode: strict\noffices:\n  - seats: 1\n    open: true\n";
+
+#[test]
+fn cfg_diag_5_mistakes_of_different_kinds_are_reported_together_in_file_order() {
+    let report = refusal::<Plan>(
+        "title: 5
+mode: quick
+offices:
+  - seats: 501
+    open: yes
+    colour: red
+  - seats: 1
+  - {seats: 2, open: true}
+  - seats: null
+    open: true
+limits:
+  main: {seats: many, open: true}
+  spare: {seats: 3, open: true, note: true}
+",
+    );
+    assert_eq!(
+        found(&report),
+        [
+            ("config.expected-string", "/title"),
+            ("config.unknown-variant", "/mode"),
+            ("config.out-of-range", "/offices/0/seats"),
+            ("config.expected-boolean", "/offices/0/open"),
+            ("config.unknown-key", "/offices/0/colour"),
+            ("config.missing-key", "/offices/1"),
+            ("config.null-value", "/offices/3/seats"),
+            ("config.expected-integer", "/limits/main/seats"),
+            ("config.expected-string", "/limits/spare/note"),
+        ]
+    );
+}
+
+#[test]
+fn cfg_diag_5_mistakes_inside_and_beside_unions_are_reported_together() {
+    let report = refusal::<Plan>(&format!(
+        "{PLAN}\
+sources:
+  - type: http
+    baseUrl: nowhere
+    timeoutSeconds: 61
+  - type: ftp
+    path: a
+  - path: a
+  - type: file
+    path: 1
+  - type: none
+    extra: 1
+auth:
+  basic:
+    userRef: 1
+    extra: 1
+scopes: [read, 1, write, 2]
+"
+    ));
+    assert_eq!(
+        found(&report),
+        [
+            ("config.invalid-value", "/sources/0/baseUrl"),
+            ("config.out-of-range", "/sources/0/timeoutSeconds"),
+            ("config.unknown-variant", "/sources/1/type"),
+            ("config.missing-key", "/sources/2"),
+            ("config.expected-string", "/sources/3/path"),
+            ("config.unknown-key", "/sources/4/extra"),
+            ("config.expected-string", "/auth/basic/userRef"),
+            ("config.unknown-key", "/auth/basic/extra"),
+            ("config.expected-string", "/scopes/1"),
+            ("config.expected-string", "/scopes/3"),
+        ]
+    );
+}
+
+#[test]
+fn cfg_diag_5_a_shared_block_and_its_host_report_their_mistakes_together() {
+    let report = refusal::<Package>("id: Core\nversion: 1\nlabel: true\ntitle: 5\nzzz: 1\n");
+    assert_eq!(
+        found(&report),
+        [
+            ("config.invalid-value", "/id"),
+            ("config.expected-string", "/version"),
+            ("config.expected-string", "/label"),
+            ("config.expected-string", "/title"),
+            ("config.unknown-key", "/zzz"),
+        ]
+    );
+    // A member the block lacks does not hide the host's own mistakes, nor
+    // make the block's other members unknown.
+    let report = refusal::<Package>("id: core\nlabel: Core\ntitle: 5\nzzz: 1\n");
+    assert_eq!(
+        found(&report),
+        [
+            ("config.missing-key", ""),
+            ("config.expected-string", "/title"),
+            ("config.unknown-key", "/zzz"),
+        ]
+    );
+}
+
+#[test]
+fn cfg_diag_5_a_refused_value_causes_no_second_error() {
+    // Each value is required where it stands: by its mapping, by a list that
+    // may not be empty, by the union it names a form of, or by its place in a
+    // tuple. Only the value itself is refused.
+    #[derive(Debug, Deserialize)]
+    #[serde(try_from = "Vec<u32>")]
+    #[allow(dead_code)]
+    struct AtLeastOne(Vec<u32>);
+    impl TryFrom<Vec<u32>> for AtLeastOne {
+        type Error = Invalid;
+        fn try_from(items: Vec<u32>) -> Result<Self, Invalid> {
+            if items.is_empty() {
+                return Err(Invalid::expected("at least one item", "Add an item."));
+            }
+            Ok(AtLeastOne(items))
+        }
+    }
+    #[derive(Debug, Deserialize)]
+    #[allow(dead_code)]
+    struct Holder {
+        counts: AtLeastOne,
+    }
+    let report = refusal::<Holder>("counts: [a]\n");
+    assert_eq!(found(&report), [("config.expected-integer", "/counts/0")]);
+
+    for (body, code, path) in [
+        (
+            "  - seats: a\n    open: true\n",
+            "config.expected-integer",
+            "/offices/1/seats",
+        ),
+        ("  - 5\n", "config.invalid-type", "/offices/1"),
+        (
+            "sources:\n  - type: 5\n    path: a\n",
+            "config.invalid-type",
+            "/sources/0/type",
+        ),
+        (
+            "auth:\n  digest:\n    a: 1\n",
+            "config.unknown-variant",
+            "/auth/digest",
+        ),
+        ("auth:\n  basic: 5\n", "config.invalid-type", "/auth/basic"),
+        // The second item would read as text in the first one's place.
+        ("span: [5, 6]\n", "config.expected-string", "/span/0"),
+        ("span: [a, b]\n", "config.expected-integer", "/span/1"),
+        ("span: [a, 1, 2, 3]\n", "config.invalid-length", "/span"),
+        (
+            "limits:\n  Main: {seats: 1, open: true}\n",
+            "config.invalid-value",
+            "/limits/Main",
+        ),
+    ] {
+        let report = refusal::<Plan>(&format!("{PLAN}{body}"));
+        assert_eq!(found(&report), [(code, path)], "{body}");
+    }
+}
+
+#[test]
+fn cfg_diag_5_every_missing_member_is_reported_beside_the_refused_ones() {
+    let report = refusal::<Plan>("title: 5\noffices:\n  - note: a\n  - open: 1\n");
+    let found: Vec<(&str, &str, &str)> = report
+        .diagnostics()
+        .iter()
+        .map(|d| {
+            (
+                d.code.as_str(),
+                d.path.as_str(),
+                d.suggested_action.as_str(),
+            )
+        })
         .collect();
     assert_eq!(
         found,
         [
-            ("config.unknown-key", "/nmae"),
-            ("config.expected-integer", "/port"),
-            // The rest of the mapping that stopped is still checked for
-            // unknown keys; `listener` was never reached, so its own
-            // unknown key is not.
-            ("config.unknown-key", "/other"),
+            ("config.missing-key", "", "Add `mode`."),
+            (
+                "config.expected-string",
+                "/title",
+                "Quote the value to make it text."
+            ),
+            ("config.missing-key", "/offices/0", "Add `seats`."),
+            ("config.missing-key", "/offices/0", "Add `open`."),
+            ("config.missing-key", "/offices/1", "Add `seats`."),
+            (
+                "config.expected-boolean",
+                "/offices/1/open",
+                "Write true or false."
+            ),
         ]
     );
-    assert_eq!(report.summary(), "3 errors, 0 warnings in 1 file");
+}
+
+#[test]
+fn cfg_diag_5_items_that_all_lack_their_id_do_not_repeat_each_other() {
+    let report = refusal::<Steps>("steps:\n  - title: a\n  - title: b\n");
+    assert_eq!(
+        found(&report),
+        [
+            ("config.missing-key", "/steps/0"),
+            ("config.missing-key", "/steps/1"),
+        ]
+    );
+}
+
+#[test]
+fn cfg_diag_5_a_member_no_value_can_stand_for_leaves_out_its_mapping_only() {
+    // The reader cannot invent a value for `source`, so `name` stays unnamed
+    // until `source` is written. The mapping beside it is read all the same.
+    #[derive(Debug, Deserialize)]
+    #[allow(dead_code)]
+    struct Feed {
+        source: Source,
+        name: String,
+    }
+    #[derive(Debug, Deserialize)]
+    #[allow(dead_code)]
+    struct Feeds {
+        feeds: Vec<Feed>,
+    }
+    let report = refusal::<Feeds>("feeds:\n  - {}\n  - {source: {type: none}, name: 5}\n");
+    assert_eq!(
+        found(&report),
+        [
+            ("config.missing-key", "/feeds/0"),
+            ("config.expected-string", "/feeds/1/name"),
+        ]
+    );
+}
+
+#[test]
+fn cfg_diag_5_decode_at_reports_every_mistake_below_its_node() {
+    let text = with_envelope(&format!(
+        "{PLAN}  - seats: 0\n    open: 1\nlimits:\n  main: 5\n"
+    ));
+    let document = Reader::new(FILE).read(text.as_bytes(), &EXPECT).unwrap();
+    let report = document.decode_at::<Office>("/offices/1").unwrap_err();
+    assert_eq!(
+        found(&report),
+        [
+            ("config.out-of-range", "/offices/1/seats"),
+            ("config.expected-boolean", "/offices/1/open"),
+        ]
+    );
+}
+
+#[test]
+fn cfg_diag_5_refused_values_past_the_bound_are_counted() {
+    let refused = |items: usize| {
+        let body = "  - wrong\n".repeat(items);
+        refusal::<Counts>(&format!("counts:\n{body}"))
+    };
+    let report = refused(MAXIMUM_DIAGNOSTICS_PER_FILE);
+    assert_eq!(report.diagnostics().len(), MAXIMUM_DIAGNOSTICS_PER_FILE);
+    assert!(codes(&report)
+        .iter()
+        .all(|code| *code == "config.expected-integer"));
+
+    let report = refused(MAXIMUM_DIAGNOSTICS_PER_FILE + 50);
+    let diagnostics = report.diagnostics();
+    assert_eq!(diagnostics.len(), MAXIMUM_DIAGNOSTICS_PER_FILE + 1);
+    for (index, diagnostic) in diagnostics[..MAXIMUM_DIAGNOSTICS_PER_FILE]
+        .iter()
+        .enumerate()
+    {
+        assert_eq!(diagnostic.path, format!("/counts/{index}"));
+    }
+    let rest = &diagnostics[MAXIMUM_DIAGNOSTICS_PER_FILE];
+    assert_eq!(rest.code, "config.too-many-problems");
+    assert_eq!(rest.severity, Severity::Error);
+    assert_eq!(rest.message, "50 more problems in this file are not shown");
+}
+
+#[test]
+fn cfg_sec_3_no_diagnostic_of_a_document_with_many_mistakes_repeats_a_value() {
+    let report = refusal::<Plan>(&format!(
+        "title: [{MARKER}]
+mode: {MARKER}
+offices:
+  - seats: {MARKER}
+    open: {MARKER}
+    colour: {MARKER}
+sources:
+  - type: {MARKER}
+    path: {MARKER}
+  - type: http
+    baseUrl: {MARKER}
+auth: {MARKER}
+tags: [{MARKER}]
+steps:
+  - id: {MARKER}
+"
+    ));
+    assert_eq!(report.diagnostics().len(), 10, "{report}");
+    assert_no_marker(&report);
 }
 
 #[test]
@@ -2303,24 +2741,31 @@ struct FlattenedHost {
 }
 
 #[test]
-fn cfg_schema_8_serde_flatten_with_deny_unknown_fields_reports_the_first_unknown_key() {
+fn cfg_schema_8_serde_flatten_with_deny_unknown_fields_reports_every_unknown_key() {
     let read = decode::<FlattenedHost>("package:\n  id: core\n  version: \"1\"\n  title: Core\n")
         .unwrap_or_else(|report| panic!("{report}"));
     assert_eq!(read.package.project.id.as_str(), "core");
     assert_eq!(read.package.title, "Core");
 
-    // serde hands back only the first key no member claimed, and not the
+    // serde hands back one key no member claimed at a time, and not the
     // accepted keys.
     let report = refusal::<FlattenedHost>(
         "package:\n  id: core\n  version: \"1\"\n  title: Core\n  zzz: 1\n  qqq: 2\n",
     );
     assert_diagnostic(
-        only(&report),
+        &report.diagnostics()[0],
         "config.unknown-key",
         "/package/zzz",
         (7, 3),
         "`zzz` is not a member of this mapping",
         "Remove `zzz`.",
+    );
+    assert_eq!(
+        found(&report),
+        [
+            ("config.unknown-key", "/package/zzz"),
+            ("config.unknown-key", "/package/qqq"),
+        ]
     );
 }
 

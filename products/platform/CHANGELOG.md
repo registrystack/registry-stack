@@ -58,6 +58,19 @@
   uses. After a failed `apply`, BReg does not serve until you run
   `bregctl migration reconcile --apply` with the same package and start BReg
   again. Then correct the links and apply once more.
+- `registry-platform-yaml`: a read reports every format mistake in a document
+  at once. Before, it reported every unknown key but only the first value it
+  refused, so a file with four wrong values took four runs. A mistake that
+  only follows from another one is not reported. When one mapping misses two
+  members, the second may be reported only after you add the first. A YAML syntax
+  error or a wrong `apiVersion` or `kind` still stops the read, so correct it and
+  check again.
+  `Reader::read_for_rewrite` and `Document::decode_rewritten` give the same
+  report for a product that expands shorthand before decoding.
+- `registry-platform-config`: a check without `--environment` reports the
+  other mistakes in a runtime file beside
+  `platform.runtime-config.check-incomplete`. Before, it stopped at the member
+  holding the expression.
 - `registry-platform-audit`: a writer that closes releases its stream lock at
   once. Before, a process that was starting a child at that moment could be
   refused with `sink-locked` when it opened the stream again. A write that is

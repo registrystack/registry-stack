@@ -1501,11 +1501,14 @@ alternatives:
         let list = ORIGINS.replace("  evidence-one:", "  - id: evidence-one");
         let root = project(&list, &[]);
         let diagnostics = refusal(root.path());
+        // The fix for the inner id also makes the list a mapping, so the list
+        // itself is not a second mistake.
+        assert_eq!(codes(&diagnostics), ["config.removed-key"]);
+        assert_eq!(diagnostics[0].path, "/origins/0/id");
         assert!(
-            diagnostics
-                .iter()
-                .any(|diagnostic| diagnostic.code == "config.invalid-type"
-                    && diagnostic.path == "/origins"),
+            diagnostics[0]
+                .suggested_action
+                .starts_with("Write origins as a mapping from each id"),
             "{diagnostics:?}"
         );
 
@@ -1884,11 +1887,13 @@ alternatives:
                 "discovery.project.unread-file",
                 "discovery.project.foreign-kind",
                 "config.missing-key",
+                "config.missing-key",
             ]
         );
         assert_eq!(diagnostics[0].severity, Severity::Warning);
         assert_eq!(line_and_column(&diagnostics[1]), (Some(2), Some(7)));
         assert!(diagnostics[2].message.contains("`package`"));
+        assert!(diagnostics[3].message.contains("`limits`"));
         let runtime = diagnostics[2].source.as_ref().unwrap();
         assert_eq!(
             runtime.file,

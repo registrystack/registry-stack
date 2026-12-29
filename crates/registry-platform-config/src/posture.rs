@@ -565,10 +565,24 @@ pub fn collect_posture_settings<R>(decode: impl FnOnce() -> R) -> (R, CollectedS
             .with(|collector| collector.borrow_mut().replace(CollectedSettings::default())),
     };
     let result = decode();
-    let found = COLLECTOR
+    let mut found = COLLECTOR
         .with(|collector| collector.borrow_mut().take())
         .unwrap_or_default();
     drop(guard);
+    // The reader decodes a refused document more than once.
+    let mut seen = Vec::new();
+    let mut first = |code: &'static str, position: &Option<Position>| {
+        let site = (code, *position);
+        let repeated = position.is_some() && seen.contains(&site);
+        seen.push(site);
+        !repeated
+    };
+    found
+        .development
+        .retain(|found| first(found.setting.code, &found.position));
+    found
+        .explicit
+        .retain(|found| first(found.setting.code, &found.position));
     (result, found)
 }
 

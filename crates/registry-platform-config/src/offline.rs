@@ -20,8 +20,8 @@ use crate::{
 /// The stand-in for a deferred expression whose member names no other.
 pub const DEFAULT_STAND_IN: &str = "deferred";
 
-/// The code of the warning that a check without the environment stopped at a
-/// member holding an expression, and did not read the members after it.
+/// The code of the warning that a check without the environment could not read
+/// a member holding an expression, and did not apply the rules that need it.
 pub const INCOMPLETE_CODE: &str = "platform.runtime-config.check-incomplete";
 
 /// What an offline check of one runtime file found.
@@ -33,7 +33,7 @@ pub struct RuntimeFileCheck<T> {
     /// Every loader finding, each naming the file as the path was given. A
     /// finding that depends on the value of a deferred expression is left
     /// out; in its place stands a warning, coded [`INCOMPLETE_CODE`], that
-    /// the check stopped at that member. Under a declared posture, each
+    /// the check could not read that member. Under a declared posture, each
     /// development-only setting the file holds is one finding: an error in
     /// production and a warning in development, with the same code. The
     /// file is still decoded, so the product's own checks run beside them.
@@ -281,9 +281,9 @@ impl RuntimeConfigLoader {
     /// still decoded, and a finding about that member's value is left out.
     /// Where `stand_in_for` returns [`DEFAULT_STAND_IN`], each different value
     /// takes a different stand-in, so two expressions in a set are not a
-    /// repeat. A member that refuses its stand-in stops the decode: the check
-    /// then reports a warning at that member, coded [`INCOMPLETE_CODE`], for
-    /// the members it did not read.
+    /// repeat. A member that refuses its stand-in leaves the file without a
+    /// decoded configuration: the check then reports a warning at that member,
+    /// coded [`INCOMPLETE_CODE`], beside its findings about the other members.
     ///
     /// The posture is the loader's: a loader made without a posture reports
     /// no development-only setting.
@@ -376,15 +376,14 @@ fn scan(file: &str, bytes: &[u8]) -> Option<Node> {
 
 /// The warning that stands for `hidden`, a finding about the value of a
 /// member that holds a deferred expression: the stand-in did not satisfy the
-/// member, so the decode stopped there. It names the member and never a
-/// value.
+/// member. It names the member and never a value.
 fn incomplete(hidden: &Diagnostic) -> Diagnostic {
     let mut diagnostic = Diagnostic::warning(
         INCOMPLETE_CODE,
         hidden.path.clone(),
         "the check does not fill the expression this member holds, and the value it puts in its \
-         place is not one the member accepts; the check stopped here, and the members after it \
-         were not checked",
+         place is not one the member accepts; the other members were checked, and the rules \
+         about the whole file were not",
         "Check the file again with --environment, where the variable the expression names is \
          set.",
     );
@@ -643,8 +642,8 @@ mod tests {
 
     #[test]
     fn cfg_check_1_a_stand_in_the_member_refuses_leaves_the_check_incomplete() {
-        // `origin` takes a URL and this product names no stand-in for it, so
-        // the decode stops there and `count` is never read.
+        // `origin` takes a URL and this product names no stand-in for it.
+        // `count` is wrong whatever the environment holds.
         let text = format!(
             "{HEAD}bind: 127.0.0.1:8080\norigin: \"${{OFFLINE_CHECK_UNSET_ORIGIN}}\"\ncount: 11\n"
         );
@@ -655,7 +654,9 @@ mod tests {
         let check = check(&text, false);
         assert!(check.loaded.is_none());
         assert!(!check.unavailable);
-        assert_eq!(check.diagnostics.len(), 1, "{:?}", check.diagnostics);
+        assert_eq!(check.diagnostics.len(), 2, "{:?}", check.diagnostics);
+        assert_eq!(check.diagnostics[1].code, "config.out-of-range");
+        assert_eq!(check.diagnostics[1].path, "/count");
         let diagnostic = &check.diagnostics[0];
         assert_eq!(
             diagnostic.severity,

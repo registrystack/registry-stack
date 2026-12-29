@@ -732,6 +732,26 @@ pub(crate) fn missing_key(field: &str) -> Text {
     )
 }
 
+/// Whether `action`, the fix for another key of the mapping, also adds the
+/// member `problem` misses: it quotes the member's name, as in "Rename `a` to
+/// `b`".
+pub(crate) fn adds_missing_member(action: &str, problem: &Problem) -> bool {
+    problem.code == "config.missing-key"
+        && action.split('`').skip(1).step_by(2).any(|quoted| {
+            quoted
+                .split(|character: char| !character.is_alphanumeric())
+                .any(|word| problem.action.starts_with(&format!("Add {}", key(word))))
+        })
+}
+
+/// Whether `action`, the fix for a key inside an item of a list, also makes the
+/// mapping `problem` expects of the list.
+pub(crate) fn changes_list_to_mapping(action: &str, problem: &Problem) -> bool {
+    let member = problem.pointer.rsplit('/').next().unwrap_or_default();
+    problem.code == "config.invalid-type"
+        && action.starts_with(&format!("Write {member} as a mapping"))
+}
+
 pub(crate) fn missing_tag(tag: &str, variants: &[&str]) -> Text {
     let action = if variants.is_empty() {
         format!("Add {}.", key(tag))

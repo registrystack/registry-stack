@@ -1952,13 +1952,10 @@ fn import_refuses_the_previous_export_manifest_at_each_key() {
     );
     assert_eq!(
         export_refusal(&fixture, "sha256", &checksum),
-        [
-            ("config.missing-key".to_owned(), "/artifacts/0".to_owned()),
-            (
-                "config.removed-key".to_owned(),
-                "/artifacts/0/sha256".to_owned()
-            ),
-        ]
+        [(
+            "config.removed-key".to_owned(),
+            "/artifacts/0/sha256".to_owned()
+        )]
     );
 }
 
