@@ -11,7 +11,7 @@ use registry_platform_config::{
     public_function_access::{
         booking_availability_scope, check_breg_profiles, check_public_browse, BregPublicList,
     },
-    service_compiler::ProductKind,
+    service_compiler::{DevelopmentFlows, ProductKind},
     service_roles::{assign_roles, decode_role_document, derive_roles_with_purposes, ServiceRoles},
 };
 use registry_platform_yaml::{
@@ -209,10 +209,24 @@ fn refusal(document: &Document, field: &str, message: &str) -> Report {
     )])
 }
 
+/// A run issues no Flow access, because it starts no Flow project. A key that
+/// a started product uses keeps its meaning.
+fn leave_out_flow_profiles(
+    roles: &mut ServiceRoles,
+    flows: &DevelopmentFlows,
+    products: &[super::plan::ProductPlan],
+) {
+    for role in roles.values_mut() {
+        role.access_profiles
+            .retain(|key, _| !flows.names(key) || products.iter().any(|entry| entry.key() == key));
+    }
+}
+
 pub(super) fn resolve(
     root: &Path,
     document: &Document,
     authored: Plan<AuthoredPerson>,
+    flows: Option<&DevelopmentFlows>,
     offline_check: bool,
     mandate_checks: &BTreeMap<LocalId, MandateCheck>,
 ) -> Result<(Plan, Option<String>, Option<Value>)> {
@@ -274,7 +288,10 @@ pub(super) fn resolve(
                 "A readable sibling service.yaml is required for roles.",
             )
         })?;
-        let roles = decode_role_document(&service.to_string_lossy(), &bytes)?;
+        let mut roles = decode_role_document(&service.to_string_lossy(), &bytes)?;
+        if let Some(flows) = flows {
+            leave_out_flow_profiles(&mut roles.roles, flows, &products);
+        }
         let compiled = preview
             .as_ref()
             .map(|_| {

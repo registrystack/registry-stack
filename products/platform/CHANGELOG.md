@@ -81,6 +81,14 @@
   - Migration: review the change, then write the contract again with the
     `explain` and `flow export` commands in the message, and run `flow test`.
   - Confirm: `rstack service check service.yaml --deny-warnings` passes.
+- `rstack dev` runs a service that also names Flow projects. It starts the
+  other products and leaves Flow out. `rstack dev start` runs `flow check` on
+  each Flow project, and the start report and `rstack dev status` show the
+  result and that the project is not started. A refused Flow project does not
+  hold up the other products. `rstack dev check` also runs `flow test`, and
+  refuses the plan when a Flow project or its examples do not pass. A role's
+  Flow access profiles are not issued in the run. A service with only Flow
+  projects is still refused, with the command that tries its examples.
 - `registry-platform-audit`: a writer that closes releases its stream lock at
   once. Before, a process that was starting a child at that moment could be
   refused with `sink-locked` when it opened the stream again. A write that is
