@@ -193,6 +193,32 @@ def owner_boundaries(binary, root):
                     "An unproven relationship must have an explanation and no jump.")
 
 
+def permitted_facts(binary, root):
+    """Boolean limits and an empty export list are public. Other values are not."""
+    register = (SITE / REGISTRY).read_bytes()
+    limit = b"value: active"
+    require(register.count(limit) == 1, "Unexpected row condition in the register.")
+    text_field = b"id: status\n        type: string\n        maximumLength: 20\n"
+    require(register.count(text_field) == 1, "Unexpected status field in the register.")
+    boolean = register.replace(text_field, b"id: status\n        type: boolean\n")
+    service = (SITE / "service.yaml").read_bytes()
+    row = {"field": "status", "operator": "equals"}
+    for data, handler, state, expected in [
+        (boolean.replace(limit, b"value: true"), b"export {};\n", "empty", {"value": True}),
+        (boolean.replace(limit, b"value: false"), b"", "empty", {"value": False}),
+        (register.replace(limit, b"value: 'true'"), b"export { read };\n", "unanalysed",
+         {"condition": "fixed"}),
+    ]:
+        files = [source("service.yaml", service), source(REGISTRY, data), source(ENTRY, handler)]
+        # The shared cursor counts lines of the unchanged register. Select by identity.
+        question = request("access", target=CASES["identity"])
+        facts = capture(binary, root, snapshot(files, question))["facts"]
+        require(len(facts) == 1 and facts[0]["handler"] == state
+                and json.dumps(facts[0]["rowBoundaries"], sort_keys=True)
+                == json.dumps([row | expected], sort_keys=True),
+                "Unexpected row condition or handler state.")
+
+
 def mixed_sources():
     fixture = json.loads((HERE / "mixed.json").read_bytes())
     original = "".join(fixture["lines"]).encode()
@@ -272,6 +298,7 @@ def run(binary, other):
         editing(binary, root, info["build"])
         negative(binary, root, info["build"])
         owner_boundaries(binary, root)
+        permitted_facts(binary, root)
         mixed(binary, Path(folder), info["build"])
     return {"sharedRevision": shared(binary, other), "build": info["build"], "revision": explanation["revision"],
             "compared": list(answers), "samples": explanation["samples"]}
