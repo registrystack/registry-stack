@@ -345,12 +345,17 @@ decisions:
       intent uses Booking. The webhook ID and canonical body are stable
       across a retry.
     alsoTrue: >-
-      Observer hooks already retain their canonical bytes. The destination
-      binding digest still uses its original domain. No existing payload,
-      audit entry or idempotency key is rewritten.
+      Observer hooks retain the canonical body and a separate delivery
+      schema. Only the original Scheduling observer schema namespace with
+      a SHA-256 digest selects the Scheduling source for the same project.
+      The worker still verifies the exact source, schema, event identity,
+      payload digest and destination binding before sending. No existing
+      payload, audit entry or idempotency key is rewritten.
     residual: >-
       During the transition a receiver can see both product namespaces.
       Keep accepting the earlier one until all earlier deliveries finish.
     evidence:
       - {path: crates/registry-booking/src/runtime.rs, name: a_retained_intent_retries_under_the_original_product_identity}
       - {path: crates/registry-booking/tests/postgres_commitments.rs, name: a_retained_confirmation_retries_the_same_body_and_webhook_id, features: [postgres-test]}
+      - {path: crates/registry-booking/tests/postgres_commitments.rs, name: retained_observer_hook_retries_the_original_signed_body_after_restart, features: [postgres-test]}
+      - {path: crates/registry-booking/tests/postgres_commitments.rs, name: retained_observer_hook_refuses_unbound_sources_before_http, features: [postgres-test]}

@@ -566,6 +566,10 @@ impl ActivatedHooks {
             audit,
             destinations: Arc::clone(&self.destinations),
             identity: self.identity.clone(),
+            predecessor_source: format!(
+                "urn:registrystack:scheduling:{}",
+                self.identity.project_id
+            ),
         };
         HookDeliveryService {
             inner: DeliveryService::new(
@@ -707,12 +711,27 @@ struct BookingDeliverySeams {
     audit: BookingAudit,
     destinations: Arc<ActivatedDestinations>,
     identity: HookRuntimeIdentity,
+    predecessor_source: String,
 }
 
 #[async_trait::async_trait]
 impl DeliverySeams for BookingDeliverySeams {
     type Destination = SharedUrlDestination;
     type Handler = NoLocalHandler;
+
+    // An observer may outlive its policy. Use the schema bound to the
+    // delivery at capture, never the source or schema claimed by the body.
+    // The worker still checks both fields against that binding before HTTP.
+    fn expected_delivery_source<'a>(&'a self, configured: &'a str, data_schema: &str) -> &'a str {
+        if data_schema
+            .strip_prefix("urn:registrystack:scheduling:hook-data:")
+            .is_some_and(valid_sha256_digest)
+        {
+            &self.predecessor_source
+        } else {
+            configured
+        }
+    }
 
     async fn connection(&self) -> Result<DeliveryConnection, DeliveryError> {
         let client = self
@@ -1090,6 +1109,7 @@ mod tests {
         };
         let posture = registry_platform_config::Posture::Production;
         BookingDeliverySeams {
+            predecessor_source: "urn:registrystack:scheduling:booking".to_owned(),
             store: PostgresStore::connect_runtime(&database, &secrets, None).unwrap(),
             audit: BookingAudit::new(registry_platform_audit::AuditWriter::from_line_sink(
                 Box::new(FullDisk),

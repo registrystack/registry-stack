@@ -47,7 +47,16 @@
      For a digest mismatch check the new manifest and its pin. For a
      database mismatch restore the original database ID and connection.
      Resolve each `blockedHookDeliveries` entry by restoring its original
-     destination binding. Run the plan again before proceeding.
+     destination binding. Run the plan again before proceeding. A verified
+     destination does not confirm delivery. Check the delivery audit and
+     receiver for pending observer event IDs. Earlier observer retries retain
+     the Scheduling source, original body and recipient. New captures use
+     Booking. If an observer exhausted its attempts, pause writers and
+     reconcile the event ID with the receiver. Restore a backup with the
+     event pending only after confirming the receiver never accepted it
+     and reconciling later writes. If the outcome is unknown, keep delivery
+     paused. Operator replay is disabled for observers. Never reset attempts
+     or rewrite the stored payload.
   5. Run `bookingctl apply --runtime-config "$PWD/runtime.yaml" --operator-reference CHG-1234 --backup snapshot-1`
      with your change and backup references. Check `bookingctl status`
      with the same runtime file. Restart with `booking --runtime-config "$PWD/runtime.yaml" serve`.
