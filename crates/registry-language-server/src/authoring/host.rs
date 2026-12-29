@@ -28,7 +28,10 @@ struct Pair {
     after: Snapshot,
 }
 
-fn registry(snapshot: &Snapshot, name: &str) -> Result<CompiledRegistry, Failure> {
+fn registry(
+    snapshot: &Snapshot,
+    name: &str,
+) -> Result<(CompiledRegistry, BTreeSet<String>), Failure> {
     let dir = name
         .strip_suffix("registry.yaml")
         .filter(|p| p.is_empty() || p.ends_with('/'))
@@ -36,12 +39,14 @@ fn registry(snapshot: &Snapshot, name: &str) -> Result<CompiledRegistry, Failure
     let project = contract::read_project_yaml(name, snapshot.source(name)?.text()?.as_bytes())
         .map_err(|_| Failure::Unavailable)?
         .value;
+    let mut dependencies = BTreeSet::from([name.to_owned()]);
     let mut modules = vec![];
     for lock in &project.modules {
         let path = format!("{dir}modules/{}/module.yaml", lock.id);
         let module = contract::read_module_yaml(&path, snapshot.source(&path)?.text()?.as_bytes())
             .map_err(|_| Failure::Unavailable)?
             .value;
+        dependencies.insert(path);
         modules.push(module);
     }
     // Use only the references selected by the owner and the exact bytes in
@@ -63,8 +68,11 @@ fn registry(snapshot: &Snapshot, name: &str) -> Result<CompiledRegistry, Failure
             }
         }
     }
-    compile_project_with_assets(&project, &modules, &assets, CompileProfile::Authoring)
-        .map_err(|_| Failure::Unavailable)
+    let compiled =
+        compile_project_with_assets(&project, &modules, &assets, CompileProfile::Authoring)
+            .map_err(|_| Failure::Unavailable)?;
+    dependencies.extend(seen);
+    Ok((compiled, dependencies))
 }
 
 fn products(items: &[ProductRef]) -> BTreeMap<&str, &str> {
@@ -74,8 +82,8 @@ fn products(items: &[ProductRef]) -> BTreeMap<&str, &str> {
         .collect()
 }
 
-/// Prepare only the referenced generated clients. The TypeScript compiler,
-/// its libraries and generated bindings remain in the host's trusted package.
+/// Prepare the declared register clients independently of each Function's grants.
+/// The TypeScript compiler and its libraries remain in the host's trusted package.
 pub(super) fn prepare(data: &[u8]) -> Result<Value, Failure> {
     let Prepare {
         protocol,
@@ -89,7 +97,30 @@ pub(super) fn prepare(data: &[u8]) -> Result<Value, Failure> {
     let source = snapshot.source(path)?.text()?;
     let bindings = service::bindings(path, &source)?;
     let service = Declaration::read(path, source.as_bytes()).map_err(|_| Failure::Unavailable)?;
+    let mut dependencies = BTreeSet::from([path.clone()]);
     let mut registers = BTreeMap::new();
+    for binding in bindings.iter().filter(|binding| binding.product == "breg") {
+        if registers.len() >= 8 {
+            return Err(Failure::Limit);
+        }
+        let member = service
+            .projects
+            .iter()
+            .find(|p| p.product == "breg" && p.instance.as_str() == binding.instance)
+            .and_then(|p| p.member.as_deref())
+            .ok_or(Failure::Unavailable)?;
+        let (compiled, sources) = registry(&snapshot, &binding.project)?;
+        dependencies.extend(sources);
+        let api = compiled
+            .artifacts()
+            .get("generated/openapi.json")
+            .ok_or(Failure::Unavailable)?;
+        let openapi = std::str::from_utf8(&api.bytes).map_err(|_| Failure::Unavailable)?;
+        registers.insert(
+            &binding.instance,
+            json!({"member":member,"project":binding.project,"openapi":openapi}),
+        );
+    }
     let mut functions = BTreeMap::new();
     let mut others = BTreeSet::new();
     for function in &service.functions {
@@ -108,50 +139,56 @@ pub(super) fn prepare(data: &[u8]) -> Result<Value, Failure> {
         for reference in caller.iter().chain(delegated) {
             if reference.kind != ProductKind::Breg {
                 others.insert(reference.kind.as_str());
-                continue;
             }
-            let key = reference.name.as_str();
-            if registers.contains_key(key) {
-                continue;
-            }
-            if registers.len() >= 8 {
-                return Err(Failure::Limit);
-            }
-            let instance = reference.project.as_ref().unwrap_or(&reference.name);
-            let project = &bindings
-                .iter()
-                .find(|b| b.product == "breg" && b.instance == instance.as_str())
-                .ok_or(Failure::Unavailable)?
-                .project;
-            let compiled = registry(&snapshot, project)?;
-            let api = compiled
-                .artifacts()
-                .get("generated/openapi.json")
-                .ok_or(Failure::Unavailable)?;
-            let openapi = std::str::from_utf8(&api.bytes).map_err(|_| Failure::Unavailable)?;
-            registers.insert(
-                key,
-                json!({"member":reference.member,"project":project,"openapi":openapi}),
-            );
         }
     }
     Ok(
         json!({"protocol":PROTOCOL,"build":BUILD,"revision":revision,"service":path,"registers":registers,
-        "functions":functions,"products":others}),
+        "functions":functions,"products":others,"dependencies":dependencies}),
     )
 }
 
 const MAX_CHANGES: usize = 256;
+
+struct Comparison {
+    changes: Vec<Value>,
+    possible: Vec<Value>,
+    readable: &'static str,
+    partial: bool,
+}
+
+// Query identities come from each compiled inventory. A changed operation
+// identifies a contract a caller might rely on, never proof of a call.
+fn affected_queries(before: &CompiledRegistry, after: &CompiledRegistry) -> Vec<Value> {
+    let mut pairs = BTreeMap::new();
+    for operation in &before.queries().operations {
+        let key = (&operation.profile_id, &operation.entity_id, &operation.id);
+        pairs.insert(key, (Some(operation), None));
+    }
+    for operation in &after.queries().operations {
+        let key = (&operation.profile_id, &operation.entity_id, &operation.id);
+        pairs.entry(key).or_default().1 = Some(operation);
+    }
+    pairs
+        .into_iter()
+        .filter(|(_, (old, new))| old != new)
+        .take(MAX_CHANGES + 1)
+        .map(|((profile, record, label), _)| json!({"label":label,"via":[profile,record]}))
+        .collect()
+}
+
 fn register_changes(
     before: &CompiledRegistry,
     after: &CompiledRegistry,
-) -> Result<(Vec<Value>, &'static str, bool), Failure> {
+) -> Result<Comparison, Failure> {
     if before.registry_id() != after.registry_id() {
         return Err(Failure::Unavailable);
     }
     let mut changes = vec![];
     let mut readable = "unchanged";
-    let mut incomplete = false;
+    let mut possible = affected_queries(before, after);
+    let mut incomplete = possible.len() > MAX_CHANGES;
+    possible.truncate(MAX_CHANGES);
     let profiles = |registry: &CompiledRegistry| {
         registry
             .entities()
@@ -197,7 +234,12 @@ fn register_changes(
                 }
             };
             if changes.len() == MAX_CHANGES {
-                return Ok((changes, "unknown", true));
+                return Ok(Comparison {
+                    changes,
+                    possible,
+                    readable: "unknown",
+                    partial: true,
+                });
             }
             let mut change = json!({"label":format!("{profile} / {record}"),"owner":"register",
                 "direction":detail.direction,"subject":subject});
@@ -230,10 +272,15 @@ fn register_changes(
             changes.push(change);
         }
     }
-    Ok((changes, readable, incomplete))
+    Ok(Comparison {
+        changes,
+        possible,
+        readable,
+        partial: incomplete,
+    })
 }
 
-fn service_changes(pair: &Pair) -> Result<(Vec<Value>, &'static str, bool), Failure> {
+fn service_changes(pair: &Pair) -> Result<Comparison, Failure> {
     let read = |s: &Snapshot| {
         AccessReport::from_declaration(&s.selection, s.source(&s.selection)?.text()?.as_bytes())
             .map_err(|_| Failure::Unavailable)
@@ -241,11 +288,26 @@ fn service_changes(pair: &Pair) -> Result<(Vec<Value>, &'static str, bool), Fail
     let evidence = read(&pair.after)?.access_evidence(&read(&pair.before)?, MAX_CHANGES);
     let mut changes = vec![];
     let mut incomplete = evidence.truncated;
+    let mut possible = vec![];
     for finding in evidence.changes {
         let Some(scope) = finding.subject else {
             incomplete = true;
             continue;
         };
+        let via = match &scope.member {
+            ChangeMember::CallerProduct { product } => Some(json!(["asCaller", product])),
+            ChangeMember::ServiceProduct { product } => Some(json!(["asService", product])),
+            ChangeMember::ServiceProfile { product, profile } => {
+                Some(json!(["asService", product, profile]))
+            }
+            ChangeMember::ServiceRole { role } => Some(json!(["asService", role])),
+            ChangeMember::PageRole { role } => Some(json!(["page", role])),
+            ChangeMember::MachineRole { role } => Some(json!(["machine", role])),
+            _ => None,
+        };
+        if let Some(via) = via {
+            possible.push(json!({"label":scope.function,"via":via}));
+        }
         let subject = match scope.member {
             ChangeMember::PageRole { .. }
             | ChangeMember::MachineRole { .. }
@@ -272,7 +334,12 @@ fn service_changes(pair: &Pair) -> Result<(Vec<Value>, &'static str, bool), Fail
         };
         changes.push(json!({"label":scope.function,"owner":"service","direction":direction,"subject":subject}));
     }
-    Ok((changes, "unknown", incomplete))
+    Ok(Comparison {
+        changes,
+        possible,
+        readable: "unknown",
+        partial: incomplete,
+    })
 }
 
 pub(super) fn review(data: &[u8]) -> Result<Value, Failure> {
@@ -287,16 +354,21 @@ pub(super) fn review(data: &[u8]) -> Result<Value, Failure> {
     let before = pair.before.revision()?;
     let after = pair.after.revision()?;
     let path = &pair.before.selection;
-    let (changes, readable, partial) = match path.rsplit('/').next() {
+    let Comparison {
+        changes,
+        possible,
+        readable,
+        partial,
+    } = match path.rsplit('/').next() {
         Some("service.yaml") => service_changes(&pair)?,
         Some("registry.yaml") => register_changes(
-            &registry(&pair.before, path)?,
-            &registry(&pair.after, path)?,
+            &registry(&pair.before, path)?.0,
+            &registry(&pair.after, path)?.0,
         )?,
         _ => return Err(Failure::Unavailable),
     };
     Ok(
         json!({"protocol":PROTOCOL,"build":BUILD,"beforeRevision":before,"afterRevision":after,
-        "changes":changes,"readable":readable,"partial":partial}),
+        "changes":changes,"possible":possible,"readable":readable,"partial":partial}),
     )
 }

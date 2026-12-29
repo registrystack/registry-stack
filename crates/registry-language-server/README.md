@@ -260,15 +260,22 @@ as for source questions. Keep these commands separate from cursor requests.
 
 - For a Function load or refresh, send `snapshot` to `--authoring-prepare`.
   Include the service declaration, the register sources and their checked
-  modules and Rhai plan sources. The result binds generator inputs to the
-  capture revision. Pass the checked bindings and generated OpenAPI to the
+  modules and Rhai plan sources. The `revision` covers the whole capture.
+  The sorted `dependencies` list names only the service and source files
+  consumed to prepare its declared registers. A register can still supply
+  types after a Function loses access. Use the Function's `products` and
+  `serviceProducts` to determine which client members to expose.
+  Pass the checked bindings and generated OpenAPI to the
   matching [TypeScript client](../../clients/typescript/README.md). Drop
   the result when an input changes. No application code runs.
 - For a reviewed change, send `before` (saved) and `after` (review) to
   `--authoring-review`. Both must select the same register or service.
   Verify both returned revisions. This compares compiled record profiles
-  or declared Function access, including consent review. It does not
-  compare every product policy, predict runtime use or authorize a save.
+  or declared Function access, including consent review. The `possible`
+  entries point to changed query contracts through their profile and record
+  type, or to Functions through a changed role, product or profile. These
+  paths describe declarations only. The comparison cannot determine runtime
+  use, cover every product policy or authorize a save.
   If coverage is partial, show the gap. A missing comparison is unknown.
 
 ### Interpret results

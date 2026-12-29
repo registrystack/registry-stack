@@ -178,6 +178,8 @@ pub struct Declaration {
 pub struct DeclaredProject {
     pub instance: LocalId,
     pub product: &'static str,
+    /// The compiler-selected TypeScript member for a declared register.
+    pub member: Option<String>,
     /// Native entry, relative to the declaration, without a filesystem check.
     pub entry: PathBuf,
     pub pointer: String,
@@ -207,6 +209,7 @@ impl Declaration {
                 .map(|p| DeclaredProject {
                     instance: p.id,
                     product: p.product,
+                    member: p.member,
                     entry: p.project,
                     pointer: p.source,
                 })
