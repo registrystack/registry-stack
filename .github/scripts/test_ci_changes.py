@@ -444,7 +444,7 @@ class ProductNamesTest(unittest.TestCase):
                 self.assertIn(f"registry-{product}", SHARDS[product])
                 self.assertIn(f"registry-{product}-client-py", SHARDS[product])
                 self.assertIn(f"registry-{product}-client-node", SHARDS[product])
-                self.assertTrue(binaries <= set(CI_BINARIES))
+                self.assertLessEqual(binaries, set(CI_BINARIES))
         self.assertFalse(set(SHARDS) & {"scheduling", "messaging", "render"})
 
 
