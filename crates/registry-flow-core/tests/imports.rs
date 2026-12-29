@@ -6,6 +6,27 @@ use std::fs;
 mod legacy_date;
 
 #[test]
+fn mismatched_supplier_approval_explains_the_digest_failure_at_the_import() {
+    let tmp = tempfile::tempdir().unwrap();
+    let package = tmp.path().join("checks.flowpkg");
+    let supplier = legacy_date::project();
+    supplier.export_callable(&package).unwrap();
+    let reviewed = fs::read_to_string(&package).unwrap();
+    let altered = reviewed.replace(&supplier.digest().unwrap(), "unapproved-supplier-canary");
+    fs::write(&package, altered).unwrap();
+    let root = tmp.path().join("licences");
+    consumer(&root, "licences");
+    let errors = Project::import_callable(&root, &package, "classify", "licences").unwrap_err();
+    assert_eq!(errors[0].code, "flow.import.package");
+    assert_eq!(errors[0].file, "vendor/licences.flowpkg");
+    assert!(errors[0].message.contains("digest"));
+    assert!(errors[0].suggested_action.contains("flow procedure export"));
+    assert!(!serde_json::to_string(&errors)
+        .unwrap()
+        .contains("unapproved-supplier-canary"));
+}
+
+#[test]
 fn a_pinned_callable_from_a_previously_approved_dated_project_still_imports() {
     let tmp = tempfile::tempdir().unwrap();
     let package = tmp.path().join("checks.flowpkg");
