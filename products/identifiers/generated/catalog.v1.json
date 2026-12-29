@@ -7710,7 +7710,7 @@
       "description": "Registry Flow host installation JSON Schema.",
       "source": {
         "path": "crates/registry-flow-host/src/installation.rs",
-        "sha256": "928352e8a70080b94147d17764b2c1b40504c263d68c4d800d5bdfbbb3d76a00"
+        "sha256": "074c8c17fbf3e3c807fe3f23bd3f9e5a30bff82767cdebcd3fe4397704492878"
       },
       "artifact": {
         "path": "products/flow/generated/installation/installation.v1alpha1.schema.json",
@@ -7728,7 +7728,7 @@
       "description": "Registry Flow host installation JSON Schema.",
       "source": {
         "path": "crates/registry-flow-host/src/installation.rs",
-        "sha256": "928352e8a70080b94147d17764b2c1b40504c263d68c4d800d5bdfbbb3d76a00"
+        "sha256": "074c8c17fbf3e3c807fe3f23bd3f9e5a30bff82767cdebcd3fe4397704492878"
       },
       "artifact": {
         "path": "products/flow/generated/installation/installation.v1alpha2.schema.json",
