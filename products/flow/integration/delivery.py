@@ -1,11 +1,11 @@
 # SPDX-License-Identifier: Apache-2.0
 """Owner API probes for the certificate fixture. No worker state is written here."""
 
-import hashlib
 import json
 import subprocess
 from urllib.parse import urlsplit
 
+from owner_http import digest
 from receiver import wait_for
 from services import exchange
 
@@ -32,10 +32,6 @@ def assert_inbox(sent, messages):
 def inbox(service):
     gateway = service.report["sinks"]["sms-gateway"]["url"]
     return exchange(gateway, urlsplit(gateway).path or "/")[1]["sent"]
-
-
-def digest(data):
-    return "sha256:" + hashlib.sha256(data).hexdigest()
 
 
 def check_pdf(content, *expected):

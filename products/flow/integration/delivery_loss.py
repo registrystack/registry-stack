@@ -9,8 +9,7 @@ from collections import Counter
 from contextlib import ExitStack, contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from delivery import digest
-from services import loopback, owner_route
+from owner_http import digest, loopback, owner_route
 
 DOCUMENTS = {
     ("POST", r"/v1/documents"): "reserve",

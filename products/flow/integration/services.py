@@ -11,9 +11,10 @@ import tempfile
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import parse_qsl, quote, unquote, urlencode, urlsplit
 from contextlib import contextmanager, ExitStack
 from pathlib import Path
+
+from owner_http import loopback, owner_route as owner_route, request_target
 
 STACK = Path(__file__).resolve().parents[3]
 PLATFORM = runpy.run_path(str(STACK / "products/platform/scripts/test-rstack-dev.py"))
@@ -39,43 +40,6 @@ def database(root, pg, *, test_clock=None):
     finally:
         if (cluster / "postmaster.pid").exists():
             PLATFORM["checked"](*ctl, "-m", "fast", "stop")
-
-
-def loopback(origin):
-    address = urlsplit(origin)
-    if (address.scheme != "http" or address.hostname != "127.0.0.1" or not address.port
-            or address.username or address.password or address.fragment):
-        raise ValueError("expected a disposable loopback HTTP listener")
-    return address
-
-
-def request_target(target):
-    """Build an origin-form target for the fixture's separately selected loopback listener."""
-    route, separator, query = target.partition("?")
-    if not route.startswith("/") or "#" in target or any(ord(char) < 32 for char in target):
-        raise ValueError("unexpected path")
-    segments = [] if route == "/" else route[1:].split("/")
-    encoded = []
-    for segment in segments:
-        part = unquote(segment, errors="strict")
-        if part in ("", ".", "..") or "/" in part or "\\" in part:
-            raise ValueError("unexpected path segment")
-        # A colon is part of the batch route, e.g. /v1/records/slots:get.
-        encoded.append(quote(part, safe=":"))
-    local = "/" + "/".join(encoded)
-    if separator:
-        pairs = parse_qsl(query, keep_blank_values=True, strict_parsing=True, errors="strict")
-        local += "?" + urlencode(pairs)
-    return local
-
-
-def owner_route(target):
-    """Relays match and forward the same local owner route, including the query."""
-    try:
-        local = request_target(target)
-    except ValueError:
-        return None
-    return urlsplit(local) if local.startswith("/v1/") else None
 
 
 def exchange(origin, path, headers=None, method="GET", body=None, expected=(200,)):
