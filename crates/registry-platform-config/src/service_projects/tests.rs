@@ -1,6 +1,7 @@
 use super::flow_contracts::{CONTRACTS_NOT_COMPARED, CONTRACT_OUTDATED};
 use super::*;
-use crate::service_compiler::{plan, Options, ServicePlan};
+use crate::service_compiler::{development_plan, plan, Options, ServicePlan, DEV_FORMAT};
+use registry_platform_yaml::{Expect, Reader};
 use serde_json::json;
 use std::fs;
 use std::sync::atomic::AtomicBool;
@@ -29,9 +30,11 @@ impl Service {
             ("land", "registry.yaml"),
             ("office", "casework.yaml"),
             ("steps", "flow.yaml"),
+            ("more", "flow.yaml"),
             ("notices", "notifications.yaml"),
             ("letters", "document-generation.yaml"),
             ("vault", "documents.yaml"),
+            ("directory", "origins.yaml"),
         ] {
             fs::create_dir(root.join(project)).unwrap();
             fs::write(root.join(project).join(manifest), "").unwrap();
@@ -114,9 +117,13 @@ fn complete(product: &str, command: &str, members: Value) -> ReviewToolOutput {
 }
 
 fn refused(product: &str) -> ToolResult {
+    refused_command(product, "check")
+}
+
+fn refused_command(product: &str, command: &str) -> ToolResult {
     Ok(report(
         product,
-        "check",
+        command,
         1,
         "domain-refusal",
         json!({"diagnostics": [{
@@ -247,6 +254,7 @@ fn each_project_gets_the_check_of_its_own_tool_once() {
   notifications: {path: notices}
   documentGeneration: {path: letters}
   documents: {path: vault}
+  discovery: {path: directory}
 ",
     );
     assert_eq!(service.findings(), []);
@@ -265,6 +273,7 @@ fn each_project_gets_the_check_of_its_own_tool_once() {
             call("breg", &["check"], "births"),
             call("breg", &["check"], "land"),
             call("casework", &["check"], "office"),
+            call("discovery", &["check", "--format", "json"], "directory"),
             call(
                 "document-generation",
                 &["check", "--format", "json", "--bundle"],
@@ -549,4 +558,97 @@ fn work_runs_side_by_side_within_the_bound_and_keeps_its_order() {
 fn a_path_in_a_command_is_one_shell_word() {
     assert_eq!(shell_word("/srv/a-b.c"), "/srv/a-b.c");
     assert_eq!(shell_word("/srv/it's here"), r"'/srv/it'\''s here'");
+}
+
+/// The Flow projects of a service that also names a register.
+fn development_flows() -> (Service, DevelopmentFlows) {
+    let service = Service::new(
+        "products:
+  breg: {projects: {land: {path: land}}}
+  flow: {projects: {opening: {path: steps}, closing: {path: more}}}
+",
+    );
+    let root = service.plan.file.parent().unwrap();
+    let settings = root.join("dev.yaml");
+    fs::write(
+        &settings,
+        "apiVersion: id.registrystack.org/formats/rstack/dev/v1alpha1\nkind: RStackDev\naudiences: {land: urn:example:land}\n",
+    )
+    .unwrap();
+    let settings = Reader::new(settings.display().to_string())
+        .read(&fs::read(&settings).unwrap(), &Expect::one(&DEV_FORMAT))
+        .unwrap();
+    let flows = development_plan(root, &settings).unwrap().flows;
+    (service, flows)
+}
+
+#[test]
+fn a_flow_beside_a_run_is_checked_and_named_as_not_started() {
+    let (mut service, flows) = development_flows();
+    let states = |service: &Service| {
+        check_unstarted_flows(&flows, &|product, args| service.run(product, args))
+            .into_iter()
+            .map(|flow| (flow.project.as_str().to_owned(), flow.check, flow.message))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        states(&service),
+        [
+            (
+                "closing".to_owned(),
+                FlowCheck::Passed,
+                "Flow project closing is checked, not started.".to_owned()
+            ),
+            (
+                "opening".to_owned(),
+                FlowCheck::Passed,
+                "Flow project opening is checked, not started.".to_owned()
+            ),
+        ]
+    );
+    for (answer, state, text) in [
+        (refused("flow"), FlowCheck::Refused, "Run flow check /"),
+        (
+            Err(ReviewToolFailure::Unavailable),
+            FlowCheck::NotChecked,
+            "Run rstack install flow",
+        ),
+        (
+            Err(ReviewToolFailure::Failed),
+            FlowCheck::NotChecked,
+            "did not complete",
+        ),
+    ] {
+        service.answer("steps", "check", answer);
+        let (_, check, message) = states(&service).pop().unwrap();
+        assert_eq!(check, state);
+        assert!(message.contains(text), "{message}");
+        assert!(message.contains("not started"), "{message}");
+    }
+}
+
+#[test]
+fn the_examples_of_every_accepted_flow_run_once() {
+    let (mut service, flows) = development_flows();
+    service.answer("steps", "check", refused("flow"));
+    service.answer("more", "test", refused_command("flow", "test"));
+    let report = test_flows(&flows, &|product, args| service.run(product, args)).unwrap();
+    let findings = report
+        .diagnostics()
+        .iter()
+        .map(|finding| (finding.code.as_str(), finding.path.as_str()))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        findings,
+        [
+            (FLOW_TEST_FAILED, "/products/flow/projects/closing/path"),
+            (PROJECT_REFUSED, "/products/flow/projects/opening/path"),
+        ]
+    );
+    let calls = service.calls.lock().unwrap();
+    assert_eq!(calls.len(), 3, "{calls:?}");
+    drop(calls);
+
+    service.answer("more", "test", Err(ReviewToolFailure::Interrupted));
+    assert!(test_flows(&flows, &|product, args| service.run(product, args)).is_err());
 }
