@@ -101,6 +101,160 @@ labels:
 }
 
 #[test]
+fn init_refuses_existing_projects_and_package_markers_before_writing() {
+    use registry_platform_config::package::{verify_package, write_package};
+    use std::collections::BTreeMap;
+
+    fn snapshot(root: &Path) -> BTreeMap<PathBuf, Option<Vec<u8>>> {
+        let mut entries = BTreeMap::new();
+        for entry in std::fs::read_dir(root).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                entries.extend(snapshot(&path));
+                entries.insert(path, None);
+            } else {
+                entries.insert(path.clone(), Some(std::fs::read(path).unwrap()));
+            }
+        }
+        entries
+    }
+
+    let refuse = |dir: &Path| {
+        let before = snapshot(dir);
+        let out = run(&["init", dir.to_str().unwrap()]);
+        assert!(snapshot(dir) == before, "init changed {}", dir.display());
+        assert_eq!(
+            out.status.code(),
+            Some(registry_document_generation::ProblemKind::InvalidArgument.exit_code())
+        );
+        assert!(String::from_utf8_lossy(&out.stderr).contains("already exists"));
+    };
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().canonicalize().unwrap();
+    let source = dir.join("source");
+    let inputs = previous_inputs();
+    for (name, bytes) in &inputs {
+        let path = source.join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, bytes).unwrap();
+    }
+    refuse(&source);
+    let package = dir.join("package");
+    let limits = registry_document_generation::runtime::package_limits();
+    write_package(&package, &inputs, None, &limits, "package").unwrap();
+    let original = verify_package(&package, &limits, "package").unwrap();
+    refuse(&package);
+    let checked = verify_package(&package, &limits, "package").unwrap();
+    assert_eq!(checked.digest(), original.digest());
+
+    // A partial project or package must be protected even without the other files.
+    for name in [
+        "document-generation.yaml",
+        "render.yaml",
+        "SHA256SUMS",
+        "REVISION",
+    ] {
+        let partial = dir.join(format!("only-{name}"));
+        std::fs::create_dir(&partial).unwrap();
+        std::fs::write(partial.join(name), "incomplete").unwrap();
+        refuse(&partial);
+    }
+}
+
+#[test]
+fn check_matches_warning_approvals_only_for_the_verified_project_format_and_scope() {
+    use registry_platform_config::package::write_package;
+    use serde_json::json;
+
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().canonicalize().unwrap();
+    let limits = registry_document_generation::runtime::package_limits();
+    let approvals = |product: &str, file: &str, path: &str| {
+        serde_json::to_vec(&json!({
+            "apiVersion": registry_platform_yaml::CHECK_ACCEPTANCES_API_VERSION,
+            "kind": registry_platform_yaml::CHECK_ACCEPTANCES_KIND,
+            "acceptances": [
+                {"code": format!("{product}.bundle.unread-file"),
+                 "scope": {"file": file, "path": ""}, "reason": "Review notes."},
+                {"code": format!("{product}.bundle.unused-labels"),
+                 "scope": {"file": "labels/de.yaml", "path": path}, "reason": "Planned locale."}
+            ]
+        }))
+        .unwrap()
+    };
+    let check = |project: &Path, product: &str, accepted: bool| {
+        let out = run(&[
+            "check",
+            "--bundle",
+            project.to_str().unwrap(),
+            "--deny-warnings",
+            "--format",
+            "json",
+        ]);
+        let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(
+            out.status.code(),
+            Some(if accepted { 0 } else { 1 }),
+            "{report}"
+        );
+        assert_eq!(report["errors"], 0, "{report}");
+        assert_eq!(report["warnings"], if accepted { 0 } else { 2 }, "{report}");
+        let findings = report["diagnostics"].as_array().unwrap();
+        assert_eq!(findings.len(), 2);
+        for (file, path, warning_name, reason) in [
+            ("notes.yaml", "", "unread-file", "Review notes."),
+            (
+                "labels/de.yaml",
+                "/kind",
+                "unused-labels",
+                "Planned locale.",
+            ),
+        ] {
+            let warning = findings
+                .iter()
+                .find(|d| d["scope"]["file"] == file)
+                .unwrap();
+            assert_eq!(warning["severity"], "warning");
+            assert_eq!(warning["code"], format!("{product}.bundle.{warning_name}"));
+            assert_eq!(warning["scope"]["path"], path);
+            assert_eq!(
+                warning["acceptedReason"].as_str(),
+                accepted.then_some(reason)
+            );
+        }
+    };
+    let old = approvals("render", "notes.yaml", "/kind");
+    let wrong = approvals("render", "other.yaml", "/labels");
+    let new = approvals("document-generation", "notes.yaml", "/kind");
+    let mut inputs = previous_inputs();
+    inputs.insert("notes.yaml".into(), b"title: Notes\n".to_vec());
+    inputs.insert("labels/de.yaml".into(), inputs["labels/en.yaml"].clone());
+    for (name, bytes, accepted) in [
+        ("old", &old, true),
+        ("wrong-scope", &wrong, false),
+        ("wrong-code", &new, false),
+    ] {
+        let package = dir.join(name);
+        inputs.insert("check-acceptances.yaml".into(), bytes.clone());
+        write_package(&package, &inputs, None, &limits, "package").unwrap();
+        check(&package, "render", accepted);
+        assert_eq!(
+            std::fs::read(package.join("check-acceptances.yaml")).unwrap(),
+            *bytes
+        );
+    }
+
+    let source = dir.join("current");
+    assert!(run(&["init", source.to_str().unwrap()]).status.success());
+    std::fs::write(source.join("notes.yaml"), &inputs["notes.yaml"]).unwrap();
+    std::fs::copy(source.join("labels/en.yaml"), source.join("labels/de.yaml")).unwrap();
+    std::fs::write(source.join("check-acceptances.yaml"), &old).unwrap();
+    check(&source, "document-generation", false);
+    std::fs::write(source.join("check-acceptances.yaml"), &new).unwrap();
+    check(&source, "document-generation", true);
+}
+
+#[test]
 fn document_generation_reads_a_verified_predecessor_without_touching_its_bytes() {
     use registry_platform_config::package::{verify_package, write_package};
     let dir = tempdir();

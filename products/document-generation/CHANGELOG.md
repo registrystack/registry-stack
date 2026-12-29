@@ -13,6 +13,8 @@
 
   To upgrade from v0.62.0, keep the old binary, runtime, package and its digest,
   credential references and audit history. Work on a copy of the source.
+  Use `init` only for new projects. It refuses an existing manifest of either
+  name, `SHA256SUMS` or `REVISION` before creating any files or directories.
   Stop if both manifest names or both service keys already exist. Reconcile
   them before writing. Preserve authored IDs, templates, data, label text,
   assets, issuer URLs, audiences, seal keys and grant restrictions.
@@ -39,6 +41,22 @@
      Change the fixed `render` key to `documentGeneration` under `products`,
      `accessProfiles` and `audiences`. For example, `render: [render]` becomes
      `documentGeneration: [render]`. Use `product: document-generation` in journeys.
+
+     In the source copy only, review `check-acceptances.yaml` against
+     `registry-document-generation check --bundle letters --format json`.
+     For each warning you still approve, copy its exact `code`, `scope.file`
+     and `scope.path` from the report. Keep the reason and the
+     `PlatformCheckAcceptances` envelope. These examples show the codes for
+     two files whose locations stay the same.
+
+     | Previous code | Source copy code | Example scope |
+     | --- | --- | --- |
+     | `render.bundle.unread-file` | `document-generation.bundle.unread-file` | `{ file: notes.yaml, path: "" }` |
+     | `render.bundle.unused-labels` | `document-generation.bundle.unused-labels` | `{ file: labels/de.yaml, path: /kind }` |
+
+     Change a scope from `file: render.yaml` to `file: document-generation.yaml`
+     only if the same warning points to the renamed manifest. Approvals are
+     specific to the file and pointer, including the empty root pointer.
   2. Upgrade consumers before switching writers. Keep the same HTTP requests
      to `/v1/render/{documentType}` and `/v1/seal/{documentType}`. Replace the
      default grants `render:render` and `render:seal` with
@@ -50,11 +68,12 @@
      codes and `document_generation_*` metrics. Released problem type URIs,
      audit schema, PDF creator metadata and signed documents remain unchanged.
   3. Check the retained package twice and compare its digest to the saved
-     pin. A verified predecessor package is read in place. Never edit its files
-     or checksums. For a converted source tree, build once in a fresh directory.
+     pin. A verified predecessor package keeps its original warning codes,
+     scopes and approvals. Never edit its files or checksums. For a converted
+     source tree, build once in a fresh directory.
 
      ```sh
-     registry-document-generation check --bundle previous-package --format json
+     registry-document-generation check --bundle previous-package --deny-warnings --format json
      registry-document-generation check --bundle letters --deny-warnings
      registry-document-generation package --bundle letters --output next-package
      registry-document-generation check --bundle next-package --runtime-config runtime.yaml --environment
