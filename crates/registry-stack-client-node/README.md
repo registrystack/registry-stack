@@ -1,7 +1,7 @@
 # @registrystack/client-node
 
 One versioned Node.js package for the Discovery, Evidence, Base Registry
-Engine, Casework, Messaging, and Scheduling client APIs in Registry Stack.
+Engine, Casework, Notifications, and Booking client APIs in Registry Stack.
 
 Registry Stack v0.49.0 moves the native Node package from `@registrystack/client`
 to `@registrystack/client-node`. Check the version-specific release assets before installing.
@@ -20,7 +20,7 @@ bindings.
 ## Usage
 
 ```js
-const { discovery, evidence, breg, casework, messaging, scheduling } = require('@registrystack/client-node');
+const { discovery, evidence, breg, casework, notifications, booking } = require('@registrystack/client-node');
 
 const registry = new breg.BaseRegistryClient({
   baseUrl: 'https://registry.example.invalid/',
@@ -28,11 +28,11 @@ const registry = new breg.BaseRegistryClient({
 const work = new casework.CaseworkClient({
   baseUrl: 'https://casework.example.invalid/',
 });
-const messages = new messaging.MessagingClient({
-  baseUrl: 'https://messaging.example.invalid/',
+const messages = new notifications.NotificationsClient({
+  baseUrl: 'https://notifications.example.invalid/',
 });
-const appointments = new scheduling.SchedulingClient({
-  baseUrl: 'https://scheduling.example.invalid/',
+const appointments = new booking.BookingClient({
+  baseUrl: 'https://booking.example.invalid/',
 });
 ```
 
@@ -40,15 +40,15 @@ const appointments = new scheduling.SchedulingClient({
 
 - `discovery`: Registry Discovery, bounded search and resolution over a
   curated index.
-- `evidence`: Evidence Gateway, request and verify signed minimum-disclosure
+- `evidence`: Registry Evidence, request and verify signed minimum-disclosure
   assertions.
 - `breg`: Base Registry Engine, records, contracts, writes, lifecycle, and typed
   applied-request result navigation.
 - `casework`: Registry Casework, pinned review policies, producer requests and
   results, review task staffing, private decision drafts, receipts, and Directory.
-- `messaging`: Registry Messaging, submit, inspect, cancel, and preview
+- `notifications`: Registry Notifications, submit, inspect, cancel, and preview
   institution-owned messages.
-- `scheduling`: Registry Scheduling, published offerings, availability,
+- `booking`: Registry Booking, published offerings, availability,
   holds, and appointments over operator-anchored supply.
 
 Each product remains in its own namespace because its routing,
@@ -78,6 +78,16 @@ Pass each caller's token to the operation on the server. A page contains
 `items` and, when another page exists, `nextCursor`. A grant names one
 recipient and one version. When downloading, supply the expected digest
 for that exact version. The client checks it before returning any bytes.
+
+## Document Generation in local builds
+
+Default assembly omits Document Generation. Use `--include-document-generation`
+to include `documentGeneration.DocumentGenerationClient` in a local build.
+The same module is available at `@registrystack/client-node/document-generation`.
+It accepts a token or a resource-bound provider with `bearerToken()` and
+performs one render or seal exchange without an `Idempotency-Key`.
+`outcomeUnknown` and `transportKind` report whether the exchange may have
+completed. Provider errors keep their own class.
 
 ## Compatibility metadata
 
@@ -130,7 +140,7 @@ Use `readProposalReviewStatusWithProgress(proposal)` with the applicant's BReg
 credential to request the configured `progressCode`.
 [Proposal client reference](https://docs.registrystack.org/reference/breg-client-capabilities/#proposals)
 
-A keyed BReg, Casework, Messaging, or Scheduling mutation whose outcome is
+A keyed BReg, Casework, Notifications, or Booking mutation whose outcome is
 unknown is resent identically under the same idempotency key up to
 `maximumMutationRetries` times, a client option: 0 to 2, default 2, and 0 sends it
 once. Casework review-request create and cancel are excluded from this retry.
@@ -162,11 +172,9 @@ is active.
 The `casework` namespace is part of the unified package beginning with
 Registry Stack v0.30.0.
 
-The `messaging` namespace is part of the unified package beginning with
-Registry Stack v0.38.0.
-
-The `scheduling` namespace is part of the unified package beginning with
-Registry Stack v0.40.0.
+Earlier packages introduced `messaging` in v0.38.0 and `scheduling` in v0.40.0.
+When moving to this source version, switch those imports to `notifications`
+and `booking`, and construct `NotificationsClient` and `BookingClient`.
 
 ## Casework notes
 
@@ -214,11 +222,3 @@ without the cursor after `410 review.result-expired`.
 ## License
 
 Apache-2.0
-
-The source facade also
-contains held `render` and `@registrystack/client-node/render` namespaces. Default
-assembly omits Render; `--include-render` adds it to an explicit local candidate
-and does not authorize publication. Render takes a token or a resource-bound provider with
-`bearerToken()` and performs one bounded render or seal exchange, without an
-`Idempotency-Key`. `outcomeUnknown` and `transportKind` preserve
-whether an exchange may have completed; provider errors keep their own class.

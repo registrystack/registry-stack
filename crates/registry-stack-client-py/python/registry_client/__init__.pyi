@@ -4,11 +4,11 @@ from . import (
     casework as casework,
     discovery as discovery,
     evidence as evidence,
-    messaging as messaging,
-    scheduling as scheduling,
+    notifications as notifications,
+    booking as booking,
 )
 
 __all__: list[str]
 __version__: str
 
-from . import render as render
+from . import document_generation as document_generation

@@ -4,8 +4,8 @@ module.exports = {
   evidence: require('./evidence-client.darwin-arm64.node'),
   breg: require('./breg-client.darwin-arm64.node'),
   casework: require('./casework-client.darwin-arm64.node'),
-  messaging: require('./messaging-client.darwin-arm64.node'),
-  scheduling: require('./scheduling-client.darwin-arm64.node'),
-  render: require('./render-client.darwin-arm64.node'),
+  notifications: require('./notifications-client.darwin-arm64.node'),
+  booking: require('./booking-client.darwin-arm64.node'),
+  documentGeneration: require('./document-generation-client.darwin-arm64.node'),
   documents: require('./documents-client.darwin-arm64.node'),
 };

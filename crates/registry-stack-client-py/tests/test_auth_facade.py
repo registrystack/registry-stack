@@ -13,7 +13,7 @@ class AuthFacadeTests(unittest.TestCase):
         # suite; this isolated test checks the public package's import wiring.
         canonical = type("PrivateKeyJwt", (), {})
         modules = {}
-        for product in ("breg", "casework", "discovery", "evidence", "messaging", "scheduling", "render"):
+        for product in ("breg", "casework", "discovery", "evidence", "notifications", "booking", "document_generation"):
             modules[f"registry_client.{product}"] = types.ModuleType(f"registry_client.{product}")
         modules["registry_client.breg"].PrivateKeyJwt = canonical
         source = Path(__file__).resolve().parents[1] / "python"
@@ -24,6 +24,9 @@ class AuthFacadeTests(unittest.TestCase):
                 self.assertIs(auth.PrivateKeyJwt, canonical)
                 self.assertIs(auth.PrivateKeyJwt, client.breg.PrivateKeyJwt)
                 self.assertIn("auth", client.__all__)
+                for name in ("notifications", "booking", "document_generation"):
+                    self.assertIn(name, client.__all__)
+                    self.assertIs(getattr(client, name), modules[f"registry_client.{name}"])
             finally:
                 sys.modules.pop("registry_client.auth", None)
                 sys.modules.pop("registry_client", None)

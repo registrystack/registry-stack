@@ -1,7 +1,7 @@
 # registry-stack-client
 
 One versioned Python package for the Discovery, Evidence, Base Registry
-Engine, Casework, Messaging, and Scheduling client APIs in Registry Stack.
+Engine, Casework, Notifications, and Booking client APIs in Registry Stack.
 
 Check the version-specific release assets
 before installing. Source integration does not establish publication.
@@ -15,27 +15,27 @@ python -m pip install "registry-stack-client==<version>"
 ```
 
 ```python
-from registry_client import breg, casework, discovery, evidence, messaging, scheduling
+from registry_client import breg, casework, discovery, evidence, notifications, booking
 
 registry = breg.BaseRegistryClient("https://registry.example.invalid/")
 inbox = casework.CaseworkClient("https://casework.example.invalid/")
-messages = messaging.MessagingClient("https://messaging.example.invalid/")
-appointments = scheduling.SchedulingClient("https://scheduling.example.invalid/")
+messages = notifications.NotificationsClient("https://notifications.example.invalid/")
+appointments = booking.BookingClient("https://booking.example.invalid/")
 ```
 
 Each product remains in its own module namespace, `registry_client.breg`,
 `registry_client.casework`, `registry_client.discovery`,
-`registry_client.evidence`, `registry_client.messaging`, and
-`registry_client.scheduling`, because each product's routing, authentication,
+`registry_client.evidence`, `registry_client.notifications`, and
+`registry_client.booking`, because each product's routing, authentication,
 errors, and verification rules are different. These namespaces
 also keep the unified distribution's files disjoint from earlier standalone
 client distributions, so installing or uninstalling either package cannot
 remove files owned by the other. The unified package is published beginning
 with Registry Stack v0.26.1. The `casework` namespace is part of the unified
 package beginning with Registry Stack v0.30.0.
-The `messaging` namespace is part of the unified package beginning with
-Registry Stack v0.38.0. The `scheduling` namespace is part of the unified
-package beginning with Registry Stack v0.40.0.
+Earlier packages introduced `messaging` in v0.38.0 and `scheduling` in v0.40.0.
+When moving to this source version, switch those imports to `notifications`
+and `booking`, and construct `NotificationsClient` and `BookingClient`.
 Existing standalone client packages remain available for earlier versions, but
 later releases use this unified entry point.
 
@@ -99,12 +99,10 @@ directly. `release/scripts/assemble-registry-client-wheel.py` combines the versi
 version-matched internal native wheels with the facade and emits the only
 publishable Python distribution, using this file as the PyPI description.
 
-The source facade also
-contains held `registry_client.render`. Default assembly omits Render;
-`--include-render` adds it to an explicit local candidate and does not authorize
-publication.
-Render accepts a resource-specific token or `registry_client.auth.PrivateKeyJwt`
-provider and returns the checked JSON PDF representation from `render` or
+Default assembly omits Document Generation. Use `--include-document-generation`
+to include `registry_client.document_generation` in a local build.
+`DocumentGenerationClient` accepts a resource-specific token or
+`registry_client.auth.PrivateKeyJwt` provider and returns the checked JSON PDF representation from `render` or
 `seal`. Errors expose
 `outcome_unknown` and `transport_kind`; provider failures keep their own class.
 

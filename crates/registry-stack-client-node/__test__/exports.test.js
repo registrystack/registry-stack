@@ -5,7 +5,8 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { test } = require('node:test');
 
-const PRODUCTS = ['discovery', 'evidence', 'breg', 'casework', 'messaging', 'scheduling', 'render', 'documents'];
+const namespace = product => product === 'document-generation' ? 'documentGeneration' : product;
+const PRODUCTS = ['discovery', 'evidence', 'breg', 'casework', 'notifications', 'booking', 'document-generation', 'documents'];
 
 // Node synthesises the named exports an ESM consumer imports from this CommonJS
 // entry point by statically scanning it for individual `exports.<name> =`
@@ -15,7 +16,7 @@ const PRODUCTS = ['discovery', 'evidence', 'breg', 'casework', 'messaging', 'sch
 test('the public package exposes one namespace per product', () => {
   const source = fs.readFileSync(path.join(__dirname, '..', 'index.js'), 'utf8');
   for (const product of PRODUCTS) {
-    assert.match(source, new RegExp(`exports\\.${product} = require\\('./${product}/client'\\)`));
+    assert.match(source, new RegExp(`exports\\.${namespace(product)} = require\\('./${product}/client'\\)`));
   }
 });
 
@@ -37,18 +38,36 @@ test('every platform package exports each public product addon', () => {
     const source = fs.readFileSync(path.join(__dirname, '..', 'npm', platform, 'index.js'), 'utf8');
     const module = { exports: {} };
     vm.runInNewContext(source, { module, require: filename => filename });
-    assert.deepEqual(Object.keys(module.exports).sort(), [...PRODUCTS].sort());
+    assert.deepEqual(Object.keys(module.exports).sort(), PRODUCTS.map(namespace).sort());
     for (const product of PRODUCTS) {
-      assert.equal(module.exports[product], `./${product}-client.${platform}.node`);
+      assert.equal(module.exports[namespace(product)], `./${product}-client.${platform}.node`);
     }
   }
 });
 
-test('a source build makes the Document Store available at the package subpath', () => {
+test('the local document bindings have distinct package subpaths', () => {
   const manifest = require('../package.json');
-  assert.ok(manifest.files.includes('documents'));
-  assert.deepEqual(manifest.exports['./documents'], {
-    types: './documents/client.d.ts',
-    default: './documents/client.js',
+  for (const product of ['documents', 'document-generation']) {
+    assert.ok(manifest.files.includes(product));
+    assert.deepEqual(manifest.exports['./' + product], {
+      types: './' + product + '/client.d.ts',
+      default: './' + product + '/client.js',
+    });
+  }
+});
+
+test('the native loader maps the Document Generation ID to a separate JavaScript field', () => {
+  const vm = require('node:vm');
+  const source = fs.readFileSync(path.join(__dirname, '..', 'native.js'), 'utf8');
+  const module = { exports: {} };
+  const bindings = { documentGeneration: {}, documents: {} };
+  vm.runInNewContext(source, {
+    module,
+    process: { platform: 'linux', arch: 'x64' },
+    require: name => name.endsWith('/package.json') ? require('../package.json') : bindings,
   });
+  assert.equal(module.exports.load('document-generation'), bindings.documentGeneration);
+  assert.equal(module.exports.load('documents'), bindings.documents);
+  delete bindings.documentGeneration;
+  assert.throws(() => module.exports.load('document-generation'), /does not contain the document-generation binding/);
 });
