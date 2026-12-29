@@ -48,6 +48,33 @@ For Registry Evidence, only the display name changes.
     products/notifications/generated/registry-notifications.openapi.json;
     products/platform/config-formats.yaml. */}
 
+### Update a managed v0.62.0 installation
+
+`rstack update` stops at an installed `scheduling`, `messaging` or `render` component.
+[Verify the target release](../check-a-release/) first. The v0.62.0 launcher checks only checksums.
+Stop writers and [back up the deployment](../back-up-and-restore/).
+Save the installation root and public link too.
+
+1. Run `rstack components list` and record `generation` from `rstack --format json doctor`.
+   In the verified asset directory, run `rstack --asset-dir "$PWD" update --dry-run --release v0.63.0`.
+   If it reports `unknown component` for a name in the table, check that the generation is unchanged.
+   Stop on any other error.
+2. With the old launcher, run `rstack uninstall scheduling messaging render`.
+   Include only the names you found installed. Keep all other components and skip cleanup.
+3. [Preview and apply the update](../check-a-release/#5-install-exactly-these-files) from the verified files.
+   Stop on any further refusal. Check that `rstack --version` reports 0.63.0.
+4. From that directory, run `rstack --asset-dir "$PWD" install booking notifications document-generation`
+   with only the replacements you need. Check the installed list and versions again.
+   Require `Publisher: checked` from `rstack doctor` and a second dry run with zero bytes to download before restarting services.
+
+If a check fails before new writes, restore the saved installation and link together.
+Keep the previous database and packages paired with their original tools.
+After new writes, preserve both snapshots and reconcile changes and provider outcomes before restoring anything.
+
+{/* Evidence: crates/registry-rstack/src/install.rs, prepare_update(), uninstall(), install() and confirm_active();
+    crates/registry-rstack/README.md; release/scripts/rstack_components.py, products_for_version();
+    release/exercises/product-names.md. */}
+
 ## Run one release everywhere
 
 If you [share a serving image](../../#choose-a-serving-image), verify its digest again for the target release.
@@ -2016,8 +2043,9 @@ has a decommission command, so the steps below are yours.
    deployment and revoke its dedicated outbound provider credentials. When a credential is shared
    with a system that remains live, rebind that system to another credential before revoking the
    retired one.
-5. Ship the active file and every sealed segment for both `audit.path` and its `notificationsctl`
-   sibling. Keep the secret named by `audit.hashKeyRef` securely through the final archive sweep
+5. Ship both active files and all sealed segments. For `audit.path` set to `audit.ndjson`,
+   `notificationsctl` keeps writing to `audit.messagingctl.ndjson`.
+   Keep the secret named by `audit.hashKeyRef` securely through the final archive sweep
    and for as long as your policy requires correlation with known callers or recipients. Destroying
    that secret permanently
    prevents recomputing their audit pseudonyms.
@@ -2046,7 +2074,8 @@ has a decommission command, so the steps below are yours.
    so every delivery still pending stops with it and is not sent.
 3. Booking has no export command. Keep a final `pg_dump` for as long as your policy holds its
    appointment records.
-4. Ship the final audit file, its sealed files, and the `bookingctl` sibling of `audit.path`.
+4. Ship both active audit files and all sealed segments. For `audit.path` set to `audit.ndjson`,
+   `bookingctl` keeps writing to `audit.schedulingctl.ndjson`.
 
 ### Retire Evidence
 
@@ -2117,7 +2146,7 @@ has a decommission command, so the steps below are yours.
     crates/registry-notifications/src/runtime.rs, Listeners::serve_until();
     crates/registry-casework/src/review/maintenance.rs; products/casework/README.md;
     crates/registry-bookingctl/src/lib.rs, no export command; crates/registry-booking/src/runtime.rs,
-    outbox workers spawned by the runtime; products/booking/README.md, the bookingctl audit file;
+    outbox workers spawned by the runtime; crates/registry-platform-audit/src/writer.rs, for_process();
     crates/registry-bregctl/src/lib.rs, DataCommand::Export, ImportAuthorityCommand,
     HookCommand; crates/registry-breg/src/field_encryption.rs, module docs. */}
 

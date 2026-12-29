@@ -55,8 +55,11 @@ Run `notifications --runtime-config ABSOLUTE_FILE serve` with envelope `apiVersi
 
 - **Package pin**: `package.root` points to a built package (`SHA256SUMS`, `notifications.yaml`, `providers/`, `templates/`). When `package.expectedDigest` is set, `serve`, `check`, and `apply` refuse a mismatched `sha256:` digest before connecting to PostgreSQL.
 - **OIDC `allowedClients`**: required on every issuer entry. Set `from-package` to admit exactly the package's `requesterClients`, or provide a nonempty list covering every profile's requester clients (`notifications.runtime.profile-client-not-allowed` otherwise). Omission, empty lists, duplicates, and `unrestricted` are refused (`notifications.runtime.allowed-clients-required`). `assertionIssuers` binds each allowed client to at most 16 assertion authorities (when omitted, tokens carrying `registry_assertion_issuer` are refused). The former `jwksUri` key is refused in favour of `jwksSource`. See [Request an access token](../../configure/request-an-access-token/) for token rules.
-- **Audit**: `audit.hashKeyRef` keys caller and recipient pseudonyms (it does not sign or chain logs). Rotating it breaks pseudonym joins across the rotation boundary but does not free idempotency keys. Applied `notificationsctl` commands write a sibling `notificationsctl` file (or stderr when `audit.destination` is `stdout`). A failed writer makes `/ready` fail until restart.
+- **Audit**: `audit.hashKeyRef` keys caller and recipient pseudonyms (it does not sign or chain logs). Rotating it breaks pseudonym joins across the rotation boundary but does not free idempotency keys. For `audit.path` set to `audit.ndjson`, applied `notificationsctl` commands append `registry-notifications-audit/v1` entries to `audit.messagingctl.ndjson`. Keep reading `registry-messaging-audit/v1` entries from the same file. When `audit.destination` is `stdout`, the operator stream goes to stderr. A failed writer makes `/ready` fail until restart.
 - **Metrics**: when `metricsListener.bind` is set, `/metrics` exposes closed-label Prometheus series:
+
+{/* Evidence: crates/registry-platform-audit/src/writer.rs, for_process();
+    crates/registry-notifications/src/audit.rs, NOTIFICATIONS_AUDIT_SCHEMA. */}
 
 | Series | Type | Labels |
 |---|---|---|

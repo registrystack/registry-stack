@@ -136,9 +136,11 @@ retention guides describe, so the archive, not the host, is the audit record:
 [BReg](../../breg-retention/#keep-the-audit-journal),
 [Casework](../../casework-retention/#keep-the-audit-file),
 [Evidence](../../evidence-audit/#ship-audit-to-append-only-storage), and
-[Notifications](../../notifications/#watch-the-journal-and-metrics). For Notifications, preserve the active file and
-every sealed segment of both `audit.path` and its `notificationsctl` sibling. A restore never replaces
-the live audit directory. Apply the same rule to `evidence-oid4vci` when it uses a file destination;
+[Notifications](../../notifications/#watch-the-journal-and-metrics).
+
+For Booking and Notifications, preserve the active file and every sealed segment of both the service and operator streams.
+If `audit.path` is `audit.ndjson`, the operator file is `audit.schedulingctl.ndjson` for Booking and `audit.messagingctl.ndjson` for Notifications.
+Keep collecting those files across the upgrade. A restore never replaces the live audit directory. Apply the same rule to `evidence-oid4vci` when it uses a file destination;
 when it uses stdout, the collector's retained stream is the journal.
 
 {/* Evidence: crates/registry-platform-audit/src/writer.rs, for_process();
