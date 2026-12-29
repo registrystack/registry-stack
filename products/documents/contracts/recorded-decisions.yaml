@@ -240,10 +240,10 @@ decisions:
       - {path: crates/registry-documents/tests/postgres_documents.rs, name: a_grant_releases_only_to_a_caller_of_the_actor_kind_it_names}
       - {path: crates/registry-documents-core/src/wire.rs, name: a_grant_request_names_one_version_and_one_subject_of_one_kind}
   - id: DOCUMENTS-DEC-17
-    subject: Activation follows the Messaging ledger, and serve reads the ledger first
+    subject: Activation follows the Notifications ledger, and serve reads the ledger first
     decision: >-
       documentsctl plan, apply, and status run over the shared activation
-      ledger the way messagingctl does: one ledger row per applied package,
+      ledger the way notificationsctl does: one ledger row per applied package,
       an apply of the already active package records nothing, a changed
       package records a successor naming its predecessor, the runtime role is
       split from the migration role when the credentials differ, and the

@@ -1081,7 +1081,7 @@ mod tests {
 
     #[test]
     fn another_format_is_refused_by_its_envelope() {
-        let text = STARTER.replace("kind: DocumentsProject", "kind: MessagingProject");
+        let text = STARTER.replace("kind: DocumentsProject", "kind: NotificationsProject");
         assert!(!refusal_codes(&text).is_empty());
     }
 

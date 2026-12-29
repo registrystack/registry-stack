@@ -17,8 +17,8 @@
 //!
 //! The `request.*` family carries the request-edge rejections (a route that
 //! does not exist, a method the route refuses, a body too large or not JSON)
-//! under this product's own prefix, exactly as Casework, Scheduling, and
-//! Messaging do: no shared platform problem prefix exists in the Registry
+//! under this product's own prefix, exactly as Casework, Booking, and
+//! Notifications do: no shared platform problem prefix exists in the Registry
 //! Stack catalog.
 
 use crate::naming::DOCUMENTS_PROBLEM_TYPE_BASE;
@@ -413,9 +413,9 @@ mod tests {
         }
     }
 
-    /// The request-edge family pins Casework's, Scheduling's, and
-    /// Messaging's statuses, so the runtime's edge and every client agree on
-    /// what a rejected request looks like.
+    /// The request-edge family pins the same statuses as Casework, Booking
+    /// and Notifications. The runtime and every client agree on what a
+    /// rejected request looks like.
     #[test]
     fn the_request_edge_family_pins_the_sibling_statuses() {
         assert_eq!(ProblemCode::RequestInvalid.http_status(), 400);
@@ -467,7 +467,7 @@ mod tests {
     }
 
     /// The access refusals pin the statuses the sibling products answer
-    /// with, and the idempotency family pins Messaging's.
+    /// with. The idempotency family follows Notifications.
     #[test]
     fn the_access_and_idempotency_refusals_pin_their_statuses() {
         for (code, status) in [

@@ -606,9 +606,9 @@ DOCUMENTS_TEST_DATABASE_URL=<disposable database> cargo test --locked \
   --test refusal_golden --test refusal_key_source --test staff_scope_guard
 DOCUMENTS_TEST_DATABASE_URL=<disposable database> cargo test --locked \
   -p registry-documentsctl --features postgres-test --test postgres_cli
-cargo build --locked -p registry-render
+cargo build --locked -p registry-document-generation
 DOCUMENTS_TEST_DATABASE_URL=<disposable database> \
-  REGISTRY_RENDER_BIN="$PWD/target/debug/registry-render" cargo test --locked \
+  REGISTRY_DOCUMENT_GENERATION_BIN="$PWD/target/debug/registry-document-generation" cargo test --locked \
   -p registry-documents --features postgres-test --test postgres_journey
 ```
 
@@ -626,8 +626,8 @@ the pinned approval releases the version while the pinned rejection never
 does.
 `postgres_journey` is the golden journey over a real socket under the
 starter's `citizen-delivery` policy: a letter rendered by the
-`registry-render` binary is reserved by the owning system under the digest
-Registry Render reported and uploaded into a citizen's custody; the citizen
+`registry-document-generation` binary is reserved by the owning system under the digest
+Registry Document Generation reported and uploaded into a citizen's custody; the citizen
 lists it and downloads it byte for byte, then shares that exact version with
 one named recipient, who lists the grant and downloads it. After the citizen
 revokes the share the recipient is refused, a second share is refused once it
@@ -636,6 +636,6 @@ four refusals by their problem codes: the citizen can neither reserve nor
 upload, the owning system is never released the bytes or shown the citizen's
 grants, and the named recipient signed in under a profile the policy does not
 list is shown nothing. It fails, rather than skips, without
-`REGISTRY_RENDER_BIN`. The database-isolation gate also refuses a suite that
+`REGISTRY_DOCUMENT_GENERATION_BIN`. The database-isolation gate also refuses a suite that
 reads its database variable without failing when it is absent, or that
 ignores a test.
