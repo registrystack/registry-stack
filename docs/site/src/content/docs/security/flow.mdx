@@ -88,6 +88,26 @@ Use the [permit simulation](../../start/flow/) to try both decisions offline.
 
 {/* Evidence: crates/registry-flow-core/src/package.rs Project::files approved_digest, crates/registry-flow-host/src/installation.rs validate_plan, crates/registry-flow-host/src/installation/target.rs ServiceRoles, crates/registry-flow/src/runtime.rs secret_providers, crates/registry-flow/src/service.rs visible_status ReadResult */}
 
+## If the register refuses the change
+
+A refusal normally stops the run, and an operator looks at it.
+A process can give a refusal its own path, for example to send the filing back.
+The contract must then list `refused` or `conflict` as a result, and the process must route it.
+
+The refusal alone does not open that path, because an earlier attempt may have been saved.
+Flow first asks the register to close the original request under its key.
+One of three things follows:
+
+- The register confirms that nothing was saved and that nothing can be saved with that key. The run takes the refusal path.
+- The register finds that the request was saved. The run continues as committed.
+- The answer is unclear, late or missing. Flow never treats that as a refusal, and [recovery](../../operate/flow/#recover-a-run) applies.
+
+If Flow stops between that confirmation and its own record, the run waits for an operator.
+The refusal path receives only the result code, with no rule or stored value.
+The business key of a refused request stays spent, so a later filing cannot use the same key again.
+
+{/* Evidence: crates/registry-flow-host/src/register/action.rs mapped settle_action_receipt, crates/registry-flow-host/src/register/refusal.rs Refusal::candidate SendError::from_client, crates/registry-flow-host/src/register/refusal_tests.rs an_unclear_settlement_is_never_a_refusal, crates/registry-flow-core/src/model.rs immediate_result_issue */}
+
 ## If the register's reply is missing
 
 After a timeout, Flow looks for the original receipt while the renewal waits.

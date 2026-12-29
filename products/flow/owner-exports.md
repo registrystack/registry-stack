@@ -209,7 +209,11 @@ A code that promises a receipt or a required result cannot stand in for a
 decision that gives none. When the policy gains a decision, the export
 stops and names it until the mapping and the process handle it. The codes
 `superseded` and `cancelled` report a review that ended without a decision.
-An immediate action reports only `committed`.
+An immediate action reports `committed`. It can also report `refused` and
+`conflict` with by-key settlement. Then give every other output
+`on: [committed]`, because a refused action saved nothing.
+[Run a register action](activities.md#run-a-register-action) explains when
+the host reports them.
 
 Other wire protocols still need a separately reviewed provider document.
 For example, the [delivery exercises](integration/delivery.md) select

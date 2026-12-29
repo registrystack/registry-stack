@@ -344,10 +344,55 @@ fn an_immediate_action_offers_only_results_the_host_accepts() {
         accepted["operations"]["add"][0]["outputs"]["status"]["codes"],
         json!(["committed"])
     );
-    for codes in [json!(["committed", "declined"]), json!(["declined"])] {
+    for codes in [
+        json!(["committed", "declined"]),
+        json!(["declined"]),
+        json!(["refused", "conflict"]),
+    ] {
         let mut changed = mapping.clone();
         *changed.pointer_mut(STATUS).unwrap() = codes;
         refused(export(&changed, &native), STATUS, "committed");
+    }
+}
+
+/// A refusal is a result only when the register can confirm that it saved
+/// nothing, and then the action has no other result to give.
+#[test]
+fn a_refused_action_can_have_a_path_only_with_settlement_by_key() {
+    const CONTRACT: &str = "/operations/add/0/contract";
+    let native = action_report(json!({"type":"integer","minimum":1,"maximum":9}));
+    let mut mapping = action_mapping();
+    let contract = mapping.pointer_mut(CONTRACT).unwrap();
+    contract["outputs"]["status"]["codes"] = json!(["committed", "refused", "conflict"]);
+    contract["outputs"]["item"] =
+        json!({"type":"reference","basis":"confirmed","on":["committed"]});
+    let accepted = export(&mapping, &native).unwrap();
+    let outputs = &accepted["operations"]["add"][0]["outputs"];
+    assert_eq!(
+        outputs["status"]["codes"],
+        json!(["committed", "refused", "conflict"])
+    );
+    assert_eq!(outputs["item"]["on"], json!(["committed"]));
+
+    let changed = |edit: &dyn Fn(&mut Value)| {
+        let mut mapping = mapping.clone();
+        edit(mapping.pointer_mut(CONTRACT).unwrap());
+        export(&mapping, &native)
+    };
+    // The first mapping version has no settlement by key.
+    let mut original = mapping.clone();
+    original["apiVersion"] = json!("id.registrystack.org/formats/flow/mapping/v1alpha1");
+    original["capabilityVersion"] = json!(2);
+    original.pointer_mut(CONTRACT).unwrap()["recovery"]
+        .as_object_mut()
+        .unwrap()
+        .remove("settlement");
+    let at = format!("{CONTRACT}/recovery/settlement");
+    refused(export(&original, &native), &at, "saved nothing");
+    let at = format!("{CONTRACT}/outputs/item/on");
+    for on in [json!([]), json!(["committed", "refused"])] {
+        let promised = changed(&|c| c["outputs"]["item"]["on"] = on.clone());
+        refused(promised, &at, "no such result");
     }
 }
 
