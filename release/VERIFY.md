@@ -124,47 +124,58 @@ checksum-covered `.tar.gz` archive. Its name is the executable asset stem plus
 executable format. Every archive is flat and contains exactly one same-stem
 executable and `THIRD_PARTY_NOTICES`. Archives for commands linked to
 AWS-LC-FIPS contain one or more shared libraries. Starting with v0.44.0,
-`rstack` and `discovery` are plain two-file archives with no dylib. Starting
-with v0.47.0, `registry-language-server` is also a plain two-file archive;
-`discoveryctl` retains its FIPS libraries. From the planned v0.64.0 release,
-`flow` has a plain two-file archive. Both `flow-host` and `flow-runtime`
-require the FIPS libraries.
+`rstack` and `discovery` use plain two-file archives. `discoveryctl` requires
+its FIPS libraries. `registry-language-server` uses a two-file archive through
+v0.62 and requires its FIPS library from v0.63. From the planned v0.64.0
+release, `flow` uses a plain two-file archive. Both `flow-host` and
+`flow-runtime` require the FIPS libraries.
 Linux assets and releases through v0.32.0 retain their existing formats.
 
-After authenticating `SHA256SUMS` and checking every payload, verify the closed
-archive roster without extracting over an existing path:
+After authenticating `SHA256SUMS` and checking every payload, run this Bash
+check in the download directory. It stops at the first invalid archive and
+prints its name without extracting files.
 
-```sh
-version="${tag#v}"
-IFS=. read -r major minor patch <<<"${version}"
-if (( major > 0 || minor >= 33 )); then
-  bundles=( *-"${tag}"-macos-arm64.tar.gz )
-  test -e "${bundles[0]}"
-  for bundle in "${bundles[@]}"; do
-    stem="${bundle%.tar.gz}"
-    require_libraries=1
-    case "${stem}" in
-      rstack-*|discovery-v*|registry-language-server-v*|flow-v*) require_libraries=0 ;;
-    esac
-    tar -tzf "${bundle}" | awk \
-      -v executable="${stem}" \
-      -v require_libraries="${require_libraries}" '
-      {
-        if (seen[$0]++) { bad = 1; exit }
-        if ($0 == executable) { binaries++; next }
-        if ($0 == "THIRD_PARTY_NOTICES") { notices++; next }
-        if ($0 ~ /^libaws_lc_fips_[A-Za-z0-9_]+\.dylib$/) {
-          libraries++; next
+```bash
+(
+  set -euo pipefail
+  : "${tag:?set tag to vMAJOR.MINOR.PATCH}"
+  version="${tag#v}"
+  IFS=. read -r major minor _ <<<"${version}"
+  if ((major > 0 || minor >= 33)); then
+    bundles=(*-"${tag}"-macos-arm64.tar.gz)
+    test -e "${bundles[0]}"
+    for bundle in "${bundles[@]}"; do
+      stem="${bundle%.tar.gz}"
+      require_libraries=1
+      case "${stem}" in
+        rstack-* | discovery-v* | flow-v*) require_libraries=0 ;;
+        registry-language-server-v*)
+          if ((major == 0 && minor < 63)); then require_libraries=0; fi
+          ;;
+      esac
+      if ! tar -tzf "${bundle}" | awk \
+        -v executable="${stem}" \
+        -v require_libraries="${require_libraries}" '
+        {
+          if (seen[$0]++) { bad = 1; exit }
+          if ($0 == executable) { binaries++; next }
+          if ($0 == "THIRD_PARTY_NOTICES") { notices++; next }
+          if ($0 ~ /^libaws_lc_fips_[A-Za-z0-9_]+\.dylib$/) {
+            libraries++; next
+          }
+          bad = 1; exit
         }
-        bad = 1; exit
-      }
-      END {
-        exit (bad || binaries != 1 || notices != 1 ||
-          (require_libraries ? libraries < 1 : libraries != 0))
-      }
-    '
-  done
-fi
+        END {
+          exit (bad || binaries != 1 || notices != 1 ||
+            (require_libraries ? libraries < 1 : libraries != 0))
+        }
+      '; then
+        printf 'Invalid macOS archive %s\n' "${bundle}" >&2
+        exit 1
+      fi
+    done
+  fi
+)
 ```
 
 Keep every extracted bundle together. The executable loads the adjacent dylibs;
