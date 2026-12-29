@@ -280,10 +280,10 @@ mod schema_impls {
 
     use super::{Code, CodelistUri, CodelistVersion};
 
-    /// Text holding no character that `char::is_whitespace` or
-    /// `char::is_control` accepts, each listed by code point so that every
-    /// regular expression engine reads the same set.
-    const NO_WHITESPACE_OR_CONTROL_PATTERN: &str = "^[^\\u0000-\\u0020\\u007F-\\u00A0\\u1680\\u2000-\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000]+$";
+    /// A URI scheme, then text holding no character that
+    /// `char::is_whitespace` or `char::is_control` accepts, each listed by
+    /// code point so that every regular expression engine reads the same set.
+    const ABSOLUTE_URI_PATTERN: &str = "^[A-Za-z][A-Za-z0-9+.-]*:[^\\u0000-\\u0020\\u007F-\\u00A0\\u1680\\u2000-\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000]*$";
 
     impl JsonSchema for CodelistUri {
         fn schema_name() -> Cow<'static, str> {
@@ -297,7 +297,7 @@ mod schema_impls {
             json_schema!({
                 "allOf": [external],
                 "format": "uri",
-                "pattern": NO_WHITESPACE_OR_CONTROL_PATTERN,
+                "pattern": ABSOLUTE_URI_PATTERN,
                 "description": "An absolute URI of at most 512 characters, with no whitespace or control character, such as urn:example:codelist:regions.",
             })
         }

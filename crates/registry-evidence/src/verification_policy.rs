@@ -26,9 +26,9 @@ use registry_evidence_verifier::verifier::{
 };
 use registry_evidence_verifier::AssuranceProfile;
 use registry_platform_yaml::{
-    tagged_union, ApiVersion, BoundedU32, BoundedU64, Diagnostic, Document, EnvelopeRule, Expect,
-    FormatSpec, Reader, Refusal, RemovedKey, Report, ScalarHook, ScalarSite, Severity, UniqueList,
-    MAXIMUM_DOCUMENT_BYTES,
+    tagged_union, ApiVersion, BoundedU32, BoundedU64, Diagnostic, Digest, Document, EnvelopeRule,
+    Expect, FormatSpec, Reader, Refusal, RemovedKey, Report, ScalarHook, ScalarSite, Severity,
+    UniqueList, MAXIMUM_DOCUMENT_BYTES,
 };
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize, Serializer};
@@ -265,6 +265,23 @@ impl PolicyFile for VerificationPolicyFile {
                 == registry_evidence_verifier::verifier::VerificationPolicyApiVersion::V2,
             self.credential_status.is_some(),
         ));
+        diagnostics.extend(check_texts(
+            document,
+            &[
+                ("/issuedBy", &self.issued_by, PINNED_URI),
+                ("/providedBy", &self.provided_by, PINNED_URI),
+                ("/requirement", &self.requirement, PINNED_URI),
+                ("/evidenceType", &self.evidence_type, PINNED_URI),
+                ("/purpose", &self.purpose, PURPOSE),
+                ("/audience", &self.audience, PINNED_URI),
+                (
+                    "/configurationRevision",
+                    &self.configuration_revision,
+                    REVISION,
+                ),
+                ("/requestNonce", &self.request_nonce, NONCE),
+            ],
+        ));
         diagnostics
     }
 }
@@ -317,6 +334,37 @@ impl PolicyFile for HolderBoundPolicyFile {
                 == registry_evidence_verifier::verifier::HolderBoundPolicyApiVersion::V2,
             self.credential_status.is_some(),
         ));
+        diagnostics.extend(check_texts(
+            document,
+            &[
+                ("/issuedBy", &self.issued_by, PINNED_URI),
+                ("/providedBy", &self.provided_by, PINNED_URI),
+                ("/requirement", &self.requirement, PINNED_URI),
+                ("/evidenceType", &self.evidence_type, PINNED_URI),
+                (
+                    "/expectedIssuancePurpose",
+                    &self.expected_issuance_purpose,
+                    PURPOSE,
+                ),
+                (
+                    "/configurationRevision",
+                    &self.configuration_revision,
+                    REVISION,
+                ),
+                (
+                    "/keyBindingAudience",
+                    &self.key_binding_audience,
+                    PINNED_URI,
+                ),
+                ("/keyBindingNonce", &self.key_binding_nonce, NONCE),
+            ],
+        ));
+        if let Some(thumbprint) = &self.expected_holder_key_thumbprint {
+            diagnostics.extend(check_texts(
+                document,
+                &[("/expectedHolderKeyThumbprint", thumbprint, THUMBPRINT)],
+            ));
+        }
         diagnostics
     }
 }
@@ -415,7 +463,88 @@ enum ListItemForm {
     EntityReference,
 }
 
-/// The rules that span members: how many subjects, outputs, and revoked
+/// One text rule both contracts state: whether the text keeps it, and the
+/// sentence that states it.
+type TextRule = (fn(&str) -> bool, &'static str);
+
+const PINNED_URI: TextRule = (
+    |text| text.chars().count() <= 512,
+    "a URI holds at most 512 characters",
+);
+const PURPOSE: TextRule = (
+    |text| lowercase_name(text, 128, b"._:-"),
+    "a purpose is a lowercase letter, then at most 127 lowercase letters, digits, `.`, `_`, `:` or `-`",
+);
+const ROLE: TextRule = (
+    |text| lowercase_name(text, 64, b"._-"),
+    "a subject role is a lowercase letter, then at most 63 lowercase letters, digits, `.`, `_` or `-`",
+);
+const HANDLE: TextRule = (
+    |text| lowercase_name(text, 128, b"._-"),
+    "an output handle is a lowercase letter, then at most 127 lowercase letters, digits, `.`, `_` or `-`",
+);
+const REVISION: TextRule = (
+    |text| Digest::new(text).is_ok(),
+    "a configuration revision is `sha256:` followed by 64 lowercase hex digits",
+);
+const NONCE: TextRule = (
+    base64url_43,
+    "a nonce is 43 base64url characters without padding",
+);
+const BINDING: TextRule = (
+    |text| {
+        text.strip_prefix("urn:evidence:subject:v")
+            .and_then(|rest| rest.split_once('_'))
+            .is_some_and(|(version, binding)| {
+                !version.starts_with('0')
+                    && !version.is_empty()
+                    && version.bytes().all(|byte| byte.is_ascii_digit())
+                    && base64url_43(binding)
+            })
+    },
+    "a subject binding is `urn:evidence:subject:v`, a key version, `_` and 43 base64url characters",
+);
+const THUMBPRINT: TextRule = (
+    crate::binding::is_canonical_thumbprint,
+    "a key thumbprint is a 43-character base64url RFC 7638 SHA-256 thumbprint",
+);
+
+fn lowercase_name(text: &str, maximum: usize, marks: &[u8]) -> bool {
+    text.len() <= maximum
+        && text.starts_with(|first: char| first.is_ascii_lowercase())
+        && text
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || marks.contains(&byte))
+}
+
+fn base64url_43(text: &str) -> bool {
+    text.len() == 43
+        && text
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
+}
+
+/// Refuse each text that breaks its rule, at its member and without the
+/// value. A text the contract refuses can never match a signed assertion, so
+/// the check says so instead of every later verification failing.
+fn check_texts(document: &Document, texts: &[(&str, &str, TextRule)]) -> Vec<Diagnostic> {
+    texts
+        .iter()
+        .filter(|(_, text, (keeps, _))| !keeps(text))
+        .map(|(pointer, _, (_, rule))| {
+            document.diagnostic_at_value(
+                Severity::Error,
+                "evidence.policy.invalid-text",
+                pointer,
+                rule,
+                "Copy the value the original request or accepted transaction pinned.",
+            )
+        })
+        .collect()
+}
+
+/// The rules that span members, and the texts of the lists both documents
+/// carry: how many subjects, outputs, and revoked
 /// keys a policy pins, that a list form writes `items` and `unique`
 /// together, that `unique` is true, and that its bounds are not inverted.
 fn check_expectations(
@@ -426,6 +555,45 @@ fn check_expectations(
     accepted_channels: Option<&[ChannelKind]>,
 ) -> Vec<Diagnostic> {
     let mut diagnostics = Vec::new();
+    for (index, subject) in subjects.iter().enumerate() {
+        diagnostics.extend(check_texts(
+            document,
+            &[
+                (
+                    &format!("/expectedSubjects/{index}/role"),
+                    &subject.role,
+                    ROLE,
+                ),
+                (
+                    &format!("/expectedSubjects/{index}/binding"),
+                    &subject.binding,
+                    BINDING,
+                ),
+            ],
+        ));
+    }
+    for (index, output) in outputs.iter().enumerate() {
+        if let Some(handle) = &output.handle {
+            diagnostics.extend(check_texts(
+                document,
+                &[(&format!("/expectedOutputs/{index}/handle"), handle, HANDLE)],
+            ));
+        }
+        diagnostics.extend(check_texts(
+            document,
+            &[(
+                &format!("/expectedOutputs/{index}/concept"),
+                &output.concept,
+                PINNED_URI,
+            )],
+        ));
+    }
+    for (index, key_id) in revoked_key_ids.iter().enumerate() {
+        diagnostics.extend(check_texts(
+            document,
+            &[(&format!("/revokedKeyIds/{index}"), key_id, THUMBPRINT)],
+        ));
+    }
     let mut count =
         |pointer: &str, length: usize, minimum: usize, maximum: usize, message: &str| {
             if !(minimum..=maximum).contains(&length) {
@@ -980,6 +1148,102 @@ maximumAssertionLifetimeSeconds: 3600
             let rendered = report.render_human();
             assert!(!rendered.contains("AAAAAAAA"), "{label}: {rendered}");
             assert!(!rendered.contains(REVISION), "{label}");
+        }
+    }
+
+    /// Each text rule the contracts state is refused at its member, by the
+    /// rule and without the value.
+    #[test]
+    fn a_text_the_contracts_refuse_is_refused_at_its_member() {
+        let long = format!("https://{CANARY}.example.test/{}", "a".repeat(512));
+        let key = "A".repeat(43);
+        for (written, changed, path) in [
+            (
+                "issuedBy: https://evidence.example.test",
+                format!("issuedBy: {long}"),
+                "/issuedBy",
+            ),
+            (
+                "purpose: benefit.eligibility",
+                format!("purpose: Benefit.{CANARY}"),
+                "/purpose",
+            ),
+            (
+                &format!("configurationRevision: {REVISION}"),
+                format!("configurationRevision: {CANARY}"),
+                "/configurationRevision",
+            ),
+            (
+                &format!("requestNonce: {key}"),
+                format!("requestNonce: {CANARY}"),
+                "/requestNonce",
+            ),
+            (
+                "{role: subject,",
+                format!("{{role: Subject {CANARY},"),
+                "/expectedSubjects/0/role",
+            ),
+            (
+                "urn:evidence:subject:v1_",
+                "urn:evidence:subject:v0_".to_owned(),
+                "/expectedSubjects/0/binding",
+            ),
+            (
+                "handle: adult",
+                format!("handle: adult/{CANARY}"),
+                "/expectedOutputs/0/handle",
+            ),
+            (
+                "revokedKeyIds: []",
+                format!("revokedKeyIds: [{CANARY}]"),
+                "/revokedKeyIds/0",
+            ),
+        ] {
+            let base = verification_policy();
+            assert!(base.contains(written), "{written}");
+            let report = read_verification_policy(
+                "policy.yaml",
+                base.replacen(written, &changed, 1).as_bytes(),
+            )
+            .expect_err(path);
+            let [diagnostic] = report.diagnostics() else {
+                panic!("{path}: {report}");
+            };
+            assert_eq!(diagnostic.code, "evidence.policy.invalid-text", "{path}");
+            assert_eq!(diagnostic.path, path);
+            assert!(!report.render_human().contains(CANARY), "{path}");
+        }
+
+        for (written, changed, path) in [
+            (
+                "keyBindingAudience: https://relying.example.test",
+                format!("keyBindingAudience: {long}"),
+                "/keyBindingAudience",
+            ),
+            (
+                &format!("keyBindingNonce: {key}"),
+                format!("keyBindingNonce: {CANARY}"),
+                "/keyBindingNonce",
+            ),
+            (
+                "expectedIssuancePurpose: benefit",
+                "expectedIssuancePurpose: 9benefit".to_owned(),
+                "/expectedIssuancePurpose",
+            ),
+        ] {
+            let base = holder_bound_policy();
+            assert!(base.contains(written), "{written}");
+            let report = read_holder_bound_policy(
+                "policy.yaml",
+                base.replacen(written, &changed, 1).as_bytes(),
+            )
+            .expect_err(path);
+            let [diagnostic] = report.diagnostics() else {
+                panic!("{path}: {report}");
+            };
+            assert_eq!(diagnostic.code, "evidence.policy.invalid-text", "{path}");
+            assert_eq!(diagnostic.path, path);
+            assert!(!report.render_human().contains(CANARY), "{path}");
         }
     }
 

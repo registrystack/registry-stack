@@ -110,7 +110,7 @@ async fn sessions_fixture_with_policy(policy: &str, windows: Vec<PublishedWindow
     .await;
     let mut facts = records_without(&[]);
     facts.windows = windows;
-    fx.store
+    fx.owner
         .replace_facts(SCHEDULING_ID, &facts)
         .await
         .expect("publish the session windows");
@@ -507,7 +507,7 @@ async fn a_window_cannot_reserve_a_resource_an_exact_booking_holds() {
     let mut facts = records_without(&[]);
     facts.windows = vec![reserving];
     let refusal = fx
-        .store
+        .owner
         .replace_facts(SCHEDULING_ID, &facts)
         .await
         .expect_err("the room is already booked");
@@ -560,7 +560,7 @@ async fn a_window_that_drops_its_room_or_goes_away_frees_the_room() {
     roomless.resources = Vec::new();
     let mut facts = records_without(&[]);
     facts.windows = vec![roomless];
-    fx.store
+    fx.owner
         .replace_facts(SCHEDULING_ID, &facts)
         .await
         .expect("an unbooked window drops its room and another goes away");
@@ -596,7 +596,7 @@ async fn a_moved_window_releases_its_old_span_and_holds_the_new_one() {
     moved.end = moved.start + TimeDelta::minutes(30);
     let mut facts = records_without(&[]);
     facts.windows = vec![moved.clone()];
-    fx.store
+    fx.owner
         .replace_facts(SCHEDULING_ID, &facts)
         .await
         .expect("an unbooked window moves");
@@ -627,10 +627,10 @@ async fn window_admission_and_records_publication_follow_one_lock_order() {
     });
     let mut facts = records_without(&[]);
     facts.windows = vec![first];
-    let (http, agent, store, capture) = (
+    let (http, agent, owner, capture) = (
         fx.http.clone(),
         fx.agent.clone(),
-        fx.store.clone(),
+        fx.owner.clone(),
         fx.capture.clone(),
     );
     let before = capture.entries().len();
@@ -658,7 +658,7 @@ async fn window_admission_and_records_publication_follow_one_lock_order() {
         .expect("read the pause backend")
         .get(0);
 
-    let publication = tokio::spawn(async move { store.replace_facts(SCHEDULING_ID, &facts).await });
+    let publication = tokio::spawn(async move { owner.replace_facts(SCHEDULING_ID, &facts).await });
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
     loop {
         let blocked: i64 = admin
@@ -771,7 +771,7 @@ async fn records_apply_refuses_a_window_room_requirement_the_policy_cannot_reser
     let mut facts = records_without(&[]);
     facts.windows = vec![first];
     let refusal = fx
-        .store
+        .owner
         .replace_facts(SCHEDULING_ID, &facts)
         .await
         .expect_err("a counted offering cannot back a window's room");
@@ -814,7 +814,7 @@ async fn a_policy_publication_refuses_to_strand_a_window_room_requirement() {
 
     let counted = read_policy(&counted_sessions_policy()).expect("the counted policy");
     let refusal = fx
-        .store
+        .owner
         .apply_policy(
             SCHEDULING_ID,
             &counted.policy_digest(),
@@ -860,7 +860,7 @@ async fn a_policy_publication_cannot_retire_a_window_room_offering() {
     let mut retired = read_policy(&sessions_policy()).expect("the sessions policy");
     retired.offerings.retain(|offering| offering.id != OFFERING);
     let refusal = fx
-        .store
+        .owner
         .apply_policy(
             SCHEDULING_ID,
             &retired.policy_digest(),
@@ -996,7 +996,7 @@ async fn reapplying_a_mapped_window_retains_legacy_subquota_bytes_and_revision()
         .sort_by(|left, right| left.id.cmp(&right.id));
     let mut facts = records_without(&[]);
     facts.windows = vec![mapped];
-    fx.store
+    fx.owner
         .replace_facts(SCHEDULING_ID, &facts)
         .await
         .expect("the same revision with an unordered authoring conversion is accepted");
@@ -1017,7 +1017,7 @@ async fn reapplying_a_mapped_window_retains_legacy_subquota_bytes_and_revision()
         .unwrap()
         .units = 1;
     let refusal = fx
-        .store
+        .owner
         .replace_facts(SCHEDULING_ID, &facts)
         .await
         .expect_err("a materially different quota still needs a new revision");
@@ -1039,7 +1039,7 @@ async fn records_refuse_two_windows_of_one_offering_at_one_start() {
     let mut facts = records_without(&[]);
     facts.windows = vec![first, twin];
     let refusal = fx
-        .store
+        .owner
         .replace_facts(SCHEDULING_ID, &facts)
         .await
         .expect_err("two windows of one offering may not share a start");
@@ -1117,7 +1117,7 @@ async fn authored_window_order_decides_reservations_and_reverse_rolls_back() {
 
     let ordered = sessions_fixture(Vec::new()).await;
     ordered
-        .store
+        .owner
         .replace_facts(
             SCHEDULING_ID,
             &read_order(vec![fixed.clone(), flexible.clone()]),
@@ -1134,7 +1134,7 @@ async fn authored_window_order_decides_reservations_and_reverse_rolls_back() {
     let reversed = sessions_fixture(Vec::new()).await;
     let (before, before_revision) = reversed.store.facts().await.unwrap();
     let refusal = reversed
-        .store
+        .owner
         .replace_facts(SCHEDULING_ID, &read_order(vec![flexible, fixed]))
         .await
         .expect_err("the flexible window takes the room the fixed window needs");
@@ -1250,7 +1250,7 @@ async fn mixed_reapply_retains_unchanged_allocation_and_orders_revised_windows()
     };
 
     let fx = sessions_fixture_with_policy(&policy_yaml, Vec::new()).await;
-    fx.store
+    fx.owner
         .replace_facts(SCHEDULING_ID, &read_order(vec![retained.clone()]))
         .await
         .expect("initial apply reserves station-1 for retained-flex");
@@ -1263,7 +1263,7 @@ async fn mixed_reapply_retains_unchanged_allocation_and_orders_revised_windows()
     // Putting a new window before an unchanged window does not release the
     // unchanged window's retained allocation on station-1.
     let refusal = fx
-        .store
+        .owner
         .replace_facts(
             SCHEDULING_ID,
             &read_order(vec![fixed_for(1, "station-1"), retained.clone()]),
@@ -1287,7 +1287,7 @@ async fn mixed_reapply_retains_unchanged_allocation_and_orders_revised_windows()
     // Mixed reapply with reversed new-window order fails and rolls back while
     // leaving retained-flex untouched on station-1.
     let refusal = fx
-        .store
+        .owner
         .replace_facts(
             SCHEDULING_ID,
             &read_order(vec![
@@ -1322,7 +1322,7 @@ async fn mixed_reapply_retains_unchanged_allocation_and_orders_revised_windows()
     // Mixed reapply in authored order: unchanged retained-flex keeps station-1
     // even when placed last, while z-fixed and a-flexible reserve remaining
     // supply in authored list order.
-    fx.store
+    fx.owner
         .replace_facts(
             SCHEDULING_ID,
             &read_order(vec![
@@ -1352,7 +1352,7 @@ async fn mixed_reapply_retains_unchanged_allocation_and_orders_revised_windows()
     let mut unbumped = retained.clone();
     unbumped.resources[0].resource = Some("station-3".to_owned());
     let refusal = fx
-        .store
+        .owner
         .replace_facts(
             SCHEDULING_ID,
             &read_order(vec![fixed_for(2, "station-1"), flexible.clone(), unbumped]),
@@ -1376,7 +1376,7 @@ async fn mixed_reapply_retains_unchanged_allocation_and_orders_revised_windows()
     // retained-flex moves to station-3, and unchanged a-flexible keeps station-4.
     let mut revised_retained = retained.clone();
     revised_retained.revision = 2;
-    fx.store
+    fx.owner
         .replace_facts(
             SCHEDULING_ID,
             &read_order(vec![
@@ -1423,7 +1423,7 @@ async fn a_window_cannot_take_a_room_another_window_holds_or_an_unavailable_room
     let mut facts = records_without(&[]);
     facts.windows = vec![first.clone(), overlapping];
     let refusal = fx
-        .store
+        .owner
         .replace_facts(SCHEDULING_ID, &facts)
         .await
         .expect_err("a second window cannot double-book the room");
@@ -1446,7 +1446,7 @@ async fn a_window_cannot_take_a_room_another_window_holds_or_an_unavailable_room
         .available = false;
     facts.windows = vec![first, later];
     let refusal = fx
-        .store
+        .owner
         .replace_facts(SCHEDULING_ID, &facts)
         .await
         .expect_err("an unavailable room cannot back a window");
@@ -1556,7 +1556,7 @@ async fn an_unrelated_policy_publication_keeps_a_window_room_reservation() {
 async fn publish_relabelled_policy(fx: &Fixture) {
     let mut policy = read_policy(&sessions_policy()).expect("the sessions policy");
     policy.services[0].label = "Registry update service".to_owned();
-    fx.store
+    fx.owner
         .apply_policy(
             SCHEDULING_ID,
             &policy.policy_digest(),
@@ -1599,7 +1599,7 @@ async fn a_policy_publication_leaves_a_window_room_to_its_record() {
     let mut facts = records_without(&[]);
     facts.windows = vec![first.clone()];
     close_over(&mut facts, "station-1", &first);
-    fx.store
+    fx.owner
         .replace_facts(SCHEDULING_ID, &facts)
         .await
         .expect("an unchanged window keeps its room across a publication");
@@ -1637,7 +1637,7 @@ async fn a_policy_publication_does_not_move_a_window_to_another_room() {
         });
     facts.windows = vec![first.clone()];
     let fx = sessions_fixture(Vec::new()).await;
-    fx.store
+    fx.owner
         .replace_facts(SCHEDULING_ID, &facts)
         .await
         .expect("publish the window over a two-room pool");
@@ -1651,7 +1651,7 @@ async fn a_policy_publication_does_not_move_a_window_to_another_room() {
 
     publish_relabelled_policy(&fx).await;
     close_over(&mut facts, &held, &first);
-    fx.store
+    fx.owner
         .replace_facts(SCHEDULING_ID, &facts)
         .await
         .expect("an unchanged window keeps its room across a publication");
@@ -1724,7 +1724,10 @@ async fn fresh_source_busy_time_blocks_a_window_room_reservation() {
     reserving.resources = room();
     let mut facts = records_without(&[]);
     facts.windows = vec![reserving];
-    let refusal = store
+    let refusal = fx
+        .owner
+        .clone()
+        .with_busy_source_profiles(&profiles)
         .replace_facts(SCHEDULING_ID, &facts)
         .await
         .expect_err("fresh source busy time blocks the room");
@@ -1762,7 +1765,7 @@ async fn resource_supply_impacts_list_a_window_room_reservation_once() {
         }]}))
         .expect("a member closure"),
     );
-    fx.store
+    fx.owner
         .replace_facts(SCHEDULING_ID, &facts)
         .await
         .expect("record the room's absence");

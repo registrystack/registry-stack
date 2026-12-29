@@ -1448,6 +1448,9 @@ mod native_exchange_tests;
 #[cfg(all(test, feature = "postgres-test"))]
 mod native_resource;
 #[cfg(all(test, feature = "postgres-test"))]
+#[path = "../tests/support/split_database.rs"]
+mod split_database;
+#[cfg(all(test, feature = "postgres-test"))]
 mod tests;
 
 #[cfg(test)]

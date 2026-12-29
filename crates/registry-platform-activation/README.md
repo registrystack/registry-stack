@@ -22,8 +22,12 @@ steps run in the product's one activation transaction around these primitives.
 The shared crate does not interpret a Casework policy, a Scheduling policy, a
 Messaging package, or any product authorization rule.
 
-Every split-role apply must call `default_trigger_grant`, perform its product
-migrations and hooks, call `grant_runtime_role`, then observe the effective
+Every plan and every split-role apply asks `stray_authority` which statements
+would take the runtime role's stray authority away, and refuses while it
+answers any, so the two give one answer. Scheduling words that
+refusal itself, so it calls `default_trigger_grant` in both places
+instead. After that check, a split-role apply performs its product migrations
+and hooks, calls `grant_runtime_role`, then observes the effective
 role before appending the ledger row. Runtime startup must compare both the
 configured database identity and verified package digest through
 `check_active_package` before serving requests.

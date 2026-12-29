@@ -11,6 +11,9 @@
 //! the captured logs for the selector values, the record identifier and the
 //! raw holder key thumbprints it used.
 
+#[path = "../tests/status_support/logins.rs"]
+mod logins;
+
 use super::*;
 
 use std::str::FromStr as _;
@@ -116,8 +119,13 @@ pub(super) async fn status_acceptance(database_url: &str) -> PreparedAcceptance 
     make_read_only(&prepared.bundle_root);
 
     let secrets = prepared.temporary.path().join("secrets");
-    write_secret(&secrets, "status-runtime-url", database_url);
-    write_secret(&secrets, "status-migration-url", database_url);
+    let (migration, runtime) = logins::split_logins(&administrator(database_url).await).await;
+    write_secret(&secrets, "status-runtime-url", &runtime.url(database_url));
+    write_secret(
+        &secrets,
+        "status-migration-url",
+        &migration.url(database_url),
+    );
     write_secret(
         &secrets,
         "status-pseudonym-key",

@@ -1,0 +1,6 @@
+id: text-pattern-sweep
+rules: [CFG-SCHEMA-10, CFG-VAL-7]
+summary: Each distinct text of the example is changed by one character or place a pattern can rule on; the check refuses what the schema refuses, and the shared reader accepts what it accepts.
+mutation:
+  limits: {kind: textPattern}
+expect: {exit: 1, report: false}

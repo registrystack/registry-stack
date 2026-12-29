@@ -21,8 +21,14 @@ migration-pins = ["test-utils", "dep:sha2"]
 # Example answers from an OpenAPI document, for a client's decoder; see
 # `assert_client_decodes_openapi`.
 openapi-examples = ["test-utils", "dep:jsonschema"]
+# An offline check or plan and the runtime refuse the same input; see
+# `assert_check_matches_startup` and `assert_plan_names_refusal`.
+refusal-parity = ["test-utils", "dep:jsonschema", "dep:registry-platform-yaml"]
 # Canonical PostgreSQL catalogs for migration replay-equivalence tests.
 postgres-catalog = ["test-utils", "dep:tokio-postgres"]
+# A schema with a separate migration and runtime login for a product's database tests; see
+# `SplitLogins`.
+postgres-logins = ["test-utils", "dep:tokio-postgres", "dep:url", "dep:uuid"]
 # The token fixture corpus under `products/platform/conformance/tokens`, a test-time signer and a
 # closure-driven driver; see `TokenCorpus`.
 token-fixtures = ["test-utils", "dep:rand", "dep:serde", "dep:registry-platform-posture", "dep:registry-platform-yaml"]

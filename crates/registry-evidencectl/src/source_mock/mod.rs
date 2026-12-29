@@ -1141,7 +1141,7 @@ fn load_referenced_datasets(
     BTreeMap<String, generator::ReferenceDataset>,
     BTreeSet<String>,
 )> {
-    use registry_evidence_authoring::{openapi::openapi::Spec, valid_local_identifier};
+    use registry_evidence_authoring::openapi::openapi::Spec;
     use sha2::{Digest as _, Sha256};
 
     const MAX_DATASET_BYTES: u64 = 4 * 1024 * 1024;
@@ -1172,7 +1172,7 @@ fn load_referenced_datasets(
             bail!("x-evidencectl-mock.datasets exceeds its entry limit");
         }
         for (identifier, declaration) in datasets {
-            if !valid_local_identifier(&identifier) {
+            if registry_platform_yaml::LocalId::new(identifier.as_str()).is_err() {
                 bail!("a mock dataset has an invalid local identifier");
             }
             let declaration = declaration

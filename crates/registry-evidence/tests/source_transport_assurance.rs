@@ -70,10 +70,21 @@ fn replace_once(document: String, old: &str, new: &str) -> String {
 }
 
 struct PreparedDeployment {
-    _temporary: TempDir,
+    temporary: TempDir,
     deployment: DeploymentInputs,
     secrets: Arc<SecretResolver>,
     secret_root: PathBuf,
+}
+
+fn posture(assurance: &str) -> registry_platform_config::DeclaredPosture {
+    registry_platform_config::DeclaredPosture {
+        posture: if assurance == "local" {
+            registry_platform_config::Posture::Development
+        } else {
+            registry_platform_config::Posture::Production
+        },
+        source: registry_platform_config::PostureSource::Flag,
+    }
 }
 
 fn prepare_deployment(assurance: &str, base_url: &str) -> PreparedDeployment {
@@ -151,24 +162,14 @@ fn prepare_drifted_deployment(
     fs::set_permissions(&runtime_path, fs::Permissions::from_mode(0o444))
         .expect("fixture runtime is immutable");
 
-    let deployment = DeploymentInputs::load(
-        &runtime_path,
-        registry_platform_config::DeclaredPosture {
-            posture: if assurance == "local" {
-                registry_platform_config::Posture::Development
-            } else {
-                registry_platform_config::Posture::Production
-            },
-            source: registry_platform_config::PostureSource::Flag,
-        },
-    )
-    .expect("deployment inputs load");
+    let deployment =
+        DeploymentInputs::load(&runtime_path, posture(assurance)).expect("deployment inputs load");
     let secrets = Arc::new(
         SecretResolver::new([SecretProvider::File], &secret_root)
             .expect("empty secret resolver initializes"),
     );
     PreparedDeployment {
-        _temporary: temporary,
+        temporary,
         deployment,
         secrets,
         secret_root,
@@ -337,6 +338,18 @@ fn source_base_url_refuses_query_and_fragment_before_credentials() {
             binding_refusal(&prepared).map(|error| error.reason()),
             Some(SourceBindingReason::BaseUrlRefused),
             "{assurance} source accepted a query or fragment: {refused}"
+        );
+        let check = registry_evidence::check::check_runtime_file(
+            &prepared.temporary.path().join("runtime.yaml"),
+            true,
+            posture(assurance),
+        );
+        assert!(
+            check.report().diagnostics().iter().any(|finding| {
+                finding.code == "evidence.bundle.invalid-source"
+                    && finding.path.ends_with("/endpoints/0/baseUrl")
+            }),
+            "the check accepted what startup refuses: {refused}"
         );
         assert_secrets_unread(&prepared);
     }

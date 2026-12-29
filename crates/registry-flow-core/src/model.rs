@@ -60,6 +60,10 @@ pub struct CopyOrigin {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ProcessFile {
     /// Relative BPMN file in the project's processes directory.
+    #[cfg_attr(
+        feature = "schema",
+        schemars(regex(pattern = r"^processes/[a-z][a-z0-9_-]{0,63}\.bpmn$"))
+    )]
     pub file: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub callers: Option<Callers>,

@@ -1306,6 +1306,14 @@ async fn repeating_the_active_package_refuses_a_database_that_is_not_at_the_targ
         deployment.admin.batch_execute(&break_it).await.expect("the database is changed");
         let error = refusal(apply(&config));
         assert!(error.contains(expected), "{expected}: {error}");
+        // The plan refuses it too, beside noting that the package is active.
+        let planned = plan(&config);
+        assert!(
+            planned["refusals"].as_array().unwrap().iter().any(|found| {
+                found["code"] != "schedulingctl.activation.package-already-active"
+            }),
+            "{expected}: {planned}"
+        );
         assert_eq!(deployment.ledger_rows().await, 1, "{expected}");
         deployment.admin.batch_execute(&restore).await.expect("the database is restored");
         assert_eq!(

@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- `flow-runtime check` now refuses every runtime file setting that startup
+  refuses without opening a secret, package or service file: an empty client
+  or scope list, a secret reference that is malformed or names a provider the
+  file does not enable, a key source other than `static`, a database transport
+  Flow does not serve, a listener that is not on loopback, and a
+  `maximumDelaySeconds` not above `sweepSeconds`. Each finding has a
+  `flow.runtime.*` code and names its member. `capabilities` and `serve` now
+  also refuse a wrong `database.migrationUrlRef`, which only `migrate` used
+  to report.
+- The project schema states the form of a process `file`:
+  `processes/<name>.bpmn`.
 - `POST /v1/flows/{flow}/runs` now returns HTTP 400 with
   `idempotency.key-invalid` for a missing or invalid `Idempotency-Key`.
   Send the header once with 1 to 256 visible ASCII characters and no spaces.

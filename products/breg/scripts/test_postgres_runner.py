@@ -246,7 +246,8 @@ class PostgresRunnerTests(unittest.TestCase):
         self.assertEqual([shlex.split(
             "test --locked -p registry-breg --features runtime,tooling,schema "
             "--test http_auth --test http_read_only --test runtime_config "
-            "--test startup_http --test startup_ordering --test fixture_tooling"
+            "--test startup_http --test startup_ordering --test check_matches_startup "
+            "--test fixture_tooling"
         )], server)
 
     def test_each_lane_builds_the_crate_with_one_feature_set(self):

@@ -548,8 +548,9 @@ fn the_schemas_describe_the_members() {
     assert_eq!(ranges["maxItems"], 16);
     assert_eq!(ranges["uniqueItems"], true);
     assert_eq!(ranges["items"]["type"], "string");
+    // An IPv4 range ends at /32 and an IPv6 range at /128.
     assert_eq!(
         ranges["items"]["pattern"],
-        "^[0-9a-fA-F.:]+/(0|[1-9][0-9]{0,2})$"
+        "^(?:[0-9.]+/(?:3[0-2]|[12]?[0-9])|[0-9a-fA-F.]*:[0-9a-fA-F.:]*/(?:12[0-8]|1[01][0-9]|[1-9]?[0-9]))$"
     );
 }

@@ -6,7 +6,10 @@
 //! directory: a mocked filesystem would answer every question the loader asks about symbolic links
 //! with whatever the mock was written to say, and those answers are the defence being tested.
 
-use std::path::Path;
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+};
 
 use futures::{FutureExt, StreamExt};
 use registry_language_server::Backend;
@@ -117,6 +120,21 @@ impl LspSession {
                     .cloned()
                     .expect("a publishDiagnostics notification carries a diagnostics array")
             })
+    }
+
+    /// The diagnostics the server last published for each document.
+    pub fn every_publication(&self) -> BTreeMap<PathBuf, Vec<Value>> {
+        self.received
+            .iter()
+            .filter(|request| request.method() == "textDocument/publishDiagnostics")
+            .filter_map(Request::params)
+            .map(|params| {
+                let uri: Uri = serde_json::from_value(params["uri"].clone()).expect("a URI");
+                let path = uri.to_file_path().expect("a file URI").into_owned();
+                let diagnostics = params["diagnostics"].as_array().cloned();
+                (path, diagnostics.expect("a diagnostics array"))
+            })
+            .collect()
     }
 
     /// Every method the server sent the client, in order.

@@ -1,5 +1,8 @@
 #![cfg(feature = "postgres-test")]
 
+#[path = "support/split_database.rs"]
+mod split_database;
+
 use std::{
     collections::{BTreeMap, BTreeSet},
     env,
@@ -15,8 +18,8 @@ use axum::{
     Router,
 };
 use registry_casework::{
-    router, CaseworkAuthenticator, CaseworkIssuerVerifier, CaseworkService, DatabaseConfig,
-    HttpState, PostgresStore, ReviewResultRead, ReviewTaskDecisionRequest,
+    router, CaseworkAuthenticator, CaseworkIssuerVerifier, CaseworkService, HttpState,
+    PostgresStore, ReviewResultRead, ReviewTaskDecisionRequest,
 };
 use registry_casework_core::{
     AccessProfile, ActorContext, CaseworkActsAs, CaseworkProject, ContentDigest, DecisionKind,
@@ -27,7 +30,6 @@ use registry_casework_core::{
     ReviewResultStatus, ReviewRetentionPolicy, ReviewStagePolicy, ReviewTaskPage, SubjectBinding,
     TimedReviewResult,
 };
-use registry_platform_config::{DatabaseTransport, Gated, SecretProvider, SecretResolver};
 use registry_platform_crypto::delivery_signature::{
     sign, verify, DeliveryKey, DeliveryKeys, SignedContent, DELIVERY_TOLERANCE,
 };
@@ -35,8 +37,8 @@ use registry_platform_httputil::FetchUrlPolicy;
 use registry_platform_oidc::{DeclaredKinds, JwksFetcher, JwksFetcherConfig};
 use registry_platform_testing::{oidc_verifier_config, MockIdp};
 use serde_json::json;
+use split_database::SplitDatabase;
 use tokio::{net::TcpListener, sync::oneshot, task::JoinHandle};
-use tokio_postgres::NoTls;
 use uuid::Uuid;
 
 const ISSUER: &str = "https://payments.example.test";
@@ -476,42 +478,11 @@ async fn fixture_for_issuer(
 ) {
     let base = env::var("CASEWORK_REVIEW_TEST_DATABASE_URL")
         .expect("CASEWORK_REVIEW_TEST_DATABASE_URL is required for the payment fixture");
-    let schema = format!("review_payment_{}", Uuid::new_v4().simple());
-    let separator = if base.contains('?') { '&' } else { '?' };
-    let scoped_url = format!("{base}{separator}options=-csearch_path%3D{schema}");
-    let (admin, admin_connection) = tokio_postgres::connect(&base, NoTls)
-        .await
-        .expect("connect dedicated payment fixture database");
-    tokio::spawn(async move { admin_connection.await.expect("admin connection") });
-    admin
-        .batch_execute(&format!("CREATE SCHEMA {schema}"))
-        .await
-        .expect("create isolated payment schema");
-
-    let secret_name =
-        format!("CASEWORK_PAYMENT_SCHEMA_{}", Uuid::new_v4().simple()).to_ascii_uppercase();
-    env::set_var(&secret_name, &scoped_url);
-    let secrets = SecretResolver::new([SecretProvider::Environment], "/private/tmp")
-        .expect("payment fixture secret resolver");
-    let database_config = DatabaseConfig {
-        runtime_url_ref: format!("secret:env/{secret_name}"),
-        migration_url_ref: format!("secret:env/{secret_name}"),
-        ca_bundle_ref: None,
-        transport: Some(Gated::everywhere(DatabaseTransport::LoopbackPlaintext).unwrap()),
-    };
-    PostgresStore::connect_migration(&database_config, &secrets, None)
-        .expect("payment migration store")
-        .with_audit(registry_casework::CaseworkAudit::capture().0)
-        .migrate()
-        .await
-        .expect("payment fixture migrations");
-    let store = PostgresStore::connect_runtime(&database_config, &secrets, None)
-        .expect("payment runtime store")
+    let split = SplitDatabase::create(&base, "review_payment").await;
+    let store = split
+        .runtime_store()
         .with_audit(registry_casework::CaseworkAudit::capture().0);
-    let (database, connection) = tokio_postgres::connect(&scoped_url, NoTls)
-        .await
-        .expect("payment schema connection");
-    tokio::spawn(async move { connection.await.expect("payment schema connection task") });
+    let database = split.connect_admin().await;
     database
         .batch_execute(
             "INSERT INTO casework_teams(team_id,revision) VALUES('payment-team',1);

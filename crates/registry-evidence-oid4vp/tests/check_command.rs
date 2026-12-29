@@ -292,6 +292,42 @@ fn an_explicitly_empty_claims_list_is_refused() {
 }
 
 #[test]
+fn a_policy_list_outside_its_stated_size_is_refused_at_the_list() {
+    let example = example();
+    for (written, changed, path) in [
+        (
+            "vctValues: [https://credentials.example.org/national-id]",
+            "vctValues: []".to_owned(),
+            "/policies/0/credentials/0/vctValues",
+        ),
+        (
+            "values: [c2lnbmluZy1rZXktaWRlbnRpZmllcg]",
+            format!(
+                "values: [{}]",
+                (0..17)
+                    .map(|index| format!("c2lnbmluZy1rZXktaWRlbnRpZm{index:04}"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+            "/policies/0/trustedAuthorities/0/values",
+        ),
+    ] {
+        assert!(example.contains(written), "{written}");
+        let (_root, file) = write(&example.replacen(written, &changed, 1));
+        let output = check(&file, &["--format", "json"]);
+        assert_eq!(output.status.code(), Some(1), "{path}: {output:?}");
+        let document = json(&output);
+        let refused = document["diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|diagnostic| diagnostic["code"] == "evidence.oid4vp.invalid-count")
+            .unwrap_or_else(|| panic!("{path}: {document}"));
+        assert_eq!(refused["path"], path);
+    }
+}
+
+#[test]
 fn compose_native_secret_mounts_are_refused_under_the_version_1_key_rule() {
     let text = example().replace(
         "    root: /run/secrets/evidence-oid4vp\n",

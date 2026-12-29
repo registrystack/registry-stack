@@ -23,7 +23,7 @@ async fn hold_confirmation_rechecks_location_and_required_resource_capabilities(
             .find(|member| member.resource_id == "station-1")
             .unwrap()
             .capabilities = vec!["accessible".to_owned()];
-        fx.store.replace_facts(SCHEDULING_ID, &facts).await.unwrap();
+        fx.owner.replace_facts(SCHEDULING_ID, &facts).await.unwrap();
         let start = first_slot(&fx, OFFERING, 300, 700).await;
         let mut request = admission(&fx, OFFERING, start);
         request["capabilities"] = json!(["accessible"]);
@@ -52,7 +52,7 @@ async fn hold_confirmation_rechecks_location_and_required_resource_capabilities(
                 .capabilities
                 .clear();
         }
-        fx.store.replace_facts(SCHEDULING_ID, &facts).await.unwrap();
+        fx.owner.replace_facts(SCHEDULING_ID, &facts).await.unwrap();
         let (status, answer) = fx
             .post(
                 "/v1/appointments",
@@ -160,7 +160,7 @@ async fn a_live_hold_confirms_after_a_records_swap_moves_its_start_off_the_grid(
         reopens: Some("grid-closure".to_owned()),
         authority: Some("office-manager".to_owned()),
     });
-    fx.store.replace_facts(SCHEDULING_ID, &facts).await.unwrap();
+    fx.owner.replace_facts(SCHEDULING_ID, &facts).await.unwrap();
 
     // A new request at the held start is off the published grid now.
     let (status, refusal) = fx
@@ -215,7 +215,7 @@ async fn dated_resource_supply_persists_blocks_new_capacity_and_reports_existing
     affected.availability = Some(serde_json::from_value(json!({
         "closures": [{"start": stamp(start + TimeDelta::minutes(90)), "end": stamp(start + TimeDelta::minutes(120))}]
     })).unwrap());
-    fx.store
+    fx.owner
         .replace_facts(SCHEDULING_ID, &facts)
         .await
         .expect("a real absence remains representable");
@@ -283,7 +283,7 @@ async fn dated_resource_supply_persists_blocks_new_capacity_and_reports_existing
             start: start + TimeDelta::minutes(150),
             end: start + TimeDelta::minutes(180),
         });
-    fx.store.replace_facts(SCHEDULING_ID, &facts).await.unwrap();
+    fx.owner.replace_facts(SCHEDULING_ID, &facts).await.unwrap();
     let impacts = fx.store.resource_supply_impacts().await.unwrap();
     assert_eq!(
         impacts.total, 2,
@@ -312,7 +312,7 @@ async fn dated_resource_supply_persists_blocks_new_capacity_and_reports_existing
         .closures[0];
     interval.end = interval.start;
     assert!(
-        fx.store
+        fx.owner
             .replace_facts(SCHEDULING_ID, &invalid)
             .await
             .is_err(),
@@ -351,7 +351,7 @@ async fn supply_impacts_cover_secondary_removed_and_reduced_stock_without_cancel
             "zero-stock" => pool.members[0].capacity_units = 0,
             _ => unreachable!(),
         }
-        fx.store.replace_facts(SCHEDULING_ID, &facts).await.unwrap();
+        fx.owner.replace_facts(SCHEDULING_ID, &facts).await.unwrap();
         let impacts = fx.store.resource_supply_impacts().await.unwrap();
         assert_eq!(impacts.total, 1, "{change}: {impacts:?}");
         assert_eq!(impacts.items[0].resource, "station-2");
@@ -384,7 +384,7 @@ async fn stock_reduction_reports_simultaneous_commitments_but_not_disjoint_inter
         .unwrap()
         .members[0]
         .capacity_units = 2;
-    fx.store.replace_facts(SCHEDULING_ID, &facts).await.unwrap();
+    fx.owner.replace_facts(SCHEDULING_ID, &facts).await.unwrap();
     let start = first_slot(&fx, OFFERING, 300, 700).await;
     for (key, at) in [
         ("overlap-a", start),
@@ -408,7 +408,7 @@ async fn stock_reduction_reports_simultaneous_commitments_but_not_disjoint_inter
         .unwrap()
         .members[0]
         .capacity_units = 1;
-    fx.store.replace_facts(SCHEDULING_ID, &facts).await.unwrap();
+    fx.owner.replace_facts(SCHEDULING_ID, &facts).await.unwrap();
     let impacts = fx.store.resource_supply_impacts().await.unwrap();
     assert_eq!(impacts.total, 2, "{impacts:?}");
     assert!(impacts.items.iter().all(|i| i.occupied_start == start));

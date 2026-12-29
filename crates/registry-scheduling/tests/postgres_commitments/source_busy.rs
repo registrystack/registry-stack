@@ -484,7 +484,7 @@ async fn zero_stock_member_with_missing_source_coverage_does_not_block_a_positiv
     alternative.resource_id = "station-alternative".into();
     pool.members[0].capacity_units = 0;
     pool.members.push(alternative);
-    fx.store.replace_facts(SCHEDULING_ID, &facts).await.unwrap();
+    fx.owner.replace_facts(SCHEDULING_ID, &facts).await.unwrap();
     let profiles = profiles();
     let http = source_router(&fx, &profiles);
     let (status, result) = send(

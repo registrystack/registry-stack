@@ -7,6 +7,8 @@
 
 #[path = "support/document_store.rs"]
 mod document_store;
+#[path = "support/split_database.rs"]
+mod split_database;
 
 #[path = "support/office_exchanges.rs"]
 mod office_exchanges;
@@ -20,17 +22,13 @@ use document_store::{digest, FakeDocuments};
 use futures::StreamExt as _;
 use registry_casework::{
     router, ActivationCandidate, ActivationError, ApplyRequest, AuditCapture, CaseworkAudit,
-    CaseworkAuthenticator, CaseworkIssuerVerifier, CaseworkService, DatabaseConfig, HttpState,
-    PostgresStore,
+    CaseworkAuthenticator, CaseworkIssuerVerifier, CaseworkService, HttpState, PostgresStore,
 };
 use registry_casework_core::{
     ActorContext, CaseworkActsAs, CaseworkProject, HolidaySetDocument, IssuerPrincipal,
     REVIEW_VALIDATION_PATH_HEADER, VALIDATION_PATH_HEADER, VALIDATION_REASON_HEADER,
 };
-use registry_platform_config::{
-    DatabaseTransport, DeclaredPosture, Gated, Posture, PostureReport, PostureSource,
-    SecretProvider, SecretResolver,
-};
+use registry_platform_config::{DeclaredPosture, Posture, PostureReport, PostureSource};
 use registry_platform_httputil::FetchUrlPolicy;
 use registry_platform_oidc::{DeclaredKinds, JwksFetcher, JwksFetcherConfig};
 use registry_platform_testing::{
@@ -38,7 +36,7 @@ use registry_platform_testing::{
     CapturedDiagnosticLogs, MockIdp, ReservedPort,
 };
 use serde_json::{json, Value};
-use tokio_postgres::NoTls;
+use split_database::SplitDatabase;
 use tower::ServiceExt as _;
 use tracing::instrument::WithSubscriber as _;
 use uuid::Uuid;
@@ -110,43 +108,24 @@ struct Fixture {
     documents: FakeDocuments,
     audit: AuditCapture,
     db: tokio_postgres::Client,
-    database_url: String,
+    split: SplitDatabase,
 }
 
 impl Fixture {
+    /// The store of the operator command that applies a package.
+    fn operator(&self) -> PostgresStore {
+        self.split
+            .migration_store()
+            .with_audit(CaseworkAudit::capture().0)
+    }
+
     async fn new() -> Self {
         let base = std::env::var("CASEWORK_REVIEW_TEST_DATABASE_URL")
             .expect("CASEWORK_REVIEW_TEST_DATABASE_URL names a disposable database");
-        let schema = format!("review_files_{}", Uuid::new_v4().simple());
-        let (admin, connection) = tokio_postgres::connect(&base, NoTls).await.unwrap();
-        tokio::spawn(async move { connection.await.unwrap() });
-        admin
-            .batch_execute(&format!("CREATE SCHEMA {schema}"))
-            .await
-            .unwrap();
-        let separator = if base.contains('?') { '&' } else { '?' };
-        let scoped = format!("{base}{separator}options=-csearch_path%3D{schema}");
-        let variable = format!("CASEWORK_FILES_{}", Uuid::new_v4().simple()).to_uppercase();
-        std::env::set_var(&variable, &scoped);
-        let secrets = SecretResolver::new([SecretProvider::Environment], "/private/tmp").unwrap();
-        let config = DatabaseConfig {
-            runtime_url_ref: format!("secret:env/{variable}"),
-            migration_url_ref: format!("secret:env/{variable}"),
-            ca_bundle_ref: None,
-            transport: Some(Gated::everywhere(DatabaseTransport::LoopbackPlaintext).unwrap()),
-        };
+        let split = SplitDatabase::create(&base, "review_files").await;
         let (audit, capture) = CaseworkAudit::capture();
-        PostgresStore::connect_migration(&config, &secrets, None)
-            .unwrap()
-            .with_audit(audit.clone())
-            .migrate()
-            .await
-            .unwrap();
-        let store = PostgresStore::connect_runtime(&config, &secrets, None)
-            .unwrap()
-            .with_audit(audit);
-        let (db, connection) = tokio_postgres::connect(&scoped, NoTls).await.unwrap();
-        tokio::spawn(async move { connection.await.unwrap() });
+        let store = split.runtime_store().with_audit(audit);
+        let db = split.connect_admin().await;
         let idp = MockIdp::start().await;
         db.batch_execute(
             "INSERT INTO casework_teams(team_id,revision) VALUES('laboratory',1);
@@ -189,7 +168,7 @@ impl Fixture {
             documents,
             audit: capture,
             db,
-            database_url: scoped,
+            split,
         }
     }
 
@@ -1847,7 +1826,11 @@ impl Deployment {
         std::fs::create_dir(&secrets).unwrap();
         std::fs::set_permissions(&secrets, std::fs::Permissions::from_mode(0o700)).unwrap();
         for (name, bytes) in [
-            ("database", f.database_url.as_bytes()),
+            ("database", f.split.logins.runtime_url.as_bytes()),
+            (
+                "database-migration",
+                f.split.logins.migration_url.as_bytes(),
+            ),
             ("issuer-jwks", jwks.as_bytes()),
             ("audit", &[7; 32]),
             ("store-client", b"casework-client"),
@@ -1873,7 +1856,7 @@ impl Deployment {
             "secretProviders": {"file": {"root": secrets}},
             "database": {
                 "runtimeUrlRef": "secret:file/database",
-                "migrationUrlRef": "secret:file/database",
+                "migrationUrlRef": "secret:file/database-migration",
                 "transport": "loopback-plaintext"
             },
             "authentication": {"oidc": {"issuers": {"main": {
@@ -1904,7 +1887,7 @@ impl Deployment {
         .unwrap()
         .config;
         let user = f.store.current_user().await.unwrap();
-        f.store
+        f.operator()
             .apply_activation(
                 &user,
                 &ActivationCandidate {
@@ -2537,7 +2520,7 @@ async fn a_blocked_case_takes_no_file_and_gives_up_the_one_it_holds() {
         document_store: true,
     };
     let runtime_user = f.store.current_user().await.unwrap();
-    f.store
+    f.operator()
         .apply_activation(
             &runtime_user,
             &candidate,
@@ -2790,9 +2773,9 @@ async fn plan_and_apply_refuse_to_drop_the_store_while_a_case_needs_it() {
         "{message}"
     );
     match f
-        .store
+        .operator()
         .apply_activation(
-            "casework_runtime",
+            &f.split.logins.runtime_role,
             &candidate(&plain, false),
             &ApplyRequest::default(),
         )

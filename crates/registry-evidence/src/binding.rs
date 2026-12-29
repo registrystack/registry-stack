@@ -233,7 +233,7 @@ fn push_u32(output: &mut Vec<u8>, value: u32) {
 /// symbol (one that leaves nonzero bits past the encoded 256 bits) all fail.
 /// Re-encoding the decoded bytes makes that canonical spelling requirement
 /// explicit rather than depending only on the decoder's trailing-bit policy.
-fn is_canonical_thumbprint(value: &str) -> bool {
+pub(crate) fn is_canonical_thumbprint(value: &str) -> bool {
     if value.len() != THUMBPRINT_CHARS
         || !value
             .bytes()

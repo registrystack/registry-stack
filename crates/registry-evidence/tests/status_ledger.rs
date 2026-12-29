@@ -744,7 +744,7 @@ async fn migration_is_repeatable_and_refuses_a_newer_schema() {
     let ledger = ledger().await;
     ledger
         .ledger
-        .migrate(&ledger.reserved, &ledger.reserved)
+        .migrate(&ledger.migration, &ledger.reserved)
         .await
         .unwrap();
     let inspector = inspector().await;
@@ -760,7 +760,7 @@ async fn migration_is_repeatable_and_refuses_a_newer_schema() {
         .unwrap();
     let error = ledger
         .ledger
-        .migrate(&ledger.reserved, &ledger.reserved)
+        .migrate(&ledger.migration, &ledger.reserved)
         .await
         .unwrap_err();
     assert!(matches!(error, StatusError::SchemaVersion), "{error:?}");
@@ -798,7 +798,7 @@ async fn a_migration_stops_waiting_for_a_held_table_lock() {
 
     let error = tokio::time::timeout(
         DEADLINE,
-        ledger.ledger.migrate(&ledger.reserved, &ledger.reserved),
+        ledger.ledger.migrate(&ledger.migration, &ledger.reserved),
     )
     .await
     .expect("the wait for the table lock is bounded")
@@ -812,7 +812,7 @@ async fn a_migration_stops_waiting_for_a_held_table_lock() {
     holder.batch_execute("COMMIT").await.unwrap();
     ledger
         .ledger
-        .migrate(&ledger.reserved, &ledger.reserved)
+        .migrate(&ledger.migration, &ledger.reserved)
         .await
         .unwrap();
 }
@@ -863,7 +863,7 @@ async fn an_earlier_ledger_keeps_its_rows_and_registers_its_highest_key_version(
 
         ledger
             .ledger
-            .migrate(&ledger.reserved, &ledger.reserved)
+            .migrate(&ledger.migration, &ledger.reserved)
             .await
             .unwrap();
 
@@ -926,7 +926,7 @@ async fn an_empty_ledger_takes_the_first_key_version_that_starts() {
     without_the_fourth_migration(&inspector, &ledger.schema).await;
     ledger
         .ledger
-        .migrate(&ledger.reserved, &ledger.reserved)
+        .migrate(&ledger.migration, &ledger.reserved)
         .await
         .unwrap();
     assert!(rows(&inspector, &ledger.schema, "pseudonym_key_versions")

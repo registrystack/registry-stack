@@ -1,0 +1,6 @@
+id: enumeration-sweep
+rules: [CFG-SCHEMA-10]
+summary: Each text whose schema lists its values is set to every listed value and to one the schema does not list; the check refuses what the schema refuses, and the shared reader accepts what it accepts.
+mutation:
+  limits: {kind: enumeration}
+expect: {exit: 1, report: false}

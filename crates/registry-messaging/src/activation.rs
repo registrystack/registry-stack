@@ -45,7 +45,7 @@ fn known_schema_versions() -> Vec<i64> {
 fn schema_history_refusal(schema: &platform::SchemaState) -> Option<ActivationRefusal> {
     if let Some(refusal) = pre_1_0_schema_refusal(&schema.applied) {
         return Some(ActivationRefusal::new(
-            "messagingctl.activation.schema-invalid",
+            RefusalCode::SchemaInvalid,
             "database",
             refusal.to_string(),
         ));
@@ -58,7 +58,7 @@ fn schema_history_refusal(schema: &platform::SchemaState) -> Option<ActivationRe
         .find_map(|(index, version)| (known.get(index) != Some(version)).then_some(*version))?;
     if known.last().is_some_and(|latest| unexpected > *latest) {
         Some(ActivationRefusal::new(
-            "messagingctl.activation.schema-newer",
+            RefusalCode::SchemaNewer,
             "database",
             format!(
                 "the database schema contains version {unexpected}, which is newer than this Messaging release"
@@ -66,7 +66,7 @@ fn schema_history_refusal(schema: &platform::SchemaState) -> Option<ActivationRe
         ))
     } else {
         Some(ActivationRefusal::new(
-            "messagingctl.activation.schema-invalid",
+            RefusalCode::SchemaInvalid,
             "database",
             format!(
                 "the database schema history is not an ordered prefix of this Messaging release at version {unexpected}"
@@ -221,6 +221,20 @@ pub struct ActivationApplied {
     pub recorded: bool,
 }
 
+platform::refusal_codes! {
+    /// Every reason plan or apply refuses an activation.
+    pub enum RefusalCode {
+        SchemaInvalid = "messagingctl.activation.schema-invalid",
+        SchemaNewer = "messagingctl.activation.schema-newer",
+        InvalidReference = "messagingctl.activation.invalid-reference",
+        LedgerUnreadable = "messagingctl.activation.ledger-unreadable",
+        DatabaseIdMismatch = "messagingctl.activation.database-id-mismatch",
+        RoleModeWeakened = "messagingctl.activation.role-mode-weakened",
+        GrantsStale = "messagingctl.activation.grants-stale",
+        PostureMismatch = "platform.activation.posture-mismatch",
+    }
+}
+
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ActivationRefusal {
@@ -230,9 +244,9 @@ pub struct ActivationRefusal {
 }
 
 impl ActivationRefusal {
-    fn new(code: &'static str, path: &'static str, message: impl Into<String>) -> Self {
+    fn new(code: RefusalCode, path: &'static str, message: impl Into<String>) -> Self {
         Self {
-            code,
+            code: code.as_str(),
             path,
             message: message.into(),
         }
@@ -259,7 +273,7 @@ impl ApplyRequest {
         if let Some(value) = self.operator_reference.as_deref() {
             if let Err(error) = OperatorReference::parse(value) {
                 refusals.push(ActivationRefusal::new(
-                    "messagingctl.activation.invalid-reference",
+                    RefusalCode::InvalidReference,
                     "arguments",
                     error.to_string(),
                 ));
@@ -272,7 +286,7 @@ impl ApplyRequest {
                 .any(|value| !valid_backup_text(value))
         {
             refusals.push(ActivationRefusal::new(
-                "messagingctl.activation.invalid-reference",
+                RefusalCode::InvalidReference,
                 "arguments",
                 "backup references must be non-empty, free of control characters, at most 256 bytes, with at most 16 backups",
             ));
@@ -324,7 +338,7 @@ impl From<tokio_postgres::Error> for ActivationError {
 }
 
 /// The shared code used when the database and process postures differ.
-pub const POSTURE_MISMATCH: &str = "platform.activation.posture-mismatch";
+pub const POSTURE_MISMATCH: &str = RefusalCode::PostureMismatch.as_str();
 
 pub fn posture_mismatch(recorded: Posture, declared: Posture) -> Option<ActivationError> {
     let (message, action) = match (recorded, declared) {
@@ -363,7 +377,7 @@ pub async fn plan(
         .is_some()
     {
         return Err(ActivationError::Refused(vec![ActivationRefusal::new(
-            "messagingctl.activation.ledger-unreadable",
+            RefusalCode::LedgerUnreadable,
             "database.runtimeUrlRef",
             "the runtime credential cannot read the activation ledger; run messagingctl apply with the migration credential",
         )]));
@@ -387,7 +401,7 @@ pub async fn plan(
     let mut refusals = Vec::new();
     if database_id_check == DatabaseIdCheck::Differs {
         refusals.push(ActivationRefusal::new(
-            "messagingctl.activation.database-id-mismatch",
+            RefusalCode::DatabaseIdMismatch,
             "identity.databaseId",
             "the database belongs to another deployment",
         ));
@@ -404,29 +418,16 @@ pub async fn plan(
     if observation.is_some() {
         // Apply treats a runtime role that is not the migration role, the
         // ledger's owner, as split, a member of it or a superuser alike.
-        ledger_owner = tx
-            .query_one(
-                "SELECT COALESCE((SELECT relowner FROM pg_class WHERE oid=to_regclass($1))
-                   =(SELECT oid FROM pg_roles WHERE rolname=current_user),false)",
-                &[&layout().ledger_relation()],
-            )
-            .await?
-            .get(0);
+        ledger_owner = platform::owns_ledger(&*tx, &layout())
+            .await
+            .map_err(platform_error)?;
         stray = platform::stray_authority(&*tx, &layout(), None)
             .await
             .map_err(platform_error)?;
-        // Apply refuses a split runtime role that a default privilege of the
-        // migration role grants TRIGGER on the tables it creates.
-        if let Some(grant) = platform::default_trigger_grant_to_current_user(&*tx, &layout())
-            .await
-            .map_err(platform_error)?
-        {
-            stray.push(grant.statement());
-        }
     }
     if !stray.is_empty() {
         refusals.push(ActivationRefusal::new(
-            "messagingctl.activation.role-mode-weakened",
+            RefusalCode::RoleModeWeakened,
             "database.runtimeUrlRef",
             format!(
                 "the runtime role has migration authority; apply these corrections first: {}",
@@ -438,14 +439,14 @@ pub async fn plan(
         if active.role_mode == RoleMode::Split && role.mode == RoleMode::Single {
             if stray.is_empty() {
                 refusals.push(ActivationRefusal::new(
-                    "messagingctl.activation.role-mode-weakened",
+                    RefusalCode::RoleModeWeakened,
                     "database.runtimeUrlRef",
                     "the runtime credential gained authority over the activation boundary; restore split-role ownership and apply again",
                 ));
             }
         } else if role.mode == RoleMode::Split && !role.grants_current {
             refusals.push(ActivationRefusal::new(
-                "messagingctl.activation.grants-stale",
+                RefusalCode::GrantsStale,
                 "database.runtimeUrlRef",
                 "the runtime credential is missing required grants; apply the package again",
             ));
@@ -498,7 +499,7 @@ pub async fn status(store: &PostgresStore) -> Result<ActivationStatus, Activatio
         .is_some()
     {
         return Err(ActivationError::Refused(vec![ActivationRefusal::new(
-            "messagingctl.activation.ledger-unreadable",
+            RefusalCode::LedgerUnreadable,
             "database.runtimeUrlRef",
             "the runtime credential cannot read the activation ledger; run messagingctl apply with the migration credential",
         )]));
@@ -565,7 +566,7 @@ pub async fn apply(
         .as_ref()
         .and_then(|active| posture_mismatch(active.posture, posture))
     {
-        let refusal = ActivationRefusal::new(POSTURE_MISMATCH, "database", message);
+        let refusal = ActivationRefusal::new(RefusalCode::PostureMismatch, "database", message);
         drop(tx);
         respond_refused(
             &mut audit_request,
@@ -579,7 +580,7 @@ pub async fn apply(
     if platform::database_id_check(current_active.as_ref(), database_id) == DatabaseIdCheck::Differs
     {
         let refusals = vec![ActivationRefusal::new(
-            "messagingctl.activation.database-id-mismatch",
+            RefusalCode::DatabaseIdMismatch,
             "identity.databaseId",
             "the database belongs to another deployment",
         )];
@@ -588,18 +589,12 @@ pub async fn apply(
         return Err(ActivationError::Refused(refusals));
     }
     if split {
-        let mut stray = platform::stray_authority(&*tx, &layout(), Some(runtime_role))
+        let stray = platform::stray_authority(&*tx, &layout(), Some(runtime_role))
             .await
             .map_err(platform_error)?;
-        if let Some(grant) = platform::default_trigger_grant(&*tx, runtime_role)
-            .await
-            .map_err(platform_error)?
-        {
-            stray.push(grant.statement());
-        }
         if !stray.is_empty() {
             let refusals = vec![ActivationRefusal::new(
-                "messagingctl.activation.role-mode-weakened",
+                RefusalCode::RoleModeWeakened,
                 "database.runtimeUrlRef",
                 format!(
                     "the runtime role has migration authority; apply these corrections first: {}",
@@ -634,7 +629,7 @@ pub async fn apply(
     };
     if role_mode == RoleMode::Single && split || !grants_current || !readable {
         let refusals = vec![ActivationRefusal::new(
-            "messagingctl.activation.role-mode-weakened",
+            RefusalCode::RoleModeWeakened,
             "database.runtimeUrlRef",
             "the runtime role retains activation authority or lacks the complete runtime grants",
         )];
@@ -894,7 +889,9 @@ mod tests {
     /// other plan names each of its causes.
     #[test]
     fn a_plan_applies_unattended_only_when_nothing_is_pending() {
-        use super::{unattended_reasons, ActivationRefusal, RoleMode, RoleObservation};
+        use super::{
+            unattended_reasons, ActivationRefusal, RefusalCode, RoleMode, RoleObservation,
+        };
         let codes = |active: Option<&str>,
                      pending: &[i64],
                      refusals: &[ActivationRefusal],
@@ -935,7 +932,7 @@ mod tests {
             ["messaging.unattended.package-changed"]
         );
         let refusal = ActivationRefusal::new(
-            "messagingctl.activation.database-id-mismatch",
+            RefusalCode::DatabaseIdMismatch,
             "identity.databaseId",
             "another deployment",
         );
@@ -947,7 +944,7 @@ mod tests {
             ]
         );
         let stale = ActivationRefusal::new(
-            "messagingctl.activation.grants-stale",
+            RefusalCode::GrantsStale,
             "database.runtimeUrlRef",
             "apply the package again",
         );

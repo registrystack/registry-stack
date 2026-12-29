@@ -1557,6 +1557,41 @@ impl VerifierDocument {
             ));
         }
         for (index, policy) in self.policies.iter().enumerate() {
+            let mut counts = vec![
+                ("credentials".to_owned(), policy.credentials.len(), 8),
+                (
+                    "acceptedResponseEncryption".to_owned(),
+                    policy.accepted_response_encryption.len(),
+                    2,
+                ),
+            ];
+            for (credential_index, credential) in policy.credentials.iter().enumerate() {
+                counts.push((
+                    format!("credentials/{credential_index}/vctValues"),
+                    credential.vct_values.len(),
+                    16,
+                ));
+            }
+            if let Some(authorities) = &policy.trusted_authorities {
+                counts.push(("trustedAuthorities".to_owned(), authorities.len(), 4));
+                for (authority_index, authority) in authorities.iter().enumerate() {
+                    counts.push((
+                        format!("trustedAuthorities/{authority_index}/values"),
+                        authority.values.len(),
+                        16,
+                    ));
+                }
+            }
+            for (member, count, most) in counts {
+                if !(1..=most).contains(&count) {
+                    findings.push(Finding::error(
+                        "evidence.oid4vp.invalid-count",
+                        format!("/policies/{index}/{member}"),
+                        format!("the list holds 1 to {most} entries, and this one holds {count}"),
+                        "Write at least one entry and no more than the stated number. Omit an optional list that names nothing.",
+                    ));
+                }
+            }
             for (credential_index, credential) in policy.credentials.iter().enumerate() {
                 let claims = credential.claims.as_deref().unwrap_or_default();
                 if credential.claims.is_some() && !(1..=64).contains(&claims.len()) {

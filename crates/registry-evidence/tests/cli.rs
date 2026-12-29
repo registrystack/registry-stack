@@ -9687,6 +9687,10 @@ fn a_credential_status_command_refuses_a_deployment_without_the_status_block() {
 }
 
 #[cfg(feature = "postgres-test")]
+#[path = "status_support/logins.rs"]
+mod logins;
+
+#[cfg(feature = "postgres-test")]
 mod credential_status_commands {
     use super::*;
     use registry_evidence::config::EvidenceConfig;
@@ -9755,6 +9759,21 @@ mod credential_status_commands {
         url.to_string()
     }
 
+    /// Points the deployment at `url`'s database over a migration and a
+    /// separate runtime login, and returns the runtime login's URL.
+    fn write_split_urls(
+        runtime: &tokio::runtime::Runtime,
+        deployment: &Deployment,
+        url: &str,
+    ) -> String {
+        let (migration, service) =
+            runtime.block_on(async { logins::split_logins(&inspector(url).await).await });
+        deployment.write_secret("status-migration-url", &migration.url(url));
+        let service_url = service.url(url);
+        deployment.write_secret("status-runtime-url", &service_url);
+        service_url
+    }
+
     fn selectors() -> Vec<String> {
         vec![
             format!("given_name={GIVEN_NAME}"),
@@ -9788,9 +9807,7 @@ mod credential_status_commands {
             "    migrationUrlRef: secret:file/status-migration-url\n",
             "    migrationUrlRef: secret:file/status-migration-url\n    transport: loopback-plaintext\n",
         );
-        for member in ["status-runtime-url", "status-migration-url"] {
-            deployment.write_secret(member, &url);
-        }
+        write_split_urls(&runtime, &deployment, &url);
         let companion = AuditDestination::File(
             FileDestination::new(deployment.path("audit.jsonl"))
                 .expect("the audit destination is valid"),
@@ -9849,9 +9866,7 @@ mod credential_status_commands {
             "    migrationUrlRef: secret:file/status-migration-url\n",
             "    migrationUrlRef: secret:file/status-migration-url\n    transport: loopback-plaintext\n",
         );
-        for member in ["status-runtime-url", "status-migration-url"] {
-            deployment.write_secret(member, &url);
-        }
+        let service_url = write_split_urls(&runtime, &deployment, &url);
         deployment.write_secret(
             "status-pseudonym-key-2",
             "status-pseudonym-key-2-32-bytes-minimum-value",
@@ -9864,7 +9879,7 @@ mod credential_status_commands {
             (output.status.code(), stderr)
         };
         assert_eq!(pending(), (Some(0), String::new()));
-        allocate(&runtime, &deployment, &url, chrono::Utc::now());
+        allocate(&runtime, &deployment, &service_url, chrono::Utc::now());
 
         let earlier = "      version: 1\n      keyRef: secret:file/status-pseudonym-key\n";
         let alone = "      version: 2\n      keyRef: secret:file/status-pseudonym-key-2\n";
@@ -9908,9 +9923,7 @@ mod credential_status_commands {
             "    migrationUrlRef: secret:file/status-migration-url\n",
             "    migrationUrlRef: secret:file/status-migration-url\n    transport: loopback-plaintext\n",
         );
-        for member in ["status-runtime-url", "status-migration-url"] {
-            deployment.write_secret(member, &url);
-        }
+        let service_url = write_split_urls(&runtime, &deployment, &url);
         let mut outputs = Vec::new();
         let run = |subcommand: &str, arguments: &[&str]| {
             deployment.seal();
@@ -9933,7 +9946,7 @@ mod credential_status_commands {
 
         // Two credentials issued to the subject, keyed as the deployment
         // keys them.
-        let entries = allocate(&runtime, &deployment, &url, chrono::Utc::now());
+        let entries = allocate(&runtime, &deployment, &service_url, chrono::Utc::now());
 
         let mut change = |subcommand: &str, target: &[&str]| {
             let mut arguments = target.to_vec();
@@ -10188,9 +10201,7 @@ mod credential_status_commands {
             "    migrationUrlRef: secret:file/status-migration-url\n",
             "    migrationUrlRef: secret:file/status-migration-url\n    transport: loopback-plaintext\n",
         );
-        for member in ["status-runtime-url", "status-migration-url"] {
-            deployment.write_secret(member, &url);
-        }
+        let service_url = write_split_urls(&runtime, &deployment, &url);
         let mut outputs = Vec::new();
         let mut run = |subcommand: &str, arguments: &[&str]| {
             deployment.seal();
@@ -10206,7 +10217,7 @@ mod credential_status_commands {
         allocate(
             &runtime,
             &deployment,
-            &url,
+            &service_url,
             chrono::Utc::now() - chrono::TimeDelta::hours(2),
         );
 

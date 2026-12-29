@@ -14,8 +14,14 @@
 
 mod support;
 
-use std::{fs, path::PathBuf};
+use std::{
+    collections::BTreeSet,
+    ffi::OsStr,
+    fs,
+    path::{Path, PathBuf},
+};
 
+use registry_language_server::ProductKind;
 use serde_json::Value;
 use support::lsp::LspSession;
 #[path = "support/normalized.rs"]
@@ -69,5 +75,90 @@ async fn a_normalized_evidence_project_needs_no_openapi_description() {
     assert_eq!(
         session.published_diagnostics(&project.path(normalized::PROJECT)),
         Some(vec![])
+    );
+}
+
+/// The directories that hold no project. `fixture-validation` holds the part of an Evidence project
+/// that a test completes with an exported source.
+const NOT_PROJECTS: [&str; 3] = ["fixture-validation", "node_modules", "target"];
+
+/// Every YAML file under `directory`, in order.
+fn yaml_files(directory: &Path, found: &mut Vec<PathBuf>) {
+    let mut entries: Vec<_> = fs::read_dir(directory)
+        .expect("the directory lists")
+        .map(|entry| entry.expect("its entry reads"))
+        .collect();
+    entries.sort_by_key(fs::DirEntry::file_name);
+    for entry in entries {
+        let name = entry.file_name();
+        let kind = entry.file_type().expect("its file type reads");
+        if kind.is_dir() {
+            if !name.to_string_lossy().starts_with('.')
+                && !NOT_PROJECTS.map(OsStr::new).contains(&name.as_os_str())
+            {
+                yaml_files(&entry.path(), found);
+            }
+        } else if kind.is_file()
+            && matches!(
+                entry.path().extension().and_then(OsStr::to_str),
+                Some("yaml" | "yml")
+            )
+        {
+            found.push(entry.path());
+        }
+    }
+}
+
+#[tokio::test]
+async fn every_committed_project_opens_without_a_report() {
+    let repository = acceptance_project("..");
+    let mut files = Vec::new();
+    for directory in ["products", "deploy/examples"] {
+        yaml_files(&repository.join(directory), &mut files);
+    }
+    let mut indexed = BTreeSet::new();
+    let mut reports = Vec::new();
+    for file in files {
+        if indexed.contains(&file) {
+            continue;
+        }
+        let Ok(text) = fs::read_to_string(&file) else {
+            continue;
+        };
+        let mut session = LspSession::start();
+        session
+            .initialize(file.parent().expect("a directory"))
+            .await;
+        session.open(&file, &text, 1).await;
+        for (path, diagnostics) in session.every_publication() {
+            if indexed.insert(path.clone()) {
+                for diagnostic in diagnostics {
+                    reports.push(format!(
+                        "{}:{}: {} {}",
+                        path.strip_prefix(&repository).unwrap_or(&path).display(),
+                        diagnostic["range"]["start"]["line"].as_u64().unwrap_or(0) + 1,
+                        diagnostic["code"],
+                        diagnostic["message"]
+                    ));
+                }
+            }
+        }
+    }
+    // The server publishes nothing for a file outside a project, so a product without an indexed
+    // document would pass unread.
+    for kind in ProductKind::ALL {
+        let product = kind.name().split('-').next().expect("a product name");
+        let directory = repository.join("products").join(product);
+        assert!(
+            indexed.iter().any(|path| path.starts_with(&directory)),
+            "{product}: no project was read"
+        );
+    }
+    println!("{} documents indexed", indexed.len());
+    assert!(
+        reports.is_empty(),
+        "{} reports:\n{}",
+        reports.len(),
+        reports.join("\n")
     );
 }

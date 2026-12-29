@@ -416,7 +416,7 @@ impl PostgresStore {
         }
         if request.role_mode == RoleMode::Split {
             if let Some(weakened) =
-                default_trigger_grant_in(&*transaction, request.runtime_role).await?
+                default_trigger_grant_in(&*transaction, Some(request.runtime_role)).await?
             {
                 return Err(weakened);
             }
@@ -582,6 +582,9 @@ impl PostgresStore {
             .get(0);
         let effective_role_mode = role_mode_in(&*transaction, &runtime_role, None).await?;
         if let Some(weakened) = split_weakness_in(&*transaction, &runtime_role).await? {
+            refusals.push(weakened);
+        }
+        if let Some(weakened) = default_trigger_grant_in(&*transaction, None).await? {
             refusals.push(weakened);
         }
         let mut changes_pending = true;
@@ -1027,13 +1030,16 @@ const THEN_RERUN: &str = "then rerun the command that refused, or run `schedulin
 /// default exists. Apply checks it before any migration: the grants it
 /// issues never take TRIGGER away, and a table a refused first apply
 /// created does not survive to have it revoked.
+///
+/// Apply names the runtime `role`. A plan connects as that role and gives none.
 async fn default_trigger_grant_in(
     client: &impl GenericClient,
-    role: &str,
+    role: Option<&str>,
 ) -> Result<Option<StoreError>, StoreError> {
-    let Some(grant) = platform_activation::default_trigger_grant(client, role)
-        .await
-        .map_err(platform_error)?
+    let Some(grant) =
+        platform_activation::default_trigger_grant(client, &activation_layout(), role)
+            .await
+            .map_err(platform_error)?
     else {
         return Ok(None);
     };

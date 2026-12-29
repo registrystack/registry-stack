@@ -14,6 +14,8 @@ mod municipal_http;
 mod office_work_http;
 #[path = "support/review_expiry_http.rs"]
 mod review_expiry_http;
+#[path = "support/split_database.rs"]
+mod split_database;
 
 use registry_platform_config::{DeclaredPosture, Posture, PostureReport, PostureSource};
 use std::{
@@ -32,8 +34,8 @@ use axum::{
 };
 use registry_casework::{
     operational_log_level, router, CaseworkAudit, CaseworkAuthenticator, CaseworkIssuerVerifier,
-    CaseworkService, DatabaseConfig, DelegatedStaffReaderConfig, HttpState, PostgresStore,
-    RepresentedHumanConfig, ReviewTaskDecisionRequest,
+    CaseworkService, DelegatedStaffReaderConfig, HttpState, PostgresStore, RepresentedHumanConfig,
+    ReviewTaskDecisionRequest,
 };
 use registry_casework_client::{
     BearerToken, CaseworkAuth, CaseworkClient, CaseworkClientConfig, CaseworkClientError,
@@ -41,7 +43,7 @@ use registry_casework_client::{
 };
 use registry_casework_core::*;
 
-use registry_platform_config::{DatabaseTransport, Gated, SecretProvider, SecretResolver};
+use registry_platform_config::{SecretProvider, SecretResolver};
 use registry_platform_httputil::{
     probe::{HEALTH_PATH, READY_PATH},
     FetchUrlPolicy,
@@ -49,7 +51,7 @@ use registry_platform_httputil::{
 use registry_platform_oidc::{DeclaredKinds, JwksFetcher, JwksFetcherConfig};
 use registry_platform_testing::{oidc_verifier_config, CapturedDiagnosticLogs, MockIdp};
 use serde_json::{json, Value};
-use tokio_postgres::NoTls;
+use split_database::SplitDatabase;
 use tower::ServiceExt;
 use tracing::instrument::WithSubscriber;
 use uuid::Uuid;
@@ -614,39 +616,8 @@ async fn app_with_posture(
 ) {
     let base = env::var("CASEWORK_REVIEW_TEST_DATABASE_URL")
         .expect("CASEWORK_REVIEW_TEST_DATABASE_URL is required for review HTTP tests");
-    let schema = format!("review_http_{}", Uuid::new_v4().simple());
-    let separator = if base.contains('?') { '&' } else { '?' };
-    let scoped_url = format!("{base}{separator}options=-csearch_path%3D{schema}");
-    let (admin, admin_connection) = tokio_postgres::connect(&base, NoTls)
-        .await
-        .expect("connect dedicated review HTTP test database");
-    tokio::spawn(async move { admin_connection.await.expect("admin connection") });
-    admin
-        .batch_execute(&format!("CREATE SCHEMA {schema}"))
-        .await
-        .expect("create isolated review HTTP schema");
-
-    let secret_name =
-        format!("CASEWORK_REVIEW_HTTP_{}", Uuid::new_v4().simple()).to_ascii_uppercase();
-    env::set_var(&secret_name, &scoped_url);
-    let secrets = SecretResolver::new([SecretProvider::Environment], "/private/tmp")
-        .expect("test secret resolver");
-    let database_config = DatabaseConfig {
-        runtime_url_ref: format!("secret:env/{secret_name}"),
-        migration_url_ref: format!("secret:env/{secret_name}"),
-        ca_bundle_ref: None,
-        transport: Some(Gated::everywhere(DatabaseTransport::LoopbackPlaintext).unwrap()),
-    };
-    PostgresStore::connect_migration(&database_config, &secrets, None)
-        .expect("migration store")
-        .with_audit(registry_casework::CaseworkAudit::capture().0)
-        .migrate()
-        .await
-        .expect("review HTTP migrations");
-    let (database, connection) = tokio_postgres::connect(&scoped_url, NoTls)
-        .await
-        .expect("connect scoped review HTTP database");
-    tokio::spawn(async move { connection.await.expect("review HTTP database connection") });
+    let split = SplitDatabase::create(&base, "review_http").await;
+    let database = split.connect_admin().await;
     database
         .batch_execute(
             "INSERT INTO casework_teams(team_id,revision) VALUES('review-team',1);
@@ -667,8 +638,8 @@ async fn app_with_posture(
         )
         .await
         .expect("bind reviewer membership to test issuer");
-    let store = PostgresStore::connect_runtime(&database_config, &secrets, None)
-        .expect("runtime store")
+    let store = split
+        .runtime_store()
         .with_audit(runtime_audit.unwrap_or_else(|| CaseworkAudit::capture().0));
     project.check().expect("review HTTP project");
     let mut verifiers = vec![issuer_verifier("main", idp, strict_delegation_client)];

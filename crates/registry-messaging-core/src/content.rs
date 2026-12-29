@@ -429,8 +429,9 @@ pub struct TemplatePreviewRequest {
 /// A rendered template version, as the preview route answers and
 /// `messagingctl preview --format json` prints it.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[serde(rename_all = "camelCase")]
 pub struct TemplatePreview {
+    #[serde(deserialize_with = "crate::package::answered_template")]
     pub template: TemplateReference,
     pub locale: String,
     pub channel: Channel,

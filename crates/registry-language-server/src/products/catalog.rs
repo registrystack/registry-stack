@@ -43,6 +43,14 @@ const BREG_DECLARATIONS: &[N] = &[
             "BReg attachment",
         )
     },
+    // The files a party adds to a submitted Proposal are one more slot.
+    N {
+        scope: Scope::BregAction,
+        ..N::global(
+            "actions/*/execution/proposal/additions/id",
+            "BReg attachment",
+        )
+    },
     N {
         scope: Scope::BregAction,
         ..N::global(

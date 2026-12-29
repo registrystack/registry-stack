@@ -82,4 +82,4 @@ if [[ -n "${REGISTRY_CARGO_RUNTIME_LIBRARY_PATH:-}" ]]; then
 	export DYLD_FALLBACK_LIBRARY_PATH="${REGISTRY_CARGO_RUNTIME_LIBRARY_PATH}${DYLD_FALLBACK_LIBRARY_PATH:+:${DYLD_FALLBACK_LIBRARY_PATH}}"
 fi
 
-exec uv run --no-project --with PyYAML==6.0.2 python "${script_dir}/run-config-conformance.py" "$@"
+exec uv run --no-project --with PyYAML==6.0.2 --with jsonschema==4.25.1 python "${script_dir}/run-config-conformance.py" "$@"
