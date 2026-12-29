@@ -382,7 +382,14 @@ fn product_starters_write_plans_that_pass_dev_check() {
         };
         let service = read("service.yaml");
         let dev = read("dev.yaml");
-        assert!(service["products"][product].is_object(), "{product}");
+        let service_key = match product {
+            "document-generation" => {
+                assert!(dev["audiences"][product].is_string(), "{product}");
+                "documentGeneration"
+            }
+            _ => product,
+        };
+        assert!(service["products"][service_key].is_object(), "{product}");
         assert!(dev.get("products").is_none(), "{product}");
         assert!(dev["audiences"].is_object(), "{product}");
         let output = Command::new(env!("CARGO_BIN_EXE_rstack"))
