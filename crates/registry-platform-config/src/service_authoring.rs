@@ -204,22 +204,23 @@ fn reap_review_tool(child: &mut Child) -> io::Result<ExitStatus> {
 }
 
 /// Read compiler metadata only when the service includes Casework and an
-/// authored BReg review authority. Resolve only selections of policies this
-/// Casework project declares, and require exclusive use of the runtime bindings
-/// the pair would occupy. The caller selects each executable.
+/// authored BReg review authority. Resolve only selections of policies the
+/// service's Casework projects declare, and require exclusive use of the runtime
+/// bindings the pair would occupy. The caller selects each executable.
 pub fn inspect_review(
     service: &Document,
     products: &[Product],
     run: impl Fn(&str, &[&OsStr]) -> Result<ReviewToolOutput, ReviewToolFailure>,
 ) -> Result<Option<ReviewWiring>, Report> {
-    let Some(casework) = products
+    let offices = products
         .iter()
-        .find(|product| product.product == "casework")
-    else {
+        .filter(|product| product.product == "casework")
+        .collect::<Vec<_>>();
+    if offices.is_empty() {
         return Ok(None);
-    };
+    }
     let mut wiring = None;
-    let mut casework_facts = None;
+    let mut casework_facts = Vec::new();
     for breg in products.iter().filter(|product| product.product == "breg") {
         if !has_review_authority(service, breg)? {
             continue;
@@ -252,28 +253,52 @@ pub fn inspect_review(
         if actions.is_empty() {
             continue;
         }
-        if casework_facts.is_none() {
-            casework_facts = Some(
-                casework_explanation(&run, casework)
-                    .map_err(|failure| inspection_error(service, casework, failure))?,
-            );
+        if casework_facts.is_empty() {
+            for &office in &offices {
+                let cases = casework_explanation(&run, office)
+                    .map_err(|failure| inspection_error(service, office, failure))?;
+                casework_facts.push((office, cases));
+            }
         }
-        let cases = casework_facts
-            .as_ref()
-            .expect("the Casework project was inspected");
         let mut contracts = None;
         for &(action, authority, source, selection, proposal) in &actions {
-            let Some(policy_id) = cases
-                .review_policies
+            let declaring = casework_facts
                 .iter()
-                .map(|policy| &policy.binding.id)
-                .find(|id| id.as_str() == selection.id.as_str())
-            else {
+                .filter_map(|(office, cases)| {
+                    let id = cases
+                        .review_policies
+                        .iter()
+                        .map(|policy| &policy.binding.id)
+                        .find(|id| id.as_str() == selection.id.as_str())?;
+                    Some((*office, cases, id))
+                })
+                .collect::<Vec<_>>();
+            let Some(&(first_declaring, ..)) = declaring.first() else {
                 continue;
             };
-            let Some((policy, provider, contract, strict_policy_producers)) =
+            let mut matching = declaring.iter().filter_map(|&(office, cases, policy_id)| {
                 casework_pair(cases, source, policy_id, selection)
+                    .map(|pair| (office, cases, policy_id, pair))
+            });
+            let selected = matching.next();
+            if let (Some((first, ..)), Some((second, ..))) = (&selected, matching.next()) {
+                return Err(problem(
+                    service, "rstack.service.review-policy-ambiguous", breg.source_pointer(),
+                    &format!(
+                        "BReg Action {action} selects review policy {}, which Casework projects {} and {} both declare for its source namespace.",
+                        selection.id, first.id, second.id,
+                    ),
+                    "Give the policy a different ID in one of the Casework projects, or pin the version and digest of the intended policy in the BReg Action.",
+                ));
+            }
+            let Some((
+                casework,
+                cases,
+                policy_id,
+                (policy, provider, contract, strict_policy_producers),
+            )) = selected
             else {
+                let casework = first_declaring;
                 return Err(problem(
                     service, "rstack.service.review-unresolved", casework.source_pointer(),
                     "The BReg review selection has no matching Casework approval policy and current-source provider for its source namespace.",
@@ -390,6 +415,10 @@ pub fn inspect_review(
     let Some((pair, declared_description)) = wiring else {
         return Ok(None);
     };
+    let (casework, cases) = casework_facts
+        .iter()
+        .find(|(office, _)| office.id == pair.casework_project)
+        .expect("the pair's Casework project was inspected");
     if LocalId::new(pair.deployment_ref.as_str()).is_err() {
         return Err(problem(
             service, "rstack.service.review-deployment-ref-invalid", casework.source_pointer(),
@@ -397,7 +426,6 @@ pub fn inspect_review(
             "Set deploymentRef to a local identifier of at most 64 characters, starting with a lowercase ASCII letter and using lowercase ASCII letters, digits, hyphens, or underscores.",
         ));
     }
-    let cases = casework_facts.expect("the Casework project was inspected");
     let retained = cases
         .context_providers
         .iter()

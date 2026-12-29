@@ -17,7 +17,7 @@ import { MAXIMUM_MANIFEST_BYTES, parseYamlManifestHeader, type YamlManifestHeade
 
 const packageRoot = dirname(realpathSync(fileURLToPath(packageFile)))
 const usage = 'Usage: registry-generate --register member=/path/to/project [--register member=/other/project] '
-  + '[--products documents,casework] [--author-profile member=profile] [--route-prefix member=/prefix] [--preview [--preview-function id[=product:kind,...]] [--preview-machine-function id] [--preview-public-function id] [--preview-service-function id=product:kind,...] ...] --output service.ts'
+  + '[--products documents,casework] [--casework-project member --casework-project member ...] [--author-profile member=profile] [--route-prefix member=/prefix] [--preview [--preview-function id[=product:kind,...]] [--preview-machine-function id] [--preview-public-function id] [--preview-service-function id=product:kind,...] ...] --output service.ts'
   + '\n   or: registry-generate --preview --products casework [--preview-function id[=casework:casework] ...] --output service.ts'
 
 function assignment(value: string): [string, string] {
@@ -171,6 +171,7 @@ function generateProject(): void {
   const { values } = parseArgs({ options: {
     register: { type: 'string', multiple: true },
     products: { type: 'string' },
+    'casework-project': { type: 'string', multiple: true },
     'author-profile': { type: 'string', multiple: true },
     'session-routes': { type: 'string' },
     'session-route': { type: 'string', multiple: true },
@@ -219,6 +220,8 @@ function generateProject(): void {
     entry.routePrefix = routePrefix
   }
   const products = values.products ? values.products.split(',') : []
+  const caseworkProjects = values['casework-project'] ?? []
+  if (values.preview && caseworkProjects.length > 0) throw new Error('A preview reaches one Casework project.')
   const output = resolve(values.output)
   const pageFunctions = values['preview-function'] ?? []
   const machineOnlyFunctions = values['preview-machine-function'] ?? []
@@ -380,6 +383,7 @@ function generateProject(): void {
     const service = generateService({
       registers: previewProduct && primary ? { [primary[0]]: registers[primary[0]]! } : registers,
       products: previewProduct && primary ? [] : products,
+      caseworkProjects,
     }, {
       registers: settings,
       entry: previewProduct ? 'preview-page' : undefined,

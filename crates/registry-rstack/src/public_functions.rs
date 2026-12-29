@@ -301,7 +301,7 @@ pub(super) fn check(
         let mut reached_breg_lists = Vec::new();
         let mut breg_complete = true;
         for product in &authority.products {
-            let profiles = &role.access_profiles[product.kind.as_str()];
+            let profiles = &role.access_profiles[product.role_key()];
             let checked = match product.kind {
                 ProductKind::Breg => {
                     let project = product
