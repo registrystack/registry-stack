@@ -328,7 +328,8 @@ bash() { printf '%s\n' "$REFERENCE_SERVICE_RUNTIME_IMAGE" "$@" >"$RUNNER_TEMP/pr
 
     def test_receipt_requires_a_measured_functions_restart_and_unchanged_peers(self):
         script = (RECIPE / "tests/run-reference.sh").read_text()
-        begin = script.index("if [[ -v REFERENCE_SERVICE_RUNTIME_IMAGE ]]; then", script.index("wait_for_serving || refuse"))
+        begin = script.index('if [[ -v REFERENCE_SERVICE_RUNTIME_IMAGE ]] || "$standard"; then',
+                             script.index("wait_for_serving || refuse"))
         end = script.index("phase 'start test-only browser edge'", begin)
         fragment = script[begin:end] + script[script.rindex('if "$candidate"; then'):]
         with tempfile.TemporaryDirectory() as scratch:
@@ -340,6 +341,7 @@ bash() { printf '%s\n' "$REFERENCE_SERVICE_RUNTIME_IMAGE" "$@" >"$RUNNER_TEMP/pr
 set -euo pipefail
 profile=casework
 candidate=false
+standard=false
 phase() { :; }
 refuse() { printf '%s\n' "$1" >&2; exit 1; }
 wait_for_serving() { :; }

@@ -43,11 +43,11 @@ function run({ profile = 'breg', claim = false, status = 0, scan = 0, startup = 
     '  else printf "service state\\n"; fi',
     '}',
     'recipe=/recipe scratch=/scratch RSTACK_DEV_STATE_DIR=/dev/null REFERENCE_CONFIG=/input project=proof',
-    'candidate=true mounted_journal=false REFERENCE_UID=1 REFERENCE_GID=1 proof_path=/dev/null receipt=/dev/null',
+    'candidate=true standard=false mounted_journal=false REFERENCE_UID=1 REFERENCE_GID=1 proof_path=/dev/null receipt=/dev/null',
     'down=(teardown) compose=(diagnose) up=(failed_up)',
     cleanup, startupCause, startup ? start : 'exit "$original"',
   ].join('\n')
-  return spawnSync('/bin/bash', ['-euo', 'pipefail', '-c', script], {
+  return spawnSync('/bin/bash', ['--norc', '-euo', 'pipefail', '-c', script], {
     encoding: 'utf8', env: { PATH: '/nonexistent', profile, claim: String(claim), original: String(status), scan: String(scan) },
   })
 }
@@ -104,7 +104,7 @@ test('a failed start names its cause and no part of the private output', () => {
     ['something new', 'Compose gave no known cause.'],
   ]) {
     const output = 'private-canary\n' + line + '\nprivate-canary\n'
-    const result = spawnSync('/bin/bash', ['-euo', 'pipefail', '-c', startupCause + 'startup_cause "$1"', 'cause', output], { encoding: 'utf8' })
+    const result = spawnSync('/bin/bash', ['--norc', '-euo', 'pipefail', '-c', startupCause + 'startup_cause "$1"', 'cause', output], { encoding: 'utf8' })
     assert.deepEqual([result.status, result.stdout, result.stderr], [0, cause + '\n', ''], line)
   }
 })
@@ -119,7 +119,7 @@ test('a support image that the registry refuses stops the run and is named', () 
     postgres: { image: 'postgres@sha256:' + 'b'.repeat(64) },
     egress: { image: 'refused@sha256:' + 'c'.repeat(64) },
   } })
-  const pull = refused => spawnSync('/bin/bash', ['-euo', 'pipefail', '-c', [
+  const pull = refused => spawnSync('/bin/bash', ['--norc', '-euo', 'pipefail', '-c', [
     refuse, 'compose=(render)', 'render() { printf "%s" "$MODEL"; }',
     'docker() {',
     '  case "$*" in',
@@ -230,7 +230,7 @@ function runJobs(t, { candidate = false, fail = '', scan = 0, exhaust = false, m
   ].join('\n')
   // An array reaches jq's type error, which can quote the offending input.
   const packageJson = JSON.stringify({ packageDigest: malformed ? ['excerpt'] : packageDigest })
-  const result = spawnSync('/bin/bash', ['-euo', 'pipefail', '-c', script], {
+  const result = spawnSync('/bin/bash', ['--norc', '-euo', 'pipefail', '-c', script], {
     encoding: 'utf8', timeout: 60_000, stdio: ['pipe', 'pipe', 'pipe', 'pipe'], input: marker + '\n',
     env: { PATH: '/nonexistent', scratch, REFERENCE_CONFIG: input, candidate: String(candidate), fail,
       scan: String(scan), exhaust: String(exhaust), package_json: packageJson },

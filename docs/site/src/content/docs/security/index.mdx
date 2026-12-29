@@ -101,14 +101,17 @@ Static and read-only surfaces grant no runtime authority: Registry Manifest publ
 The reference Helm chart uses separate product images by default.
 To share a serving image, [verify the release and pin `registry-service-runtime` by digest](../operate/#choose-a-serving-image).
 You can also verify a local build under your own policy.
-It contains the servers for BReg, Casework, Evidence and Notifications.
+The optional image through v0.63 contains the servers for BReg, Casework, Evidence and Notifications.
+The planned standard image adds Documents and Booking.
+Use the matching tools image only for administration and migrations.
+Keep its elevated credentials out of the serving containers.
 Each container runs one selected server in its own process.
 
 The product name selects the server, but the container can still read any credentials you mount in it.
 Give each workload its own identity, runtime file, credentials, storage, network policy and resource limits.
 Check these assignments in the rendered deployment before you start it.
 
-A change to a shared dependency can affect all five servers.
+A change to a shared dependency can affect every server in the image.
 When you rebuild the image, check every workload that uses it before rolling out the new digest.
 Keep the previous image and matching configuration available for rollback.
 
@@ -117,6 +120,7 @@ Keep the previous image and matching configuration available for rollback.
     deploy/helm/registry-stack/tests/test_chart_contract.py, test_common_runtime_changes_only_product_image_and_arguments,
     test_database_secrets_stay_separate_with_or_without_a_common_image, test_operations_use_native_images,
     test_function_deployment_is_separate_and_checks_the_same_declaration, test_evidence_runs_the_transit_proxy_with_scoped_inputs,
+    release/scripts/release_roster.py, SERVICE_COMMANDS,
     release/SERVICE-RUNTIME.md. */}
 
 ### Running several products in one process

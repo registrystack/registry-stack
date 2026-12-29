@@ -1708,7 +1708,7 @@ function runExit({ scratch, source, mount, status, busy, overlays, project, evid
     '}',
     'recipe=/recipe RSTACK_DEV_STATE_DIR=/dev/null REFERENCE_CONFIG="$scratch/input"',
     'REGISTRY_FUNCTIONS_BUNDLE=/bundle REGISTRY_FUNCTIONS_BUNDLE_SHA256=digest app_mapping=app issuer_mapping=issuer',
-    'profile=breg claim=false candidate=true mounted_journal=false REFERENCE_UID=1 REFERENCE_GID=1',
+    'profile=breg claim=false candidate=true standard=false mounted_journal=false REFERENCE_UID=1 REFERENCE_GID=1',
     'proof_path=/dev/null receipt="$scratch/receipt"',
     'compose_files=("$@")',
     compose,
@@ -1720,7 +1720,7 @@ function runExit({ scratch, source, mount, status, busy, overlays, project, evid
   ].join('\n')
   const members = evidence?.containers ?? ''
   const inspected = evidence?.volumes ?? ''
-  return spawnSync('/bin/bash', ['--norc', '-euo', 'pipefail', '-c', script, 'bash', ...overlays], {
+  const result = spawnSync('/bin/bash', ['--norc', '-euo', 'pipefail', '-c', script, 'bash', ...overlays], {
     encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe', 'pipe'],
     env: {
       PATH: '/nonexistent', scratch, source, mount, result: String(status), busy: String(!!busy), project, members, inspected, output,
@@ -1731,6 +1731,9 @@ function runExit({ scratch, source, mount, status, busy, overlays, project, evid
       listing: evidence?.fail === 'containers' ? 'failed' : evidence?.fail ?? 'ok', diagnostic,
     },
   })
+  // A missing runner variable can mimic an expected refusal with exit status 1.
+  assert.equal(result.stderr.match(/\b\w+: unbound variable\b/u)?.[0], undefined)
+  return result
 }
 
 // Run the connection setup before either ownership change. Only the renderer
