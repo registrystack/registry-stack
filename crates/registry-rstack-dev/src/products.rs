@@ -11694,6 +11694,7 @@ exit 1
             session_binary: None,
             public_origin: None,
             automatic_review: false,
+            unstarted_flows: Vec::new(),
             plan: serde_json::from_value(json!({
                 "issuer": "https://issuer.example.invalid",
                 "products": [{"product": "breg", "project": ".", "audience": "registry"}],

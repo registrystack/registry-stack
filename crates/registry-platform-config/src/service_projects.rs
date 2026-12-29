@@ -7,10 +7,12 @@
 //! two owners state about each other. It never repeats an owner's findings.
 
 use crate::service_authoring::{owner_report, ReviewToolFailure, ReviewToolOutput};
-use crate::service_compiler::Product;
+use crate::service_compiler::{shell_word, DevelopmentFlows, Product};
 use crate::service_roles::RoleDocument;
-use registry_platform_yaml::{escape_pointer_segment, Diagnostic, Document, Report, Severity};
-use serde::Deserialize;
+use registry_platform_yaml::{
+    escape_pointer_segment, Diagnostic, Document, LocalId, Report, Severity,
+};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
@@ -29,6 +31,7 @@ const PROJECT_REFUSED: &str = "rstack.service.project-refused";
 const PROJECT_NOT_CHECKED: &str = "rstack.service.project-not-checked";
 pub(crate) const PROJECT_CHECK_FAILED: &str = "rstack.service.project-check-failed";
 pub(crate) const PROJECT_CHECK_INTERRUPTED: &str = "rstack.service.project-check-interrupted";
+const FLOW_TEST_FAILED: &str = "rstack.service.flow-test-failed";
 const PROFILES_NOT_COMPARED: &str = "rstack.service.profiles-not-compared";
 
 type ToolResult = Result<ReviewToolOutput, ReviewToolFailure>;
@@ -206,6 +209,109 @@ pub fn check_projects(
     })
 }
 
+/// Whether the owning tool accepts a Flow project that a run does not start.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum FlowCheck {
+    Passed,
+    Refused,
+    /// The tool is not installed, or gave no answer.
+    NotChecked,
+}
+
+/// A Flow project beside a development run, as the run's report shows it.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UnstartedFlow {
+    pub project: LocalId,
+    pub check: FlowCheck,
+    /// What happened and what to do about it, in one line.
+    pub message: String,
+}
+
+/// Check the Flow projects beside a run that starts the other products. A
+/// project that is refused or not checked does not hold up those products.
+pub fn check_unstarted_flows(
+    flows: &DevelopmentFlows,
+    run: &(impl Fn(&str, &[&OsStr]) -> ToolResult + Sync),
+) -> Vec<UnstartedFlow> {
+    concurrently(&flows.projects, |flow| {
+        let project = flow.id.as_str();
+        let (check, message) = match owner_report(run, "flow", &check_arguments(flow)) {
+            Ok(_) => (
+                FlowCheck::Passed,
+                format!("Flow project {project} is checked, not started."),
+            ),
+            Err(ReviewToolFailure::Refused) => (
+                FlowCheck::Refused,
+                format!(
+                    "Flow project {project} is not started, and flow refuses it. Run {} and correct what it reports.",
+                    check_command("flow", &flow.project)
+                ),
+            ),
+            Err(ReviewToolFailure::Unavailable) => (
+                FlowCheck::NotChecked,
+                format!(
+                    "Flow project {project} is not started and was not checked, because flow is not installed. {}",
+                    missing_tool_action("flow")
+                ),
+            ),
+            Err(ReviewToolFailure::Failed | ReviewToolFailure::Interrupted) => (
+                FlowCheck::NotChecked,
+                format!(
+                    "Flow project {project} is not started, and its check did not complete. Run {} to see why.",
+                    check_command("flow", &flow.project)
+                ),
+            ),
+        };
+        UnstartedFlow {
+            project: flow.id.clone(),
+            check,
+            message,
+        }
+    })
+}
+
+/// Check the Flow projects of a development plan and run their examples. The
+/// examples of a project that its tool refuses are not run.
+pub fn test_flows(
+    flows: &DevelopmentFlows,
+    run: &(impl Fn(&str, &[&OsStr]) -> ToolResult + Sync),
+) -> Result<Report, Report> {
+    let results = concurrently(&flows.projects, |flow| {
+        owner_report(run, "flow", &check_arguments(flow))
+            .map(|_| owner_report(run, "flow", &["test".as_ref(), flow.project.as_os_str()]))
+    });
+    let mut findings = Vec::new();
+    for (flow, result) in flows.projects.iter().zip(results) {
+        match result {
+            Ok(Ok(_)) => {}
+            Err(ReviewToolFailure::Interrupted) | Ok(Err(ReviewToolFailure::Interrupted)) => {
+                return Err(interrupted());
+            }
+            Ok(Err(ReviewToolFailure::Refused)) => {
+                findings.push(flows.inventory.diagnostic_at_value(
+                    Severity::Error,
+                    FLOW_TEST_FAILED,
+                    flow.source_pointer(),
+                    &format!(
+                        "The examples of Flow project {} do not pass.",
+                        flow.id.as_str()
+                    ),
+                    &format!(
+                        "Run flow test {} and correct what it reports.",
+                        shell_word(&flow.project.display().to_string())
+                    ),
+                ));
+            }
+            Err(failure) | Ok(Err(failure)) => {
+                findings.push(project_finding(&flows.inventory, flow, failure));
+            }
+        }
+    }
+    Ok(Report::new(findings))
+}
+
 /// Call `work` once for every item, a few at a time, and keep the order.
 fn concurrently<T: Sync, R: Send + Sync>(items: &[T], work: impl Fn(&T) -> R + Sync) -> Vec<R> {
     let next = AtomicUsize::new(0);
@@ -232,16 +338,12 @@ fn concurrently<T: Sync, R: Send + Sync>(items: &[T], work: impl Fn(&T) -> R + S
 
 fn check_arguments(product: &Product) -> Vec<&OsStr> {
     let project = product.project.as_os_str();
-    if product.product == "document-generation" {
-        vec![
-            "check".as_ref(),
-            "--format".as_ref(),
-            "json".as_ref(),
-            "--bundle".as_ref(),
-            project,
-        ]
-    } else {
-        vec!["check".as_ref(), project]
+    // These two tools take the report format after the command name.
+    let json = ["check", "--format", "json"].map(OsStr::new);
+    match product.product {
+        "discovery" => [&json[..], &[project]].concat(),
+        "document-generation" => [&json[..], &["--bundle".as_ref(), project]].concat(),
+        _ => vec!["check".as_ref(), project],
     }
 }
 
@@ -299,10 +401,10 @@ fn project_finding(
             Severity::Error,
             PROJECT_CHECK_FAILED,
             format!(
-                "{binary} did not complete the check of project {name} with a compatible report."
+                "{binary} did not complete the check of project {name}, or its report is not one that rstack reads."
             ),
             format!(
-                "Check that {binary} and rstack are from the same release, then run {command}."
+                "Run {command} to see why. If it completes, check that {binary} and rstack are from the same release."
             ),
         ),
     };
@@ -544,18 +646,6 @@ fn compare_profiles(
 /// identity facts.
 fn states_profiles(product: &str) -> bool {
     matches!(product, "breg" | "casework" | "notifications")
-}
-
-/// One word of a command that a person copies into a shell.
-fn shell_word(value: &str) -> String {
-    let literal = !value.is_empty()
-        && value.chars().all(|character| {
-            character.is_ascii_alphanumeric() || ['_', '.', '/', ':', '-'].contains(&character)
-        });
-    if literal {
-        return value.to_owned();
-    }
-    format!("'{}'", value.replace('\'', r"'\''"))
 }
 
 #[cfg(test)]
