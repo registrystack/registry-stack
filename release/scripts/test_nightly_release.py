@@ -48,6 +48,30 @@ os.replace(sys.argv[-2], sys.argv[-1])
 
 
 class NightlyTest(unittest.TestCase):
+    def test_product_names_change_together_without_rewriting_frozen_nightlies(self):
+        tag = f"v0.63.0-nightly.20261228.{SHA}"
+        old = nightly.frozen_roster(nightly.V2_10_ROSTER_PROFILE, tag)
+        self.assertEqual(old, nightly.validate_v2_roster(old, tag))
+        current = nightly.current_roster("0.63.0", tag)
+        self.assertEqual(current["images"], nightly.image_names("0.63.0"))
+        self.assertEqual(current["profile"], "registry-stack.nightly-roster.v2.11")
+        inventory = release_candidate._release_payload_inventory("0.63.0", nightly=True)
+        self.assertEqual(current["payloads"], sorted(
+            name.replace("v0.63.0", tag) for name, kind in inventory.items()
+            if kind in {"binary", "notice"}
+        ))
+        for legacy, name in (("scheduling", "booking"), ("messaging", "notifications"),
+                             ("registry-render", "registry-document-generation")):
+            for key in ("images", "installers"):
+                self.assertIn(name, current[key])
+                self.assertIn(legacy, old[key])
+                self.assertNotIn(legacy, current[key])
+                self.assertNotIn(name, old[key])
+            self.assertIn(f"{name}-install.sh", inventory)
+            self.assertNotIn(f"{legacy}-install.sh", inventory)
+        with self.assertRaises(nightly.NightlyError):
+            nightly.validate_v2_roster({**old, "images": current["images"]}, tag)
+
     def test_numbered_service_runtime_keeps_the_nightly_inventory_frozen(self):
         version = "0.61.0"
         tag = f"v{version}-nightly.20261220.{SHA}"

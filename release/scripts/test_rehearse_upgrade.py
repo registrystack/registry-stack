@@ -350,6 +350,16 @@ class TriggerTest(unittest.TestCase):
 
 
 class ProductSelectionTest(unittest.TestCase):
+    def test_upgrade_fetches_the_binary_names_of_each_side(self):
+        products = ["notifications", "booking"]
+        self.assertEqual(MODULE.product_binaries(products, (0, 62, 0)),
+                         ("messaging", "messagingctl", "scheduling", "schedulingctl"))
+        self.assertEqual(MODULE.product_binaries(products, (0, 63, 0)),
+                         ("notifications", "notificationsctl", "booking", "bookingctl"))
+        self.assertIn("messaging", MODULE.compact_binaries((0, 62, 0)))
+        self.assertIn("notifications", MODULE.compact_binaries((0, 63, 0)))
+        self.assertNotIn("messaging", MODULE.compact_binaries((0, 63, 0)))
+
     def test_every_product_joins_the_default_run_on_the_platform_that_publishes_it(self) -> None:
         self.assertEqual(MODULE.select_products(None, "linux-amd64", True), (list(MODULE.PRODUCTS), {}))
         products, omitted = MODULE.select_products(None, "macos-arm64", True)
