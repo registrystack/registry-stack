@@ -1,0 +1,21 @@
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/rstack/dev/dev.v1alpha1.schema.json
+apiVersion: id.registrystack.org/formats/rstack/dev/v1alpha1
+kind: RStackDev
+# Notifications alone. The issuer is a logical name: a run signs its test tokens
+# with a throwaway local key under it, and Notifications verifies them against the
+# run's static key set. Each person holds the access profile their client
+# appears in. The case-notices profile requires a service actor, so its token
+# carries registry_actor_kind.
+issuer: https://identity.starter.example.test
+audiences:
+  notifications: "urn:example:notifications"
+people:
+  case-system:
+    subject: case-system
+    client: case-system
+    roles: [case-notices]
+  operator:
+    subject: operator
+    client: operations-console
+    roles: [operations]
+journeyFile: dev-journeys.yaml
