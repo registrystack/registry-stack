@@ -1139,6 +1139,22 @@ for (const field of ['notifications', 'documentGeneration', 'oid4vci']) assert.o
 `,
   })
   assert.equal(browser.status, 0, browser.stdout + browser.stderr)
+  const browserTypes = join(appSource, 'browser.ts')
+  writeFileSync(browserTypes, `
+import { Client as Booking } from '@registrystack/client/products/booking'
+import { Client as Documents } from '@registrystack/client/products/documents'
+// @ts-expect-error Document Generation is server-only
+import { Client as Generation } from '@registrystack/client/products/document-generation'
+// @ts-expect-error Notifications is server-only
+import { Client as Notifications } from '@registrystack/client/products/notifications'
+// @ts-expect-error OID4VCI is server-only
+import { Client as Issuer } from '@registrystack/client/products/evidence-oid4vci'
+export { Booking, Documents }
+`)
+  const checkBrowser = spawnSync(process.execPath, [tsc, '--noEmit', '--strict', '--target', 'ES2023',
+    '--module', 'ESNext', '--moduleResolution', 'Bundler', '--customConditions', 'browser', browserTypes],
+  { encoding: 'utf8' })
+  assert.equal(checkBrowser.status, 0, checkBrowser.stdout + checkBrowser.stderr)
 
   const packOnly = join(dir, 'pack-only-adapter')
   mkdirSync(packOnly)
