@@ -382,6 +382,23 @@ impl FieldEncryptionService {
         }
     }
 
+    /// A random data key of its own, held only in memory. A schema test uses
+    /// one for its throwaway database, so it never needs the key of a registry.
+    /// The database gets no key row, and values sealed here cannot be read
+    /// once the service is dropped.
+    pub(crate) fn ephemeral(registry_id: String) -> Result<Self, FieldEncryptionError> {
+        let mut dek = Zeroizing::new([0_u8; 32]);
+        getrandom::fill(dek.as_mut_slice())
+            // new-code: allow(discarded-cause): the only cause is the random source of the system
+            .map_err(|_| FieldEncryptionError::DataKeyUnavailable)?;
+        Ok(Self::from_data_key(
+            registry_id,
+            1,
+            dek,
+            KeyProviderKind::LocalDatakeyFile,
+        ))
+    }
+
     /// Assemble key state from an already-resolved data key.
     pub(crate) fn from_data_key(
         registry_id: String,
