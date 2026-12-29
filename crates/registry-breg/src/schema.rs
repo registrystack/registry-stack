@@ -109,10 +109,6 @@ fn local_value_type_use_schemas(schema: &mut Value) {
                         serde_json::json!({"description":text,"$ref":"#/$defs/DisplayText"}),
                     );
                 }
-                properties.insert(
-                    "titleField".to_owned(),
-                    serde_json::json!({"type":"string"}),
-                );
                 if name == "ReferenceFieldSourceSchema" {
                     properties.insert("relationship".to_owned(), relationship_schema());
                 }
@@ -132,8 +128,7 @@ fn local_value_type_use_schemas(schema: &mut Value) {
             "required":{"type":"boolean","default":false},
             "classification":{"$ref":"#/$defs/Classification"},
             "label":{"$ref":"#/$defs/DisplayText"},
-            "description":{"$ref":"#/$defs/DisplayText"},
-            "titleField":{"type":"string"}
+            "description":{"$ref":"#/$defs/DisplayText"}
         }
     });
     if let Some(branches) = definitions
@@ -1203,9 +1198,8 @@ mod tests {
             }
             assert!(form["description"].is_string(), "{name} has no text");
             for (member, value) in form["properties"].as_object().expect("members") {
-                // `id` is explained by its type, `type` by the form, and nothing
-                // reads a field's `titleField`.
-                if !["id", "type", "titleField"].contains(&member.as_str()) {
+                // `id` is explained by its type, `type` by the form.
+                if !["id", "type"].contains(&member.as_str()) {
                     assert!(value["description"].is_string(), "{name}.{member}");
                 }
             }

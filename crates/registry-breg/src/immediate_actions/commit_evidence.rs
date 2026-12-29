@@ -27,7 +27,7 @@ pub(super) fn compile(
     if sources.len() > crate::action_evidence_contracts::MAX_EVIDENCE_CAPABILITIES
         || sources
             .iter()
-            .map(|item| item.when.as_ref().map_or(0, |expr| expr.leaf_count()))
+            .map(|item| item.when.leaf_count())
             .sum::<usize>()
             > usize::from(crate::plan::MAX_PLAN_FIELD_MUTATIONS)
         || serde_json::to_vec(sources).map_or(true, |bytes| {
@@ -185,31 +185,21 @@ pub(super) fn compile(
                 registry_platform_predicate::SubjectSpec::simple(ty),
             );
         }
-        let (when, when_output_types, when_input_ids) = if let Some(expr) = &source.when {
-            let when_path = format!("{path}.when");
-            match crate::predicate::check_evidence_when(
-                expr,
-                &output_types,
-                &action.inputs,
-                &when_path,
-                errors,
-            ) {
-                Some(checked) => (
-                    Some(checked.expr),
-                    checked.subject_types,
-                    checked.referenced_inputs,
-                ),
-                None => continue,
-            }
-        } else {
-            (None, BTreeMap::new(), BTreeSet::new())
+        let Some(when) = crate::predicate::check_evidence_when(
+            &source.when,
+            &output_types,
+            &action.inputs,
+            &format!("{path}.when"),
+            errors,
+        ) else {
+            continue;
         };
         compiled.push(CompiledCommitEvidence {
             capability,
             subjects,
-            when,
-            when_output_types,
-            when_input_ids,
+            when: Some(when.expr),
+            when_output_types: when.subject_types,
+            when_input_ids: when.referenced_inputs,
         });
     }
     compiled

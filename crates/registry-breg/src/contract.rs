@@ -481,6 +481,7 @@ pub struct DatasetSource {
     )]
     pub description: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "schema", schemars(skip))]
     pub title_field: Option<String>,
 }
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -514,6 +515,7 @@ pub struct ReviewAuthoritySource {
     )]
     pub description: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "schema", schemars(skip))]
     pub title_field: Option<String>,
 }
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -2523,6 +2525,7 @@ pub struct RegistryIdentitySource {
     #[cfg_attr(feature = "schema", schemars(!default))]
     pub canonical_base_iri: String,
     #[serde(default)]
+    #[cfg_attr(feature = "schema", schemars(skip))]
     pub title_field: Option<String>,
     /// The IANA time zone the registry answers "today" in, such as
     /// `Asia/Colombo`. Required when the project reads a date-interval
@@ -4126,9 +4129,8 @@ pub struct CommitEvidenceSource {
     )]
     pub subjects: BTreeMap<String, CommitEvidenceSubjectSource>,
     /// The test the answer must pass, using `output` to name what the provider returned.
-    /// Required: a check that tests nothing is refused.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub when: Option<registry_platform_predicate::PredicateExpr>,
+    /// A check that tests nothing is refused.
+    pub when: registry_platform_predicate::PredicateExpr,
     /// How old the provider's observation may be when the Action writes, from 1 to 300
     /// seconds. An older one is refused.
     #[serde(
@@ -4391,6 +4393,7 @@ pub struct ActionInputSource {
     )]
     pub description: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "schema", schemars(skip))]
     pub title_field: Option<String>,
 }
 
@@ -5384,6 +5387,7 @@ pub struct DerivedFieldSource {
     )]
     pub description: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "schema", schemars(skip))]
     pub title_field: Option<String>,
 }
 
@@ -5766,23 +5770,38 @@ enum RawFieldKind {
 }
 
 impl RawFieldKind {
+    /// Every field type, as written in `type`.
+    const NAMED: [(&'static str, Self); 13] = [
+        ("boolean", Self::Boolean),
+        ("string", Self::String),
+        ("text", Self::Text),
+        ("int64", Self::Int64),
+        ("decimal", Self::Decimal),
+        ("date", Self::Date),
+        ("timestamp", Self::Timestamp),
+        ("uuid", Self::Uuid),
+        ("vocabulary-code", Self::VocabularyCode),
+        ("reference", Self::Reference),
+        ("crs84-point", Self::Crs84Point),
+        ("crs84-polygon", Self::Crs84Polygon),
+        ("structured", Self::Structured),
+    ];
+
     fn from_name(name: &str) -> Option<Self> {
-        Some(match name {
-            "boolean" => Self::Boolean,
-            "string" => Self::String,
-            "text" => Self::Text,
-            "int64" => Self::Int64,
-            "decimal" => Self::Decimal,
-            "date" => Self::Date,
-            "timestamp" => Self::Timestamp,
-            "uuid" => Self::Uuid,
-            "vocabulary-code" => Self::VocabularyCode,
-            "reference" => Self::Reference,
-            "crs84-point" => Self::Crs84Point,
-            "crs84-polygon" => Self::Crs84Polygon,
-            "structured" => Self::Structured,
-            _ => return None,
-        })
+        let mut named = Self::NAMED.into_iter();
+        named
+            .find(|(known, _)| *known == name)
+            .map(|(_, kind)| kind)
+    }
+
+    /// The field types that take `option`.
+    fn names_that_allow(option: &str) -> String {
+        Self::NAMED
+            .into_iter()
+            .filter(|(_, kind)| kind.option_allowances().allows(option))
+            .map(|(name, _)| format!("`{name}`"))
+            .collect::<Vec<_>>()
+            .join(", ")
     }
 
     fn option_allowances(self) -> TypeOptionAllowances {
@@ -5996,9 +6015,8 @@ pub enum FieldTypeSource {
     VocabularyCode {
         /// The vocabulary, declared under `vocabularies`, that supplies the codes.
         vocabulary: String,
-        /// Accept only these codes. `bregctl check` does not compare them with the
-        /// vocabulary: after a misspelling here, BReg accepts the misspelt code and
-        /// refuses the right one. Omit to use the vocabulary's own codes.
+        /// Accept only these codes, each one a code of the vocabulary. Omit to accept
+        /// all codes of the vocabulary.
         #[serde(default)]
         values: Vec<String>,
     },
@@ -8981,6 +8999,21 @@ fn normalize_sealed_authoring_version(
     }
 }
 
+/// The shared reader refuses a YAML anchor and an alias in every format, with
+/// the same words. Row boundaries have their own way to be written once, so
+/// only there the advice goes on.
+fn name_shared_declarations(mut report: Report) -> Report {
+    for diagnostic in report.diagnostics_mut() {
+        let shared = matches!(diagnostic.code.as_str(), "yaml.anchor" | "yaml.alias");
+        if shared && diagnostic.path.split('/').any(|key| key == "rowBoundaries") {
+            diagnostic.suggested_action.push_str(
+                " To write row boundaries once, declare them under `rowBoundarySets` and write `rowBoundaries: {rowBoundarySet: <id>}` where they apply.",
+            );
+        }
+    }
+    report
+}
+
 fn read_with_value_types<T: DeserializeOwned>(
     file: &str,
     bytes: &[u8],
@@ -8991,7 +9024,8 @@ fn read_with_value_types<T: DeserializeOwned>(
     let mut hook = AuthoredExpressions;
     let (document, mut removed) = Reader::new(file)
         .with_hook(&mut hook)
-        .read_for_rewrite(bytes, &Expect::one(format))?;
+        .read_for_rewrite(bytes, &Expect::one(format))
+        .map_err(name_shared_declarations)?;
     let mut value = document.to_json_value();
     // Everything refused here. What it is about leaves `value` or gets a plain
     // stand-in, so the decode below reads the rest and reports it too.
@@ -9023,6 +9057,7 @@ fn read_with_value_types<T: DeserializeOwned>(
     } else {
         refuse_retired_statistics(&mut value, &document, &mut errors);
         refuse_retired_plan_type(&mut value, &document, &mut errors);
+        presentation::refuse_unused_title_fields(&mut value, &document, &mut errors);
     }
     refuse_field_options(&mut value, &document, &mut errors);
     // Declarations are read at their authored sites before they are copied
@@ -9222,7 +9257,10 @@ fn refuse_field_options(
                     &if kind == "int64" && matches!(option, "minimum" | "maximum") {
                         format!("Remove `{option}`. To limit the number, add a constraint with `type: int-range`, `field` and `minimum` or `maximum` to the Record type that stores it.")
                     } else {
-                        format!("Remove `{option}` or choose a field type that accepts it.")
+                        format!(
+                            "Remove `{option}` or choose a field type that accepts it: {}.",
+                            RawFieldKind::names_that_allow(option)
+                        )
                     },
                 ));
             }
@@ -9294,19 +9332,19 @@ pub fn parse_module_yaml(bytes: &[u8]) -> Result<RegistryModule, CompileFailure>
         .map_err(|report| compile_failure_from_report("module", &report))
 }
 
+/// Read a project from a package whose integrity the caller has verified. It accepts
+/// what an earlier release sealed, and says whether it translated an old form.
 #[cfg(feature = "runtime")]
-pub(crate) fn parse_sealed_project_yaml(
-    bytes: &[u8],
-) -> Result<(RegistryProject, bool), CompileFailure> {
+pub fn parse_sealed_project_yaml(bytes: &[u8]) -> Result<(RegistryProject, bool), CompileFailure> {
     read_project(PROJECT_FILE, bytes, true, None)
         .map(|(decoded, translated)| (decoded.value, translated))
         .map_err(|report| compile_failure_from_report("project", &report))
 }
 
+/// Read a module from a package whose integrity the caller has verified. It accepts
+/// what an earlier release sealed, and says whether it translated an old form.
 #[cfg(feature = "runtime")]
-pub(crate) fn parse_sealed_module_yaml(
-    bytes: &[u8],
-) -> Result<(RegistryModule, bool), CompileFailure> {
+pub fn parse_sealed_module_yaml(bytes: &[u8]) -> Result<(RegistryModule, bool), CompileFailure> {
     read_module(MODULE_FILE, bytes, true, None)
         .map(|(decoded, translated)| (decoded.value, translated))
         .map_err(|report| compile_failure_from_report("module", &report))

@@ -6869,11 +6869,11 @@
       "description": "Base Registry Engine project authoring JSON Schema.",
       "source": {
         "path": "crates/registry-breg/src/schema.rs",
-        "sha256": "b6b03992bd3c3c42784bbf2edf56beb581d6fb6334f8b9ec6227cc642a4bd898"
+        "sha256": "dc45e0970f35ca1e329ca6ce56760fdff38327daf2125efcbf072eb5f80f1f9a"
       },
       "artifact": {
         "path": "products/breg/generated/authoring/registry-module.schema.json",
-        "sha256": "5de49dd68ba7e72a02af58c64f030d728e0650b69fe5692b86ee9c2e8209cc05",
+        "sha256": "999b2edc316bb67323a2633022a978fc8bcaf4770dc7ceffb8f9b2498202461a",
         "mediaType": "application/schema+json"
       }
     },
@@ -6887,11 +6887,11 @@
       "description": "Base Registry Engine project authoring JSON Schema.",
       "source": {
         "path": "crates/registry-breg/src/schema.rs",
-        "sha256": "b6b03992bd3c3c42784bbf2edf56beb581d6fb6334f8b9ec6227cc642a4bd898"
+        "sha256": "dc45e0970f35ca1e329ca6ce56760fdff38327daf2125efcbf072eb5f80f1f9a"
       },
       "artifact": {
         "path": "products/breg/generated/authoring/registry-project.schema.json",
-        "sha256": "cf7eba75e067c4fc63fc9d5ea776bf44a5345be8e4b23ce85f650137961b7705",
+        "sha256": "e01f7be18dd4036c224041bf5e0ab8b0d763257a8d28d567cb5c6fad70079800",
         "mediaType": "application/schema+json"
       }
     },
@@ -6977,7 +6977,7 @@
       "description": "Base Registry Engine runtime configuration JSON Schema.",
       "source": {
         "path": "crates/registry-breg/src/schema.rs",
-        "sha256": "b6b03992bd3c3c42784bbf2edf56beb581d6fb6334f8b9ec6227cc642a4bd898"
+        "sha256": "dc45e0970f35ca1e329ca6ce56760fdff38327daf2125efcbf072eb5f80f1f9a"
       },
       "artifact": {
         "path": "products/breg/generated/runtime/runtime.schema.json",

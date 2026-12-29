@@ -2016,6 +2016,7 @@ fn registry_source() -> String {
 	          "apiVersion":"id.registrystack.org/formats/breg/project/v1",
 	          "kind":"BRegProject",
 	          "project":{"id":"read-registry","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://authoring.example.test"},
+          "vocabularies":{"jurisdiction":{"values":["zone-a","zone-b"]}},
           "recordTypes":{"widget": {
             "primaryDataset":"test-dataset",
             "route":"widgets",

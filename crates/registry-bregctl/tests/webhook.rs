@@ -59,6 +59,9 @@ project:
   canonicalBaseIri: https://hook-sample.example.test
 datasets:
   test-dataset: {}
+vocabularies:
+  record-status:
+    values: [ready, closed]
 recordTypes:
   record:
     primaryDataset: test-dataset

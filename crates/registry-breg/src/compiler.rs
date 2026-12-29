@@ -4,7 +4,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use registry_platform_canonical_json::canonicalize_json;
 use registry_platform_hooks::HOOK_HANDLER_ABI_V1;
-use registry_platform_yaml::{duplicate_display_text_pairs, lookalike_local_id_pairs, DisplayText};
+use registry_platform_yaml::{
+    duplicate_display_text_pairs, lookalike_local_id_pairs, DisplayText, LocalId,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -253,7 +255,7 @@ pub fn compile_project_with_assets(
     assets: &[ModuleAssetSource],
     profile: CompileProfile,
 ) -> Result<CompiledRegistry, CompileFailure> {
-    compile_with_source_rules(project, modules, assets, profile, SourceRules::Current)
+    compile_with_source_rules(project, modules, assets, profile, SourceRules::Authored)
 }
 
 /// Reconstruct the schema of a verified predecessor for migration rehearsal.
@@ -274,11 +276,45 @@ pub(crate) fn compile_verified_predecessor_for_rehearsal(
     )
 }
 
+/// Compile the sources of a sealed package. It passes the rules of this release
+/// except the newer ones on settings that never work: an author can still
+/// correct one, and a sealed package does what it did before.
+#[cfg(feature = "runtime")]
+pub(crate) fn compile_sealed_package(
+    project: &RegistryProject,
+    modules: &[RegistryModule],
+    assets: &[ModuleAssetSource],
+) -> Result<CompiledRegistry, CompileFailure> {
+    compile_with_source_rules(
+        project,
+        modules,
+        assets,
+        CompileProfile::Production,
+        SourceRules::SealedPackage,
+    )
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum SourceRules {
-    Current,
+    Authored,
+    #[cfg(feature = "runtime")]
+    SealedPackage,
     #[cfg(all(feature = "tooling", feature = "runtime"))]
     VerifiedPredecessor,
+}
+
+impl SourceRules {
+    /// Whether the sources must serve on this release. A predecessor is only
+    /// read.
+    fn serves(self) -> bool {
+        match self {
+            Self::Authored => true,
+            #[cfg(feature = "runtime")]
+            Self::SealedPackage => true,
+            #[cfg(all(feature = "tooling", feature = "runtime"))]
+            Self::VerifiedPredecessor => false,
+        }
+    }
 }
 
 fn compile_with_source_rules(
@@ -381,7 +417,22 @@ fn compile_with_source_rules(
         crate::access::validate_mandate_access(project, &sources, &mut diagnostics);
     expand_project_access(project, &mut sources, &mut diagnostics);
     resolve_readable_fields(&mut sources, &mut diagnostics);
-    resolve_vocabularies(project, &mut sources, &mut action_sources, &mut diagnostics);
+    resolve_vocabularies(
+        project,
+        &mut sources,
+        &mut action_sources,
+        source_rules,
+        &mut diagnostics,
+    );
+    if source_rules == SourceRules::Authored {
+        validate_title_fields(
+            project,
+            &sources,
+            &origins.entities,
+            &action_sources,
+            &mut diagnostics,
+        );
+    }
     validate_entities(
         &project.project.id,
         &sources,
@@ -392,11 +443,7 @@ fn compile_with_source_rules(
         &mut diagnostics,
     );
     crate::access::validate_access_requirements(&sources, &mut diagnostics);
-    crate::access::validate_reference_targets(
-        &sources,
-        source_rules == SourceRules::Current,
-        &mut diagnostics,
-    );
+    crate::access::validate_reference_targets(&sources, source_rules.serves(), &mut diagnostics);
     crate::membership::validate(
         project,
         &action_sources,
@@ -458,7 +505,9 @@ fn compile_with_source_rules(
     })?;
     findings.extend(statistics::disclosure_findings(project));
     let minimum_count_floor = match source_rules {
-        SourceRules::Current => statistics::AUTHORED_MINIMUM_COUNT_FLOOR,
+        SourceRules::Authored => statistics::AUTHORED_MINIMUM_COUNT_FLOOR,
+        #[cfg(feature = "runtime")]
+        SourceRules::SealedPackage => statistics::AUTHORED_MINIMUM_COUNT_FLOOR,
         #[cfg(all(feature = "tooling", feature = "runtime"))]
         SourceRules::VerifiedPredecessor => statistics::SEALED_MINIMUM_COUNT_FLOOR,
     };
@@ -507,7 +556,7 @@ fn compile_with_source_rules(
         project,
         &timer_actions,
         &hook_profiles,
-        source_rules == SourceRules::Current,
+        source_rules.serves(),
     )
     .map_err(|errors| {
         stopped_compile_failure(
@@ -545,6 +594,7 @@ fn compile_with_source_rules(
         &entities,
         &action_inventory,
     ));
+    findings.extend(unusable_tombstone_grant_findings(&entities));
     findings.extend(statistics::mutable_dimension_findings(
         &statistical_datasets,
         &entities,
@@ -722,7 +772,7 @@ fn compile_with_source_rules(
         findings,
         revision,
     );
-    if source_rules == SourceRules::Current {
+    if source_rules.serves() {
         if let Some(conflict) = crate::authority::claim_conflict(&registry) {
             return Err(CompileFailure::from_errors(vec![Diagnostic::error(
                 "breg.access.claim-shape-conflict",
@@ -4377,7 +4427,7 @@ fn validate_hook_proposal_authorities<'a>(
                 continue;
             };
             let Some(&profile_id) = profiles.get(principal) else {
-                if source_rules == SourceRules::Current {
+                if source_rules.serves() {
                     let hook_path = hook_paths
                         .get(&(entity.id.clone(), hook.id.clone()))
                         .cloned()
@@ -4712,10 +4762,133 @@ fn consent_ceiling_refusal(path: String) -> Diagnostic {
     )
 }
 
+fn validate_title_fields(
+    project: &RegistryProject,
+    records: &BTreeMap<String, EntitySource>,
+    record_origins: &EntityOriginMap,
+    actions: &BTreeMap<String, CollectedActionSource>,
+    errors: &mut Vec<Diagnostic>,
+) {
+    // The project's own Record types are held to this rule before extensions.
+    // One of a module can also take its title from a field an extension adds,
+    // or from a derived field.
+    for record in records
+        .values()
+        .filter(|record| record_origins.get(&record.id).is_some_and(Option::is_some))
+    {
+        let derived = record.derived.iter().flat_map(|relation| &relation.fields);
+        if names_no_text_field(record)
+            && !derived
+                .filter(|field| is_text(&field.field_type))
+                .any(|field| Some(&field.id) == record.title_field.as_ref())
+        {
+            errors.push(record_title_field_invalid(format!(
+                "recordTypes[id={}].titleField",
+                record.id
+            )));
+        }
+    }
+    for action in actions.values().map(|action| &action.source) {
+        if action
+            .title_field
+            .as_ref()
+            .is_some_and(|title| action.inputs.iter().all(|input| &input.id != title))
+        {
+            errors.push(Diagnostic::error(
+                "breg.action.title-field-invalid",
+                format!("actions[id={}].titleField", action.id),
+                "titleField must name a declared input of this Action",
+            ));
+        }
+    }
+    for record in &project.external_record_types {
+        if record
+            .title_field
+            .as_ref()
+            .is_some_and(|title| record.fields.iter().all(|field| field.id.as_str() != title))
+        {
+            errors.push(Diagnostic::error(
+                "breg.external-view.title-field-invalid",
+                format!("externalRecordTypes[id={}].titleField", record.id.as_str()),
+                "titleField must name a declared field of this external Record type",
+            ));
+        }
+    }
+}
+
+fn names_no_text_field(record: &EntitySource) -> bool {
+    record.title_field.as_ref().is_some_and(|id| {
+        !record
+            .fields
+            .iter()
+            .any(|field| &field.id == id && is_text(&field.field_type))
+    })
+}
+
+fn is_text(field_type: &FieldTypeSource) -> bool {
+    matches!(
+        field_type,
+        FieldTypeSource::String { .. } | FieldTypeSource::Text { .. }
+    )
+}
+
+fn record_title_field_invalid(path: String) -> Diagnostic {
+    Diagnostic::error(
+        "breg.record-type.title-field-invalid",
+        path,
+        "titleField must name a declared string or text field",
+    )
+}
+
+/// Why `values` cannot be the codes of a field bound to a vocabulary.
+enum VocabularyProblem {
+    Unknown,
+    UnknownCodes(String),
+}
+
+/// Fills empty `values` with every code of `vocabulary`, and holds the codes
+/// an author listed to it. A sealed package keeps the codes it was sealed with.
+fn resolve_vocabulary_codes(
+    vocabulary: &str,
+    values: &mut Vec<String>,
+    vocabularies: &BTreeMap<String, Vec<String>>,
+    source_rules: SourceRules,
+) -> Result<(), VocabularyProblem> {
+    if !values.is_empty() && source_rules != SourceRules::Authored {
+        return Ok(());
+    }
+    let declared = vocabularies
+        .get(vocabulary)
+        .ok_or(VocabularyProblem::Unknown)?;
+    if values.is_empty() {
+        values.clone_from(declared);
+        return Ok(());
+    }
+    let known = declared.iter().collect::<BTreeSet<_>>();
+    // Only a code that is an identifier is repeated from the file.
+    let unknown = values
+        .iter()
+        .enumerate()
+        .filter(|(_, value)| !known.contains(value))
+        .map(|(index, value)| match LocalId::new(value.as_str()) {
+            Ok(_) => format!("`{value}`"),
+            Err(_not_an_identifier) => format!("number {} in the list", index + 1),
+        })
+        .collect::<Vec<_>>();
+    if unknown.is_empty() {
+        return Ok(());
+    }
+    Err(VocabularyProblem::UnknownCodes(format!(
+        "vocabulary `{vocabulary}` has no code {}; correct the code, or add it to the vocabulary",
+        unknown.join(", ")
+    )))
+}
+
 fn resolve_vocabularies(
     project: &RegistryProject,
     entities: &mut BTreeMap<String, EntitySource>,
     actions: &mut BTreeMap<String, CollectedActionSource>,
+    source_rules: SourceRules,
     errors: &mut Vec<Diagnostic>,
 ) -> BTreeMap<String, Vec<String>> {
     let mut vocabularies = BTreeMap::new();
@@ -4766,22 +4939,31 @@ fn resolve_vocabularies(
                         "recordTypes[].fields[].values",
                         "a field bound to a synthesized consent vocabulary takes its values from the compiler",
                     ));
-                }
-                if values.is_empty() {
-                    if let Some(resolved) = vocabularies.get(vocabulary) {
-                        *values = resolved.clone();
-                    } else if vocabulary == crate::consent::SCOPES_VOCABULARY {
-                        errors.push(Diagnostic::error(
-                            "breg.consent.require-unused",
-                            "recordTypes[].fields[].vocabulary",
-                            &unused_consent,
-                        ));
-                    } else {
-                        errors.push(Diagnostic::error(
+                } else {
+                    match resolve_vocabulary_codes(vocabulary, values, &vocabularies, source_rules)
+                    {
+                        Ok(()) => {}
+                        Err(VocabularyProblem::Unknown)
+                            if vocabulary == crate::consent::SCOPES_VOCABULARY =>
+                        {
+                            errors.push(Diagnostic::error(
+                                "breg.consent.require-unused",
+                                "recordTypes[].fields[].vocabulary",
+                                &unused_consent,
+                            ));
+                        }
+                        Err(VocabularyProblem::Unknown) => errors.push(Diagnostic::error(
                             "breg.field.vocabulary-unknown",
                             "recordTypes[].fields[].vocabulary",
                             "a field refers to an unknown vocabulary",
-                        ));
+                        )),
+                        Err(VocabularyProblem::UnknownCodes(message)) => {
+                            errors.push(Diagnostic::error(
+                                "breg.field.vocabulary-value-unknown",
+                                "recordTypes[].fields[].values",
+                                &message,
+                            ));
+                        }
                     }
                 }
             }
@@ -4804,20 +4986,24 @@ fn resolve_vocabularies(
                 else {
                     continue;
                 };
-                if !values.is_empty() {
-                    continue;
-                }
-                if let Some(resolved) = vocabularies.get(vocabulary) {
-                    *values = resolved.clone();
-                } else {
-                    errors.push(Diagnostic::error(
+                let path = format!(
+                    "recordTypes[id={}].derived[id={}].fields[id={}]",
+                    entity.id, relation.id, field.id
+                );
+                match resolve_vocabulary_codes(vocabulary, values, &vocabularies, source_rules) {
+                    Ok(()) => {}
+                    Err(VocabularyProblem::Unknown) => errors.push(Diagnostic::error(
                         "breg.field.vocabulary-unknown",
-                        format!(
-                            "recordTypes[id={}].derived[id={}].fields[id={}].vocabulary",
-                            entity.id, relation.id, field.id
-                        ),
+                        format!("{path}.vocabulary"),
                         "a derived field refers to an unknown vocabulary",
-                    ));
+                    )),
+                    Err(VocabularyProblem::UnknownCodes(message)) => {
+                        errors.push(Diagnostic::error(
+                            "breg.field.vocabulary-value-unknown",
+                            format!("{path}.values"),
+                            &message,
+                        ));
+                    }
                 }
             }
         }
@@ -4826,20 +5012,27 @@ fn resolve_vocabularies(
         for input in &mut action.source.inputs {
             let diagnostics_start = errors.len();
             if let FieldTypeSource::VocabularyCode { vocabulary, values } = &mut input.field_type {
-                if values.is_empty() {
-                    if let Some(resolved) = vocabularies.get(vocabulary) {
-                        *values = resolved.clone();
-                    } else if vocabulary == crate::consent::SCOPES_VOCABULARY {
+                match resolve_vocabulary_codes(vocabulary, values, &vocabularies, source_rules) {
+                    Ok(()) => {}
+                    Err(VocabularyProblem::Unknown)
+                        if vocabulary == crate::consent::SCOPES_VOCABULARY =>
+                    {
                         errors.push(Diagnostic::error(
                             "breg.consent.require-unused",
                             "actions[].inputs[].vocabulary",
                             &unused_consent,
                         ));
-                    } else {
+                    }
+                    Err(VocabularyProblem::Unknown) => errors.push(Diagnostic::error(
+                        "breg.action.input-vocabulary-unknown",
+                        "actions[].inputs[].vocabulary",
+                        "an action input refers to an unknown vocabulary",
+                    )),
+                    Err(VocabularyProblem::UnknownCodes(message)) => {
                         errors.push(Diagnostic::error(
-                            "breg.action.input-vocabulary-unknown",
-                            "actions[].inputs[].vocabulary",
-                            "an action input refers to an unknown vocabulary",
+                            "breg.action.input-vocabulary-value-unknown",
+                            "actions[].inputs[].values",
+                            &message,
                         ));
                     }
                 }
@@ -5846,8 +6039,7 @@ fn validate_logical_names(
             .unwrap_or_else(|| default_api_name(field.0));
         if !valid_api_name(&api_name)
             || reserved_logical_name(&api_name)
-            || (source_rules == SourceRules::Current
-                && crate::record_profile::reserved_domain_member(&api_name))
+            || (source_rules.serves() && crate::record_profile::reserved_domain_member(&api_name))
         {
             errors.push(Diagnostic::error(
                 "breg.field.api-name-invalid",
@@ -6784,7 +6976,7 @@ fn validate_profiles(
                 "bulk data export requires an authenticated list profile with a readable projection",
             ));
         }
-        if source_rules == SourceRules::Current
+        if source_rules.serves()
             && access.revision_access
             && !access.operations.contains(&Operation::Revisions)
         {
@@ -7185,6 +7377,33 @@ fn selects_one_record(entity: &EntitySource, fields: &[String], fixed: &[Value])
                         FieldGenerationSource::Random { .. } => true,
                     }))
     })
+}
+
+/// A Proposal cannot tombstone a Record, so a policy that asks for one leaves a
+/// `tombstone` grant without a request it could allow.
+fn unusable_tombstone_grant_findings(
+    entities: &BTreeMap<String, CompiledEntity>,
+) -> Vec<Diagnostic> {
+    let mut findings = Vec::new();
+    for entity in entities.values().filter(|entity| {
+        entity
+            .change_control
+            .as_ref()
+            .is_some_and(|control| control.required_for.contains(&Operation::Tombstone))
+    }) {
+        for (id, _) in entity
+            .access_profiles
+            .iter()
+            .filter(|(_, profile)| profile.operations.contains(&Operation::Tombstone))
+        {
+            findings.push(Diagnostic::finding(
+                "breg.access.tombstone-grant-unusable",
+                format!("recordTypes[id={}].mutationPolicy.tombstone", entity.id),
+                &format!("access profile `{id}` grants tombstone, but `mutationPolicy.tombstone: proposal-required` refuses every direct tombstone and a Proposal cannot tombstone a Record, so nobody can; remove `tombstone` from the grant, or from `mutationPolicy` to allow it"),
+            ));
+        }
+    }
+    findings
 }
 
 fn stored_field_fillability_findings(
@@ -10875,6 +11094,92 @@ mod polygon_compiler_tests {
     }
 }
 
+#[cfg(all(test, feature = "tooling", feature = "runtime"))]
+mod predecessor_setting_tests {
+    use super::*;
+    use crate::contract::{parse_project_json, parse_sealed_project_yaml};
+    use crate::diagnostics::DiagnosticSeverity;
+
+    /// A package keeps settings an authored project is refused for, so it can
+    /// still be the starting point of a migration.
+    #[test]
+    fn a_sealed_package_keeps_settings_without_effect() {
+        let mut source = serde_json::json!({
+            "apiVersion":"id.registrystack.org/formats/breg/project/v1",
+            "kind":"BRegProject",
+            "project":{"id":"kept-settings","version":"1","defaultLanguage":"en",
+                "canonicalBaseIri":"https://kept.example.test","titleField":"absent"},
+            "package":{"sourceRevision":"fixture-revision"},
+            "datasets":{"test-dataset": {"titleField":"absent"}},
+            "vocabularies":{"standing":{"values":["active","closed"]}},
+            "externalRecordTypes":{"subject":{"authority":"urn:example:source",
+                "identifierScheme":"urn:example:key","titleField":"absent",
+                "fields":[{"id":"label","type":"string","classification":"internal"}]}},
+            "recordTypes":{"entry":{"primaryDataset":"test-dataset","route":"entries",
+                "mutationMode":"mutable","fields":[
+                    {"id":"standing","type":"vocabulary-code","vocabulary":"standing",
+                     "values":["clsoed"],"classification":"internal","titleField":"absent"},
+                    {"id":"other","type":"vocabulary-code","vocabulary":"standign",
+                     "values":["active"],"classification":"internal"}]}},
+            "actions":{"add-entry":{"titleField":"absent","execution":{"mode":"immediate"},
+                "inputs":[{"id":"standing","type":"vocabulary-code","vocabulary":"standing",
+                    "values":["clsoed"],"required":true,"classification":"internal"}],
+                "plan":{"type":"fixed","effects":[{"id":"entry",
+                    "target":{"recordType":"entry"},"operation":"create",
+                    "set":{"standing":{"fromInput":"standing"}}}]}}},
+            "accessProfiles":{"editor":{"default":true,"principalClaim":"registry_principal",
+                "requiredScopes":["entries:write"],"permissions":{"actions":[
+                    {"action":"add-entry","operations":["invoke"],"results":["entry"],
+                     "targets":[{"recordType":"entry","rowBoundaries":"unrestricted"}]}]}}}
+        });
+        let bytes = serde_json::to_vec(&source).expect("the source serializes");
+        let codes = |failure: CompileFailure| {
+            failure
+                .diagnostics()
+                .iter()
+                .filter(|diagnostic| diagnostic.severity == DiagnosticSeverity::Error)
+                .map(|diagnostic| diagnostic.code.clone())
+                .collect::<BTreeSet<_>>()
+        };
+
+        let (sealed, _) = parse_sealed_project_yaml(&bytes).expect("a sealed project reads");
+        compile_verified_predecessor_for_rehearsal(&sealed, &[], &[])
+            .expect("a verified predecessor compiles");
+        compile_sealed_package(&sealed, &[], &[]).expect("a sealed package compiles");
+
+        assert_eq!(
+            codes(parse_project_json(&bytes).expect_err("an authored project is refused")),
+            BTreeSet::from(["breg.title-field.unused".to_owned()])
+        );
+        for unused in [
+            "/project",
+            "/datasets/test-dataset",
+            "/recordTypes/entry/fields/0",
+        ] {
+            let element = source.pointer_mut(unused).expect("the element exists");
+            element.as_object_mut().unwrap().remove("titleField");
+        }
+        let authored = parse_project_json(&serde_json::to_vec(&source).unwrap())
+            .expect("only the compiler refuses the rest");
+        assert_eq!(
+            codes(
+                compile_project(&authored, &[], CompileProfile::Authoring)
+                    .expect_err("an authored project is refused")
+            ),
+            BTreeSet::from(
+                [
+                    "breg.action.input-vocabulary-value-unknown",
+                    "breg.action.title-field-invalid",
+                    "breg.external-view.title-field-invalid",
+                    "breg.field.vocabulary-unknown",
+                    "breg.field.vocabulary-value-unknown",
+                ]
+                .map(str::to_owned)
+            )
+        );
+    }
+}
+
 fn normalized_constraint(constraint: &ConstraintSource) -> ConstraintSource {
     let mut normalized = constraint.clone();
     if let ConstraintSource::Unique {
@@ -11184,19 +11489,9 @@ fn validate_native_definitions(project: &RegistryProject, errors: &mut Vec<Diagn
                 "Record type API names must be unique upper camel case names",
             ));
         }
-        if record.title_field.as_ref().is_some_and(|id| {
-            !record.fields.iter().any(|field| {
-                &field.id == id
-                    && matches!(
-                        field.field_type,
-                        FieldTypeSource::String { .. } | FieldTypeSource::Text { .. }
-                    )
-            })
-        }) {
-            errors.push(Diagnostic::error(
-                "breg.record-type.title-field-invalid",
-                "recordTypes[].titleField",
-                "titleField must name a declared string or text field",
+        if names_no_text_field(record) {
+            errors.push(record_title_field_invalid(
+                "recordTypes[].titleField".to_owned(),
             ));
         }
         let mut relationships = BTreeSet::new();

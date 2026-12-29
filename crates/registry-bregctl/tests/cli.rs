@@ -14517,6 +14517,32 @@ fn a_project_check_holds_each_scenario_step_to_the_project() {
     );
 }
 
+/// `captureResults` names no Record type, so the check takes it from the effect
+/// of the Action.
+#[test]
+fn a_project_check_compares_a_captured_result_with_the_step_that_reads_it() {
+    let scratch = TestProject::asset_fixture();
+    let project = edited_facility_starter(
+        &scratch,
+        &[(
+            "examples/scenarios.json",
+            "\"record\": \"facility\"",
+            "\"record\": \"assignment\"",
+        )],
+    );
+    let output = bregctl(&["--format", "json", "check", path(&project)]);
+    assert_eq!(output.status.code(), Some(1));
+    let report = json_stdout(&output);
+    assert_eq!(
+        unaccepted(&report),
+        [(
+            "breg.examples.capture-mismatch",
+            "/scenarios/0/steps/2/record"
+        )],
+        "{report}"
+    );
+}
+
 fn not_granted(report: &Value) -> Vec<(&str, &str)> {
     codes_and_paths_where(report, |diagnostic| {
         diagnostic["code"] == "breg.examples.step-not-granted"

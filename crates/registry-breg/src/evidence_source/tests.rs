@@ -746,6 +746,7 @@ fn scalar_documents_preserve_int64_and_nullable_vocabulary_bounds() {
     assert!(scalar_schema(&FieldTypeSource::Text { max_length: 65_537 }).is_err());
     let mut original = project();
     original["recordTypes"]["record"]["fields"][2] = json!({"id":"status","type":"vocabulary-code","vocabulary":"status","values":["active","retired"],"classification":"internal"});
+    original["vocabularies"] = json!({"status": {"values": ["active", "retired"]}});
     let export = export_evidence_source(&compiled(&original, SQL), &options()).unwrap();
     let response = yaml(
         &export,
@@ -1598,6 +1599,7 @@ fn refuses_an_export_whose_schema_evidence_would_not_read() {
     let mut ids = Vec::new();
     for index in 0..16 {
         let id = format!("kind-{index}");
+        project["vocabularies"][&id] = json!({"values": codes});
         project["recordTypes"]["record"]["fields"]
             .as_array_mut()
             .unwrap()

@@ -1919,6 +1919,9 @@ fn refused_record_capture(
     )
 }
 
+/// The sample tests stay behind when an author replaces the sample project.
+const REWRITE_THE_SAMPLE: &str = "If this comes from the sample `bregctl init` wrote, rewrite the sample for your own Record types and Actions: `tests/journeys.yaml`, `dev-journeys.yaml` and `examples/`.";
+
 fn unknown_record_type(registry: &CompiledRegistry) -> FixtureError {
     refuse(
         "breg.journeys.record-type-unknown",
@@ -1927,7 +1930,7 @@ fn unknown_record_type(registry: &CompiledRegistry) -> FixtureError {
             "the project declares no Record type with this id; it declares: {}",
             names(registry.entities().keys())
         ),
-        "Name one of the declared Record types in `recordType`.",
+        format!("Name one of the declared Record types in `recordType`. {REWRITE_THE_SAMPLE}"),
     )
 }
 
@@ -1939,7 +1942,7 @@ fn unknown_action(registry: &CompiledRegistry) -> FixtureError {
             "the project declares no Action with this id; it declares: {}",
             names(registry.actions().actions.iter().map(|action| &action.id))
         ),
-        "Name one of the declared Actions in `action`.",
+        format!("Name one of the declared Actions in `action`. {REWRITE_THE_SAMPLE}"),
     )
 }
 
