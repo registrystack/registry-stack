@@ -551,6 +551,9 @@
   a derived one. It tells an AI coding tool how to find the documentation of the
   installed version. `check`, `package` and the registry revision do not read
   it, so you can edit or delete it. A project you already have gets no file.
+- `bregctl init` says how to add the new project to a service when a
+  `service.yaml` already exists in the parent directory or in the directory
+  given.
 
 ## 0.62.0
 

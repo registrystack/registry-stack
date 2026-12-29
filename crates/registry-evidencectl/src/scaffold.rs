@@ -14,6 +14,8 @@ use std::{
 use anyhow::{bail, Context as _, Result};
 use clap::{ArgGroup, Args, ValueEnum};
 
+use registry_platform_config::starter::{StarterProduct, AGENT_RULES_FILE};
+
 use crate::{authored, keygen, suggest, tooling_editor, OutputFormat};
 use serde_json::json;
 
@@ -233,6 +235,17 @@ fn create(
         write_normalized_starter(staged_root, source)?;
     }
 
+    if report.is_some()
+        && !fs::exists(staged_root.join(AGENT_RULES_FILE))
+            .context("inspecting the starter files")?
+    {
+        write_new_file(
+            &staged_root.join(AGENT_RULES_FILE),
+            STARTER.agent_rules().as_bytes(),
+            0o644,
+        )?;
+    }
+
     keygen::generate_scaffold_key_material(
         &staged_root.join(registry_evidence_authoring::layout::SECRETS_DIRECTORY),
     )
@@ -252,17 +265,21 @@ fn create(
     let Some(command) = report else {
         return Ok(ExitCode::SUCCESS);
     };
+    let existing_service = STARTER.join_parent_service(&args.directory);
     if format == OutputFormat::Json {
-        crate::report::print(&crate::report::success(
-            command,
-            "created",
-            serde_json::json!({
-                "project": args.directory,
-                "profile": "local",
-                "proofBoundary": "project scaffold only; no authoring or deployment validation was performed"
-            }),
-        ))?;
+        let mut created = serde_json::json!({
+            "project": args.directory,
+            "profile": "local",
+            "proofBoundary": "project scaffold only; no authoring or deployment validation was performed"
+        });
+        if let Some(note) = existing_service {
+            created["existingService"] = serde_json::json!(note);
+        }
+        crate::report::print(&crate::report::success(command, "created", created))?;
         return Ok(ExitCode::SUCCESS);
+    }
+    if let Some(note) = existing_service {
+        println!("{note}.");
     }
     let Some(source) = source else {
         println!(
@@ -383,6 +400,15 @@ impl AuthoringSource<'_> {
         }
     }
 }
+
+pub(crate) const STARTER: StarterProduct = StarterProduct {
+    tool: "evidencectl",
+    name: "Registry Evidence",
+    manifest: "evidence.yaml",
+    page: "reference/evidence-configuration.md",
+    check: "evidencectl check .",
+    entry: "evidence: {projects: {PROJECT: {path: DIRECTORY}}}",
+};
 
 fn validate_new_destination(path: &Path) -> anyhow::Result<()> {
     match fs::symlink_metadata(path) {

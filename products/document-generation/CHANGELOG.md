@@ -97,6 +97,12 @@
   A missing `path` or `retentionDays` is reported at `/audit`, with its line. A
   `rotateBytes` out of range, or a file name that cannot be used, is reported at
   that member instead of `/audit`. The codes stay the same.
+- `registry-document-generation init` writes an `AGENTS.md` that leads an AI
+  coding tool to the documentation of the installed version. You can edit or
+  delete it, and `package` leaves it out. When a `service.yaml` already exists in the parent directory or
+  in the directory given, `init` says how to add the new project to that
+  service. Before, `init` in a directory with a `service.yaml` wrote most of
+  its files and then refused.
 
 ## 0.61.0
 

@@ -9,6 +9,7 @@ use registry_casework_core::{
     ReviewContextProviderPolicy,
 };
 use registry_platform_canonical_json::canonicalize_json;
+use registry_platform_config::starter::{StarterProduct, AGENT_RULES_FILE};
 use registry_platform_config::{
     package::file_destination_available, plan_package, write_package, DeclaredPosture,
     DevelopmentWitness, LoadedRuntimeConfig, Posture, PostureReport, SecretResolver,
@@ -29,7 +30,8 @@ const MAXIMUM_HOLIDAY_SET_FILES: usize = 1024;
 
 #[derive(Debug)]
 pub(crate) enum ProjectRefusal {
-    DestinationExists,
+    /// With what to do instead when the destination holds a service.
+    DestinationExists(Option<String>),
     OutputExists,
     ScopeClaimUnsupported,
     IssuerRequired(usize),
@@ -48,8 +50,9 @@ pub(crate) enum ProjectRefusal {
 impl std::fmt::Display for ProjectRefusal {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::DestinationExists => {
-                formatter.write_str("destination already exists; init never overwrites a project")
+            Self::DestinationExists(note) => {
+                formatter.write_str("destination already exists; init never overwrites a project")?;
+                note.iter().try_for_each(|note| write!(formatter, "; {note}"))
             }
             Self::OutputExists => {
                 formatter.write_str("output already exists; generate never overwrites a file")
@@ -182,12 +185,23 @@ expect:
   outcomes: [confirmed, rejected]
 "#;
 
+const STARTER: StarterProduct = StarterProduct {
+    tool: "caseworkctl",
+    name: "Registry Casework",
+    manifest: "casework.yaml",
+    page: "configure/casework.md",
+    check: "caseworkctl check .",
+    entry: "casework: {path: DIRECTORY}",
+};
+
 pub(super) fn init(project: &Path, template: &str) -> Result<Value> {
     if !crate::templates::TEMPLATE_NAMES.contains(&template) {
         bail!("unknown template; use caseworkctl init --help to list available templates");
     }
     if project.exists() {
-        return Err(ProjectRefusal::DestinationExists.into());
+        return Err(
+            ProjectRefusal::DestinationExists(STARTER.join_existing_service(project)).into(),
+        );
     }
     let parent = project
         .parent()
@@ -305,12 +319,20 @@ pub(super) fn init(project: &Path, template: &str) -> Result<Value> {
             &json!({"yaml.schemas":{"./.casework/schemas/project.schema.json":"casework.yaml","./.casework/schemas/runtime.schema.json":"runtime.example.yaml","./.casework/schemas/fixture.schema.json":"fixtures/*.yaml"}}),
         )?,
     )?;
+    fs::write(stage.path().join(AGENT_RULES_FILE), STARTER.agent_rules())?;
     // The logical HTTPS issuer matches the standalone requester binding.
     write_development_plan(stage.path(), "https://identity.casework.example.test")?;
     fs::rename(stage.path(), project)?;
-    Ok(
-        json!({"ok":true,"command":"init","created":project,"template":template,"next":if canonical_review { "Run caseworkctl check, then pair the BReg provider and configure source transport. Run rstack dev start with the generated dev.yaml." } else { "Run caseworkctl check, test and types. Run rstack dev start with the generated dev.yaml." }}),
-    )
+    let mut next = if canonical_review {
+        "Run caseworkctl check, then pair the BReg provider and configure source transport. Run rstack dev start with the generated dev.yaml."
+    } else {
+        "Run caseworkctl check, test and types. Run rstack dev start with the generated dev.yaml."
+    }
+    .to_owned();
+    if let Some(note) = STARTER.join_parent_service(project) {
+        next = format!("{next} {note}.");
+    }
+    Ok(json!({"ok":true,"command":"init","created":project,"template":template,"next":next}))
 }
 
 /// Write the files that run this project alone, for the people and the

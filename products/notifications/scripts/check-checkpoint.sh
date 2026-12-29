@@ -101,10 +101,11 @@ assert report["projectDigest"].startswith("sha256:"), report
 PY
 starter_digest=$(python3 -c 'import json, sys; print(json.loads(sys.argv[1])["projectDigest"])' "$report")
 
-# init writes exactly the published starter, and its package has the same
+# init writes exactly the published starter, beside the AGENTS.md that every
+# product's init shares and tests of its own hold, and its package has the same
 # digest the runtime configuration above reported.
 "$notificationsctl_bin" --format json init "$work/init" >/dev/null
-diff -r "$starter" "$work/init"
+diff -r --exclude=AGENTS.md "$starter" "$work/init"
 "$notificationsctl_bin" --format json check "$work/init" >/dev/null
 "$notificationsctl_bin" package "$work/init" --output "$work/installed" >/dev/null
 report=$("$notificationsctl_bin" --format json check --package "$work/installed")

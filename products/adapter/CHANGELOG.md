@@ -115,6 +115,10 @@
   argument`.
 - The KoboToolbox BReg example keeps one household for each Kobo submission,
   through a unique constraint on `source-submission-id`.
+- `adapterctl init` writes an `AGENTS.md` that leads an AI coding tool to the
+  documentation of the installed version. You can edit or delete it. When a
+  `service.yaml` already exists in the parent directory or in the directory
+  given, `init` says how to add the new project to that service.
 
 ## 0.62.0
 

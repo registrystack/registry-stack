@@ -1214,15 +1214,21 @@ fn init(directory: &Path) -> Outcome {
             let package = starter::package_beside(directory);
             let (project, output) = (shell_word(directory), shell_word(&package));
             let runtime = shell_word(&directory.join("runtime.example.yaml"));
+            let mut next = vec![
+                format!("Run documentsctl check {project} --runtime-config {runtime}."),
+                format!("Run documentsctl package {project} --output {output}, point runtime.yaml at {output} and pin its digest, run documentsctl plan, then documentsctl apply, then documents serve."),
+            ];
+            next.extend(
+                starter::PRODUCT
+                    .join_parent_service(directory)
+                    .map(|note| format!("{note}.")),
+            );
             Outcome::new(
                 json!({
                     "directory": directory,
                     "created": created,
                     "package": package,
-                    "next": [
-                        format!("Run documentsctl check {project} --runtime-config {runtime}."),
-                        format!("Run documentsctl package {project} --output {output}, point runtime.yaml at {output} and pin its digest, run documentsctl plan, then documentsctl apply, then documents serve."),
-                    ],
+                    "next": next,
                 }),
                 View::Init,
             )
@@ -1231,7 +1237,12 @@ fn init(directory: &Path) -> Outcome {
             DOMAIN_REFUSAL_EXIT,
             "init.exists",
             "/",
-            "the directory already exists; init never overwrites".to_owned(),
+            format!(
+                "the directory already exists; init never overwrites{}",
+                starter::PRODUCT
+                    .join_existing_service(directory)
+                    .map_or_else(String::new, |note| format!("; {note}"))
+            ),
         ),
         Err(starter::InitError::Io(error)) => Outcome::refused(
             OPERATIONAL_FAILURE_EXIT,
@@ -2230,7 +2241,8 @@ mod tests {
                 "runtime.example.yaml",
                 "service.yaml",
                 "dev.yaml",
-                "dev-journeys.yaml"
+                "dev-journeys.yaml",
+                "AGENTS.md"
             ])
         );
         let (code, _) = json_report(&["check", target]);
@@ -2244,6 +2256,28 @@ mod tests {
         );
         assert_eq!(report["diagnostics"][0]["code"], "init.exists");
         assert_eq!(report["diagnostics"][0]["artifact"], "filesystem");
+    }
+
+    #[test]
+    fn init_beside_a_service_says_how_to_join_it_and_leaves_agent_rules() {
+        let service = scratch();
+        std::fs::write(service.path().join("service.yaml"), "").unwrap();
+        let project = service.path().join("files");
+        let target = project.to_str().unwrap();
+        let (code, report) = json_report(&["init", target]);
+        assert_eq!(code, ExitCode::SUCCESS, "{report:#}");
+        let next = report["next"].to_string();
+        assert!(
+            next.contains("write `documents: {path: files}` under `products`"),
+            "{next}"
+        );
+        let rules = std::fs::read_to_string(project.join("AGENTS.md")).unwrap();
+        assert!(rules.contains("Run `documentsctl check .`"), "{rules}");
+
+        let (code, report) = json_report(&["init", service.path().to_str().unwrap()]);
+        assert_eq!(code, ExitCode::from(DOMAIN_REFUSAL_EXIT));
+        let message = report["diagnostics"][0]["message"].to_string();
+        assert!(message.contains("a new directory inside"), "{message}");
     }
 
     #[test]

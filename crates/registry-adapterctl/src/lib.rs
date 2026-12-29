@@ -34,6 +34,7 @@ mod verify;
 
 use clap::{CommandFactory, Parser, Subcommand, ValueEnum};
 use registry_adapter::engine::load::posture_member;
+use registry_platform_config::starter::{StarterProduct, AGENT_RULES_FILE};
 use registry_platform_yaml::Report;
 use serde_json::{json, Value};
 use std::ffi::{OsStr, OsString};
@@ -205,7 +206,7 @@ where
         Command::Init { directory } => match init(&directory) {
             Ok(()) => {
                 let checked = Report::new(vec![]);
-                let report = json!({
+                let mut report = json!({
                     "ok": true,
                     "command": command_name,
                     "status": "initialized",
@@ -213,6 +214,9 @@ where
                     "diagnostics": [],
                     "nextStep": format!("rstack dev start {}", directory.display()),
                 });
+                if let Some(note) = STARTER.join_parent_service(&directory) {
+                    report["existingService"] = json!(note);
+                }
                 write_success(&report, &checked, format, stdout)
             }
             Err(error) => {
@@ -257,6 +261,15 @@ where
     }
 }
 
+const STARTER: StarterProduct = StarterProduct {
+    tool: "adapterctl",
+    name: "Registry Adapter",
+    manifest: "project.yaml",
+    page: "configure/adapter.md",
+    check: "adapterctl check .",
+    entry: "adapter: {path: DIRECTORY}",
+};
+
 fn init(directory: &std::path::Path) -> Result<(), String> {
     registry_rstack_dev::write_starter(
         directory,
@@ -295,9 +308,15 @@ fn init(directory: &std::path::Path) -> Result<(), String> {
                 "dev-journeys.yaml",
                 include_bytes!("../../../products/adapter/examples/dev-starter/dev-journeys.yaml"),
             ),
+            (AGENT_RULES_FILE, STARTER.agent_rules().as_bytes()),
         ],
     )
-    .map_err(|error| format!("{error:#}"))
+    .map_err(|error| {
+        let note = STARTER
+            .join_existing_service(directory)
+            .map_or_else(String::new, |note| format!("; {note}"));
+        format!("{error:#}{note}")
+    })
 }
 
 /// Runs the shared `provision` command, which writes its own report and sets

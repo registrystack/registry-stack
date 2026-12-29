@@ -8,6 +8,17 @@ use std::fs;
 use std::io;
 use std::path::Path;
 
+use registry_platform_config::starter::{StarterProduct, AGENT_RULES_FILE};
+
+pub(crate) const PRODUCT: StarterProduct = StarterProduct {
+    tool: "notificationsctl",
+    name: "Registry Notifications",
+    manifest: "notifications.yaml",
+    page: "configure/notifications.md",
+    check: "notificationsctl check .",
+    entry: "notifications: {path: DIRECTORY}",
+};
+
 /// Every file of the starter, by its path relative to the new directory.
 pub(crate) const FILES: [(&str, &str); 22] = [
     (
@@ -129,7 +140,7 @@ pub(crate) fn write(directory: &Path) -> Result<Vec<&'static str>, InitError> {
     let staging = tempfile::Builder::new()
         .prefix(".notifications-init-")
         .tempdir_in(parent)?;
-    let mut created = Vec::with_capacity(FILES.len());
+    let mut created = Vec::with_capacity(FILES.len() + 1);
     for (relative, contents) in FILES {
         let target = staging.path().join(relative);
         if let Some(folder) = target.parent() {
@@ -138,6 +149,8 @@ pub(crate) fn write(directory: &Path) -> Result<Vec<&'static str>, InitError> {
         fs::write(target, contents)?;
         created.push(relative);
     }
+    fs::write(staging.path().join(AGENT_RULES_FILE), PRODUCT.agent_rules())?;
+    created.push(AGENT_RULES_FILE);
     let staging_path = staging.keep();
     if let Err(error) = fs::rename(&staging_path, directory) {
         // The rename is the failure reported; removing the staging

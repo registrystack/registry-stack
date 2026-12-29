@@ -3864,3 +3864,24 @@ fn check_notes_a_declared_database_a_read_only_project_does_not_use() {
     assert_eq!(exit, ExitCode::SUCCESS, "{report}");
     assert!(report.get("database").is_none(), "{report}");
 }
+
+#[test]
+fn init_beside_a_service_says_how_to_join_it_and_leaves_agent_rules() {
+    let service = tempfile::tempdir().unwrap();
+    std::fs::write(service.path().join("service.yaml"), "").unwrap();
+    let project = service.path().join("source");
+    let (exit, report, _) = run_json(&["init", project.to_str().unwrap()]);
+    assert_eq!(exit, ExitCode::SUCCESS, "{report}");
+    let note = report["existingService"].as_str().unwrap();
+    assert!(
+        note.contains("write `adapter: {path: source}` under `products`"),
+        "{note}"
+    );
+    let rules = std::fs::read_to_string(project.join("AGENTS.md")).unwrap();
+    assert!(rules.contains("Run `adapterctl check .`"), "{rules}");
+
+    let (exit, report, _) = run_json(&["init", service.path().to_str().unwrap()]);
+    assert_ne!(exit, ExitCode::SUCCESS);
+    let message = report["diagnostics"][0]["message"].as_str().unwrap();
+    assert!(message.contains("a new directory inside"), "{message}");
+}

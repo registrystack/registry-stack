@@ -82,23 +82,40 @@ test('historical Relay docset keeps its original Relay corpus checks', () => {
 });
 
 // check-llms.mjs runs on /dev/ and on both trees of a release, so a file named
-// here exists at each address the text gives.
-test('every documentation file that AGENTS.md of a registry project names is checked in each tree', async () => {
-  const source = new URL('../../../crates/registry-bregctl/src/agent_rules.rs', import.meta.url);
-  const text = (await readFile(source, 'utf8')).match(/const TEXT: &str = "([\s\S]+?)";/)[1];
+// here exists at each address the text gives. The text is shared by the init
+// command of every product, and each product adds the page of its own file.
+test('every documentation file that AGENTS.md of a new project names exists', async () => {
+  const crates = new URL('../../../crates/', import.meta.url);
+  const read = (path) => readFile(new URL(path, crates), 'utf8');
+  const text = (await read('registry-platform-config/src/starter.rs')).match(/format!\(\s*"(<!-- BEGIN:[\s\S]+?)"\s*\)/)[1];
   assert.deepEqual(text.match(/https:[^`]+/g), [
     'https://docs.registrystack.org/v/VERSION/',
     'https://docs.registrystack.org/dev/',
     'https://docs.registrystack.org/',
   ]);
-  const pages = ['configure/run-a-project-with-rstack-dev.md', 'configure/breg.md'];
-  assert.deepEqual([...text.matchAll(/`([\w/-]+\.(?:md|txt))`/g)].map(([, file]) => file), ['llms.txt', ...pages]);
+  const shared = 'configure/run-a-project-with-rstack-dev.md';
+  assert.deepEqual([...text.matchAll(/`([\w/-]+\.(?:md|txt))`/g)].map(([, file]) => file), ['llms.txt', shared]);
   const checked = sampleMarkdownFiles(checkedDocset(manifest, {}));
-  for (const page of pages) assert.ok(checked.includes(page), page);
+  for (const page of [shared, 'configure/breg.md']) assert.ok(checked.includes(page), page);
+
+  const products = {
+    'registry-adapterctl/src/lib.rs': 'configure/adapter.md',
+    'registry-bookingctl/src/project.rs': 'configure/booking.md',
+    'registry-bregctl/src/agent_rules.rs': 'configure/breg.md',
+    'registry-caseworkctl/src/project.rs': 'configure/casework.md',
+    'registry-document-generation/src/init.rs': 'reference/document-generation-configuration.md',
+    'registry-documentsctl/src/starter.rs': 'reference/documents-configuration.md',
+    'registry-evidencectl/src/scaffold.rs': 'reference/evidence-configuration.md',
+    'registry-notificationsctl/src/starter.rs': 'configure/notifications.md',
+  };
+  for (const [source, page] of Object.entries(products)) {
+    assert.equal((await read(source)).match(/StarterProduct \{[^}]*?\bpage: "([^"]+)"/)?.[1], page, source);
+    assert.ok(await isRegularFile(new URL(`../src/content/docs/${page}x`, import.meta.url)), page);
+  }
 });
 
-test('the advice in llms.txt says the same as AGENTS.md of a registry project', async () => {
-  const source = new URL('../../../crates/registry-bregctl/src/agent_rules.rs', import.meta.url);
+test('the advice in llms.txt says the same as AGENTS.md of a new project', async () => {
+  const source = new URL('../../../crates/registry-platform-config/src/starter.rs', import.meta.url);
   const text = await readFile(source, 'utf8');
   const shared = [
     '`https://docs.registrystack.org/v/VERSION/`',
@@ -110,7 +127,7 @@ test('the advice in llms.txt says the same as AGENTS.md of a registry project', 
     'Ask a person before you widen who can read or change data.',
   ];
   for (const words of shared) {
-    assert.ok(text.includes(words), `agent_rules.rs: ${words}`);
+    assert.ok(text.includes(words), `starter.rs: ${words}`);
     assert.ok(TOOL_ADVICE.includes(words), `llms.txt: ${words}`);
   }
   assert.equal(TOOL_ADVICE.match(/^- /gm).length, 5);
