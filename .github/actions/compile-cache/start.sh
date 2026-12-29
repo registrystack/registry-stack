@@ -40,10 +40,12 @@ fi
 
 # cc-rs also caches the C sources of -sys crates, when the wrapper is named sccache.
 # The wrapper carries its own settings: some scripts pass on only RUSTC_WRAPPER.
+# It needs bash. Ubuntu's sh is dash, which does not pass on a variable whose name
+# has a hyphen, and Cargo names a test's binary in CARGO_BIN_EXE_breg-mcp.
 wrapper="${work}/sccache"
 write_wrapper() {
   {
-    printf '#!/bin/sh\n'
+    printf '#!/bin/bash\n'
     printf "real='%s'\n" "${sccache}"
     printf "export SCCACHE_DIR='%s' SCCACHE_SERVER_UDS='%s'\n" "${root}/objects" "${work}/server.sock"
     cat "${GITHUB_ACTION_PATH}/rustc-wrapper.sh"

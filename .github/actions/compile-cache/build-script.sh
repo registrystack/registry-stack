@@ -1,4 +1,4 @@
-# shellcheck shell=sh
+# shellcheck shell=bash
 # shellcheck disable=SC2154 # The lines above assign real and objects.
 # rustc-wrapper.sh writes the lines above and puts this file in place of the
 # build script of a large C library. Cargo then runs it. It stores what the real

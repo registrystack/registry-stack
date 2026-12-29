@@ -1,4 +1,4 @@
-# shellcheck shell=sh
+# shellcheck shell=bash
 # start.sh writes the lines above. Cargo runs this file in place of rustc.
 export SCCACHE_CACHE_SIZE=10G SCCACHE_IDLE_TIMEOUT=0 SCCACHE_IGNORE_SERVER_IO_ERROR=1
 # Preprocess C sources on every run: the shortcut can miss a header that appears later.
@@ -36,7 +36,7 @@ case "${CARGO_PKG_NAME:-}: $*" in
   script=$directory/$name$suffix
   # On any surprise the real build script stays in place.
   if [ -x "$script" ] && {
-    printf "#!/bin/sh\nreal='%s'\nobjects='%s'\n" "$script.real" "$SCCACHE_DIR"
+    printf "#!/bin/bash\nreal='%s'\nobjects='%s'\n" "$script.real" "$SCCACHE_DIR"
     cat "${0%/*}/build-script.sh"
   } >"$script.stored" && chmod 755 "$script.stored" && ln -f "$script" "$script.real"; then
     mv -f "$script.stored" "$script"

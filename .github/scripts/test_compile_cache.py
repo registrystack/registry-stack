@@ -9,6 +9,7 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import sys
 import tarfile
 import tempfile
 import time
@@ -227,6 +228,27 @@ class Start(unittest.TestCase):
         # A step's own target directory would split the key; the crate's identity must stay in it.
         self.assertIn("target=unset name=x", lines[0])
         self.assertIn(f"dir={self.binary.parents[1] / 'objects'}", lines[0])
+
+    def test_the_compiler_and_a_build_script_get_every_variable_cargo_sets(self) -> None:
+        # Cargo names the binaries of a package in variables with hyphens. dash,
+        # the sh of the runners, drops those, so no stand-in here may use it.
+        name = "CARGO_BIN_EXE_breg-mcp"
+        report = (
+            f"#!{sys.executable}\nimport os, sys\n"
+            "if sys.argv[1:2] not in (['--start-server'], ['--show-stats']):\n"
+            f"    open({str(self.log)!r}, 'a').write(os.environ.get({name!r}, 'dropped') + '\\n')\n"
+        )
+        self.start(report)
+        self.compiler.write_text(report)
+        for directory in ("work/registry-stack", self.CRATE):
+            with self.subTest(directory=directory):
+                self.assertEqual((0, ["/bin"]), self.compile(directory, **{name: "/bin"}))
+        script = self.build_script("pg_query", "")
+        self.assertIn("compile-cache-printed", script.read_text())
+        script.with_name(f"{script.name}.real").write_text(report)
+        self.log.unlink()
+        self.assertEqual(0, self.run_build_script(script, **{name: "/bin"})[0])
+        self.assertEqual("/bin\n", self.log.read_text())
 
     def build_script(self, crate: str, body: str) -> Path:
         """Have the wrapper compile the build script of a crate, and return the program Cargo would run."""
