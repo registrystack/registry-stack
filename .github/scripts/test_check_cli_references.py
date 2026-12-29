@@ -77,6 +77,17 @@ class ProblemTest(unittest.TestCase):
 
 
 class ReaderTest(unittest.TestCase):
+    def test_delegated_product_names_include_hyphenated_ids(self) -> None:
+        source = (
+            '"booking" => "bookingctl",\n'
+            '"document-generation" => "registry-document-generation",\n'
+            '"document--generation" => "invalid",\n'
+        )
+        self.assertEqual(
+            {"booking": "bookingctl", "document-generation": "registry-document-generation"},
+            dict(gate.DELEGATED.findall(source)),
+        )
+
     def violations(self, path: str, text: str) -> list[str]:
         return [found.split(": ")[0] for found in gate.violations(path, text, CATALOG)]
 
