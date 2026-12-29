@@ -248,7 +248,9 @@ jq -e --arg tag "${tag}" '
    then ["registry-service-runtime"] else [] end) as $service_runtime |
   (if ([$version.major, $version.minor, $version.patch] >= [0, 61, 0])
    then ["registry-compact"] else [] end) as $compact |
-  (($roster + $host_images + $functions_host + $oid4vp_image + $documents_image + $service_runtime + $compact - $carried) | sort) as $image_names |
+  (if ([$version.major, $version.minor, $version.patch] >= [0, 64, 0])
+   then ["registry-service-tools"] else [] end) as $service_tools |
+  (($roster + $host_images + $functions_host + $oid4vp_image + $documents_image + $service_runtime + $service_tools + $compact - $carried) | sort) as $image_names |
   ((.schema_version == "registry-stack.release-candidate.v2" and
     (has("distribution_components") | not)) or
    (.schema_version == "registry-stack.release-candidate.v3" and
@@ -341,8 +343,11 @@ retain their original roster.
 
 From `v0.61.0`, `SERVICE_RUNTIME_IMAGE_FIRST_RELEASE` selects the Linux amd64
 `registry-service-runtime` image for numbered releases. Deploying it is
-optional. Native images and tools remain available. The serving executable
-has no separate download, and nightlies keep their existing image list.
+optional through v0.63.x. Starting with the planned v0.64.0 transition,
+verify both the standard runtime and `registry-service-tools`. Each needs
+its own digest and SPDX, Syft and Grype reports. Native images and tools
+remain available. Neither selector has a separate download. Nightlies
+use their own versioned roster in [NIGHTLY.md](NIGHTLY.md).
 
 From `v0.61.0`, `COMPACT_FIRST_RELEASE` selects the Linux amd64
 `registry-compact` binary for numbered releases, which `rstack` installs as the
@@ -356,7 +361,7 @@ as their candidate bindings:
 ```sh
 while IFS=$'\t' read -r name digest final_ref; do
   case "${name}" in
-    booking|notifications|registry-document-generation|breg|breg-mcp|breg-review|casework|coordinator|discovery|documents|evidence|evidence-oid4vci|evidence-oid4vp|functions-host|messaging|mint|registry-compact|registry-render|registry-service-runtime|registry-session|relay|scheduling) ;;
+    booking|notifications|registry-document-generation|breg|breg-mcp|breg-review|casework|coordinator|discovery|documents|evidence|evidence-oid4vci|evidence-oid4vp|functions-host|messaging|mint|registry-compact|registry-render|registry-service-runtime|registry-service-tools|registry-session|relay|scheduling) ;;
     *) echo "unexpected release image: ${name}" >&2; exit 1 ;;
   esac
   resolved_digest="$(crane digest "${final_ref}")"
@@ -400,7 +405,9 @@ reports and Grype reports for `evidence`, `mint`, and `relay`, joined by
 `breg-review`, `messaging`, `registry-render`, and `evidence-oid4vci` join from
 `v0.38.0`, and `evidence-oid4vp` and `functions-host` join from `v0.56.1`. Reports for `documents` join
 from `v0.57.0`. From `v0.61.0`, expect the SPDX, Syft and Grype reports for
-`registry-service-runtime` and `registry-compact` too. Coordinator reports apply from
+`registry-service-runtime` and `registry-compact` too. The planned v0.64.0
+roster also requires all three reports for `registry-service-tools`.
+Coordinator reports apply from
 `v0.52.0` until retirement in `v0.63.0`. Mint reports are excluded from `v0.31.0` onward; `v0.19.x` and
 `v0.20.x` archives contain those reports for `relay`
 only. For a Stack release that carries a unit forward, the archive holds reports

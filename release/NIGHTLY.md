@@ -69,6 +69,13 @@ That profile replaces Scheduling, Messaging and Render asset names with
 Booking, Notifications and Document Generation. Earlier builds with the
 same base version still verify against the profile in their manifest.
 Use the installer from the exact build when working with a frozen profile.
+From the planned v0.64.0 base, `registry-stack.nightly-roster.v2.12` adds
+`registry-service-runtime` and `registry-service-tools` to v2.11. The Linux
+amd64 build verifies and smokes the exact layouts before private staging.
+The public digest checks, SPDX reports, scans and provenance apply to both.
+The native and installer inventories remain unchanged. The shared images
+include Documents commands. The separate Documents image remains numbered
+only. The experimental arm64 job still builds the original ten images.
 No profile carries the Session binary or image. Numbered releases add the
 binary in v0.51.0 and the image in v0.52.0.
 An incompatible inventory requires a new schema and profile. The reader still accepts frozen

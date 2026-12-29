@@ -80,6 +80,28 @@ class CandidateHostSmokeTest(TestCase):
                 area = "admin" if admin else "runtime"
                 self.assertEqual(mounts, {f"/test/{product}/{area}": True, f"/test/{product}/audit": False})
 
+    @skipUnless(shutil.which("jq"), "the receipt check requires jq")
+    def test_documented_service_proof_rejects_different_inputs_or_incomplete_rollback(self):
+        guide = (ROOT / "release/OPERATIONS.md").read_text()
+        section = guide.split("#### Check the standard image receipt", 1)[1]
+        script = section.split("```sh\n", 1)[1].split("```", 1)[0]
+        inputs = {"profile": "casework", "workflow": {"run_attempt": 2},
+                  "images": {name: candidate_ref(name) for name in (
+                      *SOURCE_IMAGES, "registry-service-runtime", "registry-service-tools")}}
+        lifecycle = {"tools_applied": True, "casework_restarted": True,
+                     "casework_native_rollback": True, "peers_unchanged": True}
+        proof = {**inputs, "service_images": lifecycle}
+        with tempfile.TemporaryDirectory() as stage:
+            receipt = Path(stage) / "proof.json"
+            (Path(stage) / "inputs.json").write_text(json.dumps(inputs))
+            for sample in (proof, inputs, {**proof, "workflow": {"run_attempt": 1}},
+                           {**proof, "images": {"casework": candidate_ref("casework")}},
+                           *({**proof, "service_images": {**lifecycle, flag: False}} for flag in lifecycle)):
+                receipt.write_text(json.dumps(sample))
+                result = subprocess.run(["bash", "-eu", "-c", script], capture_output=True,
+                                        env={**os.environ, "STAGE": stage, "RECEIPT": str(receipt)})
+                self.assertEqual(result.returncode == 0, sample == proof, result.stderr)
+
     def test_candidate_lifecycle_rejects_peer_restart_or_wrong_rollback_image(self):
         script = RUNNER.read_text()
         start = script.index('if [[ -v REFERENCE_SERVICE_RUNTIME_IMAGE ]] || "$standard"; then')
