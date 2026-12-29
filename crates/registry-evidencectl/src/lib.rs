@@ -790,12 +790,13 @@ fn run_entry() -> ExitCode {
         }
         Command::Init(args) => {
             let artifact = args.directory.display().to_string();
+            let existing_service = scaffold::STARTER.join_existing_service(&args.directory);
             safe_command(
                 scaffold::run_with_format(args, "init", format),
                 "evidence.init.refused",
                 artifact,
                 "Evidence could not create the requested project destination.",
-                "Use a new destination and correct the starter or import input named by the command.",
+                existing_service.as_deref().unwrap_or("Use a new destination and correct the starter or import input named by the command."),
             )
         }
         Command::Types(args) => normalized::generate_types(args, format),
@@ -1344,7 +1345,7 @@ fn safe_command(
     code: &'static str,
     artifact: String,
     message: &'static str,
-    suggested_action: &'static str,
+    suggested_action: &str,
 ) -> anyhow::Result<ExitCode> {
     result.map_err(|error| {
         if error.downcast_ref::<SafeCliFailure>().is_some() || authored::report_in(&error).is_some()

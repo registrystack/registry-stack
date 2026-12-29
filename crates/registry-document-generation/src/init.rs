@@ -4,10 +4,20 @@
 use std::path::Path;
 
 use registry_platform_config::package::{REVISION_FILE, SUM_FILE};
+use registry_platform_config::starter::{StarterProduct, AGENT_RULES_FILE};
 use registry_platform_yaml::LocalId;
 
 use crate::manifest::{MANIFEST_FILE, PREVIOUS_MANIFEST_FILE};
 use crate::problem::{DocumentGenerationProblem, ProblemKind};
+
+const STARTER: StarterProduct = StarterProduct {
+    tool: "registry-document-generation",
+    name: "Registry Document Generation",
+    manifest: "document-generation.yaml",
+    page: "reference/document-generation-configuration.md",
+    check: "registry-document-generation check",
+    entry: "documentGeneration: {path: DIRECTORY}",
+};
 
 const MANIFEST: &str = r#"# yaml-language-server: $schema=https://id.registrystack.org/schemas/document-generation/project/project.v1alpha1.schema.json
 apiVersion: id.registrystack.org/formats/document-generation/project/v1alpha1
@@ -182,6 +192,12 @@ pub fn scaffold(dir: &Path, labels: &[String]) -> Result<i32, DocumentGeneration
     ] {
         require_absent(&dir.join(marker))?;
     }
+    if let Some(note) = STARTER.join_existing_service(dir) {
+        return Err(DocumentGenerationProblem::new(
+            ProblemKind::InvalidArgument,
+            note,
+        ));
+    }
     let labels = if labels.is_empty() {
         vec!["en".to_owned()]
     } else {
@@ -251,12 +267,20 @@ pub fn scaffold(dir: &Path, labels: &[String]) -> Result<i32, DocumentGeneration
         &dir.join("dev-journeys.yaml"),
         include_str!("../../../products/document-generation/examples/starter/dev-journeys.yaml"),
     )?;
+    // A directory that existed before can have rules of its own.
+    let rules = dir.join(AGENT_RULES_FILE);
+    if require_absent(&rules).is_ok() {
+        write_new(&rules, &STARTER.agent_rules())?;
+    }
     println!(
         "scaffolded {}. First render:\n  registry-document-generation compile --bundle {} --type letter --data {} --issued-at 2026-01-01T00:00:00Z --output letter.pdf",
         dir.display(),
         dir.display(),
         dir.join("fixtures").join("data.json").display()
     );
+    if let Some(note) = STARTER.join_parent_service(dir) {
+        println!("{note}.");
+    }
     Ok(0)
 }
 

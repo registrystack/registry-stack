@@ -228,7 +228,7 @@ fn write_project(
         ok: false,
         command: "init",
         diagnostics: vec![tool_diagnostic(
-            diagnostic,
+            crate::agent_rules::explain_refusal(destination, diagnostic),
             DiagnosticArtifact::ProjectInitialization,
             SuggestedAction::ChooseSafeOutputDirectory,
         )],
@@ -247,7 +247,10 @@ fn write_project(
             .map(|(path, bytes)| artifact_report(path, init_media_type(path), bytes))
             .collect(),
         explanation: None,
-        next_steps: next_steps(destination, plan),
+        next_steps: next_steps(destination, plan)
+            .into_iter()
+            .chain(crate::agent_rules::PRODUCT.join_parent_service(destination))
+            .collect(),
     })
 }
 

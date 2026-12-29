@@ -83,6 +83,10 @@
   name, list the accepted values or the range where these are declared, show
   the usage except when only a value was refused, and point to `--help`. They
   do not repeat what was typed as a value.
+- `documentsctl init` writes an `AGENTS.md` that leads an AI coding tool to
+  the documentation of the installed version. You can edit or delete it. When
+  a `service.yaml` already exists in the parent directory or in the directory
+  given, `init` says how to add the new project to that service.
 
 ## 0.61.0
 

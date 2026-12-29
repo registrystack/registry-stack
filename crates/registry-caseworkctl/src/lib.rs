@@ -773,6 +773,16 @@ fn classify_failure(kind: CommandKind, error: &anyhow::Error) -> (u8, Value) {
                     "suggestedAction": "Pass --issuer with one of the issuer ids declared under authentication.oidc.issuers.",
                 }),
             ),
+            project::ProjectRefusal::DestinationExists(_) => (
+                DOMAIN_REFUSAL_EXIT,
+                json!({
+                    "severity": "error",
+                    "code": "caseworkctl.refused",
+                    "path": "runtime",
+                    "message": refusal.to_string(),
+                    "suggestedAction": "Give a directory that does not exist yet.",
+                }),
+            ),
             _ => (
                 DOMAIN_REFUSAL_EXIT,
                 json!({"severity":"error","code":"caseworkctl.refused","path":"runtime","message":"The authored input was refused.","suggestedAction":"Correct the named input or runtime dependency, then retry."}),
@@ -1712,6 +1722,43 @@ mod tests {
         assert_eq!(report["diagnostics"][0]["code"], "caseworkctl.refused");
         assert_eq!(report["diagnostics"][0]["path"], "runtime");
         assert!(project.read_dir().unwrap().next().is_none());
+    }
+
+    #[test]
+    fn init_beside_a_service_says_how_to_join_it_and_leaves_agent_rules() {
+        let service = canonical_tempdir();
+        std::fs::write(service.path().join("service.yaml"), "").unwrap();
+        let project = service.path().join("review");
+        let run = |command: &str, project: &std::path::Path| {
+            let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
+            let exit = main_entry_from(
+                [
+                    OsString::from("caseworkctl"),
+                    OsString::from("--format=json"),
+                    OsString::from(command),
+                    project.as_os_str().to_owned(),
+                ],
+                &mut stdout,
+                &mut stderr,
+            );
+            (exit, serde_json::from_slice::<Value>(&stdout).unwrap())
+        };
+        let (exit, report) = run("init", &project);
+        assert_eq!(exit, ExitCode::SUCCESS, "{report:#}");
+        let next = report["next"].as_str().unwrap();
+        assert!(
+            next.contains("write `casework: {path: review}` under `products`"),
+            "{next}"
+        );
+        let rules = std::fs::read_to_string(project.join("AGENTS.md")).unwrap();
+        assert!(rules.contains("Run `caseworkctl check .`"), "{rules}");
+        let (exit, report) = run("check", &project);
+        assert_eq!(exit, ExitCode::SUCCESS, "{report:#}");
+
+        let (exit, report) = run("init", service.path());
+        assert_eq!(exit, ExitCode::from(DOMAIN_REFUSAL_EXIT));
+        let message = report["diagnostics"][0]["message"].as_str().unwrap();
+        assert!(message.contains("a new directory inside"), "{message}");
     }
 
     #[test]

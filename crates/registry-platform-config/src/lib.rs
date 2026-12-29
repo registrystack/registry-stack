@@ -35,6 +35,7 @@ pub mod service_compiler;
 pub mod service_roles;
 pub mod session_functions;
 pub mod session_scopes;
+pub mod starter;
 
 use sha2::{Digest, Sha256};
 

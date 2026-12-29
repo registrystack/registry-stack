@@ -72,7 +72,7 @@ export function describedVersion({ label, status }) {
 
 /**
  * Short advice above the page index, for a tool that writes configuration. It
- * says the same as crates/registry-bregctl/src/agent_rules.rs.
+ * says the same as crates/registry-platform-config/src/starter.rs.
  */
 export const TOOL_ADVICE = `If you write configuration for a user:
 

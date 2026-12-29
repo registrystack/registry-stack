@@ -104,6 +104,8 @@ Use `rstack --format json dev status <run-id>` to get a `registry.rstack.dev.v1`
 - Registry Evidence: start from the [age check tutorial](../../tutorials/first-evidence-assertion/) or copy `products/evidence/examples/standalone`. To test definition discovery alone, remove `sourceMocks` and `askOnStart` in `dev.yaml` and set `journeyFile: dev-discovery-journeys.yaml`.
 - Registry Notifications: copy `products/notifications/examples/starter`. `rstack dev` never contacts a real provider: `smtp` providers route to a loopback Mailpit container (which requires Docker even with an external PostgreSQL URL), and `http` providers route to a supervisor mock gateway that posts a signed `delivered` callback.
 
+The `init` command of each product writes a project with its own `service.yaml` and an `AGENTS.md` for AI coding tools. If `service.yaml` already exists in the parent directory, the output says how to add the new project to that service.
+
 ### Preview a lookup-only directory
 
 To try a service-to-service BReg lookup without a UI, copy `products/breg/examples/lookup-only-directory` and run `rstack dev check` and `rstack --format json dev start`.

@@ -203,7 +203,7 @@ pub(crate) fn run(destination: &Path, id: &str) -> Result<SuccessReport, Failure
         ok: false,
         command: "init",
         diagnostics: vec![tool_diagnostic(
-            diagnostic,
+            crate::agent_rules::explain_refusal(destination, diagnostic),
             DiagnosticArtifact::ProjectInitialization,
             SuggestedAction::ChooseSafeOutputDirectory,
         )],
@@ -222,7 +222,10 @@ pub(crate) fn run(destination: &Path, id: &str) -> Result<SuccessReport, Failure
             .map(|(path, bytes)| artifact_report(path, init_media_type(path), bytes))
             .collect(),
         explanation: None,
-        next_steps: next_steps(destination, starter.id),
+        next_steps: next_steps(destination, starter.id)
+            .into_iter()
+            .chain(crate::agent_rules::PRODUCT.join_parent_service(destination))
+            .collect(),
     })
 }
 
