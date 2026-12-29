@@ -261,6 +261,13 @@ relative to the same root. A missing name never triggers a disk read.
   Do not send credentials, operator secrets, live rows, private keys or
   files beyond the user's selection.
 
+A locked BReg module can depend on Rhai plans and derived SQL. To verify
+its digest the host must already be authorized to supply the exact bytes
+of those files as sources. A filename is enough for path navigation only.
+When the disk or snapshot inventory lacks required bytes, access evidence
+can be partial and the compiled comparison unavailable. Use the normal
+BReg project checks to verify the complete project.
+
 The source revision covers the selected entry and the sorted paths, roles and
 exact source digests. Equal source inventories have equal revisions across
 transports. Scope, basis and document versions are checked separately. A disk
@@ -295,7 +302,10 @@ as for source questions. Keep these commands separate from cursor requests.
 - For a reviewed change, send `before` (saved) and `after` (review) to
   `--authoring-review`. Both must select the same register or service.
   Verify both returned revisions. This compares compiled record profiles
-  or declared Function access, including consent review. The `possible`
+  or declared Function access. Changes to consent recipients and validity
+  carry the BReg review decision without listing clients or group members.
+  Coverage remains partial because these declarations cannot identify
+  existing consents affected by the change. The `possible`
   entries point to changed query contracts through their profile and record
   type, or to Functions through a changed role, product or profile. These
   paths describe declarations only. The comparison cannot determine runtime

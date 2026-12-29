@@ -31,7 +31,10 @@ pub struct ClassifiedRegistryChange {
     pub access_details: Vec<AccessChangeDetail>,
 }
 
-use crate::access_comparison::{access_direction, adds_items, compare_fields, object_details};
+use crate::access_comparison::{
+    access_direction, compare_fields, consent_record_details, object_details, recipient_changes,
+    CODE_REMOVED,
+};
 pub use crate::access_comparison::{AccessChangeDetail, AccessChangeDirection};
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
@@ -439,11 +442,6 @@ fn access_change_details(
     compare_fields(before, after, gated, change.code == Code::EventChanged)
 }
 
-const CLIENT_ADDED: &str = "a new client extends every existing consent given to this organization, and to every group it belongs to, onto the new client";
-const GROUP_MEMBERS_CHANGED: &str = "changing a group's members changes who holds every existing consent given to the group; prefer a new group id with a new notice clause";
-const MAX_DURATION_RAISED: &str =
-    "raising maximumDurationDays makes existing gives last longer than the notice said";
-const CODE_REMOVED: &str = "consent vocabulary codes are append-only; retire the code instead (an organization with no clients, or an id in retiredConsentScopes), since the migration also fails against existing rows that carry it";
 const STEWARD_ISSUER: &str = "steward actions create consent without the subject's principal";
 const ACTION_CODES_CHANGED: &str = "the Action's accepted input codes changed; review the revised frozen execution contract and the codes it may write";
 const CONSENT_INDEXES_REBUILT: &str = "the migration builds these consent indexes with a plain CREATE INDEX inside its transaction, which blocks writes to the consent table until it commits, and dropping a prior index blocks reads as well; apply it when the table can wait";
@@ -454,7 +452,6 @@ fn recipient_details(
     change: &CompiledRegistryChange,
 ) -> Vec<AccessChangeDetail> {
     use serde_json::{json, Value};
-    use AccessChangeDirection::{Narrowing, ReviewRequired};
     use CompiledRegistryChangeCode as Code;
     let Some(id) = change.target.member_id.as_deref() else {
         return vec![];
@@ -487,46 +484,7 @@ fn recipient_details(
         ),
         _ => ("group", group(baseline), group(candidate)),
     };
-    if before.is_null() || after.is_null() {
-        // A new code has no consent yet; a removed one breaks every row that
-        // carries it.
-        return vec![AccessChangeDetail {
-            field: field.into(),
-            direction: ReviewRequired,
-            reason: after.is_null().then(|| CODE_REMOVED.to_owned()),
-            before,
-            after,
-        }];
-    }
-    object_details(&before, &after, |field, left, right| match field {
-        "clients" if adds_items(left, right) => (ReviewRequired, Some(CLIENT_ADDED)),
-        "clients" => (Narrowing, None),
-        "members" => (ReviewRequired, Some(GROUP_MEMBERS_CHANGED)),
-        _ => (ReviewRequired, None),
-    })
-}
-
-fn consent_record_details(
-    before: Option<&crate::model::CompiledConsentRecord>,
-    after: Option<&crate::model::CompiledConsentRecord>,
-) -> Vec<AccessChangeDetail> {
-    use serde_json::json;
-    use AccessChangeDirection::{Narrowing, ReviewRequired};
-    let (Some(before), Some(after)) = (before, after) else {
-        return vec![AccessChangeDetail {
-            field: "consentRecord".into(),
-            direction: ReviewRequired,
-            before: json!(before),
-            after: json!(after),
-            reason: None,
-        }];
-    };
-    let raised = after.maximum_duration_days > before.maximum_duration_days;
-    object_details(&json!(before), &json!(after), |field, _, _| match field {
-        "maximumDurationDays" if raised => (ReviewRequired, Some(MAX_DURATION_RAISED)),
-        "maximumDurationDays" => (Narrowing, None),
-        _ => (ReviewRequired, None),
-    })
+    recipient_changes(field, before, after)
 }
 
 /// The consent indexes a migration drops (`before`) and builds (`after`),
