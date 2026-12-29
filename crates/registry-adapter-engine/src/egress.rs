@@ -2117,9 +2117,9 @@ fn path_rule(origin: &PinnedOrigin) -> String {
     }
 }
 
-/// Freeze one script template: GET and POST share the declared
-/// allowlists and authorization slots, and the target bound is the
-/// platform's, as Messaging's provider takes it.
+/// Freeze one script template. GET and POST share the declared allowlists
+/// and authorization slots. The target uses the same platform limit as
+/// the Notifications provider.
 fn script_template(
     method: SideEffectingSendMethod,
     path_rule: &str,
