@@ -52,14 +52,14 @@ class NightlyCoverageTests(unittest.TestCase):
             "flow": "flow",
             "breg": "breg",
             "casework": "casework",
-            "scheduling": "scheduling",
-            "messaging": "messaging",
+            "booking": "booking",
+            "notifications": "notifications",
             "documents": "documents",
             "adapter": "adapter",
             "stack-client": "stack-client",
             "evidence": "evidence",
             "developer-tools": "developer-tools",
-            "render": "render",
+            "document-generation": "document-generation",
         }
         self.assertEqual({entry["name"]: entry["flag"] for entry in entries}, expected_flags)
         self.assertEqual([entry["name"] for entry in entries], list(SHARDS))

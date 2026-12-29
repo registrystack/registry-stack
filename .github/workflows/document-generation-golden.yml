@@ -1,21 +1,21 @@
-name: Registry Render golden gate
+name: Registry Document Generation golden gate
 
-# The Render byte-stability gate: the three coequal example bundles must
-# produce the exact golden hashes pinned in products/render/golden.json on
+# The Document Generation byte-stability gate compares outputs. The three coequal example bundles must
+# produce the exact golden hashes pinned in products/document-generation/golden.json on
 # BOTH operating systems. Any difference in the Typst pin, the lockfile
 # (including the deflate stack, whose upgrades change compressed bytes and
 # are reviewed like a Typst pin change), the bundle content or the
 # platform-dependent layout fails here and must be reviewed, never
 # silenced. Invariant: cross-machine byte stability as promised by the
-# product. Owner: the Render product. Removal condition: only if the
-# Render product contract deliberately narrows the byte-stability promise
+# product. Owner: the Document Generation product. Removal condition: only if the
+# Document Generation contract deliberately narrows the byte-stability promise
 # to same-machine reproducibility.
 
 on:
   pull_request:
     paths:
-      - "crates/registry-render/**"
-      # The platform crates render links against: a change there can move
+      - "crates/registry-document-generation/**"
+      # The platform crates linked into Document Generation are included because a change there can move
       # bytes without touching any path above (path deps do not surface in
       # Cargo.lock), so the cross-OS proof must run for them too.
       - "crates/registry-platform-audit/**"
@@ -29,11 +29,11 @@ on:
       - "crates/registry-platform-posture/**"
       - "crates/registry-platform-testing/**"
       - "crates/registry-platform-yaml/**"
-      - "products/render/**"
+      - "products/document-generation/**"
       - "docs/site/public/examples/population-extract/**"
       - "Cargo.lock"
       - "Cargo.toml"
-      - ".github/workflows/render-golden.yml"
+      - ".github/workflows/document-generation-golden.yml"
   # GitHub offers no paths filter for merge_group, so a merge queue run is
   # never skipped here.
   merge_group:
@@ -44,7 +44,7 @@ on:
       - main
     # Keep this list equal to the pull_request paths above.
     paths:
-      - "crates/registry-render/**"
+      - "crates/registry-document-generation/**"
       - "crates/registry-platform-audit/**"
       - "crates/registry-platform-authcommon/**"
       - "crates/registry-platform-buildinfo/**"
@@ -56,14 +56,14 @@ on:
       - "crates/registry-platform-posture/**"
       - "crates/registry-platform-testing/**"
       - "crates/registry-platform-yaml/**"
-      - "products/render/**"
+      - "products/document-generation/**"
       - "docs/site/public/examples/population-extract/**"
       - "Cargo.lock"
       - "Cargo.toml"
-      - ".github/workflows/render-golden.yml"
+      - ".github/workflows/document-generation-golden.yml"
 
 concurrency:
-  group: render-golden-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
+  group: document-generation-golden-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
@@ -105,17 +105,17 @@ jobs:
       - name: Cache Cargo registry and build artifacts
         uses: Swatinem/rust-cache@770a4141d216c808f6a0edd5ce7e70f2a7731e2f # v2
         with:
-          key: render-golden-go-1.27.2-${{ matrix.os }}
+          key: document-generation-golden-go-1.27.2-${{ matrix.os }}
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Golden and determinism tests
-        run: cargo test --locked -p registry-render --test golden
+        run: cargo test --locked -p registry-document-generation --test golden
 
       - name: Serve end-to-end tests
-        run: cargo test --locked -p registry-render --test serve
+        run: cargo test --locked -p registry-document-generation --test serve
 
       - name: Scaffold and CLI tests
-        run: cargo test --locked -p registry-render --test scaffold --test test_seal
+        run: cargo test --locked -p registry-document-generation --test scaffold --test test_seal
 
       - name: Set up Node for the specimen issuer
         if: runner.os == 'Linux'
@@ -131,9 +131,9 @@ jobs:
 
       - name: Issue, scan and look up a test-signed extract
         if: runner.os == 'Linux'
-        working-directory: products/render/examples/specimen-verification
+        working-directory: products/document-generation/examples/specimen-verification
         env:
-          REGISTRY_RENDER_BIN: ${{ github.workspace }}/target/debug/registry-render
+          REGISTRY_DOCUMENT_GENERATION_BIN: ${{ github.workspace }}/target/debug/registry-document-generation
         run: |
           node --test issue.test.mjs serve.test.mjs
           uv run --python 3.13 --script test_scan.py

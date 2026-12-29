@@ -57,11 +57,11 @@ class GateInventoryTest(unittest.TestCase):
         self.casework_schema_runner = (
             ROOT / "products" / "casework" / "scripts" / "check-schemas.sh"
         ).read_text(encoding="utf-8")
-        self.scheduling_checkpoint_runner = (
-            ROOT / "products" / "scheduling" / "scripts" / "check-checkpoint.sh"
+        self.booking_checkpoint_runner = (
+            ROOT / "products" / "booking" / "scripts" / "check-checkpoint.sh"
         ).read_text(encoding="utf-8")
-        self.messaging_checkpoint_runner = (
-            ROOT / "products" / "messaging" / "scripts" / "check-checkpoint.sh"
+        self.notifications_checkpoint_runner = (
+            ROOT / "products" / "notifications" / "scripts" / "check-checkpoint.sh"
         ).read_text(encoding="utf-8")
         self.documents_checkpoint_runner = (
             ROOT / "products" / "documents" / "scripts" / "check-checkpoint.sh"
@@ -963,9 +963,9 @@ class GateInventoryTest(unittest.TestCase):
                 "Casework Python client binding coverage",
             ),
             (
-                "approved_casework_tasks_reach_evidence_breg_and_scheduling_through_stock_thunderid",
+                "approved_casework_tasks_reach_evidence_breg_and_booking_through_stock_thunderid",
                 "approved_casework_tasks",
-                "Casework task approval through Evidence, BReg, and Scheduling",
+                "Casework task approval through Evidence, BReg, and Booking",
             ),
             (
                 "grep -q 'test result: ok\\. 1 passed' \"${RUNNER_TEMP}/casework-task-approval.log\"",
@@ -1067,93 +1067,93 @@ class GateInventoryTest(unittest.TestCase):
             ),
         )
 
-    def test_missing_scheduling_workflow_gates_are_reported(self) -> None:
+    def test_missing_booking_workflow_gates_are_reported(self) -> None:
         for snippet, replacement, gate in (
             (
-                "scheduling_contracts: ${{ steps.filter.outputs.scheduling_contracts }}",
-                "scheduling_contracts: 'false'",
-                "Scheduling contract path filter",
+                "booking_contracts: ${{ steps.filter.outputs.booking_contracts }}",
+                "booking_contracts: 'false'",
+                "Booking contract path filter",
             ),
             (
-                "scheduling-contracts:\n    name: Scheduling product contracts",
-                "scheduling-contracts:\n    name: Scheduling disabled",
-                "Scheduling contract gate",
+                "booking-contracts:\n    name: Booking product contracts",
+                "booking-contracts:\n    name: Booking disabled",
+                "Booking contract gate",
             ),
             (
-                "run: uv run --no-project --with PyYAML==6.0.2 products/scheduling/scripts/check-contracts.sh",
-                "run: true # Scheduling contract reproduction disabled",
-                "Scheduling contract reproduction",
+                "run: uv run --no-project --with PyYAML==6.0.2 products/booking/scripts/check-contracts.sh",
+                "run: true # Booking contract reproduction disabled",
+                "Booking contract reproduction",
             ),
             (
-                "run: products/scheduling/scripts/check-schemas.sh",
-                "run: true # Scheduling schema drift disabled",
-                "Scheduling generated schema drift check",
+                "run: products/booking/scripts/check-schemas.sh",
+                "run: true # Booking schema drift disabled",
+                "Booking generated schema drift check",
             ),
             (
-                "scheduling_postgres: ${{ steps.filter.outputs.scheduling_postgres }}",
-                "scheduling_postgres: 'false'",
-                "Scheduling PostgreSQL path filter",
+                "booking_postgres: ${{ steps.filter.outputs.booking_postgres }}",
+                "booking_postgres: 'false'",
+                "Booking PostgreSQL path filter",
             ),
             (
-                "scheduling-postgres:\n    name: Scheduling PostgreSQL transactions",
-                "scheduling-postgres:\n    name: Scheduling disabled",
-                "Scheduling PostgreSQL gate",
+                "booking-postgres:\n    name: Booking PostgreSQL transactions",
+                "booking-postgres:\n    name: Booking disabled",
+                "Booking PostgreSQL gate",
             ),
             (
                 "image: docker.io/library/postgres:17.11@sha256:67f41722b7a8cbdb868a44a4995c846eddfdc2973bccb291ce937dce88ad5675\n"
                 "        env:\n"
-                "          POSTGRES_DB: scheduling",
-                "image: docker.io/library/postgres:17.11\n        env:\n          POSTGRES_DB: scheduling",
-                "Scheduling PostgreSQL 17 image pin",
+                "          POSTGRES_DB: booking",
+                "image: docker.io/library/postgres:17.11\n        env:\n          POSTGRES_DB: booking",
+                "Booking PostgreSQL 17 image pin",
             ),
             (
-                "run: uv run --no-project --with PyYAML==6.0.2 products/scheduling/scripts/check-checkpoint.sh",
-                "run: true # Scheduling checkpoint wrapper disabled",
-                "Scheduling product checkpoint wrapper",
+                "run: uv run --no-project --with PyYAML==6.0.2 products/booking/scripts/check-checkpoint.sh",
+                "run: true # Booking checkpoint wrapper disabled",
+                "Booking product checkpoint wrapper",
             ),
             (
-                "cargo test --locked -p registry-scheduling --features postgres-test --test postgres_commitments",
-                "true # Scheduling commitment ledger disabled",
-                "Scheduling commitment ledger suite",
+                "cargo test --locked -p registry-booking --features postgres-test --test postgres_commitments",
+                "true # Booking commitment ledger disabled",
+                "Booking commitment ledger suite",
             ),
             (
-                "cargo test --locked -p registry-schedulingctl --features postgres-test --test records_apply_postgres",
-                "true # Scheduling record application disabled",
-                "Scheduling authoring record application suite",
+                "cargo test --locked -p registry-bookingctl --features postgres-test --test records_apply_postgres",
+                "true # Booking record application disabled",
+                "Booking authoring record application suite",
             ),
             (
-                "cargo test --locked -p registry-schedulingctl --features postgres-test --test intents_postgres",
-                "true # Scheduling delivery intent reads disabled",
-                "Scheduling delivery intent suite",
+                "cargo test --locked -p registry-bookingctl --features postgres-test --test intents_postgres",
+                "true # Booking delivery intent reads disabled",
+                "Booking delivery intent suite",
             ),
             (
-                "cargo test --locked -p registry-schedulingctl --features postgres-test --test activation_postgres",
-                "true # Scheduling package activation disabled",
-                "Scheduling package activation suite",
+                "cargo test --locked -p registry-bookingctl --features postgres-test --test activation_postgres",
+                "true # Booking package activation disabled",
+                "Booking package activation suite",
             ),
             (
-                "registry-messaging-client-py registry-scheduling-client-py",
-                "registry-messaging-client-py",
-                "Scheduling Python client binding coverage",
+                "registry-notifications-client-py registry-booking-client-py",
+                "registry-notifications-client-py",
+                "Booking Python client binding coverage",
             ),
             (
-                "registry-messaging-client-node registry-scheduling-client-node",
-                "registry-messaging-client-node",
-                "Scheduling Node client binding coverage",
+                "registry-notifications-client-node registry-booking-client-node",
+                "registry-notifications-client-node",
+                "Booking Node client binding coverage",
             ),
             (
-                "registry-scheduling-client-py registry-render-client-py",
-                "registry-scheduling-client-py",
-                "Render Python client binding coverage",
+                "registry-booking-client-py registry-document-generation-client-py",
+                "registry-booking-client-py",
+                "Document Generation Python client binding coverage",
             ),
             (
-                "registry-scheduling-client-node registry-render-client-node",
-                "registry-scheduling-client-node",
-                "Render Node client binding coverage",
+                "registry-booking-client-node registry-document-generation-client-node",
+                "registry-booking-client-node",
+                "Document Generation Node client binding coverage",
             ),
             (
-                "registry-render-client-node registry-documents-client-node",
-                "registry-render-client-node",
+                "registry-document-generation-client-node registry-documents-client-node",
+                "registry-document-generation-client-node",
                 "Document Store Node client binding coverage",
             ),
         ):
@@ -1161,79 +1161,79 @@ class GateInventoryTest(unittest.TestCase):
                 text = self.workflow.replace(snippet, replacement, 1)
                 self.assertIn(gate, self.module.missing_gates(text))
 
-    def test_missing_scheduling_checkpoint_wrapper_steps_are_reported(self) -> None:
+    def test_missing_booking_checkpoint_wrapper_steps_are_reported(self) -> None:
         for snippet, replacement, gate in (
             (
-                "python3 products/scheduling/scripts/generate_openapi.py --check",
-                "true # Scheduling OpenAPI drift check disabled",
-                "Scheduling HTTP contract drift check",
+                "python3 products/booking/scripts/generate_openapi.py --check",
+                "true # Booking OpenAPI drift check disabled",
+                "Booking HTTP contract drift check",
             ),
             (
-                "python3 products/scheduling/scripts/check_dependency_direction.py",
-                "true # Scheduling dependency guard disabled",
-                "Scheduling dependency-direction guard",
+                "python3 products/booking/scripts/check_dependency_direction.py",
+                "true # Booking dependency guard disabled",
+                "Booking dependency-direction guard",
             ),
             (
-                "python3 products/scheduling/scripts/check_database_test_isolation.py",
-                "true # Scheduling database test isolation guard disabled",
-                "Scheduling database test isolation guard",
+                "python3 products/booking/scripts/check_database_test_isolation.py",
+                "true # Booking database test isolation guard disabled",
+                "Booking database test isolation guard",
             ),
             (
-                "python3 -m unittest discover -s products/scheduling/scripts -p 'test_*.py'",
-                "true # Scheduling product script tests disabled",
-                "Scheduling product script tests",
+                "python3 -m unittest discover -s products/booking/scripts -p 'test_*.py'",
+                "true # Booking product script tests disabled",
+                "Booking product script tests",
             ),
             (
-                '"$schedulingctl_bin" test "$work/$template"',
-                "true # Scheduling authoring journey disabled",
-                "Scheduling offline authoring journeys",
+                '"$bookingctl_bin" test "$work/$template"',
+                "true # Booking authoring journey disabled",
+                "Booking offline authoring journeys",
             ),
         ):
             with self.subTest(gate=gate):
-                runner = self.scheduling_checkpoint_runner.replace(
+                runner = self.booking_checkpoint_runner.replace(
                     snippet, replacement, 1
                 )
                 self.assertIn(
                     gate,
                     self.module.missing_gates(
                         self.workflow,
-                        scheduling_checkpoint_runner_text=runner,
+                        booking_checkpoint_runner_text=runner,
                     ),
                 )
 
-    def test_missing_messaging_workflow_gates_are_reported(self) -> None:
+    def test_missing_notifications_workflow_gates_are_reported(self) -> None:
         for snippet, gate in (
             (
-                "messaging_contracts: ${{ steps.filter.outputs.messaging_contracts }}",
-                "Messaging contract path filter",
+                "notifications_contracts: ${{ steps.filter.outputs.notifications_contracts }}",
+                "Notifications contract path filter",
             ),
             (
-                "messaging-contracts:\n    name: Messaging product contracts",
-                "Messaging contract gate",
+                "notifications-contracts:\n    name: Notifications product contracts",
+                "Notifications contract gate",
             ),
             (
-                "run: uv run --no-project --with PyYAML==6.0.2 products/messaging/scripts/check-contracts.sh",
-                "Messaging contract reproduction",
+                "run: uv run --no-project --with PyYAML==6.0.2 products/notifications/scripts/check-contracts.sh",
+                "Notifications contract reproduction",
             ),
             (
-                "messaging_postgres: ${{ steps.filter.outputs.messaging_postgres }}",
-                "Messaging PostgreSQL path filter",
+                "notifications_postgres: ${{ steps.filter.outputs.notifications_postgres }}",
+                "Notifications PostgreSQL path filter",
             ),
             (
-                "messaging-postgres:\n    name: Messaging PostgreSQL runtime",
-                "Messaging PostgreSQL gate",
+                "notifications-postgres:\n    name: Notifications PostgreSQL runtime",
+                "Notifications PostgreSQL gate",
             ),
             (
-                "run: uv run --no-project --with PyYAML==6.0.2 products/messaging/scripts/check-checkpoint.sh",
-                "Messaging product checkpoint wrapper",
+                "run: uv run --no-project --with PyYAML==6.0.2 products/notifications/scripts/check-checkpoint.sh",
+                "Notifications product checkpoint wrapper",
             ),
             (
-                "cargo test --locked -p registry-messaging --features postgres-test --test postgres_migrate",
-                "Messaging runtime PostgreSQL suite",
+                "cargo test --locked -p registry-notifications --features postgres-test --test postgres_migrate",
+                "Notifications runtime PostgreSQL suite",
             ),
             (
-                "registry-casework-client-py registry-messaging-client-py",
-                "Messaging Python client binding coverage",
+                "registry-casework-client-py registry-notifications-client-py",
+                "Notifications Python client binding coverage",
             ),
         ):
             with self.subTest(gate=gate):
@@ -1361,42 +1361,42 @@ class GateInventoryTest(unittest.TestCase):
                     ),
                 )
 
-    def test_missing_messaging_checkpoint_wrapper_steps_are_reported(self) -> None:
+    def test_missing_notifications_checkpoint_wrapper_steps_are_reported(self) -> None:
         for snippet, gate in (
             (
-                "python3 products/messaging/scripts/check_dependency_direction.py",
-                "Messaging dependency-direction guard",
+                "python3 products/notifications/scripts/check_dependency_direction.py",
+                "Notifications dependency-direction guard",
             ),
             (
-                "python3 products/messaging/scripts/check_database_test_isolation.py",
-                "Messaging database test isolation guard",
+                "python3 products/notifications/scripts/check_database_test_isolation.py",
+                "Notifications database test isolation guard",
             ),
             (
-                "python3 -m unittest discover -s products/messaging/scripts -p 'test_*.py'",
-                "Messaging product script tests",
+                "python3 -m unittest discover -s products/notifications/scripts -p 'test_*.py'",
+                "Notifications product script tests",
             ),
             (
-                "python3 products/messaging/scripts/validate_contracts.py",
-                "Messaging security contract validation",
+                "python3 products/notifications/scripts/validate_contracts.py",
+                "Notifications security contract validation",
             ),
             (
-                "cargo test --locked --quiet -p registry-messaging --features schema",
-                "Messaging generated document drift check",
+                "cargo test --locked --quiet -p registry-notifications --features schema",
+                "Notifications generated document drift check",
             ),
             (
                 'expect_refusal unknown-key /listener/port config.unknown-key',
-                "Messaging configuration refusal journeys",
+                "Notifications configuration refusal journeys",
             ),
         ):
             with self.subTest(gate=gate):
-                runner = self.messaging_checkpoint_runner.replace(
+                runner = self.notifications_checkpoint_runner.replace(
                     snippet, "true # disabled", 1
                 )
                 self.assertIn(
                     gate,
                     self.module.missing_gates(
                         self.workflow,
-                        messaging_checkpoint_runner_text=runner,
+                        notifications_checkpoint_runner_text=runner,
                     ),
                 )
 
@@ -1460,7 +1460,7 @@ class GateInventoryTest(unittest.TestCase):
         # Both the build loop and the copy loop must include every binding.
         self.assertEqual(
             proof.count(
-                "for client in discovery evidence breg casework messaging scheduling render documents; do"
+                "for client in discovery evidence breg casework notifications booking document-generation documents; do"
             ),
             2,
         )
@@ -1965,30 +1965,30 @@ class GateInventoryTest(unittest.TestCase):
             self.module.missing_gates(self.workflow, classifier),
         )
 
-    def test_missing_messaging_tutorial_gates_are_reported(self) -> None:
+    def test_missing_notifications_tutorial_gates_are_reported(self) -> None:
         for snippet, replacement, gate in (
             (
-                "bash docs/site/scripts/check-messaging-tutorial.sh",
-                "true # Registry Messaging tutorial replay disabled",
-                "Registry Messaging tutorial replay",
+                "bash docs/site/scripts/check-notifications-tutorial.sh",
+                "true # Registry Notifications tutorial replay disabled",
+                "Registry Notifications tutorial replay",
             ),
             (
-                "run: npm run check:tutorial:messaging:dry-run",
-                "run: true # Registry Messaging tutorial dry run disabled",
-                "Registry Messaging tutorial command drift",
+                "run: npm run check:tutorial:notifications:dry-run",
+                "run: true # Registry Notifications tutorial dry run disabled",
+                "Registry Notifications tutorial command drift",
             ),
         ):
             with self.subTest(gate=gate):
                 text = self.workflow.replace(snippet, replacement, 1)
                 self.assertIn(gate, self.module.missing_gates(text))
 
-    def test_missing_messaging_tutorial_path_filter_is_reported(self) -> None:
+    def test_missing_notifications_tutorial_path_filter_is_reported(self) -> None:
         classifier = self.classifier.replace(
-            '"docs/site/scripts/check-messaging-tutorial.sh",',
-            '"docs/site/scripts/unrouted-messaging-tutorial.sh",',
+            '"docs/site/scripts/check-notifications-tutorial.sh",',
+            '"docs/site/scripts/unrouted-notifications-tutorial.sh",',
         )
         self.assertIn(
-            "Registry Messaging tutorial path filter",
+            "Registry Notifications tutorial path filter",
             self.module.missing_gates(self.workflow, classifier),
         )
 

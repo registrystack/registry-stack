@@ -316,7 +316,7 @@ tests = [
 ]
 
 [[manual]]
-file = "crates/registry-render/tests/serve_seal.rs"
+file = "crates/registry-document-generation/tests/serve_seal.rs"
 reason = "By design: writes sealed samples for a person to inspect."
 tests = [
     "write_served_seal_samples",
@@ -380,9 +380,9 @@ tests = [
 
 [[manual]]
 file = "crates/registry-rstack/tests/dev_run.rs"
-reason = "Covered: verify_messaging_alone in test-rstack-dev.py runs this journey in CI, with email delivery as well."
+reason = "Covered: verify_notifications_alone in test-rstack-dev.py runs this journey in CI, with email delivery as well."
 tests = [
-    "messaging_alone_runs_end_to_end",
+    "notifications_alone_runs_end_to_end",
 ]
 
 [[manual]]

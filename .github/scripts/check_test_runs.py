@@ -61,7 +61,7 @@ RUNNERS: dict[str, frozenset[str]] = {
     "products/breg/scripts/test-postgres.sh": frozenset(),
     "products/casework/scripts/check-checkpoint.sh": frozenset(),
     "products/flow/scripts/test-host-carry.sh": frozenset(),
-    "products/messaging/scripts/check-role-assignment.sh": frozenset(),
+    "products/notifications/scripts/check-role-assignment.sh": frozenset(),
 }
 
 COMMAND = re.compile(r'\bcargo(?:\}")?(?: \+\S+)? (?:test|llvm-cov(?= --locked| -p))\b')

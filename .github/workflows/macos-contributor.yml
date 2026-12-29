@@ -76,11 +76,11 @@ jobs:
           registry_cargo_build "$PWD" --locked \
             -p registry-bregctl \
             -p registry-caseworkctl \
-            -p registry-schedulingctl \
-            -p registry-messagingctl \
+            -p registry-bookingctl \
+            -p registry-notificationsctl \
             -p registry-evidencectl \
             -p registry-discoveryctl
-          for binary in bregctl caseworkctl schedulingctl messagingctl evidencectl discoveryctl; do
+          for binary in bregctl caseworkctl bookingctl notificationsctl evidencectl discoveryctl; do
             "target/debug/${binary}" --version
           done
 
@@ -89,8 +89,8 @@ jobs:
         run: |
           set -euo pipefail
           products/casework/scripts/check-checkpoint.sh
-          products/scheduling/scripts/check-checkpoint.sh
-          products/messaging/scripts/check-checkpoint.sh
+          products/booking/scripts/check-checkpoint.sh
+          products/notifications/scripts/check-checkpoint.sh
           products/evidence/scripts/check-authoring-no-io.sh
 
       - name: Test the Discovery language bindings

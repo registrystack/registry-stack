@@ -328,7 +328,7 @@ class Start(unittest.TestCase):
 
 class Workflow(unittest.TestCase):
     # These restore the Cargo registry and compile next to nothing.
-    WITHOUT = {"platform-hygiene", "rust-policy", "messaging-contracts"}
+    WITHOUT = {"platform-hygiene", "rust-policy", "notifications-contracts"}
     # These build in their own way: coverage flags, fuzz sanitizers, release recipes,
     # or a cached target directory.
     NEVER = {
