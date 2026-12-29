@@ -218,7 +218,7 @@ class Start(unittest.TestCase):
     def test_flow_tests_receive_the_hyphenated_binary_path(self) -> None:
         self.start(self.fake())
         name = "CARGO_BIN_EXE_flow-runtime"
-        binary = "/target/debug/flow-runtime"
+        binary = str(self.root / "flow-runtime")
         result = subprocess.run(
             [self.wrapper, "printenv", name], cwd=self.root,
             env={"PATH": os.environ["PATH"], name: binary}, capture_output=True, text=True, check=False,
