@@ -182,7 +182,7 @@ class AdditionalInstallersTest(unittest.TestCase):
                                           ("registry-document-generation", "REGISTRY_DOCUMENT_GENERATION", "registry-render")):
             with self.subTest(product=product), tempfile.TemporaryDirectory() as temp:
                 script = additional_installers.ROOT / "crates" / product / "install.sh"
-                result = subprocess.run(["bash", str(script)], capture_output=True, text=True,
+                result = subprocess.run(["bash", str(script)], capture_output=True, text=True, check=False,
                                         env={**os.environ, f"{prefix}_VERSION": "v0.62.0",
                                              f"{prefix}_ASSET_DIR": temp, f"{prefix}_INSTALL_DIR": temp})
                 self.assertNotEqual(0, result.returncode)

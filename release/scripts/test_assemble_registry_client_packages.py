@@ -71,7 +71,7 @@ class AssembleClientPackagesTest(unittest.TestCase):
                            "--include-notifications", "--include-booking", "--dry-run", "--output-dir", "/out"]
                 if include:
                     command.append("--include-document-generation")
-                result = subprocess.run(command, capture_output=True, text=True)
+                result = subprocess.run(command, capture_output=True, text=True, check=False)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 for product in ("booking", "notifications"):
                     self.assertIn(f"--{product}-wheel", result.stdout)
@@ -93,7 +93,7 @@ class AssembleClientPackagesTest(unittest.TestCase):
                     sys.executable, str(SCRIPT), "--version", version,
                     "--artifacts", "node", "--dry-run", "--output-dir", "/out",
                     f"--include-{option}",
-                ], capture_output=True, text=True)
+                ], capture_output=True, text=True, check=False)
                 self.assertEqual(result.returncode, 2)
                 self.assertIn(f"--include-{suggestion}", result.stderr)
                 self.assertEqual(result.stdout, "")
