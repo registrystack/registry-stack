@@ -2,6 +2,7 @@
 //! Cross-file navigation for Registry Stack project YAML.
 
 mod evidence;
+pub mod native_authoring;
 mod products;
 mod refs;
 mod safety;

@@ -23,10 +23,31 @@ const NARROW:&str="The selection search reached its limit. Inspect one process a
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct ExpectedInput {
-    #[serde(flatten)]
+    #[serde(flatten, serialize_with = "expected_field")]
+    #[cfg_attr(feature = "schema", schemars(with = "ExpectedField"))]
     pub field: Field,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub origin: Option<Box<Origin>>,
+}
+
+// In mapping diagnostics "origin" already identifies the required producer.
+// Preserve that evidence, even when the integer also has a numeric origin.
+#[derive(Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+struct ExpectedField {
+    #[serde(flatten)]
+    field: Field,
+    #[serde(rename = "stepOrigin", skip_serializing_if = "Option::is_none")]
+    step_origin: Option<i64>,
+}
+
+fn expected_field<S: serde::Serializer>(field: &Field, serializer: S) -> Result<S::Ok, S::Error> {
+    if field.origin.is_none() {
+        return field.serialize(serializer);
+    }
+    let mut field = field.clone();
+    let step_origin = field.origin.take();
+    ExpectedField { field, step_origin }.serialize(serializer)
 }
 
 #[derive(Clone, Debug, Serialize)]

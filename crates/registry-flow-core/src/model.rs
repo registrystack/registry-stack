@@ -354,6 +354,19 @@ pub struct Field {
     pub minimum: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub maximum: Option<i64>,
+    /// Legal numeric integers are congruent to origin modulo step.
+    #[serde(
+        default,
+        deserialize_with = "crate::fields::integer_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub step: Option<i64>,
+    #[serde(
+        default,
+        deserialize_with = "crate::fields::integer_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub origin: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub minimum_text: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]

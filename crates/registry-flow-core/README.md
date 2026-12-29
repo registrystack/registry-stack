@@ -53,6 +53,25 @@ An expiry-capable operation can limit deadline choices with `permittedDeadlineSe
 
 ## Bounds and tests
 
+A local integer request property requires inclusive `minimum` and `maximum`.
+Without a step it accepts every integer between them. Use JSON Schema
+`"multipleOf": 15` for multiples of 15. For positions offset from zero,
+the Flow request profile accepts `"step": 15, "origin": 5`. These Flow
+keywords require a Flow check. An ordinary JSON Schema validator may
+ignore them. Omitted origin means zero. Do not combine `multipleOf`
+with either Flow keyword.
+
+The step must be positive. Bounds, step and origin must be exact JSON
+integers within ±9,007,199,254,740,991. At least one legal value must lie
+inside the bounds. A value is legal if subtracting the origin gives a
+multiple of the step. Flow reports a stepped field on the producer and
+on each decision use in `inputDomains`. Only mapping diagnostics use
+`stepOrigin` for the number because `origin` identifies the required
+producer there. A mapping must accept every legal
+source value. Coverage, counterexamples, admission and replay all use
+the same positions. Text-encoded wide integers retain their consecutive
+domain.
+
 Provider string fields use `maximumLength` for Unicode scalar values. An optional `maximumUtf8Bytes` also limits the decoded string in UTF-8. With `nonblankWithoutControls` set to true, strings must contain a non-whitespace character and no Unicode control characters. This constraint excludes `allowEmpty`. The checker verifies both length limits before accepting a mapping and preserves the original text. The permit starter uses this contract for a refusal reason of up to 2,000 UTF-8 bytes. Review a changed provider export and package independently before activation.
 
 The reader accepts up to 512 files, 1 MiB per source and 24 MiB in total, with at most 64 processes. XML allows 16,384 nodes and depth 32. DTDs, external entities, processing instructions, unknown executable extensions and symbolic links are refused. Each process permits up to 256 steps, 512 routes, 1,024 available fields and 16,384 eligible source choices. A table permits one to eight input columns, up to 256 rows and 128 output codes. Proof checks at most 16,384 domain partitions and one million comparisons per table use. Exact interval boundaries and missing-value cases supply witnesses for a gap or overlap.

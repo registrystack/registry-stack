@@ -167,29 +167,62 @@ impl From<&ServicePlan> for AccessReport {
     }
 }
 
+/// Compiler results for authorized authoring inputs, before any filesystem resolution.
+/// Product directories are still relative to the declaring file. The host must admit
+/// each referenced source separately within its selected inventory.
+pub struct Declaration {
+    pub document: Document,
+    pub service_id: Option<LocalId>,
+    pub products: Vec<super::Product>,
+    pub functions: Vec<CompiledFunction>,
+    pub roles: ServiceRoles,
+    digest: String,
+    connections: BTreeMap<LocalId, CompiledConnection>,
+}
+
+/// Use the same service, product, role and function checks as the access report.
+pub fn compile_declaration(source: &str, bytes: &[u8]) -> Result<Declaration, Report> {
+    let (decoded, roles) = decode_service(source, bytes)?;
+    let document = &decoded.document;
+    let declaration = decoded.value;
+    let products = declaration
+        .products
+        .map(|products| compile_products(products, document, |path, _, _| Ok(path.into())))
+        .transpose()?
+        .unwrap_or_default();
+    let connections = resolve_connections(document, declaration.connections, None)?;
+    let (functions, _) = resolve_functions(
+        document,
+        declaration.functions,
+        declaration.service.is_some(),
+        &products,
+        &roles,
+        &connections,
+        declaration.store.as_ref(),
+    )?;
+    let digest = deployment_digest(bytes, document, &declaration_digest(bytes))?;
+    Ok(Declaration {
+        document: decoded.document,
+        service_id: declaration.service.map(|service| service.public_service),
+        products,
+        functions,
+        roles,
+        digest,
+        connections,
+    })
+}
+
 impl AccessReport {
     /// Compile historical declarations without resolving paths in the current
     /// working tree. Product and role names are validated against that declaration.
     pub fn from_declaration(source: &str, bytes: &[u8]) -> Result<Self, Report> {
-        let (decoded, roles) = decode_service(source, bytes)?;
-        let document = &decoded.document;
-        let declaration = decoded.value;
-        let products = declaration
-            .products
-            .map(|products| compile_products(products, document, |path, _, _| Ok(path.into())))
-            .transpose()?
-            .unwrap_or_default();
-        let connections = resolve_connections(document, declaration.connections, None)?;
-        let (functions, _) = resolve_functions(
-            document,
-            declaration.functions,
-            declaration.service.is_some(),
-            &products,
-            &roles,
-            &connections,
-            declaration.store.as_ref(),
-        )?;
-        let digest = deployment_digest(bytes, document, &declaration_digest(bytes))?;
+        let Declaration {
+            digest,
+            functions,
+            connections,
+            roles,
+            ..
+        } = compile_declaration(source, bytes)?;
         Ok(Self::from_functions(
             &digest,
             &functions,

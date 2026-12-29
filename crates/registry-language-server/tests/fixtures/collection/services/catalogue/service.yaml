@@ -1,0 +1,21 @@
+apiVersion: id.registrystack.org/formats/rstack/service/v1alpha1
+kind: RStackService
+service:
+  manifest: manifest.yaml
+  publicService: catalogue
+products:
+  breg:
+    projects:
+      holdings: {path: ../../registers/holdings}
+roles:
+  catalogue-reader:
+    actorKind: service
+    accessProfiles:
+      breg: [published]
+functions:
+  find-item:
+    asService:
+      products: [holdings]
+      role: catalogue-reader
+    callers:
+      public: {}

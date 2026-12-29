@@ -3,7 +3,13 @@
 #[tokio::main]
 async fn main() {
     let mut args = std::env::args_os().skip(1);
-    match (args.next(), args.next()) {
+    let first = args.next();
+    if first.as_deref() == Some(std::ffi::OsStr::new("--native-authoring")) {
+        let (reply, status) = registry_language_server::native_authoring::run(args);
+        println!("{reply}");
+        std::process::exit(status);
+    }
+    match (first, args.next()) {
         (None, None) => registry_language_server::run_stdio().await,
         (Some(arg), None) if arg == "--workspace-analysis" => {
             if let Err(error) = registry_language_server::run_workspace_analysis_stdio() {
@@ -20,6 +26,8 @@ async fn main() {
                 "Without options, serve the language protocol over standard input and output."
             );
             println!("--workspace-analysis reads one versioned JSON request from standard input.");
+            println!("registry-language-server --native-authoring [--workspace-root ROOT --service FILE | --capture --service FILE]");
+            println!("Read one native authoring JSON request from stdin. See NATIVE-AUTHORING.md.");
         }
         _ => {
             eprintln!("error: unrecognized language-server arguments; run with --help");
