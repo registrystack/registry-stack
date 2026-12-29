@@ -43,7 +43,8 @@ fi
 wrapper="${work}/sccache"
 write_wrapper() {
   {
-    printf '#!/bin/sh\n'
+    # Ubuntu's /bin/sh drops Cargo's CARGO_BIN_EXE_<name> when the name contains a hyphen.
+    printf '#!/usr/bin/env bash\n'
     printf "real='%s'\n" "${sccache}"
     printf "export SCCACHE_DIR='%s' SCCACHE_SERVER_UDS='%s'\n" "${root}/objects" "${work}/server.sock"
     cat "${GITHUB_ACTION_PATH}/rustc-wrapper.sh"

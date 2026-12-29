@@ -215,6 +215,17 @@ class Start(unittest.TestCase):
         self.assertIn("did not start", self.start("#!/bin/sh\nexit 2\n"))
         self.assertEqual("", (self.root / "env").read_text())
 
+    def test_flow_tests_receive_the_hyphenated_binary_path(self) -> None:
+        self.start(self.fake())
+        name = "CARGO_BIN_EXE_flow-runtime"
+        binary = "/target/debug/flow-runtime"
+        result = subprocess.run(
+            [self.wrapper, "printenv", name], cwd=self.root,
+            env={"PATH": os.environ["PATH"], name: binary}, capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(result.stdout, binary + "\n")
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_only_downloaded_crates_use_the_cache(self) -> None:
         self.start(self.fake())
         self.assertIn(f"RUSTC_WRAPPER={self.wrapper}\n", (self.root / "env").read_text())
