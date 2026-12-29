@@ -2,9 +2,9 @@
 
 //! The golden journey of first use under the starter's `citizen-delivery`
 //! policy, end to end over a real socket: an office renders a letter with
-//! the built `registry-render` binary, reserves it with the digest Registry
-//! Render reported, and uploads it into a citizen's custody; the verifier
-//! approves it; the citizen lists it and downloads it byte for byte; the
+//! the built `registry-document-generation` binary, reserves it with the
+//! reported digest, and uploads it into a citizen's custody. The verifier
+//! approves it. The citizen lists it and downloads it byte for byte. The
 //! citizen names one recipient for that exact version until an expiry; the
 //! recipient lists the grant and downloads the version; after the citizen
 //! revokes it the recipient is refused; a second grant is refused once it
@@ -16,15 +16,14 @@
 //! citizen's grants, and the named recipient signed in under a recipient
 //! profile the policy does not list is shown no grant and no bytes.
 //!
-//! Registry Render is composed through its public CLI, never through a
-//! crate dependency: the binary is named by `REGISTRY_RENDER_BIN`. Every
+//! The suite invokes the public Document Generation CLI specified by
+//! `REGISTRY_DOCUMENT_GENERATION_BIN` without a crate dependency. Every
 //! token is signed by the suite's test issuer, whose issuer, audience, and
 //! key id are fixed and whose public key set the runtime reads as a static
 //! secret, the IdP fixture every Document Store database suite uses.
 //!
-//! The database is named by `DOCUMENTS_TEST_DATABASE_URL` and the binary by
-//! `REGISTRY_RENDER_BIN`. Without either the test fails on the spot: a
-//! journey that skipped is not a journey that ran.
+//! The database is named by `DOCUMENTS_TEST_DATABASE_URL`. The test
+//! fails immediately when either variable is absent.
 
 mod support;
 
@@ -43,33 +42,35 @@ const PDF: &str = "application/pdf";
 const ISSUED_AT: &str = "2026-01-01T00:00:00Z";
 
 fn render_binary() -> PathBuf {
-    let path = PathBuf::from(std::env::var_os("REGISTRY_RENDER_BIN").expect(
-        "REGISTRY_RENDER_BIN names a built registry-render binary \
-         (cargo build --locked -p registry-render)",
+    let path = PathBuf::from(std::env::var_os("REGISTRY_DOCUMENT_GENERATION_BIN").expect(
+        "REGISTRY_DOCUMENT_GENERATION_BIN names a built registry-document-generation binary \
+         (cargo build --locked -p registry-document-generation)",
     ));
     assert!(
         path.is_file(),
-        "REGISTRY_RENDER_BIN is not a file: {}",
+        "REGISTRY_DOCUMENT_GENERATION_BIN is not a file: {}",
         path.display()
     );
     path
 }
 
 fn run(command: &mut Command) -> Vec<u8> {
-    let output = command.output().expect("registry-render starts");
+    let output = command
+        .output()
+        .expect("registry-document-generation starts");
     // With `--format json` the problem document is written to stdout.
     assert!(
         output.status.success(),
-        "registry-render failed: {}{}",
+        "registry-document-generation failed: {}{}",
         String::from_utf8_lossy(&output.stderr),
         String::from_utf8_lossy(&output.stdout)
     );
     output.stdout
 }
 
-/// Scaffold the Registry Render starter bundle under `root` and render its
-/// letter at a fixed issuance time; return the PDF bytes and the
-/// `sha256:<hex>` digest Registry Render reported for them.
+/// Scaffold the Document Generation starter bundle under `root`, then render
+/// the letter at a fixed issuance time. Return the PDF bytes and their
+/// reported `sha256:<hex>` digest.
 fn render(binary: &Path, root: &Path) -> (Vec<u8>, String) {
     let bundle = root.join("bundle");
     let out = root.join("letter.pdf");
@@ -90,7 +91,10 @@ fn render(binary: &Path, root: &Path) -> (Vec<u8>, String) {
         .expect("a reported PDF digest")
         .to_owned();
     let bytes = std::fs::read(&out).expect("the rendered PDF");
-    assert!(bytes.starts_with(b"%PDF-"), "Registry Render wrote a PDF");
+    assert!(
+        bytes.starts_with(b"%PDF-"),
+        "Registry Document Generation wrote a PDF"
+    );
     (bytes, digest)
 }
 
@@ -215,7 +219,7 @@ async fn a_rendered_document_reaches_a_named_recipient_and_outlives_its_share() 
     assert_eq!(
         digest,
         sha256(&content),
-        "Registry Render reported its bytes"
+        "Registry Document Generation reported its bytes"
     );
 
     let verifier = FakeVerifier::new("journey-binding", APPROVE);
@@ -256,7 +260,7 @@ async fn a_rendered_document_reaches_a_named_recipient_and_outlives_its_share() 
     .await;
 
     // The office reserves the rendered letter for the citizen under the
-    // digest Registry Render reported.
+    // digest Registry Document Generation reported.
     let (status, reserved) = json(
         http.post(client.url("documents"))
             .bearer_auth(token(APP))

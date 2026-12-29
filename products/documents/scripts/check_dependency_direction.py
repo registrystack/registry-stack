@@ -17,8 +17,8 @@ PRODUCT_PREFIXES = (
     "registry-breg",
     "registry-casework",
     "registry-evidence",
-    "registry-messaging",
-    "registry-scheduling",
+    "registry-notifications",
+    "registry-booking",
 )
 
 DOCUMENTS_PREFIX = "registry-documents"

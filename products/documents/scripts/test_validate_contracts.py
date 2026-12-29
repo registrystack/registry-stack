@@ -418,7 +418,7 @@ class DecisionValidation(unittest.TestCase):
 
     def test_decisions_must_name_the_product(self) -> None:
         tree = happy_tree()
-        tree["recorded-decisions.yaml"]["product"] = "scheduling"
+        tree["recorded-decisions.yaml"]["product"] = "booking"
         violations = validate_tree(tree, DEFAULT_FILES)
         self.assertIn("decisions: product must be documents", violations)
 

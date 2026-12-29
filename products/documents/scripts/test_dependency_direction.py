@@ -20,8 +20,8 @@ NAMES = {
     "casework-core": "registry-casework-core",
     "casework": "registry-casework",
     "evidence-client": "registry-evidence-client",
-    "messaging-client": "registry-messaging-client",
-    "scheduling-core": "registry-scheduling-core",
+    "notifications-client": "registry-notifications-client",
+    "booking-core": "registry-booking-core",
     "cli-docs": "registry-cli-docs",
     "platform": "registry-platform-httpsec",
     "serde": "serde",
@@ -37,8 +37,8 @@ INTENDED = {
     "casework-core": [],
     "casework": [],
     "evidence-client": [],
-    "messaging-client": [],
-    "scheduling-core": [],
+    "notifications-client": [],
+    "booking-core": [],
     "cli-docs": ["runtime", "ctl", "breg"],
     "platform": ["serde"],
     "serde": [],
@@ -50,8 +50,8 @@ OTHER_PRODUCTS = (
     "casework-core",
     "casework",
     "evidence-client",
-    "messaging-client",
-    "scheduling-core",
+    "notifications-client",
+    "booking-core",
 )
 
 
