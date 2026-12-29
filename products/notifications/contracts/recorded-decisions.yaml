@@ -265,6 +265,9 @@ decisions:
       canonical request hash. It creates no message or receipt. Settlement
       never turns expired, inconsistent or missing receipt evidence from
       an accepted submission into proof of prevention.
+      A surviving version 4 message without a matching spent key leaves
+      every apparently unused key for that issuer and subject ambiguous.
+      The service refuses both prevention and new submission in that case.
     alsoTrue: >-
       The raw issuer and subject name the authenticated caller, not a
       recipient, and under a profile that admits a human or agent actor or
@@ -284,6 +287,7 @@ decisions:
       - {path: crates/registry-notifications/tests/postgres_messages.rs, name: message_settlement_prevents_only_the_original_senders_key_across_restart}
       - {path: crates/registry-notifications/tests/postgres_messages.rs, name: message_settlement_racing_submission_has_one_durable_outcome}
       - {path: crates/registry-notifications/tests/postgres_messages.rs, name: message_settlement_returns_the_committed_receipt_and_never_promotes_expiry_to_prevention}
+      - {path: crates/registry-notifications/tests/postgres_messages.rs, name: settlement_never_prevents_or_resends_a_predecessor_message_with_a_lost_key}
       - {path: crates/registry-notifications/tests/postgres_messages.rs, name: an_exact_retry_across_an_audit_key_rotation_replays_and_never_sends_again}
       - {path: crates/registry-notifications/tests/postgres_messages.rs, name: an_idempotency_key_replays_one_request_and_refuses_another}
       - {path: crates/registry-notifications/tests/postgres_messages.rs, name: an_idempotency_key_is_scoped_to_the_issuer_as_well_as_the_subject}

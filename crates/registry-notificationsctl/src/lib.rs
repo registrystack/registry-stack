@@ -67,7 +67,7 @@ use registry_notifications::messages::{
 };
 use registry_notifications::package::{
     load_package, load_project, package_inputs, plan_package_inputs, write_package_inputs,
-    LoadedPackage, PackageLoadError,
+    LoadedPackage, PackageLoadError, PackageLoadReason,
 };
 use registry_notifications::park::ParkError;
 use registry_notifications::retention::RetentionError;
@@ -1328,11 +1328,20 @@ fn package_load_report(root: &Path, error: &PackageLoadError) -> Report {
     } else {
         DOMAIN_REFUSAL_EXIT
     };
-    let (_, action) = guidance("config.refused", exit);
-    let mut diagnostic = Diagnostic::error("config.refused", "", error.to_string(), action);
+    let action = match error.reason() {
+        PackageLoadReason::RetiredProject => {
+            "Rename messaging.yaml to notifications.yaml and update apiVersion and kind in the project, provider and template files. For an immutable package, run `notificationsctl check --package DIRECTORY`."
+        }
+        _ => guidance("config.refused", exit).1,
+    };
+    let (file, message) = match error.relative_file() {
+        Some(entry) => (root.join(entry), format!("{entry} {}", error.reason())),
+        None => (root.to_owned(), error.to_string()),
+    };
+    let mut diagnostic = Diagnostic::error("config.refused", "", message, action);
     diagnostic.artifact = Some(NOTIFICATIONS_PROJECT_KIND.to_owned());
     diagnostic.source = Some(Source {
-        file: root.join(error.path()).display().to_string(),
+        file: file.display().to_string(),
         line: None,
         column: None,
     });
@@ -3717,6 +3726,28 @@ audit:
     }
 
     #[test]
+    fn check_points_to_the_retired_project_and_explains_how_to_migrate_it() {
+        let root = tempfile::tempdir().unwrap();
+        let project = root.path().join("project");
+        std::fs::create_dir(&project).unwrap();
+        let file = project.join("messaging.yaml");
+        std::fs::write(&file, "kind: MessagingProject\n").unwrap();
+        let (exit, report) = json_run(&[OsStr::new("check"), project.as_os_str()]);
+        assert_eq!(exit, ExitCode::from(DOMAIN_REFUSAL_EXIT), "{report}");
+        let diagnostic = &report["diagnostics"][0];
+        assert_eq!(diagnostic["source"]["file"], file.display().to_string());
+        let action = diagnostic["suggestedAction"].as_str().unwrap();
+        for step in [
+            "notifications.yaml",
+            "provider",
+            "template",
+            "check --package",
+        ] {
+            assert!(action.contains(step), "{diagnostic}");
+        }
+    }
+
+    #[test]
     fn check_refuses_a_project_file_at_its_member_and_file() {
         let root = tempfile::tempdir().unwrap();
         let directory = starter(root.path());
@@ -4431,6 +4462,47 @@ audit:
         let (exit, stdout, _) = run(&args);
         assert_eq!(exit, ExitCode::from(DOMAIN_REFUSAL_EXIT));
         assert!(stdout.contains("data.invalid"), "{stdout}");
+    }
+
+    #[test]
+    fn digest_refusals_keep_the_operator_pin_in_place() {
+        let (root, path) = project("");
+        for (digest, code) in [
+            (
+                format!("sha256:{}", "0".repeat(64)),
+                "notifications.package.digest-mismatch",
+            ),
+            (
+                "sha256:ABC".to_owned(),
+                "notifications.runtime.invalid-digest",
+            ),
+        ] {
+            let pinned = runtime(root.path(), "").replace(
+                "package:\n",
+                &format!("package:\n  expectedDigest: {digest}\n"),
+            );
+            std::fs::write(&path, pinned).unwrap();
+            for command in ["check", "plan"] {
+                let (exit, report) = json_run(&[
+                    OsStr::new(command),
+                    OsStr::new("--runtime-config"),
+                    path.as_os_str(),
+                ]);
+                assert_eq!(exit, ExitCode::from(DOMAIN_REFUSAL_EXIT), "{report}");
+                let diagnostic = report["diagnostics"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|d| d["code"] == code)
+                    .unwrap_or_else(|| panic!("{report}"));
+                let action = diagnostic["suggestedAction"].as_str().unwrap();
+                assert!(!action.contains("remove"), "{diagnostic}");
+                assert!(
+                    action.contains("pinned") && action.contains("verify"),
+                    "{diagnostic}"
+                );
+            }
+        }
     }
 
     #[test]
