@@ -363,11 +363,11 @@ class ProductSelectionTest(unittest.TestCase):
     def test_every_product_joins_the_default_run_on_the_platform_that_publishes_it(self) -> None:
         self.assertEqual(MODULE.select_products(None, "linux-amd64", True), (list(MODULE.PRODUCTS), {}))
         products, omitted = MODULE.select_products(None, "macos-arm64", True)
-        self.assertEqual(products, ["evidence", "breg", "casework", "scheduling"])
-        self.assertEqual(omitted, {"messaging": "messaging publishes no macos-arm64 asset to download"})
+        self.assertEqual(products, ["evidence", "breg", "casework", "booking"])
+        self.assertEqual(omitted, {"notifications": "notifications publishes no macos-arm64 asset to download"})
 
     def test_a_named_product_runs_alone_with_its_two_programs(self) -> None:
-        for product in ("breg", "casework", "scheduling"):
+        for product in ("breg", "casework", "booking"):
             for platform in MODULE.PLATFORMS:
                 with self.subTest(product=product, platform=platform):
                     self.assertEqual(MODULE.select_products([product], platform, True), ([product], {}))
@@ -375,8 +375,8 @@ class ProductSelectionTest(unittest.TestCase):
 
     def test_a_named_unavailable_product_is_refused(self) -> None:
         with self.assertRaisesRegex(Error, "no macos-arm64 asset"):
-            MODULE.select_products(["messaging"], "macos-arm64", True)
-        self.assertEqual(MODULE.select_products(["messaging"], "macos-arm64", False), (["messaging"], {}))
+            MODULE.select_products(["notifications"], "macos-arm64", True)
+        self.assertEqual(MODULE.select_products(["notifications"], "macos-arm64", False), (["notifications"], {}))
 
 
 class ForwardPathFloorTest(unittest.TestCase):
@@ -426,12 +426,12 @@ class ForwardPathFloorTest(unittest.TestCase):
                 unittest.mock.patch.object(MODULE, "rehearse_evidence",
                                            side_effect=leg("evidence")), \
                 unittest.mock.patch.object(MODULE, "rehearse_messaging",
-                                           side_effect=leg("messaging")), \
+                                           side_effect=leg("notifications")), \
                 unittest.mock.patch.object(MODULE, "rehearse_breg", create=True,
                                            side_effect=leg("breg")), \
                 unittest.mock.patch.object(MODULE, "rehearse_casework", side_effect=leg("casework")), \
                 unittest.mock.patch.object(MODULE, "rehearse_scheduling",
-                                           side_effect=leg("scheduling")), \
+                                           side_effect=leg("booking")), \
                 unittest.mock.patch.object(MODULE, "rehearse_casework_v053_migration",
                                            return_value={"schemaVersionsApplied": [203]}) as migration:
             status = MODULE.main(arguments)
@@ -464,7 +464,7 @@ class ForwardPathFloorTest(unittest.TestCase):
         self.assertEqual(document["fromVersions"],
                          {name: f"{name} 0.62.0" for name in MODULE.BINARIES})
         self.assertEqual(document["toVersions"],
-                         {name: f"{name} 0.63.0-dev" for name in MODULE.BINARIES})
+                         {name: f"{name} 0.63.0-dev" for name in MODULE.product_binaries(list(MODULE.PRODUCTS))})
         self.assertEqual(len(seen["fetched"]), 1)
         self.assertEqual(seen["fetched"][0].args[0], "v0.62.0")
         self.assertEqual(seen["migration"], [])
@@ -472,9 +472,9 @@ class ForwardPathFloorTest(unittest.TestCase):
         from_bin = Path(temporary).resolve() / "work/from-bin"
         self.assertEqual(seen["sides"], [("from", from_bin, "0.62.0"), ("to", built, None)])
         self.assertEqual(seen["legs"],
-                         [("evidence", from_bin, built), ("messaging", from_bin, built),
+                         [("evidence", from_bin, built), ("notifications", from_bin, built),
                           ("breg", from_bin, built), ("casework", from_bin, built),
-                          ("scheduling", from_bin, built)])
+                          ("booking", from_bin, built)])
 
     def test_a_failed_leg_is_named_in_the_report_and_later_legs_do_not_run(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
@@ -483,24 +483,24 @@ class ForwardPathFloorTest(unittest.TestCase):
             status, _, stderr, seen = self.run_main(
                 ["--platform", "linux-amd64", "--casework-v053-migration", "--to-bin-dir", str(root / "bin"),
                  "--work-dir", str(root / "work"), "--report", str(report)],
-                failing="messaging")
+                failing="notifications")
             document = json.loads(report.read_text(encoding="utf-8"))
         self.assertEqual(status, 1)
-        self.assertIn("messaging lost a row", stderr)
+        self.assertIn("notifications lost a row", stderr)
         self.assertEqual(document["from"], "v0.62.0")
         self.assertEqual(document["fromProvenance"], "cosign and SHA256SUMS verified")
-        self.assertEqual(document["legs"], {"evidence": "passed", "messaging": "failed",
+        self.assertEqual(document["legs"], {"evidence": "passed", "notifications": "failed",
                                             "breg": "not run", "breg-answers": "not run",
                                             "casework": "not run",
-                                            "scheduling": "not run", "casework-v053-migration": "not run"})
-        self.assertEqual([leg[0] for leg in seen["legs"]], ["evidence", "messaging"])
+                                            "booking": "not run", "casework-v053-migration": "not run"})
+        self.assertEqual([leg[0] for leg in seen["legs"]], ["evidence", "notifications"])
 
     def test_the_predecessor_is_downloaded_and_named(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary).resolve()
             report = root / "report.json"
             status, _, stderr, seen = self.run_main(
-                ["--product", "scheduling", "--platform", "linux-amd64",
+                ["--product", "booking", "--platform", "linux-amd64",
                  "--to-bin-dir", str(root / "bin"), "--work-dir", str(root / "work"),
                  "--report", str(report)])
             document = json.loads(report.read_text(encoding="utf-8"))
@@ -509,7 +509,7 @@ class ForwardPathFloorTest(unittest.TestCase):
         self.assertEqual(seen["fetched"][0].args[4], ("scheduling", "schedulingctl"))
         self.assertEqual(document["from"], "v0.62.0")
         self.assertEqual(document["fromProvenance"], "cosign and SHA256SUMS verified")
-        self.assertEqual(document["legs"], {"scheduling": "passed"})
+        self.assertEqual(document["legs"], {"booking": "passed"})
 
     def test_optional_casework_migration_does_not_replace_the_predecessor_leg(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
@@ -554,9 +554,9 @@ class ForwardPathFloorTest(unittest.TestCase):
         for chosen in (["--from-tag", "v0.61.0"],
                        ["--from-tag", "v0.61.0", "--from-bin-dir", "/previous"],
                        ["--from-tag", "v0.61.0", "--product", "evidence"],
-                       ["--from-tag", "v0.61.0", "--product", "messaging"],
+                       ["--from-tag", "v0.61.0", "--product", "notifications"],
                        ["--from-tag", "v0.61.0", "--product", "breg"],
-                       ["--from-tag", "v0.61.0", "--product", "scheduling"]):
+                       ["--from-tag", "v0.61.0", "--product", "booking"]):
             with self.subTest(chosen=chosen), tempfile.TemporaryDirectory() as temporary:
                 work = Path(temporary) / "work"
                 status, _stdout, stderr, seen = self.run_main(
@@ -586,7 +586,7 @@ class ForwardPathFloorTest(unittest.TestCase):
                                              {"evidence": ("linux-amd64",),
                                               "breg": ("linux-amd64",),
                                               "casework": ("linux-amd64",),
-                                              "scheduling": ("linux-amd64",)}), \
+                                              "booking": ("linux-amd64",)}), \
                     unittest.mock.patch.object(MODULE, "fetch_release", side_effect=AssertionError("download")), \
                     unittest.mock.patch.object(MODULE, "Keys", side_effect=AssertionError("keys")), \
                     unittest.mock.patch.object(MODULE, "Postgres", side_effect=AssertionError("container")):
@@ -599,7 +599,7 @@ class ForwardPathFloorTest(unittest.TestCase):
             self.assertFalse((Path(temporary) / "work").exists())
         self.assertEqual(status, 1)
         self.assertIn("no predecessor leg is selected", stderr.getvalue())
-        for product in ("evidence", "messaging", "breg", "casework", "scheduling"):
+        for product in ("evidence", "notifications", "breg", "casework", "booking"):
             self.assertIn(f"{product}: ", stderr.getvalue())
 
     def test_required_provenance_checks_signature_provenance_and_exact_assets(self) -> None:
@@ -664,9 +664,7 @@ class ForwardPathFloorTest(unittest.TestCase):
         """Run --fetch-only --compact-set against a stand-in release."""
         tag, digest = f"v{version}", "sha256:" + "a" * 64
         workspace = "0.64.0" if version == "0.63.0" else "0.62.0"
-        binaries = MODULE.COMPACT_BINARIES
-        if version == "0.61.0":
-            binaries += ("coordinator", "coordinatorctl")
+        binaries = MODULE.compact_binaries(MODULE.parse_version(version))
         assets = {f"{name}-{tag}-linux-amd64": f"#!/bin/sh\necho '{name} {version}'\n"
                   for name in binaries}
         assets[f"registry-stack-{tag}-release-manifest.json"] = json.dumps(
@@ -719,7 +717,7 @@ class ForwardPathFloorTest(unittest.TestCase):
         status, document, installed, stderr = self.fetch_compact_set(version="0.63.0")
         self.assertEqual(status, 0, stderr)
         expected = {"rstack", "breg", "bregctl", "casework", "caseworkctl",
-                    "messaging", "messagingctl", "registry-session"}
+                    "notifications", "notificationsctl", "registry-session"}
         self.assertEqual(installed, expected)
         self.assertEqual(set(document["fromVersions"]), expected)
 
@@ -867,10 +865,10 @@ class SideTest(unittest.TestCase):
 
     def test_a_focused_run_needs_only_the_named_products_binaries(self) -> None:
         self.assertEqual(MODULE.product_binaries(["evidence"]), ("evidence", "evidencectl"))
-        self.assertEqual(MODULE.product_binaries(["messaging"]), ("messaging", "messagingctl"))
+        self.assertEqual(MODULE.product_binaries(["notifications"]), ("notifications", "notificationsctl"))
         self.assertEqual(MODULE.product_binaries(["breg"]), ("breg", "bregctl"))
-        self.assertEqual(MODULE.product_binaries(["scheduling"]), ("scheduling", "schedulingctl"))
-        self.assertEqual(MODULE.product_binaries(list(MODULE.PRODUCTS)), MODULE.BINARIES)
+        self.assertEqual(MODULE.product_binaries(["booking"]), ("booking", "bookingctl"))
+        self.assertEqual(MODULE.product_binaries(list(MODULE.PRODUCTS), (0, 62, 0)), MODULE.BINARIES)
         assets = MODULE.asset_names("v0.33.0", "linux-amd64", ("evidence", "evidencectl"))
         self.assertEqual(sorted(assets), ["evidence", "evidencectl"])
         with tempfile.TemporaryDirectory() as temp:
@@ -2526,8 +2524,16 @@ class SchedulingUpgradeTest(unittest.TestCase):
                         self.assertEqual(args[-2:], ("--revision", "upgrade-rehearsal"))
                     return {"packageDigest": self.PREDECESSOR if label == "from" else self.SUCCESSOR}
                 if command == "plan":
+                    if "runtime-mismatched.yaml" in args[-1]:
+                        return unittest.mock.Mock(returncode=1, stderr="package digest mismatch")
+                    if sum(item[1][0] == "plan" for item in calls) > 2:
+                        return {**plan, "activePackage": second, "pendingSchemaVersions": [],
+                                "changesPending": False,
+                                "refusals": [{"code": "schedulingctl.activation.package-already-active"}]}
                     return plan
                 if command == "apply":
+                    if _kwargs.get("check") is False:
+                        return unittest.mock.Mock(returncode=1, stderr="schedulingctl.activation.package-already-active")
                     if label == "from":
                         return {"packageDigest": self.PREDECESSOR, "effects": effects}
                     return {"packageDigest": self.SUCCESSOR,
@@ -2546,6 +2552,7 @@ class SchedulingUpgradeTest(unittest.TestCase):
             return respond
 
         old, new = unittest.mock.Mock(), unittest.mock.Mock()
+        old.version = new.version = (0, 62, 0)
         old.run.side_effect = old.run_json.side_effect = ctl("from")
         new.run.side_effect = new.run_json.side_effect = ctl("to")
         keys = unittest.mock.Mock()
@@ -2559,7 +2566,7 @@ class SchedulingUpgradeTest(unittest.TestCase):
                   {"public.facts": 3} if lost_table else {"public.claims": 1, "public.facts": 3}]
         source, restored = "scheduling_rehearsal", "scheduling_restored"
         postgres.row_counts.side_effect = [
-            counts[0], {} if bad_restore else counts[0], counts[1], counts[0]]
+            counts[0], {} if bad_restore else counts[0], counts[0], counts[1], counts[0]]
         policy = {"offerings": {"registry-update-30": {"service": "registry-update",
                                                        "location": "bangkok-counter"}}}
         slot = {"kind": "slot", "start": "2027-01-04T02:00:00Z",
@@ -2594,7 +2601,18 @@ class SchedulingUpgradeTest(unittest.TestCase):
                 if running is new and after_view is not None:
                     items = after_view
                 return 200, {}, {"items": items, "nextCursor": None}
+            if (method, parts.path) == ("POST", "/v1/holds"):
+                self.assertEqual(body["duplicateKey"], claims["sub"])
+                self.assertEqual(headers["Idempotency-Key"], "upgrade-rehearsal-hold")
+                return 201, {}, {"holdId": "hold-1"}
             if (method, parts.path) == ("POST", "/v1/appointments"):
+                if headers["Idempotency-Key"] == "compete-for-held-place":
+                    self.assertEqual(body["admission"]["start"], slot["start"])
+                    self.assertNotEqual(body["admission"]["duplicateKey"], MODULE.SCHEDULING_SUBJECT)
+                    return 409, {}, {"code": "capacity.exhausted"}
+                if body.get("hold") == "hold-1":
+                    self.assertEqual(headers["Idempotency-Key"], "confirm-retained-hold")
+                    return 201, {}, {**appointment, "appointmentId": "appointment-2"}
                 self.assertEqual(headers["Idempotency-Key"], "upgrade-rehearsal-appointment")
                 admission = body["admission"]
                 self.assertEqual((admission["offering"], admission["start"],
@@ -2614,7 +2632,7 @@ class SchedulingUpgradeTest(unittest.TestCase):
             MODULE.rehearse_scheduling(work, keys, postgres, old, new, report)
             postgres.restore_database.assert_called_once_with(source, restored)
             self.assertEqual([call.args[0] for call in postgres.row_counts.call_args_list],
-                             [source, restored, restored, source])
+                             [source, restored, restored, restored, source])
             runtime_from = MODULE.load_yaml(work / "runtime-from.yaml")
             runtime_to = MODULE.load_yaml(work / "runtime-to.yaml")
             for runtime, database in [(runtime_from, source), (runtime_to, restored),
@@ -2626,6 +2644,14 @@ class SchedulingUpgradeTest(unittest.TestCase):
         return {"calls": calls, "requests": requests, "report": report, "work": work,
                 "runtimes": (runtime_from, runtime_to)}
 
+    def test_a_live_hold_is_confirmed_once_and_unsafe_activation_is_refused(self):
+        result = self.rehearse()["report"]["booking"]
+        self.assertEqual(result["liveHoldsRetained"], 1)
+        self.assertEqual(result["holdConfirmations"], 1)
+        self.assertTrue(result["lastPlaceProtected"])
+        self.assertTrue(result["unsafePlanRefused"])
+        self.assertTrue(result["secondPlanClean"])
+
     def test_the_predecessor_books_and_the_candidate_applies_the_same_policy(self) -> None:
         run = self.rehearse()
         commands = [(label, args[0] if args[0] != "records" else "records apply")
@@ -2635,8 +2661,8 @@ class SchedulingUpgradeTest(unittest.TestCase):
             ("from", "records apply"), ("from", "status"),
             ("from", "provision"), ("to", "check"), ("to", "test"),
             ("from", "records apply"),
-            ("to", "package"), ("to", "plan"), ("to", "apply"), ("to", "records apply"),
-            ("to", "status"),
+            ("to", "package"), ("to", "plan"), ("to", "plan"), ("to", "apply"),
+            ("to", "records apply"), ("to", "plan"), ("to", "apply"), ("to", "status"),
         ])
         work = run["work"]
         by_command = {(label, args[0]): args for label, args in run["calls"]}
@@ -2662,21 +2688,24 @@ class SchedulingUpgradeTest(unittest.TestCase):
         olds = [(method, path) for side, method, path in served if side is not served[-1][0]]
         news = [(method, path) for side, method, path in served if side is served[-1][0]]
         self.assertEqual(olds, [("GET", "/v1/scheduling"), ("GET", "/v1/availability"),
-                                ("POST", "/v1/appointments"), *retained])
-        self.assertEqual(news, retained)
+                                ("POST", "/v1/appointments"), ("POST", "/v1/holds"), *retained])
+        self.assertEqual(news, [*retained, ("POST", "/v1/holds"), ("POST", "/v1/appointments"),
+                                ("POST", "/v1/appointments"), ("POST", "/v1/appointments")])
         booking = next(claims for _, method, _, claims in run["requests"] if method == "POST")
         self.assertEqual(booking["scope"], "scheduling:commit")
         self.assertEqual(booking["registry_grant_bounds"], {"type": "scheduling", "permissions": [
             {"service": "registry-update", "location": "bangkok-counter",
-             "actions": ["appointment.create"]}]})
+             "actions": ["appointment.create", "hold.create"]}]})
         self.assertLessEqual(booking["registry_grant_exp"] - MODULE.time.time(), 15 * 60)
         reads = [claims for _, method, _, claims in run["requests"] if method == "GET"]
         self.assertTrue(all(claims["scope"] == "scheduling:read" for claims in reads))
         self.assertTrue(all("registry_grant_id" not in claims for claims in reads))
-        self.assertEqual(run["report"]["scheduling"], {
+        self.assertEqual(run["report"]["booking"], {
             "predecessorPackageDigest": self.PREDECESSOR, "activePackageDigest": self.SUCCESSOR,
             "policyDigest": self.POLICY, "predecessorSchemaVersion": 201, "schemaVersion": 201,
             "schemaVersionsApplied": [], "activationCount": 2, "appointmentsRetained": 1,
+            "liveHoldsRetained": 1, "holdConfirmations": 1, "unsafePlanRefused": True,
+            "secondPlanClean": True, "lastPlaceProtected": True,
             "availabilityItems": 1, "tables": 2, "restoredTables": 2,
             "supplySource": "v0.55.1", "convertedSupply": self.COUNTS,
         })
@@ -2705,8 +2734,8 @@ class SchedulingUpgradeTest(unittest.TestCase):
 
     def test_pending_migrations_are_applied_and_reported(self) -> None:
         run = self.rehearse(pending=[202])
-        self.assertEqual(run["report"]["scheduling"]["schemaVersionsApplied"], [202])
-        self.assertEqual(run["report"]["scheduling"]["schemaVersion"], 202)
+        self.assertEqual(run["report"]["booking"]["schemaVersionsApplied"], [202])
+        self.assertEqual(run["report"]["booking"]["schemaVersion"], 202)
 
     def test_a_changed_availability_view_fails_the_leg(self) -> None:
         with self.assertRaisesRegex(Error, "Scheduling did not serve the retained appointment"):
@@ -2802,7 +2831,9 @@ class MessagingUpgradeTest(unittest.TestCase):
             messaging.project, messaging.package = root / "project", root / "package"
             messaging.secrets, messaging.audit, messaging.port = root, root, 1
             with unittest.mock.patch.object(MODULE, "dump_yaml") as dump:
-                messaging.author(unittest.mock.Mock())
+                with unittest.mock.patch.object(MODULE, "load_yaml",
+                                                return_value={"providers": {"sms-gateway": {}}}):
+                    messaging.author(unittest.mock.Mock(version=(0, 62, 0)), unittest.mock.Mock())
         document = dump.call_args.args[1]
         claim = document["authentication"]["oidc"]["issuers"]["main"]["scopeClaim"]
         self.assertEqual(MODULE.MESSAGING_SENDER[claim], "messaging:send")
@@ -2815,7 +2846,10 @@ class MessagingUpgradeTest(unittest.TestCase):
             messaging.secrets, messaging.audit, messaging.port = root, root, 1
             side = unittest.mock.Mock()
             with unittest.mock.patch.object(MODULE, "dump_yaml") as dump:
-                messaging.author(side)
+                side.version = (0, 62, 0)
+                with unittest.mock.patch.object(MODULE, "load_yaml",
+                                                return_value={"providers": {"sms-gateway": {}}}):
+                    messaging.author(side, unittest.mock.Mock())
         self.assertEqual(side.run.call_args_list, [
             unittest.mock.call("messagingctl", "init", str(messaging.project)),
             unittest.mock.call("messagingctl", "check", str(messaging.project)),
@@ -3645,30 +3679,36 @@ class MessagingAssertionsTest(unittest.TestCase):
 
     def rehearse(self, *, erase_events: int = 1,
                  ledger_differences: tuple[str, ...] = (),
-                 changed_view: bool = False,
+                 changed_view: bool = False, renamed: bool = False,
                  dispatch_shape: str | None = None) -> tuple[dict, Any, Any]:
         """Run rehearse_messaging with every process and database faked. The
         erase command writes `erase_events` requested and erased records."""
         old, new = unittest.mock.Mock(), unittest.mock.Mock()
+        old.version = (0, 62, 0)
+        new.version = (0, 63, 0) if renamed else old.version
         old.run_json.return_value = {"active": {"packageDigest": self.ACTIVE}}
         messaging = unittest.mock.Mock()
-        messaging.submit.return_value = {"id": "m"}
-        messaging.views.return_value = {}
-        if changed_view:
-            messaging.views.side_effect = [{"message/private-id": {}}, {}]
+        messaging.submit.side_effect = lambda key, _body: {"id": key}
+        messaging.send_now.side_effect = lambda name: (name, {}, {"id": name})
+        messaging.views.side_effect = [{"message/private-id": {}} if changed_view else {}, {}, {
+            "message/unknown": {"dispatch": "submitted"}, "message/submitted": {"report": "delivered"},
+        }, {"message/private-id": {}} if changed_view else {}]
         runtime_stream, operator_stream = MODULE.MESSAGING_AUDIT, MODULE.MESSAGING_OPERATOR_AUDIT
-        written = {"events": 0, runtime_stream: 9, operator_stream: 2}
+        current_stream = "messaging.notificationsctl.ndjson" if renamed else operator_stream
+        written = {"events": 0, runtime_stream: 9, current_stream: 0, operator_stream: 2}
 
         def upgrade(*_arguments):
-            written[runtime_stream] += MODULE.MESSAGING_UPGRADED_AUDIT_RECORDS[runtime_stream]
-            return list(ledger_differences)
+            if messaging.upgrade.call_count == 1:
+                written[runtime_stream] += MODULE.MESSAGING_UPGRADED_AUDIT_RECORDS[runtime_stream]
+                return list(ledger_differences)
+            return []
 
         messaging.upgrade.side_effect = upgrade
 
         def erase(*arguments, **_):
             if "erase-expired" in arguments:
                 written["events"] += erase_events
-                written[operator_stream] += 2 * erase_events
+                written[current_stream] += 2 * erase_events
 
         new.run.side_effect = erase
         postgres = unittest.mock.Mock()
@@ -3677,6 +3717,8 @@ class MessagingAssertionsTest(unittest.TestCase):
                                      else dispatch_shape) + "\n"
         report: dict[str, Any] = {}
         with tempfile.TemporaryDirectory() as directory, \
+                unittest.mock.patch.object(MODULE, "SmsGateway", return_value=unittest.mock.Mock(
+                    attempts=["unknown", "submitted"])), \
                 unittest.mock.patch.object(MODULE, "Messaging", return_value=messaging), \
                 unittest.mock.patch.object(MODULE, "Service"), \
                 unittest.mock.patch.object(
@@ -3693,11 +3735,23 @@ class MessagingAssertionsTest(unittest.TestCase):
                 self.event_streams = {call.args[1] for call in events.call_args_list}
         return report, new, messaging
 
+    def test_new_operator_stream_does_not_replace_the_old_audit(self):
+        result = self.rehearse(renamed=True)[0]["notifications"]
+        self.assertEqual(result["auditRecordsAfter"]["messaging.messagingctl.ndjson"], 2)
+        self.assertEqual(result["auditRecordsAfter"]["messaging.notificationsctl.ndjson"], 2)
+        self.assertTrue(result["rollbackVerified"])
+
+    def test_a_provider_retry_or_unknown_request_id_fails_the_upgrade(self):
+        MODULE.check_gateway_attempts(["uncertain", "accepted"], "uncertain", "accepted")
+        for ids in ([], ["uncertain", "unexpected"], ["accepted", "uncertain", "accepted"]):
+            with self.assertRaisesRegex(Error, "provider"):
+                MODULE.check_gateway_attempts(ids, "uncertain", "accepted")
+
     def test_the_leg_erases_expired_data_with_the_new_release_and_expects_its_records(
             self) -> None:
         report, new, _messaging = self.rehearse()
-        self.assertEqual(report["messaging"]["viewDifferences"], 0)
-        self.assertEqual(report["messaging"]["rowLosses"], 0)
+        self.assertEqual(report["notifications"]["viewDifferences"], 0)
+        self.assertEqual(report["notifications"]["rowLosses"], 0)
         erase = [call.args for call in new.run.call_args_list
                  if "erase-expired" in call.args]
         self.assertEqual(len(erase), 1)
@@ -3710,7 +3764,7 @@ class MessagingAssertionsTest(unittest.TestCase):
         with self.assertRaises(Error):
             self.rehearse(changed_view=True, ledger_differences=("private-diagnostic",))
         self.assertNotIn("private-", json.dumps(self.report))
-        self.assertEqual(self.report["messaging"]["viewDifferences"], 2)
+        self.assertEqual(self.report["notifications"]["viewDifferences"], 2)
 
     def test_the_leg_fails_when_the_erase_leaves_no_audit_record(self) -> None:
         with self.assertRaisesRegex(MODULE.RehearsalError, "retention.erased"):
@@ -3718,7 +3772,7 @@ class MessagingAssertionsTest(unittest.TestCase):
 
     def test_the_leg_upgrades_from_the_digest_the_old_release_activated(self) -> None:
         _report, new, messaging = self.rehearse()
-        messaging.upgrade.assert_called_once_with(new, self.ACTIVE)
+        self.assertEqual(messaging.upgrade.call_args_list, [unittest.mock.call(new, self.ACTIVE)] * 2)
 
     def test_the_leg_fails_on_a_ledger_difference_the_upgrade_names(self) -> None:
         with self.assertRaisesRegex(MODULE.RehearsalError, "names another predecessor"):
@@ -3733,9 +3787,9 @@ class MessagingAssertionsTest(unittest.TestCase):
         self.assertEqual(MODULE.MESSAGING_UPGRADED_AUDIT_RECORDS,
                          {"messaging.ndjson": 7, "messaging.messagingctl.ndjson": 2})
         report, _new, _messaging = self.rehearse()
-        self.assertEqual(report["messaging"]["auditRecordsBefore"],
+        self.assertEqual(report["notifications"]["auditRecordsBefore"],
                          {"messaging.ndjson": 9, "messaging.messagingctl.ndjson": 2})
-        self.assertEqual(report["messaging"]["auditRecordsAfter"],
+        self.assertEqual(report["notifications"]["auditRecordsAfter"],
                          {"messaging.ndjson": 16, "messaging.messagingctl.ndjson": 4})
 
 
@@ -3746,10 +3800,10 @@ class GateWiringTest(unittest.TestCase):
                          "release/scripts/rehearse-upgrade.py",
                          "sigstore/cosign-installer@", "--platform linux-amd64",
                          "--casework-v053-migration", "--features registry-breg/runtime",
-                         "-p registry-messaging -p registry-messagingctl",
+                         "-p registry-notifications -p registry-notificationsctl",
                          "-p registry-breg -p registry-bregctl",
                          "-p registry-casework -p registry-caseworkctl",
-                         "-p registry-scheduling -p registry-schedulingctl"):
+                         "-p registry-booking -p registry-bookingctl"):
             self.assertTrue(required in workflow, f"workflow lacks {required!r}")
         for refused in ("--from-bin-dir", "--breg-v055-bridge", "--require-predecessor",
                         "contents: write",
