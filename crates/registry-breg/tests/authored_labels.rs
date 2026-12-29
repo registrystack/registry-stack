@@ -11,7 +11,7 @@ fn authoring() -> Value {
         "kind": "BRegProject",
         "project": {"id":"entry-register","version":"1","defaultLanguage":"en",
           "canonicalBaseIri":"https://entry-register.example.test","label":"Entry register",
-          "description":"The register's presentation description.","titleField":"code"},
+          "description":"The register's presentation description."},
         "datasets": {"register":{"label":"Registered entries","description":"Entry dataset."}},
         "recordTypes": {"entry":{"primaryDataset":"register","route":"entries",
           "mutationMode":"mutable","classification":"internal","label":"Register entry",
@@ -49,7 +49,7 @@ fn flat_text_and_grouping_reach_inspection_on_their_owning_elements() {
     let registry = compile(&authoring());
     let model = inspect_registry(&registry);
     assert_eq!(model["label"], "Entry register");
-    assert_eq!(model["titleField"], "code");
+    assert!(model.get("titleField").is_none());
     assert_eq!(model["recordTypes"][0]["label"], "Register entry");
     assert_eq!(model["recordTypes"][0]["titleField"], "code");
     assert_eq!(

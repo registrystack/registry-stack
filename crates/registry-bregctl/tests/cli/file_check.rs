@@ -77,6 +77,19 @@ fn semantic_file_findings_share_the_reader_report_budget() {
                 "description":"",
                 "input":"../outside.json",
                 "steps":steps
+            }, {
+                "id":"make",
+                "description":"Make the entry the other scenario reads.",
+                "input":"examples/inputs/entry.json",
+                "steps":[{
+                    "id":"make",
+                    "operation":"create",
+                    "recordType":"entry",
+                    "client":"writer",
+                    "accessProfile":"writer",
+                    "input":"entry",
+                    "capture":"entry"
+                }]
             }]
         }))
         .unwrap(),

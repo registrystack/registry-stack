@@ -505,7 +505,7 @@
                 },
                 "values": {
                   "default": [],
-                  "description": "Accept only these codes. `bregctl check` does not compare them with the\nvocabulary: after a misspelling here, BReg accepts the misspelt code and\nrefuses the right one. Omit to use the vocabulary's own codes.",
+                  "description": "Accept only these codes, each one a code of the vocabulary. Omit to accept\nall codes of the vocabulary.",
                   "items": {
                     "type": "string"
                   },
@@ -666,9 +666,6 @@
             "requiredWhen": {
               "$ref": "#/$defs/Predicate",
               "description": "Predicate that makes this action input required when true."
-            },
-            "titleField": {
-              "type": "string"
             }
           },
           "required": [
@@ -708,9 +705,6 @@
               "default": false,
               "description": "Refuse a request without this input. A Proposal draft may still be saved without\nit. Cannot be combined with `requiredWhen` or `allowedWhen`. Defaults to false.",
               "type": "boolean"
-            },
-            "titleField": {
-              "type": "string"
             },
             "typeRef": {
               "$ref": "#/$defs/LocalId",
@@ -1364,9 +1358,6 @@
           "$ref": "#/$defs/Predicate",
           "description": "Require a value only while this test holds."
         },
-        "titleField": {
-          "type": "string"
-        },
         "type": {
           "enum": [
             "boolean"
@@ -1480,7 +1471,7 @@
         },
         "when": {
           "$ref": "#/$defs/Predicate",
-          "description": "The test the answer must pass, using `output` to name what the provider returned.\nRequired: a check that tests nothing is refused."
+          "description": "The test the answer must pass, using `output` to name what the provider returned.\nA check that tests nothing is refused."
         }
       },
       "required": [
@@ -1488,6 +1479,7 @@
         "provider",
         "requirement",
         "subjects",
+        "when",
         "maximumObservationAgeSeconds"
       ],
       "type": "object"
@@ -1991,9 +1983,6 @@
           "$ref": "#/$defs/Predicate",
           "description": "Require a value only while this test holds."
         },
-        "titleField": {
-          "type": "string"
-        },
         "type": {
           "enum": [
             "crs84-point"
@@ -2066,9 +2055,6 @@
         "requiredWhen": {
           "$ref": "#/$defs/Predicate",
           "description": "Require a value only while this test holds."
-        },
-        "titleField": {
-          "type": "string"
         },
         "type": {
           "enum": [
@@ -2184,9 +2170,6 @@
           "$ref": "#/$defs/Predicate",
           "description": "Require a value only while this test holds."
         },
-        "titleField": {
-          "type": "string"
-        },
         "type": {
           "enum": [
             "date"
@@ -2271,9 +2254,6 @@
           "maximum": 38,
           "minimum": 0,
           "type": "integer"
-        },
-        "titleField": {
-          "type": "string"
         },
         "type": {
           "enum": [
@@ -2458,7 +2438,7 @@
             },
             "values": {
               "default": [],
-              "description": "Accept only these codes. `bregctl check` does not compare them with the\nvocabulary: after a misspelling here, BReg accepts the misspelt code and\nrefuses the right one. Omit to use the vocabulary's own codes.",
+              "description": "Accept only these codes, each one a code of the vocabulary. Omit to accept\nall codes of the vocabulary.",
               "items": {
                 "type": "string"
               },
@@ -2600,9 +2580,6 @@
         },
         "label": {
           "$ref": "#/$defs/DisplayText"
-        },
-        "titleField": {
-          "type": "string"
         }
       },
       "required": [
@@ -3412,9 +3389,6 @@
               "description": "Refuse a Record without this value. Cannot be combined with `requiredWhen` or\n`allowedWhen`. Defaults to false.",
               "type": "boolean"
             },
-            "titleField": {
-              "type": "string"
-            },
             "typeRef": {
               "$ref": "#/$defs/LocalId",
               "description": "Use the type declared under this name in `valueTypes`, instead of writing `type` and its options here."
@@ -3681,9 +3655,6 @@
         "requiredWhen": {
           "$ref": "#/$defs/Predicate",
           "description": "Require a value only while this test holds."
-        },
-        "titleField": {
-          "type": "string"
         },
         "type": {
           "enum": [
@@ -5993,9 +5964,6 @@
           "description": "The Record type referred to.",
           "type": "string"
         },
-        "titleField": {
-          "type": "string"
-        },
         "type": {
           "enum": [
             "reference"
@@ -6041,9 +6009,6 @@
         },
         "timezone": {
           "description": "The IANA time zone the registry answers \"today\" in, such as\n`Asia/Colombo`. Required when the project reads a date-interval\n`:current`, compares a guard with `today`, calls\n`registry_context.evaluation_date()` on a live read, or declares a\nstatistics dataset.",
-          "type": "string"
-        },
-        "titleField": {
           "type": "string"
         },
         "version": {
@@ -6283,7 +6248,7 @@
             },
             "values": {
               "default": [],
-              "description": "Accept only these codes. `bregctl check` does not compare them with the\nvocabulary: after a misspelling here, BReg accepts the misspelt code and\nrefuses the right one. Omit to use the vocabulary's own codes.",
+              "description": "Accept only these codes, each one a code of the vocabulary. Omit to accept\nall codes of the vocabulary.",
               "items": {
                 "type": "string"
               },
@@ -6897,9 +6862,6 @@
           "$ref": "#/$defs/Predicate",
           "description": "Require a value only while this test holds."
         },
-        "titleField": {
-          "type": "string"
-        },
         "type": {
           "enum": [
             "string"
@@ -6974,9 +6936,6 @@
         "schema": {
           "description": "The JSON Schema (draft 2020-12) every value must meet. Each object must state\n`additionalProperties: false`, and `$ref` can point only inside this schema.",
           "x-registry-foreign": "json-schema-2020-12"
-        },
-        "titleField": {
-          "type": "string"
         },
         "type": {
           "enum": [
@@ -7117,9 +7076,6 @@
         "requiredWhen": {
           "$ref": "#/$defs/Predicate",
           "description": "Require a value only while this test holds."
-        },
-        "titleField": {
-          "type": "string"
         },
         "type": {
           "enum": [
@@ -7265,9 +7221,6 @@
           "$ref": "#/$defs/Predicate",
           "description": "Require a value only while this test holds."
         },
-        "titleField": {
-          "type": "string"
-        },
         "type": {
           "enum": [
             "timestamp"
@@ -7328,9 +7281,6 @@
         "requiredWhen": {
           "$ref": "#/$defs/Predicate",
           "description": "Require a value only while this test holds."
-        },
-        "titleField": {
-          "type": "string"
         },
         "type": {
           "enum": [
@@ -7393,9 +7343,6 @@
           "$ref": "#/$defs/Predicate",
           "description": "Require a value only while this test holds."
         },
-        "titleField": {
-          "type": "string"
-        },
         "type": {
           "enum": [
             "vocabulary-code"
@@ -7408,7 +7355,7 @@
         },
         "values": {
           "default": [],
-          "description": "Accept only these codes. `bregctl check` does not compare them with the\nvocabulary: after a misspelling here, BReg accepts the misspelt code and\nrefuses the right one. Omit to use the vocabulary's own codes.",
+          "description": "Accept only these codes, each one a code of the vocabulary. Omit to accept\nall codes of the vocabulary.",
           "items": {
             "type": "string"
           },
@@ -7645,9 +7592,6 @@
           },
           "label": {
             "$ref": "#/$defs/DisplayText"
-          },
-          "titleField": {
-            "type": "string"
           }
         },
         "required": [],
@@ -8266,9 +8210,6 @@
           },
           "protocol": {
             "description": "The review protocol the service speaks. Only\n`id.registrystack.org/protocols/review/v1` can be used by an Action.",
-            "type": "string"
-          },
-          "titleField": {
             "type": "string"
           }
         },

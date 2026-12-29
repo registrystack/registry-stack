@@ -1180,6 +1180,7 @@ fn history_project(temporal_type: &str) -> String {
       "apiVersion":"id.registrystack.org/formats/breg/project/v1",
       "kind":"BRegProject",
       "project":{"id":"history-demo","version":"1","defaultLanguage":"en","canonicalBaseIri":"https://authoring.example.test"},
+      "vocabularies":{"jurisdiction":{"values":["zone-a","zone-b"]}},
       "recordTypes":{"membership": {"primaryDataset":"test-dataset","route":"memberships","mutationMode":"mutable","classification":"internal",
         "fields":[
           {"id":"household-code","type":"string","minimumLength":2,"maximumLength":32,"required":true,"classification":"internal"},

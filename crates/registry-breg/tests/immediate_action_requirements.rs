@@ -458,6 +458,7 @@ fn action_inputs_can_narrow_a_target_vocabulary_for_values_and_requirements() {
     compile(source).unwrap();
 
     let mut source = support::project();
+    source["vocabularies"]["other-status"] = json!({"values": ["active"]});
     source["actions"]["register-child"]["inputs"]
         .as_array_mut()
         .unwrap()

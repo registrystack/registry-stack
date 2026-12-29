@@ -12378,7 +12378,8 @@ fn capture_verified_package_source(
     )
     .map_err(|_| PackageError::Integrity)?;
     verify_captured_package_file(shared, "source/registry.yaml", &project_bytes)?;
-    let project = parse_project_yaml(&project_bytes).map_err(|_| PackageError::Integrity)?;
+    let (project, _) = registry_breg::contract::parse_sealed_project_yaml(&project_bytes)
+        .map_err(|_may_quote_input| PackageError::Integrity)?;
     let modules = load_module_files(&source_path, &project)
         .map_err(|_| PackageError::Integrity)?
         .into_iter()
@@ -12393,7 +12394,8 @@ fn capture_verified_package_source(
                 &format!("source/modules/{id}/module.yaml"),
                 &bytes,
             )?;
-            let module = parse_module_yaml(&bytes).map_err(|_| PackageError::Integrity)?;
+            let (module, _) = registry_breg::contract::parse_sealed_module_yaml(&bytes)
+                .map_err(|_may_quote_input| PackageError::Integrity)?;
             ensure_module_id_matches_directory(&module.id, &id)
                 .map_err(|_| PackageError::Integrity)?;
             Ok(CapturedModuleSource {
@@ -24755,6 +24757,40 @@ mod field_encryption_keygen_tests {
             !rendered.contains(contents.trim_ascii()),
             "the data key never reaches the machine report"
         );
+    }
+}
+
+#[cfg(test)]
+mod sealed_source_tests {
+    use super::*;
+    use registry_platform_config::package::{write_sum_file, PackageLimits};
+
+    /// An intact package can hold a setting that `bregctl check` refuses since.
+    #[test]
+    fn a_package_is_read_as_it_was_sealed() {
+        let package = tempfile::tempdir().expect("package directory creates");
+        let project = include_str!("../../../products/breg/examples/minimal/registry.yaml")
+            .replacen("\nproject:\n", "\nproject:\n  titleField: absent\n", 1);
+        parse_project_yaml(project.as_bytes()).expect_err("an authored project is refused");
+        fs::create_dir(package.path().join("source")).expect("source directory creates");
+        fs::write(package.path().join("source/registry.yaml"), project).expect("project writes");
+        let shared = write_sum_file(
+            package.path(),
+            None,
+            &PackageLimits {
+                max_files: 8,
+                max_file_bytes: 1024 * 1024,
+                max_total_bytes: 1024 * 1024,
+                max_depth: 4,
+                max_path_bytes: 128,
+            },
+            "test package",
+        )
+        .expect("the package closes");
+
+        let source = capture_verified_package_source(package.path(), &shared)
+            .expect("the sealed project reads");
+        assert_eq!(source.project.project.id.as_str(), "local-directory");
     }
 }
 

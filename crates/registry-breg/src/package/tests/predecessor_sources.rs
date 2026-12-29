@@ -556,15 +556,10 @@ fn package_sealed_by(
     project_sealed_by(parent, release, minimal, edit)
 }
 
-/// `project` as `release` would have sealed it, after `edit`.
-pub(super) fn project_sealed_by(
-    parent: &Path,
-    release: &str,
-    project: &[u8],
-    edit: impl FnOnce(&mut PreparedPackage),
-) -> PathBuf {
+/// The request for the first package of `project`.
+fn initial_request(project: &[u8]) -> PackageBuildRequest {
     let identity = crate::parse_project_yaml(project).unwrap().package.unwrap();
-    let mut prepared = prepare_package(PackageBuildRequest {
+    PackageBuildRequest {
         from_package_digest: None,
         compiler_source_revision: identity.source_revision,
         schema_fingerprint:
@@ -579,8 +574,17 @@ pub(super) fn project_sealed_by(
             bytes: b"journeys: []".to_vec(),
         },
         migration_plan: PackageMigrationPlanInput::InitialCompiledDdl,
-    })
-    .unwrap();
+    }
+}
+
+/// `project` as `release` would have sealed it, after `edit`.
+pub(super) fn project_sealed_by(
+    parent: &Path,
+    release: &str,
+    project: &[u8],
+    edit: impl FnOnce(&mut PreparedPackage),
+) -> PathBuf {
+    let mut prepared = prepare_package(initial_request(project)).unwrap();
     prepared.manifest.compiler.release = Some(release.to_owned());
     edit(&mut prepared);
     let root = parent.join(format!("sealed-by-{release}"));
@@ -650,6 +654,106 @@ fn a_package_the_released_v062_sealed_is_refused_and_stays_a_baseline() {
     let (baseline, _) = load_predecessor_rehearsal_baseline(&root, &context)
         .expect("the package is read as a baseline");
     assert_eq!(baseline.package_digest(), digest);
+}
+
+/// Changes a source file of a prepared package, with its inventory entry.
+fn restate_source(prepared: &mut PreparedPackage, role: PackageFileRole, from: &str, to: &str) {
+    let entry = prepared
+        .manifest
+        .files
+        .iter_mut()
+        .find(|entry| entry.role == role)
+        .unwrap();
+    let path = entry.path.clone();
+    let source = std::str::from_utf8(&prepared.files[&path]).unwrap();
+    assert!(source.contains(from), "{path} holds {from:?}");
+    let bytes = source.replacen(from, to, 1).into_bytes();
+    *entry = file_entry(&path, role, &bytes).unwrap();
+    prepared.files.insert(path, bytes);
+}
+
+/// A sealed package is not held to the rules on settings without effect, so a
+/// package of an earlier release with one takes the path of every other.
+#[test]
+fn a_package_with_a_setting_without_effect_names_the_rebuild() {
+    let parent = tempfile::tempdir().unwrap();
+    let label = "    label: Update contact email\n";
+    let titled = format!("{label}    titleField: absent\n");
+    let root = package_sealed_by(parent.path(), "0.62.0", |prepared| {
+        restate_source(prepared, PackageFileRole::SourceProject, label, &titled);
+    });
+    let context = PackageLoadContext {
+        posture: registry_platform_config::Posture::Production,
+    };
+
+    let refusal = load_package(&root, &context)
+        .err()
+        .expect("the package is refused");
+    assert_eq!(refusal, PackageError::GeneratedArtifactsMismatch);
+    assert!(refusal.to_string().contains("restore the original"));
+    load_predecessor_package(&root, &context).expect("the package is read as a predecessor");
+}
+
+/// `bregctl package` refuses such a setting, so no package of this release has
+/// one from its build.
+#[test]
+fn a_new_package_cannot_hold_a_setting_without_effect() {
+    let minimal = include_str!("../../../../../products/breg/examples/minimal/registry.yaml");
+    let label = "    label: Update contact email\n";
+    let titled = minimal.replace(label, &format!("{label}    titleField: absent\n"));
+    assert_ne!(titled, minimal);
+    prepare_package(initial_request(minimal.as_bytes())).expect("the project is packaged");
+    assert_eq!(
+        prepare_package(initial_request(titled.as_bytes())).err(),
+        Some(PackageError::Derivation)
+    );
+}
+
+/// A changed package is refused, whatever release it names and whatever setting
+/// stands beside the fault.
+#[test]
+fn a_changed_package_is_refused() {
+    let label = "    label: Update contact email\n";
+    let titled = format!("{label}    titleField: absent\n");
+    let project = PackageFileRole::SourceProject;
+    let retargeted = (project, "target: contact\n", "target: absent\n");
+    for (case, release, edits, refusal) in [
+        (
+            "an emptied journeys file",
+            "0.62.0",
+            vec![(PackageFileRole::FixtureJourneys, "journeys: []", "")],
+            PackageError::Derivation,
+        ),
+        (
+            "a project that does not compile",
+            "0.62.0",
+            vec![retargeted],
+            PackageError::Derivation,
+        ),
+        (
+            "a setting without effect beside another fault",
+            "0.62.0",
+            vec![(project, label, titled.as_str()), retargeted],
+            PackageError::Derivation,
+        ),
+        (
+            "a setting this release cannot have sealed",
+            env!("CARGO_PKG_VERSION"),
+            vec![(project, label, titled.as_str())],
+            PackageError::GeneratedArtifactsMismatch,
+        ),
+    ] {
+        let parent = tempfile::tempdir().unwrap();
+        let root = package_sealed_by(parent.path(), release, |prepared| {
+            for (role, from, to) in edits {
+                restate_source(prepared, role, from, to);
+            }
+        });
+        let context = PackageLoadContext {
+            posture: registry_platform_config::Posture::Production,
+        };
+        assert_eq!(load_package(&root, &context).err(), Some(refusal), "{case}");
+    }
 }
 
 /// The OpenAPI document of a package has one form, whatever release the

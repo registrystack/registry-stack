@@ -280,6 +280,79 @@ struct Step {
     expect: Option<ProposalExpectation>,
 }
 
+/// What a step or a payload refers to with a capture alias. A run keeps the
+/// two apart. `of` is the Record type or Action, where it is to be compared.
+#[derive(Clone, Copy)]
+enum Captured<'a> {
+    Record {
+        of: Option<(&'a str, &'a CompiledRegistry)>,
+    },
+    Proposal {
+        of: Option<&'a str>,
+    },
+}
+
+impl Step {
+    /// Whether this step captures `wanted` under `alias`.
+    fn captures(&self, alias: &str, wanted: Captured<'_>) -> bool {
+        let named = self.capture.as_deref() == Some(alias);
+        let starts = self.operation == Operation::Start;
+        match wanted {
+            Captured::Proposal { of } => {
+                starts && named && of.is_none_or(|action| self.action.as_deref() == Some(action))
+            }
+            Captured::Record { of } => {
+                let mut results = self.capture_results.iter().flatten();
+                !starts
+                    && (named && of.is_none_or(|(kind, _)| self.entity.as_deref() == Some(kind))
+                        || results.any(|(effect, result)| {
+                            result == alias
+                                && of.is_none_or(|(kind, registry)| {
+                                    self.changes(effect, kind, registry)
+                                })
+                        }))
+            }
+        }
+    }
+
+    /// Whether `effect` of this step's Action changes a Record of type `kind`.
+    fn changes(&self, effect: &str, kind: &str, registry: &CompiledRegistry) -> bool {
+        let mut actions = registry.actions().actions.iter();
+        actions
+            .find(|action| Some(&action.id) == self.action.as_ref())
+            .is_some_and(|action| {
+                let mut effects = action.effects.iter();
+                effects.any(|change| change.id == effect && change.target.entity_id == kind)
+            })
+    }
+}
+
+impl Catalogue {
+    /// Whether the step at `position` can use the capture. A scenario that makes
+    /// it must do so in an earlier step. Otherwise another scenario may make it,
+    /// whose captures `--from-attempt` brings.
+    fn captured(
+        &self,
+        scenario: usize,
+        position: usize,
+        alias: &str,
+        wanted: Captured<'_>,
+    ) -> bool {
+        let any_kind = match wanted {
+            Captured::Record { .. } => Captured::Record { of: None },
+            Captured::Proposal { .. } => Captured::Proposal { of: None },
+        };
+        let own = &self.scenarios[scenario].steps;
+        if own.iter().any(|step| step.captures(alias, any_kind)) {
+            return own[..position]
+                .iter()
+                .any(|step| step.captures(alias, wanted));
+        }
+        let mut steps = self.scenarios.iter().flat_map(|scenario| &scenario.steps);
+        steps.any(|step| step.captures(alias, wanted))
+    }
+}
+
 /// A flat reader keeps source positions; these conditions mirror the record
 /// and result-capture variants checked by `catalogue_problems`.
 #[cfg(feature = "schema")]
@@ -501,12 +574,14 @@ fn catalogue(project: &Path) -> Result<(Catalogue, Vec<u8>)> {
     Ok((decoded.value, bytes))
 }
 
-/// Check an example scenarios document `bregctl check --file` read: the
-/// checks `bregctl examples` applies before it runs a scenario, and, against a
-/// compiled project, the grants a running registry would refuse a step for.
+/// Check the example scenarios document `bregctl check --file` read from
+/// `file`: the checks `bregctl examples` applies before it runs a scenario,
+/// and, against a compiled project, the grants a running registry would refuse
+/// a step for and the input files the scenarios name.
 pub(crate) fn check(
     document: &Document,
     registry: Option<&CompiledRegistry>,
+    file: &Path,
 ) -> std::result::Result<Vec<Diagnostic>, Report> {
     let catalogue = document.decode::<Catalogue>()?;
     let mut problems = catalogue_problems(&catalogue, document);
@@ -526,7 +601,284 @@ pub(crate) fn check(
             }
         }
     }
+    // A step that is already refused can name a wrong Record type or Action, so
+    // what the captures hold is compared once every step is granted.
+    let granted = problems.is_empty();
+    let project = file
+        .parent()
+        .and_then(Path::parent)
+        .unwrap_or(Path::new(""));
+    for (index, scenario) in catalogue.scenarios.iter().enumerate() {
+        for (position, step) in scenario.steps.iter().enumerate().filter(|_| granted) {
+            let record = Captured::Record {
+                of: step.entity.as_deref().map(|entity| (entity, registry)),
+            };
+            let proposal = Captured::Proposal {
+                of: step.action.as_deref(),
+            };
+            for (member, alias, wanted) in [
+                ("record", &step.record, record),
+                ("proposal", &step.proposal, proposal),
+            ] {
+                if alias
+                    .as_deref()
+                    .is_some_and(|alias| !catalogue.captured(index, position, alias, wanted))
+                {
+                    problems.push(document.diagnostic_at_value(
+                        Severity::Error,
+                        "breg.examples.capture-mismatch",
+                        &format!("/scenarios/{index}/steps/{position}/{member}"),
+                        "the step that captures this name makes a Record of another Record type, or a Proposal of another Action",
+                        "Name a capture of the `recordType` or `action` this step declares.",
+                    ));
+                }
+            }
+        }
+        problems.extend(input_problems(
+            &catalogue, index, document, registry, project, granted,
+        ));
+    }
     Ok(problems)
+}
+
+/// What `examples run` would refuse in the input file of one scenario. A run
+/// with `--input` does not read that file, so a file that is only incomplete
+/// for this scenario is a warning. Messages name members, never values.
+fn input_problems(
+    catalogue: &Catalogue,
+    index: usize,
+    document: &Document,
+    registry: &CompiledRegistry,
+    project: &Path,
+    all_granted: bool,
+) -> Vec<Diagnostic> {
+    use registry_breg::example_references::{record_reference, resolve_record_references};
+
+    let scenario = &catalogue.scenarios[index];
+    let at = format!("/scenarios/{index}");
+    let path = project.join(&scenario.input);
+    let input = read_source(&path)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<serde_json::Map<String, Value>>(&bytes).ok());
+    let Some(input) = input else {
+        let (severity, message) = if path.try_exists().unwrap_or(true) {
+            (
+                Severity::Error,
+                "the input file is not an ordinary file of at most 1 MiB with a JSON object of named payloads",
+            )
+        } else {
+            (
+                Severity::Warning,
+                "the input file is absent, so this scenario runs only with `--input`",
+            )
+        };
+        return vec![document.diagnostic_at_value(
+            severity,
+            "breg.examples.input-unreadable",
+            &format!("{at}/input"),
+            message,
+            "Write the file at this path in the project, with one member for each `input` its steps name.",
+        )];
+    };
+    let mut problems = Vec::new();
+    let mut unused = input.keys().collect::<BTreeSet<_>>();
+    for (position, step) in scenario.steps.iter().enumerate() {
+        let Some(key) = &step.input else {
+            continue;
+        };
+        unused.remove(key);
+        let mut report = |severity: Severity, code: &str, message: &str, action: &str| {
+            problems.push(document.diagnostic_at_value(
+                severity,
+                code,
+                &format!("{at}/steps/{position}/input"),
+                message,
+                action,
+            ));
+        };
+        let Some(payload) = input.get(key) else {
+            report(
+                Severity::Warning,
+                "breg.examples.input-unknown",
+                &format!(
+                    "the input file has no payload with this name, so the scenario runs only with `--input`; the file has: {}",
+                    members(input.keys())
+                ),
+                "Name one of the payloads in the input file, or add this one to the file.",
+            );
+            continue;
+        };
+        let Some(payload) = payload.as_object() else {
+            report(
+                Severity::Error,
+                "breg.examples.input-payload",
+                "this payload in the input file is not a JSON object",
+                "Write the payload as an object of field or input API names and their values.",
+            );
+            continue;
+        };
+        // A step may expect the refusal that a wrong member gets. A step that
+        // is not granted is already refused.
+        let expects_refusal = step
+            .expect
+            .as_ref()
+            .is_some_and(|expect| expect.status.is_some());
+        if expects_refusal || !granted(step, registry) {
+            continue;
+        }
+        let accepted = payload_members(step, registry);
+        let unknown = payload
+            .keys()
+            .filter(|member| !accepted.contains_key(member.as_str()))
+            .collect::<Vec<_>>();
+        if !unknown.is_empty() {
+            report(
+                Severity::Error,
+                "breg.examples.input-field-unknown",
+                &format!(
+                    "this payload in the input file has members this step cannot write: {}; it can write: {}",
+                    members(unknown),
+                    members(accepted.keys())
+                ),
+                "Correct or remove these members in the input file.",
+            );
+        }
+        let edits = matches!(
+            step.operation,
+            Operation::Edit | Operation::Revise | Operation::Rebase
+        );
+        let unresolved = payload
+            .iter()
+            .filter(|(member, value)| {
+                let Some(target) = accepted.get(member.as_str()) else {
+                    return false;
+                };
+                let captured = |alias: &str, of| {
+                    catalogue.captured(index, position, alias, Captured::Record { of })
+                };
+                if edits {
+                    // An edit resolves a capture wherever it stands.
+                    return resolve_record_references(value, |alias| {
+                        captured(alias, None).then(String::new)
+                    })
+                    .is_err();
+                }
+                match record_reference(value) {
+                    Ok(Some(alias)) => target.is_none_or(|target| {
+                        !captured(alias, Some((target, registry)).filter(|_| all_granted))
+                    }),
+                    _ => resolve_record_references(value, |_| None).is_err(),
+                }
+            })
+            .map(|(member, _)| member)
+            .collect::<Vec<_>>();
+        if !unresolved.is_empty() {
+            report(
+                Severity::Error,
+                "breg.examples.input-capture",
+                &format!(
+                    "these members of the payload name no captured Record they can refer to: {}",
+                    members(unresolved)
+                ),
+                "Write `{\"recordCapture\": \"<capture>\"}` with the capture of an earlier step, on a reference to its Record type.",
+            );
+        }
+    }
+    if !unused.is_empty() {
+        problems.push(document.diagnostic_at_value(
+            Severity::Warning,
+            "breg.examples.input-unused",
+            &format!("{at}/input"),
+            &format!(
+                "the input file has payloads no step of this scenario names, so the scenario runs only with `--input`: {}",
+                members(unused)
+            ),
+            "Remove these payloads from the input file, or name each one in the `input` of a step.",
+        ));
+    }
+    problems
+}
+
+/// What a step's payload may hold, by API name: the fields its access profile
+/// may write for a create, the inputs it may write for a start, and all inputs
+/// of its Action for every other step: an edit states the others unchanged.
+/// The value is the Record type a reference points to.
+fn payload_members<'a>(
+    step: &Step,
+    registry: &'a CompiledRegistry,
+) -> BTreeMap<&'a str, Option<&'a str>> {
+    use registry_breg::contract::FieldTypeSource;
+    use registry_breg::model::CompiledActionExecution;
+    fn target(field_type: &FieldTypeSource) -> Option<&str> {
+        match field_type {
+            FieldTypeSource::Reference { target, .. } => Some(target),
+            _ => None,
+        }
+    }
+
+    if step.operation != Operation::Create {
+        let actions = registry.actions().actions.iter();
+        return actions
+            .filter(|action| Some(&action.id) == step.action.as_ref())
+            .flat_map(|action| {
+                let grant = match &action.execution {
+                    CompiledActionExecution::Proposal { proposal }
+                        if step.operation == Operation::Start =>
+                    {
+                        let mut grants = proposal.permissions.iter();
+                        grants.find(|grant| grant.profile_id == step.access_profile)
+                    }
+                    _ => None,
+                };
+                let writable = grant.and_then(|grant| grant.writable_inputs.as_ref());
+                action.inputs.iter().filter(move |input| {
+                    writable.is_none_or(|writable| writable.contains(&input.id))
+                })
+            })
+            .map(|input| (input.api_name.as_str(), target(&input.field_type)))
+            .collect();
+    }
+    let Some(entity) = step
+        .entity
+        .as_ref()
+        .and_then(|id| registry.entities().get(id))
+    else {
+        return BTreeMap::new();
+    };
+    let Some(profile) = entity.access_profiles.get(&step.access_profile) else {
+        return BTreeMap::new();
+    };
+    entity
+        .stored_fields
+        .iter()
+        .map(|field| &field.logical)
+        .filter(|field| {
+            profile.writable_fields.contains(&field.id)
+                && entity.fields[&field.id].generate.is_none()
+        })
+        .map(|field| (field.api_name.as_str(), target(&field.field_type)))
+        .collect()
+}
+
+/// At most 20 names, so a large input file does not become a large message.
+fn members(names: impl IntoIterator<Item = impl AsRef<str>>) -> String {
+    let mut shown = Vec::new();
+    let mut others = 0;
+    for name in names {
+        let name = name.as_ref();
+        if shown.len() < 20 && name.len() <= 128 && !name.chars().any(char::is_control) {
+            shown.push(format!("`{name}`"));
+        } else {
+            others += 1;
+        }
+    }
+    if others > 0 {
+        shown.push(format!("{others} more"));
+    }
+    if shown.is_empty() {
+        return "none".to_owned();
+    }
+    shown.join(", ")
 }
 
 /// Whether `registry` lets the step's access profile do what the step does. A
@@ -732,6 +1084,32 @@ fn catalogue_problems(catalogue: &Catalogue, document: &Document) -> Vec<Diagnos
         let mut record_capture_aliases = BTreeSet::new();
         for (position, step) in scenario.steps.iter().enumerate() {
             let at = format!("{at}/steps/{position}");
+            for (member, noun, alias, wanted) in [
+                (
+                    "record",
+                    "Record",
+                    &step.record,
+                    Captured::Record { of: None },
+                ),
+                (
+                    "proposal",
+                    "Proposal",
+                    &step.proposal,
+                    Captured::Proposal { of: None },
+                ),
+            ] {
+                if alias
+                    .as_deref()
+                    .is_some_and(|alias| !catalogue.captured(index, position, alias, wanted))
+                {
+                    refuse(
+                        &format!("{at}/{member}"),
+                        "breg.examples.capture-unknown",
+                        &format!("no earlier step of this scenario and no other scenario captures a {noun} under this name"),
+                        &format!("Name the `capture` of an earlier step that makes the {noun}."),
+                    );
+                }
+            }
             if step.operation.is_proposal() {
                 proposals::validate_step(step, &at, &mut refuse);
                 continue;
@@ -1964,6 +2342,31 @@ mod tests {
         }
     }
     #[test]
+    fn a_capture_is_a_record_or_a_proposal_of_an_earlier_step() {
+        let create = json!({"id":"make","operation":"create","recordType":"entry",
+            "client":"writer","accessProfile":"writer","input":"entry","capture":"made"});
+        let start = json!({"id":"start","operation":"start","action":"correct-entry",
+            "client":"writer","accessProfile":"writer","input":"entry","capture":"begun"});
+        let catalogue = serde_json::from_value::<Catalogue>(json!({
+            "scenarios":[
+                {"id":"own","description":"Own","input":"examples/in.json","steps":[create, start]},
+                {"id":"other","description":"Other","input":"examples/in.json","steps":[create]}
+            ]
+        }))
+        .unwrap();
+        let record = Captured::Record { of: None };
+        let proposal = |of| Captured::Proposal { of };
+
+        assert!(catalogue.captured(0, 1, "made", record));
+        assert!(!catalogue.captured(0, 1, "made", proposal(None)));
+        assert!(!catalogue.captured(0, 2, "begun", record));
+        assert!(catalogue.captured(0, 2, "begun", proposal(Some("correct-entry"))));
+        assert!(!catalogue.captured(0, 2, "begun", proposal(Some("add-entry"))));
+        // `--from-attempt` cannot bring a name the scenario captures itself.
+        assert!(!catalogue.captured(0, 0, "made", record));
+        assert!(catalogue.captured(1, 0, "begun", proposal(None)));
+    }
+    #[test]
     fn capture_dependencies_cannot_reference_later_records() {
         let (catalogue, _) = catalogue(&assets()).unwrap();
         let scenario = &catalogue.scenarios[0];
@@ -2399,13 +2802,15 @@ mod tests {
 
     #[test]
     fn catalogue_descriptions_use_display_text_without_changing_length_bounds() {
+        let create = json!({"id":"make","operation":"create","recordType":"entry","client":"writer",
+            "accessProfile":"writer","input":"entry","capture":"entry"});
         let step = json!({"id":"read","operation":"get","recordType":"entry","client":"reader",
             "accessProfile":"reader","record":"entry"});
         let catalogue_value = |description: String| {
             json!({
                 "apiVersion":API_VERSION,"kind":KIND,"scenarios":[{
                     "id":"read","description":description,"input":"examples/input.json",
-                    "steps":[step.clone()]
+                    "steps":[create.clone(), step.clone()]
                 }]
             })
         };
@@ -2552,7 +2957,7 @@ mod tests {
 
         let reference = json!({
             "id":"case_file","operation":"get","recordType":"entry","client":"reader",
-            "accessProfile":"reader","record":"case_file"
+            "accessProfile":"reader","record":"case-file"
         });
         assert_catalogue_accepted(&json!({
             "apiVersion":API_VERSION,"kind":KIND,"scenarios":[{
