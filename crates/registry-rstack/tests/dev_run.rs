@@ -600,7 +600,7 @@ journeyFile: dev-journeys.yaml\n\
     fs::create_dir_all(root.join("tests")).unwrap();
     fs::write(
         root.join("dev-journeys.yaml"),
-        "apiVersion: id.registrystack.org/formats/rstack/journeys/v1alpha1\nkind: RStackJourneys\njourneys:\n  - id: smoke\n    steps:\n      - {id: read, product: breg, as: operator, method: GET, path: /v1/records, expect: {status: 200}}\n",
+        "apiVersion: id.registrystack.org/formats/rstack/journeys/v1alpha1\nkind: RStackJourneys\njourneys:\n  - id: smoke\n    steps:\n      - {id: read, product: breg, as: operator, method: GET, path: /v1/records/records, expect: {status: 200}}\n",
     )
     .unwrap();
     fs::write(
@@ -1150,11 +1150,16 @@ people:\n  operator:\n    subject: private-subject-marker\n    client: private-c
 journeyFile: dev-journeys.yaml\n",
     )
     .unwrap();
-    fs::create_dir_all(root.join("tests")).unwrap();
+    let journeys = fs::read_to_string(root.join("tests/journeys.yaml")).unwrap();
+    fs::write(
+        root.join("tests/journeys.yaml"),
+        journeys.replace("principal: operator", "principal: private-subject-marker"),
+    )
+    .unwrap();
     fs::write(
         root.join("dev-journeys.yaml"),
         format!(
-            "apiVersion: id.registrystack.org/formats/rstack/journeys/v1alpha1\nkind: RStackJourneys\njourneys:\n  - id: smoke\n    steps:\n      - id: read\n        product: breg\n        as: operator\n        method: GET\n        path: /v1/records\n        expect: {{status: 200}}\n{step_extra}"
+            "apiVersion: id.registrystack.org/formats/rstack/journeys/v1alpha1\nkind: RStackJourneys\njourneys:\n  - id: smoke\n    steps:\n      - id: read\n        product: breg\n        as: operator\n        method: GET\n        path: /v1/records/records\n        expect: {{status: 200}}\n{step_extra}"
         ),
     )
     .unwrap();
@@ -1173,7 +1178,7 @@ fn fixture_project(root: &std::path::Path, extra: &str) {
             "      - id: real-step\n",
             "        recordType: record\n",
             "        accessProfile: operator\n",
-            "        claims: {principal: fixture-operator}\n",
+            "        claims: {principal: operator}\n",
             "        request: {type: list}\n",
             "        expect: {outcome: success, status: 200, count: 0}\n",
         ),
@@ -1195,7 +1200,7 @@ fn authored_stack_journeys_coexist_with_native_breg_fixture_journeys() {
     .unwrap();
     fs::write(
         scratch.path().join("dev-journeys.yaml"),
-        "apiVersion: id.registrystack.org/formats/rstack/journeys/v1alpha1\nkind: RStackJourneys\njourneys:\n  - id: read\n    steps:\n      - {id: list, product: breg, as: operator, method: GET, path: /v1/records, expect: {status: 200}}\n",
+        "apiVersion: id.registrystack.org/formats/rstack/journeys/v1alpha1\nkind: RStackJourneys\njourneys:\n  - id: read\n    steps:\n      - {id: list, product: breg, as: operator, method: GET, path: /v1/records/records, expect: {status: 200}}\n",
     )
     .unwrap();
 
@@ -1228,7 +1233,7 @@ fn check_never_repeats_free_text_written_as_an_access_profile() {
     for status in [200, 403] {
         fs::write(
             scratch.path().join("dev-journeys.yaml"),
-            format!("apiVersion: id.registrystack.org/formats/rstack/journeys/v1alpha1\nkind: RStackJourneys\njourneys:\n  - id: read\n    steps:\n      - {{id: list, product: breg, as: operator, method: GET, path: \"/v1/records?accessProfile=Bearer%20SECRET-1\", expect: {{status: {status}}}}}\n"),
+            format!("apiVersion: id.registrystack.org/formats/rstack/journeys/v1alpha1\nkind: RStackJourneys\njourneys:\n  - id: read\n    steps:\n      - {{id: list, product: breg, as: operator, method: GET, path: \"/v1/records/records?accessProfile=Bearer%20SECRET-1\", expect: {{status: {status}}}}}\n"),
         )
         .unwrap();
         for json in [true, false] {
@@ -1396,7 +1401,7 @@ fn casework_reference_project(
             "      - id: real-step\n",
             "        recordType: record\n",
             "        accessProfile: operator\n",
-            "        claims: {principal: fixture-operator}\n",
+            "        claims: {principal: operator}\n",
             "        request: {type: list}\n",
             "        expect: {outcome: success, status: 200, count: 0}\n",
         ),
@@ -1417,7 +1422,7 @@ journeyFile: dev-journeys.yaml\n\
     .unwrap();
     fs::write(
         root.join("dev-journeys.yaml"),
-        "apiVersion: id.registrystack.org/formats/rstack/journeys/v1alpha1\nkind: RStackJourneys\njourneys:\n  - id: smoke\n    steps:\n      - {id: read, product: breg, as: operator, method: GET, path: /v1/records, expect: {status: 200}}\n",
+        "apiVersion: id.registrystack.org/formats/rstack/journeys/v1alpha1\nkind: RStackJourneys\njourneys:\n  - id: smoke\n    steps:\n      - {id: read, product: breg, as: operator, method: GET, path: /v1/records/records, expect: {status: 200}}\n",
     )
     .unwrap();
     fake_casework_tool(root)
@@ -1590,7 +1595,7 @@ fn check_reads_authored_journeys_without_allocating_run_state() {
     let state = scratch.path().join("state");
     authored_journeys(
         scratch.path(),
-        "  - id: read\n    steps:\n      - {id: list, product: breg, as: operator, method: GET, path: /v1/records, expect: {status: 200}}\n  - id: refusal\n    steps:\n      - id: submit\n        product: breg\n        as: operator\n        method: POST\n        path: /v1/actions/missing\n        body: {issuer: '{{run.issuer}}'}\n        expect: {status: 403}\n",
+        "  - id: read\n    steps:\n      - {id: list, product: breg, as: operator, method: GET, path: /v1/records/records, expect: {status: 200}}\n  - id: refusal\n    steps:\n      - id: submit\n        product: breg\n        as: operator\n        method: POST\n        path: /v1/actions/missing\n        body: {issuer: '{{run.issuer}}'}\n        expect: {status: 403}\n",
     );
 
     let result = check(scratch.path(), &state, true);
@@ -1606,7 +1611,7 @@ fn check_accepts_scoped_null_assertions_but_refuses_null_native_input() {
     let state = scratch.path().join("state");
     let journey = |body: &str, expected: &str| {
         format!(
-            "  - id: nullable\n    steps:\n      - id: compare\n        product: breg\n        as: operator\n        method: POST\n        path: /v1/actions/fixture\n{body}        expect: {expected}\n"
+            "  - id: nullable\n    steps:\n      - id: compare\n        product: breg\n        as: operator\n        method: POST\n        path: /v1/actions/review-action\n{body}        expect: {expected}\n"
         )
     };
     let expected = "{status: 200, json: {/data: {optional: null, nested: [null, 'null', false]}}}";
@@ -1638,7 +1643,7 @@ fn check_refuses_duplicate_authored_journeys() {
     let state = scratch.path().join("state");
     authored_journeys(
         scratch.path(),
-        "  - id: repeated\n    steps:\n      - {id: first, product: breg, as: operator, method: GET, path: /v1/records, expect: {status: 200}}\n  - id: repeated\n    steps:\n      - {id: second, product: breg, as: operator, method: GET, path: /v1/records, expect: {status: 200}}\n",
+        "  - id: repeated\n    steps:\n      - {id: first, product: breg, as: operator, method: GET, path: /v1/records/records, expect: {status: 200}}\n  - id: repeated\n    steps:\n      - {id: second, product: breg, as: operator, method: GET, path: /v1/records/records, expect: {status: 200}}\n",
     );
 
     let result = check(scratch.path(), &state, true);
@@ -1655,7 +1660,7 @@ fn check_refuses_a_journey_file_outside_the_project() {
     let state = scratch.path().join("state");
     authored_journeys(
         scratch.path(),
-        "  - id: read\n    steps:\n      - {id: list, product: breg, as: operator, method: GET, path: /v1/records, expect: {status: 200}}\n",
+        "  - id: read\n    steps:\n      - {id: list, product: breg, as: operator, method: GET, path: /v1/records/records, expect: {status: 200}}\n",
     );
     let dev = fs::read_to_string(scratch.path().join("dev.yaml")).unwrap();
     for outside in ["../dev-journeys.yaml", "/private/tmp/dev-journeys.yaml"] {
@@ -1681,7 +1686,7 @@ fn check_refuses_a_journey_file_symlink_escaping_the_project() {
     let state = scratch.path().join("state");
     authored_journeys(
         scratch.path(),
-        "  - id: read\n    steps:\n      - {id: list, product: breg, as: operator, method: GET, path: /v1/records, expect: {status: 200}}\n",
+        "  - id: read\n    steps:\n      - {id: list, product: breg, as: operator, method: GET, path: /v1/records/records, expect: {status: 200}}\n",
     );
     let file = scratch.path().join("dev-journeys.yaml");
     fs::rename(&file, outside.path().join("dev-journeys.yaml")).unwrap();
@@ -1702,7 +1707,7 @@ fn check_refuses_a_backslash_in_an_existing_journey_file_name() {
     let state = scratch.path().join("state");
     authored_journeys(
         scratch.path(),
-        "  - id: read\n    steps:\n      - {id: list, product: breg, as: operator, method: GET, path: /v1/records, expect: {status: 200}}\n",
+        "  - id: read\n    steps:\n      - {id: list, product: breg, as: operator, method: GET, path: /v1/records/records, expect: {status: 200}}\n",
     );
     let source = scratch.path().join("dev-journeys.yaml");
     let backslash = scratch.path().join("tests\\dev-journeys.yaml");
@@ -1729,11 +1734,11 @@ fn check_refuses_an_inline_journey_or_a_missing_journey_file() {
     let state = scratch.path().join("state");
     authored_journeys(
         scratch.path(),
-        "  - id: read\n    steps:\n      - {id: list, product: breg, as: operator, method: GET, path: /v1/records, expect: {status: 200}}\n",
+        "  - id: read\n    steps:\n      - {id: list, product: breg, as: operator, method: GET, path: /v1/records/records, expect: {status: 200}}\n",
     );
     let plan = scratch.path().join("dev.yaml");
     let authored = fs::read_to_string(&plan).unwrap();
-    let inline = "journey:\n  id: inline\n  steps:\n    - {id: list, product: breg, as: operator, method: GET, path: /v1/records, expect: {status: 200}}\n";
+    let inline = "journey:\n  id: inline\n  steps:\n    - {id: list, product: breg, as: operator, method: GET, path: /v1/records/records, expect: {status: 200}}\n";
     for changed in [
         format!("{authored}{inline}"),
         authored.replace("journeyFile: dev-journeys.yaml\n", ""),
@@ -1782,7 +1787,7 @@ fn check_reports_a_capture_union_error_in_the_authored_file() {
     let state = scratch.path().join("state");
     authored_journeys(
         scratch.path(),
-        "  - id: read\n    steps:\n      - id: list\n        product: breg\n        as: operator\n        method: GET\n        path: /v1/records\n        expect: {status: 200}\n        capture: {result: {type: pointer, pointer: /items, surprise: true}}\n",
+        "  - id: read\n    steps:\n      - id: list\n        product: breg\n        as: operator\n        method: GET\n        path: /v1/records/records\n        expect: {status: 200}\n        capture: {result: {type: pointer, pointer: /items, surprise: true}}\n",
     );
 
     let result = check(scratch.path(), &state, true);
@@ -1886,8 +1891,8 @@ fn implicit_fixture_person_refusals_keep_the_intended_assignment_pointer() {
             fs::write(
                 &fixture,
                 original.replace(
-                    "claims: {principal: fixture-operator}",
-                    "claims: {principal: fixture-operator, scopes: [registry:other]}",
+                    "claims: {principal: operator}",
+                    "claims: {principal: operator, scopes: [registry:other]}",
                 ),
             )
             .unwrap();
@@ -2495,7 +2500,7 @@ journeyFile: dev-journeys.yaml\n",
     .unwrap();
     fs::write(
         scratch.path().join("dev-journeys.yaml"),
-        "apiVersion: id.registrystack.org/formats/rstack/journeys/v1alpha1\nkind: RStackJourneys\njourneys:\n  - id: smoke\n    steps:\n      - {id: read, product: breg, as: editor, method: GET, path: /v1/records, expect: {status: 200}}\n",
+        "apiVersion: id.registrystack.org/formats/rstack/journeys/v1alpha1\nkind: RStackJourneys\njourneys:\n  - id: smoke\n    steps:\n      - {id: read, product: breg, as: editor, method: GET, path: /v1/records/records, expect: {status: 200}}\n",
     )
     .unwrap();
 
@@ -3336,7 +3341,7 @@ fn system_binary(name: &str) -> std::path::PathBuf {
         .unwrap()
 }
 
-/// A BReg test tool that supplies the real owning access/model explanations
+/// A BReg test tool that supplies the real owning explanations and HTTP contract
 /// before the supervisor encounters the configured worker-side check result.
 fn explain_only_tool(directory: &std::path::Path, fail_check: bool) -> std::path::PathBuf {
     let path = directory.join("bregctl-explain-only");
@@ -3348,7 +3353,7 @@ fn explain_only_tool(directory: &std::path::Path, fail_check: bool) -> std::path
     write_executable(
         &path,
         format!(
-            "#!/usr/bin/env bash\nset -euo pipefail\ncase \"$*\" in\n  *explain*) exec \"$RSTACK_TEST_REAL_BREGCTL_BIN\" \"$@\" ;;\n  *check*) {command} ;;\n  *) exit 1 ;;\nesac\n"
+            "#!/usr/bin/env bash\nset -euo pipefail\ncase \"$*\" in\n  *explain*|*generate*) exec \"$RSTACK_TEST_REAL_BREGCTL_BIN\" \"$@\" ;;\n  *check*) {command} ;;\n  *) exit 1 ;;\nesac\n"
         ),
         0o755,
     );
@@ -3419,9 +3424,9 @@ fn worker_restores_a_valid_plan_whose_captured_input_exceeds_512_kib() {
         "kind": "RStackJourneys",
         "journeys": [{"id": "smoke", "steps": [{
             "id": "send-raw", "product": "breg", "as": "operator", "method": "POST",
-            "path": "/v1/records",
+            "path": "/v1/actions/review-action",
             "raw": {"contentType": "application/octet-stream", "base64": raw},
-            "expect": {"status": 200}
+            "expect": {"status": 415}
         }]}]
     });
     let document = serde_json::to_vec(&journeys).unwrap();

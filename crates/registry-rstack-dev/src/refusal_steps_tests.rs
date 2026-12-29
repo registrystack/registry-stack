@@ -549,6 +549,42 @@ fn a_step_cannot_test_a_refusal_with_a_profile_nobody_declares() {
 }
 
 #[test]
+fn the_check_says_that_a_booking_run_issues_no_task_grant() {
+    let render = |booking_without_grants: bool, machine: bool| {
+        let service = plan::CheckedService {
+            booking_without_grants,
+            ..plan::CheckedService::default()
+        };
+        let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
+        let report = registry_platform_yaml::Report::new(Vec::new());
+        let exit = crate::write_check_report(
+            report,
+            0,
+            machine,
+            &mut stdout,
+            &mut stderr,
+            false,
+            &service,
+        );
+        assert_eq!(exit, 0);
+        String::from_utf8(stdout).unwrap()
+    };
+    let text = render(true, false);
+    assert!(
+        text.contains("Nothing in this project issues a task grant"),
+        "{text}"
+    );
+    assert!(text.contains("externalBooking.taskGrant"), "{text}");
+    assert!(!render(false, false).contains("task grant"));
+    let member = |text: String| {
+        let report: Value = serde_json::from_str(&text).unwrap();
+        report.get("bookingTaskGrants").cloned()
+    };
+    assert_eq!(member(render(true, true)), Some(json!("none-issued")));
+    assert_eq!(member(render(false, true)), None);
+}
+
+#[test]
 fn the_check_report_carries_the_list_without_changing_its_result() {
     let render = |rules: Option<Vec<UnrefusedRule>>, machine: bool| {
         let service = plan::CheckedService {
