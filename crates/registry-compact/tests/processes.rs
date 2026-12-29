@@ -158,22 +158,18 @@ impl Deployment {
         deployment
     }
 
-    /// Declare Scheduling beside Discovery. Its database secret is not there,
+    /// Declare Booking beside Discovery. Its database secret is not there,
     /// so it is verified and then fails each start.
-    fn with_scheduling(mut self) -> Self {
+    fn with_booking(mut self) -> Self {
         let example = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../products/scheduling/examples/standalone-exact-time");
-        let policy = fs::read(example.join("scheduling.yaml")).unwrap();
-        write(
-            &self.root.join("scheduling/scheduling.yaml"),
-            &policy,
-            0o600,
-        );
+            .join("../../products/booking/examples/standalone-exact-time");
+        let policy = fs::read(example.join("booking.yaml")).unwrap();
+        write(&self.root.join("booking/booking.yaml"), &policy, 0o600);
         registry_platform_config::package::write_package(
-            &self.root.join("scheduling-package"),
-            &BTreeMap::from([("scheduling.yaml".to_owned(), policy)]),
+            &self.root.join("booking-package"),
+            &BTreeMap::from([("booking.yaml".to_owned(), policy)]),
             None,
-            &registry_scheduling::config::package_limits(),
+            &registry_booking::config::package_limits(),
             "test",
         )
         .unwrap();
@@ -184,15 +180,15 @@ impl Deployment {
             .replace("127.0.0.1:8105", &api.address().to_string())
             .replace("127.0.0.1:9105", &metrics.address().to_string())
             .replace(
-                "/srv/registry-scheduling/package",
-                &format!("{root}/scheduling-package"),
+                "/srv/registry-booking/package",
+                &format!("{root}/booking-package"),
             )
-            .replace("/var/lib/registry-scheduling", root);
-        write(&self.root.join("scheduling/runtime.yaml"), runtime, 0o600);
+            .replace("/var/lib/registry-booking", root);
+        write(&self.root.join("booking/runtime.yaml"), runtime, 0o600);
         self.ports.extend([api, metrics]);
         let service = self.root.join("service.yaml");
         let declared = fs::read_to_string(&service).unwrap();
-        fs::write(service, declared + "  scheduling:\n    path: scheduling\n").unwrap();
+        fs::write(service, declared + "  booking:\n    path: booking\n").unwrap();
         self
     }
 
@@ -515,18 +511,18 @@ fn a_stop_between_two_instances_starts_no_other() {
 
 #[test]
 fn a_service_that_ignores_the_stop_is_killed_at_its_bound() {
-    // Render without a metrics listener takes its grace of 0.3 seconds twice,
+    // Document Generation without a metrics listener takes its grace of 0.3 seconds twice,
     // and the host adds its margin of five.
     let deployment = Deployment::new();
     deployment.service_runtime("# stubborn\n");
-    let mut host = deployment.start_as("render");
+    let mut host = deployment.start_as("document-generation");
     let started = deployment.started();
-    host.serving("render", 1);
+    host.serving("document-generation", 1);
     host.serving("discovery", 1);
     assert_eq!(host.stop().code(), Some(1));
     let log = host.log();
     assert!(
-        log.contains("render: did not stop within 5.6 seconds"),
+        log.contains("document-generation: did not stop within 5.6 seconds"),
         "{log}"
     );
     assert!(!Path::new(&format!("/proc/{}", started["pid"])).exists());
@@ -644,7 +640,7 @@ fn wrong_arguments_end_with_status_two_and_a_refused_file_with_one() {
 
 #[test]
 fn a_hold_is_refused_or_reported_and_never_dropped() {
-    let deployment = Deployment::new().with_scheduling();
+    let deployment = Deployment::new().with_booking();
     deployment.service_runtime("credentialStatus: {}\n");
     let binary = deployment.root.join("service/binary");
     let runtime = deployment.root.join("service/runtime.yaml");
@@ -667,10 +663,10 @@ fn a_hold_is_refused_or_reported_and_never_dropped() {
         Err(log)
     };
     assert_eq!(inspected(&evidence), Ok(serde_json::json!([])));
-    for name in ["all", "scheduling"] {
+    for name in ["all", "booking"] {
         assert_eq!(
             inspected(&["--restore-hold", name]),
-            Ok(serde_json::json!(["scheduling"]))
+            Ok(serde_json::json!(["booking"]))
         );
         let beside_evidence = [&["--restore-hold", name][..], &evidence].concat();
         let refusal = inspected(&beside_evidence).unwrap_err();
@@ -681,7 +677,7 @@ fn a_hold_is_refused_or_reported_and_never_dropped() {
         );
     }
     for arguments in [
-        &["--restore-hold", "messaging"][..],
+        &["--restore-hold", "notifications"][..],
         &["--only", "discovery", "--restore-hold", "all"],
     ] {
         let refusal = inspected(arguments).unwrap_err();
@@ -691,7 +687,7 @@ fn a_hold_is_refused_or_reported_and_never_dropped() {
 
 #[test]
 fn a_host_that_holds_a_product_says_so_when_it_starts() {
-    let deployment = Deployment::new().with_scheduling();
+    let deployment = Deployment::new().with_booking();
     let log = deployment.root.join("log");
     let mut host = Host {
         child: deployment
@@ -706,7 +702,7 @@ fn a_host_that_holds_a_product_says_so_when_it_starts() {
     until("the host says what it holds", || {
         host.log().lines().any(|line| {
             line.contains("HELD AFTER A RESTORE")
-                && line.contains("scheduling")
+                && line.contains("booking")
                 && !line.contains("discovery")
         })
     });

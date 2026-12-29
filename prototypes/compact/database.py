@@ -44,7 +44,7 @@ def cluster(root, *, verified_tls=False):
         env=env,
     )
     options = f"-h 127.0.0.1 -p {port} -c unix_socket_directories='' -c log_min_error_statement=panic"
-    databases = ("breg", "casework", "messaging")
+    databases = ("breg", "casework", "notifications")
     if verified_tls:
         # No client can use the temporary cluster without TLS and a matching
         # SCRAM credential.

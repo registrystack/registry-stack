@@ -5,11 +5,11 @@
 pub enum ProductKind {
     Breg,
     Casework,
-    Scheduling,
-    Messaging,
+    Booking,
+    Notifications,
     Discovery,
     Manifest,
-    Render,
+    DocumentGeneration,
     EvidenceOid4vci,
     EvidenceOid4vp,
 }
@@ -18,11 +18,11 @@ impl ProductKind {
     pub const ALL: [Self; 9] = [
         Self::Breg,
         Self::Casework,
-        Self::Scheduling,
-        Self::Messaging,
+        Self::Booking,
+        Self::Notifications,
         Self::Discovery,
         Self::Manifest,
-        Self::Render,
+        Self::DocumentGeneration,
         Self::EvidenceOid4vci,
         Self::EvidenceOid4vp,
     ];
@@ -31,11 +31,11 @@ impl ProductKind {
         match self {
             Self::Breg => "breg",
             Self::Casework => "casework",
-            Self::Scheduling => "scheduling",
-            Self::Messaging => "messaging",
+            Self::Booking => "booking",
+            Self::Notifications => "notifications",
             Self::Discovery => "discovery",
             Self::Manifest => "manifest",
-            Self::Render => "render",
+            Self::DocumentGeneration => "document-generation",
             Self::EvidenceOid4vci => "evidence-oid4vci",
             Self::EvidenceOid4vp => "evidence-oid4vp",
         }

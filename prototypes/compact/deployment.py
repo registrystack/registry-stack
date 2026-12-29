@@ -124,7 +124,7 @@ def command(bins, service, files, layout, members):
         args = ["--posture", "development", "--runtime-config", files[name]]
         if name == "evidence":
             args.insert(0, "serve")
-        elif name in ("casework", "messaging"):
+        elif name in ("casework", "notifications"):
             args.append("serve")
         return [bins / name, *args]
     return [

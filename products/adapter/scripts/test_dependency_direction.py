@@ -36,14 +36,14 @@ NAMES = {
     "breg-client": "registry-breg-client",
     "bregctl": "registry-bregctl",
     "breg-mcp": "registry-breg-mcp",
-    "scheduling": "registry-scheduling",
-    "scheduling-client": "registry-scheduling-client",
-    "schedulingctl": "registry-schedulingctl",
+    "booking": "registry-booking",
+    "booking-client": "registry-booking-client",
+    "bookingctl": "registry-bookingctl",
     "documents": "registry-documents",
     "documents-client": "registry-documents-client",
     "documentsctl": "registry-documentsctl",
-    "messaging": "registry-messaging",
-    "messaging-client": "registry-messaging-client",
+    "notifications": "registry-notifications",
+    "notifications-client": "registry-notifications-client",
     "stack-client": "registry-stack-client",
     "cli-docs": "registry-cli-docs",
     "cli-report": "registry-cli-report",
@@ -54,7 +54,7 @@ NAMES = {
     "casework": "registry-casework",
     "caseworkctl": "registry-caseworkctl",
     "evidence-core": "registry-evidence-core",
-    "messaging-core": "registry-messaging-core",
+    "notifications-core": "registry-notifications-core",
     "axum-alias": "axum",
     "postgres-alias": "tokio-postgres",
     "sqlite": "rusqlite",
@@ -89,15 +89,15 @@ INTENDED = {
     "breg-client": ["record", "platform"],
     "bregctl": ["breg"],
     "breg-mcp": ["breg-client"],
-    "scheduling": ["platform"],
-    "scheduling-client": ["platform"],
-    "schedulingctl": ["scheduling"],
+    "booking": ["platform"],
+    "booking-client": ["platform"],
+    "bookingctl": ["booking"],
     "documents": ["platform"],
     "documents-client": ["platform"],
     "documentsctl": ["documents"],
-    "messaging": ["breg-client", "platform"],
-    "messaging-client": ["platform"],
-    "stack-client": ["breg-client", "messaging-client"],
+    "notifications": ["breg-client", "platform"],
+    "notifications-client": ["platform"],
+    "stack-client": ["breg-client", "notifications-client"],
     "cli-docs": ["engine", "ctl", "job", "offline"],
     "cli-report": ["serde"],
     "platform-config": ["serde"],
@@ -106,7 +106,7 @@ INTENDED = {
     "casework": ["platform", "breg"],
     "caseworkctl": ["casework"],
     "evidence-core": ["platform"],
-    "messaging-core": ["platform"],
+    "notifications-core": ["platform"],
     "axum-alias": ["serde"],
     "postgres-alias": ["serde"],
 }
@@ -261,20 +261,20 @@ class EngineTests(unittest.TestCase):
             ctl=[*INTENDED["ctl"], "thunderid-tooling"],
             **{
                 "platform-config": ["cli-report"],
-                "cli-report": ["messaging"],
+                "cli-report": ["notifications"],
                 "thunderid-tooling": ["bregctl"],
             },
         )
         refused = "\n".join(MODULE.violations(graph))
         self.assertIn("registry-adapter-core reaches package(s)", refused)
         self.assertIn(NAMES["cli-report"], refused)
-        self.assertIn(NAMES["messaging"], refused)
+        self.assertIn(NAMES["notifications"], refused)
         self.assertIn(NAMES["bregctl"], refused)
 
     def test_authoring_reports_through_the_shared_cli_report_crate_only(self):
         graph = metadata(ctl=[*INTENDED["ctl"], "cli-report"])
         self.assertEqual(MODULE.violations(graph), [])
-        for reached in ("bregctl", "breg-client", "messaging"):
+        for reached in ("bregctl", "breg-client", "notifications"):
             with self.subTest(reached=reached):
                 self.assertIn(
                     NAMES[reached],
@@ -319,7 +319,7 @@ class EngineTests(unittest.TestCase):
                     self.assertIn(NAMES[payment], failures(**{owner: [*INTENDED[owner], payment]}))
 
     def test_payment_provider_remains_independent_of_product_clients_and_runtimes(self):
-        for dependency in ("breg-client", "breg", "messaging", "engine"):
+        for dependency in ("breg-client", "breg", "notifications", "engine"):
             with self.subTest(dependency=dependency):
                 self.assertIn(NAMES[dependency], failures(payment_provider=[*INTENDED["payment-provider"], dependency]))
 
@@ -349,7 +349,7 @@ class EngineTests(unittest.TestCase):
 
     def test_an_engine_crate_reaching_a_product_runtime_is_refused(self):
         for engine in ("engine", "shared-engine", "core", "ctl"):
-            for product in ("breg", "scheduling", "documents", "messaging", "evidence", "casework"):
+            for product in ("breg", "booking", "documents", "notifications", "evidence", "casework"):
                 with self.subTest(engine=engine, product=product):
                     self.assertIn(
                         f"{NAMES[engine]} reaches package(s) outside registry-platform-*",
@@ -357,7 +357,7 @@ class EngineTests(unittest.TestCase):
                     )
 
     def test_an_engine_crate_reaching_a_product_client_is_refused(self):
-        for client in ("breg-client", "scheduling-client", "documents-client", "messaging-client"):
+        for client in ("breg-client", "booking-client", "documents-client", "notifications-client"):
             with self.subTest(client=client):
                 self.assertIn(
                     NAMES[client],
@@ -373,9 +373,9 @@ class EngineTests(unittest.TestCase):
                 )
 
     def test_an_engine_crate_reaching_adopter_tooling_is_refused(self):
-        found = failures(engine=[*INTENDED["engine"], "bregctl", "schedulingctl", "documentsctl"])
+        found = failures(engine=[*INTENDED["engine"], "bregctl", "bookingctl", "documentsctl"])
         self.assertIn("registry-bregctl", found)
-        self.assertIn("registry-schedulingctl", found)
+        self.assertIn("registry-bookingctl", found)
         self.assertIn("registry-documentsctl", found)
 
     def test_a_dev_dependency_of_an_engine_crate_counts(self):
@@ -387,7 +387,7 @@ class EngineTests(unittest.TestCase):
     def test_a_dev_dependency_of_a_reached_platform_crate_is_not_followed(self):
         self.assertEqual(
             MODULE.violations(
-                metadata(platform=["serde", ("scheduling", "dev")])
+                metadata(platform=["serde", ("booking", "dev")])
             ),
             [],
         )
@@ -415,7 +415,7 @@ class ConnectorTests(unittest.TestCase):
         )
 
     def test_another_product_client_is_refused(self):
-        for client in ("scheduling-client", "documents-client"):
+        for client in ("booking-client", "documents-client"):
             with self.subTest(client=client):
                 self.assertIn(
                     NAMES[client],
@@ -423,7 +423,7 @@ class ConnectorTests(unittest.TestCase):
                 )
 
     def test_the_connector_reaching_a_product_runtime_is_refused(self):
-        for product in ("breg", "scheduling", "documents"):
+        for product in ("breg", "booking", "documents"):
             with self.subTest(product=product):
                 self.assertIn(
                     NAMES[product],
@@ -432,12 +432,12 @@ class ConnectorTests(unittest.TestCase):
 
     def test_the_connector_reaching_a_product_client_outside_the_set_is_refused(self):
         self.assertIn(
-            "registry-messaging-client",
-            failures(connectors=[*INTENDED["connectors"], "messaging-client"]),
+            "registry-notifications-client",
+            failures(connectors=[*INTENDED["connectors"], "notifications-client"]),
         )
 
     def test_the_connector_reaching_another_products_core_crate_is_refused(self):
-        for core in ("evidence-core", "messaging-core"):
+        for core in ("evidence-core", "notifications-core"):
             with self.subTest(core=core):
                 self.assertIn(
                     NAMES[core],
@@ -467,7 +467,7 @@ class ConnectorTests(unittest.TestCase):
 
 class DependentTests(unittest.TestCase):
     def test_any_outside_crate_depending_on_an_adapter_crate_is_refused(self):
-        for outside in ("breg", "messaging", "evidence", "casework", "stack-client", "breg-mcp"):
+        for outside in ("breg", "notifications", "evidence", "casework", "stack-client", "breg-mcp"):
             with self.subTest(outside=outside):
                 self.assertIn(
                     f"{NAMES[outside]} depends on Adapter package(s) it is not listed for:",
@@ -566,7 +566,7 @@ class CommandTests(unittest.TestCase):
         self.assertEqual(completed.stderr, "")
 
     def test_a_violation_exits_one_and_names_it(self):
-        completed = self.run_gate(metadata(engine=[*INTENDED["engine"], "messaging"]))
+        completed = self.run_gate(metadata(engine=[*INTENDED["engine"], "notifications"]))
         self.assertEqual(completed.returncode, 1)
         self.assertIn("dependency-direction violation: registry-adapter", completed.stderr)
 
@@ -847,9 +847,9 @@ class JobHostGraphTests(unittest.TestCase):
         ))
 
     def test_the_job_host_cannot_reach_another_product_client(self):
-        found = failures(job=[*INTENDED["job"], "messaging-client"])
+        found = failures(job=[*INTENDED["job"], "notifications-client"])
         self.assertIn("registry-adapter-job reaches package(s)", found)
-        self.assertIn("registry-messaging-client", found)
+        self.assertIn("registry-notifications-client", found)
 
     def test_the_job_host_cannot_link_the_breg_client_directly(self):
         found = failures(job=[*INTENDED["job"], "breg-client"])

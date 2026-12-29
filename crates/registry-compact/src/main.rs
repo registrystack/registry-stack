@@ -35,9 +35,9 @@ use tracing_subscriber::{
 const PRODUCTS: [&str; 8] = [
     "breg",
     "casework",
-    "messaging",
+    "notifications",
     "evidence",
-    "scheduling",
+    "booking",
     "documents",
     "discovery",
     "adapter",
@@ -45,7 +45,7 @@ const PRODUCTS: [&str; 8] = [
 /// The products that send or retry without being asked.
 /// [`Member::without_sending`] holds each of them back. The others send nothing
 /// on their own. The Adapter only erases expired stored answers.
-const SENDING: [&str; 5] = ["breg", "casework", "messaging", "scheduling", "documents"];
+const SENDING: [&str; 5] = ["breg", "casework", "notifications", "booking", "documents"];
 /// Names every served product of [`SENDING`].
 const HOLD_ALL: &str = "all";
 /// How often the log repeats which products are held.
@@ -211,8 +211,8 @@ fn arguments(mut args: impl Iterator<Item = String>) -> Result<Arguments, &'stat
             "--restore-hold" => {
                 let name = args.next().ok_or("missing product")?;
                 if name != HOLD_ALL && !SENDING.contains(&name.as_str()) {
-                    return Err("--restore-hold takes all, breg, casework, messaging, \
-                         scheduling or documents");
+                    return Err("--restore-hold takes all, breg, casework, notifications, \
+                         booking or documents");
                 }
                 if !holds.insert(name) {
                     return Err("duplicate selection");
@@ -642,18 +642,18 @@ fn member(
                     Member::Casework(inputs) => Box::pin((*inputs).serve_until(stopped(stop)))
                         .await
                         .map_err(|error| refusal::casework(&error)),
-                    Member::Messaging(inputs) => {
-                        let transports = registry_messaging::dispatch::Transports::new();
+                    Member::Notifications(inputs) => {
+                        let transports = registry_notifications::dispatch::Transports::new();
                         Box::pin((*inputs).serve_until(transports, stopped(stop)))
                             .await
-                            .map_err(refusal::messaging)
+                            .map_err(refusal::notifications)
                     }
                     Member::Evidence(inputs) => {
                         Box::pin(run_evidence(*inputs, &placement.runtimes[name], stop)).await
                     }
-                    Member::Scheduling(inputs) => Box::pin((*inputs).serve_until(stopped(stop)))
+                    Member::Booking(inputs) => Box::pin((*inputs).serve_until(stopped(stop)))
                         .await
-                        .map_err(|error| refusal::scheduling(&error)),
+                        .map_err(|error| refusal::booking(&error)),
                     Member::Documents(inputs) => Box::pin((*inputs).serve_until(stopped(stop)))
                         .await
                         .map_err(|error| error.to_string()),
@@ -751,7 +751,7 @@ fn verify_aside(arguments: Arguments, posture: DeclaredPosture) -> Result<Verifi
 
 /// The products whose own servers log every crate at their level, not only
 /// their own.
-const LOG_EVERY_CRATE: [&str; 2] = ["evidence", "scheduling"];
+const LOG_EVERY_CRATE: [&str; 2] = ["evidence", "booking"];
 
 /// What is shown whichever thread writes it.
 fn log_targets() -> Targets {
@@ -1001,7 +1001,7 @@ mod tests {
     fn production_refuses_a_development_setting_and_names_its_product() {
         use std::os::unix::fs::PermissionsExt;
         let project = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../products/messaging/examples/starter")
+            .join("../../products/notifications/examples/starter")
             .canonicalize()
             .unwrap();
         let temp = tempfile::tempdir().unwrap();
@@ -1017,9 +1017,9 @@ mod tests {
             std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
         }
         let placement = Placement {
-            runtimes: BTreeMap::from([("messaging", runtime)]),
+            runtimes: BTreeMap::from([("notifications", runtime)]),
             projects: BTreeMap::from([(
-                "messaging",
+                "notifications",
                 BTreeMap::from([("starter".to_owned(), project)]),
             )]),
             ..Default::default()
@@ -1030,11 +1030,11 @@ mod tests {
         };
         let code = "platform.posture.database-private-plaintext";
         let production = refusal(None);
-        assert!(production.starts_with("messaging: "), "{production}");
+        assert!(production.starts_with("notifications: "), "{production}");
         assert!(production.contains(code), "{production}");
         // Development gets past the setting to the package that is not there.
         let development = refusal(Some("development"));
-        assert!(development.starts_with("messaging: "), "{development}");
+        assert!(development.starts_with("notifications: "), "{development}");
         assert!(!development.contains(code), "{development}");
     }
 
@@ -1110,7 +1110,7 @@ mod tests {
                     ("breg", LevelFilter::ERROR),
                     ("casework", LevelFilter::INFO),
                     ("evidence", LevelFilter::WARN),
-                    ("scheduling", LevelFilter::INFO),
+                    ("booking", LevelFilter::INFO),
                     ("discovery", LevelFilter::WARN),
                     ("adapter", LevelFilter::INFO),
                 ])))
@@ -1122,7 +1122,7 @@ mod tests {
             "breg",
             "casework",
             "evidence",
-            "scheduling",
+            "booking",
             "discovery",
             "adapter",
             "breg",
@@ -1156,11 +1156,11 @@ mod tests {
                 "evidence registry_adapter_engine::route WARN",
                 "evidence registry_breg_client ERROR",
                 "evidence registry_platform_audit::writer WARN",
-                "scheduling registry_adapter_engine::route WARN",
-                "scheduling registry_breg_client ERROR",
-                "scheduling registry_platform_hooks INFO",
-                "scheduling registry_platform_config::posture INFO",
-                "scheduling registry_platform_audit::writer WARN",
+                "booking registry_adapter_engine::route WARN",
+                "booking registry_breg_client ERROR",
+                "booking registry_platform_hooks INFO",
+                "booking registry_platform_config::posture INFO",
+                "booking registry_platform_audit::writer WARN",
                 "discovery registry_platform_config::posture INFO",
                 "discovery registry_platform_audit::writer WARN",
                 "adapter registry_adapter_engine::route WARN",
@@ -1365,9 +1365,9 @@ functions:
             "--restore-hold evidence",
             "--restore-hold casework --restore-hold casework",
             // Known, and not served here.
-            "--restore-hold messaging",
+            "--restore-hold notifications",
             "--only casework --restore-hold breg",
-            "--restore-hold all --restore-hold messaging",
+            "--restore-hold all --restore-hold notifications",
         ] {
             assert!(input(options).is_err(), "{options}");
         }
@@ -1408,7 +1408,7 @@ functions:
             };
             text.lines().filter(held).count()
         };
-        let said = || said_of("messaging", "HELD AFTER A RESTORE");
+        let said = || said_of("notifications", "HELD AFTER A RESTORE");
         let wait_beside = |held: BTreeSet<_>, not_held: BTreeSet<_>, seconds| async move {
             let reminding = remind_of_hold(&held, &not_held);
             let ended = tokio::time::timeout(Duration::from_secs(seconds), reminding).await;
@@ -1417,18 +1417,18 @@ functions:
         let wait = |held, seconds| wait_beside(held, BTreeSet::new(), seconds);
         wait(BTreeSet::new(), 601).await;
         assert_eq!(said(), 0);
-        wait(BTreeSet::from(["messaging"]), 1).await;
+        wait(BTreeSet::from(["notifications"]), 1).await;
         assert_eq!(said(), 1);
-        wait(BTreeSet::from(["messaging"]), 601).await;
+        wait(BTreeSet::from(["notifications"]), 601).await;
         assert_eq!(said(), 1 + 3);
-        assert_eq!(said_of("scheduling", "NOT HELD"), 0);
+        assert_eq!(said_of("booking", "NOT HELD"), 0);
         wait_beside(
-            BTreeSet::from(["messaging"]),
-            BTreeSet::from(["scheduling"]),
+            BTreeSet::from(["notifications"]),
+            BTreeSet::from(["booking"]),
             1,
         )
         .await;
-        assert_eq!(said_of("scheduling", "NOT HELD"), 1);
+        assert_eq!(said_of("booking", "NOT HELD"), 1);
     }
 
     #[test]

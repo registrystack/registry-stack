@@ -114,11 +114,11 @@ class InstallationTests(unittest.TestCase):
             ):
                 deploy.main()
                 self.assertEqual(prepare.call_args.args[0].layout, layout)
-        products = ["breg", "casework", "messaging", "evidence"]
+        products = ["breg", "casework", "notifications", "evidence"]
         self.assertEqual(deploy.groups(products, "compact"), [tuple(sorted(products))])
         self.assertEqual(
             deploy.groups(products, "isolated"),
-            [("breg", "casework", "messaging"), ("evidence",)],
+            [("breg", "casework", "notifications"), ("evidence",)],
         )
 
     def test_assign_once_and_keep_evidence_separate(self):
@@ -149,7 +149,7 @@ class InstallationTests(unittest.TestCase):
                 [("breg", original), ("breg", original)],
                 [("breg", alias)],
                 [("breg", Path("relative"))],
-                [("breg", original), ("messaging", original)],
+                [("breg", original), ("notifications", original)],
             ]:
                 with self.subTest(mapping=mapping), self.assertRaises(deploy.Refused):
                     deploy.runtimes(mapping)

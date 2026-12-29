@@ -6,9 +6,9 @@ from pathlib import Path
 import yaml
 
 from casework_fixture import PROJECT
-from messaging_fixture import STARTER
+from notifications_fixture import STARTER
 
-_PRODUCTS = {"breg", "evidence", "casework", "messaging"}
+_PRODUCTS = {"breg", "evidence", "casework", "notifications"}
 
 
 def _relative(root, path):
@@ -71,14 +71,14 @@ def prepare_service(root: Path, fixtures) -> Path:
         project = root / "casework/project"
         _stage(root, PROJECT, project, ("casework.yaml", "fixtures/*.yaml"))
         products["casework"] = {"path": project.relative_to(root).as_posix()}
-    if "messaging" in selected:
-        project = root / "messaging/project"
+    if "notifications" in selected:
+        project = root / "notifications/project"
         _stage(
             root,
             STARTER,
             project,
             (
-                "messaging.yaml",
+                "notifications.yaml",
                 "providers/*/provider.yaml",
                 "providers/*/scripts/*.rhai",
                 "templates/*/*/template.yaml",
@@ -87,7 +87,7 @@ def prepare_service(root: Path, fixtures) -> Path:
                 "templates/*/*/*/*.j2",
             ),
         )
-        products["messaging"] = {"path": project.relative_to(root).as_posix()}
+        products["notifications"] = {"path": project.relative_to(root).as_posix()}
     path = root / "service.yaml"
     _write(root, path, yaml.safe_dump(service, sort_keys=False).encode())
     return path

@@ -82,8 +82,8 @@ def qualify(bins):
                 "casework: package differs",
             ),
             (
-                next((service.parent / "messaging/project/templates").rglob("*.j2")),
-                "messaging: package differs",
+                next((service.parent / "notifications/project/templates").rglob("*.j2")),
+                "notifications: package differs",
             ),
             (
                 fixtures["evidence"].config.parent.parent

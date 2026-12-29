@@ -7,7 +7,7 @@ use registry_breg::{
     startup::{map_runtime_config_error, OperationalEvent, StartupError},
 };
 use registry_evidence::{refusal as evidence, runtime::RuntimeInitializationError};
-use registry_messaging::{activation, runtime::RuntimeError as MessagingError};
+use registry_notifications::{activation, runtime::RuntimeError as NotificationsError};
 use std::path::Path;
 
 /// BReg logs a closed message and code, and adds the reason or the next action
@@ -47,16 +47,16 @@ pub(super) fn casework(error: &registry_casework::RuntimeError) -> String {
     with_report(error.to_string(), report.as_deref())
 }
 
-pub(super) fn scheduling(error: &registry_scheduling::runtime::RuntimeError) -> String {
+pub(super) fn booking(error: &registry_booking::runtime::RuntimeError) -> String {
     let report = error
         .configuration_report()
         .map(registry_platform_yaml::Report::render_human);
     with_report(error.to_string(), report.as_deref())
 }
 
-pub(super) fn messaging(error: MessagingError) -> String {
+pub(super) fn notifications(error: NotificationsError) -> String {
     match error {
-        MessagingError::Activation(activation::ActivationError::PostureMismatch {
+        NotificationsError::Activation(activation::ActivationError::PostureMismatch {
             message,
             action,
         }) => format!(

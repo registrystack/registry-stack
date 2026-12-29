@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Edges declared by BReg, Casework, Scheduling, and Messaging authoring contracts.
+//! Edges declared by BReg, Casework, Booking, and Notifications authoring contracts.
 
 use super::spec::{DocumentRules, FileRule, NameRule as N, ProductKind, ProductSpec, Scope};
 
@@ -583,33 +583,33 @@ const CASEWORK_RUNTIME_REFERENCES: &[N] = &[N::global(
     "Casework context provider deployment",
 )];
 
-const SCHEDULING_DECLARATIONS: &[N] = &[
-    N::global("scheduling/id", "Scheduling project"),
-    N::global("services/$key", "Scheduling service"),
-    N::global("offerings/$key", "Scheduling offering"),
-    N::global("openings/$key", "Scheduling opening"),
-    N::global("holidaySets/$key", "Scheduling holiday set"),
+const BOOKING_DECLARATIONS: &[N] = &[
+    N::global("booking/id", "Booking project"),
+    N::global("services/$key", "Booking service"),
+    N::global("offerings/$key", "Booking offering"),
+    N::global("openings/$key", "Booking opening"),
+    N::global("holidaySets/$key", "Booking holiday set"),
 ];
-const SCHEDULING_REFERENCES: &[N] = &[
-    N::global("offerings/*/service", "Scheduling service"),
-    N::global("openings/*/holidaySet", "Scheduling holiday set"),
+const BOOKING_REFERENCES: &[N] = &[
+    N::global("offerings/*/service", "Booking service"),
+    N::global("openings/*/holidaySet", "Booking holiday set"),
     // These names are runtime records. They remain navigable to records.yaml when available,
     // but a policy's compiler cannot require local development records to exist.
     N {
         reports_unresolved: false,
-        ..N::global("offerings/*/location", "Scheduling location")
+        ..N::global("offerings/*/location", "Booking location")
     },
     N {
         reports_unresolved: false,
-        ..N::global("offerings/*/exactTime/pool", "Scheduling resource pool")
+        ..N::global("offerings/*/exactTime/pool", "Booking resource pool")
     },
     N {
         reports_unresolved: false,
-        ..N::global("offerings/*/arrival/window", "Scheduling arrival window")
+        ..N::global("offerings/*/arrival/window", "Booking arrival window")
     },
     N {
         reports_unresolved: false,
-        ..N::global("openings/*/location", "Scheduling location")
+        ..N::global("openings/*/location", "Booking location")
     },
 ];
 
@@ -700,57 +700,52 @@ const CASEWORK_DOCUMENTS: &[DocumentRules] = &[
     },
 ];
 
-const SCHEDULING_DOCUMENTS: &[DocumentRules] = &[
+const BOOKING_DOCUMENTS: &[DocumentRules] = &[
     DocumentRules {
         pattern: "@document",
-        declarations: SCHEDULING_DECLARATIONS,
-        references: SCHEDULING_REFERENCES,
+        declarations: BOOKING_DECLARATIONS,
+        references: BOOKING_REFERENCES,
         files: &[],
     },
     DocumentRules {
         pattern: "records.yaml",
         declarations: &[
-            N::global("locations/$key", "Scheduling location"),
-            N::global("pools/$key", "Scheduling resource pool"),
-            N::global("windows/*/id", "Scheduling arrival window"),
-            N::scoped("exceptions/$key", "Scheduling exception", 0, "location"),
+            N::global("locations/$key", "Booking location"),
+            N::global("pools/$key", "Booking resource pool"),
+            N::global("windows/*/id", "Booking arrival window"),
+            N::scoped("exceptions/$key", "Booking exception", 0, "location"),
         ],
         references: &[
-            N::global("windows/*/location", "Scheduling location"),
-            N::global("exceptions/*/location", "Scheduling location"),
-            N::scoped(
-                "exceptions/*/reopens",
-                "Scheduling exception",
-                0,
-                "location",
-            ),
+            N::global("windows/*/location", "Booking location"),
+            N::global("exceptions/*/location", "Booking location"),
+            N::scoped("exceptions/*/reopens", "Booking exception", 0, "location"),
         ],
         files: &[],
     },
     DocumentRules {
         pattern: "fixtures/*.yaml",
-        declarations: &[N::global("name", "Scheduling fixture")],
-        references: &[N::global("cases/*/request/offering", "Scheduling offering")],
+        declarations: &[N::global("name", "Booking fixture")],
+        references: &[N::global("cases/*/request/offering", "Booking offering")],
         files: &[],
     },
 ];
 
-const MESSAGING_DOCUMENTS: &[DocumentRules] = &[
+const NOTIFICATIONS_DOCUMENTS: &[DocumentRules] = &[
     DocumentRules {
         pattern: "@document",
         declarations: &[
-            N::global("providers/$key", "Messaging provider"),
-            N::global("senderProfiles/$key", "Messaging sender profile"),
-            N::global("templates/*/id", "Messaging template"),
-            N::global("accessProfiles/*/id", "Messaging access profile"),
+            N::global("providers/$key", "Notifications provider"),
+            N::global("senderProfiles/$key", "Notifications sender profile"),
+            N::global("templates/*/id", "Notifications template"),
+            N::global("accessProfiles/*/id", "Notifications access profile"),
         ],
         references: &[
-            N::global("senderProfiles/*/provider", "Messaging provider"),
+            N::global("senderProfiles/*/provider", "Notifications provider"),
             N::global(
                 "accessProfiles/*/senderProfiles/*",
-                "Messaging sender profile",
+                "Notifications sender profile",
             ),
-            N::global("accessProfiles/*/templates/*", "Messaging template"),
+            N::global("accessProfiles/*/templates/*", "Notifications template"),
         ],
         files: &[FileRule {
             path: "templates/*/id",
@@ -763,7 +758,7 @@ const MESSAGING_DOCUMENTS: &[DocumentRules] = &[
     DocumentRules {
         pattern: "runtime.yaml",
         declarations: &[],
-        references: &[N::global("providers/$key", "Messaging provider")],
+        references: &[N::global("providers/$key", "Notifications provider")],
         files: &[],
     },
     DocumentRules {
@@ -771,11 +766,11 @@ const MESSAGING_DOCUMENTS: &[DocumentRules] = &[
         declarations: &[
             N {
                 scope: super::spec::Scope::Document,
-                ..N::global("locales/*", "Messaging locale")
+                ..N::global("locales/*", "Notifications locale")
             },
             N {
                 scope: super::spec::Scope::Document,
-                ..N::global("parts/*", "Messaging part")
+                ..N::global("parts/*", "Notifications part")
             },
         ],
         references: &[],
@@ -816,17 +811,17 @@ pub(super) fn spec(product: ProductKind) -> Option<ProductSpec> {
             "CaseworkProject",
             CASEWORK_DOCUMENTS,
         ),
-        ProductKind::Scheduling => (
-            "scheduling.yaml",
-            "id.registrystack.org/formats/scheduling/project/",
-            "SchedulingProject",
-            SCHEDULING_DOCUMENTS,
+        ProductKind::Booking => (
+            "booking.yaml",
+            "id.registrystack.org/formats/booking/project/",
+            "BookingProject",
+            BOOKING_DOCUMENTS,
         ),
-        ProductKind::Messaging => (
-            "messaging.yaml",
-            "id.registrystack.org/formats/messaging/project/",
-            "MessagingProject",
-            MESSAGING_DOCUMENTS,
+        ProductKind::Notifications => (
+            "notifications.yaml",
+            "id.registrystack.org/formats/notifications/project/",
+            "NotificationsProject",
+            NOTIFICATIONS_DOCUMENTS,
         ),
         _ => return None,
     };

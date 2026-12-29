@@ -82,7 +82,7 @@ def fixture_command(name, image, binaries, python_home, *layouts):
         "prototypes/compact",
         "products/breg/examples/minimal",
         "products/casework/examples/standalone-decision",
-        "products/messaging/examples/starter",
+        "products/notifications/examples/starter",
     ):
         mounts[f"/src/{directory}"] = repo / directory
     return [

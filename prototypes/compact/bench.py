@@ -22,10 +22,10 @@ from database import cluster
 from deployment import STOP_SECONDS
 from evidence_fixture import evidence_fixture
 from inventory import prepare_service
-from messaging_fixture import messaging_fixture
+from notifications_fixture import notifications_fixture
 from services import breg_fixture, role, sql
 
-PRODUCTS = ("breg", "casework", "messaging", "evidence")
+PRODUCTS = ("breg", "casework", "notifications", "evidence")
 LAYOUTS = ("standalone", "split", "compact", "isolated")
 
 
@@ -150,7 +150,7 @@ def launches(bins, fixtures, layout):
             args = ["--posture", "development", *args]
         if product == "evidence":
             args.insert(0, "serve")
-        if product in ("messaging", "casework"):
+        if product in ("notifications", "casework"):
             args.append("serve")
         result.append([bins / product, *args])
     return result
@@ -448,10 +448,10 @@ def environment(bins, products, *, seed_layout="standalone"):
                         directory, bins, db[p], role(db[p], "casework_runtime")
                     )
                 )
-            elif p == "messaging":
+            elif p == "notifications":
                 fixtures[p] = stack.enter_context(
-                    messaging_fixture(
-                        directory, bins, db[p], role(db[p], "messaging_runtime")
+                    notifications_fixture(
+                        directory, bins, db[p], role(db[p], "notifications_runtime")
                     )
                 )
             else:
