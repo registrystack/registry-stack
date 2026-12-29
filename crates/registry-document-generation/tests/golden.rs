@@ -266,8 +266,7 @@ fn the_sealed_variant_golden_matches() {
 fn rendering_is_deterministic_across_fresh_worlds_and_processes() {
     // Twice in-process (fresh world and library per render by construction),
     // plus the hash equality across separate CLI processes is enforced by
-    // the pinned golden hashes, which the render-golden workflow compares on
-    // two operating systems.
+    // the pinned golden hashes, which CI compares on Linux and macOS.
     for case in cases() {
         let first = render_case(&case);
         let second = render_case(&case);

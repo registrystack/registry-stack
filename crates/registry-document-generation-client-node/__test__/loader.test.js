@@ -20,7 +20,7 @@ function normalize(loader) {
 }
 
 function loaderFixture(t, source) {
-  const directory = mkdtempSync(join(tmpdir(), 'render-loader-'));
+  const directory = mkdtempSync(join(tmpdir(), 'document-generation-loader-'));
   t.after(() => rmSync(directory, { recursive: true }));
   const loader = join(directory, 'index.js');
   writeFileSync(loader, source);
