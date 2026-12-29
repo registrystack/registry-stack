@@ -3,6 +3,7 @@
 
 import gzip
 import hashlib
+from importlib import import_module
 import io
 import json
 import os
@@ -12,15 +13,231 @@ import sys
 import tarfile
 import tempfile
 import unittest
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "release/scripts/verify-service-runtime-image.py"
 NAME = "registry-service-runtime"
-VERSION = "1.2.3"
+VERSION = "0.63.0"
 REVISION = "a" * 40
 
 
+sys.path.insert(0, str(SCRIPT.parent))
+
+
+class StandardServiceTests(unittest.TestCase):
+    def test_release_cutover_preserves_every_native_asset_and_prior_image(self):
+        import release_candidate as candidate
+        import nightly_release as nightly
+
+        merge = import_module("merge-release-binary-shards")
+        old = {
+            "breg", "breg-mcp", "breg-review", "casework", "discovery", "documents",
+            "evidence", "evidence-oid4vci", "evidence-oid4vp", "functions-host",
+            "messaging", "registry-compact", "registry-render", "registry-service-runtime",
+            "registry-session", "scheduling",
+        }
+        prior = (old - {"messaging", "scheduling", "registry-render"}) | {
+            "notifications", "booking", "registry-document-generation",
+        }
+        pair = {NAME, "registry-service-tools"}
+        self.assertEqual(candidate._candidate_image_names("0.62.0"), old | {"coordinator"})
+        self.assertEqual(candidate._candidate_image_names("0.63.99"), prior)
+        self.assertEqual(candidate._candidate_image_names("0.64.0"), prior | pair)
+        self.assertEqual(candidate._security_evidence_required_files(prior | pair)
+                         - candidate._security_evidence_required_files(prior), {
+            "image-sbom/registry-service-tools.spdx.json", "syft/registry-service-tools.syft.json",
+            "grype/registry-service-tools.grype.json",
+        })
+        for channel in (False, True):
+            def assets(version):
+                return {name.replace(version, "VERSION"): kind for name, kind in
+                        candidate._release_payload_inventory(version, nightly=channel).items()}
+            self.assertEqual(assets("0.63.0"), assets("0.64.0"))
+            tag = f"v0.64.0-nightly.20261229.{REVISION}" if channel else None
+            shards, images = merge.rosters("0.64.0", tag, exclude_discovery=True)
+            products = {"breg", "casework", "documents", "evidence", "notifications", "booking"}
+            commands = products | {name + "ctl" for name in products}
+            for command in commands | pair:
+                asset = dict(images)[command]
+                self.assertEqual(1, sum(group.count(asset) for group in shards.values()))
+            self.assertNotIn("discovery", dict(images))
+            self.assertNotIn("flow", dict(images))
+        for version in ("0.63.0", "0.64.0"):
+            tag = f"v{version}-nightly.20261229.{REVISION}"
+            roster = nightly.current_roster(version, tag)
+            frozen = nightly.frozen_roster(nightly.V2_11_ROSTER_PROFILE, tag)
+            self.assertEqual(roster["payloads"], frozen["payloads"])
+            self.assertEqual(roster["installers"], frozen["installers"])
+            self.assertEqual(set(roster["images"]), set(nightly.V2_11_IMAGES) |
+                             (pair if version == "0.64.0" else set()))
+            profile = "v2.12" if version == "0.64.0" else "v2.11"
+            self.assertEqual(roster["profile"], "registry-stack.nightly-roster." + profile)
+            self.assertEqual(roster, nightly.validate_v2_roster(roster, tag))
+            self.assertEqual(roster["images"], nightly.image_names(version))
+            self.assertTrue(pair.isdisjoint(nightly.historical_image_names(version)))
+
+    def test_dockerfile_layers_follow_the_service_command_order(self):
+        from release_roster import SERVICE_COMMANDS
+
+        for name, role in ((NAME, "-standard"), ("registry-service-tools", "")):
+            recipe = (ROOT / f"release/docker/Dockerfile.{name}{role}").read_text()
+            commands = [line.split()[-1] for line in recipe.splitlines()
+                        if line.startswith("COPY ") and "/usr/local/bin/" in line]
+            self.assertEqual(commands, [f"/usr/local/bin/{cmd}" for cmd in (name, *SERVICE_COMMANDS[name])])
+
+    def test_standard_commands_match_the_two_selector_roles(self):
+        from release_roster import SERVICE_COMMANDS
+
+        services = ("breg", "casework", "documents", "evidence", "notifications", "booking")
+        self.assertEqual(SERVICE_COMMANDS[NAME], services)
+        self.assertEqual(SERVICE_COMMANDS["registry-service-tools"],
+                         tuple(name + "ctl" for name in services) + ("evidence",))
+
+    def standard_layout(self, name=NAME, version="0.64.0"):
+        # Extend the real OCI fixture with the recipe's final per-command COPY layers.
+        from release_roster import SERVICE_COMMANDS
+
+        image = ServiceRuntimeImageTests()
+        image.name = name
+        image.setUp()
+        self.addCleanup(image.doCleanups)
+        image.config["Labels"]["org.opencontainers.image.version"] = version
+        del image.files[image.binary]
+        image.build()
+        document = json.loads((image.blobs / image.application_id[7:]).read_text())
+        config = json.loads((image.blobs / image.image_id[7:]).read_text())
+        image.sums = image.root / "SHA256SUMS"
+        checksums = []
+        for command in (name, *SERVICE_COMMANDS[name]):
+            payload = b"candidate" if command == name else command.encode()
+            checksums.append(f"{hashlib.sha256(payload).hexdigest()}  {command}\n")
+            raw = io.BytesIO()
+            with tarfile.open(fileobj=raw, mode="w") as archive:
+                entry = tarfile.TarInfo(f"usr/local/bin/{command}")
+                entry.size = len(payload)
+                entry.mode = 0o755
+                archive.addfile(entry, io.BytesIO(payload))
+            config["rootfs"]["diff_ids"].append("sha256:" + hashlib.sha256(raw.getvalue()).hexdigest())
+            document["layers"].append(image.blob(gzip.compress(raw.getvalue())))
+        image.sums.write_text("".join(checksums))
+        document["config"] = image.blob(config)
+        image.image_id = document["config"]["digest"]
+        media_type = "application/vnd.oci.image.manifest.v1+json"
+        document.update(schemaVersion=2, mediaType=media_type)
+        manifest = image.blob(document)
+        image.application_id = manifest["digest"]
+        manifest["mediaType"] = media_type
+        (image.root / "index.json").write_text(json.dumps({"manifests": [manifest]}))
+        image.metadata.write_text(json.dumps({
+            "containerimage.digest": image.application_id, "containerimage.config.digest": image.image_id,
+        }))
+        image.layers = document["layers"]
+        return image
+
+    def test_standard_images_require_all_staged_hashes_before_execution(self):
+        for name in (NAME, "registry-service-tools"):
+            image = self.standard_layout(name)
+            options = ("--version", "0.64.0", "--checksums", str(image.sums))
+            result = image.verify(*options)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("require the merged", image.verify("--version", "0.64.0").stderr)
+            original = image.sums.read_text()
+            image.sums.write_text(original + original)
+            self.assertIn("duplicate", image.verify(*options).stderr)
+            image.sums.write_text(original.replace(hashlib.sha256(b"evidence").hexdigest(), "0" * 64))
+            self.assertIn("differs from staged", image.verify(*options).stderr)
+            image.sums.write_text(original.splitlines(keepends=True)[0])
+            self.assertNotEqual(image.verify(*options).returncode, 0)
+
+    def test_derivation_rejects_a_release_that_predates_the_standard_runtime(self):
+        single = import_module("build-single-product-image")
+        image = self.standard_layout(version="0.63.0")
+        with self.assertRaisesRegex(ValueError, "predates"):
+            single.build(image.root, image.application_id, "booking", image.root / "early", run=False)
+
+    def test_single_product_fetches_only_verified_base_and_selected_executable(self):
+        single = import_module("build-single-product-image")
+        image = self.standard_layout()
+        layout = image.root / "download"
+        (layout / "blobs/sha256").mkdir(parents=True)
+        requested = []
+
+        def crane(args, stdout, check):
+            self.assertTrue(check)
+            self.assertEqual(args[0], "crane")
+            repo, digest = args[2].split("@")
+            self.assertEqual(repo, single.REPOSITORY)
+            requested.append(digest)
+            stdout.write((image.blobs / digest[7:]).read_bytes())
+
+        target = image.root / "one"
+        with mock.patch.object(subprocess, "run", crane):
+            single.build(layout, image.application_id, "casework", target, run=False, fetch=True)
+        chosen = [image.layers[i]["digest"] for i in (0, 1, 4)]
+        self.assertEqual(requested, [image.application_id, image.image_id, *chosen])
+        context = single.layouts.manifest_context(target)
+        self.assertEqual(context["ordered_layer_digests"], chosen)
+        binary = single.layouts.verified_digest_blob(target, context["config_digest"])
+        config = json.loads(binary.read_text())["config"]
+        self.assertEqual(config["Entrypoint"], ["/usr/local/bin/casework"])
+        self.assertEqual(config["User"], "65532")
+        self.assertEqual(config["Labels"]["org.registrystack.derived-from"],
+                         f"{single.REPOSITORY}@{image.application_id}")
+        (layout / "blobs/sha256" / chosen[-1][7:]).write_bytes(b"tampered")
+        with self.assertRaisesRegex(ValueError, "digest mismatch"):
+            single.build(layout, image.application_id, "casework", image.root / "bad", run=False)
+        tools = self.standard_layout("registry-service-tools")
+        with self.assertRaisesRegex(ValueError, "serving image"):
+            single.build(tools.root, tools.application_id, "casework", image.root / "bad", run=False)
+
+    def test_single_product_rejects_mutable_and_foreign_references(self):
+        for image in (f"ghcr.io/registrystack/{NAME}:latest",
+                      "example.invalid/runtime@sha256:" + "a" * 64,
+                      f"ghcr.io/registrystack/{NAME}@sha256:" + "0" * 64):
+            result = subprocess.run(
+                [sys.executable, str(SCRIPT.with_name("build-single-product-image.py")), "breg",
+                 "--image", image, "--output", "unused"],
+                capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(result.returncode, 2)
+            self.assertIn("use the verified", result.stderr)
+
+
 class ServingImageGuideTests(unittest.TestCase):
+    def test_tools_must_be_verified_in_the_same_release(self):
+        guide = (ROOT / "release/SERVICE-RUNTIME.md").read_text()
+        script = guide.split("## Use a numbered release", 1)[1].split("```bash\n", 2)[2].split("```", 1)[0]
+        repo = "ghcr.io/registrystack/registry-service-tools"
+        digest = "sha256:" + "b" * 64
+        item = {"name": "registry-service-tools", "final_ref": f"{repo}:v0.64.0", "digest": digest}
+        for entries in ([item], [], [item, item], [dict(item, final_ref=f"{repo}:v0.63.0")],
+                        [dict(item, digest=digest + "\n")], [dict(item, digest="sha256:" + "0" * 64)]):
+            result = subprocess.run(
+                ["bash", "-eu", "-c", script + '\necho "$TOOLS_IMAGE"'],
+                env={**os.environ, "tag": "v0.64.0", "manifest": "/dev/stdin"},
+                input=json.dumps({"images": entries}), capture_output=True, text=True, check=False,
+            )
+            if entries == [item]:
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout.strip(), f"{repo}@{digest}")
+            else:
+                self.assertNotEqual(result.returncode, 0)
+
+    def test_download_comparison_counts_each_layer_once(self):
+        guide = (ROOT / "release/SERVICE-RUNTIME.md").read_text()
+        script = guide.split("## Compare downloads", 1)[1].split("```bash\n", 1)[1].split("```", 1)[0]
+        with tempfile.TemporaryDirectory() as work:
+            for directory, layer_sets in (("old", ["ab"]), ("new", ["ac", "cd"])):
+                root = Path(work) / directory
+                root.mkdir()
+                for names in layer_sets:
+                    layers = [{"digest": key, "size": 1} for key in names]
+                    (root / f"{names}.json").write_text(json.dumps({"layers": layers}))
+            result = subprocess.run(["bash", "-eu", "-c", script], cwd=work, check=True,
+                                    capture_output=True, text=True)
+            self.assertEqual(json.loads(result.stdout), {"cold_bytes": 3, "update_bytes": 2})
+
     def test_select_only_the_expected_repository_and_digest(self):
         guide = (ROOT / "release/SERVICE-RUNTIME.md").read_text()
         self.assertIn("## Use a numbered release", guide)

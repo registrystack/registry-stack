@@ -73,6 +73,12 @@ class NightlyTest(unittest.TestCase):
         with self.assertRaises(nightly.NightlyError):
             nightly.validate_v2_roster({**old, "images": current["images"]}, tag)
 
+    def test_standard_roster_is_not_valid_on_an_earlier_base(self):
+        tag = f"v0.63.0-nightly.20261228.{SHA}"
+        future = nightly.frozen_roster(nightly.V2_12_ROSTER_PROFILE, tag)
+        with self.assertRaisesRegex(nightly.NightlyError, "predates"):
+            nightly.validate_v2_roster(future, tag)
+
     def test_numbered_service_runtime_keeps_the_nightly_inventory_frozen(self):
         version = "0.61.0"
         tag = f"v{version}-nightly.20261220.{SHA}"
@@ -662,7 +668,7 @@ class NightlyTest(unittest.TestCase):
                     released, f"documents-{tag}-linux-amd64" in roster["payloads"]
                 )
                 if released:
-                    profile = nightly.V2_8_ROSTER_PROFILE if base == "0.57.0" else nightly.V2_11_ROSTER_PROFILE
+                    profile = nightly.V2_8_ROSTER_PROFILE if base == "0.57.0" else nightly.V2_12_ROSTER_PROFILE
                     self.assertEqual(profile, roster["profile"])
 
     def test_retirement_keeps_earlier_nightlies_at_the_same_base_readable(self):

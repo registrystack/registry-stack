@@ -226,6 +226,17 @@ class Start(unittest.TestCase):
         self.assertEqual(result.stdout, binary + "\n")
         self.assertEqual(result.returncode, 0, result.stderr)
 
+    def test_workspace_integration_tests_keep_hyphenated_binary_paths(self) -> None:
+        self.start(self.fake())
+        key = "CARGO_BIN_EXE_registry-transform"
+        path = str(self.root / "custom output" / "registry-transform")
+        # Read the compiler's environment directly. A shell stub can drop the key itself.
+        result = subprocess.run(
+            [str(self.wrapper), "printenv", key], cwd=self.root,
+            env={"PATH": os.environ["PATH"], key: path}, capture_output=True, text=True, check=False,
+        )
+        self.assertEqual((0, path + "\n"), (result.returncode, result.stdout))
+
     def test_only_downloaded_crates_use_the_cache(self) -> None:
         self.start(self.fake())
         self.assertIn(f"RUSTC_WRAPPER={self.wrapper}\n", (self.root / "env").read_text())

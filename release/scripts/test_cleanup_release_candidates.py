@@ -372,6 +372,7 @@ class CleanupReleaseCandidatesTest(unittest.TestCase):
             "registry-compact",
             "registry-render",
             "registry-service-runtime",
+            "registry-service-tools",
             "registry-session",
             "mint",
             "breg",

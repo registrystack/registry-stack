@@ -121,6 +121,31 @@ class MergeReleaseBinaryShardsTest(unittest.TestCase):
         self.assertFalse(any(path.name.startswith(name) for path in public.iterdir()))
         self.assertNotIn(name, (public / "SHA256SUMS").read_text())
 
+    def test_standard_images_use_the_download_bytes_on_both_channels(self) -> None:
+        version = "0.64.0"
+        for tag in (None, f"v{version}-nightly.20261201.{SOURCE_SHA}"):
+            shards, images = MODULE.rosters(version, tag)
+            inputs = {
+                group: self.write_shard(group, assets, version, nightly_tag=tag)
+                for group, assets in shards.items()
+            }
+            output = self.root / ("nightly" if tag else "numbered")
+            MODULE.merge(version=version, source_sha=SOURCE_SHA, builder_image=BUILDER,
+                         output=output, nightly_tag=tag, core=inputs["core"], breg=inputs["breg"],
+                         casework=inputs["casework"], scheduling=inputs["booking"],
+                         messaging=inputs["notifications"])
+            image_bin = output / "image-bin"
+            published = output / "bin"
+            sums = (image_bin / "SHA256SUMS").read_text()
+            self.assertNotIn("registry-service-", (published / "SHA256SUMS").read_text())
+            self.assertEqual((image_bin / "registry-service-runtime").read_bytes(),
+                             (image_bin / "registry-service-tools").read_bytes())
+            for commands in MODULE.release_roster.SERVICE_COMMANDS.values():
+                for command in commands:
+                    expected = (published / dict(images)[command]).read_bytes()
+                    self.assertEqual((image_bin / command).read_bytes(), expected)
+                    self.assertIn(f"{digest(expected)}  {command}\n", sums)
+
     def test_compact_is_a_numbered_download_and_image_input(self) -> None:
         version = "0.61.0"
         name = "registry-compact"
@@ -724,7 +749,7 @@ class MergeReleaseBinaryShardsTest(unittest.TestCase):
         )
         gate = recipe.split("include_documents_image=0\n", 1)[1].split("\nfi\n", 1)[0]
         self.assertIn("documents-image-in-release", gate)
-        self.assertIn('[[ -z "${nightly_tag}" && "${documents_image_in_release}" == true ]]', gate)
+        self.assertIn('[[ "$standard_services" == true || ( -z "$nightly_tag" && "$documents_image_in_release" == true ) ]]', gate)
         block = recipe.split('    if [[ "${include_documents}" -eq 1 ]]; then\n', 1)[1]
         block = block.split("\n    fi\n", 1)[0]
         invocations = [

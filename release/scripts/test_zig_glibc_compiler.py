@@ -314,6 +314,15 @@ class CanonicalCompilerIdentityTest(unittest.TestCase):
             encoding="utf-8",
         )
         cargo.chmod(0o755)
+        rustc = self.fake_bin / "rustc"
+        rustc.write_text(
+            "#!/bin/bash\nset -eu\n"
+            '[[ "$*" == *"linker=$CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER "* ]]\n'
+            '[[ "$*" == *"release/docker/service-entrypoint.rs -o dist/image-bin/registry-service-runtime" ]]\n'
+            'printf \'#!/bin/sh\\necho "${0##*/} %s"\\n\' "${RELEASE_TAG#v}" > "${!#}"\n'
+            'chmod +x "${!#}"\n'
+        )
+        rustc.chmod(0o755)
         docker = self.fake_bin / "docker"
         docker.write_text(
             "#!/usr/bin/env python3\n"
@@ -428,7 +437,7 @@ class CanonicalCompilerIdentityTest(unittest.TestCase):
             else 'export REGISTRY_RELEASE_TAG="$tag"\nunset REGISTRY_NIGHTLY_TAG\n'
         )
         probe.write_text(
-            definitions + '\nRELEASE_TAG="$tag"\n' + identity_setup + "build_payload\n"
+            definitions + '\nexport RELEASE_TAG="$tag"\n' + identity_setup + "build_payload\n"
         )
         self.log.unlink(missing_ok=True)
         for relative in ("dist/bin", "dist/image-bin"):
@@ -481,6 +490,23 @@ class CanonicalCompilerIdentityTest(unittest.TestCase):
         self.assertEqual(paths["RUSTFLAGS"], self.env["RELEASE_RUSTFLAGS"])
         self.assertEqual(paths["REGISTRY_ZIG_PYTHON"], "/usr/bin/python3")
         return paths
+
+    def test_standard_runtime_and_tools_use_one_image_only_selector(self) -> None:
+        for nightly in (None, f"v0.64.0-nightly.20261201.{'1' * 40}"):
+            for group in ("all", "core"):
+                result, calls = self.run_payload(version="0.64.0", group=group, nightly_tag=nightly)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertFalse(any("registry-service-runtime" in call["args"] for call in calls))
+                staged = self.root / "dist/image-bin"
+                self.assertEqual((staged / "registry-service-runtime").read_bytes(),
+                                 (staged / "registry-service-tools").read_bytes())
+                for name in ("documents", "documentsctl", "evidence", "evidencectl"):
+                    self.assertTrue((staged / name).is_file(), name)
+                selectors = list((self.root / "dist/bin").glob("registry-service-*"))
+                self.assertEqual(len(selectors), int(group == "core"))
+        result, _ = self.run_payload(version="0.64.0", group="service-runtime")
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("require all product binaries", result.stderr)
 
     def test_numbered_service_runtime_build_only_stages_an_image_input(self) -> None:
         name = "registry-service-runtime"

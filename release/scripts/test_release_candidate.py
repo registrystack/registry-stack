@@ -624,7 +624,7 @@ class ReleaseCandidateTest(TestCase):
             for image in verify_public_release.validate_release_manifest(document, **arguments)
         }
         self.assertNotIn("ghcr.io/registrystack/coordinator:v1.2.3", refs)
-        for name in ("registry-session", "registry-compact", "registry-service-runtime"):
+        for name in ("registry-session", "registry-compact", "registry-service-runtime", "registry-service-tools"):
             with self.subTest(name=name):
                 self.assertEqual(IMAGE_DIGEST, refs[f"ghcr.io/registrystack/{name}:v1.2.3"])
                 missing = {
@@ -1312,7 +1312,7 @@ class ReleaseCandidateTest(TestCase):
                         expected_images |= {"registry-session"}
                     if version == "1.0.0":
                         expected_images.update(
-                            {"functions-host", "registry-compact", "registry-service-runtime"}
+                            {"functions-host", "registry-compact", "registry-service-runtime", "registry-service-tools"}
                         )
                     if self.module.release_roster.evidence_oid4vp_in_release(parsed):
                         expected_images |= (
@@ -1458,7 +1458,7 @@ class ReleaseCandidateTest(TestCase):
                     expected_images = held_images | (
                         {
                             "registry-session", "evidence-oid4vp", "functions-host",
-                            "documents", "registry-compact", "registry-service-runtime",
+                            "documents", "registry-compact", "registry-service-runtime", "registry-service-tools",
                         }
                         if version == "1.0.0"
                         else set()
@@ -1830,7 +1830,7 @@ class ReleaseCandidateTest(TestCase):
                         expected_images |= {"registry-session"}
                     if version == "1.0.0":
                         expected_images.update(
-                            {"functions-host", "registry-compact", "registry-service-runtime"}
+                            {"functions-host", "registry-compact", "registry-service-runtime", "registry-service-tools"}
                         )
                     if self.module.release_roster.evidence_oid4vp_in_release(parsed):
                         expected_images |= (
@@ -2185,6 +2185,13 @@ class ReleaseCandidateTest(TestCase):
                 root, "0.39.0", allow_missing_baseline=True
             ),
         )
+
+    def test_tools_require_independent_review_before_publication(self):
+        root = self.current_onboarding_repository()
+        with self.assertRaisesRegex(self.module.CandidateError, "registry-service-tools advisory baseline"):
+            self.module.check_image_onboarding(root, "0.64.0")
+        with self.assertRaisesRegex(self.module.CandidateError, "registry-service-tools-candidate"):
+            self.module.check_image_onboarding(root, "0.64.0", allow_missing_baseline=True)
 
     def test_service_runtime_adds_only_a_numbered_image_and_evidence(self) -> None:
         name = "registry-service-runtime"
