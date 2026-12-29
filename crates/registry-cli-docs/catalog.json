@@ -12841,6 +12841,42 @@
               "environment": null
             },
             {
+              "display": "--deadline-working-days <DAYS>",
+              "description": "Mark every review stage as due this many working days after it starts, and do nothing else: no decision, no reassignment, no reminder. There is no default, and --working-week and --timezone are required with it",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            },
+            {
+              "display": "--working-week <WEEKDAYS>",
+              "description": "Weekdays that are worked, separated by commas, such as sunday,monday,tuesday",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            },
+            {
+              "display": "--timezone <ZONE>",
+              "description": "IANA name of the time zone that the deadline is counted in, such as Africa/Lome",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            },
+            {
+              "display": "--due-time <HH:MM>",
+              "description": "Local time on the last day at which a stage becomes due; without it, the end of that day",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            },
+            {
               "display": "--format <FORMAT>",
               "description": "Write human diagnostics and reports, one typed JSON report, or JUnit XML for test",
               "always_required": false,
@@ -13424,6 +13460,42 @@
                   "environment": null
                 },
                 {
+                  "display": "--deadline-working-days <DAYS>",
+                  "description": "Mark every review stage as due this many working days after it starts, and do nothing else: no decision, no reassignment, no reminder. There is no default, and --working-week and --timezone are required with it",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--working-week <WEEKDAYS>",
+                  "description": "Weekdays that are worked, separated by commas, such as sunday,monday,tuesday",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--timezone <ZONE>",
+                  "description": "IANA name of the time zone that the deadline is counted in, such as Africa/Lome",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--due-time <HH:MM>",
+                  "description": "Local time on the last day at which a stage becomes due; without it, the end of that day",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
                   "display": "--format <FORMAT>",
                   "description": "Write human diagnostics and reports, one typed JSON report, or JUnit XML for test",
                   "always_required": false,
@@ -13525,6 +13597,106 @@
                 {
                   "display": "--apply",
                   "description": "Write the verified provider export and description reference after validation",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--format <FORMAT>",
+                  "description": "Write human diagnostics and reports, one typed JSON report, or JUnit XML for test",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [
+                    "human"
+                  ],
+                  "possible_values": [
+                    "human",
+                    "json",
+                    "junit"
+                  ],
+                  "environment": null
+                },
+                {
+                  "display": "-h, --help",
+                  "description": "Print help",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                }
+              ],
+              "constraints": [],
+              "subcommands": []
+            },
+            {
+              "name": "refresh",
+              "invocation": "caseworkctl provider refresh",
+              "about": "Show what reviewers gain and lose after a Base Registry Engine (BReg) Action changed its review context, then optionally copy the change",
+              "long_about": null,
+              "usage": "caseworkctl provider refresh [OPTIONS] --provider-id <PROVIDER_ID> --breg-project <PROJECT> --action-id <ACTION_ID> <PROJECT>",
+              "arguments": [
+                {
+                  "display": "<PROJECT>",
+                  "description": "Existing Casework project whose context pins, display schema and retained export may change",
+                  "always_required": true,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                }
+              ],
+              "options": [
+                {
+                  "display": "--posture <POSTURE>",
+                  "description": "Declared posture: development or production. Unset means production",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--provider-id <PROVIDER_ID>",
+                  "description": "Declared Casework context provider to refresh",
+                  "always_required": true,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--breg-project <PROJECT>",
+                  "description": "Authored BReg project that holds the changed Action; it is only read",
+                  "always_required": true,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--action-id <ACTION_ID>",
+                  "description": "BReg Action that this provider already serves",
+                  "always_required": true,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--bregctl-bin <BINARY>",
+                  "description": "Matching bregctl executable used to read the BReg project; otherwise use the rstack-selected helper or bregctl on PATH",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--apply",
+                  "description": "Write the changed pins, display schema and retained export. Stages, outcomes, queues, producers and people are never changed",
                   "always_required": false,
                   "repeatable": false,
                   "default_values": [],
