@@ -66,7 +66,7 @@ integers within ±9,007,199,254,740,991. At least one legal value must lie
 inside the bounds. A value is legal if subtracting the origin gives a
 multiple of the step. Flow reports a stepped field on the producer and
 on each decision use in `inputDomains`. Only mapping diagnostics use
-`stepOrigin` for the number because `origin` identifies the required
+`stepOffset` for the number because `origin` identifies the required
 producer there. A mapping must accept every legal
 source value. Coverage, counterexamples, admission and replay all use
 the same positions. Text-encoded wide integers retain their consecutive
