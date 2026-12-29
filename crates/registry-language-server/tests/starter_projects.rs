@@ -147,7 +147,10 @@ async fn every_committed_project_opens_without_a_report() {
     // The server publishes nothing for a file outside a project, so a product without an indexed
     // document would pass unread.
     for kind in ProductKind::ALL {
-        let product = kind.name().split('-').next().expect("a product name");
+        let product = match kind {
+            ProductKind::EvidenceOid4vci | ProductKind::EvidenceOid4vp => "evidence",
+            _ => kind.name(),
+        };
         let directory = repository.join("products").join(product);
         assert!(
             indexed.iter().any(|path| path.starts_with(&directory)),
