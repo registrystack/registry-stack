@@ -25,8 +25,8 @@ from urllib.parse import parse_qs, urlsplit
 import uuid
 from xml.etree import ElementTree as ET
 
+from owner_http import loopback, owner_route
 from projects import PRODUCTS, read, write
-from services import loopback, owner_route
 import register_runs as register
 
 

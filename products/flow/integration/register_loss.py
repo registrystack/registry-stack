@@ -34,7 +34,7 @@ def _digest(data):
 @contextmanager
 def interrupt(service, order, *, observing=False, inspect_read=None, loss=None):
     """No reply before first delivery, a lost second receipt and a restart after the transfer."""
-    from services import loopback, owner_route
+    from owner_http import loopback, owner_route
 
     owner = loopback(service.origins["breg"])
     seen = []

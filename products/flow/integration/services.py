@@ -14,7 +14,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from contextlib import contextmanager, ExitStack
 from pathlib import Path
 
-from owner_http import loopback, owner_route as owner_route, request_target
+from owner_http import loopback, request_target
 
 STACK = Path(__file__).resolve().parents[3]
 PLATFORM = runpy.run_path(str(STACK / "products/platform/scripts/test-rstack-dev.py"))
