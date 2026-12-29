@@ -6,8 +6,8 @@ import docsetsManifest from '../data/generated/docsets.json';
 import { resolveDocsetProductRegions, selectedDocset } from './docset-products.mjs';
 import { referenceParts, withPartList } from './reference-parts.mjs';
 
-/** The page that is also published in parts. */
-const PAGE_IN_PARTS = 'reference/breg-configuration';
+/** The pages that are also published in parts. */
+const PAGES_IN_PARTS = ['reference/breg-configuration', 'reference/evidence-configuration'];
 
 export interface PublishedPage {
   id: string;
@@ -24,7 +24,7 @@ export async function publishedPages(): Promise<PublishedPage[]> {
   return entries.flatMap(({ id, data: { title, description }, body = '' }) => {
     // Drop the <DocsetProduct> regions the rendered page omits for this docset.
     const page = { id, title, description, body: resolveDocsetProductRegions(body, docset), hasHtml: true };
-    if (id !== PAGE_IN_PARTS) return [page];
+    if (!PAGES_IN_PARTS.includes(id)) return [page];
     const parts = referenceParts(page);
     return [
       { ...page, body: withPartList(page.body, parts) },

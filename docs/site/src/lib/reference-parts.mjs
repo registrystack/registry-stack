@@ -60,17 +60,29 @@ function splitRows(rows, path, toPart) {
   ];
 }
 
+/**
+ * The last part of a path names a file, unless another file on the page has the
+ * same name or the name is a placeholder.
+ *
+ * @param {string} path @param {string[]} paths of all files on the page
+ */
+function fileName(path, paths) {
+  const name = path.split('/').pop();
+  return name.includes('<') || paths.filter((other) => other.split('/').pop() === name).length > 1 ? path : name;
+}
+
 /** @param {{ id: string, title: string, body: string }} page @returns {Part[]} */
 export function referenceParts({ id, title, body }) {
   /** @type {Part[]} */
   const parts = [];
+  const paths = [...body.matchAll(FILE_SECTION)].map(([, path]) => path);
   const text = body.replace(FILE_SECTION, (_section, path, source, head, table) => {
-    const file = path.split('/').pop();
+    const file = fileName(path, paths);
     parts.push(...splitRows(table.trimEnd().split('\n'), [], (keys, names, others, rows) => {
       const key = keys.join('.');
       const summary = `Keys of ${key ? `${key} in ` : ''}${file}${names.length ? `: ${names.join(', ')}` : ''}.`;
       return {
-        id: `${id}/${[file.replace('.', '-'), ...keys].join('-')}`,
+        id: `${id}/${[file, ...keys].join('-').replace(/[^A-Za-z0-9]+/g, '-').replace(/^-/, '')}`,
         title: `${file}: ${key || (others.length ? 'other keys' : 'all keys')}`,
         description: others.length ? `${summary} Other parts: ${others.join(', ')}.` : summary,
         body: `Part of the [${title}](../${id.split('/').pop()}.md). See also [how to read the tables](./notes.md).\n\n${source}\n\n${head}\n${rows.join('\n')}`,
