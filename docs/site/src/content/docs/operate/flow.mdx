@@ -1,6 +1,6 @@
 ---
 title: Run a renewal with connected products
-description: Verify a reviewed Flow project, run it locally with Registry Casework and Base Registry Engine, then check which licences changed.
+description: Run a renewal locally, deploy a reviewed package for one office and recover a run after a lost reply.
 status: draft
 owner: registry-docs
 source_repos:
@@ -26,7 +26,7 @@ Read [who can approve and change a licence](../../security/flow/) before grantin
 
 ## Verify the handoff
 
-Start at the same checkout root with `flow` on your path.
+Start at the same checkout root with the checker you used to build the package.
 Use the Bash session from the configuration guide or set `D` to the absolute directory it printed.
 You need `$D/project`, `$D/owners`, `$D/mappings`, the built package and the digest recorded during review.
 If the author built to a different directory, use that path in place of `$D/package` below.
@@ -40,6 +40,8 @@ read -r -p 'Reviewed package digest: ' APPROVED
 ```bash
 flow verify "$D/package" --digest "$APPROVED"
 ```
+
+If you installed the checker with `rstack`, run `rstack flow verify "$D/package" --digest "$APPROVED"` instead.
 
 Expect the reviewed digest and zero errors.
 If you see `flow.package.invalid`, stop.
@@ -135,9 +137,91 @@ Use the [development host guide](https://github.com/registrystack/registry-stack
 
 {/* Evidence: products/flow/integration/register_runs.py CASES and products/flow/integration/licensing.py exercise renewal_route and products/flow/integration/hosted.py observe_renewal and products/flow/owner-exports.md */}
 
+## Deploy a reviewed package
+
+Use a [verified release](../advanced/check-a-release/) whose manifest lists the `flow` component.
+Earlier releases require a [source build](https://github.com/registrystack/registry-stack/blob/main/products/flow/README.md#check-a-project-offline).
+The local exercise above uses disposable services. Give the office a fresh database on PostgreSQL 17 or later.
+Keep development and production ledgers separate, even when they use the same package.
+
+```sh
+rstack install flow
+rstack flow --version
+rstack flow host --version
+rstack flow runtime --version
+```
+
+Check that the three versions match the release you verified.
+Use `host` for the renewal because it calls Casework and BReg.
+Use `runtime` for a standalone procedure that calls no owners.
+For containers, [deploy Flow with the shared images](https://github.com/registrystack/registry-stack/blob/main/release/SERVICE-RUNTIME.md#deploy-flow).
+Pin both image digests from the same release. If you use `caBundleRef`, give each container a private, writable `/tmp` for the database certificate.
+
+{/* Evidence: crates/registry-rstack/src/cli.rs flow_invocation, products/flow/scripts/check_reports.py check_build_identity, release/SERVICE-RUNTIME.md */}
+
+### Prepare the office
+
+1. Mount the approved package, service roles and provider exports read-only.
+   Set the approved package digest, trusted issuer, audience, public keys and [caller permissions](../../security/flow/).
+   Keep credentials in the operator's secret store.
+   Give `apply` and `serve` the same persistent audit destination so the approval survives the activation job.
+   Stop the worker before applying another plan. Only one writer can hold the audit file.
+2. Have the database administrator create two ordinary login roles.
+   [Grant the migration role permission to create schemas](https://github.com/registrystack/registry-stack/blob/main/crates/registry-flow/README.md#prepare-a-production-database) in this database.
+   It creates and owns `registry_flow` and `registry_flow_engine`.
+   Give the runtime role no role memberships or permission to create objects.
+   Point `database.runtimeUrlRef` and `database.migrationUrlRef` at separate credentials for the same database.
+   Use `verified-tls` to connect to a remote database.
+3. Keep the listener private. When a reverse proxy terminates TLS, set
+   `listener.tlsTermination` to `operator-controlled-upstream`.
+   If you bind to `0.0.0.0` in a container, set `networkExposure: container-private` under `listener` and restrict access to the proxy.
+   The listener serves plain HTTP behind that proxy. Do not publish its port directly.
+
+If the procedure uses `notify-a-system`, its receiver needs a numeric loopback address.
+In a container, the receiver must share the worker's network namespace.
+An offline installation check cannot confirm that a receiver will accept the operation.
+
+{/* Evidence: crates/registry-flow/src/db/posture.rs check_roles, crates/registry-flow/src/runtime/rules.rs problems, crates/registry-flow/tests/offline_check.rs production_is_the_default_and_checks_listener_roles_and_scopes_offline, crates/registry-flow-delivery/src/notification.rs Connection::install */}
+
+### Start the first worker
+
+Set `INSTALLATION` and `RUNTIME` to the absolute paths of the office's installation and runtime files.
+Check both files offline first. These checks cover their structure and cannot confirm the live owners' permissions.
+Run the following commands with production posture. Keep the migration credential available only to the jobs that run `migrate` and `apply`.
+
+```sh
+rstack flow host --posture production --installation "$INSTALLATION" check
+rstack flow runtime --posture production --runtime "$RUNTIME" check
+rstack flow host --posture production --installation "$INSTALLATION" --runtime "$RUNTIME" migrate
+rstack flow host --posture production --installation "$INSTALLATION" --runtime "$RUNTIME" plan
+```
+
+Check the package digest and bindings against the approved service.
+On a new database, expect no open runs. Stop if `inventory.incompatible` lists any runs.
+Have the office review the plan. Set `APPROVED_PLAN` to the exact `planDigest` it approved and `OPERATOR` to the operator's identifier.
+
+```sh
+rstack flow host --posture production --installation "$INSTALLATION" --runtime "$RUNTIME" apply --approved-plan "$APPROVED_PLAN" --operator "$OPERATOR"
+```
+
+Start the worker without the migration credential. Confirm the startup log reports production before admitting filings.
+
+```sh
+rstack flow host --posture production --installation "$INSTALLATION" --runtime "$RUNTIME" serve
+```
+
+Check that `/ready` returns HTTP 200 on the private network before admitting filings.
+
+Before an upgrade, stop admissions and all writers. Back up both schemas together and keep the original binaries or image digests, packages, bindings and audit keys.
+Follow the [upgrade procedure](https://github.com/registrystack/registry-stack/blob/main/crates/registry-flow/README.md#upgrading-an-installation) for open runs.
+If you must [restore a backup](https://github.com/registrystack/registry-stack/blob/main/crates/registry-flow/README.md#if-the-upgrade-fails), keep the other copy offline and reconcile the original requests with their owners before resuming.
+Restoring Flow cannot undo a licence change.
+
+{/* Evidence: crates/registry-flow/src/cli.rs Operation, crates/registry-flow/src/runtime.rs apply, crates/registry-flow/tests/http_runtime.rs production_quote_serves_and_recovers_without_migration_authority, products/flow/README.md inventory.incompatible */}
+
 ## Recover a run
 
-On a separate development host, [check the run status](https://github.com/registrystack/registry-stack/blob/main/products/flow/README.md#investigate-uncertainty-and-stop-work) before retrying anything.
+[Check the run status](https://github.com/registrystack/registry-stack/blob/main/products/flow/README.md#investigate-uncertainty-and-stop-work) before retrying anything.
 Keep the original request identifier and the connection settings for that run.
 If a reply is missing, check the original request with the owner.
 A timeout alone cannot tell you whether a licence changed.

@@ -101,8 +101,9 @@ Static and read-only surfaces grant no runtime authority: Registry Manifest publ
 The reference Helm chart uses separate product images by default.
 To share a serving image, [verify the release and pin `registry-service-runtime` by digest](../operate/#choose-a-serving-image).
 You can also verify a local build under your own policy.
-The optional image through v0.63 contains the servers for BReg, Casework, Evidence and Notifications.
-The planned standard image adds Documents and Booking.
+The optional four-product image in the v0.63 candidate runs BReg, Casework, Evidence and Notifications.
+For v0.61 and v0.62, use the earlier selector `messaging` in place of `notifications`.
+The planned v0.64.0 standard image adds the Document Store, Flow and Booking.
 Use the matching tools image only for administration and migrations.
 Keep its elevated credentials out of the serving containers.
 Each container runs one selected server in its own process.
