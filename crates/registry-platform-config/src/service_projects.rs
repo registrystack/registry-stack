@@ -3,8 +3,8 @@
 //! Offline checks of the projects a service names, by their owning tools.
 //!
 //! Each owner decides whether its project is valid. This module only starts
-//! the owner's check, says which project was refused, and compares the roles of
-//! the service with what the projects declare. It never repeats an owner's findings.
+//! the owner's check, says which project was refused, and compares facts that
+//! two owners state about each other. It never repeats an owner's findings.
 
 use crate::service_authoring::{owner_report, ReviewToolFailure, ReviewToolOutput};
 use crate::service_compiler::Product;
@@ -18,6 +18,9 @@ use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::thread;
+
+mod flow_contracts;
+use flow_contracts::{FlowContracts, Owner};
 
 /// How many owning tools run at once.
 const CONCURRENT_TOOLS: usize = 4;
@@ -104,7 +107,8 @@ pub struct ProjectChecks {
 }
 
 /// Run the offline check of every project the service names, then compare the
-/// access profiles of its roles with what the owning projects declare.
+/// access profiles of its roles and the contracts of its Flow projects with
+/// what the owning projects declare.
 pub fn check_projects(
     service: &Document,
     products: &[Product],
@@ -124,6 +128,12 @@ pub fn check_projects(
     {
         return Err(interrupted());
     }
+    let mut contracts = Vec::new();
+    for (product, check) in products.iter().zip(&checks) {
+        if let (true, Ok(report)) = (product.product == "flow", check) {
+            contracts.push((product, FlowContracts::read(report)));
+        }
+    }
     let referenced = |product: &Product| {
         roles.as_ref().is_some_and(|document| {
             document.roles.values().any(|role| {
@@ -132,11 +142,18 @@ pub fn check_projects(
             })
         })
     };
+    let pinned = |product: &Product| {
+        contracts.iter().any(|(_, contracts)| {
+            contracts
+                .as_ref()
+                .is_ok_and(|contracts| contracts.pin(product.product))
+        })
+    };
     let jobs = products.iter().zip(&checks).collect::<Vec<_>>();
     let facts = concurrently(&jobs, |(product, check)| {
         let report = check.as_ref().ok()?;
-        referenced(product)
-            .then(|| declared_profiles(run, product, report))
+        (referenced(product) || pinned(product))
+            .then(|| ProjectFacts::read(run, product, report))
             .flatten()
     });
 
@@ -163,10 +180,25 @@ pub fn check_projects(
             findings.push(project_finding(service, product, failure));
         }
     }
+    let unread = |product: &str| {
+        products.iter().any(|entry| {
+            entry.product == product
+                && !projects
+                    .iter()
+                    .any(|(project, _)| std::ptr::eq(*project, entry))
+        })
+    };
+
     let mut profiles_not_stated = BTreeSet::new();
     if let Some(roles) = &roles {
         profiles_not_stated =
             compare_profiles(service, products, roles, &projects, &checks, &mut findings);
+    }
+    for (flow, contracts) in contracts {
+        match contracts {
+            Ok(contracts) => contracts.compare(service, flow, &projects, unread, &mut findings),
+            Err(failure) => findings.push(project_finding(service, flow, failure)),
+        }
     }
     Ok(ProjectChecks {
         findings: Report::new(findings),
@@ -277,26 +309,88 @@ fn project_finding(
     service.diagnostic_at_value(severity, code, product.source_pointer(), &message, &action)
 }
 
-/// The access profiles a project declares. `None` for a product whose tool
-/// does not state them.
-fn declared_profiles(
-    run: &impl Fn(&str, &[&OsStr]) -> ToolResult,
-    product: &Product,
-    check: &Value,
-) -> Option<Result<BTreeSet<String>, ReviewToolFailure>> {
-    let project = product.project.as_os_str();
-    let report = match product.product {
-        "breg" => owner_report(
-            run,
-            "breg",
-            &["explain".as_ref(), "actions".as_ref(), project],
-        )
-        .map(|mut report| report["explanation"].take()),
-        "casework" => owner_report(run, "casework", &["explain".as_ref(), project]),
-        "notifications" => Ok(check.clone()),
-        _ => return None,
-    };
-    Some(decode(report).map(|report: Profiles| ids(report.access_profiles)))
+/// What one project declares about itself that other files refer to.
+enum ProjectFacts {
+    Breg {
+        id: String,
+        revision: String,
+        actions: BTreeMap<String, String>,
+        profiles: BTreeSet<String>,
+    },
+    Casework {
+        id: String,
+        policies: BTreeMap<String, PolicyBinding>,
+        profiles: BTreeSet<String>,
+    },
+    Notifications {
+        profiles: BTreeSet<String>,
+    },
+}
+
+impl ProjectFacts {
+    /// `None` for a product whose tool does not state its access profiles.
+    fn read(
+        run: &impl Fn(&str, &[&OsStr]) -> ToolResult,
+        product: &Product,
+        check: &Value,
+    ) -> Option<Result<Self, ReviewToolFailure>> {
+        let project = product.project.as_os_str();
+        Some(match product.product {
+            "breg" => decode(owner_report(
+                run,
+                "breg",
+                &["explain".as_ref(), "actions".as_ref(), project],
+            ))
+            .map(|report: BregReport| Self::Breg {
+                id: report.explanation.registry_id,
+                revision: report.revision,
+                actions: report
+                    .explanation
+                    .actions
+                    .into_iter()
+                    .map(|action| (action.id, action.revision))
+                    .collect(),
+                profiles: ids(report.explanation.access_profiles),
+            }),
+            "casework" => decode(owner_report(
+                run,
+                "casework",
+                &["explain".as_ref(), project],
+            ))
+            .map(|report: CaseworkReport| Self::Casework {
+                id: report.project.id,
+                policies: report
+                    .review_policies
+                    .into_iter()
+                    .map(|policy| (policy.binding.id.clone(), policy.binding))
+                    .collect(),
+                profiles: ids(report.access_profiles),
+            }),
+            "notifications" => {
+                decode(Ok(check.clone())).map(|report: NotificationsReport| Self::Notifications {
+                    profiles: ids(report.access_profiles),
+                })
+            }
+            _ => return None,
+        })
+    }
+
+    fn profiles(&self) -> &BTreeSet<String> {
+        match self {
+            Self::Breg { profiles, .. }
+            | Self::Casework { profiles, .. }
+            | Self::Notifications { profiles } => profiles,
+        }
+    }
+
+    /// The product and native project ID that a Flow contract pins.
+    fn owner(&self) -> Option<(Owner, &str)> {
+        match self {
+            Self::Breg { id, .. } => Some((Owner::Breg, id)),
+            Self::Casework { id, .. } => Some((Owner::Casework, id)),
+            Self::Notifications { .. } => None,
+        }
+    }
 }
 
 fn decode<T: serde::de::DeserializeOwned>(
@@ -315,8 +409,47 @@ struct Named {
 }
 
 #[derive(Deserialize)]
+struct BregReport {
+    revision: String,
+    explanation: BregExplanation,
+}
+
+#[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct Profiles {
+struct BregExplanation {
+    registry_id: String,
+    access_profiles: Vec<Named>,
+    actions: Vec<BregAction>,
+}
+
+#[derive(Deserialize)]
+struct BregAction {
+    id: String,
+    revision: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CaseworkReport {
+    project: Named,
+    access_profiles: Vec<Named>,
+    review_policies: Vec<CaseworkPolicy>,
+}
+
+#[derive(Deserialize)]
+struct CaseworkPolicy {
+    binding: PolicyBinding,
+}
+
+#[derive(Deserialize)]
+struct PolicyBinding {
+    id: String,
+    digest: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct NotificationsReport {
     access_profiles: Vec<Named>,
 }
 
@@ -326,7 +459,7 @@ fn compare_profiles(
     service: &Document,
     products: &[Product],
     roles: &RoleDocument,
-    projects: &[(&Product, BTreeSet<String>)],
+    projects: &[(&Product, ProjectFacts)],
     checks: &[Result<Value, ReviewToolFailure>],
     findings: &mut Vec<Diagnostic>,
 ) -> BTreeSet<String> {
@@ -358,9 +491,9 @@ fn compare_profiles(
         // was read. The other cases are reported below or by the project.
         Some(
             candidates.is_empty()
-                || candidates
-                    .iter()
-                    .any(|(product, _)| facts(product).is_none_or(|facts| facts.contains(profile))),
+                || candidates.iter().any(|(product, _)| {
+                    facts(product).is_none_or(|facts| facts.profiles().contains(profile))
+                }),
         )
     });
     if let Err(report) = compared {
