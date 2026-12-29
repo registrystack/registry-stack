@@ -480,14 +480,15 @@ def ledger_digest_differences(activated: str | None, planned: dict[str, Any]) ->
 
 
 def retention_audit_losses(requested_before: int, erased_before: int,
-                           requested_after: int, erased_after: int) -> list[str]:
-    """Name each retention event an operator erase run did not add to the stream."""
+                           requested_after: int, erased_after: int,
+                           product: str = "messaging") -> list[str]:
+    """The one operator erase run must append each event exactly once."""
 
     losses = []
-    if requested_after <= requested_before:
-        losses.append("the retention erase wrote no messaging.retention.requested record")
-    if erased_after <= erased_before:
-        losses.append("the retention erase wrote no messaging.retention.erased record")
+    if requested_after != requested_before + 1:
+        losses.append(f"expected one {product}.retention.requested record")
+    if erased_after != erased_before + 1:
+        losses.append(f"expected one {product}.retention.erased record")
     return losses
 
 
@@ -1035,7 +1036,6 @@ MESSAGING_ISSUER = "https://issuer.upgrade-rehearsal.invalid"
 MESSAGING_AUDIENCE = "urn:upgrade-rehearsal:messaging"
 MESSAGING_KID = "upgrade-rehearsal-messaging-rsa"
 MESSAGING_SENDER = {"sub": "upgrade-rehearsal-sender", "azp": "case-system",
-                    "registry_scopes": "messaging:send",
                     "registry_actor_kind": "service"}
 MESSAGING_TEMPLATES = {"email": "appointment-reminder", "sms": "appointment-reminder-sms"}
 MESSAGING_RECIPIENTS = {"email": {"email": "upgrade-rehearsal@example.invalid"},
@@ -1043,11 +1043,9 @@ MESSAGING_RECIPIENTS = {"email": {"email": "upgrade-rehearsal@example.invalid"},
 MESSAGING_SENDER_PROFILES = {"email": "transactional", "sms": "reminders-sms"}
 MESSAGING_IDEMPOTENCY = "public.messaging_idempotency"
 MESSAGING_AUDIT = "messaging.ndjson"
-# `messagingctl` writes its audit records to a companion stream beside the
-# runtime's: the configured file name with `messagingctl` before its extension.
+# The shared audit writer keeps the messagingctl suffix for notificationsctl.
+# Only the event names follow the executable version.
 MESSAGING_OPERATOR_AUDIT = "messaging.messagingctl.ndjson"
-MESSAGING_RETENTION_REQUESTED = "messaging.retention.requested"
-MESSAGING_RETENTION_ERASED = "messaging.retention.erased"
 # The records the upgraded binaries append to each audit stream in
 # `rehearse_messaging`, at the least. The runtime writes its start record, and
 # a request record and an outcome record each for the idempotent resubmission,
@@ -1155,6 +1153,9 @@ class Messaging:
         self.product = release_roster.release_name(side.version, "messaging")
         source = self.project / f"{self.product}.yaml"
         project = load_yaml(source)
+        # Bind the sender to the package we activate. Checking a new starter
+        # or changing the runtime file does not replace its access profile.
+        self.sender_scope, = project["accessProfiles"]["case-notices"]["requiredScopes"]
         project["providers"]["sms-gateway"]["idempotentSubmit"] = False
         dump_yaml(source, project)
         side.run("messagingctl", "check", str(self.project))
@@ -1203,9 +1204,10 @@ class Messaging:
         side.run("messagingctl", "check", "--package", str(package))
 
     def call(self, method: str, path: str, body: Any = None,
-             headers: dict[str, str] | None = None) -> tuple[int, dict[str, str], Any]:
+             headers: dict[str, str] | None = None, *,
+             scope: str | None = None) -> tuple[int, dict[str, str], Any]:
         claims = {"iss": MESSAGING_ISSUER, "aud": MESSAGING_AUDIENCE, **MESSAGING_SENDER,
-                  "registry_scopes": f"{self.product}:send"}
+                  "registry_scopes": self.sender_scope if scope is None else scope}
         request_headers = {
             "Authorization": "Bearer " + self.keys.mint("RS256", MESSAGING_KID, claims),
             "Accept": "application/json", **(headers or {})}
@@ -1321,9 +1323,9 @@ def rehearse_delivery(work: Path, keys: Keys, postgres: Postgres, old: Side, new
         service.stop()
     before_counts = postgres.row_counts("messaging")
     previous_product = release_roster.release_name(old.version, "messaging")
-    previous_operator = f"messaging.{previous_product}ctl.ndjson"
+    product = release_roster.release_name(new.version, "messaging")
     records_before = {stream: audit_record_count(messaging.audit, stream)
-                      for stream in (MESSAGING_AUDIT, previous_operator)}
+                      for stream in (MESSAGING_AUDIT, MESSAGING_OPERATOR_AUDIT)}
     previous_runtime = messaging.runtime
     postgres.keep_database("messaging")
     postgres.rewind_database("messaging")
@@ -1341,6 +1343,12 @@ def rehearse_delivery(work: Path, keys: Keys, postgres: Postgres, old: Side, new
     losses = row_count_losses(before_counts, postgres.row_counts("messaging"))
     service = Service(new, "messaging", [*runtime, "serve"], work / "messaging-new.log", ready)
     try:
+        if product != previous_product:
+            status, _, problem = messaging.call(
+                "GET", f"/v1/messages/{message_ids[1]}", scope=f"{product}:send")
+            expect_status("unconverted package with successor scope", status, problem, 403)
+            if not isinstance(problem, dict) or problem.get("code") != "profile.not-authorized":
+                raise RehearsalError("unexpected refusal for successor scope on the active package")
         after_views = messaging.views(message_ids)
         differences += view_differences(before_views, after_views)
         key, body, receipt = submitted[1]
@@ -1367,28 +1375,21 @@ def rehearse_delivery(work: Path, keys: Keys, postgres: Postgres, old: Side, new
         service.stop()
     # The operator erase run is audited even when nothing has expired, so the
     # operator stream must gain its requested and erased records.
-    product = release_roster.release_name(new.version, "messaging")
     events = (f"{product}.retention.requested", f"{product}.retention.erased")
-    operator_audit = f"messaging.{product}ctl.ndjson"
-    counts_before = [audit_event_count(messaging.audit, operator_audit, event)
+    counts_before = [audit_event_count(messaging.audit, MESSAGING_OPERATOR_AUDIT, event)
                      for event in events]
     new.run("messagingctl", "retention", "erase-expired", *runtime,
             "--before", time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 60)),
             "--apply")
-    counts_after = [audit_event_count(messaging.audit, operator_audit, event)
+    counts_after = [audit_event_count(messaging.audit, MESSAGING_OPERATOR_AUDIT, event)
                     for event in events]
-    losses += retention_audit_losses(counts_before[0], counts_before[1], *counts_after)
+    losses += retention_audit_losses(*counts_before, *counts_after, product=product)
     records_after = {stream: audit_record_count(messaging.audit, stream)
-                     for stream in (*records_before, operator_audit)}
-    losses += audit_stream_losses("Notifications", records_before[MESSAGING_AUDIT],
-                                  records_after[MESSAGING_AUDIT],
-                                  MESSAGING_UPGRADED_AUDIT_RECORDS[MESSAGING_AUDIT])
-    operator_written = MESSAGING_UPGRADED_AUDIT_RECORDS[MESSAGING_OPERATOR_AUDIT]
-    losses += audit_stream_losses("Notifications operator", records_before[previous_operator],
-                                  records_after[previous_operator],
-                                  operator_written if operator_audit == previous_operator else 0)
-    if operator_audit != previous_operator and records_after[operator_audit] < operator_written:
-        losses.append("new operator stream did not record the retention run")
+                     for stream in records_before}
+    for label, stream in (("Notifications", MESSAGING_AUDIT),
+                          ("Notifications operator", MESSAGING_OPERATOR_AUDIT)):
+        losses += audit_stream_losses(label, records_before[stream], records_after[stream],
+                                      MESSAGING_UPGRADED_AUDIT_RECORDS[stream])
     losses += row_count_losses(before_counts, postgres.row_counts("messaging"))
 
     # Reopen only the untouched snapshot. A live provider must never be connected
