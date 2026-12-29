@@ -2617,6 +2617,27 @@ journeyFile: dev-journeys.yaml
 }
 
 #[test]
+fn document_generation_starter_uses_local_ids_for_profiles_and_audiences() {
+    let fixture = Fixture::new();
+    let starter = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../products/document-generation/examples/starter");
+    fs::write(fixture.root.join("document-generation.yaml"), "").unwrap();
+    for file in ["service.yaml", "dev.yaml", "dev-journeys.yaml"] {
+        fs::copy(starter.join(file), fixture.root.join(file)).unwrap();
+    }
+    let report = fixture.plan("service.yaml", &["--dev-config", "dev.yaml"]);
+    assert_eq!(report["products"][0]["id"], "document-generation");
+    assert_eq!(
+        report["roles"]["reader"]["accessProfiles"],
+        json!({"document-generation": ["render"]})
+    );
+    assert_eq!(
+        report["devPlan"]["products"],
+        json!([{"product": "document-generation", "project": ".", "audience": "urn:example:document-generation"}])
+    );
+}
+
+#[test]
 fn product_names_reject_retired_service_keys_with_the_replacement() {
     let fixture = Fixture::new();
     let products = [
