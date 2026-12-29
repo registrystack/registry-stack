@@ -434,6 +434,7 @@ fn production_admits_and_documents_member_bounded_open_writes() {
         "tombstone",
         "batch"
     ]);
+    member["permissions"]["records"][0]["revisionAccess"] = json!(false);
     member["permissions"]["records"][0]["writableFields"] = json!(["organization", "label"]);
     // A write names an organisation the member can read: one it belongs to.
     member["permissions"]["records"]

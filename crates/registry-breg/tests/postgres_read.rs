@@ -2039,7 +2039,7 @@ fn registry_source() -> String {
             "tombstone":true,
             "classification":"restricted",
             "fields":[
-              {"id":"jurisdiction","type":"string","required":true,"maximumLength":32,"classification":"internal"},
+              {"id":"jurisdiction","type":"vocabulary-code","vocabulary":"jurisdiction","values":["zone-a","zone-b"],"required":true,"classification":"internal"},
               {"id":"label","type":"string","required":true,"maximumLength":100,"classification":"internal"},
               {"id":"valid-from","type":"timestamp","required":true,"classification":"internal"},
               {"id":"valid-to","type":"timestamp","required":false,"classification":"internal"}

@@ -59,6 +59,28 @@
     networkExposure: container-private
   ```
 
+- BREAKING: `bregctl check` refuses four mistakes in a project that it let pass
+  before. BReg did not start with the first one, and the other three granted or
+  wrote something that did nothing or failed. Run `bregctl check PROJECT` of the
+  new release and correct what it reports. This release does not start on a
+  package of an earlier one, so you build the project again for the upgrade in
+  any case. The active package stays valid as the starting point of that
+  migration, also when it holds one of these mistakes.
+
+  - `breg.access.claim-shape-conflict`: two row boundaries or lookups compare
+    one claim with fields whose type, limits or operator differ. Give both
+    fields the same type and limits and use the same operator, or use a separate
+    claim for each.
+  - `breg.access-profile.list-readable-fields-empty`: a profile grants `list`
+    and reads no field, so a list returns nothing. Add `readableFields`, or
+    remove `list`. A grant that serves an external view, names the Record type in
+    a Manifest, or counts what a hierarchy move touched needs no field.
+  - `breg.access-profile.revision-access-without-revisions`: a profile sets
+    `revisionAccess: true` without the `revisions` operation, so it opens no
+    history. Add the operation, or remove the member.
+  - `breg.action.plan-literal-field-undeclared`: a script writes a field that the
+    `fields` of its write in `plan.writes` do not name, so the Action fails when
+    it runs. Correct the name in the script, or add the field to that write.
 - Fixed: `bregctl check` reports every format mistake of a project in one run:
   unknown keys, wrong values, missing members, and refused shorthand. Before, it
   stopped at the first wrong value. A YAML syntax error or a wrong `apiVersion`

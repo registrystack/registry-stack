@@ -6036,7 +6036,7 @@
                 },
                 "revisionAccess": {
                   "default": false,
-                  "description": "Let the caller read earlier revisions, including values that were changed since.\nDefaults to false.",
+                  "description": "Let the caller read earlier revisions, including values that were changed since.\nRefused without the `revisions` operation. Defaults to false.",
                   "type": "boolean"
                 },
                 "rowBoundaries": {
@@ -6312,7 +6312,7 @@
                 },
                 "revisionAccess": {
                   "default": false,
-                  "description": "Let the caller read earlier revisions, including values that were changed since.\nDefaults to false.",
+                  "description": "Let the caller read earlier revisions, including values that were changed since.\nRefused without the `revisions` operation. Defaults to false.",
                   "type": "boolean"
                 },
                 "rowBoundaries": {

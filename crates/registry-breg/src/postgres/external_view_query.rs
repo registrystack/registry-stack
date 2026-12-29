@@ -752,10 +752,10 @@ pub(crate) mod tests {
             root.remove("externalRecordTypes");
             root.remove("externalProjections");
             root.remove("externalViews");
-            root["accessProfiles"]["reader"]["permissions"]
-                .as_object_mut()
-                .unwrap()
-                .remove("externalViews");
+            let permissions = &mut root["accessProfiles"]["reader"]["permissions"];
+            permissions.as_object_mut().unwrap().remove("externalViews");
+            // Without a view, the list itself must return a field.
+            permissions["records"][0]["readableFields"] = json!(["subject-key"]);
         }
         compile_project(&project)
     }

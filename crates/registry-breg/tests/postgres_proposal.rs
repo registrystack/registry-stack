@@ -12603,7 +12603,8 @@ fn add_move_reviewers(source: &mut Value) {
     source["actions"]["correct-name"]["execution"]["proposal"]["reviewContext"] = json!({
         "id":"move-context","fields":{
             "changes":{"type":"changes","recordType":"target","fields":["jurisdiction"]}}});
-    let zones = json!([{"field":"jurisdiction","claim":"jurisdiction","operator":"in"}]);
+    // A list of zones needs its own claim: the clerk's names one zone.
+    let zones = json!([{"field":"jurisdiction","claim":"zones","operator":"in"}]);
     let all = json!("unrestricted");
     for (profile, record_rows, target_rows) in [
         ("all-zones", &all, &all),
@@ -12638,7 +12639,7 @@ async fn reviewer_sees(
                 BTreeSet::from(["proposal:manage".into()]),
                 Some("registry-administration".into()),
                 BTreeMap::from([(
-                    "jurisdiction".into(),
+                    "zones".into(),
                     VerifiedClaimValue::direct_string_set(zones.iter().copied()).unwrap(),
                 )]),
                 registry_platform_oidc::ActorKind::Human,

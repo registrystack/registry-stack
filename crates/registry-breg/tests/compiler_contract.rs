@@ -4194,6 +4194,7 @@ fn manifest_projection_metadata_cannot_describe_hidden_entities_or_fields() {
 #[test]
 fn manifest_projection_diagnostics_name_the_profile_and_identifier_rule() {
     let mut source: Value = serde_json::from_slice(MULTI_DATASET_PROJECT).unwrap();
+    source["accessProfiles"]["reader"]["permissions"]["records"][0]["operations"] = json!(["get"]);
     source["accessProfiles"]["reader"]["permissions"]["records"][0]["readableFields"] = json!([]);
     source["manifestProjection"]["entities"] = json!([
         {
@@ -7898,7 +7899,7 @@ fn compiler_produces_both_revision_routes_when_explicitly_configured() {
 
 #[test]
 fn compiler_omits_revision_routes_when_not_configured_or_revision_access_is_false() {
-    for (operations, revision_access) in [(r#"["get"]"#, "true"), (r#"["revisions"]"#, "false")] {
+    for (operations, revision_access) in [(r#"["get"]"#, "false"), (r#"["revisions"]"#, "false")] {
         let source = format!(
             r#"{{"datasets":{{"test-dataset": {{}}}},
               "apiVersion":"id.registrystack.org/formats/breg/project/v1",

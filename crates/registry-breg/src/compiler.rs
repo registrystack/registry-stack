@@ -390,6 +390,9 @@ fn compile_with_source_rules(
         source_rules,
         &mut diagnostics,
     );
+    if source_rules == SourceRules::Current {
+        validate_list_projections(project, &sources, &mut diagnostics);
+    }
     crate::access::validate_access_requirements(&sources, &mut diagnostics);
     crate::access::validate_reference_targets(
         &sources,
@@ -687,7 +690,7 @@ fn compile_with_source_rules(
         .map_err(|error| CompileFailure::from_one(error).with_findings(&findings))?;
     findings.sort();
 
-    Ok(CompiledRegistry::new(
+    let registry = CompiledRegistry::new(
         project.project.id.to_string(),
         project.project.version.clone(),
         project.project.default_language.clone(),
@@ -715,7 +718,18 @@ fn compile_with_source_rules(
         artifacts,
         findings,
         revision,
-    ))
+    );
+    if source_rules == SourceRules::Current {
+        if let Some(conflict) = crate::authority::claim_conflict(&registry) {
+            return Err(CompileFailure::from_errors(vec![Diagnostic::error(
+                "breg.access.claim-shape-conflict",
+                "accessProfiles",
+                &conflict,
+            )])
+            .with_findings(registry.findings()));
+        }
+    }
+    Ok(registry)
 }
 
 #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
@@ -4915,7 +4929,13 @@ fn validate_entities(
         validate_indexes(entity, errors);
         validate_selector_profiles(entity, errors);
         validate_read_paths(entity, entities, errors);
-        validate_profiles(entity, entities, &origins.access_profiles, errors);
+        validate_profiles(
+            entity,
+            entities,
+            &origins.access_profiles,
+            source_rules,
+            errors,
+        );
         disclosure::validate(entity, entities, project_profiles, errors);
         validate_hooks(
             registry_id,
@@ -6647,6 +6667,7 @@ fn validate_profiles(
     entity: &EntitySource,
     entities: &BTreeMap<String, EntitySource>,
     access_profile_origins: &AccessProfileOriginMap,
+    source_rules: SourceRules,
     errors: &mut Vec<Diagnostic>,
 ) {
     let fields = stored_field_map(entity);
@@ -6758,6 +6779,19 @@ fn validate_profiles(
                 "breg.access-profile.data-export-invalid",
                 "recordTypes[].accessProfiles[].allowDataExport",
                 "bulk data export requires an authenticated list profile with a readable projection",
+            ));
+        }
+        if source_rules == SourceRules::Current
+            && access.revision_access
+            && !access.operations.contains(&Operation::Revisions)
+        {
+            errors.push(Diagnostic::error(
+                "breg.access-profile.revision-access-without-revisions",
+                format!(
+                    "recordTypes[id={}].accessProfiles[id={}].revisionAccess",
+                    entity.id, access.id
+                ),
+                "revisionAccess opens the history of a Record only beside the revisions operation, which this permission does not grant",
             ));
         }
         validate_spatial_queries(access, entity, errors);
@@ -6987,6 +7021,88 @@ fn create_required_field_findings(entities: &BTreeMap<String, EntitySource>) -> 
         }
     }
     findings
+}
+
+/// Refuses a list that can return no field and serves nothing else. Three uses
+/// of a list grant need no field of the Record type, so they stand: the root of
+/// an external view, the Record types a Manifest names, and the count a
+/// hierarchy move answers.
+fn validate_list_projections(
+    project: &RegistryProject,
+    entities: &BTreeMap<String, EntitySource>,
+    errors: &mut Vec<Diagnostic>,
+) {
+    for entity in entities.values() {
+        for access in &entity.access_profiles {
+            if !access.operations.contains(&Operation::List) || !access.readable_fields.is_empty() {
+                continue;
+            }
+            let serves_external_view = project
+                .access_profiles
+                .iter()
+                .filter(|profile| profile.id == access.id)
+                .any(|profile| {
+                    project
+                        .external_views
+                        .iter()
+                        .filter(|view| view.record_type.as_str() == entity.id)
+                        .any(|view| {
+                            !profile.permissions.refresh_external_projections.is_empty()
+                                || profile
+                                    .permissions
+                                    .external_views
+                                    .iter()
+                                    .any(|grant| grant.view == view.id)
+                        })
+                });
+            let publishes_manifest =
+                project
+                    .manifest_projection
+                    .as_ref()
+                    .is_some_and(|projection| {
+                        projection.datasets.iter().any(|dataset| {
+                            entity.primary_dataset == dataset.id
+                                && access.id
+                                    == *dataset
+                                        .access_profile
+                                        .as_ref()
+                                        .unwrap_or(&projection.access_profile)
+                        })
+                    });
+            if !serves_external_view
+                && !publishes_manifest
+                && !counts_hierarchy_moves(entity, access, entities)
+            {
+                errors.push(Diagnostic::error(
+                    "breg.access-profile.list-readable-fields-empty",
+                    format!(
+                        "recordTypes[id={}].accessProfiles[id={}].readableFields",
+                        entity.id, access.id
+                    ),
+                    "a permission that grants list must name at least one readable field, because the registry refuses a list that can return none",
+                ));
+            }
+        }
+    }
+}
+
+/// Whether a move in a hierarchy can answer, under this grant, how many Records
+/// of `entity` it touched. `crate::hierarchy::collect_move_ref_entities` decides
+/// it on the compiled model, where a withholding condition also keeps the count.
+fn counts_hierarchy_moves(
+    entity: &EntitySource,
+    access: &AccessProfileSource,
+    entities: &BTreeMap<String, EntitySource>,
+) -> bool {
+    access.allow_count
+        && access.required_filters.is_empty()
+        && access.row_boundaries.is_empty()
+        && access.membership_boundaries.is_empty()
+        && entity.fields.iter().any(|field| {
+            matches!(&field.field_type, FieldTypeSource::Reference { target, .. }
+                if *target != entity.id
+                    && entities.get(target).is_some_and(|target| target.hierarchy.is_some()))
+        })
 }
 
 fn stored_field_fillability_findings(

@@ -1558,7 +1558,6 @@ async fn membership_snapshot_refuses_a_statement_before_profile_selection_or_rea
     for profile in ["reader", "stating-reader"] {
         let grant = &mut project["accessProfiles"][profile]["permissions"]["records"][0];
         grant["operations"] = json!(["get", "list", "snapshot"]);
-        grant["revisionAccess"] = json!(true);
     }
     for profile in ["stating-reader", "reader", "unknown"] {
         let (coverage, claims) =

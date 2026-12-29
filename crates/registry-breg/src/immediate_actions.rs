@@ -1024,7 +1024,10 @@ fn compile_handler(
         return None;
     }
     let declared_refusals = refusals.keys().map(String::as_str).collect();
-    let declared_effects = writes.iter().map(|slot| slot.id.as_str()).collect();
+    let declared_effects = writes
+        .iter()
+        .map(|slot| (slot.id.as_str(), &slot.ceiling.fields))
+        .collect();
     let literal_faults = crate::rhai_literal_lint::inspect(
         script,
         &function.entrypoint,

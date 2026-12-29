@@ -728,6 +728,14 @@ fn directly_returned_literal_outcomes_are_checked_against_the_action_catalogues(
             r#"fn handle(ctx) { #{effects:[#{id:"undeclared-literal-canary",set:#{name:ctx.inputs["given-name"]}}]} }"#,
             "breg.action.plan-literal-effect-undeclared",
         ),
+        (
+            r#"fn handle(ctx) { #{effects:[#{id:"person",set:#{undeclared_literal_canary:ctx.inputs["given-name"]}}]} }"#,
+            "breg.action.plan-literal-field-undeclared",
+        ),
+        (
+            r#"fn handle(ctx) { #{effects:[#{id:"person",clear:["undeclared-literal-canary"]}]} }"#,
+            "breg.action.plan-literal-field-undeclared",
+        ),
     ] {
         let failure = compile(project(), script)
             .expect_err("a definite returned literal typo is refused before execution");
@@ -737,7 +745,8 @@ fn directly_returned_literal_outcomes_are_checked_against_the_action_catalogues(
             .find(|diagnostic| diagnostic.code == code)
             .unwrap_or_else(|| panic!("bounded literal diagnostic: {failure:?}"));
         assert!(diagnostic.message.contains("line"));
-        assert!(!format!("{failure:?}").contains("undeclared-literal-canary"));
+        assert!(!format!("{failure:?}").contains("literal-canary"));
+        assert!(!format!("{failure:?}").contains("literal_canary"));
     }
     for script in [
         r#"fn handle(ctx) { #{refusal:#{code:"blank-name"}} }"#,
@@ -747,6 +756,7 @@ fn directly_returned_literal_outcomes_are_checked_against_the_action_catalogues(
         r#"fn handle(ctx) { #{refusal:#{code:"computed-"+ctx.inputs["given-name"]}} }"#,
         r#"fn handle(ctx) { let effects=[]; effects.push(#{id:"dynamic-canary"}); #{effects:effects} }"#,
         r#"fn handle(ctx) { throw #{refusal:#{code:"throw-canary"}}; }"#,
+        r#"fn handle(ctx) { let set=#{}; set["computed-canary"]=1; #{effects:[#{id:"person",set:set}]} }"#,
     ] {
         compile(project(), script)
             .expect("uncertain outcomes and unrelated strings remain executable-test concerns");
@@ -1009,11 +1019,13 @@ fn handler_accepts_supported_scalars_and_rejects_oversized_timestamp_input() {
 fn handler_cannot_write_an_existing_field_outside_its_narrower_slot() {
     let mut source = project();
     source["actions"]["register-person"]["plan"]["writes"][2]["fields"] = json!(["name"]);
-    let action = compile(
-        source,
-        &result(r#"#{effects:[#{id:"existing",set:#{friend:#{fromInput:"person"}}}]}"#),
-    )
-    .unwrap();
+    let outcome = r#"#{effects:[#{id:"existing",set:#{friend:#{fromInput:"person"}}}]}"#;
+    let failure = compile(source.clone(), &result(outcome)).unwrap_err();
+    assert!(failure
+        .diagnostics()
+        .iter()
+        .any(|diagnostic| diagnostic.code == "breg.action.plan-literal-field-undeclared"));
+    let action = compile(source, &runtime_result(outcome)).unwrap();
     assert!(action
         .handler
         .as_ref()
