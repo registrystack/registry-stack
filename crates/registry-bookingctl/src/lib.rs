@@ -2215,6 +2215,32 @@ mod tests {
     }
 
     #[test]
+    fn init_beside_a_service_says_how_to_join_it_and_leaves_agent_rules() {
+        let service = tempfile::tempdir().unwrap();
+        std::fs::write(service.path().join("service.yaml"), "").unwrap();
+        let project = service.path().join("visits");
+        let project_string = project.to_str().unwrap();
+        let init = ["init", "--template=standalone-exact-time"];
+        let (exit, report, _) = run_json(&[init[0], init[1], project_string]);
+        assert_eq!(exit, ExitCode::SUCCESS, "{report}");
+        let next = report["next"].to_string();
+        assert!(
+            next.contains("write `booking: {path: visits}` under `products`"),
+            "{next}"
+        );
+        assert!(report["created"].to_string().contains("AGENTS.md"));
+        let rules = std::fs::read_to_string(project.join("AGENTS.md")).unwrap();
+        assert!(rules.contains("Run `bookingctl check .`"), "{rules}");
+        let (exit, report, _) = run_json(&["check", project_string]);
+        assert_eq!(exit, ExitCode::SUCCESS, "{report}");
+
+        let (exit, report, _) = run_json(&[init[0], init[1], service.path().to_str().unwrap()]);
+        assert_ne!(exit, ExitCode::SUCCESS);
+        let message = report["diagnostics"][0]["message"].to_string();
+        assert!(message.contains("a new directory inside"), "{message}");
+    }
+
+    #[test]
     fn explain_cli_reports_authored_window_order_in_json_and_human_output() {
         let (_root, project) = initialized("standalone-arrival-window");
         let records_path = project.join(registry_booking_core::BOOKING_RECORDS_FILE);

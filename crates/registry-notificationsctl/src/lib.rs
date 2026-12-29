@@ -1248,23 +1248,36 @@ fn generate_identity_facts(args: &GenerateIdentityFactsArgs, declared: DeclaredP
 
 fn init(directory: &Path) -> Outcome {
     match starter::write(directory) {
-        Ok(created) => Outcome::new(
-            json!({
-                "ok": true,
-                "directory": directory,
-                "created": created,
-                "next": [
-                    "Run notificationsctl check DIRECTORY, then rstack dev start DIRECTORY to run it locally against PostgreSQL and Mailpit containers.",
-                    "Run notificationsctl package DIRECTORY --output PACKAGE, point runtime.yaml at PACKAGE, run notificationsctl plan, then notificationsctl apply, then notifications serve.",
-                ],
-            }),
-            View::Init,
-        ),
+        Ok(created) => {
+            let mut next = vec![
+                "Run notificationsctl check DIRECTORY, then rstack dev start DIRECTORY to run it locally against PostgreSQL and Mailpit containers.".to_owned(),
+                "Run notificationsctl package DIRECTORY --output PACKAGE, point runtime.yaml at PACKAGE, run notificationsctl plan, then notificationsctl apply, then notifications serve.".to_owned(),
+            ];
+            next.extend(
+                starter::PRODUCT
+                    .join_parent_service(directory)
+                    .map(|note| format!("{note}.")),
+            );
+            Outcome::new(
+                json!({
+                    "ok": true,
+                    "directory": directory,
+                    "created": created,
+                    "next": next,
+                }),
+                View::Init,
+            )
+        }
         Err(starter::InitError::Exists) => Outcome::refused(
             DOMAIN_REFUSAL_EXIT,
             "init.exists",
             "/",
-            "the directory already exists; init never overwrites".to_owned(),
+            format!(
+                "the directory already exists; init never overwrites{}",
+                starter::PRODUCT
+                    .join_existing_service(directory)
+                    .map_or_else(String::new, |note| format!("; {note}"))
+            ),
         ),
         Err(starter::InitError::Io(error)) => Outcome::refused(
             OPERATIONAL_FAILURE_EXIT,
@@ -3527,6 +3540,30 @@ audit:
             "{stdout}"
         );
         assert!(!stdout.contains("--project"), "{stdout}");
+    }
+
+    #[test]
+    fn init_beside_a_service_says_how_to_join_it_and_leaves_agent_rules() {
+        let service = tempfile::tempdir().unwrap();
+        std::fs::write(service.path().join("service.yaml"), "").unwrap();
+        let project = service.path().join("messages");
+        let (exit, report) = json_run(&[OsStr::new("init"), project.as_os_str()]);
+        assert_eq!(exit, ExitCode::SUCCESS, "{report}");
+        let next = report["next"].to_string();
+        assert!(
+            next.contains("write `notifications: {path: messages}` under `products`"),
+            "{next}"
+        );
+        assert!(report["created"].to_string().contains("AGENTS.md"));
+        let rules = std::fs::read_to_string(project.join("AGENTS.md")).unwrap();
+        assert!(rules.contains("Run `notificationsctl check .`"), "{rules}");
+        let (exit, report) = json_run(&[OsStr::new("check"), project.as_os_str()]);
+        assert_eq!(exit, ExitCode::SUCCESS, "{report}");
+
+        let (exit, report) = json_run(&[OsStr::new("init"), service.path().as_os_str()]);
+        assert_eq!(exit, ExitCode::from(DOMAIN_REFUSAL_EXIT));
+        let message = report["diagnostics"][0]["message"].to_string();
+        assert!(message.contains("a new directory inside"), "{message}");
     }
 
     #[test]

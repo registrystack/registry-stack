@@ -103,6 +103,41 @@ labels:
 }
 
 #[test]
+fn init_beside_a_service_says_how_to_join_it_and_leaves_agent_rules() {
+    let service = tempfile::tempdir().unwrap();
+    std::fs::write(service.path().join("service.yaml"), "").unwrap();
+    let project = service.path().join("letters");
+    let out = run(&["init", project.to_str().unwrap()]);
+    assert!(out.status.success(), "{out:?}");
+    let printed = String::from_utf8(out.stdout).unwrap();
+    assert!(
+        printed.contains("write `documentGeneration: {path: letters}` under `products`"),
+        "{printed}"
+    );
+    let rules = std::fs::read_to_string(project.join("AGENTS.md")).unwrap();
+    assert!(rules.contains("Run `registry-document-generation check`"));
+
+    let own_rules = service.path().join("own-rules");
+    std::fs::create_dir(&own_rules).unwrap();
+    std::fs::write(own_rules.join("AGENTS.md"), "Our own rules.\n").unwrap();
+    let out = run(&["init", own_rules.to_str().unwrap()]);
+    assert!(out.status.success(), "{out:?}");
+    assert_eq!(
+        std::fs::read_to_string(own_rules.join("AGENTS.md")).unwrap(),
+        "Our own rules.\n"
+    );
+
+    // A folder that holds a service keeps exactly the files it has.
+    let holds_service = service.path().join("holds-service");
+    std::fs::create_dir(&holds_service).unwrap();
+    std::fs::write(holds_service.join("service.yaml"), "").unwrap();
+    let out = run(&["init", holds_service.to_str().unwrap()]);
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("a new directory inside"));
+    assert_eq!(std::fs::read_dir(&holds_service).unwrap().count(), 1);
+}
+
+#[test]
 fn init_refuses_existing_projects_and_package_markers_before_writing() {
     use registry_platform_config::package::{verify_package, write_package};
     use std::collections::BTreeMap;
@@ -905,7 +940,7 @@ fn compile_preview_seal_renders_the_sealed_variant_without_a_signature() {
 }
 
 #[test]
-fn package_excludes_development_companions() {
+fn package_excludes_agent_rules_and_development_companions() {
     let root = tempdir();
     let bundle = root.join("bundle");
     let package = root.join("package");
@@ -930,6 +965,7 @@ fn package_excludes_development_companions() {
     );
     let sums = std::fs::read_to_string(package.join("SHA256SUMS")).unwrap();
     for companion in [
+        "AGENTS.md",
         "service.yaml",
         "dev.yaml",
         "dev-journeys.yaml",

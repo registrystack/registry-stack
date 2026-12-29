@@ -14272,6 +14272,45 @@ fn every_way_to_init_writes_the_same_agent_rules() {
 }
 
 #[test]
+fn init_beside_a_service_says_how_to_join_it() {
+    let service = tempfile::tempdir().unwrap();
+    fs::write(service.path().join("service.yaml"), "").unwrap();
+    for (name, options) in [
+        ("plain", &[][..]),
+        (
+            "publicschema",
+            &["--from", "publicschema", "--selection-preset", "household"],
+        ),
+    ] {
+        let init = |destination: &Path| {
+            let mut arguments = vec!["--format", "json", "init", path(destination)];
+            arguments.extend_from_slice(options);
+            bregctl(&arguments)
+        };
+        let created = init(&service.path().join(name));
+        assert!(created.status.success(), "{created:?}");
+        let report = json_stdout(&created);
+        let entry = format!("`breg: {{projects: {{{name}: {{path: {name}}}}}}}` under `products`");
+        assert!(
+            report["nextSteps"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|step| step.as_str().unwrap().contains(&entry)),
+            "{report:#}"
+        );
+
+        let refused = init(service.path());
+        assert_eq!(refused.status.code(), Some(1), "{refused:?}");
+        let message = json_stdout(&refused)["diagnostics"][0]["message"].to_string();
+        assert!(
+            message.contains("run init with a new directory inside"),
+            "{message}"
+        );
+    }
+}
+
+#[test]
 fn init_leaves_an_existing_folder_and_its_agent_rules_alone() {
     let project = TestProject::asset_fixture();
     let destination = project.path().join("existing");

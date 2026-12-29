@@ -8,6 +8,17 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
+use registry_platform_config::starter::{StarterProduct, AGENT_RULES_FILE};
+
+pub(crate) const PRODUCT: StarterProduct = StarterProduct {
+    tool: "documentsctl",
+    name: "Document Store",
+    manifest: "documents.yaml",
+    page: "reference/documents-configuration.md",
+    check: "documentsctl check .",
+    entry: "documents: {path: DIRECTORY}",
+};
+
 /// Every file of the starter, by its path relative to the new directory.
 pub(crate) const FILES: [(&str, &str); 5] = [
     (
@@ -75,11 +86,13 @@ pub(crate) fn write(directory: &Path) -> Result<Vec<&'static str>, InitError> {
     let staging = tempfile::Builder::new()
         .prefix(".documents-init-")
         .tempdir_in(parent)?;
-    let mut created = Vec::with_capacity(FILES.len());
+    let mut created = Vec::with_capacity(FILES.len() + 1);
     for (relative, contents) in FILES {
         fs::write(staging.path().join(relative), contents)?;
         created.push(relative);
     }
+    fs::write(staging.path().join(AGENT_RULES_FILE), PRODUCT.agent_rules())?;
+    created.push(AGENT_RULES_FILE);
     let staging_path = staging.keep();
     if let Err(error) = fs::rename(&staging_path, directory) {
         // The rename is the failure reported; removing the staging
@@ -130,7 +143,8 @@ mod tests {
                 "runtime.example.yaml",
                 "service.yaml",
                 "dev.yaml",
-                "dev-journeys.yaml"
+                "dev-journeys.yaml",
+                "AGENTS.md"
             ]
         );
         for (name, contents) in FILES {

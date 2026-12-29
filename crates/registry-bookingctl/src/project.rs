@@ -24,6 +24,7 @@ use registry_booking_core::{
     BOOKING_RECORDS_FILE, PREDECESSOR_POLICY_FILE,
 };
 use registry_platform_config::package::{plan_package, write_package};
+use registry_platform_config::starter::{StarterProduct, AGENT_RULES_FILE};
 use registry_platform_config::{sha256_uri, UNAVAILABLE_CODE};
 use registry_platform_yaml::{Decoded, Diagnostic, Report, Source};
 use serde_json::{json, Value};
@@ -36,6 +37,15 @@ const FIXTURES_DIRECTORY: &str = "fixtures";
 /// The code `test` refuses a project with when it has no fixture to replay.
 const NO_FIXTURES_CODE: &str = "booking.fixture.none";
 
+const STARTER: StarterProduct = StarterProduct {
+    tool: "bookingctl",
+    name: "Registry Booking",
+    manifest: "booking.yaml",
+    page: "configure/booking.md",
+    check: "bookingctl check .",
+    entry: "booking: {path: DIRECTORY}",
+};
+
 pub(super) fn init(project: &Path, template: &str) -> Result<Value> {
     init_on(project, template, Utc::now().date_naive())
 }
@@ -47,7 +57,12 @@ fn init_on(project: &Path, template: &str, today: NaiveDate) -> Result<Value> {
         );
     };
     match fs::symlink_metadata(project) {
-        Ok(_) => anyhow::bail!("destination already exists; init never overwrites a project"),
+        Ok(_) => anyhow::bail!(
+            "destination already exists; init never overwrites a project{}",
+            STARTER
+                .join_existing_service(project)
+                .map_or_else(String::new, |note| format!("; {note}"))
+        ),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(error) => return Err(error).context("checking the project destination"),
     }
@@ -66,19 +81,27 @@ fn init_on(project: &Path, template: &str, today: NaiveDate) -> Result<Value> {
         fs::write(staging.path().join(relative), contents.as_bytes())?;
         created.push((*relative).to_owned());
     }
+    fs::write(staging.path().join(AGENT_RULES_FILE), STARTER.agent_rules())?;
+    created.push(AGENT_RULES_FILE.to_owned());
     let staging_path = staging.keep();
     fs::rename(&staging_path, project).context("publishing booking project without replacement")?;
     let directory = project.display();
+    let mut next = vec![
+        "Run bookingctl check PROJECT, then bookingctl test PROJECT.".to_owned(),
+        format!("Copy {directory}/runtime.example.yaml to {directory}/runtime.yaml, set its absolute paths, run bookingctl check {directory} --runtime-config {directory}/runtime.yaml, run bookingctl plan --runtime-config {directory}/runtime.yaml then bookingctl apply --runtime-config {directory}/runtime.yaml, apply records.yaml, then run booking serve with it."),
+    ];
+    next.extend(
+        STARTER
+            .join_parent_service(project)
+            .map(|note| format!("{note}.")),
+    );
     Ok(json!({
         "ok": true,
         "command": "init",
         "template": template,
         "project": project,
         "created": created,
-        "next": [
-            "Run bookingctl check PROJECT, then bookingctl test PROJECT.",
-            format!("Copy {directory}/runtime.example.yaml to {directory}/runtime.yaml, set its absolute paths, run bookingctl check {directory} --runtime-config {directory}/runtime.yaml, run bookingctl plan --runtime-config {directory}/runtime.yaml then bookingctl apply --runtime-config {directory}/runtime.yaml, apply records.yaml, then run booking serve with it."),
-        ],
+        "next": next,
     }))
 }
 
@@ -1043,7 +1066,8 @@ mod tests {
                 "fixtures/household-afternoon.yaml",
                 "service.yaml",
                 "dev.yaml",
-                "dev-journeys.yaml"
+                "dev-journeys.yaml",
+                "AGENTS.md"
             ])
         );
         // The printed sequence names the runtime file by a path that is

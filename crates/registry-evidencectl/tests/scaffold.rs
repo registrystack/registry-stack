@@ -1512,6 +1512,11 @@ fn the_starter_links_only_documentation_pages_that_ship() {
     let mut checked = 0usize;
     for root in [&project, &retained] {
         for relative in generated_files(root) {
+            // It gives the root of each version, and the tests of the
+            // documentation site check the pages it names below that.
+            if relative == "AGENTS.md" {
+                continue;
+            }
             let Ok(content) = fs::read_to_string(root.join(&relative)) else {
                 continue;
             };
@@ -1647,6 +1652,7 @@ fn assert_minimal_project(project: &Path, with_keys: bool) {
         ".gitignore",
         ".vscode",
         ".zed",
+        "AGENTS.md",
         "README.md",
         "adapter-packs",
         "dev-authority.yaml",
@@ -1762,6 +1768,7 @@ fn assert_sqlite_project(project: &Path) {
             ".gitignore",
             ".vscode",
             ".zed",
+            "AGENTS.md",
             "README.md",
             "adapter-packs",
             "dev-authority.yaml",
@@ -1783,6 +1790,7 @@ fn assert_starter_project(project: &Path) {
             ".gitignore",
             ".vscode",
             ".zed",
+            "AGENTS.md",
             "README.md",
             "adapter-packs",
             "dev-authority.yaml",
@@ -1977,4 +1985,29 @@ fn assert_safe_usage_failure(output: &Output) {
     // new-code: allow(shared-temp-path): only the path is compared, and nothing is written there
     let temporary = std::env::temp_dir();
     assert!(!text.contains(temporary.to_str().unwrap()), "{text}");
+}
+
+#[test]
+fn init_beside_a_service_says_how_to_join_it_and_leaves_agent_rules() {
+    let service = TempDir::new().expect("temporary directory");
+    fs::write(service.path().join("service.yaml"), "").unwrap();
+    let project = service.path().join("age-check");
+    let output = evidencectl(&["--format", "json", "init", path(&project)]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let note = report["existingService"].as_str().unwrap();
+    assert!(
+        note.contains("`evidence: {projects: {age-check: {path: age-check}}}` under `products`"),
+        "{note}"
+    );
+    let rules = fs::read_to_string(project.join("AGENTS.md")).unwrap();
+    assert!(rules.contains("Run `evidencectl check .`"), "{rules}");
+
+    let output = evidencectl(&["init", path(service.path())]);
+    assert!(!output.status.success());
+    assert!(
+        stderr(&output).contains("a new directory inside"),
+        "{}",
+        stderr(&output)
+    );
 }
