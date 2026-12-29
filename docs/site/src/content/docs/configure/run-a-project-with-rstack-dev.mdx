@@ -282,6 +282,28 @@ bindings:
 Each binding identity must hold the matching access profile and, for `bregReviewAuthority`, the subject pinned in `casework.yaml`'s `trustedProducers`.
 Target audiences must be absolute URIs (for example `urn:example:review`).
 For reviewers who read live BReg source context, assign both `breg` and `casework` profiles to the reviewer role: `rstack dev` sets `humanSourceAuthentication.audience` on the Casework provider and writes a `casework-source` header file alongside `breg` and `casework` when you run `rstack dev token`.
+
+When the plan lists several pairs in `reviewWirings`, use the maps `bregReviewAuthorities` and `caseworkContextProviders` instead. Each key is the authority or provider ID from the plan:
+
+```yaml title="dev.yaml"
+bindings:
+  bregReviewAuthorities:
+    casework:
+      producer: review-producer
+      identity: review-requester
+  caseworkContextProviders:
+    address-context:
+      identity: address-status
+    name-context:
+      identity: name-status
+```
+
+Name every pair of the service. A missing or unknown entry is refused.
+Give each entry its own person, subject and client, with one access profile. An access profile that reads the review status of two paired Actions is refused.
+Actions can share a review authority when their policies are in one Casework project.
+To let reviewers list their tasks, use a [browser preview](#preview-a-browser-service) with one BReg profile that reads the review context of every paired Action.
+Without a preview, reviewers send a separate source credential. Casework accepts that credential on a task list only when the project has one context provider, and otherwise refuses with `400 source-profile.not-applicable`.
+
 For other Casework providers, [pair and verify the export](../casework/#pair-and-verify-the-export) separately.
 
 With `issuer: run`, restarting against kept data reuses the saved loopback issuer port and generates a new signing key.
@@ -289,8 +311,10 @@ If that port is occupied, free it before restarting so you keep retained Casewor
 If you must change the issuer port and can lose all retained data, run `rstack dev start PROJECT --clean` once.
 
 {/* Evidence: crates/registry-platform-config/src/service_authoring.rs inspect_review;
-    crates/registry-platform-config/src/service_compiler.rs connect_review;
-    crates/registry-rstack-dev/src/bindings.rs bregReviewAuthority, caseworkContextProvider, humanSourceAuthentication;
+    crates/registry-platform-config/src/service_compiler.rs connect_review, connect_every_review;
+    crates/registry-rstack-dev/src/bindings.rs bregReviewAuthority, caseworkContextProvider, humanSourceAuthentication,
+    validate_dedicated_identities;
+    crates/registry-casework/src/review.rs collection_human_source_provider;
     products/breg/acceptance/reviewed-evidence-journey/dev.yaml. */}
 
 ### Document Store mandate checks

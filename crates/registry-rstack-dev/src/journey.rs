@@ -1840,7 +1840,7 @@ mod tests {
             .unwrap(),
         );
         input.preview_review_source = Some(super::super::products::PreviewReviewSource {
-            action: "review".to_owned(),
+            actions: BTreeSet::from(["review".to_owned()]),
             profile: "reader".to_owned(),
             actors: BTreeSet::from(["reader".to_owned()]),
         });

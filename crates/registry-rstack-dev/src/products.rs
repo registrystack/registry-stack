@@ -629,10 +629,14 @@ struct PreviewReviewDoor {
     profile: String,
 }
 
-/// The one source profile shared by the preview's human Casework actors.
+/// The one source profile shared by the preview's human Casework actors. It
+/// admits the review context of every paired Action, because the preview's
+/// Session has one source profile for its sign-in.
 #[derive(Deserialize, Serialize)]
 pub(super) struct PreviewReviewSource {
-    pub action: String,
+    // Absent from the input of a run that an earlier command started.
+    #[serde(default)]
+    pub actions: BTreeSet<String>,
     pub profile: String,
     pub actors: BTreeSet<String>,
 }
@@ -643,11 +647,31 @@ impl PreviewReviewSource {
         preview: &super::preview::BuildPlan,
         facts: &BregFacts,
     ) -> plan::SemanticResult<Option<Self>> {
-        let Some(binding) = &plan.bindings.casework_context_provider else {
+        let actions: BTreeSet<_> = plan
+            .bindings
+            .context_providers()
+            .map(|declared| declared.binding.action.clone())
+            .collect();
+        if actions.is_empty() {
             return Ok(None);
+        }
+        let label = format!(
+            "{} {}",
+            if actions.len() == 1 {
+                "Action"
+            } else {
+                "Actions"
+            },
+            actions.iter().cloned().collect::<Vec<_>>().join(", ")
+        );
+        let allowed = |profile: &str| {
+            actions.iter().all(|action| {
+                facts
+                    .review_context_profiles
+                    .get(action)
+                    .is_some_and(|profiles| profiles.contains(profile))
+            })
         };
-        let action = &binding.action;
-        let allowed = facts.review_context_profiles.get(action);
         let mut actors = BTreeSet::new();
         let mut shared = None;
         for (actor, routes) in plan
@@ -678,20 +702,20 @@ impl PreviewReviewSource {
             let candidates: Vec<_> = authored
                 .iter()
                 .copied()
-                .filter(|profile| allowed.is_some_and(|profiles| profiles.contains(*profile)))
+                .filter(|profile| allowed(profile))
                 .collect();
             let field = &super::bindings::roles_field(actor.as_str());
-            let remedy = "Give this actor one BReg profile granting get-review-context on the paired Action.";
+            let remedy = "Give this actor one BReg profile granting get-review-context on every paired Action.";
             let profile = match candidates.as_slice() {
                 [profile] => *profile,
                 [] => return Err(plan::SemanticRefusal::new(
                     field,
-                    format!("Actor {actor} cannot read review context for Action {action}: none grants get-review-context among the actor's BReg profiles {authored:?}."),
+                    format!("Actor {actor} cannot read review context for {label}: none grants get-review-context among the actor's BReg profiles {authored:?}."),
                     remedy,
                 )),
                 _ => return Err(plan::SemanticRefusal::new(
                     field,
-                    format!("Actor {actor} cannot select a review source for Action {action}: multiple profiles grant get-review-context {candidates:?}."),
+                    format!("Actor {actor} cannot select a review source for {label}: multiple profiles grant get-review-context {candidates:?}."),
                     remedy,
                 )),
             };
@@ -699,7 +723,7 @@ impl PreviewReviewSource {
                 plan::require(
                     first_profile == profile,
                     field,
-                    format!("Action {action} needs one shared BReg review source profile. Actor {actor} selects {profile} and actor {first_actor} selects {first_profile}."),
+                    format!("{label} needs one shared BReg review source profile. Actor {actor} selects {profile} and actor {first_actor} selects {first_profile}."),
                     "Assign the same eligible BReg profile to both actors.",
                 )?;
             } else {
@@ -713,7 +737,7 @@ impl PreviewReviewSource {
             "Give the reviewers a Casework route or function and the shared BReg review source profile.",
         ))?;
         Ok(Some(Self {
-            action: action.clone(),
+            actions,
             profile: profile.to_owned(),
             actors,
         }))
@@ -724,7 +748,7 @@ impl PreviewReviewDoor {
     fn reserve(input: &RunInput) -> Result<Option<Self>> {
         let Some(source) = &input.preview_review_source else {
             ensure!(
-                input.preview.is_none() || input.plan.bindings.casework_context_provider.is_none(),
+                input.preview.is_none() || !input.plan.bindings.has_context_provider(),
                 "The run input has no checked BReg review source profile."
             );
             return Ok(None);
@@ -1093,8 +1117,7 @@ impl<'a> ProductRunner<'a> {
 
     pub(super) fn check(&self) -> Result<()> {
         for entry in &self.input.plan.products {
-            if entry.product == Product::Casework
-                && self.input.plan.bindings.casework_context_provider.is_some()
+            if entry.product == Product::Casework && self.input.plan.bindings.has_context_provider()
             {
                 // Inspection checks the authored policy. The owning tool
                 // checks the imported provider export after pairing.
@@ -1127,7 +1150,7 @@ impl<'a> ProductRunner<'a> {
     pub(super) fn prepare_casework(&mut self) -> Result<()> {
         let plan = &self.input.plan;
         let run_issuer = has_run_source(plan);
-        if !run_issuer && plan.bindings.casework_context_provider.is_none() {
+        if !run_issuer && !plan.bindings.has_context_provider() {
             return Ok(());
         }
         self.ensure_active()?;
@@ -1144,7 +1167,7 @@ impl<'a> ProductRunner<'a> {
         if run_issuer {
             bind_casework_run_issuer(plan, &project.root, &prepared.root)?;
             if self.input.automatic_review {
-                let report = self.prepared_casework_report(&prepared.root, None);
+                let report = self.prepared_casework_report(&prepared.root, &[]);
                 check_prepared_casework(
                     &prepared,
                     report,
@@ -1157,8 +1180,13 @@ impl<'a> ProductRunner<'a> {
         } else {
             copy_project(&project.root, &prepared.root)?;
         }
-        if let Some(binding) = &plan.bindings.casework_context_provider {
-            let report = self.prepared_casework_report(&prepared.root, Some(&binding.id));
+        let providers = plan
+            .bindings
+            .context_providers()
+            .map(|declared| declared.binding.id.as_str())
+            .collect::<Vec<_>>();
+        if !providers.is_empty() {
+            let report = self.prepared_casework_report(&prepared.root, &providers);
             check_prepared_casework(&prepared, report, stopping(self.root, self.terminate), true)?;
         }
         self.ensure_active()?;
@@ -1169,7 +1197,7 @@ impl<'a> ProductRunner<'a> {
     fn prepared_casework_report(
         &self,
         project: &Path,
-        provider: Option<&str>,
+        providers: &[&str],
     ) -> Result<(ExitStatus, Value)> {
         self.ensure_active()?;
         // Drain the report while polling the guard so a blocked pipe cannot
@@ -1197,9 +1225,9 @@ impl<'a> ProductRunner<'a> {
             "check".as_ref(),
             project.as_os_str(),
         ];
-        if let Some(provider) = provider {
+        for provider in providers {
             use registry_platform_config::service_authoring::REVIEW_PACKAGE_PROVIDER_ARG;
-            args.extend([REVIEW_PACKAGE_PROVIDER_ARG, provider].map(std::ffi::OsStr::new));
+            args.extend([REVIEW_PACKAGE_PROVIDER_ARG, *provider].map(std::ffi::OsStr::new));
         }
         let mut child = spawn_guarded_tool(
             &self.input.binaries[&Product::Casework].tool,
@@ -3582,15 +3610,16 @@ impl<'a> ProductRunner<'a> {
         bind: &str,
         breg_package: Option<&Path>,
     ) -> Result<PathBuf> {
-        let binding = self.input.plan.bindings.casework_context_provider.as_ref();
-        let project = if binding.is_some() || has_run_source(&self.input.plan) {
+        let bindings = &self.input.plan.bindings;
+        let project = if bindings.has_context_provider() || has_run_source(&self.input.plan) {
             self.prepared_casework_project
                 .as_deref()
                 .context("missing prepared Casework project")?
         } else {
             project
         };
-        if let Some(binding) = binding {
+        for declared in bindings.context_providers() {
+            let binding = declared.binding;
             // Pair against the exact package verified by BReg activation,
             // including when a retained package is reused.
             let source =
@@ -3612,6 +3641,8 @@ impl<'a> ProductRunner<'a> {
                     "--apply".as_ref(),
                 ],
             )?;
+        }
+        if bindings.has_context_provider() {
             self.tool(Product::Casework, "check", &[project.as_os_str()])?;
         }
         let package = self.root.join("casework-package");
@@ -5446,7 +5477,7 @@ struct SelectedProduct {
 
 /// Check that the canonical-review starter is paired with its BReg project.
 pub(super) fn require_canonical_review_pair(root: &Path, plan: &Plan) -> Result<()> {
-    if plan.bindings.casework_context_provider.is_some() {
+    if plan.bindings.has_context_provider() {
         return Ok(());
     }
     let Some(project) = product_root(root, plan, Product::Casework)? else {
@@ -5493,7 +5524,7 @@ pub(super) fn inspect_with(
 ) -> Result<ProductInspection> {
     let mut breg_authority = None;
     let mut preview_review_source = None;
-    let mut review_context_grant = None;
+    let mut review_context_grants = Vec::new();
     let mut breg_projects = BTreeMap::new();
     let mut rules = Rules::default();
     for (index, entry) in plan
@@ -5506,7 +5537,7 @@ pub(super) fn inspect_with(
         let primary = entry.key() == plan.product(Product::Breg).key();
         let source_preview = preview.filter(|_| primary);
         let access = review_access.filter(|_| primary);
-        let (authority, source, grant, breg_rules) = breg_authority_for(
+        let (authority, source, grants, breg_rules) = breg_authority_for(
             plan,
             entry,
             &project,
@@ -5524,7 +5555,7 @@ pub(super) fn inspect_with(
             preview_review_source = source;
         }
         if primary {
-            review_context_grant = grant;
+            review_context_grants = grants;
         }
         if let Some(id) = &entry.id {
             breg_projects.insert(id.clone(), authority);
@@ -5539,7 +5570,7 @@ pub(super) fn inspect_with(
         root,
         plan,
         breg_authority.as_ref(),
-        review_context_grant.as_ref(),
+        &review_context_grants,
         &mut rules.casework,
         terminate,
         &tool,
@@ -5630,7 +5661,7 @@ fn breg_authority_for(
 ) -> Result<(
     BregAuthority,
     Option<PreviewReviewSource>,
-    Option<ReviewContextGrant>,
+    Vec<ReviewContextGrant>,
     BregRules,
 )> {
     let tool = resolve_tool(Product::Breg).map_err(|_| {
@@ -5668,7 +5699,7 @@ fn breg_authority_for(
     if let Some(external) = &plan.external_breg {
         if let Some(review) = &external.review_authority {
             plan::require(
-                plan.bindings.breg_review_authority.is_none()
+                !plan.bindings.has_review_authority()
                     && facts.review_authorities.contains(review.id.as_str()),
                 "/externalBreg/reviewAuthority/id",
                 "This BReg project needs the named review authority and cannot bind it to two producers.",
@@ -5702,7 +5733,7 @@ fn breg_authority_for(
         Some(preview) => PreviewReviewSource::select(plan, preview, &facts)?,
         None => None,
     };
-    let review_grant = selected_review_context_grant(plan, project, source.as_ref(), &facts);
+    let review_grants = selected_review_context_grants(plan, project, source.as_ref(), &facts);
     let authority = BregAuthority {
         principal,
         purpose: facts.purpose_required,
@@ -5711,7 +5742,7 @@ fn breg_authority_for(
         encrypts_fields: facts.encrypts_fields,
         access_profiles: facts.access_profiles,
     };
-    Ok((authority, source, review_grant, facts.rules))
+    Ok((authority, source, review_grants, facts.rules))
 }
 
 struct ReviewContextGrant {
@@ -5721,29 +5752,37 @@ struct ReviewContextGrant {
     project: PathBuf,
 }
 
-fn selected_review_context_grant(
+/// The BReg grant a reviewer reads each paired Action's context with. An
+/// Action that several profiles could read has none.
+fn selected_review_context_grants(
     plan: &Plan,
     project: &SelectedProduct,
     preview: Option<&PreviewReviewSource>,
     facts: &BregFacts,
-) -> Option<ReviewContextGrant> {
-    let binding = plan.bindings.casework_context_provider.as_ref()?;
-    let mut matches = facts
-        .review_context_fields
-        .iter()
-        .filter(|((action, profile), _)| {
-            action == &binding.action && preview.is_none_or(|source| &source.profile == profile)
-        });
-    let ((action, profile), readable_fields) = matches.next()?;
-    if matches.next().is_some() {
-        return None;
-    }
-    Some(ReviewContextGrant {
-        action: action.clone(),
-        profile: profile.clone(),
-        readable_fields: readable_fields.clone(),
-        project: project.root.clone(),
-    })
+) -> Vec<ReviewContextGrant> {
+    plan.bindings
+        .context_providers()
+        .filter_map(|declared| {
+            let mut matches =
+                facts
+                    .review_context_fields
+                    .iter()
+                    .filter(|((action, profile), _)| {
+                        action == &declared.binding.action
+                            && preview.is_none_or(|source| &source.profile == profile)
+                    });
+            let ((action, profile), readable_fields) = matches.next()?;
+            if matches.next().is_some() {
+                return None;
+            }
+            Some(ReviewContextGrant {
+                action: action.clone(),
+                profile: profile.clone(),
+                readable_fields: readable_fields.clone(),
+                project: project.root.clone(),
+            })
+        })
+        .collect()
 }
 
 /// The refusal for a BReg project its owning tool rejected. It carries the
@@ -5801,18 +5840,18 @@ fn breg_principal_for(
 }
 
 fn validate_breg_binding_ids(bindings: &Bindings, facts: &BregFacts) -> plan::SemanticResult<()> {
-    if let Some(binding) = &bindings.breg_review_authority {
+    for declared in bindings.review_authorities() {
         plan::require(
-            facts.review_authorities.contains(&binding.id),
-            "/bindings/bregReviewAuthority/id",
+            facts.review_authorities.contains(&declared.binding.id),
+            &format!("{}/id", declared.field),
             "The BReg review authority ID does not name a review authority in the BReg project.",
             "Set id to a review authority defined by the BReg project.",
         )?;
     }
-    if let Some(binding) = &bindings.casework_context_provider {
+    for declared in bindings.context_providers() {
         plan::require(
-            facts.actions.contains(&binding.action),
-            "/bindings/caseworkContextProvider/action",
+            facts.actions.contains(&declared.binding.action),
+            &format!("{}/action", declared.field),
             "The Casework context provider action does not name an action in the BReg project.",
             "Set action to an action defined by the BReg project.",
         )?;
@@ -5860,21 +5899,41 @@ fn validate_automatic_review_status(plan: &Plan, facts: &BregFacts) -> plan::Sem
     if !plan.automatic_review {
         return Ok(());
     }
-    let provider = plan
-        .bindings
-        .casework_context_provider
+    ensure_review_bindings(plan);
+    for declared in plan.bindings.context_providers() {
+        validate_review_status_identity(plan, facts, declared.binding)?;
+    }
+    Ok(())
+}
+
+/// Automatic review resolves both directions before its checks run.
+fn ensure_review_bindings(plan: &Plan) {
+    assert!(
+        plan.bindings.has_review_authority() && plan.bindings.has_context_provider(),
+        "automatic review resolves a review authority and a context provider binding"
+    );
+}
+
+fn validate_review_status_identity(
+    plan: &Plan,
+    facts: &BregFacts,
+    provider: &super::bindings::CaseworkContextProvider,
+) -> plan::SemanticResult<()> {
+    let authority = provider
+        .review_authority
         .as_ref()
-        .expect("automatic review resolves a Casework context provider binding");
-    let authority = plan
-        .bindings
-        .breg_review_authority
-        .as_ref()
-        .expect("automatic review resolves a BReg review authority binding");
+        .or_else(|| {
+            plan.bindings
+                .breg_review_authority
+                .as_ref()
+                .map(|binding| &binding.id)
+        })
+        .expect("automatic review resolves the review authority of each Action");
     let grant = &plan.people[&provider.identity].grants[&Product::Breg];
     let field = super::bindings::roles_field(&provider.identity);
     let key = (
         provider.action.clone(),
-        authority.id.clone(),
+        authority.clone(),
         grant.profile.clone(),
     );
     let scopes = facts.review_status_scopes.get(&key).ok_or_else(|| {
@@ -5884,6 +5943,22 @@ fn validate_automatic_review_status(plan: &Plan, facts: &BregFacts) -> plan::Sem
             "Give the status profile a get-review-status permission for the paired Action and its reviewAuthority.",
         )
     })?;
+    // The credential of one pair never reads the status of another pair's
+    // reviews, whatever the other identities hold.
+    plan::require(
+        !plan.bindings.context_providers().any(|other| {
+            other.binding.action != provider.action
+                && facts
+                    .review_status_scopes
+                    .keys()
+                    .any(|(action, _, profile)| {
+                        action == &other.binding.action && profile == &grant.profile
+                    })
+        }),
+        &field,
+        "The BReg status profile of this review pair also reads the review status of another paired Action.",
+        "Give each paired Action its own status profile, with a get-review-status permission for that Action only.",
+    )?;
     plan::require(
         scopes.iter().all(|scope| grant.scopes.contains(scope)),
         &field,
@@ -5917,17 +5992,17 @@ pub(super) fn check_automatic_review_completions<Person>(
     let source = project.root.join("casework.yaml");
     let tree = authored_tree(&source)?;
     let policy = tree.to_json_value();
-    let breg_producer = plan
+    let breg_producers: BTreeSet<_> = plan
         .bindings
-        .breg_review_authority
-        .as_ref()
-        .map(|binding| &binding.producer);
+        .review_authorities()
+        .map(|declared| declared.binding.producer.as_str())
+        .collect();
     let mut findings = Vec::new();
     for (producer, entry) in policy["trustedProducers"].as_object().into_iter().flatten() {
         if entry["completion"]["destinationId"].as_str().is_none() {
             continue;
         }
-        let (message, remedy) = if breg_producer == Some(producer) {
+        let (message, remedy) = if breg_producers.contains(producer.as_str()) {
             ("The automatic BReg review producer uses polling and cannot declare a completion hook.",
             "Remove completion from the BReg review producer.")
         } else {
@@ -5980,7 +6055,7 @@ fn casework_principals(
     root: &Path,
     plan: &Plan,
     breg: Option<&BregAuthority>,
-    review_grant: Option<&ReviewContextGrant>,
+    review_grants: &[ReviewContextGrant],
     rules: &mut CaseworkRules,
     terminate: &AtomicBool,
     resolve_tool: &impl Fn(Product) -> Result<PathBuf>,
@@ -5996,7 +6071,7 @@ fn casework_principals(
         )
     })?;
     let inspection =
-        match explain_casework_facts(&tool, &project.root, review_grant.is_some(), terminate) {
+        match explain_casework_facts(&tool, &project.root, !review_grants.is_empty(), terminate) {
             Ok(facts) => facts,
             Err(error) if error.is::<InvalidCaseworkProject>() => {
                 let findings = error
@@ -6024,20 +6099,13 @@ fn casework_principals(
         };
     *rules = inspection.rules;
     let mut facts = inspection.facts;
-    let status_profile = plan
-        .bindings
-        .casework_context_provider
-        .as_ref()
-        .and_then(|binding| plan.people.get(&binding.identity))
-        .and_then(|person| person.grants.get(&Product::Breg))
-        .map(|grant| grant.profile.as_str());
-    validate_casework_binding_ids(&plan.bindings, &facts, status_profile)?;
-    check_review_display_fields(
-        &project.root,
-        plan,
-        &inspection.review_displays,
-        review_grant,
-    )?;
+    validate_casework_binding_ids(&plan.bindings, &facts, |identity| {
+        let grant = plan.people.get(identity)?.grants.get(&Product::Breg)?;
+        Some(grant.profile.as_str())
+    })?;
+    for grant in review_grants {
+        check_review_display_fields(&project.root, plan, &inspection.review_displays, grant)?;
+    }
     if plan.automatic_review {
         let policy = authored_document(&project.root.join("casework.yaml")).map_err(|_| {
             plan::SemanticRefusal::new(
@@ -6061,8 +6129,8 @@ fn casework_principals(
             inspect_projected_casework(&tool, &bound, terminate)?;
         }
     }
-    if let Some(binding) = &plan.bindings.casework_context_provider {
-        check_casework_binding(&tool, &project, plan, binding, terminate)?;
+    for declared in plan.bindings.context_providers() {
+        check_casework_binding(&tool, &project, plan, &declared, terminate)?;
     }
     if !facts.profiles.contains_key("task-status")
         && plan.people.values().any(|person| {
@@ -6332,7 +6400,7 @@ fn check_casework_binding(
     tool: &Path,
     project: &SelectedProduct,
     plan: &Plan,
-    binding: &super::bindings::CaseworkContextProvider,
+    declared: &super::bindings::Declared<'_, super::bindings::CaseworkContextProvider>,
     terminate: &AtomicBool,
 ) -> Result<()> {
     let action = "check the Casework configuration the run writes";
@@ -6379,7 +6447,7 @@ fn check_casework_binding(
             ))
         }
     };
-    match casework_binding_check(status.code(), &report, binding.deployment_ref()) {
+    match casework_binding_check(status.code(), &report, declared.binding.deployment_ref()) {
         BindingCheck::Accepted => Ok(()),
         BindingCheck::TaskAuthorityRequired => Err(plan::SemanticRefusal::new(
             &project.field,
@@ -6388,7 +6456,7 @@ fn check_casework_binding(
         )
         .into()),
         BindingCheck::Refused { member, message } => Err(plan::SemanticRefusal::new(
-            super::bindings::casework_binding_field(plan, binding, &member),
+            super::bindings::casework_binding_field(plan, declared, &member),
             format!(
                 "Casework refuses the binding configuration the run writes from this value: {}.",
                 message.trim_end_matches('.')
@@ -6600,15 +6668,20 @@ fn check_review_display_fields(
     casework: &Path,
     plan: &Plan,
     displays: &[CaseworkReviewDisplay],
-    grant: Option<&ReviewContextGrant>,
+    grant: &ReviewContextGrant,
 ) -> Result<()> {
-    let (Some(binding), Some(grant)) = (&plan.bindings.casework_context_provider, grant) else {
+    let Some(declared) = plan
+        .bindings
+        .context_providers()
+        .find(|declared| declared.binding.action == grant.action)
+    else {
         return Ok(());
     };
     let deficient = displays
         .iter()
         .filter(|display| {
-            display.provider == binding.id && display.action.as_deref() == Some(&grant.action)
+            display.provider == declared.binding.id
+                && display.action.as_deref() == Some(&grant.action)
         })
         .filter_map(|display| {
             let missing = display
@@ -6764,23 +6837,26 @@ fn casework_trusted_producers(report: &Value) -> Result<BTreeMap<String, Value>>
     Ok(producers)
 }
 
-fn validate_casework_binding_ids(
+fn validate_casework_binding_ids<'a>(
     bindings: &Bindings,
     facts: &CaseworkFacts,
-    status_profile: Option<&str>,
+    status_profile: impl Fn(&str) -> Option<&'a str>,
 ) -> plan::SemanticResult<()> {
-    if let Some(binding) = &bindings.breg_review_authority {
+    for declared in bindings.review_authorities() {
         plan::require(
-            facts.trusted_producers.contains_key(&binding.producer),
-            "/bindings/bregReviewAuthority/producer",
+            facts
+                .trusted_producers
+                .contains_key(&declared.binding.producer),
+            &format!("{}/producer", declared.field),
             "The BReg review producer does not name a trusted producer in the Casework project.",
             "Set producer to a trusted producer defined by the Casework project.",
         )?;
     }
-    if let Some(binding) = &bindings.casework_context_provider {
+    for declared in bindings.context_providers() {
+        let binding = declared.binding;
         plan::require(
             facts.context_providers.contains_key(&binding.id),
-            "/bindings/caseworkContextProvider/id",
+            &format!("{}/id", declared.field),
             "The Casework context provider ID does not name a context provider in the Casework project.",
             "Set id to a context provider defined by the Casework project.",
         )?;
@@ -6789,7 +6865,7 @@ fn validate_casework_binding_ids(
         // policy disagree. Refusing here keeps that from surfacing at start.
         let policy_profile = facts.context_providers[&binding.id].as_deref();
         plan::require(
-            policy_profile == status_profile,
+            policy_profile == status_profile(&binding.identity),
             &format!(
                 "/people/{}/roles",
                 registry_platform_yaml::escape_pointer_segment(&binding.identity)
@@ -6820,20 +6896,30 @@ fn validate_automatic_review_producer(
     if !plan.automatic_review {
         return Ok(());
     }
-    const PRODUCER: &str = "/bindings/bregReviewAuthority/producer";
-    const IDENTITY: &str = "/bindings/bregReviewAuthority/identity";
-    let binding = plan
-        .bindings
-        .breg_review_authority
-        .as_ref()
-        .expect("automatic review resolves a BReg review authority binding");
+    ensure_review_bindings(plan);
+    for declared in plan.bindings.review_authorities() {
+        validate_review_producer(plan, facts, breg, policy, &declared)?;
+    }
+    Ok(())
+}
+
+fn validate_review_producer(
+    plan: &Plan,
+    facts: &CaseworkFacts,
+    breg: Option<&BregAuthority>,
+    policy: &Value,
+    declared: &super::bindings::Declared<'_, super::bindings::BregReviewAuthority>,
+) -> plan::SemanticResult<()> {
+    let binding = declared.binding;
+    let producer_field = format!("{}/producer", declared.field);
+    let identity_field = format!("{}/identity", declared.field);
     let producer = facts
         .trusted_producers
         .get(&binding.producer)
         .and_then(|entry| CaseworkProducerAuthority::deserialize(entry).ok())
         .ok_or_else(|| {
             plan::SemanticRefusal::new(
-                PRODUCER,
+                &producer_field,
                 "The Casework explanation does not describe the selected producer's authority.",
                 "Check the trusted producer with the matching Casework tool.",
             )
@@ -6851,13 +6937,13 @@ fn validate_automatic_review_producer(
     // the same person subject in sub and any Casework-selected principal claim.
     plan::require(
         producer.profile == grant.profile,
-        IDENTITY,
+        &identity_field,
         "The identity's Casework grant profile must match the selected trusted producer's profile.",
         "Assign a role that selects the producer's Casework profile for this identity.",
     )?;
     plan::require(
         producer.subject == person.subject,
-        IDENTITY,
+        &identity_field,
         "The identity's subject must match the selected trusted producer's subject.",
         "Use a test identity whose subject matches the Casework trusted producer.",
     )?;
@@ -6874,7 +6960,7 @@ fn validate_automatic_review_producer(
                 .run_issuer_binding
                 .as_ref()
                 .is_some_and(|guard| guard.initiator.is_some()),
-            "/bindings/bregReviewAuthority/runIssuerBinding",
+            &format!("{}/runIssuerBinding", declared.field),
             "The selected producer's trusted initiator issuer must follow the run issuer.",
             "Set an initiator guard matching the issuer pinned by the selected trusted producer.",
         )?;
@@ -6891,7 +6977,7 @@ fn validate_automatic_review_producer(
             producer.trusted_initiator_principal_claim.as_deref()
                 == Some(authority.principal.as_str())
         }),
-        PRODUCER,
+        &producer_field,
         "The selected producer's trusted initiator claim must match the BReg principal claim.",
         "Align trustedInitiatorPrincipalClaim with the principal claim selected by the BReg project.",
     )
@@ -7441,7 +7527,7 @@ fn schema_people_for(
 /// that names it, the producer, the test person whose grant and subject it
 /// uses, and the exact guards.
 struct GuardedProducer<'a> {
-    binding: &'static str,
+    binding: String,
     producer: &'a str,
     identity: &'a str,
     guard: &'a RunProducer,
@@ -7451,10 +7537,10 @@ struct GuardedProducer<'a> {
 /// Every producer the plan binds to the run issuer.
 fn guarded_producers(plan: &Plan) -> Vec<GuardedProducer<'_>> {
     let mut producers = Vec::new();
-    if let Some(binding) = &plan.bindings.breg_review_authority {
+    for super::bindings::Declared { field, binding, .. } in plan.bindings.review_authorities() {
         if let Some(guard) = &binding.run_issuer_binding {
             producers.push(GuardedProducer {
-                binding: "/bindings/bregReviewAuthority",
+                binding: field,
                 producer: &binding.producer,
                 identity: &binding.identity,
                 guard: &guard.producer,
@@ -8538,7 +8624,7 @@ mod tests {
             field: "/products/0/project".to_owned(),
             root: PathBuf::from("unused-ambiguous-project"),
         };
-        assert!(selected_review_context_grant(&plan, &project, None, &facts).is_none());
+        assert!(selected_review_context_grants(&plan, &project, None, &facts).is_empty());
     }
 
     #[test]
@@ -8562,7 +8648,7 @@ mod tests {
             Path::new("missing-casework-project"),
             &plan,
             &displays,
-            Some(&grant),
+            &grant,
         )
         .unwrap();
     }
@@ -8635,7 +8721,7 @@ mod tests {
                 project: breg,
             };
             let error =
-                check_review_display_fields(&casework, &plan, &displays, Some(&grant)).unwrap_err();
+                check_review_display_fields(&casework, &plan, &displays, &grant).unwrap_err();
             let report = error.downcast_ref::<Report>().unwrap();
             assert_eq!(report.diagnostics().len(), 2);
             for (index, diagnostic) in report.diagnostics().iter().enumerate() {
@@ -8681,7 +8767,10 @@ mod tests {
                 identity: "context-reader".to_owned(),
                 action: "review-action".to_owned(),
                 deployment_ref: None,
+                review_authority: None,
             }),
+            breg_review_authorities: BTreeMap::new(),
+            casework_context_providers: BTreeMap::new(),
             evidence_source: None,
         }
     }
@@ -9030,7 +9119,7 @@ mod tests {
             }]
         });
         let facts = casework_report_facts(&report).unwrap();
-        validate_casework_binding_ids(&bindings, &facts, Some("status-reader")).unwrap();
+        validate_casework_binding_ids(&bindings, &facts, |_| Some("status-reader")).unwrap();
 
         for (member, field, reason, action) in [
             (
@@ -9048,7 +9137,7 @@ mod tests {
         ] {
             report[member] = json!([]);
             let facts = casework_report_facts(&report).unwrap();
-            let error = validate_casework_binding_ids(&bindings, &facts, Some("status-reader"))
+            let error = validate_casework_binding_ids(&bindings, &facts, |_| Some("status-reader"))
                 .unwrap_err()
                 .to_string();
             assert!(error.contains(field), "{error}");
@@ -9084,7 +9173,7 @@ mod tests {
             (json!({"service-status": "status-reader"}), "other-profile"),
         ] {
             let facts = casework_report_facts(&report(profiles)).unwrap();
-            let error = validate_casework_binding_ids(&bindings, &facts, Some(written))
+            let error = validate_casework_binding_ids(&bindings, &facts, |_| Some(written))
                 .unwrap_err()
                 .to_string();
             assert!(error.contains("/people/context-reader/roles"), "{error}");
