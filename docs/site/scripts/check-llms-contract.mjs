@@ -60,8 +60,13 @@ export function corpusRequirements(docset) {
  * @param {{ status: string, products?: Record<string, unknown> }} docset
  */
 export function sampleMarkdownFiles(docset) {
-  // The AGENTS.md of a new registry project sends its reader to configure/breg.md.
-  const files = ['configure/breg.md', 'explanation/architecture.md', 'index.md'];
+  // The AGENTS.md of a new registry project sends its reader to the configure pages.
+  const files = [
+    'configure/breg.md',
+    'configure/run-a-project-with-rstack-dev.md',
+    'explanation/architecture.md',
+    'index.md',
+  ];
   if (docset.products?.['registry-manifest']) files.push('products/registry-manifest.md');
   if (docset.products?.['registry-evidence']) files.push('products/registry-evidence.md');
   if (docset.products?.['registry-relay']) {

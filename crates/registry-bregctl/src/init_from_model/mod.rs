@@ -221,8 +221,9 @@ pub(crate) fn run(
 fn write_project(
     destination: &Path,
     plan: &resolve::Plan,
-    files: std::collections::BTreeMap<String, Vec<u8>>,
+    mut files: std::collections::BTreeMap<String, Vec<u8>>,
 ) -> Result<SuccessReport, Refusal> {
+    crate::agent_rules::add(&mut files);
     crate::write_source_files(destination, &files).map_err(|diagnostic| FailureReport {
         ok: false,
         command: "init",

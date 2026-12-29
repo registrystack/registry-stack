@@ -189,11 +189,12 @@ pub(crate) fn run(destination: &Path, id: &str) -> Result<SuccessReport, Failure
             SuggestedAction::CorrectCommandUsage,
         ));
     };
-    let files: BTreeMap<String, Vec<u8>> = starter
+    let mut files: BTreeMap<String, Vec<u8>> = starter
         .files
         .iter()
         .map(|(path, bytes)| ((*path).to_owned(), materialize(starter, path, bytes)))
         .collect();
+    crate::agent_rules::add(&mut files);
     crate::write_source_files(destination, &files).map_err(|diagnostic| FailureReport {
         ok: false,
         command: "init",
@@ -315,12 +316,13 @@ mod tests {
             });
             assert_eq!(report.command, "init");
 
-            let expected = read_core_directory(id);
+            let mut expected = read_core_directory(id);
+            crate::agent_rules::add(&mut expected);
             let written = read_written_directory(&destination);
             assert_eq!(
                 written.keys().collect::<Vec<_>>(),
                 expected.keys().collect::<Vec<_>>(),
-                "{id}: the written files must match the checked-in project exactly"
+                "{id}: the written files must be the checked-in project and AGENTS.md"
             );
             for (path, contents) in &expected {
                 assert_eq!(
