@@ -26,6 +26,10 @@ fn query(files: &[(&str, &str)], operation: &str, file: &str, byte: usize) -> Va
     let mut cursor = position(source, byte);
     cursor["file"] = json!(file);
     cursor["version"] = json!(7);
+    selected(files, operation, json!({"position": cursor}))
+}
+
+fn selected(files: &[(&str, &str)], operation: &str, selector: Value) -> Value {
     let sources = files.iter().map(|(path, source)| {
         let digest = Sha256::digest(source.as_bytes())
             .iter()
@@ -33,10 +37,14 @@ fn query(files: &[(&str, &str)], operation: &str, file: &str, byte: usize) -> Va
             .collect::<String>();
         json!({"path":path, "role":"source", "version":7, "contentBase64":STANDARD.encode(source), "sha256":digest})
     }).collect::<Vec<_>>();
-    let input = json!({
-        "request":{"protocol":"registry-authoring/v1","scope":"local","operation":operation,"position":cursor},
+    let mut input = json!({
+        "request":{"protocol":"registry-authoring/v1","scope":"local","operation":operation},
         "snapshot":{"selection":"registry.yaml","basis":"editing","files":sources}
     });
+    input["request"]
+        .as_object_mut()
+        .unwrap()
+        .extend(selector.as_object().unwrap().clone());
     let mut process = Command::new(env!("CARGO_BIN_EXE_registry-language-server"))
         .arg("--authoring-snapshot")
         .stdin(Stdio::piped())
@@ -65,6 +73,66 @@ fn ask(project: &str, source: &str, operation: &str, byte: usize) -> Value {
         SCRIPT,
         byte,
     )
+}
+
+#[test]
+fn script_references_match_the_yaml_identity_and_include_native_uses() {
+    let files = [("registry.yaml", PROJECT), (SCRIPT, PLAN)];
+    for (needle, key) in [("invalid-postal-code", "code"), ("postal-code", "id")] {
+        let byte = PLAN.find(needle).unwrap();
+        let script = query(&files, "references", SCRIPT, byte);
+        let target = json!({"target":script["target"]});
+        let definition = selected(&files, "definition", target.clone());
+        assert_eq!(definition["target"], script["target"], "{definition}");
+        let uses = selected(&files, "references", target);
+        assert_eq!(uses["locations"], script["locations"], "{needle}");
+        let declared = PROJECT.rfind(&format!("- {key}: {needle}")).unwrap() + key.len() + 4;
+        let from_yaml = query(&files, "references", "registry.yaml", declared);
+        assert_eq!(from_yaml["locations"], script["locations"], "{needle}");
+        if key == "id" {
+            assert!(script["locations"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|l| l["file"] == "registry.yaml"));
+        }
+    }
+}
+
+#[test]
+fn a_mismatched_module_digest_withholds_the_plan_context() {
+    let plans =
+        &PROJECT[PROJECT.find("actionPlans:").unwrap()..PROJECT.find("\nactions:").unwrap()];
+    let module = format!("apiVersion: id.registrystack.org/formats/breg/module/v1\nkind: BRegModule\nid: extra\nversion: 0.1.0\n{plans}");
+    let digest = registry_breg::compiler::module_digest_with_assets(
+        &registry_breg::contract::parse_module_yaml(module.as_bytes()).unwrap(),
+        &[registry_breg::contract::ModuleAssetSource {
+            module: Some("extra".into()),
+            path: SCRIPT.into(),
+            bytes: PLAN.as_bytes().to_owned(),
+        }],
+    );
+    let project = PROJECT.replace(
+        plans,
+        &format!("modules:\n  extra: {{version: 0.1.0, digest: {digest}}}\n"),
+    );
+    let path = "modules/extra/plans/correct-address.rhai";
+    let check = |plan: &str| {
+        query(
+            &[
+                ("registry.yaml", &project),
+                ("modules/extra/module.yaml", &module),
+                (path, plan),
+            ],
+            "definition",
+            path,
+            plan.find("postal-code").unwrap(),
+        )
+    };
+    assert_eq!(check(PLAN)["target"]["kind"], "action-input");
+    let wrong = check(&format!("{PLAN}\n"));
+    assert!(wrong["target"].is_null(), "{wrong}");
+    assert_eq!(wrong["coverage"]["status"], "unavailable");
 }
 
 #[test]

@@ -178,6 +178,74 @@ fn service_role_and_profile_references_navigate_to_their_exact_declarations() {
 }
 
 #[test]
+fn profile_uses_include_service_and_native_sites_from_every_selector() {
+    let register = format!(
+        "{REGISTER}manifestProjection:
+  accessProfile: public-search
+  classificationCeiling: public
+  catalog:
+    baseUrl: https://directory.example
+    title: Directory
+    publisher: {{id: directory, name: Directory}}
+  authorities: []
+  publicServices: []
+  datasets: []
+  dataServices: []
+"
+    );
+    let files = [
+        ("app/service.yaml", SERVICE),
+        ("licences/registry.yaml", register.as_str()),
+    ];
+    let from_role = position(SERVICE, "public-search]");
+    let mut from_registry = position(&register, "public-search:");
+    from_registry["position"]["file"] = json!("licences/registry.yaml");
+    let request = |selector| query("app/service.yaml", &files, "references", selector);
+    let by_role = request(from_role);
+    let by_target = request(json!({"target":by_role["target"]}));
+    let by_position = request(from_registry);
+    let locations = &by_role["locations"];
+    assert_eq!(locations.as_array().unwrap().len(), 2, "{by_role}");
+    assert_eq!(locations, &by_target["locations"]);
+    assert_eq!(locations, &by_position["locations"]);
+    assert_eq!(locations[0]["file"], "licences/registry.yaml");
+    assert_eq!(locations[1]["file"], "app/service.yaml");
+}
+
+#[test]
+fn action_references_report_unanalysed_function_code() {
+    macro_rules! renewal {
+        ($path:literal) => {
+            (
+                $path,
+                include_str!(concat!(
+                    "../../../products/platform/examples/service-previews/medical-renewal/",
+                    $path
+                )),
+            )
+        };
+    }
+    let files = [
+        renewal!("service.yaml"),
+        renewal!("project/registry.yaml"),
+        renewal!("project/plans/issue.rhai"),
+        renewal!("project/plans/renew.rhai"),
+        renewal!("functions/renew/index.ts"),
+    ];
+    let selector = json!({"target":{"product":"breg","project":"project/registry.yaml",
+        "instance":"licences","service":"service.yaml","kind":"action","key":"renew"}});
+    let result = query("service.yaml", &files, "references", selector);
+    assert_eq!(result["coverage"]["status"], "partial", "{result}");
+    assert!(result["coverage"]["reasons"]
+        .as_array()
+        .unwrap()
+        .contains(&json!("code-not-analysed")));
+    let uses = result["locations"].as_array().unwrap();
+    assert!(!uses.is_empty());
+    assert!(uses.iter().all(|l| l["file"] == "project/registry.yaml"));
+}
+
+#[test]
 fn standalone_field_evidence_has_no_service_or_handler() {
     let selector = json!({"target":{"product":"breg","project":"registry.yaml","instance":null,
         "service":null,"module":null,"container":"licence","kind":"field","key":"holder-name"}});

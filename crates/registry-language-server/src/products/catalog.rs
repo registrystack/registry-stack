@@ -24,6 +24,7 @@ const BREG_DECLARATIONS: &[N] = &[
     N::keyed("actions/*/inputs/*/id", "BReg action input"),
     N::keyed("actions/*/plan/effects/*/id", "BReg action effect"),
     N::keyed("actions/*/plan/writes/*/id", "BReg action effect"),
+    N::keyed("actions/*/plan/refusals/*/code", "BReg action refusal"),
     N::global("accessProfiles/$key", "BReg access profile"),
     N::global("vocabularies/$key", "BReg vocabulary"),
     N::global("evidenceProviders/$key", "BReg Evidence provider"),
