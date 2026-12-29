@@ -80,3 +80,11 @@ test('the rules table points to the owning project schema and command names', ()
   assert.ok(table.includes('notificationsctl generate templates'));
   assert.ok(table.includes('bookingctl explain'));
 });
+
+test('rollback distinguishes current services from a versioned recovery procedure', () => {
+  const guide = read('src/content/docs/operate/advanced/upgrade-and-retire.mdx');
+  const rollback = guide.split('## Roll back\n')[1].split('## Retire a deployment')[0];
+  assert.match(rollback, /For Notifications, a restored queue/);
+  assert.match(rollback, /For Booking, rebook missing appointments/);
+  assert.match(rollback, /v0\.60\.0.*Scheduling and Document Store/);
+});
