@@ -411,6 +411,12 @@
       "reason": "Manifest profile identifiers in fixtures are not Registry Stack resolver contracts."
     },
     {
+      "path": "products/notifications/CHANGELOG.md",
+      "uri": "https://id.registrystack.org/problems/registry-messaging/",
+      "classification": "historical-documentation",
+      "reason": "The v0.38.0 changelog records the original Messaging problem catalog prefix."
+    },
+    {
       "path": "products/breg/CHANGELOG.md",
       "uri": "https://id.registrystack.org/schemas/breg/module/module.v1alpha1.schema.json",
       "classification": "historical-documentation",
