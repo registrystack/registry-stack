@@ -1423,6 +1423,7 @@ mod tests {
     #[test]
     fn casework_facts_do_not_invent_a_completion_destination() {
         let root = tempfile::tempdir().unwrap();
+        std::fs::write(root.path().join("casework.yaml"), "{}").unwrap();
         let plan: ProductPlan = serde_json::from_value(json!({
             "product": "casework", "project": ".", "audience": "urn:casework",
         }))
