@@ -13,13 +13,13 @@
   `rstack service check` and `registry-session check` refuse Flow under
   `asCaller`, because Flow takes no token of a person. For the same reason
   Session requires `signIns: []` on a Flow module.
-- A function learns the party a person acts for. On a page call,
-  `ctx.caller.person.actingFor` is the register and ID of the party of that
-  call, or `null` when the person acts in their own name. A function that does
-  not read it behaves as before. Session does not check the mandate, so a
-  function that writes as the service must have a register check it. Generate the
-  gateway configuration again after the upgrade. Until then, reading the field
-  throws `function.party-unknown`.
+- A function learns which party a person chose to act for. On a page call,
+  `ctx.chosenParty()` gives the register and ID of the party of that call, or
+  `null` when the person acts in their own name. A function that does not call it
+  behaves as before. Session does not check the mandate, so a function that
+  writes as the service must have a register check it. Generate the gateway
+  configuration again after the upgrade. Until then, the call throws
+  `function.party-unknown`.
 - Session's audit marks a `function-swap` with `actingForOmitted: true` when the
   person acts for a party and the product, called as the service, did not learn
   it. Before, the entry said nothing.

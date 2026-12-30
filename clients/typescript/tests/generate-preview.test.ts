@@ -3446,14 +3446,12 @@ test('a function learns the party of its own call from the platform and from not
   assert.equal(result.status, 0, result.stderr)
   const typed = join(generated, 'party-reader.ts')
   writeFileSync(typed, [
-    "import type { Caller } from './server.js'",
-    'export const recipient = (caller: Caller) => caller.kind === \'person\'',
-    '  ? caller.person.actingFor?.party ?? caller.person.subject : null',
-    "export const earlier: Caller = { kind: 'person', via: 'page',",
-    "  person: { subject: 's', issuer: 'i', signInKind: 'k', claims: {} } }",
+    "import type { FunctionContext } from '@registrystack/client/functions'",
+    "import './server.js'",
+    "export const recipient = (ctx: FunctionContext<'renew'>): string | null => ctx.chosenParty()?.party ?? null",
   ].join('\n'))
   const compiled = compile()
-  await t.test('a caller written without a party keeps its type', () => { compile(typed) })
+  await t.test('the generated context types the party', () => { compile(typed) })
   const fixture = fileURLToPath(new URL('../../../crates/registry-session/tests/fixtures/acting-for-headers.json', import.meta.url))
   await t.test('the binding reads the header that Session sends', () => runScript(callFixtures + String.raw`
 import assert from 'node:assert/strict'
@@ -3464,7 +3462,7 @@ const { ownName, party } = JSON.parse(await readFile(process.argv[3], 'utf8'))
 globalThis.fetch = async () => new Response(null, { status: 204 })
 const seen = []
 const looks = defineFunction('renew', (_request, ctx) => {
-  seen.push(ctx.caller.person.actingFor)
+  seen.push({ ...ctx }.chosenParty())
   return Response.json(ctx.caller)
 })
 const headed = 'registry-call-acting-for'
@@ -3479,7 +3477,7 @@ const call = (target, headers) => target.handle(new Request(
 for (const { decoded, header } of [ownName, party]) {
   const answer = await call(looks, { [headed]: header })
   assert.equal(answer.status, 200)
-  assert.deepEqual(await answer.json(), { ...person, person: { ...person.person, actingFor: decoded } })
+  assert.deepEqual(await answer.json(), person, 'the caller stays as it was, also in logs')
   const read = seen.pop()
   assert.deepEqual(read, decoded)
   assert.ok(read === null || Object.isFrozen(read))
@@ -3495,7 +3493,7 @@ const unknown = await call(looks, {})
 assert.equal(unknown.status, 500)
 const problem = await unknown.json()
 assert.deepEqual([problem.code, problem.outcomeUnknown], ['function.party-unknown', false])
-assert.match(problem.detail, /does not say whether the person acts for a party/u)
+assert.match(problem.detail, /does not say whether the person chose a party/u)
 assert.equal(seen.length, 0)
 
 const ran = defineFunction('renew', () => { throw new Error('ran') })
@@ -3506,9 +3504,13 @@ for (const value of ['', 'null', encode('not json'), encode('party'), encode([])
   assert.match(logs[0].message, /call headers/u, value)
 }
 
-// Only a person acts for a party.
-const answer = await call(blind, { 'registry-call-caller': encode(machineCaller), [headed]: party.header })
-assert.deepEqual(await answer.json(), machineCaller)
+// Only the page call of a person has a party, whatever the headers say.
+const machine = { 'registry-call-caller': encode(machineCaller), [headed]: party.header }
+assert.deepEqual(await (await call(blind, machine)).json(), machineCaller)
+const refused = await call(looks, machine)
+assert.equal(refused.status, 500)
+assert.match((await refused.json()).detail, /[Oo]nly a signed-in person's page call/u)
+assert.equal(seen.length, 0)
 `, compiled, fixture))
 })
 

@@ -51,13 +51,13 @@ export function fakeContext<N extends FunctionName>(name: N, overrides?: Overrid
   // A webhook call is keyed on its event, as the binding keys it.
   const callKey = suppliedKey ?? (given.webhook ? 'webhook:' + given.webhook.eventId : testKey)
   const caller: GenericFunctionContext['caller'] = given.caller ?? {
-    kind: 'person', via: 'page', person: { issuer: 'https://issuer.example', subject: 'test-person', signInKind: 'test', claims: {}, actingFor: null },
+    kind: 'person', via: 'page', person: { issuer: 'https://issuer.example', subject: 'test-person', signInKind: 'test', claims: {} },
   }
   const callerKey = functionCallerKey(caller)
   const deadline = given.deadline ?? new Date(Date.now() + 10_000)
   const ignoredLog = () => {}
   return Object.freeze({
-    caller, secrets: {}, connections: {}, signal: new AbortController().signal, deadline,
+    caller, chosenParty: () => null, secrets: {}, connections: {}, signal: new AbortController().signal, deadline,
     timeLeft: () => Math.max(0, deadline.getTime() - Date.now()),
     idempotencyKey: (label: string, ...parts: Array<string | number>) => deriveFunctionKey(serviceId, name, callerKey, callKey, label, ...parts),
     afterResponse: (work: Promise<unknown>) => { void work.catch(error => given.log?.error(String(error))) },
