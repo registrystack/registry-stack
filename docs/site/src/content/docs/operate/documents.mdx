@@ -241,7 +241,7 @@ affected instances.
 | `400 call-context.required` with both `Txn-Token` and the party header, and `call-context-key-not-configured` in the log | The store lacks `authentication.callContext`. |
 
 {/* Evidence: crates/registry-session/src/check/pass_door.rs, sign_call_context;
-    crates/registry-session/src/check.rs, supports_direct_acting_for, sign_direct_party_allow;
+    crates/registry-session/src/check.rs, supports_direct_acting_for, sign_direct_allow;
     crates/registry-session/src/runtime.rs, call_context_public_jwks;
     crates/registry-documentsctl/src/lib.rs, check;
     crates/registry-documents/src/config.rs, call_context_checks_the_source_offline_without_reading_the_key_set, call_context_loads_only_the_configured_public_key_set;

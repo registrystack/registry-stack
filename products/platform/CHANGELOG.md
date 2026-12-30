@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- With a call context signing key, Session signs a `Txn-Token` for every direct
+  page call to a module that declares `product: documents`, also while no party
+  is chosen. It names the person and the issuer they signed in with. A Document
+  Store that verifies call contexts must run this version before Session does,
+  because an earlier one answers such a call with `400 call-context.invalid`.
 - BREAKING: Use `booking`, `document-generation` and `notifications` for
   components, Session products and local IDs. In `service.yaml` and
   `dev.yaml`, replace the fixed fields `products.scheduling`,

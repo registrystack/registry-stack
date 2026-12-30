@@ -48,7 +48,7 @@ Before looking up documents, the Document Store checks every distinct mandate so
 Only documents reserved for that register and party under policies with an allowed source qualify, and a party request never falls back to the person's own documents or grants.
 The Document Store can reuse an [allowed answer](../../mandate-checks/#how-document-store-uses-the-answer) for up to 60 seconds, ending sooner if the mandate expires.
 
-{/* Evidence: crates/registry-session/src/check.rs, sign_direct_party_allow, has_forbidden_call_context_header;
+{/* Evidence: crates/registry-session/src/check.rs, sign_direct_allow, has_forbidden_call_context_header;
     crates/registry-session/src/check/pass_door.rs, header_party;
     crates/registry-documents/src/auth.rs, authenticate_with_context;
     crates/registry-documents/src/http.rs, representative_register, mandate_sources, check_mandates;
