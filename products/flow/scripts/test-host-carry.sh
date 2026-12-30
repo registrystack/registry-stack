@@ -143,6 +143,10 @@ ledger_tests=(
 	occurrence_tests::independent::wrong_interpreter_cannot_send_and_reconciliation_uses_the_pinned_generation
 	occurrence_tests::independent_pending_and_frozen_proofs
 	occurrence_tests::late_read_cannot_continue_the_stopped_procedure
+	occurrence_tests::late_start::a_lost_reply_is_looked_up_and_never_sent_again_after_a_long_pause
+	occurrence_tests::late_start::a_read_without_an_answer_is_tried_again_after_a_long_pause
+	occurrence_tests::late_start::an_accepted_question_is_asked_for_its_answer_after_a_long_pause
+	occurrence_tests::late_start::waiting_runs_go_on_when_the_worker_was_away_longer_than_permitted
 	occurrence_tests::lookup::denied_lookup_never_waits_for_the_history_table
 	occurrence_tests::lookup::legacy_lookup_counts_only_visible_rows
 	occurrence_tests::lookup::legacy_lookup_includes_metadata_in_the_byte_limit
@@ -181,6 +185,18 @@ for target in postgres_upgrade postgres_replay; do
 	FLOW_TEST_DATABASE_URL="postgresql://postgres:$password@$endpoint/$target" \
 		cargo test --locked --manifest-path crates/registry-flow/Cargo.toml \
 		--features postgres-test --test "$target"
+done
+
+# Each case locks tables or refuses connections of its own database.
+for test_path in \
+	a_waiting_sweep_delays_neither_a_request_nor_the_stop \
+	the_worker_goes_on_by_itself_after_the_database_was_away; do
+	database="outage_${test_path:0:12}"
+	docker exec "$container" createdb -U postgres "$database"
+	FLOW_TEST_DATABASE_URL="postgresql://postgres:$password@$endpoint/$database" \
+		cargo test --locked --manifest-path crates/registry-flow/Cargo.toml \
+		--features postgres-test --test service_outage "$test_path" -- --exact |
+		awk '{print} /^test result: ok\. 1 passed;/ {passed=1} END {exit !passed}'
 done
 
 # Two separate callers share a procedure. The upgrade uses a third ledger.

@@ -10,7 +10,7 @@ use registry_platform_audit::{AuditEntry, AuditKeyHasher, AuditWriter};
 use serde_json::{json, Value};
 use std::{
     collections::{BTreeMap, HashMap},
-    sync::Arc,
+    sync::{atomic::AtomicU64, Arc},
 };
 use tokio_postgres::Row;
 use uuid::Uuid;
@@ -25,6 +25,8 @@ pub struct Flow {
     pub(crate) plans: Arc<HashMap<Uuid, Arc<dyn Plan>>>,
     pub(crate) owner: Arc<dyn Owner>,
     pub(crate) active: Uuid,
+    /// Checks that started later than the permitted delay.
+    pub(crate) late: Arc<AtomicU64>,
     scopes: BTreeMap<String, String>,
     journal: AuditWriter,
     hasher: AuditKeyHasher,
@@ -70,6 +72,7 @@ impl Flow {
             plans: Arc::new(plans),
             owner,
             active,
+            late: Arc::default(),
             scopes,
             journal,
             hasher,

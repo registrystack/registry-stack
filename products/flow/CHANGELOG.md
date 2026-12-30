@@ -16,6 +16,15 @@
 - A call that certainly never left the host uses up no attempt. The next try
   follows after the usual delay, until the recovery time of the operation ends.
   Before, such a call counted, so an operation with one attempt was never made.
+- Flow stays up while its database is away. The log and `/ready` report the
+  outage, `/health` answers, and work goes on when the database is back. The
+  recovery sweep no longer delays requests. A stop signal ends the service
+  within ten seconds.
+- A v2 run goes on after a pause longer than `maximumDelaySeconds`. Before,
+  every waiting run was blocked and needed `reconcile`. Flow looks up a request
+  whose reply was lost, and sends nothing again without an answer of the owner.
+  The log names the pause and the number of waiting runs. The metric
+  `flow_late_checks_total` counts late checks.
 - Flow defaults to production. [Prepare a fresh database](../../crates/registry-flow/README.md#prepare-a-production-database)
   with distinct migration and serving logins. Existing preview ledgers stay
   in development. Keep using `--posture development` for those ledgers.
