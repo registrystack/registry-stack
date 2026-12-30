@@ -1724,16 +1724,11 @@ impl Harness {
             write_secret(&secrets, "webhook-receive", &WEBHOOK_KEY);
             write_secret(&secrets, "webhook-notify", WEBHOOK_PATH_TOKEN.as_bytes());
         }
-        let call_context_public_jwk = if options.functions {
-            let key = registry_platform_crypto::generate_private_jwk(
-                registry_platform_crypto::GeneratedKeyAlgorithm::Es256,
-            )
-            .expect("call context signing key");
-            write_private_jwk(&secrets, "call-context-key", &key);
-            Some(key.public())
-        } else {
-            None
-        };
+        let call_context_key = registry_platform_crypto::generate_private_jwk(
+            registry_platform_crypto::GeneratedKeyAlgorithm::Es256,
+        )
+        .expect("call context signing key");
+        write_private_jwk(&secrets, "call-context-key", &call_context_key);
         let audit_directory = root.join("audit");
         std::fs::create_dir(&audit_directory).expect("audit directory");
         std::fs::set_permissions(&audit_directory, std::fs::Permissions::from_mode(0o700))
@@ -1756,6 +1751,10 @@ impl Harness {
             text = with_function(&text, check_address, address);
             Some((listener, address))
         } else {
+            // People of an outside provider reach the Documents module.
+            if text.contains("    identityProvider:\n") {
+                text.push_str(CALL_CONTEXT_BLOCK);
+            }
             None
         };
         let review_check_listener = if options.source_reads {
@@ -1821,16 +1820,12 @@ impl Harness {
         std::fs::write(&config_path, text).expect("write document");
 
         let mut loaded = RuntimeConfig::load(&config_path, posture).expect("document loads");
-        let call_context_verifier = if loaded.config.call_context.is_some() {
-            call_context_public_jwk.map(|public_jwk| {
-                let jwks = serde_json::to_vec(&json!({ "keys": [public_jwk] }))
-                    .expect("call context jwks");
-                CallContextVerifier::from_jwks_bytes(loaded.config.origin(), &jwks)
-                    .expect("call context verifier")
-            })
-        } else {
-            None
-        };
+        let call_context_verifier = loaded.config.call_context.is_some().then(|| {
+            let jwks = serde_json::to_vec(&json!({ "keys": [call_context_key.public()] }))
+                .expect("call context jwks");
+            CallContextVerifier::from_jwks_bytes(loaded.config.origin(), &jwks)
+                .expect("call context verifier")
+        });
         if let Some(issuer) = loopback_issuer {
             loaded.config.issuer = issuer;
         }

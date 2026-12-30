@@ -434,7 +434,7 @@ fn function_product_not_callable(pointer: &str, product: ModuleProduct) -> Findi
     )
 }
 
-fn requires_call_context_signing_key(config: &RuntimeConfig) -> bool {
+pub(super) fn requires_call_context_signing_key(config: &RuntimeConfig) -> bool {
     config.functions().iter().any(|function| {
         function.callers.page.is_some()
             || function.has_machine_caller()

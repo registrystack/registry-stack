@@ -750,7 +750,7 @@ mod tests {
                 "      signingKeyRef: secret:file/portal-exchange-key\n",
                 "      scopes: []\n",
             ),
-        );
+        ) + crate::config::tests::CALL_CONTEXT_BLOCK;
         let mut stated = receipt();
         stated["issuer"] = json!("https://id.example");
         stated["sessionApps"]

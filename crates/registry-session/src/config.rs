@@ -1938,6 +1938,7 @@ fn findings(config: &RuntimeConfig, defers: &dyn Fn(&str) -> bool) -> Vec<Findin
     }
     route_findings(config, defers, &mut findings);
     module_findings(config, defers, &mut findings);
+    outside_person_findings(config, &mut findings);
     source_reads::findings(config, defers, &mut findings);
     functions::function_findings(config, defers, &mut findings);
     kind_findings(config, &mut findings);
@@ -2416,6 +2417,32 @@ fn module_findings(
                 }
             }
         }
+    }
+}
+
+/// Only the signed call context says at which provider a person signed in, and
+/// the Document Store asks for it. A function that needs the key as well has
+/// its own finding.
+fn outside_person_findings(config: &RuntimeConfig, findings: &mut Vec<Finding>) {
+    let reaches_documents = config
+        .sign_ins
+        .iter()
+        .filter(|kind| kind.identity_provider.is_some())
+        .any(|kind| {
+            config.modules.iter().any(|module| {
+                module.product == Some(ModuleProduct::Documents) && module.admits(kind.id.as_str())
+            })
+        });
+    if reaches_documents
+        && config.call_context.is_none()
+        && !functions::requires_call_context_signing_key(config)
+    {
+        findings.push(Finding::new(
+            "platform.session-runtime.call-context-key-missing",
+            "/callContext/signingKeyRef",
+            "people of an external sign-in kind reach a Documents module, which requires callContext.signingKeyRef",
+            "Configure callContext.signingKeyRef with a secret:file/ reference to a dedicated private signing JWK. The Session guide describes it under \"Configure call context signing\".",
+        ));
     }
 }
 
@@ -3338,19 +3365,68 @@ audit:
         }
     }
 
+    /// `runtime` with an outside provider for one sign-in kind. The people of
+    /// that kind reach the Documents module, so the call context key is there.
     pub(crate) fn external_sign_in(runtime: &str, kind: &str, provider: &str) -> String {
         let credential = format!("    clientSecretRef: secret:file/{kind}-secret\n");
         assert!(
             runtime.contains(&credential),
             "missing sign-in kind fixture"
         );
-        runtime.replacen(
+        let key = if runtime.contains(CALL_CONTEXT_BLOCK) {
+            ""
+        } else {
+            CALL_CONTEXT_BLOCK
+        };
+        let external = runtime.replacen(
             &credential,
             &format!(
                 "{credential}    identityProvider:\n      id: {provider}\n      authorization: {provider}/authorize\n      token: {provider}/token\n      jwks: {provider}/jwks\n    productTokens:\n      clientId: {kind}-exchange\n      signingKeyRef: secret:file/{kind}-exchange-key\n      scopes: []\n"
             ),
             1,
-        )
+        );
+        format!("{external}{key}")
+    }
+
+    #[test]
+    fn people_of_an_outside_provider_reach_documents_only_with_a_context_key() {
+        let outside = external_sign_in(&document(), "citizen", "https://identity.example");
+        let without_key = without_call_context(&outside);
+        assert_production_accepted("with the key", &outside);
+        assert_production_refused(
+            "without the key",
+            &without_key,
+            &code("call-context-key-missing"),
+            "/callContext/signingKeyRef",
+        );
+
+        // Each of the two alone needs no key.
+        assert_production_accepted("Documents without an outside provider", &document());
+        let documents = "  - id: documents\n    product: documents\n    prefix: /api/documents/\n    audience: person\n";
+        assert!(without_key.contains(documents));
+        assert_production_accepted(
+            "an outside provider without Documents",
+            &without_key.replace(documents, ""),
+        );
+        assert_production_accepted(
+            "a Documents module for people from home only",
+            &without_key.replace(documents, &format!("{documents}    signIns: [staff]\n")),
+        );
+    }
+
+    #[test]
+    fn a_function_and_an_outside_person_name_the_missing_context_key_once() {
+        let outside = external_sign_in(
+            &functions_with_signing_identity(),
+            "citizen",
+            "https://identity.example",
+        );
+        assert_production_refused(
+            "function and outside person",
+            &without_call_context(&outside),
+            &code("call-context-key-missing"),
+            "/callContext/signingKeyRef",
+        );
     }
 
     #[test]
@@ -4987,7 +5063,7 @@ audit:
             document().replace(
                 "    scopes: [registry:read]\n",
                 &format!("    scopes: []\n{provider}{exchange}"),
-            )
+            ) + CALL_CONTEXT_BLOCK
         };
         assert!(load(&external(provider, exchange)).is_ok());
         refused(
@@ -5315,13 +5391,15 @@ audit:
 
     #[test]
     fn call_context_signing_key_refuses_reused_signer_references() {
-        let sign_in_base = external_sign_in(&document(), "citizen", "https://identity.example")
-            .replace(
-                "clientSecretRef: secret:file/citizen-secret",
-                "clientSigningKeyRef: secret:file/citizen-sign-in-key",
-            );
-        let product_tokens_base =
-            external_sign_in(&document(), "citizen", "https://identity.example");
+        let product_tokens_base = without_call_context(&external_sign_in(
+            &document(),
+            "citizen",
+            "https://identity.example",
+        ));
+        let sign_in_base = product_tokens_base.replace(
+            "clientSecretRef: secret:file/citizen-secret",
+            "clientSigningKeyRef: secret:file/citizen-sign-in-key",
+        );
         let service_base = without_call_context(&functions_with_signing_identity());
         let preview_product_base =
             without_call_context(&super::functions::tests::development_service_keys());

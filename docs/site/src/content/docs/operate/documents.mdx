@@ -140,7 +140,10 @@ principal of the token.
 For people who sign in at an outside provider, check three settings:
 
 - Each Session module that reaches the store declares `product: documents`, and Session has a
-  [call context signing key](../../configure/session/#configure-call-context-signing).
+  [call context signing key](../../configure/session/#configure-call-context-signing). With such a
+  module and an outside provider, Session does not start without the key. Give Session the key
+  first, then set `authentication.callContext` in the store. Until then the store ignores the
+  context, so do both before the first of these people signs in.
 - The access profile these people use has `principalClaim: sub`, because Session names a person by
   `sub`. With another claim they can hold no document and open no grant.
 - `issuer.id` in Session's file is the `iss` of the access tokens too, not only of the ID tokens.

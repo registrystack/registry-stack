@@ -5,6 +5,13 @@
 - With a call context signing key, Session signs a `Txn-Token` for every direct
   page call to a module that declares `product: documents`, also while no party
   is chosen. It names the person and the issuer they signed in with.
+- BREAKING: `registry-session` requires `callContext.signingKeyRef` when
+  people who sign in at an outside provider reach a module that declares
+  `product: documents`. `check` and startup refuse the file without it, with
+  `platform.session-runtime.call-context-key-missing`. Add the key as
+  [Configure call context signing](../../docs/site/src/content/docs/configure/session.mdx#configure-call-context-signing)
+  describes, then set `authentication.callContext` in the Document Store. Do
+  both before the first of these people signs in.
 - `rstack dev` can send Casework task events to a webhook function of the same
   service with `bindings.caseworkHooks`. The new `task-notices` example turns
   them into emails through Registry Notifications.
