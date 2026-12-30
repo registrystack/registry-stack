@@ -109,6 +109,7 @@ impl Service {
         check_projects(
             self.plan.document(),
             &self.plan.products,
+            ReviewInspection::Needed,
             &|product, args| self.run(product, args),
         )
         .unwrap()
@@ -254,6 +255,7 @@ fn an_interrupted_check_is_reported_once() {
     let report = check_projects(
         service.plan.document(),
         &service.plan.products,
+        ReviewInspection::Needed,
         &|product, args| service.run(product, args),
     )
     .err()

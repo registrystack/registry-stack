@@ -124,6 +124,27 @@
   decide it, so `--deny-warnings` does not fail on this warning. When a project
   cannot be explained, `rstack.service.review-policies-not-compared` names it,
   and `--deny-warnings` fails on that one.
+- BREAKING: `rstack service check` compares the review connections of a
+  service as `rstack service plan` does. You notice this if a Casework policy
+  pins a review context that the BReg project no longer exports
+  (`rstack.service.review-contract`), or a BReg Action selects a version,
+  digest or source that the policy does not have
+  (`rstack.service.review-unresolved`). It also finds a policy that two projects
+  declare, a review authority that two offices share, and a reviewed Action that
+  no person may submit. The check passed such a service before, and Casework
+  then refused its reviews. The limits of a local run stay with
+  `rstack service plan` and `rstack dev`.
+
+  Migration: when the Action changed, run this command, read what it shows, and
+  run it again with `--apply`. When the selection is wrong, correct
+  `review.policy` or `review.source` in the BReg Action.
+
+  ```sh
+  caseworkctl provider refresh CASEWORK_PROJECT --provider-id PROVIDER \
+    --breg-project BREG_PROJECT --action-id ACTION
+  ```
+
+  Confirm: `rstack service check service.yaml --deny-warnings` passes.
 - A diagnostic in a report can have `advisory: true`. It marks a warning that a
   correct project can keep, and `--deny-warnings` does not fail on it. The
   member is left out of every other diagnostic. Only the checking command sets
