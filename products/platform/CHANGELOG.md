@@ -124,6 +124,17 @@
   decide it, so `--deny-warnings` does not fail on this warning. When a project
   cannot be explained, `rstack.service.review-policies-not-compared` names it,
   and `--deny-warnings` fails on that one.
+- BREAKING: a warning that the owning tool gives about a project reaches the
+  service report. `rstack service check` and `rstack service plan` give one
+  warning for each such project, `rstack.service.project-warnings`, with the
+  number of warnings and the command that shows them. You notice this if you use
+  `--deny-warnings`: it now fails on them. A warning that the project accepts,
+  that is advisory or that is about the deployment posture is not counted.
+
+  Migration: run the command in the warning and correct the project, or accept
+  the warning there if its tool allows that.
+
+  Confirm: `rstack service check service.yaml --deny-warnings` passes.
 - BREAKING: `rstack service check` compares the review connections of a
   service as `rstack service plan` does. You notice this if a Casework policy
   pins a review context that the BReg project no longer exports

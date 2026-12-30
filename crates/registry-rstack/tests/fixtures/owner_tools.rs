@@ -3,7 +3,8 @@
 //! Stand-ins for the product tools that a service check runs. Each accepts
 //! every project, unless a file beside the project's manifest says otherwise:
 //! `refuse-check` makes the check refuse, `refuse-templates` makes a check
-//! with template exports refuse, `owner-explain.json` is the report of an
+//! with template exports refuse, `warn-check` adds one warning to a check that
+//! accepts the project, `owner-explain.json` is the report of an
 //! explain command. Every run is one line in the `calls` file.
 
 use super::executable::write_executable;
@@ -93,7 +94,9 @@ if [[ -n $refusal ]]; then
 fi
 contracts='{{}}'
 if [[ -f $project/owner-contracts.json ]]; then contracts=$(<"$project/owner-contracts.json"); fi
-printf '{{%s,"ok":true,"status":"complete","diagnostics":[],"accessProfiles":[],"plan":{{"contracts":%s}}}}\n' "$identity" "$contracts"
+warnings=
+if [[ -f $project/warn-check ]]; then warnings='{{"severity":"warning","code":"owner.warning","path":"/private","message":"private-owner-finding","suggestedAction":"Correct it."}}'; fi
+printf '{{%s,"ok":true,"status":"complete","diagnostics":['"$warnings"'],"accessProfiles":[],"plan":{{"contracts":%s}}}}\n' "$identity" "$contracts"
 "#
                 ),
                 0o700,
