@@ -141,6 +141,14 @@ pub(super) struct Response {
     pub body: Zeroizing<Vec<u8>>,
 }
 
+pub(super) enum Exchange {
+    Answered(Response),
+    /// This request stayed on this host.
+    RequestOverLimit,
+    /// The partner answered, so it may have done the work.
+    AnswerOverLimit,
+}
+
 pub(super) fn single<'a>(headers: &'a HeaderMap, name: &str) -> Result<Option<&'a str>> {
     let mut iter = headers.get_all(name).iter();
     let first = iter.next();
@@ -153,6 +161,10 @@ pub(super) fn single<'a>(headers: &'a HeaderMap, name: &str) -> Result<Option<&'
                 .map_err(|_non_text_response_header| Error::Invalid)
         })
         .transpose()
+}
+
+fn content_type(media: &str) -> Result<HeaderValue> {
+    HeaderValue::from_str(media).map_err(|_invalid_content_type| Error::Invalid)
 }
 
 fn append(origin: &Url, segments: &[String]) -> Result<Url> {
@@ -175,12 +187,67 @@ fn parameters(items: Vec<(String, String)>) -> String {
         .finish()
 }
 
-fn push(buf: &mut Vec<u8>, bytes: &[u8], limit: usize) -> Result<()> {
-    if buf.len() + bytes.len() > limit {
-        return Err(Error::Invalid);
-    }
-    buf.extend_from_slice(bytes);
-    Ok(())
+/// Keep bytes stable on retry.
+fn boundary(key: &str) -> String {
+    format!("flow-{}", &sha256_uri(key.as_bytes())[7..])
+}
+
+fn part_head(boundary: &str, name: &str, mime: &str) -> String {
+    format!("--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"\r\nContent-Type: {mime}\r\n\r\n")
+}
+
+fn closing(boundary: &str) -> String {
+    format!("--{boundary}--\r\n")
+}
+
+/// The size of a body, known from the approved file versions before any file
+/// is read.
+fn body_size(
+    payload: &Payload,
+    versions: &BTreeMap<String, files::Version>,
+    key: &str,
+) -> Result<u64> {
+    let file = |name: &String| {
+        versions
+            .get(name)
+            .map(files::Version::size)
+            .ok_or(Error::Denied)
+    };
+    Ok(match payload {
+        Payload::Json(data) => canonicalize_json(data)
+            .map_err(|_noncanonical_json_payload| Error::Invalid)?
+            .len() as u64,
+        Payload::Form(items) => parameters(items.clone()).len() as u64,
+        Payload::Text(text) => text.len() as u64,
+        Payload::File(name) => file(name)?,
+        Payload::Multipart(parts) => {
+            let boundary = boundary(key);
+            let mut size = closing(&boundary).len() as u64;
+            for (name, mime, source) in parts {
+                let content = match source {
+                    PartValue::Text(text) => text.len() as u64,
+                    PartValue::File(name) => file(name)?,
+                };
+                let head = part_head(&boundary, name, mime).len() as u64;
+                size = size.saturating_add(content).saturating_add(head + 2);
+            }
+            size
+        }
+    })
+}
+
+/// The size of a whole request with its address and headers.
+fn request_size(method: &str, url: &Url, headers: &HeaderMap, body: Option<u64>) -> u64 {
+    let headers: usize = headers
+        .iter()
+        .map(|(k, v)| k.as_str().len() + v.as_bytes().len() + 4)
+        .sum();
+    let line = method.len()
+        + url[url::Position::BeforePath..].len()
+        + url[url::Position::BeforeHost..url::Position::AfterPort].len()
+        + 32;
+    let framing = body.map_or(0, |length| 20 + length.to_string().len());
+    ((headers + line + framing) as u64).saturating_add(body.unwrap_or(0))
 }
 
 impl Direct {
@@ -209,13 +276,70 @@ impl Direct {
         append(self.origin.as_ref().ok_or(Error::Denied)?, &parts)
     }
 
+    fn media(&self, payload: &Payload, key: &str) -> Result<String> {
+        let mut media = self.mapping.media_type.clone().ok_or(Error::Invalid)?;
+        if matches!(payload, Payload::Multipart(_)) {
+            media.push_str(&format!("; boundary={}", boundary(key)));
+        }
+        Ok(media)
+    }
+
+    /// The mapped headers of a dispatch. A credential is added at the send.
+    fn headers(&self, command: &Command) -> Result<HeaderMap> {
+        let mut headers = HeaderMap::new();
+        for (name, value) in &command.rendered.headers {
+            let mut value =
+                HeaderValue::from_str(value).map_err(|_invalid_header_value| Error::Invalid)?;
+            value.set_sensitive(true);
+            headers.append(
+                HeaderName::from_bytes(name.as_bytes())
+                    .map_err(|_invalid_header_name| Error::Invalid)?,
+                value,
+            );
+        }
+        if self.config.protocol.is_some() {
+            headers.insert(
+                "x-flow-request-digest",
+                HeaderValue::from_str(&command.digest)
+                    .map_err(|_invalid_digest_header| Error::Invalid)?,
+            );
+        }
+        Ok(headers)
+    }
+
+    /// Refuse a request over the limit of the approved package before it is
+    /// reserved. No operator can raise that limit, and nothing has left.
+    pub(super) fn check_approved_size(&self, command: &Command, key: &str) -> Result<()> {
+        let approved = self.mapping.limits.as_ref();
+        let Some(limit) = approved.and_then(|l| l.maximum_request_bytes) else {
+            return Ok(());
+        };
+        let mut headers = self.headers(command)?;
+        let body = command.rendered.body.as_ref();
+        let size = body
+            .map(|payload| {
+                headers.insert(
+                    header::CONTENT_TYPE,
+                    content_type(&self.media(payload, key)?)?,
+                );
+                body_size(payload, &command.versions, key)
+            })
+            .transpose()?;
+        let method = &command.rendered.method;
+        if request_size(method, &command.target, &headers, size) > u64::from(limit.get()) {
+            over_limit(&self.operation, "maximumRequestBytes", limit.get() as usize);
+            return Err(Error::Invalid);
+        }
+        Ok(())
+    }
+
     async fn body(
         &self,
         payload: Payload,
         versions: &BTreeMap<String, files::Version>,
         key: &str,
     ) -> Result<(String, Vec<u8>)> {
-        let mut media = self.mapping.media_type.clone().ok_or(Error::Invalid)?;
+        let media = self.media(&payload, key)?;
         let bytes = match payload {
             Payload::Json(data) => {
                 canonicalize_json(&data).map_err(|_noncanonical_json_payload| Error::Invalid)?
@@ -224,11 +348,9 @@ impl Direct {
             Payload::Text(s) => s.into_bytes(),
             Payload::File(name) => self.files.download(versions, &name, &media).await?.to_vec(),
             Payload::Multipart(parts) => {
-                // Keep bytes stable on retry. Collisions invalidate the part.
-                let boundary = format!("flow-{}", &sha256_uri(key.as_bytes())[7..]);
-                media.push_str(&format!("; boundary={boundary}"));
+                // Collisions invalidate the part.
+                let boundary = boundary(key);
                 let mut out = Vec::new();
-                let limit = self.limits.request;
                 for (name, mime, source) in parts {
                     let bytes = match source {
                         PartValue::Text(v) => Zeroizing::new(v.into_bytes()),
@@ -240,11 +362,11 @@ impl Direct {
                     {
                         return Err(Error::Invalid);
                     }
-                    push(&mut out,format!("--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"\r\nContent-Type: {mime}\r\n\r\n").as_bytes(),limit)?;
-                    push(&mut out, &bytes, limit)?;
-                    push(&mut out, b"\r\n", limit)?;
+                    out.extend_from_slice(part_head(&boundary, &name, &mime).as_bytes());
+                    out.extend_from_slice(&bytes);
+                    out.extend_from_slice(b"\r\n");
                 }
-                push(&mut out, format!("--{boundary}--\r\n").as_bytes(), limit)?;
+                out.extend_from_slice(closing(&boundary).as_bytes());
                 out
             }
         };
@@ -301,38 +423,23 @@ impl Direct {
         key: &str,
         mode: Mode,
         left: &AtomicBool,
-    ) -> Result<Response> {
+    ) -> Result<Exchange> {
         self.config.take_slot(self.limits.per_minute)?;
-        // Authorize file release before touching Documents. Fetch the live
-        // credential for the recipient again immediately before dispatch.
-        if mode == Mode::Dispatch && !command.versions.is_empty() {
-            self.bearer().await?;
-        }
+        let limit = self.limits.request as u64;
         let mut headers = HeaderMap::new();
         let (method, mut url, mut body) = match mode {
             Mode::Dispatch => {
-                let Rendered {
-                    method,
-                    headers: values,
-                    body,
-                    ..
-                } = command.rendered;
-                for (name, value) in values {
-                    let mut value = HeaderValue::from_str(&value)
-                        .map_err(|_invalid_header_value| Error::Invalid)?;
-                    value.set_sensitive(true);
-                    headers.append(
-                        HeaderName::from_bytes(name.as_bytes())
-                            .map_err(|_invalid_header_name| Error::Invalid)?,
-                        value,
-                    );
+                headers = self.headers(&command)?;
+                let Rendered { method, body, .. } = command.rendered;
+                if let Some(payload) = &body {
+                    if body_size(payload, &command.versions, key)? > limit {
+                        return Ok(Exchange::RequestOverLimit);
+                    }
                 }
-                if self.config.protocol.is_some() {
-                    headers.insert(
-                        "x-flow-request-digest",
-                        HeaderValue::from_str(&command.digest)
-                            .map_err(|_invalid_digest_header| Error::Invalid)?,
-                    );
+                // Authorize file release before touching Documents. Fetch the live
+                // credential for the recipient again immediately before dispatch.
+                if !command.versions.is_empty() {
+                    self.bearer().await?;
                 }
                 let body = match body {
                     Some(p) => Some(self.body(p, &command.versions, key).await?),
@@ -363,10 +470,7 @@ impl Direct {
             Mode::ResumeUpload => return Err(Error::Invalid),
         };
         if let Some((media, _)) = &body {
-            headers.insert(
-                header::CONTENT_TYPE,
-                HeaderValue::from_str(media).map_err(|_invalid_content_type| Error::Invalid)?,
-            );
+            headers.insert(header::CONTENT_TYPE, content_type(media)?);
         }
         let verb = reqwest::Method::from_bytes(method.as_bytes())
             .map_err(|_invalid_http_method| Error::Invalid)?;
@@ -383,25 +487,17 @@ impl Direct {
                 .map(|(k, v)| k.as_str().len() + v.as_bytes().len() + 4)
                 .sum::<usize>();
             let bytes = body.take().map(|(_, b)| b);
-            let length = bytes.as_ref().map_or(0, Vec::len);
-            let target = &url[url::Position::BeforePath..];
-            let overhead = method.len()
-                + target.len()
-                + url[url::Position::BeforeHost..url::Position::AfterPort].len()
-                + 32
-                + if bytes.is_some() {
-                    20 + length.to_string().len()
-                } else {
-                    0
-                };
+            let length = bytes.as_ref().map(|b| b.len() as u64);
             if headers.len() > destination::MAX_DESTINATION_REQUEST_HEADERS
                 || size > destination::MAX_DESTINATION_REQUEST_HEADER_BYTES
                 || headers
                     .values()
                     .any(|v| v.as_bytes().len() > destination::MAX_DESTINATION_HEADER_VALUE_BYTES)
-                || overhead + size + length > self.limits.request
             {
                 return Err(Error::Invalid);
+            }
+            if request_size(&method, &url, &headers, length) > limit {
+                return Ok(Exchange::RequestOverLimit);
             }
             let mut request = client
                 .request(verb.clone(), url.clone())
@@ -464,17 +560,16 @@ impl Direct {
                 _ => return Err(Error::Invalid),
             }
             let headers = headers_received.clone();
-            let body = http::read_bounded(response, self.limits.response as u64)
-                .await
-                .map_err(|e| match e {
-                    http::BoundedReadError::Transport(_) => Error::Unavailable,
-                    _ => Error::Invalid,
-                })?;
-            return Ok(Response {
+            let body = match http::read_bounded(response, self.limits.response as u64).await {
+                Ok(body) => body,
+                Err(http::BoundedReadError::Transport(_)) => return Err(Error::Unavailable),
+                Err(_over_the_limit) => return Ok(Exchange::AnswerOverLimit),
+            };
+            return Ok(Exchange::Answered(Response {
                 status,
                 headers,
                 body: Zeroizing::new(body),
-            });
+            }));
         }
         Err(Error::Invalid)
     }

@@ -70,6 +70,19 @@ roles:
         fs::write(self.root.join(name), bytes).unwrap();
     }
 
+    pub(super) fn path(&self, name: &str) -> PathBuf {
+        self.root.join(name)
+    }
+
+    /// The runtime file of a further process. Each has a journal of its own.
+    pub(super) fn runtime(&self, name: &str) -> PathBuf {
+        let mut config: Value = serde_json::from_slice(&fs::read(&self.runtime).unwrap()).unwrap();
+        config["auditFile"] = json!(self.path(&format!("journal-{name}")));
+        let path = self.path(&format!("runtime-{name}.yaml"));
+        fs::write(&path, config.to_string()).unwrap();
+        path
+    }
+
     /// Load, but do not bind, one installation of the package.
     pub(super) fn load(&self, name: &str, mut provider: Value) -> Result<(Site, Runtime)> {
         let (alias, contract) = self.project.plan.contracts.iter().next().unwrap();
@@ -249,6 +262,13 @@ pub(super) async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
     status: u16,
     body: String,
 ) -> String {
+    let head = receive(&mut socket).await;
+    sleep(delay).await;
+    respond(socket, status, &body).await;
+    head.split(' ').next().unwrap().to_owned()
+}
+
+pub(super) async fn receive<S: AsyncRead + Unpin>(socket: &mut S) -> String {
     let mut head = Vec::new();
     while !head.ends_with(b"\r\n\r\n") {
         assert!(head.len() < 32768);
@@ -261,13 +281,15 @@ pub(super) async fn serve<S: AsyncRead + AsyncWrite + Unpin>(
         .find(|(name, _)| name.eq_ignore_ascii_case("content-length"))
         .map_or(0, |(_, value)| value.trim().parse().unwrap());
     socket.read_exact(&mut vec![0; size]).await.unwrap();
-    sleep(delay).await;
+    head
+}
+
+pub(super) async fn respond<S: AsyncWrite + Unpin>(mut socket: S, status: u16, body: &str) {
     let reply = format!("HTTP/1.1 {status} Result\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}", body.len());
     // A caller past its own time limit has already closed the connection.
     if socket.write_all(reply.as_bytes()).await.is_ok() {
         let _closed = socket.shutdown().await;
     }
-    head.split(' ').next().unwrap().to_owned()
 }
 
 pub(super) async fn exchange(

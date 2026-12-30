@@ -786,7 +786,13 @@ impl Owner for Dispatch {
                         return Observation::Invalid;
                     }
                 }
-                self.within(request, 1, owner.observe(&selected, mode, accepted))
+                let observed = owner.observe(&selected, mode, accepted);
+                // A direct call already ends at the active limit, and only it
+                // knows whether the request has left this host.
+                if self.site.grant(&request.operation).is_ok_and(Grant::direct) {
+                    return observed.await;
+                }
+                self.within(request, 1, observed)
                     .await
                     .unwrap_or_else(crate::failed_attempt)
             }

@@ -436,7 +436,12 @@ impl FixedRead {
             .await
             .map_err(|e| match e {
                 http::BoundedReadError::Transport(_) => Error::Unavailable,
-                _ => Error::Invalid,
+                _ => {
+                    let limit = self.install.maximum_response_bytes;
+                    over_limit(&request.operation, "maximumResponseBytes", limit);
+                    // The package approves no size of its own for this read.
+                    Error::Unavailable
+                }
             })?;
         project(rule, mime.as_deref(), &bytes, &mut output)?;
         self.mapping
@@ -472,6 +477,18 @@ impl registry_flow::Owner for FixedRead {
         }
         self.observe(request).await
     }
+}
+
+/// The log names the installed provider alias, operation and limit. It repeats
+/// neither an address nor any content.
+fn over_limit(operation: &str, limit: &'static str, bytes: usize) {
+    tracing::warn!(
+        operation,
+        limit,
+        bytes,
+        "a request or an answer is larger than the size limit in force; the lower limit of \
+         the installation and the approved package applies"
+    );
 }
 
 fn parameter(param: &Parameter, values: &Value) -> Result<Option<String>> {

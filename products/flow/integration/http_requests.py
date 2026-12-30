@@ -324,14 +324,14 @@ def completed(host, ledger, plan, admission, name, values, outcome, attempts):
     return key, final["receipt"]
 
 
-def held(host, admission, *, lost=False, settled=False):
+def held(host, admission, *, lost=False, settled=False, reason="invalid-evidence"):
     def poll():
         status = host.status(admission)
         assert not status["receipt"] and not status["outcome"] and "output" not in status
         assert status["state"] not in ("failed", "cancelled", "completed")
         if status["state"] != "blocked":
             return None
-        reasons = ("unknown", "recovery-expired") if lost else ("invalid-evidence",)
+        reasons = ("unknown", "recovery-expired") if lost else (reason,)
         assert status["reason"] in reasons, status["reason"]
         assert status["nextAction"] == "operator-reconcile"
         assert status["occurrences"]["byDisposition"] == {}
@@ -490,14 +490,21 @@ def search(args, root, stack, partner, origin):
             outcome = "listed" if replies[-1] == 200 else "unavailable"
             key, _ = completed(host, ledger, plan, admission, "search", values, outcome, len(replies))
             expected.extend((key, origin, "SEARCH", item, code) for code in replies)
-        for item in ("oversize", "missing", "mislabeled", "x" * 1025):
+        for item in ("oversize", "missing", "mislabeled"):
             values = dict(item=item)
             admission = admit(host, "search", item[:12], values)
             held(host, admission)
             key, _, disposition, output, evidence = effect(ledger, plan, admission, "search", values, 1)
             assert (disposition, output, evidence) == (None, None, None)
-            if len(item) <= 1024:
-                expected.append((key, origin, "SEARCH", item, 200))
+            expected.append((key, origin, "SEARCH", item, 200))
+        # A request over the approved limit is refused before it is handed over.
+        admission = admit(host, "search", "x" * 12, dict(item="x" * 1025))
+        held(host, admission, reason="binding-invalid")
+        row, = ledger.execute("""
+            SELECT attempts, first_handed_at IS NULL, disposition
+            FROM registry_flow.flow_effects WHERE run_id=%s
+        """, (admission["run"],)).fetchall()
+        assert row == (0, True, None)
     assert len({row[0] for row in expected}) == 6
     assert Partner(partner.path).calls() == prior + expected and not partner.rejected
     print("Read sends", len(expected), "exhausted reads 1, invalid replies 3, oversized request sends 0", flush=True)

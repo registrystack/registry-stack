@@ -40,6 +40,12 @@ pub(super) struct Version {
     proof: String,
 }
 
+impl Version {
+    pub(super) fn size(&self) -> u64 {
+        self.length
+    }
+}
+
 pub(super) struct Files(BTreeMap<String, Reader>);
 
 impl Files {
@@ -115,7 +121,6 @@ impl Files {
         current: &Occurrence,
     ) -> Result<BTreeMap<String, Version>> {
         let mut versions = BTreeMap::new();
-        let mut remaining = owner.limits.request as u64;
         for (name, reader) in &self.0 {
             let role = reader.grant.role.as_str();
             let step = &reader.step;
@@ -183,11 +188,9 @@ impl Files {
                 || file.media_type != reader.grant.media_type
                 || r.call["values"][name] != file.version
                 || file.length == 0
-                || file.length > remaining
             {
                 return Err(Error::Denied);
             }
-            remaining -= file.length;
             versions.insert(name.clone(), file);
         }
         Ok(versions)

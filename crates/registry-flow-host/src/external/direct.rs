@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! A direct operation is scoped to one installed variant. Only the worker
 //! decides when to dispatch, look up an uncertain effect, or settle a key.
+use super::over_limit;
 type Context<'a> = crate::binding::Context<'a, Option<Url>, Option<Arc<dyn TokenProvider>>>;
 use registry_flow::{
     Acceptance, Binding, Error, Invocation, Kind, Mode, Observation, Owner, Result,
@@ -32,6 +33,7 @@ mod transport;
 use files::{FileGrant, Files};
 pub(crate) use policy::Config;
 use policy::{Authentication, Limits, Network};
+use transport::Exchange;
 
 fn digest(value: &impl Serialize) -> Result<String> {
     canonicalize_json(&serde_json::to_value(value)?)
@@ -41,6 +43,12 @@ fn digest(value: &impl Serialize) -> Result<String> {
 
 fn require(condition: bool) -> Result<()> {
     condition.then_some(()).ok_or(Error::Incompatible)
+}
+
+/// The operator can raise only the limit of the installation. An equal limit of
+/// the approved package stays in force, and what exceeds it breaks the contract.
+fn raisable(approved: Option<BoundedU32<1, 1048576>>, in_force: usize) -> bool {
+    approved.is_none_or(|limit| limit.get() as usize > in_force)
 }
 
 struct Direct {
@@ -305,8 +313,30 @@ impl Direct {
             accepted,
         };
         proof.check_prior(self)?;
-        let response = self.exchange(command, &r.operation_key, mode, left).await?;
-        proof.observe(self, response)
+        let approved = self.mapping.limits.as_ref();
+        match self.exchange(command, &r.operation_key, mode, left).await? {
+            Exchange::Answered(response) => proof.observe(self, response),
+            Exchange::RequestOverLimit => {
+                let limit = self.limits.request;
+                over_limit(&self.operation, "maximumRequestBytes", limit);
+                require(
+                    mode != Mode::Dispatch
+                        || raisable(approved.and_then(|l| l.maximum_request_bytes), limit),
+                )?;
+                // `left` tells whether an earlier hop reached the partner. For
+                // a lookup or a close the write itself may have arrived.
+                Err(Error::Unavailable)
+            }
+            Exchange::AnswerOverLimit => {
+                let limit = self.limits.response;
+                over_limit(&self.operation, "maximumResponseBytes", limit);
+                require(
+                    self.mapping.effect == Effect::Write
+                        || raisable(approved.and_then(|l| l.maximum_response_bytes), limit),
+                )?;
+                Ok(Observation::Unknown)
+            }
+        }
     }
 }
 
@@ -327,7 +357,9 @@ impl Owner for Direct {
     }
 
     async fn prepare(&self, r: &Invocation) -> Result<Option<Value>> {
-        Ok(Some(self.command(r)?.prepared()))
+        let command = self.command(r)?;
+        self.check_approved_size(&command, &r.operation_key)?;
+        Ok(Some(command.prepared()))
     }
 
     async fn observe(

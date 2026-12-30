@@ -56,13 +56,18 @@ partner_tests=(
 	bootstrap::carry::connections::carried_and_new_requests_share_the_active_request_limit
 	bootstrap::carry::direct_http::an_acceptance_from_a_partner_slightly_ahead_is_kept_and_polled
 	bootstrap::carry::direct_http::an_acceptance_from_a_partner_too_far_ahead_is_unclear_until_a_lookup_confirms_it
+	bootstrap::carry::size_limits::a_read_answer_over_the_limit_is_unclear_unless_the_package_set_the_limit
+	external::tests::network::a_credential_that_exceeds_the_approved_request_size_is_not_sent
 )
+export FLOW_TEST_EXTERNAL_IP="$address" FLOW_TEST_EXTERNAL_TLS="$partner"
 for test_path in "${partner_tests[@]}"; do
-	FLOW_TEST_EXTERNAL_IP="$address" FLOW_TEST_EXTERNAL_TLS="$partner" \
-		cargo test --locked --manifest-path crates/registry-flow/Cargo.toml \
+	cargo test --locked --manifest-path crates/registry-flow/Cargo.toml \
 		-p registry-flow-host --features schema --lib "$test_path" -- --ignored --exact |
 		awk '{print} /^test result: ok\. 1 passed;/ {passed=1} END {exit !passed}'
 done
+run_case size_limits bootstrap::carry::size_limits::a_sent_write_goes_on_once_a_lowered_size_limit_is_raised_again
+run_case manual_write bootstrap::carry::size_limits::a_manual_write_with_an_answer_over_the_limit_waits_for_a_person
+run_case approved_limit bootstrap::carry::size_limits::a_request_over_the_approved_limit_is_never_handed_over_and_can_be_cancelled
 
 # Production uses two ordinary logins. A superuser fixture would hide missing
 # grants and would not exercise the refusal to serve with migration authority.
