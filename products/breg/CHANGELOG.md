@@ -145,9 +145,8 @@
   `completion.recipientBinding`. Before, only `breg` refused them, and it did
   not name the first two. It now names the member too.
 - BREAKING: `bregctl check` refuses more settings that nothing reads or that can
-  never work. Run `bregctl check PROJECT` of the new release and correct what it
-  reports. The active package of an earlier release stays valid as the starting
-  point of the migration.
+  never work. If you bring a project file along, run `bregctl check PROJECT` and
+  correct what it reports. A package that is already sealed is read as before.
 
   - `breg.title-field.unused`: `titleField` on the project, a dataset, a review
     authority, a stored or derived field, or an input of an Action or of an
