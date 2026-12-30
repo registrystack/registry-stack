@@ -20,6 +20,7 @@ use registry_platform_yaml::{
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
+    borrow::Cow,
     collections::{BTreeMap, BTreeSet},
     fs,
     io::Write as _,
@@ -72,15 +73,34 @@ pub(crate) struct ProviderRefreshData {
 #[derive(Debug)]
 pub(crate) enum ProviderRefreshFailure {
     ActionNotReviewed,
-    ActionDiffers { path: String },
-    SourceDiffers { path: String },
-    InlineDisplaySchema { path: String },
-    SharedExport { path: String },
+    ActionDiffers {
+        path: String,
+    },
+    SourceDiffers {
+        path: String,
+    },
+    InlineDisplaySchema {
+        path: String,
+    },
+    SharedExport {
+        path: String,
+    },
+    SharedSchema {
+        path: String,
+        refreshed: String,
+        other: String,
+        file: String,
+    },
 }
 
 impl ProviderRefreshFailure {
-    pub(crate) fn diagnostic(&self) -> (&'static str, &str, &'static str, &'static str) {
-        match self {
+    pub(crate) fn diagnostic(&self) -> (&'static str, &str, Cow<'static, str>, &'static str) {
+        let (code, path, message, action): (_, &str, &'static str, _) = match self {
+            Self::SharedSchema { path, refreshed, other, file } => return (
+                "casework.provider-refresh.shared-schema", path,
+                format!("policies {refreshed} and {other} both show the schema file {file}, and the refresh covers only {refreshed}").into(),
+                "Copy the schema to a file of its own for the policy that keeps it, name that file in its displaySchema, then run provider refresh again.",
+            ),
             Self::ActionNotReviewed => (
                 "casework.provider-refresh.action-not-reviewed", "--action-id",
                 "the BReg project has no Proposal-mode Action with this ID that shows reviewers a context",
@@ -106,13 +126,14 @@ impl ProviderRefreshFailure {
                 "another provider retains the same export file and its policies pin a different contract",
                 "Give each provider its own description file, then run provider refresh again.",
             ),
-        }
+        };
+        (code, path, message.into(), action)
     }
 }
 
 impl std::fmt::Display for ProviderRefreshFailure {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str(self.diagnostic().2)
+        formatter.write_str(&self.diagnostic().2)
     }
 }
 
@@ -174,7 +195,7 @@ pub(super) fn refresh(
         .collect::<Vec<_>>();
     let mut expected = decoded.document.to_json_value();
     let mut pins = Vec::new();
-    let mut stale_schemas = BTreeSet::new();
+    let mut stale_schemas = BTreeMap::new();
     for review in &bound {
         let review_at = format!("/reviewPolicies/{}", escape_pointer_segment(&review.id));
         if review.display_schema["x-registry-review-context"]["actionId"]
@@ -211,7 +232,30 @@ pub(super) fn refresh(
             .ok_or_else(|| ProviderRefreshFailure::InlineDisplaySchema {
                 path: format!("{review_at}/displaySchema"),
             })?;
-        stale_schemas.insert(reference.to_owned());
+        stale_schemas.insert(reference.to_owned(), &review.id);
+    }
+    // A policy outside this refresh keeps what it shows. Its own pins would
+    // refuse another schema, but a policy with submitted context has none.
+    for review in &decoded.value.review_policies {
+        if bound.iter().any(|refreshed| refreshed.id == review.id) {
+            continue;
+        }
+        let shown_at = format!(
+            "/reviewPolicies/{}/displaySchema",
+            escape_pointer_segment(&review.id)
+        );
+        let file = expected
+            .pointer(&format!("{shown_at}/$ref"))
+            .and_then(Value::as_str);
+        if let Some((file, refreshed)) = file.and_then(|file| stale_schemas.get_key_value(file)) {
+            return Err(ProviderRefreshFailure::SharedSchema {
+                path: shown_at,
+                refreshed: (*refreshed).clone(),
+                other: review.id.clone(),
+                file: file.clone(),
+            }
+            .into());
+        }
     }
 
     let mut replacements = BTreeMap::new();
@@ -226,7 +270,7 @@ pub(super) fn refresh(
     }
     let mut schemas = BTreeMap::new();
     for reference in CaseworkProject::schema_references(&policy_name, &original)? {
-        let bytes = if stale_schemas.contains(&reference) {
+        let bytes = if stale_schemas.contains_key(&reference) {
             let bytes = export.schema_bytes.clone().into_bytes();
             replacements.insert(reference.clone(), bytes.clone());
             bytes
