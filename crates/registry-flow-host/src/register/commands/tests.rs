@@ -104,11 +104,11 @@ async fn a_refused_token_denies_a_proposal_command_at_once() {
         producer: None,
     };
     for status in [400, 401, 403] {
-        let refused = commands(TokenError::Protocol { status }).caller().await;
+        let refused = commands(TokenError::Protocol { status }).preflight().await;
         assert_eq!(refused.err(), Some(Error::Denied));
     }
     for status in [429, 502, 503, 504] {
-        let absent = commands(TokenError::Protocol { status }).caller().await;
+        let absent = commands(TokenError::Protocol { status }).preflight().await;
         assert_eq!(absent.err(), Some(Error::Unavailable));
     }
 }
@@ -550,4 +550,93 @@ fn an_older_submission_does_not_keep_a_recovery_action_for_the_new_draft() {
         None,
     );
     assert_eq!(result.ok(), Some(Resolution::Done("superseded", None)));
+}
+
+fn start(account: Arc<crate::caller::tokens::Account>) -> Commands {
+    Commands {
+        config: serde_json::from_value(json!({
+            "source":"ledger","registryRevision":ContentDigest::for_bytes(b"register"),
+            "action":"amend","definitionRevision":ContentDigest::for_bytes(b"definition"),
+            "version":"1","operation":"start","maximumBytes":65536
+        }))
+        .unwrap(),
+        process: "filing".into(),
+        step: "start".into(),
+        operation: "ledger.start".into(),
+        export: serde_json::from_value(json!({
+            "activity":"proposal-operation","recipient":"ledger","purpose":"filing",
+            "settings":{"action":"amend","version":"1"},"inputs":{"name":{"type":"reference"}},
+            "outputs":{},"origins":{},"proposal":{"command":"start","inputs":{"name":"name"}},
+            "recovery":{"method":"lookup","protection":"business-key","settlement":"by-key",
+                "maximumAttempts":1,"retryDelaySeconds":5,"windowSeconds":3600,
+                "evidenceSeconds":3600}
+        }))
+        .unwrap(),
+        binding: Binding {
+            destination: "ledger".into(),
+            audience: "ledger".into(),
+            role: "staff".into(),
+            kind: registry_flow::Kind::Other,
+            owner_expiry: false,
+            maximum_attempts: 1,
+            retry_delay_seconds: 5,
+            attempt_timeout_milliseconds: 3000,
+            recovery_seconds: 3600,
+            receipt_seconds: 3600,
+            business_uniqueness: true,
+        },
+        profile: "staff".into(),
+        client: BaseRegistryClient::new(BaseRegistryClientConfig::new(
+            "http://127.0.0.1:9".parse().unwrap(),
+            registry_platform_httputil::PeerPolicy::AcceptDevelopmentPeer,
+        ))
+        .unwrap(),
+        token: account,
+        producer: None,
+    }
+}
+
+// No register listens at the address of this installation, so an answer here
+// was given without asking it.
+#[tokio::test]
+async fn no_answer_of_another_account_counts_for_a_reserved_command() {
+    use crate::caller::tokens::{Account, FLOW, OTHER, RENEWED};
+    let account = Account::new(FLOW);
+    let owner = start(account.clone());
+    let mut request = Invocation {
+        run: Uuid::from_u128(1),
+        step: "start".into(),
+        operation: "ledger.start".into(),
+        operation_key: Uuid::from_u128(2).to_string(),
+        destination: "ledger".into(),
+        audience: "ledger".into(),
+        service_role: "staff".into(),
+        binding_revision: "1".into(),
+        call: json!({"action":"amend","version":"1","step":"start","operation":"ledger.start",
+            "values":{"name":"North"}}),
+        protected: json!({"process":"filing"}),
+        deadline_seconds: None,
+    };
+    let caller = Caller::current(&owner.token).await.unwrap();
+    request.protected["prepared"] = owner
+        .reserved(&request, "{}", caller.id().unwrap())
+        .unwrap();
+    for (token, other) in [
+        (OTHER, true),
+        ("opaque", true),
+        (FLOW, false),
+        (RENEWED, false),
+    ] {
+        account.replace(token);
+        // The attempt gives the reason, so the check before it does not refuse.
+        assert_eq!(owner.access(&request).await.is_ok(), other);
+        for mode in [Mode::Dispatch, Mode::Lookup, Mode::Close] {
+            let answer = owner.observe(&request, mode, None).await;
+            assert_eq!(matches!(answer, Observation::OtherAccount), other);
+        }
+    }
+    // Any other difference is no change of the account.
+    account.replace(OTHER);
+    request.call["values"]["name"] = json!("South");
+    assert!(matches!(owner.access(&request).await, Err(Error::Invalid)));
 }

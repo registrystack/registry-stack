@@ -380,7 +380,8 @@ async fn transition(owner: &Commands, mut req: Invocation) -> BRegProposal {
         };
         assert!(output == replay && evidence == proof);
     }
-    let authority = owner.authority().await.unwrap();
+    let caller = Caller::current(&owner.token).await.unwrap();
+    let authority = owner.authority(caller).await.unwrap();
     let result = authority
         .client
         .get_proposal(&authority.get, output["proposalId"].as_str().unwrap())
@@ -514,11 +515,10 @@ async fn verify_scope(
     held: Option<&Handle>,
     checked: &write::Reviewed,
 ) {
-    let mut auth = owner.authority().await.unwrap();
+    let caller = Caller::current(&owner.token).await.unwrap();
+    let mut auth = owner.authority(caller).await.unwrap();
     let mut request = req.clone();
-    request.protected["prepared"] = owner
-        .reserve(&request, held, auth.actor.as_ref().unwrap(), checked)
-        .unwrap();
+    request.protected["prepared"] = owner.reserve(&request, held, &auth, checked).unwrap();
     assert!(request.protected["prepared"] == req.protected["prepared"]);
     assert!(owner.reservation(&request, held, &auth).is_ok());
     let mut changed = request.clone();
