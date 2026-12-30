@@ -186,6 +186,7 @@ chmod +x "$4/rstack"
                         env={**os.environ, "CASE": case, "TMPDIR": directory},
                         capture_output=True,
                         text=True,
+                        check=False,
                     )
                     self.assertEqual(
                         expected, result.returncode, result.stdout + result.stderr
