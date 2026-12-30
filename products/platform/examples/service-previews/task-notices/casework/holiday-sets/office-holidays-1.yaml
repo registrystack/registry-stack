@@ -1,0 +1,6 @@
+# dev-journeys.yaml publishes this same list when the preview starts.
+apiVersion: id.registrystack.org/formats/casework/holiday-set/v1alpha1
+kind: CaseworkHolidaySet
+id: office-holidays
+revision: 1
+dates: []
