@@ -7160,6 +7160,39 @@ fn dev_check_binds_each_review_pair_to_an_identity_of_its_own() {
             .contains("also reads the review status of another paired Action"),
         "{report}"
     );
+
+    // BReg admits a caller to a profile by its scopes and its clients, so
+    // separate profiles that ask for the same scopes keep nothing apart.
+    let project = scratch.path().join("one-status-scope");
+    copy_tree(&pristine, &project);
+    let registry = project.join("registry/registry.yaml");
+    let profile = "/accessProfiles/label-review-status";
+    set_value(
+        &registry,
+        &format!("{profile}/requiredScopes"),
+        serde_json::json!(["registry:review-status"]),
+    );
+    let accepted = check(&project);
+    assert!(accepted.status.success(), "{accepted:?}");
+    set_value(
+        &registry,
+        &format!("{profile}/requesterClients"),
+        serde_json::Value::Null,
+    );
+    let refused = check(&project);
+    assert_eq!(refused.status.code(), Some(1), "{refused:?}");
+    let report: serde_json::Value = serde_json::from_slice(&refused.stdout).unwrap();
+    assert_eq!(
+        report["diagnostics"][0]["path"],
+        "/people/context-status/roles"
+    );
+    assert!(
+        report["diagnostics"][0]["message"]
+            .as_str()
+            .unwrap()
+            .contains("can also use the status profile of another paired Action"),
+        "{report}"
+    );
     assert!(!state.exists());
 }
 
