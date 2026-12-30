@@ -18,6 +18,7 @@ standards_referenced: []
 ## Scope and trust boundaries
 
 - **Cookies and server state**: the browser holds only a host-only, `HttpOnly`, `SameSite=Lax`, `Secure` cookie (non-`Secure` only in loopback HTTP previews). Session stores sessions and pending sign-ins in PostgreSQL. Both survive a restart. Same-origin page scripts can still make calls through the signed-in browser (`SESSION-RES-07`).
+- **Limit `me.claims` to the person attributes the browser needs.** Session accepts `sub` and refuses other [reserved claim names](../../reference/tokens-claims-and-headers/#reserved-claim-names) and the state hash `s_hash`.
 - **Gateway mediation**: on signed-in routes, Envoy queries Session's unauthenticated check listener (reachable only from Envoy), attaches the module's audience-bound bearer token, and strips cookies. Page upstreams receive neither cookies nor bearer tokens. An exact root page applies its check only to `/`. On Casework modules, checks refuse `Registry-Source-Profile` and strip `Registry-Source-Authorization` unless configured under `sourceReads`.
 - **Sign-in, renewal, and posture**: sign-in uses PKCE, state, nonce, single-use callbacks, and audience verification across every required module before opening a session. Access-token and renewed ID-token `sub` must match the signed-in person (mismatches end the session and revoke refresh tokens). Production refuses `registry_posture: development` tokens at sign-in and renewal. Development adds `Registry-Posture: development` on every listener.
 - **Cross-site protection**: module and function requests with `Sec-Fetch-Site: cross-site` or `same-site` (including sibling subdomains) are refused on every method. Writes require the exact page header and same-origin checks.
@@ -25,6 +26,7 @@ standards_referenced: []
 - **Call IDs and errors**: Session's own refusals pass through with status and `Retry-After` (unreachable checks return `session.unavailable`). External `Registry-Call-Id` appears only on signed-in page function answers/refusals and post-authentication machine function answers/refusals (`session.function-timeout`, capacity `session.rate-limited`), never on public routes, unknown paths, ordinary modules, or gateway refusals.
 
 {/* Evidence: products/platform/generated/session-runtime/session-runtime.schema.json;
+    crates/registry-session/src/config.rs who_am_i_claims_are_a_closed_list_without_token_claims;
     crates/registry-session/src/store.rs Store, PendingSignIn, Session;
     crates/registry-session/src/public.rs cookie;
     crates/registry-session/src/check.rs Checker, Decision, same_origin_page_call, decide_route, public_function_call,

@@ -281,13 +281,13 @@ constants:
   - source: crates/registry-platform-config/src/claims.rs
     constant: PROTOCOL_CLAIMS
     section: reserved-lists
-    purpose: Names that JWT, token exchange, JWT access tokens and OpenID Connect give a meaning of their own. No authority claim reads one; a principal claim may still name `sub`.
-    applies_to: BReg `authentication.authorityClaims`, the Evidence `authentication.oidc` authority claims, the fixed contextual and task-grant names, identity facts, `rstack dev` plans and the attributes of a first-party exchange assertion
+    purpose: Names that JWT, token exchange, JWT access tokens and OpenID Connect give a meaning of their own. A principal may use `sub`. Service profiles in Casework, Document Store and Notifications may also use `client_id`. Session `me.claims` and Evidence subject paths may use `sub`.
+    applies_to: BReg `authentication.authorityClaims`, Evidence `authentication.oidc` and subject `valueClaims`, Casework, Document Store and Notifications `principalClaim`, Casework `trustedInitiatorPrincipalClaim`, Session `me.claims`, the fixed contextual and task-grant names, identity facts, `rstack dev` plans and the attributes of a first-party exchange assertion
   - source: crates/registry-platform-config/src/claims.rs
     constant: ISSUER_OWNED_CLAIMS
     section: reserved-lists
-    purpose: Claims a Registry Stack issuer writes for itself. No authority claim reads one and no deployment projects one.
-    applies_to: BReg `authentication.authorityClaims`, the Evidence `authentication.oidc` authority claims, identity facts and `rstack dev` plans
+    purpose: Claims a Registry Stack issuer writes for itself. Evidence subject paths may start with `identity`.
+    applies_to: BReg `authentication.authorityClaims`, Evidence `authentication.oidc` and subject `valueClaims`, Casework, Document Store and Notifications `principalClaim`, Casework `trustedInitiatorPrincipalClaim`, Session `me.claims`, identity facts and `rstack dev` plans
   - source: crates/registry-platform-config/src/claims.rs
     constant: ISSUER_OWNED_CLAIM_PREFIX
     section: reserved-lists

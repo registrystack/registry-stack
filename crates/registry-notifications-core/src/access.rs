@@ -15,6 +15,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use registry_platform_config::claims;
 use registry_platform_yaml::{shape_union, ExternalId, Identified, Invalid, LocalId, UniqueList};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value};
@@ -152,6 +153,14 @@ impl Identified for AccessProfile {
 }
 
 impl AccessProfile {
+    pub(crate) fn reserved_principal_claim(&self) -> bool {
+        match self.principal_claim.as_str() {
+            "sub" => false,
+            "client_id" if self.actor_kind == Some(ActorKind::Service) => false,
+            name => claims::is_protocol_claim(name) || claims::is_issuer_owned_claim(name),
+        }
+    }
+
     /// Whether a sender profile names no sender profile or no template, so
     /// it could submit nothing.
     #[must_use]
@@ -307,6 +316,8 @@ pub enum AccessProfileError {
     DuplicateIdentifier(String),
     #[error("access profile `{0}` names no principal claim")]
     MissingPrincipalClaim(String),
+    #[error("access profile `{0}` uses a reserved principalClaim. Use sub or a dedicated principal claim. Only profiles with actorKind service may use client_id.")]
+    ReservedPrincipalClaim(String),
     #[error("access profile `{0}` names no requester client")]
     MissingRequesterClient(String),
     #[error("client `{client}` is a requester client of both `{first}` and `{second}`")]
@@ -477,6 +488,9 @@ fn check_profile(profile: &AccessProfile) -> Result<(), AccessProfileError> {
     }
     if profile.principal_claim.is_empty() {
         return Err(AccessProfileError::MissingPrincipalClaim(id()));
+    }
+    if profile.reserved_principal_claim() {
+        return Err(AccessProfileError::ReservedPrincipalClaim(id()));
     }
     if profile.requester_clients.is_empty() {
         return Err(AccessProfileError::MissingRequesterClient(id()));

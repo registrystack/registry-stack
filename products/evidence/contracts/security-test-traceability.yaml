@@ -592,6 +592,7 @@ entries:
     tests:
       - {file: crates/registry-evidence/src/config.rs, name: authority_claim_names_must_be_distinct_and_must_not_shadow_registered_claims}
       - {file: crates/registry-evidence/src/config.rs, name: protocol_and_issuer_owned_claims_are_refused_as_authority_at_load}
+      - {file: crates/registry-evidence/src/config.rs, name: reserved_claims_are_checked_only_at_the_root_of_value_claims}
   - id: sec-path-binding-unreachable-selector-set
     tests: [{file: crates/registry-evidence/tests/support/source_contracts_current.rs, name: current_authorized_route_inputs_refuse_unfillable_selector_sets}]
   - id: sec-path-selector-refused-before-source

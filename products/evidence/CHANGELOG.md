@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Before upgrading, check the first segment of each subject's `valueClaims`
+  paths. Rename any protocol or issuer-owned root at the issuer and in the
+  authority document, then validate the replacement authority. `sub` and
+  `identity` stay valid, as do paths such as `identity.person_id`.
+
 - BREAKING: For the opt-in [private operations profile](fixtures/private-operations/README.md),
   upgrade the embedding and client together. Send the approved fingerprint
   as `expectedGeneration` alongside the original request. Check `generation`

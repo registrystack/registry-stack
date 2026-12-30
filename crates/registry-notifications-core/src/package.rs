@@ -641,6 +641,12 @@ impl NotificationsProject {
         let mut clients = BTreeSet::new();
         for profile in &self.access_profiles {
             let at = |member: &str| format!("/accessProfiles/{}/{member}", profile.id);
+            if profile.reserved_principal_claim() {
+                findings.push(NotificationsFinding::new(
+                    FindingReason::ReservedPrincipalClaim,
+                    at("principalClaim"),
+                ));
+            }
             for (item, scope) in profile.required_scopes.iter().enumerate() {
                 if wildcard_spelled(scope) {
                     findings.push(NotificationsFinding::new(
@@ -952,6 +958,43 @@ pub(crate) mod tests {
         assert_eq!(checked.sender_profiles.len(), 2);
         assert_eq!(checked.providers.len(), 2);
         assert_eq!(checked.templates.len(), 2);
+    }
+
+    #[test]
+    fn reserved_claims_only_allow_client_id_for_an_explicit_service() {
+        for (actor, claim, allowed) in [
+            (None, "sub", true),
+            (Some("human"), "employee_id", true),
+            (Some("service"), "client_id", true),
+            (None, "client_id", false),
+            (Some("human"), "client_id", false),
+            (Some("agent"), "client_id", false),
+            (Some("service"), "azp", false),
+            (Some("human"), "registry_approver", false),
+            (None, "registry_grant_id", false),
+        ] {
+            let mut value = valid();
+            let profile = &mut value["accessProfiles"]["case-notices"];
+            profile["principalClaim"] = json!(claim);
+            if let Some(kind) = actor {
+                profile["actorKind"] = json!(kind);
+            }
+            let project = project(value);
+            assert_eq!(project.check().is_ok(), allowed, "{actor:?} {claim}");
+            assert_eq!(
+                AccessProfiles::new(project.access_profiles.clone()).is_ok(),
+                allowed
+            );
+            if !allowed {
+                let findings = project.findings();
+                assert_eq!(findings.len(), 1);
+                assert_eq!(
+                    findings[0].path,
+                    "/accessProfiles/case-notices/principalClaim"
+                );
+                assert!(findings[0].reason.suggested_action().contains("sub"));
+            }
+        }
     }
 
     #[test]

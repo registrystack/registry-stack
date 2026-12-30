@@ -20,6 +20,7 @@ chrono-tz.workspace = true
 jsonschema.workspace = true
 registry-platform-calendar.workspace = true
 registry-platform-canonical-json.workspace = true
+registry-platform-config.workspace = true
 registry-platform-yaml.workspace = true
 schemars = { workspace = true, optional = true, features = ["chrono04", "uuid1"] }
 serde.workspace = true

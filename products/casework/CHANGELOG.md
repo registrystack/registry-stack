@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Before upgrading, rename any protocol or issuer-owned claim used for
+  `principalClaim` or `trustedInitiatorPrincipalClaim`. Have the issuer send
+  a stable identifier for each person under a dedicated name, then update
+  all human profiles and the initiator pin together and rebuild the package.
+  `sub` stays valid. Only a requester named by `trustedProducers` may use
+  `client_id` for its own service identity.
+
 - BREAKING: Replace `type: scheduling` with `type: booking` in task grant
   bounds. Keep the previous template and grant records. Stop issuance, list
   outstanding grants and revoke them or wait for expiration. Author a new

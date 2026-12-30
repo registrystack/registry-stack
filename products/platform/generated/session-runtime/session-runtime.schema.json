@@ -136,7 +136,7 @@
     "ClaimName": {
       "maxLength": 64,
       "minLength": 1,
-      "pattern": "^(?!(?:iss|aud|exp|nbf|iat|jti|nonce|at_hash|c_hash|s_hash|azp|cnf|sid)$)[A-Za-z0-9_.:-]+$",
+      "pattern": "^(?!(?:iss|aud|exp|nbf|iat|jti|azp|client_id|scope|scp|cnf|act|may_act|nonce|at_hash|c_hash|sid|sub_jwk|authorization_details|registry_assertion_issuer|registry_posture|registry_approver|identity|s_hash)$|registry_grant_)[A-Za-z0-9_.:-]+$",
       "type": "string"
     },
     "ClusterName": {

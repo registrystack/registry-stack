@@ -7,6 +7,7 @@
 
 use std::{borrow::Cow, collections::BTreeMap};
 
+use registry_platform_config::claims;
 use registry_platform_config::session_scopes::{ProductTokenScopes, ScopeList};
 use registry_platform_yaml::{Digest, LocalId, Url};
 use schemars::generate::SchemaSettings;
@@ -16,7 +17,7 @@ use serde_json::{json, Value};
 use crate::config::{
     Authority, ClaimName, ClusterName, FilterName, GatewayAddress, HostName, ModuleAudience,
     ModuleProduct, ResourceUri, RewritePrefix, RuntimeConfig, SourceProfile, RUNTIME_API_VERSION,
-    RUNTIME_KIND,
+    RUNTIME_KIND, STATE_HASH_CLAIM,
 };
 use crate::gateway::{ROUTE_INVENTORY_API_VERSION, ROUTE_INVENTORY_KIND};
 
@@ -494,11 +495,21 @@ macro_rules! text_schema {
     };
 }
 
-text_schema!(
-    ClaimName,
-    64,
-    "^(?!(?:iss|aud|exp|nbf|iat|jti|nonce|at_hash|c_hash|s_hash|azp|cnf|sid)$)[A-Za-z0-9_.:-]+$"
-);
+fn claim_name_pattern() -> String {
+    let reserved = claims::PROTOCOL_CLAIMS
+        .into_iter()
+        .chain(claims::ISSUER_OWNED_CLAIMS)
+        .chain([STATE_HASH_CLAIM])
+        .filter(|name| *name != "sub")
+        .collect::<Vec<_>>()
+        .join("|");
+    format!(
+        "^(?!(?:{reserved})$|{})[A-Za-z0-9_.:-]+$",
+        claims::ISSUER_OWNED_CLAIM_PREFIX
+    )
+}
+
+text_schema!(ClaimName, 64, claim_name_pattern());
 text_schema!(HostName, 253, "^[A-Za-z0-9._-]+$");
 text_schema!(Authority, 260, "^[a-z0-9._:\\[\\]-]+$");
 text_schema!(ClusterName, 128, "^[A-Za-z0-9._:-]+$");
@@ -746,6 +757,23 @@ mod tests {
         assert!(reader_accepts(&text));
         assert!(validator().is_valid(&as_json(&text)));
         assert!(validator().is_valid(&as_json(&document())));
+    }
+
+    #[test]
+    fn reserved_claims_are_judged_alike_by_schema_and_reader() {
+        let schema = validator();
+        for (claim, allowed) in [
+            ("sub", true),
+            ("name", true),
+            ("scope", false),
+            ("registry_approver", false),
+            ("registry_grant_id", false),
+            ("s_hash", false),
+        ] {
+            let text = format!("{}me:\n  claims: [{claim}]\n", document());
+            assert_eq!(schema.is_valid(&as_json(&text)), allowed, "{claim}");
+            assert_eq!(reader_accepts(&text), allowed, "{claim}");
+        }
     }
 
     #[test]

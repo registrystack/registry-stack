@@ -272,12 +272,14 @@ Secret files follow [Secret files](../hardening-checklist/#secret-files) (use `m
 8. **Use HTTPS issuers with explicit `allowedClients`** (production refuses `allowInsecureHttp: true` and `allowedClients: unrestricted`, `CASEWORK-RES-08`).
 9. **Add compromised or retiring `kid` values to `revokedKeyIds`, restart all instances, and revoke at the issuer** and other relying parties (`CASEWORK-RES-09`).
 10. **Standardise human `principalClaim` across all human profiles and pin `trustedInitiatorPrincipalClaim`** beside `trustedInitiatorIssuer`, and let officers sign in at that same address (`CASEWORK-SEC-16`, required on successor packages over sealed v0.52 packages). `check`, `plan`, `apply`, `doctor` and the start warn where the two differ.
+    Use `sub` or a dedicated identifier for each person. Casework refuses other [reserved claim names](../../reference/tokens-claims-and-headers/#reserved-claim-names) for people, including initiators. Only a trusted producer's own requester profile can use `client_id`.
 11. **Verify the migration credential owns the activation ledger** before unattended `caseworkctl apply` (`plan` reads only the runtime role).
 12. **Set `audit.retentionDays` (1 to 36500) when audit writes to a file.** Casework does not start without it. Ship sealed files off-host before that period ends.
 13. **Run a content verifier for files of results, and give Casework's Document Store client to nothing else** (`CASEWORK-RES-12`).
 14. **After a restore, start without sending and check what already left.** On an ordinary start, results delivered after the backup go out again with the same `webhook-id`, waiting file deletions run, and passed deadlines take effect. A start without sending does none of these, and people can still work on tasks, except on decisions that need a newly uploaded file while the Document Store is started this way too. Deadlines keep running: the next ordinary start moves tasks whose clock passed and expires open questions, and never delivers a result past its retention. Keep public traffic closed until lost revocations, cancellations and access changes are repeated: a start without sending does not undo restored access. `casework_sending_held` is `1` and the log warns what waits, but the audit journal does not record it. To start this way, use [`registry-compact --restore-hold casework`](../../operate/one-process/#start-after-a-restore). The product's own server has no such option, so without `registry-compact` keep the service stopped.
 
-{/* Evidence: crates/registry-casework/src/runtime.rs, without_sending;
+{/* Evidence: crates/registry-casework-core/tests/principal_claims.rs reserved_claims_cannot_name_people_or_producers;
+    crates/registry-casework/src/runtime.rs, without_sending;
     crates/registry-casework/tests/review_files_postgres.rs,
     a_start_without_sending_keeps_results_files_and_clocks_until_an_ordinary_start;
     crates/registry-casework/src/store.rs, UnsupportedPostgres, RetiredSchema;
