@@ -119,7 +119,8 @@ You can also try [BReg and Evidence](products/breg/evidence/README.md) or
 [BReg and Casework review](products/casework/examples/canonical-review/README.md).
 
 [Registry Flow](products/flow/README.md) runs procedures for one office.
-For a release that lists the `flow` component, use `rstack install flow`.
+From v0.63.0, `rstack install flow` installs the preview checker and both hosts on Linux amd64, Linux arm64 and macOS arm64.
+There is no migration from Coordinator. Keep existing cases on their original installation.
 For earlier releases, use the [source instructions](products/flow/README.md#check-a-project-offline).
 
 ### Publication and Discovery
@@ -132,6 +133,9 @@ Use either component on its own.
 Finding a provider grants no access to its records.
 
 ### Install a released build
+
+The v0.63.0 candidate requires a fresh installation. There is no supported upgrade from v0.62.
+For Linux amd64 containers, [verify both shared images](release/SERVICE-RUNTIME.md) and run one server per container with its own secrets and network rules.
 
 For a server, [check the release](https://docs.registrystack.org/dev/operate/advanced/check-a-release/) first
 and install it with `rstack`. From v0.63.0, `rstack` then checks who published each later release.

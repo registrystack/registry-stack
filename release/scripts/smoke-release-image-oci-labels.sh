@@ -8,8 +8,8 @@ image_builder="${script_dir}/build-release-image.sh"
 layout_comparator="${script_dir}/compare-release-image-layouts.py"
 images=(evidence evidence-oid4vci evidence-oid4vp discovery registry-document-generation breg breg-mcp breg-review casework booking notifications adapter documents registry-session registry-service-runtime registry-service-tools registry-compact)
 # The stateful product images carry their operator tool beside the runtime.
-# The shared images also need Flow commands, which have no separate image.
-extra_binaries=(evidencectl bregctl caseworkctl bookingctl notificationsctl adapterctl documentsctl flow flow-host flow-runtime)
+# The shared images also need commands without a separate image recipe.
+extra_binaries=(discoveryctl evidencectl bregctl caseworkctl bookingctl notificationsctl adapterctl documentsctl flow flow-host flow-runtime registry-mcp confirmation)
 sample_dockerfile="${repo_root}/release/docker/Dockerfile.evidence"
 
 source_label="https://github.com/registrystack/registry-stack"
@@ -107,7 +107,7 @@ for recipe in registry-service-runtime-standard "${images[@]}"; do
   image="${recipe%-standard}"
   version="${version_label}"
   if [[ "${recipe}" == registry-service-runtime-standard || "${recipe}" == registry-service-tools ]]; then
-    version="0.64.0"
+    version="0.63.0"
   fi
   first_layout="${tmp_root}/correct-${recipe}-first"
   second_layout="${tmp_root}/correct-${recipe}-second"

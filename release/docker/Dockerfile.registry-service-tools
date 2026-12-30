@@ -51,5 +51,7 @@ COPY --chmod=0755 dist/image-bin/evidence /usr/local/bin/evidence
 COPY --chmod=0755 dist/image-bin/flow /usr/local/bin/flow
 COPY --chmod=0755 dist/image-bin/flow-host /usr/local/bin/flow-host
 COPY --chmod=0755 dist/image-bin/flow-runtime /usr/local/bin/flow-runtime
+COPY --chmod=0755 dist/image-bin/discoveryctl /usr/local/bin/discoveryctl
+COPY --chmod=0755 dist/image-bin/registry-document-generation /usr/local/bin/registry-document-generation
 
 ENTRYPOINT ["/usr/local/bin/registry-service-tools"]

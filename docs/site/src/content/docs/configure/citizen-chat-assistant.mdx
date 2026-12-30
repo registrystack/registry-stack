@@ -264,9 +264,21 @@ discovery works in production only if the discovered `authorization_endpoint` is
 
 ## Run, proxy, and operate
 
-Install both with `rstack install breg`. Check offline (exit 0 ok, 1 refusal, 2 usage, 3 unreadable,
-`--format json`, `--deny-warnings`, `--environment`), then serve.
-In a container, bind `0.0.0.0` with `networkExposure: container-private`.
+From v0.63.0, run the experimental gateway and review page in separate containers using the [verified `registry-service-runtime` digest](../../operate/#choose-a-serving-image).
+To run them on the host, install both with `rstack install breg`.
+Give each container its own secrets and network rules.
+For a private container network behind a TLS proxy, set `listener.tlsTermination: operator-controlled-upstream` and use `networkExposure: container-private` for a wildcard bind.
+Mount each runtime file and its secret directory read-only.
+Give each process a separate writable volume owned by UID 65532 with mode `0700`, set its working directory to that mount and create the private `audit` subdirectory used above.
+
+| Process | Read-only secret directory | Writable mount and working directory |
+| --- | --- | --- |
+| Gateway | `/run/secrets/registry-mcp` | `/var/lib/registry-mcp` |
+| Review page | `/run/secrets/confirmation` | `/var/lib/confirmation` |
+
+Pass the following commands as arguments after the image reference, or run them directly with the native binaries.
+Check each configuration before serving. Exit 0 means success, 1 refusal, 2 incorrect usage and 3 an unreadable input.
+Use `--format json`, `--deny-warnings` or `--environment` as needed.
 
 ```sh
 registry-mcp --runtime-config /etc/registry-mcp/runtime.yaml check
@@ -276,6 +288,8 @@ confirmation --runtime-config /etc/confirmation/runtime.yaml serve
 ```
 
 <ConfigurationFormatChecks product="confirmation" />
+
+{/* Evidence: release/scripts/release_roster.py SERVICE_PRODUCTS. */}
 
 Put a TLS proxy in front that serves `confirmation` at exact `publicOrigin`, forwards the gateway's
 `Host` matching `resourceServer.resource` (other hosts get 403), strips/never adds `Origin` on

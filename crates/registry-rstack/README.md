@@ -30,8 +30,8 @@ release manifest.
 
 Coordinator is retired. Keep existing cases on the original installation.
 Registry Flow cannot resume Coordinator cases. There is no supported migration.
-For new projects, [build Flow from source](../../products/flow/README.md#check-a-project-offline)
-through v0.63.0. The planned v0.64.0 component adds `rstack install flow`.
+From v0.63.0, `rstack install flow` installs the preview checker `flow`, `flow-host` and `flow-runtime` on Linux amd64, Linux arm64 and macOS arm64.
+Start with a fresh installation. There is no supported upgrade from v0.62 to v0.63.
 Use `rstack flow` for offline checks, `rstack flow host` for connected
 procedures and `rstack flow runtime` for standalone procedures.
 

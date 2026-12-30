@@ -143,7 +143,8 @@ function rolloutFixture(t, candidate) {
     fs.mkdirSync(join(config, 'breg/admin'), { recursive: true })
     Object.assign(expected, {
       REFERENCE_HOST: join(scratch, 'host'), CANDIDATE_BREG_ADMIN_DIR: join(config, 'breg/admin'),
-      CANDIDATE_BREG_IMAGE: 'ghcr.io/registrystack/breg-candidate@sha256:' + '2'.repeat(64),
+      CANDIDATE_BREG_IMAGE: 'ghcr.io/registrystack/registry-service-runtime-candidate@sha256:' + '2'.repeat(64),
+      CANDIDATE_TOOLS_IMAGE: 'ghcr.io/registrystack/registry-service-tools-candidate@sha256:' + '3'.repeat(64),
       CANDIDATE_SESSION_IMAGE: 'ghcr.io/registrystack/registry-session-candidate@' + expected.REFERENCE_SESSION_DIGEST,
     })
   }
@@ -197,6 +198,8 @@ test('missing or unsafe Compose inputs and stale manifest pins refuse the rollou
     ({ env }) => { delete env.REFERENCE_UID },
     ({ env }) => { delete env.REFERENCE_HOST },
     ({ env }) => { delete env.CANDIDATE_BREG_IMAGE },
+    ({ env }) => { delete env.CANDIDATE_TOOLS_IMAGE },
+    ({ env }) => { env.CANDIDATE_TOOLS_IMAGE = env.CANDIDATE_BREG_IMAGE },
     ({ env }) => { env.REFERENCE_SESSION_DIGEST = '\n' + randomUUID() },
     ({ env, stage }) => { env.REFERENCE_ARTIFACTS = stage },
     ({ args, stage }) => { args[2] = join(stage, 'sentinel') },

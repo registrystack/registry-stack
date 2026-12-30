@@ -25,7 +25,7 @@ first ships the two Base Registry Engine supporting services, the citizen MCP
 gateway ``breg-mcp`` and the citizen review page ``breg-review``. Both join
 the binary, image, and security-evidence rosters in v0.38.0. From
 PRODUCT_NAMES_FIRST_RELEASE they ship as ``registry-mcp`` and ``confirmation``,
-as binaries and installers without an image of their own.
+as binaries and installers, and as commands of the shared runtime image.
 
 ``MESSAGING_FIRST_RELEASE`` is the single place that decides which release
 first ships the Registry Messaging binaries, image, rehearsal leg, and
@@ -163,9 +163,9 @@ SESSION_IMAGE_FIRST_RELEASE: tuple[int, int, int] = (0, 52, 0)
 
 SERVICE_RUNTIME_IMAGE_FIRST_RELEASE: tuple[int, int, int] | None = (0, 61, 0)
 
-# Keep the already published nightly profiles and the four-product launcher
-# unchanged through 0.63. No individual image retires at this boundary.
-STANDARD_SERVICE_IMAGES_FIRST_RELEASE = (0, 64, 0)
+# Earlier releases retain the optional four-product launcher and individual
+# product images. Frozen nightly profiles retain their own inventories.
+STANDARD_SERVICE_IMAGES_FIRST_RELEASE = (0, 63, 0)
 SERVICE_RUNTIME = "registry-service-runtime"
 SERVICE_TOOLS = "registry-service-tools"
 FLOW_BUILDS = (
@@ -174,12 +174,18 @@ FLOW_BUILDS = (
     ("registry-flow", "flow-runtime"),
 )
 FLOW_BINARIES = tuple(binary for _, binary in FLOW_BUILDS)
-SERVICE_PRODUCTS = ("breg", "casework", "documents", "evidence", "flow-host", "notifications", "booking")
+EXPERIMENTAL_SERVICE_PRODUCTS = ("registry-mcp", "confirmation")
+SERVICE_PRODUCTS = (
+    "breg", "casework", "documents", "evidence", "flow-host", "notifications", "booking",
+    "discovery", "registry-document-generation",
+    *EXPERIMENTAL_SERVICE_PRODUCTS, "evidence-oid4vci", "evidence-oid4vp",
+)
 SERVICE_COMMANDS = {
     SERVICE_RUNTIME: SERVICE_PRODUCTS,
-    # Evidence and the installed Flow host also expose operator commands.
+    # Evidence, Document Generation and the Flow host also expose operator commands.
     SERVICE_TOOLS: ("bregctl", "caseworkctl", "documentsctl", "evidencectl",
-                    "notificationsctl", "bookingctl", "evidence", *FLOW_BINARIES),
+                    "notificationsctl", "bookingctl", "evidence", *FLOW_BINARIES,
+                    "discoveryctl", "registry-document-generation"),
 }
 
 COMPACT_FIRST_RELEASE: tuple[int, int, int] | None = (0, 61, 0)

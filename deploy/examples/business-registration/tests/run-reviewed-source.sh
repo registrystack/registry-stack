@@ -83,7 +83,7 @@ image_id() {
              $labels["org.opencontainers.image.version"] == $version) | .Id'
 }
 
-images=(breg registry-session casework)
+images=(registry-service-runtime registry-session registry-service-tools)
 if "$candidate"; then
   version=$(jq -er '.release.version' "$binding")
   source=$(jq -er '.release.source_sha' "$binding")
@@ -96,9 +96,9 @@ if "$candidate"; then
     image_id "$name" "$ref" >/dev/null ||
       refuse "The local $name image differs from the candidate digest, platform, or OCI provenance."
     case "$name" in
-    breg) export CANDIDATE_BREG_IMAGE="$ref" ;;
+    registry-service-runtime) export CANDIDATE_BREG_IMAGE="$ref" CANDIDATE_CASEWORK_IMAGE="$ref" ;;
     registry-session) export CANDIDATE_SESSION_IMAGE="$ref" ;;
-    casework) export CANDIDATE_CASEWORK_IMAGE="$ref" ;;
+    registry-service-tools) export CANDIDATE_TOOLS_IMAGE="$ref" ;;
     esac
   done
   export REFERENCE_SESSION_DIGEST=${CANDIDATE_SESSION_IMAGE##*@}
@@ -206,10 +206,10 @@ if "$candidate"; then
   # may add only public, digest-pinned support images.
   model=$("${compose[@]}" --profile setup config --format json)
   jq -e --arg breg "$CANDIDATE_BREG_IMAGE" --arg session "$CANDIDATE_SESSION_IMAGE" \
-    --arg casework "$CANDIDATE_CASEWORK_IMAGE" '
+    --arg casework "$CANDIDATE_CASEWORK_IMAGE" --arg tools "$CANDIDATE_TOOLS_IMAGE" '
     .services.session.image == $session and
-    .services.breg.image == $breg and .services["breg-admin"].image == $breg and
-    .services.casework.image == $casework and .services["casework-admin"].image == $casework and
+    .services.breg.image == $breg and .services["breg-admin"].image == $tools and
+    .services.casework.image == $casework and .services["casework-admin"].image == $tools and
     ([.services[] | has("build") | not] | all) and
     ([.services[].image | test("@sha256:[a-f0-9]{64}$")] | all)' <<<"$model" >/dev/null ||
     refuse 'The rendered model does not serve every product from its verified candidate image.'

@@ -67,7 +67,7 @@ class ComponentManifestTests(unittest.TestCase):
         self.assertIn("coordinator", old["components"])
         renamed = {"scheduling": "booking", "messaging": "notifications", "render": "document-generation"}
         self.assertEqual(
-            {renamed.get(name, name) for name in old["components"] if name != "coordinator"},
+            {renamed.get(name, name) for name in old["components"] if name != "coordinator"} | {"flow"},
             set(new["components"]),
         )
         for product, tool in (("booking", "bookingctl"), ("notifications", "notificationsctl"),
@@ -141,10 +141,10 @@ class ComponentManifestTests(unittest.TestCase):
         )
 
     def test_flow_requires_the_complete_native_component_from_the_pair_cutover(self):
-        previous = rstack_components.build_component_manifest("0.63.99", payloads("0.63.99"))
+        previous = rstack_components.build_component_manifest("0.62.99", payloads("0.62.99"))
         self.assertNotIn("flow", previous["components"])
-        current = payloads("0.64.0")
-        component = rstack_components.build_component_manifest("0.64.0", current)["components"]["flow"]
+        current = payloads("0.63.0")
+        component = rstack_components.build_component_manifest("0.63.0", current)["components"]["flow"]
         self.assertEqual(component["entrypoint"], "flow")
         for platform in rstack_components.PLATFORMS:
             selected = component["platforms"][platform]
@@ -154,11 +154,11 @@ class ComponentManifestTests(unittest.TestCase):
             )
             self.assertTrue(selected["capabilities"]["runtime"])
         with self.assertRaisesRegex(ValueError, "incomplete flow"):
-            rstack_components.build_component_manifest("0.64.0", [
-                row for row in current if row["name"] != "flow-host-v0.64.0-linux-amd64"
+            rstack_components.build_component_manifest("0.63.0", [
+                row for row in current if row["name"] != "flow-host-v0.63.0-linux-amd64"
             ])
         with self.assertRaisesRegex(ValueError, "incomplete flow"):
-            rstack_components.build_component_manifest("0.64.0", [
+            rstack_components.build_component_manifest("0.63.0", [
                 row for row in current
                 if not (row["name"].startswith("flow-") and row["name"].endswith("-linux-arm64"))
             ])

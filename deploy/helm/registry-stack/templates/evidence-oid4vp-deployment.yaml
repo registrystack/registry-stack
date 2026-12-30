@@ -65,12 +65,7 @@ spec:
               mountPath: /work/secrets
       containers:
         - name: evidence-oid4vp
-          image: {{ include "registry-stack.image" .Values.evidenceOid4vp.image | quote }}
-          imagePullPolicy: {{ .Values.evidenceOid4vp.image.pullPolicy }}
-          args:
-            - serve
-            - --runtime-config
-            - /etc/registry-evidence-oid4vp/runtime.yaml
+          {{- include "registry-stack.servingCommand" (dict "values" .Values "product" "evidenceOid4vp" "selector" "evidence-oid4vp" "runtime" "/etc/registry-evidence-oid4vp/runtime.yaml") | nindent 10 }}
           ports:
             - name: http
               containerPort: 8095

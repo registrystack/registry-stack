@@ -1,17 +1,15 @@
 # Choose a service image
 
-**Planned from v0.64.0 on Linux amd64.** Use one verified
+**From v0.63.0 on Linux amd64.** Use one verified
 `registry-service-runtime` digest for the standard services and the matching
 `registry-service-tools` digest for operator jobs. Pin each workload separately.
 The selector replaces PID 1 with one executable. A service can restart, scale
 or return to a previous pin without changing the others. Follow each product's
 replica, storage, migration, access and networking requirements.
 
-Until both images pass release review, keep using available product images.
-Flow has no earlier product image. The
-numbered v0.61–v0.63 runtime is an optional four-product launcher with different
-arguments. Earlier releases and nightlies retain their original inventories.
-All individual product images remain available during this transition.
+Start a fresh installation for v0.63.0. There is no upgrade from v0.62.0.
+The services below have no individual images in the new release. Earlier
+releases and nightlies retain their original inventories.
 
 ## Coverage and exceptions
 
@@ -24,6 +22,19 @@ All individual product images remain available during this transition.
 | Flow (shared images only) | `flow-host --posture production --installation /run/flow/installation.yaml --runtime /run/flow/runtime.yaml serve` | `flow` for offline checks, `flow-host` for installed products, `flow-runtime` for standalone projects |
 | `notifications` | `notifications --runtime-config /run/notifications/runtime.yaml serve` | `notificationsctl` |
 | `booking` | `booking --runtime-config /run/booking/runtime.yaml serve` | `bookingctl` |
+| `discovery` | `discovery --runtime-config /run/discovery/runtime.yaml` | `discoveryctl` |
+| `registry-document-generation` | `registry-document-generation serve --runtime-config /run/document-generation/runtime.yaml` | `registry-document-generation` |
+| `registry-mcp` (experimental) | `registry-mcp --runtime-config /run/registry-mcp/runtime.yaml serve` | Use the runtime executable for `check`. |
+| `confirmation` (experimental) | `confirmation --runtime-config /run/confirmation/runtime.yaml serve` | Use the runtime executable for `check`. |
+| `evidence-oid4vci` | `evidence-oid4vci serve --runtime-config /run/oid4vci/runtime.yaml` | Use the runtime executable for `check`. |
+| `evidence-oid4vp` | `evidence-oid4vp serve --runtime-config /run/oid4vp/runtime.yaml` | Use the runtime executable for `check`. |
+
+Use a separate container, network policy and secret mounts for each service.
+The runtime starts in `/var/lib/registry-service-runtime` and supplies no
+default arguments or product audit directories. Create a private writable
+directory for each audit or state path in the configuration, owned by
+UID/GID 65532 with mode `0700`. Mount only that service's directories.
+Use absolute paths and set the working directory if the project needs one.
 
 The image packages the native binaries unchanged. Check each release's
 `--help` for flags and production posture. Missing and unknown selectors exit
@@ -35,10 +46,7 @@ reviewed signer and proxy. The standard image uses native Evidence logging.
 | Other images and commands | Deployment path |
 | --- | --- |
 | `registry-service-runtime` and `registry-service-tools` | The two Linux amd64 images above. The selectors are image-only. |
-| `discovery` and `discoveryctl` | Keep the Discovery image and native tools. A Stack distribution may reuse an independently versioned Discovery release. |
-| `registry-mcp`, `confirmation` | Retain separate citizen gateway and review page deployments. |
-| `evidence-oid4vci`, `evidence-oid4vp` | Keep protocol services and their credentials separate from the Evidence server. |
-| `registry-document-generation`, `registry-session`, `functions-host` | Keep Document Generation, Session and the Node.js 24 Functions host separate, with their own startup and migration procedures. |
+| `registry-session`, `functions-host` | Keep Session and the Node.js 24 Functions host separate, with their own startup and migration procedures. |
 | `registry-compact` | [Compact](../crates/registry-compact/README.md) runs multiple products **in one process** on Linux amd64. Keep `rstack install compact` and its image separate. |
 
 Keep `rstack install`, native downloads and installers for Linux amd64,
@@ -55,11 +63,10 @@ For Flow, [approve an installation](#deploy-flow) before starting a worker.
 Use `flow-host` as the [single-product build](#build-one-product-without-rust)
 argument. Keep the matching tools digest for operator work.
 
-## Use the four-product launcher through v0.63
+## Use the four-product launcher through v0.62
 
-The optional numbered image accepts `breg`, `casework`, `notifications`
-or `evidence` from v0.63. For v0.61 and v0.62 select `messaging` in place
-of `notifications`. Use one absolute runtime file, for example
+The optional numbered image for v0.61 and v0.62 accepts `breg`, `casework`,
+`messaging` or `evidence`. Use one absolute runtime file, for example
 `casework --runtime-config /etc/registry-service-runtime/runtime.yaml`.
 It runs in production posture. Keep using the product tools for administration.
 
@@ -177,7 +184,7 @@ admitting traffic and again after changes. Require HTTP 200, correct caller
 authorization, separate audit delivery and unchanged BReg start time. The
 existing connected browser proof uses a shared private loopback namespace.
 It checks the application journey, migrations, independent restart and
-same-release native rollback on a sealed candidate. Also review isolation
+restoration of the verified same-release digest on a sealed candidate. Also review isolation
 and denied connections on the target networks before rolling out.
 
 ## Deploy Flow
@@ -339,21 +346,20 @@ export CASEWORK_IMAGE="$runtime_image"
 
 ## Use the existing Helm integration
 
-Use the matching source and add `--service-runtime-image "$runtime_image"`
-to the [API-only values helper](../deploy/helm/registry-stack/README.md#one-serving-image-with-separate-processes)
-or the [service bundle generator for applications](../deploy/README.md#generate-and-review-a-helm-service-bundle).
-Both read `service.yaml`. Keep native product image pins for Jobs,
-including migrations and maintenance tasks. Never copy the live serving
-image into an administrative Job. Keep Session and the Node.js 24 Functions
-host on their own images. Only the serving images and arguments of the
-selected products should change.
+Supply both `--service-runtime-image "$runtime_image"` and
+`--service-tools-image "$tools_image"` to the
+[API-only values helper](../deploy/helm/registry-stack/README.md#one-serving-image-with-separate-processes)
+or the [service bundle generator](../deploy/README.md#generate-and-review-a-helm-service-bundle).
+Check the rendered workload and operation Job commands before deployment.
+Keep Session and the Node.js Functions host on their own images. The chart
+has no Flow template.
 
 ## Build locally
 
-The four-product launcher through v0.63 uses the isolated build group.
-From v0.64 the standard images require every product group. Check both
+The four-product launcher through v0.62 uses the isolated build group.
+From v0.63 the standard images require every product group. Check both
 selectors against the same staged bytes. The runtime verification derives
-and smokes all seven single-product images.
+and smokes all thirteen single-product images.
 
 The following check exports a local OCI layout and refuses registry output.
 Run it from the root of a fresh, clean Linux amd64 checkout with no `dist`
@@ -396,6 +402,26 @@ refusal of missing or unsupported commands, and refusal of a missing runtime
 file for each product. It leaves the untagged image available for local testing.
 Use a fresh checkout to repeat the build without overwriting prior outputs.
 
+For the standard runtime, also test live startup on Linux amd64 as a
+non-root Docker user. Install PostgreSQL 17 with PostGIS, OpenSSL, Poppler
+tools and uv. Run the following in the same shell after the local build.
+
+```bash
+name=registry-service-runtime
+binary_sha="$(awk -v name="$name" '$2 == name { print $1 }' dist/image-bin/SHA256SUMS)"
+uv run --no-project --python 3.12 --with PyYAML==6.0.2 --with 'PyJWT[crypto]==2.15.1' \
+  --with 'psycopg[binary]==3.3.11' python -B release/scripts/verify-service-runtime-image.py \
+  --name "$name" --layout "$PWD/dist/$name.oci" --metadata "$PWD/dist/$name.metadata.json" \
+  --revision "$revision" --version "$version" --checksums dist/image-bin/SHA256SUMS \
+  --binary-sha256 "$binary_sha" --smoke --ready --rstack "dist/bin/rstack-v$version-linux-amd64" \
+  --postgres-bin-dir /usr/lib/postgresql/17/bin
+```
+
+The check uses disposable projects and databases. It starts separate
+containers on the host network with loopback listeners, checks readiness
+and requires a clean stop. The `registry-mcp`, `confirmation` and Evidence wallet probes
+also require a TLS exchange with a local issuer.
+
 ## Compare downloads
 
 A single service can save bandwidth by deriving just its own executable.
@@ -403,7 +429,7 @@ A three-product deployment can also benefit from one serving digest, but
 pulling all the tools on every node can cost more than today's three images.
 Keep administrator jobs on the nodes that need them.
 
-These are **comparison measurements**, not v0.64 release sizes. The first
+These are **comparison measurements**, not v0.63 release sizes. The first
 three rows use the actual published Linux amd64 layers. The remaining rows
 use local OCI layouts built from the same releases' authenticated native
 executables and the existing runtime base, with one gzip level 6 layer per
@@ -450,7 +476,7 @@ evidence, and renew it from the final release source.
 
 Before admitting traffic, compare native and common renders. Check the
 workload count, product arguments, endpoints, probes, network policies,
-secrets, mounts and native operation images. Verify a BReg-only deployment
+secrets, mounts and tools image selections. Verify a BReg-only deployment
 without Node. For Evidence, keep the signing proxy and signer isolated.
 Pull a published image by the verified digest and use the corresponding
 local Docker image ID for local exercises only.
@@ -473,10 +499,8 @@ from the verified metadata, including the index if present. Use that
 The local Docker image ID may identify only the configuration.
 
 To roll back, stop admission, drain work and wait for the old Pods to stop.
-Regenerate from the same `service.yaml` without `--service-runtime-image`.
-Keep the generated product enablement, endpoints, database state and audit
-history. Check native readiness, an in-flight request and audit delivery
-before reopening. A release downgrade requires a separate review.
-
-These steps return to native images of the same release. See
+Restore the reviewed configuration and the verified runtime and tools
+digests of the same release. Keep all endpoints, database state and audit
+history. Check readiness, an in-flight request and audit delivery before
+reopening. Keep unrelated workloads running. See
 [Roll back](../docs/site/src/content/docs/operate/advanced/upgrade-and-retire.mdx#roll-back).

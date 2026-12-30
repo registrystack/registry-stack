@@ -61,31 +61,42 @@ Profile v2.6 carries the Coordinator binaries without the image.
 add the Registry Document Store `documents` and `documentsctl` binaries on all
 three platforms and the `documents` installer to v2.6 and v2.7 respectively,
 from base version v0.57.0, which `DOCUMENTS_FIRST_RELEASE` names. No profile
-carries the Document Store image.
+carries a separate Document Store image.
 Profile `registry-stack.nightly-roster.v2.10` removes the Coordinator
 installer and both Coordinator binaries on all three platforms from v2.8.
-New builds from base v0.63.0 use `registry-stack.nightly-roster.v2.11`.
-That profile replaces Scheduling, Messaging and Render asset names with
-Booking, Notifications and Document Generation. Earlier builds with the
-same base version still verify against the profile in their manifest.
-Use the installer from the exact build when working with a frozen profile.
-Profile `registry-stack.nightly-roster.v2.12` adds `registry-service-runtime`
-and `registry-service-tools` to v2.11 without changing native downloads.
-The planned v0.64.0 base selects `registry-stack.nightly-roster.v2.13`.
-It adds `flow`, `flow-host` and `flow-runtime` to v2.12 on all three
-native platforms. Each reports the full dated nightly version.
-Verify their named downloads against the same
-`nightly.json` and checksum file. The Linux amd64 build verifies and smokes
-the exact layouts before private staging. The public digest checks, SPDX
-reports, scans and provenance apply to both images.
-The installer inventory stays unchanged. In v2.13 the shared images include
-the Document Store and [Flow commands](SERVICE-RUNTIME.md#coverage-and-exceptions).
-The separate Document Store image remains numbered only.
-The experimental arm64 job still builds the original ten images.
+Profile `registry-stack.nightly-roster.v2.11` replaces Scheduling, Messaging
+and Render asset names with Booking, Notifications and Document Generation.
+Profile v2.14 replaces the `breg-mcp` and `breg-review` assets of v2.11 with
+`registry-mcp` and `confirmation`, without an image for either.
+The reader also accepts the frozen v2.12, v2.13 and v2.15 profiles for base
+v0.64.0 and later. Profile v2.12 adds both shared images alongside individual
+images. Profile v2.13 adds the native Flow downloads, and v2.15 has the asset
+names of v2.14. Verify each earlier build against the profile in its manifest
+and use the installer from that build.
+
+From base v0.63.0 the planner selects `registry-stack.nightly-roster.v2.16`.
+It keeps the v2.14 installers and includes `flow`, `flow-host` and
+`flow-runtime` on all three native platforms. Each Flow
+binary reports the full dated nightly version. Verify their named downloads
+against the same `nightly.json` and checksum file.
+
+The Linux amd64 roster contains two images. Pass the product name to
+`registry-service-runtime` or the tool name to `registry-service-tools`,
+followed by the [native arguments](SERVICE-RUNTIME.md#coverage-and-exceptions).
+Run each server in its own container with separate secrets and network rules.
+The runtime includes the experimental `registry-mcp` gateway and `confirmation`
+page, and both Evidence wallet services. The `evidence-oid4vp`
+executable is only in the image. Native downloads include `registry-mcp`,
+`confirmation` and `evidence-oid4vci`. The experimental arm64 image job
+skips this roster.
+The Linux amd64 build verifies and smoke-tests both shared layouts before
+private staging. Public digest checks, SPDX reports, scans and provenance
+apply to both images.
 
 The workflow holds the whole build if its roster includes an image listed in
-[`HELD_NIGHTLY_IMAGES`](scripts/nightly_release.py). Booking, Notifications,
-Document Generation and both shared images remain on hold.
+[`HELD_NIGHTLY_IMAGES`](scripts/nightly_release.py). Both shared images
+remain on hold. Earlier profiles with individual Booking, Notifications
+or Document Generation images also remain blocked from promotion.
 Complete [image onboarding](OPERATIONS.md#onboard-a-new-release-image)
 and review each digest before lifting its hold in source.
 
@@ -139,8 +150,8 @@ the component manifest of an exact numbered release, while the nightly channel
 has its own frozen roster and identity. Managed component installation uses
 numbered releases.
 
-From v0.44.0 every runtime and operator CLI has Linux amd64, Linux arm64 and
-macOS arm64 assets. Booking installs its runtime and CLI on all three.
+The native downloads cover Linux amd64, Linux arm64 and macOS arm64.
+Booking installs its runtime and CLI on all three.
 macOS binaries that use FIPS include their libraries in checksum-covered
 archives. Manifest links AWS-LC statically, without FIPS, and ships as a plain
 executable.

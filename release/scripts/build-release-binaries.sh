@@ -167,12 +167,13 @@ evidence_oid4vci_image_in_release="$(python3 "${script_dir}/release_roster.py" \
 if [[ "${evidence_oid4vci_image_in_release}" == true ]]; then
   include_evidence_oid4vci_image=1
 fi
-# The Evidence OID4VP verifier binary and image join numbered releases together;
-# frozen nightly inventories stay unchanged.
+standard_services="$(python3 "${script_dir}/release_roster.py" standard-service-images "${version}")"
+# The shared runtime also needs the verifier on nightlies, where it is
+# an image input only. The core shard carries it to the merger.
 include_evidence_oid4vp=0
 evidence_oid4vp_in_release="$(python3 "${script_dir}/release_roster.py" \
   evidence-oid4vp-in-release "${version}")"
-if [[ -z "${nightly_tag}" && "${evidence_oid4vp_in_release}" == true ]]; then
+if [[ "$standard_services" == true || (-z "$nightly_tag" && "$evidence_oid4vp_in_release" == true) ]]; then
   include_evidence_oid4vp=1
 fi
 # Coordinator binaries have an independent boundary from image publication.
@@ -206,7 +207,6 @@ if [[ "${include_session}" -eq 1 && "${session_image_in_release}" == true ]]; th
   include_session_image=1
 fi
 # The standalone local recipe also works before the first numbered image.
-standard_services="$(python3 "${script_dir}/release_roster.py" standard-service-images "${version}")"
 include_service_runtime_image=false
 if [[ "${group}" == service-runtime ]]; then
   if [[ "$standard_services" == true ]]; then
@@ -257,7 +257,7 @@ fi
 include_documents_image=0
 documents_image_in_release="$(python3 "${script_dir}/release_roster.py" \
   documents-image-in-release "${version}")"
-if [[ "$standard_services" == true || ( -z "$nightly_tag" && "$documents_image_in_release" == true ) ]]; then
+if [[ "$standard_services" == true || (-z "$nightly_tag" && "$documents_image_in_release" == true) ]]; then
   include_documents_image=1
 fi
 
@@ -267,6 +267,10 @@ if [[ "${group}" == discovery ]]; then
 fi
 
 if [[ "${exclude_unit}" == discovery ]]; then
+  if [[ "$standard_services" == true ]]; then
+    printf 'The standard images require Discovery and discoveryctl from this build.\n' >&2
+    exit 2
+  fi
   include_discovery=0
   include_discoveryctl=0
 fi
@@ -447,10 +451,11 @@ build_payload() {
     if [[ "${include_evidence_oid4vp}" -eq 1 ]]; then
       cargo build --release --locked \
         -p registry-evidence-oid4vp --bin evidence-oid4vp
-      cp target/release/evidence-oid4vp "dist/bin/evidence-oid4vp-${RELEASE_TAG}-linux-amd64"
-      check_version "dist/bin/evidence-oid4vp-${RELEASE_TAG}-linux-amd64" \
-        "evidence-oid4vp ${RELEASE_TAG#v}"
       cp target/release/evidence-oid4vp dist/image-bin/evidence-oid4vp
+      check_version dist/image-bin/evidence-oid4vp "evidence-oid4vp ${RELEASE_TAG#v}"
+      if [[ -z "$nightly_tag" || "$group" == core ]]; then
+        cp target/release/evidence-oid4vp "dist/bin/evidence-oid4vp-${RELEASE_TAG}-linux-amd64"
+      fi
     fi
 
     if [[ "${include_document_generation}" -eq 1 ]]; then
@@ -555,6 +560,9 @@ build_payload() {
         -p registry-discoveryctl --bin discoveryctl
       cp target/release/discoveryctl \
         "dist/bin/discoveryctl-${RELEASE_TAG}-linux-amd64"
+      if [[ "$standard_services" == true && "$group" != discovery ]]; then
+        cp target/release/discoveryctl dist/image-bin/discoveryctl
+      fi
     fi
   fi
 
@@ -854,6 +862,9 @@ if [[ ("${group}" == all || "${group}" == core || "${group}" == discovery) && "$
 fi
 if [[ ("${group}" == all || "${group}" == core || "${group}" == discovery) && "${include_discoveryctl}" -eq 1 ]]; then
   bin_assets+=("discoveryctl-${tag}-linux-amd64")
+  if [[ "$standard_services" == true && "$group" != discovery ]]; then
+    image_bin_binaries+=(discoveryctl)
+  fi
 fi
 if [[ ("${group}" == all || "${group}" == breg) && "${include_breg}" -eq 1 ]]; then
   bin_assets+=(
@@ -925,7 +936,9 @@ if [[ "${group}" == all || "${group}" == core ]]; then
     image_bin_binaries+=(evidence-oid4vci)
   fi
   if [[ "${include_evidence_oid4vp}" -eq 1 ]]; then
-    bin_assets+=("evidence-oid4vp-${tag}-linux-amd64")
+    if [[ -z "$nightly_tag" || "$group" == core ]]; then
+      bin_assets+=("evidence-oid4vp-${tag}-linux-amd64")
+    fi
     image_bin_binaries+=(evidence-oid4vp)
   fi
   if [[ "${include_document_generation}" -eq 1 ]]; then

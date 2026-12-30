@@ -80,11 +80,7 @@ spec:
               mountPath: /work/secrets
       containers:
         - name: documentsctl
-          image: {{ include "registry-stack.image" .Values.documents.image | quote }}
-          imagePullPolicy: {{ .Values.documents.image.pullPolicy }}
-          command:
-            - /usr/local/bin/documentsctl
-          args:
+          {{- include "registry-stack.operationCommand" (dict "values" .Values "product" "documents" "tool" "documentsctl") | nindent 10 }}
             - {{ .Values.documents.operation.kind }}
             - --runtime-config
             - /etc/registry-documents/runtime.yaml

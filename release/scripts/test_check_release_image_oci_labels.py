@@ -764,8 +764,11 @@ class ReleaseImageOciLabelsSmokeTest(unittest.TestCase):
                                 "registry-service-tools",
                                 "evidencectl",
                                 "flow",
+                                "discoveryctl",
                                 "flow-host",
                                 "flow-runtime",
+                                "registry-mcp",
+                                "confirmation",
                                 "registry-compact",
                             )
                         )

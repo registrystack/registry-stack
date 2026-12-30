@@ -9,6 +9,9 @@
 {{- if or (eq $runtime.digest (printf "sha256:%s" $zero)) (eq $runtime.declarationDigest $zero) -}}
 {{- fail "serviceRuntime requires real image and declaration digests" -}}
 {{- end -}}
+{{- if eq (.Values.serviceTools | default dict).digest (printf "sha256:%s" $zero) -}}
+{{- fail "serviceTools requires a real image digest" -}}
+{{- end -}}
 {{- $members := $runtime.products -}}
 {{- $secrets := dict -}}
 {{- range .Values.global.imagePullSecrets -}}
@@ -27,7 +30,7 @@
 {{- $components := concat $products (list "appKit" "documents" "evidenceOid4vp" "session" "application") -}}
 {{- range $product := $components -}}
   {{- $settings := index $.Values $product -}}
-  {{- if and $runtime (has $product $products) (ne $settings.enabled (has $product $members)) -}}
+  {{- if and $members (has $product $products) (ne $settings.enabled (has $product $members)) -}}
     {{- fail (printf "serviceRuntime.products differs from the enabled workloads at %[1]s. Regenerate the selection from service.yaml. If you removed this product, review retained work and storage, clear operation settings and set %[1]s.serve=false and %[1]s.enabled=false in the base values." $product) -}}
   {{- end -}}
   {{- if $settings.enabled -}}

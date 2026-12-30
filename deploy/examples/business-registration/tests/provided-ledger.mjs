@@ -185,11 +185,13 @@ export function stageLedgerRollout({ config, composeArgs, bundle, rolloutDigest,
       REFERENCE_SESSION_DIGEST: env.REFERENCE_SESSION_DIGEST, REGISTRY_FUNCTIONS_BUNDLE_SHA256: rolloutDigest,
     }
     if (candidate) {
-      if (!/^ghcr\.io\/registrystack\/breg-candidate@sha256:[a-f0-9]{64}$/u.test(env.CANDIDATE_BREG_IMAGE)
+      if (!/^ghcr\.io\/registrystack\/registry-service-runtime-candidate@sha256:[a-f0-9]{64}$/u.test(env.CANDIDATE_BREG_IMAGE)
+        || !/^ghcr\.io\/registrystack\/registry-service-tools-candidate@sha256:[a-f0-9]{64}$/u.test(env.CANDIDATE_TOOLS_IMAGE)
         || env.CANDIDATE_SESSION_IMAGE !== 'ghcr.io/registrystack/registry-session-candidate@' + env.REFERENCE_SESSION_DIGEST) {
         throw new Error('Missing candidate image.')
       }
       inputs.CANDIDATE_BREG_IMAGE = env.CANDIDATE_BREG_IMAGE
+      inputs.CANDIDATE_TOOLS_IMAGE = env.CANDIDATE_TOOLS_IMAGE
       inputs.CANDIDATE_SESSION_IMAGE = env.CANDIDATE_SESSION_IMAGE
     }
     const file = join(scratch, 'reference.env')

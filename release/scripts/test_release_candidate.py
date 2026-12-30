@@ -221,14 +221,8 @@ class ReleaseCandidateTest(TestCase):
         # Simulate completed onboarding only inside a test repository. Production
         # must still reject missing reviews and unbootstrapped candidate packages.
         self.assertTrue(root.is_relative_to(self.root))
-        cleanup = root / "release/scripts/cleanup-release-candidates.py"
-        names = ("booking", "notifications", "registry-document-generation")
-        entries = "".join(f'    "{name}-candidate",\n' for name in names)
-        cleanup.write_text(cleanup.read_text().replace(
-            "CANDIDATE_PACKAGES = (\n", "CANDIDATE_PACKAGES = (\n" + entries))
-        for name in names:
-            (root / f"release/security/{name}-advisory-baseline.json").write_text(
-                json.dumps({"version": 4, "service": name}))
+        (root / "release/security/registry-service-tools-advisory-baseline.json").write_text(
+            json.dumps({"version": 4, "service": "registry-service-tools"}))
 
     def current_onboarding_repository(self) -> Path:
         root = self.root / "current-onboarding"
@@ -1209,19 +1203,17 @@ class ReleaseCandidateTest(TestCase):
                     self.module.image_operator_tools(version),
                 )
         # The Document Store image carries documentsctl from v0.57.0.
-        for version in ("0.57.0", "1.0.0"):
+        for version in ("0.57.0", "0.62.0"):
             with self.subTest(version=version):
                 self.assertEqual(
                     {
-                        "breg": "bregctl",
-                        "casework": "caseworkctl",
-                        **({"scheduling": "schedulingctl", "messaging": "messagingctl",
-                            "coordinator": "coordinatorctl"} if version == "0.57.0" else
-                           {"booking": "bookingctl", "notifications": "notificationsctl"}),
-                        "documents": "documentsctl",
+                        "breg": "bregctl", "casework": "caseworkctl",
+                        "scheduling": "schedulingctl", "messaging": "messagingctl",
+                        "coordinator": "coordinatorctl", "documents": "documentsctl",
                     },
                     self.module.image_operator_tools(version),
                 )
+        self.assertEqual({}, self.module.image_operator_tools("1.0.0"))
 
     @roster_patch("release_roster.COORDINATOR_FIRST_RELEASE", (0, 42, 0))
     def test_image_operator_tools_cli_emits_image_and_tool_pairs(self) -> None:
@@ -1323,6 +1315,7 @@ class ReleaseCandidateTest(TestCase):
                     if version == "1.0.0":
                         expected_images = {self.module.release_roster.PRODUCT_NAMES.get(item, item)
                                            for item in expected_images}
+                        expected_images.difference_update(self.module.release_roster.SERVICE_PRODUCTS)
                     self.assertEqual(
                         expected_images,
                         self.module._candidate_image_names(version),
@@ -1463,15 +1456,12 @@ class ReleaseCandidateTest(TestCase):
                         if version == "1.0.0"
                         else set()
                     )
-                    expected_tools = held_tools | (
-                        {"documents": "documentsctl"} if version == "1.0.0" else {}
-                    )
+                    expected_tools = held_tools
                     if version == "1.0.0":
-                        rename = self.module.release_roster.PRODUCT_NAMES
-                        expected_images -= {"breg-mcp", "breg-review"}
-                        expected_images = {rename.get(item, item) for item in expected_images}
-                        expected_tools = {rename.get(key, key): rename.get(value, value)
-                                          for key, value in expected_tools.items()}
+                        expected_images -= {"breg", "casework", "evidence", "documents", "discovery",
+                                            "messaging", "scheduling", "registry-render",
+                                            "breg-mcp", "breg-review", "evidence-oid4vci", "evidence-oid4vp",}
+                        expected_tools = {}
                     self.assertEqual(
                         expected_images, self.module._candidate_image_names(version)
                     )
@@ -1651,57 +1641,18 @@ class ReleaseCandidateTest(TestCase):
         # The Dockerfile, the staged binaries, the image recipe and the private
         # candidate package identity are in place; the reviewed advisory
         # baseline is the last onboarding input.
-        names = self.module._candidate_image_names("0.63.0")
-        self.assertIn("documents", names)
-        root = self.root / "onboarding-documents"
-        paths = [
-            "release/scripts/build-release-binaries.sh",
-            "release/scripts/build-release-image.sh",
-            "release/scripts/cleanup-release-candidates.py",
-        ]
-        for image_name in names:
-            if image_name == "functions-host":
-                paths.extend(
-                    f"deploy/examples/business-registration/{filename}"
-                    for filename in (
-                        "Dockerfile",
-                        ".dockerignore",
-                        "package.json",
-                        "package-lock.json",
-                        "host.mjs",
-                        "migrations.mjs",
-                        "store.mjs",
-                        "static-types.json",
-                        "egress-fetch.mjs",
-                    )
-                )
-            else:
-                paths.append(f"release/docker/Dockerfile.{image_name}")
-            if image_name not in {"documents", "booking", "notifications", "registry-document-generation"}:
-                paths.append(f"release/security/{image_name}-advisory-baseline.json")
-        for relative_path in paths:
-            destination = root / relative_path
-            destination.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(ROOT / relative_path, destination)
-        self.current_onboarding_fixture(root)
-        self.assertEqual(
-            names,
-            self.module.check_image_onboarding(
-                root, "0.63.0", allow_missing_baseline=True
-            ),
-        )
-        with self.assertRaisesRegex(
-            self.module.CandidateError, "documents advisory baseline is missing"
-        ):
-            self.module.check_image_onboarding(root, "0.63.0")
-        self.without_candidate_packages(root, "documents")
-        with self.assertRaisesRegex(
-            self.module.CandidateError,
-            "CANDIDATE_PACKAGES must contain documents-candidate",
-        ):
-            self.module.check_image_onboarding(
-                root, "0.63.0", allow_missing_baseline=True
+        root = self.onboarding_repository()
+        shutil.copy2(ROOT / "release/docker/Dockerfile.documents", root / "release/docker")
+        with mock.patch.object(self.module, "_candidate_image_names", return_value={"documents"}):
+            self.assertEqual(
+                {"documents"},
+                self.module.check_image_onboarding(root, "0.62.0", allow_missing_baseline=True),
             )
+            with self.assertRaisesRegex(self.module.CandidateError, "documents advisory baseline is missing"):
+                self.module.check_image_onboarding(root, "0.62.0")
+            self.without_candidate_packages(root, "documents")
+            with self.assertRaisesRegex(self.module.CandidateError, "must contain documents-candidate"):
+                self.module.check_image_onboarding(root, "0.62.0", allow_missing_baseline=True)
 
     def test_document_store_binaries_and_image_ship_from_v0_57_0(
         self,
@@ -1715,7 +1666,7 @@ class ReleaseCandidateTest(TestCase):
         for version, released in (("0.44.0", False), ("0.56.0", False), ("0.57.0", True), ("1.0.0", True)):
             with self.subTest(version=version):
                 self.assertEqual(
-                    {"documents"} if released else set(),
+                    {"documents"} if released and version != "1.0.0" else set(),
                     {
                         name
                         for name in self.module._candidate_image_names(version)
@@ -1739,7 +1690,7 @@ class ReleaseCandidateTest(TestCase):
                 )
                 self.assertEqual(expected, documents)
                 self.assertEqual(
-                    {"documents": "documentsctl"} if released else {},
+                    {"documents": "documentsctl"} if released and version != "1.0.0" else {},
                     {
                         name: tool
                         for name, tool in self.module.image_operator_tools(version).items()
@@ -1842,6 +1793,7 @@ class ReleaseCandidateTest(TestCase):
                     if version == "1.0.0":
                         expected_images = {self.module.release_roster.PRODUCT_NAMES.get(item, item)
                                            for item in expected_images}
+                        expected_images.difference_update(self.module.release_roster.SERVICE_PRODUCTS)
                     self.assertEqual(
                         expected_images,
                         self.module._candidate_image_names(version),
@@ -1945,19 +1897,18 @@ class ReleaseCandidateTest(TestCase):
             )
         )
 
-    def test_product_images_require_their_own_onboarding(self) -> None:
+    def test_renamed_products_use_only_the_shared_images(self) -> None:
         for name in ("booking", "notifications", "registry-document-generation"):
             with self.subTest(image=name):
-                self.assertIn(name, self.module._candidate_image_names("0.63.0"))
+                self.assertNotIn(name, self.module._candidate_image_names("0.63.0"))
                 self.assertIn(name, self.module._supported_release_image_names(
                     ROOT / "release/scripts/build-release-image.sh"))
                 self.assertIn(name, self.module._literal_string_roster(
                     ROOT / "release/scripts/cleanup-release-candidates.py", "PUBLIC_PACKAGES"))
                 self.assertTrue((ROOT / f"release/docker/Dockerfile.{name}").is_file())
-        with self.assertRaisesRegex(self.module.CandidateError, "booking advisory baseline is missing"):
-            self.module.check_image_onboarding(ROOT, "0.63.0")
-        with self.assertRaisesRegex(self.module.CandidateError, "must contain booking-candidate"):
-            self.module.check_image_onboarding(ROOT, "0.63.0", allow_missing_baseline=True)
+                self.assertIn(name, self.module.release_roster.SERVICE_PRODUCTS)
+                self.assertNotIn(f"{name}-candidate", self.module._literal_string_roster(
+                    ROOT / "release/scripts/cleanup-release-candidates.py", "CANDIDATE_PACKAGES"))
 
     def test_image_onboarding_accepts_every_current_version_roster(self) -> None:
         for version in ("0.39.0", "0.63.0"):
@@ -2128,13 +2079,28 @@ class ReleaseCandidateTest(TestCase):
             ),
         )
 
+    def test_selector_changes_cannot_restore_individual_images(self):
+        names = self.module._candidate_image_names
+        expected = names("0.63.0")
+        roster = self.module.release_roster
+        with mock.patch.object(roster, "SERVICE_PRODUCTS", ("breg", "casework")):
+            self.assertEqual(expected, names("0.63.0"))
+
     def test_retirement_and_renames_change_exactly_their_images_and_evidence(self):
         before = self.module._candidate_image_names("0.62.0")
         after = self.module._candidate_image_names("0.63.0")
         self.assertIn("coordinator", before)
-        removed = {"coordinator", "scheduling", "messaging", "registry-render", "breg-mcp", "breg-review"}
-        added = {"booking", "notifications", "registry-document-generation"}
+        removed = {"coordinator", "scheduling", "messaging", "registry-render",
+                   "breg", "casework", "evidence", "documents", "discovery",
+                   "breg-mcp", "breg-review", "evidence-oid4vci", "evidence-oid4vp"}
+        added = {"registry-service-tools"}
         self.assertEqual(after, before - removed | added)
+        for version in ("0.63.0", "0.63.1", "0.64.0", "1.0.0"):
+            self.assertEqual(self.module._candidate_image_names(version), {
+                "registry-session", "functions-host", "registry-compact",
+                "registry-service-runtime", "registry-service-tools",
+            })
+            self.assertEqual(self.module.image_operator_tools(version), {})
         files = self.module._security_evidence_required_files
         self.assertEqual(files(before) - files(after), files(removed) - files(set()))
         self.assertEqual(files(after) - files(before), files(added) - files(set()))
@@ -2142,7 +2108,7 @@ class ReleaseCandidateTest(TestCase):
         for version, count in (("0.62.0", 8), ("0.63.0", 0)):
             inventory = self.module._release_payload_inventory(version)
             self.assertEqual(sum(name.startswith("coordinator") for name in inventory), count)
-        # The programs still ship, under their new names and without an image.
+        # The programs still ship, under their new names and without an image of their own.
         earlier, later = (
             {name.replace(f"v{version}", "TAG") for name in self.module._release_payload_inventory(version)}
             for version in ("0.62.0", "0.63.0")
@@ -2201,10 +2167,14 @@ class ReleaseCandidateTest(TestCase):
 
     def test_tools_require_independent_review_before_publication(self):
         root = self.current_onboarding_repository()
+        (root / "release/security/registry-service-tools-advisory-baseline.json").unlink()
         with self.assertRaisesRegex(self.module.CandidateError, "registry-service-tools advisory baseline"):
-            self.module.check_image_onboarding(root, "0.64.0")
+            self.module.check_image_onboarding(root, "0.63.0")
+        self.assertEqual(self.module._candidate_image_names("0.63.0"),
+                         self.module.check_image_onboarding(root, "0.63.0", allow_missing_baseline=True))
+        self.without_candidate_packages(root, "registry-service-tools")
         with self.assertRaisesRegex(self.module.CandidateError, "registry-service-tools-candidate"):
-            self.module.check_image_onboarding(root, "0.64.0", allow_missing_baseline=True)
+            self.module.check_image_onboarding(root, "0.63.0", allow_missing_baseline=True)
 
     def test_service_runtime_adds_only_a_numbered_image_and_evidence(self) -> None:
         name = "registry-service-runtime"
@@ -2396,8 +2366,8 @@ class ReleaseCandidateTest(TestCase):
                 )
         for version in ("0.56.1", "0.56.2", "0.57.0", "1.0.0"):
             with self.subTest(version=version):
-                self.assertIn(
-                    "evidence-oid4vp", self.module._candidate_image_names(version)
+                self.assertEqual(
+                    "evidence-oid4vp" in self.module._candidate_image_names(version), version != "1.0.0"
                 )
                 inventory = self.module._release_payload_inventory(version)
                 self.assertEqual(
@@ -2887,25 +2857,25 @@ class ReleaseCandidateTest(TestCase):
         )
 
         unbound_syft = dict(base)
-        syft = json.loads(unbound_syft["syft/evidence.syft.json"])
+        syft = json.loads(unbound_syft["syft/registry-service-runtime.syft.json"])
         syft["source"]["metadata"]["userInput"] = (
-            "ghcr.io/registrystack/evidence-candidate@sha256:"
+            "ghcr.io/registrystack/registry-service-runtime-candidate@sha256:"
             + "9" * 64
         )
-        unbound_syft["syft/evidence.syft.json"] = json_bytes(syft)
+        unbound_syft["syft/registry-service-runtime.syft.json"] = json_bytes(syft)
 
         incomplete_verdict = dict(base)
         verdict = json.loads(incomplete_verdict["advisory-verdict.json"])
-        verdict["subjects"].remove("evidence-image")
+        verdict["subjects"].remove("registry-service-runtime-image")
         incomplete_verdict["advisory-verdict.json"] = json_bytes(verdict)
 
         substituted_scan = dict(base)
-        scan = json.loads(substituted_scan["grype/evidence.grype.json"])
+        scan = json.loads(substituted_scan["grype/registry-service-runtime.grype.json"])
         scan["substituted"] = True
-        substituted_scan["grype/evidence.grype.json"] = json_bytes(scan)
+        substituted_scan["grype/registry-service-runtime.grype.json"] = json_bytes(scan)
 
         for members, message in (
-            (unbound_syft, "evidence.syft.json.*is not bound"),
+            (unbound_syft, "registry-service-runtime.syft.json.*is not bound"),
             (incomplete_verdict, "does not cover every runtime"),
             (substituted_scan, "does not match its scan payload"),
         ):

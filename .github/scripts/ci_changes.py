@@ -2743,6 +2743,7 @@ def classify(
         }))
         or any(matches(
             path,
+            "release/docker/service-entrypoint.rs",
             "deploy/helm/**",
             "deploy/helm_service_bundle.py",
             "deploy/one_host_config.py",

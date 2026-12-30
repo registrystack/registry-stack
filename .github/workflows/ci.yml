@@ -3656,6 +3656,11 @@ jobs:
       - name: Test serving image verification
         run: python3 -m unittest release/scripts/test_service_runtime_image.py
 
+      - name: Test shared image startup and TLS fixtures
+        run: |
+          uv run --no-project --with 'PyJWT[crypto]==2.15.1' --with PyYAML==6.0.2 python3 -m unittest release/scripts/test_smoke_service_runtime.py
+          uv run --no-project --with 'PyJWT[crypto]==2.15.1' --with PyYAML==6.0.2 python3 -m unittest release/scripts/test_service_tls_probe.py
+
       - name: Test the production serving probes
         run: uv run --frozen --project prototypes/compact python -m unittest discover -s prototypes/compact -p 'test_production*.py'
 
@@ -5978,6 +5983,8 @@ jobs:
           for binary in rstack registry-session breg bregctl casework caseworkctl notifications notificationsctl documents documentsctl booking bookingctl; do
             install -s -m 0755 "target/ci/${binary}" "${RUNNER_TEMP}/ci-binaries/${binary}"
           done
+          RELEASE_TAG=ci rustc --edition=2021 -C strip=symbols \
+            release/docker/service-entrypoint.rs -o "${RUNNER_TEMP}/ci-binaries/service-entrypoint"
           # A tar keeps the executable bits an artifact upload would drop.
           tar -C "${RUNNER_TEMP}/ci-binaries" -cf "${RUNNER_TEMP}/ci-binaries.tar" .
 

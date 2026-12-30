@@ -645,6 +645,12 @@ jobs:
           version: ${{ env.RELEASE_BUILDX_VERSION }}
           driver-opts: image=${{ env.RELEASE_BUILDKIT_IMAGE }}
 
+      - name: Install uv for the service readiness checks
+        if: contains(format(' {0} ', needs.validate.outputs.image_names), ' registry-service-tools ')
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.11.16"
+
       - name: Build private candidate image layouts once
         shell: bash
         run: |
@@ -665,11 +671,19 @@ jobs:
                 "${metadata}"
             if [[ "${name}" == registry-service-runtime || "${name}" == registry-service-tools || "${name}" == registry-compact ]]; then
               binary_sha256="$(awk -v name="${name}" '$2 == name {print $1}' dist/image-bin/SHA256SUMS)"
-              python3 release/scripts/verify-service-runtime-image.py --name "${name}" \
+              verifier=(python3)
+              probe=()
+              if [[ "$name" == registry-service-runtime && " $RELEASE_IMAGE_NAMES " == *" registry-service-tools "* ]]; then
+                bash .github/scripts/install-apt-packages.sh --postgresql postgresql-17 postgresql-17-postgis-3 openssl poppler-utils
+                verifier=(uv run --no-project --python 3.12 --with PyYAML==6.0.2 --with 'PyJWT[crypto]==2.15.1' --with 'psycopg[binary]==3.3.11' python -B)
+                probe=(--ready --rstack "dist/bin/rstack-${{ needs.validate.outputs.tag }}-linux-amd64"
+                  --postgres-bin-dir /usr/lib/postgresql/17/bin)
+              fi
+              "${verifier[@]}" release/scripts/verify-service-runtime-image.py --name "${name}" \
                 --layout "${layout}" --metadata "${metadata}" \
                 --revision "${{ needs.validate.outputs.source_sha }}" \
                 --version "${{ needs.validate.outputs.version }}" \
-                --checksums dist/image-bin/SHA256SUMS --binary-sha256 "${binary_sha256}" --smoke
+                --checksums dist/image-bin/SHA256SUMS --binary-sha256 "${binary_sha256}" --smoke "${probe[@]}"
             fi
             digest="$(
               jq -er '."containerimage.digest"

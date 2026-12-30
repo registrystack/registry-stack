@@ -16,15 +16,16 @@ Can the register issue a permit after an officer refuses it?
 Try approval and refusal on the same application, then see what happens if the application changes before the register saves the permit.
 Then break one connection to see how Flow stops an application reference from passing for proof of approval.
 
-This tutorial builds the checker from source and uses the examples in the checkout.
-If you already [installed the Flow component](../../operate/flow/#deploy-a-reviewed-package), keep the matching checkout for the examples.
-Skip the build and use `rstack flow` in place of `flow` in the commands below.
+From v0.63.0, `rstack install flow` installs the preview checker `flow` and both hosts, `flow-host` and `flow-runtime`.
+Choose Linux amd64, Linux arm64 or macOS arm64.
+Start with a [verified fresh installation](../../operate/advanced/check-a-release/) and the matching source checkout for the examples.
+If you installed the component, skip the source build and use `rstack flow` in place of `flow` in the commands below.
 For a separate host, see [Deploy a reviewed package](../../operate/flow/#deploy-a-reviewed-package).
 Use invented data for this exercise.
 You need no database, service credentials or running products.
 The examples simulate the replies from each service, so even a successful run creates no permit.
 
-{/* Evidence: crates/registry-flowctl/tests/cli.rs create_and_check_without_service_or_database and crates/registry-flowctl/tests/diagnostics.rs blank_starter_tests_the_request_through_receipt */}
+{/* Evidence: release/scripts/rstack_components.py build_component_manifest, release/scripts/release_roster.py FLOW_BINARIES, crates/registry-flowctl/tests/cli.rs create_and_check_without_service_or_database and crates/registry-flowctl/tests/diagnostics.rs blank_starter_tests_the_request_through_receipt */}
 
 ## Install the checker from source
 

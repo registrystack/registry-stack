@@ -80,8 +80,6 @@ IMAGE_OPERATOR_TOOLS = {
     "casework": "caseworkctl",
     "scheduling": "schedulingctl",
     "messaging": "messagingctl",
-    "notifications": "notificationsctl",
-    "booking": "bookingctl",
     "coordinator": "coordinatorctl",
     "adapter": "adapterctl",
     "documents": "documentsctl",
@@ -163,7 +161,7 @@ SECURITY_EVIDENCE_REQUIRED_FILES = SECURITY_EVIDENCE_COMMON_REQUIRED_FILES | {
         | SERVICE_RUNTIME_IMAGE_NAMES
         | COMPACT_RUNTIME_IMAGE_NAMES
         | ADAPTER_RUNTIME_IMAGE_NAMES
-        | {"functions-host", "booking", "notifications", "registry-document-generation"}
+        | {"functions-host"}
         | DOCUMENTS_RUNTIME_IMAGE_NAMES
     )
     for directory, suffix in (
@@ -197,39 +195,39 @@ def _candidate_image_names(version: str) -> set[str]:
         return CASEWORK_RUNTIME_IMAGE_NAMES | {"mint"}
     if parsed < SCHEDULING_RELEASE_MINIMUM_VERSION:
         return CASEWORK_RUNTIME_IMAGE_NAMES
-    image_names = SCHEDULING_RUNTIME_IMAGE_NAMES
-    if release_roster.breg_services_in_release(parsed):
-        image_names = image_names | BREG_SERVICES_RUNTIME_IMAGE_NAMES
-    if release_roster.messaging_in_release(parsed):
-        image_names = image_names | MESSAGING_RUNTIME_IMAGE_NAMES
-    if release_roster.render_in_release(parsed):
-        image_names = image_names | RENDER_RUNTIME_IMAGE_NAMES
-    if release_roster.evidence_oid4vci_image_in_release(parsed):
-        image_names = image_names | EVIDENCE_OID4VCI_RUNTIME_IMAGE_NAMES
-    if release_roster.evidence_oid4vp_in_release(parsed):
-        image_names = image_names | EVIDENCE_OID4VP_RUNTIME_IMAGE_NAMES
-    if release_roster.coordinator_in_release(parsed):
-        image_names = image_names | COORDINATOR_RUNTIME_IMAGE_NAMES
+    if release_roster.standard_service_images(parsed):
+        # A change in the selector list must never revive an individual package.
+        image_names = set(release_roster.SERVICE_COMMANDS)
+    else:
+        image_names = SCHEDULING_RUNTIME_IMAGE_NAMES
+        if release_roster.breg_services_in_release(parsed):
+            image_names = image_names | BREG_SERVICES_RUNTIME_IMAGE_NAMES
+        if release_roster.messaging_in_release(parsed):
+            image_names = image_names | MESSAGING_RUNTIME_IMAGE_NAMES
+        if release_roster.render_in_release(parsed):
+            image_names = image_names | RENDER_RUNTIME_IMAGE_NAMES
+        if release_roster.evidence_oid4vci_image_in_release(parsed):
+            image_names = image_names | EVIDENCE_OID4VCI_RUNTIME_IMAGE_NAMES
+        if release_roster.evidence_oid4vp_in_release(parsed):
+            image_names = image_names | EVIDENCE_OID4VP_RUNTIME_IMAGE_NAMES
+        if release_roster.coordinator_in_release(parsed):
+            image_names = image_names | COORDINATOR_RUNTIME_IMAGE_NAMES
+        if release_roster.service_runtime_image_in_release(parsed):
+            image_names = image_names | SERVICE_RUNTIME_IMAGE_NAMES
+        if release_roster.documents_image_in_release(parsed):
+            image_names = image_names | DOCUMENTS_RUNTIME_IMAGE_NAMES
+        if not release_roster.relay_in_release(parsed):
+            image_names = image_names - {"relay"}
+        image_names = {release_roster.release_name(parsed, name) for name in image_names}
     if release_roster.session_image_in_release(parsed):
         image_names = image_names | SESSION_RUNTIME_IMAGE_NAMES
-    if release_roster.service_runtime_image_in_release(parsed):
-        image_names = image_names | SERVICE_RUNTIME_IMAGE_NAMES
-    if release_roster.standard_service_images(parsed):
-        image_names = image_names | set(release_roster.SERVICE_COMMANDS)
     if release_roster.compact_image_in_release(parsed):
         image_names = image_names | COMPACT_RUNTIME_IMAGE_NAMES
     if release_roster.adapter_image_in_release(parsed):
         image_names = image_names | ADAPTER_RUNTIME_IMAGE_NAMES
     if parsed >= release_roster.FUNCTIONS_HOST_IMAGE_FIRST_RELEASE:
         image_names = image_names | {"functions-host"}
-    if release_roster.documents_image_in_release(parsed):
-        image_names = image_names | DOCUMENTS_RUNTIME_IMAGE_NAMES
-    if not release_roster.relay_in_release(parsed):
-        image_names = image_names - {"relay"}
-    if parsed >= release_roster.PRODUCT_NAMES_FIRST_RELEASE:
-        # Under their new names the two citizen services have no image of their own.
-        image_names = image_names - {"breg-mcp", "breg-review"}
-    return {release_roster.release_name(parsed, name) for name in image_names}
+    return image_names
 
 
 def image_operator_tools(version: str) -> dict[str, str]:

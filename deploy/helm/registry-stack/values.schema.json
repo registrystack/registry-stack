@@ -6,18 +6,29 @@
     "nameOverride": {"type": "string", "maxLength": 63},
     "fullnameOverride": {"type": "string", "maxLength": 63},
     "serviceRuntime": {
-      "description": "Optional serving-only image and selection derived from the compiled service plan.",
+      "description": "Shared serving image. A compiled service plan binds both the inventory and declaration digest.",
       "type": "object",
       "additionalProperties": false,
-      "required": ["repository", "digest", "declarationDigest", "products"],
+      "required": ["repository", "digest"],
+      "dependencies": {"declarationDigest": ["products"], "products": ["declarationDigest"]},
       "properties": {
-        "repository": {"type": "string", "pattern": "^[a-z0-9][a-z0-9.-]*(:[0-9]+)?(/[a-z0-9][a-z0-9._-]*)+$"},
+        "repository": {"$ref": "#/definitions/serviceRepository"},
         "digest": {"$ref": "#/definitions/requiredDigest"},
         "declarationDigest": {"type": "string", "pattern": "^[a-f0-9]{64}$"},
         "products": {
           "type": "array", "minItems": 1, "uniqueItems": true,
           "items": {"enum": ["breg", "casework", "notifications", "evidence"]}
         }
+      }
+    },
+    "serviceTools": {
+      "description": "Matching tools image for operation Jobs and reconciliation.",
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["repository", "digest"],
+      "properties": {
+        "repository": {"$ref": "#/definitions/serviceRepository"},
+        "digest": {"$ref": "#/definitions/requiredDigest"}
       }
     },
     "global": {
@@ -631,7 +642,23 @@
     }
   },
   "required": ["global", "staging", "breg", "appKit", "casework", "evidence"],
+  "dependencies": {"serviceRuntime": ["serviceTools"], "serviceTools": ["serviceRuntime"]},
   "allOf": [
+    {
+      "if": {"not": {"required": ["serviceRuntime"]}},
+      "then": {
+        "properties": {
+          "breg": {"$ref": "#/definitions/nativeProduct"},
+          "casework": {"$ref": "#/definitions/nativeProduct"},
+          "notifications": {"$ref": "#/definitions/nativeProduct"},
+          "documents": {"$ref": "#/definitions/nativeProduct"},
+          "evidence": {"$ref": "#/definitions/nativeProduct"},
+          "evidenceOid4vp": {"$ref": "#/definitions/nativeProduct"}
+        },
+        "if": {"properties": {"evidence": {"properties": {"enabled": {"const": true}, "credentialStatus": {"properties": {"reconcile": {"properties": {"schedule": {"minLength": 1}}}}}}}}},
+        "then": {"properties": {"breg": {"$ref": "#/definitions/requiredNativeImage"}}}
+      }
+    },
     {
       "if": {"properties": {"breg": {"properties": {"operation": {"properties": {"enabled": {"const": true}}}}}}},
       "then": {"properties": {"breg": {"properties": {"serve": {"const": false}}}}}
@@ -757,7 +784,6 @@
           "staging": {"$ref": "#/definitions/requiredStaging"},
           "evidence": {"$ref": "#/definitions/requiredEvidenceStatusReconcile"},
           "breg": {"properties": {
-            "image": {"required": ["repository", "digest"], "properties": {"repository": {"type": "string", "minLength": 1}, "digest": {"$ref": "#/definitions/requiredDigest"}}},
             "package": {"required": ["existingClaim", "mountPath"], "properties": {"existingClaim": {"$ref": "#/definitions/requiredDnsName"}}}
           }}
         }
@@ -911,6 +937,17 @@
       "additionalProperties": false,
       "properties": {"secretName": {"$ref": "#/definitions/dnsName"}}
     },
+    "serviceRepository": {"type": "string", "pattern": "^[a-z0-9][a-z0-9.-]*(:[0-9]+)?(/[a-z0-9][a-z0-9._-]*)+$"},
+    "nativeProduct": {
+      "if": {"anyOf": [
+        {"properties": {"enabled": {"const": true}}},
+        {"required": ["operation"], "properties": {"operation": {"properties": {"enabled": {"const": true}}}}}
+      ]},
+      "then": {"$ref": "#/definitions/requiredNativeImage"}
+    },
+    "requiredNativeImage": {
+      "properties": {"image": {"required": ["repository", "digest"], "properties": {"repository": {"type": "string", "minLength": 1}, "digest": {"$ref": "#/definitions/requiredDigest"}}}}
+    },
     "digestImage": {
       "type": "object",
       "additionalProperties": false,
@@ -1020,7 +1057,6 @@
     "requiredBreg": {
       "type": "object",
       "properties": {
-        "image": {"required": ["repository", "digest"], "properties": {"repository": {"type": "string", "minLength": 1}, "digest": {"$ref": "#/definitions/requiredDigest"}}},
         "runtimeConfig": {"required": ["configMapName", "key"], "properties": {"configMapName": {"$ref": "#/definitions/requiredDnsName"}}},
         "runtimeSecrets": {"required": ["secretName"], "properties": {"secretName": {"$ref": "#/definitions/requiredDnsName"}}},
         "package": {"required": ["existingClaim", "expectedDigest", "mountPath"], "properties": {"existingClaim": {"$ref": "#/definitions/requiredDnsName"}, "expectedDigest": {"$ref": "#/definitions/requiredDigest"}}},
@@ -1030,7 +1066,6 @@
     "requiredBregOperation": {
       "type": "object",
       "properties": {
-        "image": {"required": ["repository", "digest"], "properties": {"repository": {"type": "string", "minLength": 1}, "digest": {"$ref": "#/definitions/requiredDigest"}}},
         "runtimeConfig": {"required": ["configMapName", "key"], "properties": {"configMapName": {"$ref": "#/definitions/requiredDnsName"}}},
         "runtimeSecrets": {"required": ["secretName"], "properties": {"secretName": {"$ref": "#/definitions/requiredDnsName"}}},
         "migrationSecrets": {"required": ["secretName"], "properties": {"secretName": {"$ref": "#/definitions/requiredDnsName"}}},
@@ -1050,7 +1085,6 @@
     "requiredCasework": {
       "type": "object",
       "properties": {
-        "image": {"required": ["repository", "digest"], "properties": {"repository": {"type": "string", "minLength": 1}, "digest": {"$ref": "#/definitions/requiredDigest"}}},
         "runtimeConfig": {"required": ["configMapName", "key"], "properties": {"configMapName": {"$ref": "#/definitions/requiredDnsName"}}},
         "runtimeSecrets": {"required": ["secretName"], "properties": {"secretName": {"$ref": "#/definitions/requiredDnsName"}}},
         "package": {"required": ["existingClaim", "expectedDigest", "mountPath"], "properties": {"existingClaim": {"$ref": "#/definitions/requiredDnsName"}, "expectedDigest": {"$ref": "#/definitions/requiredDigest"}}},
@@ -1060,7 +1094,6 @@
     "requiredCaseworkOperation": {
       "type": "object",
       "properties": {
-        "image": {"required": ["repository", "digest"], "properties": {"repository": {"type": "string", "minLength": 1}, "digest": {"$ref": "#/definitions/requiredDigest"}}},
         "runtimeConfig": {"required": ["configMapName", "key"], "properties": {"configMapName": {"$ref": "#/definitions/requiredDnsName"}}},
         "runtimeSecrets": {"required": ["secretName"], "properties": {"secretName": {"$ref": "#/definitions/requiredDnsName"}}},
         "package": {"required": ["existingClaim", "expectedDigest", "mountPath"], "properties": {"existingClaim": {"$ref": "#/definitions/requiredDnsName"}, "expectedDigest": {"$ref": "#/definitions/requiredDigest"}}},
@@ -1071,7 +1104,6 @@
     "requiredPackagedService": {
       "type": "object",
       "properties": {
-        "image": {"required": ["repository", "digest"], "properties": {"repository": {"type": "string", "minLength": 1}, "digest": {"$ref": "#/definitions/requiredDigest"}}},
         "runtimeConfig": {"required": ["configMapName", "key"], "properties": {"configMapName": {"$ref": "#/definitions/requiredDnsName"}}},
         "runtimeSecrets": {"required": ["secretName"], "properties": {"secretName": {"$ref": "#/definitions/requiredDnsName"}}},
         "package": {"required": ["existingClaim", "expectedDigest", "mountPath"], "properties": {"existingClaim": {"$ref": "#/definitions/requiredDnsName"}, "expectedDigest": {"$ref": "#/definitions/requiredDigest"}}},
@@ -1081,7 +1113,6 @@
     "requiredPackagedServiceOperation": {
       "type": "object",
       "properties": {
-        "image": {"required": ["repository", "digest"], "properties": {"repository": {"type": "string", "minLength": 1}, "digest": {"$ref": "#/definitions/requiredDigest"}}},
         "runtimeConfig": {"required": ["configMapName", "key"], "properties": {"configMapName": {"$ref": "#/definitions/requiredDnsName"}}},
         "runtimeSecrets": {"required": ["secretName"], "properties": {"secretName": {"$ref": "#/definitions/requiredDnsName"}}},
         "package": {"required": ["existingClaim", "expectedDigest", "mountPath"], "properties": {"existingClaim": {"$ref": "#/definitions/requiredDnsName"}, "expectedDigest": {"$ref": "#/definitions/requiredDigest"}}},
@@ -1092,7 +1123,6 @@
     "requiredEvidenceCommon": {
       "type": "object",
       "properties": {
-        "image": {"required": ["repository", "digest"], "properties": {"repository": {"type": "string", "minLength": 1}, "digest": {"$ref": "#/definitions/requiredDigest"}}},
         "runtimeConfig": {"required": ["configMapName", "key"], "properties": {"configMapName": {"$ref": "#/definitions/requiredDnsName"}}},
         "bundle": {"required": ["existingClaim", "expectedDigest", "mountPath"], "properties": {"existingClaim": {"$ref": "#/definitions/requiredDnsName"}, "expectedDigest": {"$ref": "#/definitions/requiredDigest"}}}
       }
@@ -1116,7 +1146,6 @@
     "requiredEvidenceOperation": {
       "type": "object",
       "properties": {
-        "image": {"required": ["repository", "digest"], "properties": {"repository": {"type": "string", "minLength": 1}, "digest": {"$ref": "#/definitions/requiredDigest"}}},
         "runtimeConfig": {"required": ["configMapName", "key"], "properties": {"configMapName": {"$ref": "#/definitions/requiredDnsName"}}},
         "bundle": {"required": ["expectedDigest"], "properties": {"expectedDigest": {"$ref": "#/definitions/requiredDigest"}}},
         "operation": {"required": ["name", "kind"], "properties": {"name": {"type": "string", "minLength": 1}}}
@@ -1192,7 +1221,6 @@
     "requiredEvidenceOid4vp": {
       "type": "object",
       "properties": {
-        "image": {"required": ["repository", "digest"], "properties": {"repository": {"type": "string", "minLength": 1}, "digest": {"$ref": "#/definitions/requiredDigest"}}},
         "runtimeConfig": {"required": ["configMapName", "key"], "properties": {"configMapName": {"$ref": "#/definitions/requiredDnsName"}}},
         "runtimeSecrets": {"required": ["secretName"], "properties": {"secretName": {"$ref": "#/definitions/requiredDnsName"}}},
         "audit": {"required": ["existingClaim", "mountPath"], "properties": {"existingClaim": {"$ref": "#/definitions/requiredDnsName"}}}

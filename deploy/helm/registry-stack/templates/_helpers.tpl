@@ -233,7 +233,21 @@ app.kubernetes.io/component: {{ .component }}
 {{- printf "%s@%s" .repository .digest -}}
 {{- end }}
 
-{{- /* Only the serving container changes. Admin jobs continue to use the native image. */ -}}
+{{- /* Select one tool via the shared entrypoint or call its native binary directly. */ -}}
+{{- define "registry-stack.operationCommand" -}}
+{{- $native := (index .values .product).image -}}
+{{- $tools := .values.serviceTools -}}
+image: {{ include "registry-stack.image" (default $native $tools) | quote }}
+imagePullPolicy: {{ $native.pullPolicy }}
+{{- if not $tools }}
+command: ["/usr/local/bin/{{ .tool }}"]
+{{- end }}
+args:
+  {{- if $tools }}
+  - {{ .tool }}
+  {{- end }}
+{{- end }}
+
 {{- define "registry-stack.servingCommand" -}}
 {{- $native := (index .values .product).image -}}
 {{- $common := .values.serviceRuntime -}}
@@ -241,13 +255,18 @@ image: {{ include "registry-stack.image" (default $native $common) | quote }}
 imagePullPolicy: {{ $native.pullPolicy }}
 args:
   {{- if $common }}
-  - {{ .product }}
-  {{- else if eq .product "evidence" }}
+  - {{ default .product .selector }}
+  {{- end }}
+  {{- if has .product (list "evidence" "evidenceOid4vp") }}
   - serve
   {{- end }}
   - --runtime-config
   - {{ .runtime }}
-  {{- if and (not $common) (has .product (list "notifications" "casework")) }}
+  {{- if and $common (has .product (list "breg" "casework")) }}
+  - --posture
+  - production
+  {{- end }}
+  {{- if has .product (list "notifications" "casework" "documents") }}
   - serve
   {{- end }}
 {{- end }}

@@ -509,18 +509,20 @@ elif "{binary}" != "flow" or sys.argv[1:] != ["check", "products/flow/examples/q
         return paths
 
     def test_standard_runtime_and_tools_use_one_image_only_selector(self) -> None:
-        for nightly in (None, f"v0.64.0-nightly.20261201.{'1' * 40}"):
+        for nightly in (None, f"v0.63.0-nightly.20261201.{'1' * 40}"):
             for group in ("all", "core"):
-                tag = nightly or "v0.64.0"
+                tag = nightly or "v0.63.0"
                 flow_log = self.root / "flow.jsonl"
                 flow_log.unlink(missing_ok=True)
-                result, calls = self.run_payload(version="0.64.0", group=group, nightly_tag=nightly)
+                result, calls = self.run_payload(version="0.63.0", group=group, nightly_tag=nightly)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertFalse(any("registry-service-runtime" in call["args"] for call in calls))
                 staged = self.root / "dist/image-bin"
                 self.assertEqual((staged / "registry-service-runtime").read_bytes(),
                                  (staged / "registry-service-tools").read_bytes())
-                for name in ("documents", "documentsctl", "evidence", "evidencectl"):
+                for name in ("documents", "documentsctl", "evidence", "evidencectl",
+                             "discovery", "discoveryctl", "registry-document-generation",
+                             "evidence-oid4vci", "evidence-oid4vp"):
                     self.assertTrue((staged / name).is_file(), name)
                 expected = [
                     ["dist/image-bin/flow", "check", "products/flow/examples/quote", "--deny-warnings"]
@@ -536,9 +538,17 @@ elif "{binary}" != "flow" or sys.argv[1:] != ["check", "products/flow/examples/q
                 )
                 selectors = list((self.root / "dist/bin").glob("registry-service-*"))
                 self.assertEqual(len(selectors), int(group == "core"))
-        result, _ = self.run_payload(version="0.64.0", group="service-runtime")
+        result, _ = self.run_payload(version="0.63.0", group="service-runtime")
         self.assertEqual(result.returncode, 2)
         self.assertIn("require all product binaries", result.stderr)
+
+    def test_standard_service_build_cannot_exclude_discovery(self) -> None:
+        result = subprocess.run(
+            ["bash", str(self.scripts / BINARY_RECIPE.name), "--exclude-unit", "discovery", "0.63.0"],
+            cwd=self.root, env=self.env, capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn("standard images require Discovery", result.stderr)
 
     def test_numbered_service_runtime_build_only_stages_an_image_input(self) -> None:
         name = "registry-service-runtime"

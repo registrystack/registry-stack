@@ -8,6 +8,9 @@ import sys
 from pathlib import Path
 
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import release_roster  # noqa: E402
+
 ROOT = Path(__file__).resolve().parents[2]
 REMOTE_PACKAGE_SOURCE_RE = re.compile(r"\b(?:https?|ftp)://", re.IGNORECASE)
 
@@ -304,13 +307,12 @@ HTTP_PROBE_DOCKERFILES = {
     Path("release/docker/Dockerfile.registry-service-runtime-standard"): {
         "binary": "registry-service-runtime",
         "entrypoint": 'ENTRYPOINT ["/usr/local/bin/registry-service-runtime"]',
-        "commands": ("breg", "casework", "documents", "evidence", "flow-host", "notifications", "booking"),
+        "commands": release_roster.SERVICE_PRODUCTS,
     },
     Path("release/docker/Dockerfile.registry-service-tools"): {
         "binary": "registry-service-tools",
         "entrypoint": 'ENTRYPOINT ["/usr/local/bin/registry-service-tools"]',
-        "commands": ("bregctl", "caseworkctl", "documentsctl", "evidencectl", "notificationsctl",
-                     "bookingctl", "evidence", "flow", "flow-host", "flow-runtime"),
+        "commands": release_roster.SERVICE_COMMANDS[release_roster.SERVICE_TOOLS],
     },
     # The deployment must supply service.yaml and one runtime file per product.
     Path("release/docker/Dockerfile.registry-compact"): {

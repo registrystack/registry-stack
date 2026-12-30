@@ -37,8 +37,7 @@ Registry Evidence does not depend on it.
 - A [holder-bound](../../reference/glossary/#holder-bound) definition (`subjectBinding: holder-bound`) and matching grants for the delivery client, both listing `sd-jwt-vc-batch` in `representations` (for example `[sd-jwt-vc, sd-jwt-vc-batch]` after [Enable SD-JWT VC](../enable-sd-jwt-vc/)).
   The service requests batch issuance even for one holder key.
 - A running Registry Evidence ([Build and deploy an Evidence project](../../tutorials/build-and-deploy-evidence-project/)) and a TLS proxy publishing the front end's public HTTPS origin.
-- The Evidence component via [Install Registry Stack](../../tutorials/first-evidence-assertion/#install-registry-stack), or the distroless image `ghcr.io/registrystack/evidence-oid4vci:<tag>` (uid 65532, port 8090, no shell) from the
-  [latest release](https://github.com/registrystack/registry-stack/releases/latest) with runtime file and keys mounted read-only and `/var/lib/registry-evidence-oid4vci` writable for audit.
+- The Evidence component via [Install Registry Stack](../../tutorials/first-evidence-assertion/#install-registry-stack) or the [shared runtime image](../../operate/#choose-a-serving-image).
 
 {/* Evidence: crates/registry-evidence-oid4vci/src/metadata.rs, HolderBound,
     a_holder_bound_requirement_without_batch_issuance_is_never_published;
@@ -217,7 +216,15 @@ See the [frozen OID4VCI profile](https://github.com/registrystack/registry-stack
 
 ## Serve
 
-Export the OpenAPI document (also rendered in the [wallet delivery API reference](../../reference/apis/evidence-oid4vci/)) and start the service:
+From v0.63.0, pass `evidence-oid4vci serve --runtime-config /etc/registry-evidence-oid4vci/runtime.yaml` to `registry-service-runtime`.
+Run it in its own container with separate secrets and network rules.
+Mount the runtime file and `/run/secrets/evidence-oid4vci` read-only.
+Mount a private writable volume at `/var/lib/registry-evidence-oid4vci` for audit and set it as the working directory.
+Give it to UID 65532 with mode `0700`. Keep port 8090 behind the TLS proxy.
+
+{/* Evidence: release/scripts/release_roster.py SERVICE_PRODUCTS, release/docker/Dockerfile.evidence-oid4vci. */}
+
+For a native installation, export the OpenAPI document (also rendered in the [wallet delivery API reference](../../reference/apis/evidence-oid4vci/)) and start the service:
 
 ```sh
 rstack evidence oid4vci openapi --output evidence-oid4vci.openapi.json

@@ -34,16 +34,17 @@ def candidate_ref(image):
 
 
 class CandidateHostSmokeTest(TestCase):
-    def test_casework_uses_the_sealed_pair_and_keeps_native_rollback(self):
-        names = (*SOURCE_IMAGES, "registry-service-runtime", "registry-service-tools")
+    def test_all_profiles_require_the_sealed_pair_and_session(self):
+        names = ("registry-session", "registry-service-runtime", "registry-service-tools")
         manifest = {
-            "release": {"version": "0.64.0"},
+            "release": {"version": "0.63.0"},
             "images": [{"name": name, "digest": DIGEST, "candidate_ref": candidate_ref(name)}
                        for name in names],
         }
-        paths, refs = inputs.host_inputs(manifest, "casework")
-        self.assertEqual(refs, {name: candidate_ref(name) for name in names})
-        self.assertEqual(paths["caseworkctl"], "caseworkctl-v0.64.0-linux-amd64")
+        for profile in inputs.PROFILES:
+            paths, refs = inputs.host_inputs(manifest, profile)
+            self.assertEqual(refs, {name: candidate_ref(name) for name in names})
+        self.assertEqual(paths["caseworkctl"], "caseworkctl-v0.63.0-linux-amd64")
         for missing in names:
             with self.subTest(missing=missing), self.assertRaisesRegex(inputs.CandidateError, missing):
                 inputs.host_inputs({**manifest, "images": [
@@ -87,9 +88,9 @@ class CandidateHostSmokeTest(TestCase):
         script = section.split("```sh\n", 1)[1].split("```", 1)[0]
         inputs = {"profile": "casework", "workflow": {"run_attempt": 2},
                   "images": {name: candidate_ref(name) for name in (
-                      *SOURCE_IMAGES, "registry-service-runtime", "registry-service-tools")}}
+                      "registry-session", "registry-service-runtime", "registry-service-tools")}}
         lifecycle = {"tools_applied": True, "casework_restarted": True,
-                     "casework_native_rollback": True, "peers_unchanged": True}
+                     "casework_digest_restored": True, "peers_unchanged": True}
         proof = {**inputs, "service_images": lifecycle}
         with tempfile.TemporaryDirectory() as stage:
             receipt = Path(stage) / "proof.json"
@@ -111,8 +112,8 @@ class CandidateHostSmokeTest(TestCase):
         setup = """
 set -euo pipefail
 standard=true
-native_casework=native-pin
-native_casework_id=native-id
+runtime=runtime-pin
+runtime_id=runtime-id
 compose=(compose)
 generation=0
 phase() { :; }
@@ -120,12 +121,17 @@ refuse() { echo "$1" >&2; exit 1; }
 wait_for_serving() { [[ "$fault" != "unready-$generation" ]]; }
 compose() {
   case "$1" in
-    ps) echo "${!#}" ;;
+    ps)
+      if [[ "${!#}" == casework && "$generation" == 2 && "$fault" != unchanged ]]; then
+        echo casework-restored
+      else
+        echo "${!#}"
+      fi ;;
     restart)
       [[ "$*" == "restart --no-deps casework" ]]
       generation=1 ;;
     up)
-      [[ "$CANDIDATE_CASEWORK_IMAGE" == native-pin &&
+      [[ "$CANDIDATE_CASEWORK_IMAGE" == runtime-pin &&
          "$*" == "up -d --no-deps --force-recreate --no-build --pull never casework" ]]
       generation=2 ;;
     *) exit 1 ;;
@@ -135,8 +141,8 @@ docker() {
   local name=${!#}
   [[ "$1" == inspect ]]
   if [[ "$3" == '{{.Image}}' ]]; then
-    [[ "$name" == casework && "$generation" == 2 ]]
-    if [[ "$fault" == wrong ]]; then echo wrong; else echo native-id; fi
+    [[ "$name" == casework* && "$generation" == 2 ]]
+    if [[ "$fault" == wrong ]]; then echo wrong; else echo runtime-id; fi
   elif [[ "$name" == breg && "$fault" == "peer-$generation" ]]; then
     echo "$name changed"
   elif [[ "$name" == casework && "$fault" != stuck ]]; then
@@ -146,7 +152,7 @@ docker() {
   fi
 }
 """
-        for fault in ("none", "stuck", "peer-1", "peer-2", "wrong", "unready-1", "unready-2"):
+        for fault in ("none", "stuck", "unchanged", "peer-1", "peer-2", "wrong", "unready-1", "unready-2"):
             with self.subTest(fault=fault):
                 result = subprocess.run(
                     ["bash", "-c", setup + restart + rollback], text=True, capture_output=True,
@@ -513,7 +519,7 @@ docker() {
     @skipUnless(shutil.which("docker"), "Compose v2 is required")
     def test_merged_recipe_has_only_digest_images_and_one_read_only_admin_mount(self):
         with tempfile.TemporaryDirectory() as work:
-            for profile, standard in (("breg", False), ("casework", False), ("casework", True)):
+            for profile, standard in (("breg", False), ("breg", True), ("casework", False), ("casework", True)):
                 for area in ("admin", "rehearsal"):
                     with self.subTest(profile=profile, area=area, standard=standard):
                         runtime = candidate_ref("registry-service-runtime") if standard else ""
@@ -557,7 +563,7 @@ docker() {
                         self.assertEqual(services["breg"]["entrypoint"], ["/usr/local/bin/breg"])
                         self.assertEqual(services["breg-admin"]["entrypoint"], ["/usr/local/bin/bregctl"])
                         if standard:
-                            for product in ("breg", "casework"):
+                            for product in (("breg", "casework") if profile == "casework" else ("breg",)):
                                 audit = [v["source"] for v in services[product]["volumes"]
                                          if v["target"] == f"/var/lib/{product}"]
                                 self.assertEqual(audit, [f"{work}/{product}/audit"])

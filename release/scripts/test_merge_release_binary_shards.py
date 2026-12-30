@@ -122,7 +122,7 @@ class MergeReleaseBinaryShardsTest(unittest.TestCase):
         self.assertNotIn(name, (public / "SHA256SUMS").read_text())
 
     def test_standard_images_use_the_download_bytes_on_both_channels(self) -> None:
-        version = "0.64.0"
+        version = "0.63.0"
         for tag in (None, f"v{version}-nightly.20261201.{SOURCE_SHA}"):
             shards, images = MODULE.rosters(version, tag)
             inputs = {
@@ -142,7 +142,13 @@ class MergeReleaseBinaryShardsTest(unittest.TestCase):
                              (image_bin / "registry-service-tools").read_bytes())
             for commands in MODULE.release_roster.SERVICE_COMMANDS.values():
                 for command in commands:
-                    expected = (published / dict(images)[command]).read_bytes()
+                    if tag and command == "evidence-oid4vp":
+                        source = inputs["core"] / "bin" / dict(images)[command]
+                        self.assertFalse((published / source.name).exists())
+                        self.assertNotIn(source.name, (published / "SHA256SUMS").read_text())
+                    else:
+                        source = published / dict(images)[command]
+                    expected = source.read_bytes()
                     self.assertEqual((image_bin / command).read_bytes(), expected)
                     self.assertIn(f"{digest(expected)}  {command}\n", sums)
 
@@ -253,6 +259,16 @@ class MergeReleaseBinaryShardsTest(unittest.TestCase):
             output=self.output,
             builder_image=BUILDER,
         )
+
+    def test_standard_images_require_both_discovery_commands(self) -> None:
+        for tag in (None, f"v0.63.0-nightly.20261201.{SOURCE_SHA}"):
+            with self.assertRaisesRegex(MODULE.ShardError, "Discovery"):
+                MODULE.rosters("0.63.0", tag, exclude_discovery=True)
+            _, images = MODULE.rosters("0.63.0", tag)
+            for binary in ("discovery", "discoveryctl"):
+                self.assertEqual(dict(images)[binary], f"{binary}-{tag or 'v0.63.0'}-linux-amd64")
+        _, images = MODULE.rosters("0.62.99")
+        self.assertNotIn("discoveryctl", dict(images))
 
     def test_distribution_omits_carried_discovery_from_local_build(self) -> None:
         rosters, images = MODULE.rosters(VERSION, exclude_discovery=True)
@@ -763,7 +779,7 @@ class MergeReleaseBinaryShardsTest(unittest.TestCase):
         )
         gate = recipe.split("include_documents_image=0\n", 1)[1].split("\nfi\n", 1)[0]
         self.assertIn("documents-image-in-release", gate)
-        self.assertIn('[[ "$standard_services" == true || ( -z "$nightly_tag" && "$documents_image_in_release" == true ) ]]', gate)
+        self.assertIn('[[ "$standard_services" == true || (-z "$nightly_tag" && "$documents_image_in_release" == true) ]]', gate)
         block = recipe.split('    if [[ "${include_documents}" -eq 1 ]]; then\n', 1)[1]
         block = block.split("\n    fi\n", 1)[0]
         invocations = [

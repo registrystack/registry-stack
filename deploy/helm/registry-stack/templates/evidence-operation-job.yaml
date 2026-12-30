@@ -78,11 +78,7 @@ spec:
             {{- end }}
       containers:
         - name: evidence
-          image: {{ include "registry-stack.image" .Values.evidence.image | quote }}
-          imagePullPolicy: {{ .Values.evidence.image.pullPolicy }}
-          command:
-            - /usr/local/bin/evidence
-          args:
+          {{- include "registry-stack.operationCommand" (dict "values" .Values "product" "evidence" "tool" "evidence") | nindent 10 }}
           {{- if eq .Values.evidence.operation.kind "check" }}
             - check
             - --runtime-config

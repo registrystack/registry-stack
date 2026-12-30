@@ -72,24 +72,25 @@ For a source build, build both binaries from `source_sha` in the release manifes
     release/scripts/release_roster.py, additional_platform_builds();
     release/VERIFY.md, source_sha. */}
 
-The container image `ghcr.io/registrystack/booking:<tag>` (deploy by release-manifest digest, not tag) runs `/usr/local/bin/booking` as UID 65532 against `/etc/registry-booking/runtime.yaml` and includes `bookingctl`.
-For operator commands, override the entrypoint and mount the runtime file, package, and secrets read-only, with the audit directory writable:
+[Verify both shared images](../#choose-a-serving-image) for v0.63.0.
+Pass `booking --runtime-config /etc/registry-booking/runtime.yaml serve` to the runtime image.
+For operator commands, set `TOOLS_IMAGE` to the verified digest reference of `registry-service-tools`.
+Mount the runtime file, package and secrets read-only and the audit directory writable.
 
 ```sh
 docker run --rm \
-  --entrypoint /usr/local/bin/bookingctl \
   -v /etc/registry-booking/runtime.yaml:/etc/registry-booking/runtime.yaml:ro \
   -v /etc/registry-booking/package:/etc/registry-booking/package:ro \
   -v /run/secrets/registry-booking:/run/secrets/registry-booking:ro \
   -v /var/lib/registry-booking:/var/lib/registry-booking:rw \
-  "ghcr.io/registrystack/booking@sha256:<verified-digest>" \
+  "$TOOLS_IMAGE" bookingctl \
   apply --runtime-config /etc/registry-booking/runtime.yaml --operator-reference CHG-1234
 ```
 
 Only `apply` and `records apply` use the migration credential.
 Mount it for those commands only, never in the serving container.
 
-{/* Evidence: release/docker/Dockerfile.booking; crates/registry-bookingctl/src/activation.rs,
+{/* Evidence: release/scripts/release_roster.py SERVICE_COMMANDS; crates/registry-bookingctl/src/activation.rs,
     module comment and apply_audited(); crates/registry-bookingctl/src/records.rs,
     connect_migration(). */}
 

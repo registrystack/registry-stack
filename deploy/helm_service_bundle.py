@@ -21,7 +21,7 @@ from state_bundle import DNS_LABEL, BundleError, file_hashes
 
 PRODUCTS = {"breg", "casework", "evidence"}
 RUNTIME_PRODUCTS = PRODUCTS | {"notifications"}
-RUNTIME_IMAGE = re.compile(r"([a-z0-9][a-z0-9.-]*(?::[0-9]+)?(?:/[a-z0-9][a-z0-9._-]*)+)@(sha256:[a-f0-9]{64})")
+SERVICE_IMAGE = re.compile(r"([a-z0-9][a-z0-9.-]*(?::[0-9]+)?(?:/[a-z0-9][a-z0-9._-]*)+)@(sha256:[a-f0-9]{64})")
 DEPLOY = Path(__file__).resolve().parent
 
 
@@ -83,12 +83,31 @@ def declared_products(plan):
     return products
 
 
-def runtime_selection(products, declaration_digest, image):
-    match = RUNTIME_IMAGE.fullmatch(image)
-    if not match or match[2] == "sha256:" + "0" * 64:
-        raise BundleError("Supply a digest-pinned service runtime image (registry/repository@sha256:...).")
-    return {"repository": match[1], "digest": match[2], "declarationDigest": declaration_digest,
-            "products": sorted(products)}
+def service_image_options(parser):
+    parser.add_argument("--service-runtime-image", help="Verified registry/repository@sha256:... for serving.")
+    parser.add_argument("--service-tools-image", help="Matching registry/repository@sha256:... for operations.")
+
+
+def service_images(args, products, declaration_digest):
+    if args.service_runtime_image is None and args.service_tools_image is None:
+        return {}
+    if args.service_runtime_image is None or args.service_tools_image is None:
+        raise BundleError("Supply --service-runtime-image and --service-tools-image together.")
+
+    def pin(image, role):
+        match = SERVICE_IMAGE.fullmatch(image)
+        if not match or match[2] == "sha256:" + "0" * 64:
+            raise BundleError(f"Supply a digest-pinned service {role} image (registry/repository@sha256:...).")
+        return {"repository": match[1], "digest": match[2]}
+
+    return {
+        "serviceRuntime": {
+            **pin(args.service_runtime_image, "runtime"),
+            "declarationDigest": declaration_digest,
+            "products": sorted(products),
+        },
+        "serviceTools": pin(args.service_tools_image, "tools"),
+    }
 
 
 def supported_function_limits(item):
@@ -343,10 +362,10 @@ def generate(args, stage):
     if "breg" not in products or not plan.get("ui"):
         raise BundleError("Declare a BReg project and a UI in service.yaml for this Helm bundle.")
     values = enable_workloads(values, products)
-    if "serviceRuntime" in values:
-        raise BundleError("Remove serviceRuntime from settings. Use --service-runtime-image with service.yaml.")
-    if args.service_runtime_image is not None:
-        values["serviceRuntime"] = runtime_selection(products, declaration_digest, args.service_runtime_image)
+    for key in ("serviceRuntime", "serviceTools"):
+        if key in values:
+            raise BundleError(f"Remove {key} from settings. Use --service-runtime-image and --service-tools-image with service.yaml.")
+    values.update(service_images(args, products, declaration_digest))
     digest = stage_application(args, stage, plan, declaration_digest, values)
     stage_session(args, stage, values, bool(plan.get("functions")))
     render_chart(args, stage, values)
@@ -361,7 +380,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for option in ("service", "values", "session-runtime", "identity-receipt", "preview-bundle", "preview-report", "output"):
         parser.add_argument(f"--{option}", type=Path, required=True)
-    parser.add_argument("--service-runtime-image", help="Verified registry/repository@sha256:... for serving only.")
+    service_image_options(parser)
     parser.add_argument("--namespace", required=True)
     parser.add_argument("--release", required=True)
     parser.add_argument("--database-id", required=True)

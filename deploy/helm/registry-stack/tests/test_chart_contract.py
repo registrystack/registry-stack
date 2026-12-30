@@ -25,6 +25,7 @@ ONE_HOST = CHART / "tests" / "fixtures" / "one-host.yaml"
 CASEWORK_SENDER = CHART / "tests" / "fixtures" / "casework-sender.yaml"
 WORKFLOW = CHART / "tests" / "fixtures" / "workflow.yaml"
 DOCUMENTS = CHART / "tests" / "fixtures" / "documents.yaml"
+SHARED_IMAGES = CHART / "tests" / "fixtures" / "shared-images.yaml"
 NAMESPACE = "registry-pilot"
 RELEASE = "pilot"
 
@@ -341,11 +342,14 @@ class LintTest(ChartTest):
 class ServiceRuntimeTest(ChartTest):
     PRODUCTS = ("breg", "casework", "notifications", "evidence")
     IMAGE = "registry.example/service-runtime"
+    TOOLS = "registry.example/service-tools@sha256:" + "d" * 64
     DECLARATION = "c" * 64
 
     def args(self, products=PRODUCTS):
         return ["--set-string", f"serviceRuntime.repository={self.IMAGE}",
                 "--set-string", "serviceRuntime.digest=sha256:" + "b" * 64,
+                "--set-string", "serviceTools.repository=registry.example/service-tools",
+                "--set-string", "serviceTools.digest=sha256:" + "d" * 64,
                 "--set-string", "serviceRuntime.declarationDigest=" + self.DECLARATION,
                 "--set-json", "serviceRuntime.products=" + json.dumps(products)]
 
@@ -360,10 +364,12 @@ class ServiceRuntimeTest(ChartTest):
         self.assert_invariants(docs, "BReg example")
         name = "pilot-registry-stack-breg"
         selected = container(named(docs, "Deployment", name), "breg")
-        self.assertEqual(selected["args"], ["breg", "--runtime-config", "/etc/breg-runtime/runtime.yaml"])
+        self.assertEqual(selected["args"], [
+            "breg", "--runtime-config", "/etc/breg-runtime/runtime.yaml", "--posture", "production",
+        ])
         self.assertEqual(selected["image"], self.IMAGE + "@sha256:" + "b" * 64)
         native = container(named(render(preview, values=values), "Deployment", name), "breg")
-        self.assertEqual(native["args"], selected["args"][1:])
+        self.assertEqual(native["args"], selected["args"][1:3])
         self.assertNotEqual(native["image"], selected["image"])
 
     def test_transit_examples_limit_both_ends_to_the_reviewed_pods(self):
@@ -403,23 +409,35 @@ class ServiceRuntimeTest(ChartTest):
         self.assertFalse(any(doc["metadata"]["name"].endswith("-casework") for doc in docs))
 
     def test_common_runtime_changes_only_product_image_and_arguments(self):
-        baseline = render(values=(FIXTURE, WORKFLOW))
-        docs = render(self.args(), values=(FIXTURE, WORKFLOW))
+        values = (FIXTURE, WORKFLOW, DOCUMENTS)
+        baseline = render(values=values)
+        docs = render(self.args(), values=(*values, SHARED_IMAGES))
         self.assert_invariants(docs, "common runtime")
-        for product in self.PRODUCTS:
+        for product in (*self.PRODUCTS, "documents"):
             name = f"pilot-registry-stack-{product}"
             original = container(named(baseline, "Deployment", name), product)
             selected = container(named(docs, "Deployment", name), product)
             self.assertEqual(selected["image"], self.IMAGE + "@sha256:" + "b" * 64)
             original["image"] = selected["image"]
-            runtime = original["args"][original["args"].index("--runtime-config") + 1]
-            original["args"] = [product, "--runtime-config", runtime]
+            original["args"].insert(0, product)
+            if product in ("breg", "casework"):
+                original["args"][3:3] = ["--posture", "production"]
         # The signing proxy, volumes, role boundaries, probes and networks are unchanged.
         self.assertEqual(docs, baseline)
+
+    def test_requires_both_pins_and_both_plan_fields(self):
+        for key in ("serviceRuntime", "serviceTools", "serviceRuntime.products", "serviceRuntime.declarationDigest"):
+            with self.subTest(key=key):
+                args = iter(self.args())
+                reduced = [value for flag, item in zip(args, args, strict=True) if not item.startswith((key + ".", key + "="))
+                           for value in (flag, item)]
+                self.assert_refused(reduced, key.split(".")[-1], values=(FIXTURE, WORKFLOW))
 
     def test_rejects_stale_assignments_and_bad_pins(self):
         for change, problem in (
             (["--set-string", "serviceRuntime.digest=sha256:" + "0" * 64], "serviceRuntime"),
+            (["--set-string", "serviceTools.digest=sha256:" + "0" * 64], "serviceTools"),
+            (["--set-string", "serviceTools.repository=registry.example/tools:latest"], "serviceTools"),
             (["--set-string", "serviceRuntime.digest=sha256:" + "a" * 63], "digest"),
             (["--set-string", "serviceRuntime.declarationDigest=" + "A" * 64], "declarationDigest"),
             (["--set-string", "serviceRuntime.declarationDigest=" + "0" * 64], "serviceRuntime"),
@@ -541,11 +559,46 @@ class ServiceRuntimeTest(ChartTest):
             with self.subTest(change=change):
                 self.assert_refused(args + ["--set", change], problem, values=(ONE_HOST,))
 
-    def test_operations_use_native_images(self):
-        args = self.args(["breg", "casework", "evidence"]) + NO_SERVE
-        docs = render(args + ["--set", "appKit.enabled=false"] + operation("breg", "review", "verify"))
-        job, = of_kind(docs, "Job")
-        self.assertTrue(containers(job)[0]["image"].startswith("ghcr.io/registrystack/breg@"))
+    def assert_shared_tool(self, original, selected, tool):
+        self.assertEqual(original.pop("command"), [f"/usr/local/bin/{tool}"])
+        original["image"] = self.TOOLS
+        original["args"].insert(0, tool)
+        self.assertEqual(original, selected)
+
+    def test_operation_jobs_use_tools_with_native_arguments(self):
+        values = (FIXTURE, WORKFLOW, DOCUMENTS)
+        for product, kind, tool in (("breg", "verify", "bregctl"), ("casework", "plan", "caseworkctl"),
+                                    ("notifications", "status", "notificationsctl"),
+                                    ("documents", "status", "documentsctl"), ("evidence", "check", "evidence")):
+            with self.subTest(product=product):
+                args = ["--set", f"{product}.serve=false", *operation(product, "review", kind)]
+                if product == "breg":
+                    args += ["--set", "appKit.serve=false"]
+                native, = of_kind(render(args, values=values), "Job")
+                job, = of_kind(render(args, values=(*values, SHARED_IMAGES)), "Job")
+                self.assert_shared_tool(container(native, tool), container(job, tool), tool)
+                self.assertEqual(native, job)
+
+    def test_reconciliation_extract_and_reconcile_both_use_tools(self):
+        args = EvidenceStatusReconcileTest.SCHEDULE
+        native, = of_kind(render(args), "CronJob")
+        shared, = of_kind(render(args, values=(FIXTURE, SHARED_IMAGES)), "CronJob")
+        def extract(cron):
+            return next(c for c in init_containers(cron_job(cron)) if c["name"] == "status-extract")
+        self.assert_shared_tool(extract(native), extract(shared), "bregctl")
+        self.assert_shared_tool(container(cron_job(native), "reconcile"), container(cron_job(shared), "reconcile"), "evidence")
+        self.assertEqual(native, shared)
+
+    def test_provisioning_uses_shared_tools(self):
+        functions = provision_values()
+        manifest = json.loads(functions["manifest"])
+        manifest["declarationDigest"] = self.DECLARATION
+        functions["manifest"] = json.dumps(manifest)
+        args = ["--set-json", "functions=" + json.dumps(functions), *PROVISION_KEYS]
+        native, = of_kind(render(args, FUNCTIONS_JOB, values=(ONE_HOST,)), "Job")
+        shared, = of_kind(render(self.args(["breg"]) + args, FUNCTIONS_JOB, values=(ONE_HOST, SHARED_IMAGES)), "Job")
+        self.assert_shared_tool(containers(native)[0], containers(shared)[0], "bregctl")
+        self.assertEqual(native, shared)
 
 
 class ServingTest(ChartTest):
@@ -5038,6 +5091,20 @@ class EvidenceOid4vpChartTest(unittest.TestCase):
                 },
             },
         }
+
+    def test_shared_runtime_keeps_the_verifier_isolated(self):
+        values = self.base_values()
+        with tempfile_values(values) as path:
+            baseline = render(values=(path,))
+        del values["evidenceOid4vp"]["image"]
+        with tempfile_values(values) as path:
+            self.assertNotEqual(helm_template([], values=(path,)).returncode, 0)
+            docs = render(values=(path, SHARED_IMAGES))
+        workload = named(baseline, "Deployment", "pilot-registry-stack-evidence-oid4vp")
+        verifier = container(workload, "evidence-oid4vp")
+        verifier["image"] = "registry.example/service-runtime@sha256:" + "b" * 64
+        verifier["args"].insert(0, "evidence-oid4vp")
+        self.assertEqual(docs, baseline)
 
     def test_evidence_oid4vp_is_off_by_default(self):
         docs = render(values=())
