@@ -1,5 +1,5 @@
 {
-  "apiVersion": "id.registrystack.org/formats/flow/example/v1alpha1",
+  "apiVersion": "id.registrystack.org/formats/flow/example/v1alpha2",
   "kind": "FlowExample",
   "process": "count",
   "input": {
@@ -12,126 +12,153 @@
     "observed": 5,
     "submission": 1
   },
-  "responses": {
-    "now": {
-      "slot": "1e95c237-04cd-4012-a974-1ff12112dd1a",
-      "version": 2,
-      "serial": "X-10",
-      "label": "East",
-      "quantity": 1,
-      "status": "current"
+  "events": [
+    {
+      "step": "now",
+      "response": {
+        "slot": "1e95c237-04cd-4012-a974-1ff12112dd1a",
+        "version": 2,
+        "serial": "X-10",
+        "label": "East",
+        "quantity": 1,
+        "status": "current"
+      }
     },
-    "prior": {
-      "slot": "1e95c237-04cd-4012-a974-1ff12112dd1a",
-      "version": 1,
-      "serial": "X-10",
-      "label": "West",
-      "quantity": 1,
-      "status": "historical"
+    {
+      "step": "prior",
+      "response": {
+        "slot": "1e95c237-04cd-4012-a974-1ff12112dd1a",
+        "version": 1,
+        "serial": "X-10",
+        "label": "West",
+        "quantity": 1,
+        "status": "historical"
+      }
     },
-    "batch": {
-      "slots": [
-        {
-          "slot": "1e95c237-04cd-4012-a974-1ff12112dd1a",
-          "version": 2,
-          "serial": "X-10",
-          "label": "East",
-          "quantity": 1
-        },
-        {
-          "slot": "d7f358dd-26d7-44b9-9fb0-c03e490af8db",
-          "version": 1,
-          "serial": "Y-40",
-          "label": "West",
-          "quantity": 0
-        }
-      ],
-      "status": "loaded"
+    {
+      "step": "batch",
+      "response": {
+        "slots": [
+          {
+            "slot": "1e95c237-04cd-4012-a974-1ff12112dd1a",
+            "version": 2,
+            "serial": "X-10",
+            "label": "East",
+            "quantity": 1
+          },
+          {
+            "slot": "d7f358dd-26d7-44b9-9fb0-c03e490af8db",
+            "version": 1,
+            "serial": "Y-40",
+            "label": "West",
+            "quantity": 0
+          }
+        ],
+        "status": "loaded"
+      }
     },
-    "path": {
-      "slots": [
-        {
-          "slot": "1e95c237-04cd-4012-a974-1ff12112dd1a",
-          "version": 2,
-          "serial": "X-10",
-          "label": "East",
-          "quantity": 1
-        },
-        {
-          "slot": "d7f358dd-26d7-44b9-9fb0-c03e490af8db",
-          "version": 1,
-          "serial": "Y-40",
-          "label": "West",
-          "quantity": 0
-        }
-      ],
-      "status": "loaded"
+    {
+      "step": "path",
+      "response": {
+        "slots": [
+          {
+            "slot": "1e95c237-04cd-4012-a974-1ff12112dd1a",
+            "version": 2,
+            "serial": "X-10",
+            "label": "East",
+            "quantity": 1
+          },
+          {
+            "slot": "d7f358dd-26d7-44b9-9fb0-c03e490af8db",
+            "version": 1,
+            "serial": "Y-40",
+            "label": "West",
+            "quantity": 0
+          }
+        ],
+        "status": "loaded"
+      }
     },
-    "checkpoint": {
-      "slots": [
-        {
-          "slot": "1e95c237-04cd-4012-a974-1ff12112dd1a",
-          "version": 2,
-          "serial": "X-10",
-          "label": "East",
-          "quantity": 1
-        },
-        {
-          "slot": "d7f358dd-26d7-44b9-9fb0-c03e490af8db",
-          "version": 1,
-          "serial": "Y-40",
-          "label": "West",
-          "quantity": 0
-        }
-      ],
-      "status": "loaded"
+    {
+      "step": "checkpoint",
+      "response": {
+        "slots": [
+          {
+            "slot": "1e95c237-04cd-4012-a974-1ff12112dd1a",
+            "version": 2,
+            "serial": "X-10",
+            "label": "East",
+            "quantity": 1
+          },
+          {
+            "slot": "d7f358dd-26d7-44b9-9fb0-c03e490af8db",
+            "version": 1,
+            "serial": "Y-40",
+            "label": "West",
+            "quantity": 0
+          }
+        ],
+        "status": "loaded"
+      }
     },
-    "search": {
-      "slots": [
-        {
-          "slot": "d7f358dd-26d7-44b9-9fb0-c03e490af8db",
-          "version": 1,
-          "serial": "Y-40",
-          "label": "West",
-          "quantity": 0
-        }
-      ],
-      "status": "loaded"
+    {
+      "step": "search",
+      "response": {
+        "slots": [
+          {
+            "slot": "d7f358dd-26d7-44b9-9fb0-c03e490af8db",
+            "version": 1,
+            "serial": "Y-40",
+            "label": "West",
+            "quantity": 0
+          }
+        ],
+        "status": "loaded"
+      }
     },
-    "request": {
-      "proposal": "2b15d53c-c8e0-43d2-9563-b7da71cab7d7",
-      "version": 5,
-      "state": "submitted",
-      "submission": 2,
-      "suggested": "Upper",
-      "requestedSlot": "1e95c237-04cd-4012-a974-1ff12112dd1a",
-      "status": "loaded"
+    {
+      "step": "request",
+      "response": {
+        "proposal": "2b15d53c-c8e0-43d2-9563-b7da71cab7d7",
+        "version": 5,
+        "state": "submitted",
+        "submission": 2,
+        "suggested": "Upper",
+        "requestedSlot": "1e95c237-04cd-4012-a974-1ff12112dd1a",
+        "status": "loaded"
+      }
     },
-    "retained": {
-      "proposal": "2b15d53c-c8e0-43d2-9563-b7da71cab7d7",
-      "submission": 1,
-      "latest": false,
-      "frozen": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
-      "status": "loaded"
+    {
+      "step": "retained",
+      "response": {
+        "proposal": "2b15d53c-c8e0-43d2-9563-b7da71cab7d7",
+        "submission": 1,
+        "latest": false,
+        "frozen": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+        "status": "loaded"
+      }
     },
-    "changes": {
-      "proposals": [
-        {
-          "proposal": "2b15d53c-c8e0-43d2-9563-b7da71cab7d7",
-          "version": 5,
-          "state": "submitted",
-          "submission": 2
-        },
-        {
-          "proposal": "b76811cf-1c93-499d-8caf-1bcfa678dc49",
-          "version": 2,
-          "state": "submitted",
-          "submission": 1
-        }
-      ],
-      "status": "loaded"
+    {
+      "step": "changes",
+      "response": {
+        "proposals": [
+          {
+            "proposal": "2b15d53c-c8e0-43d2-9563-b7da71cab7d7",
+            "version": 5,
+            "state": "submitted",
+            "submission": 2
+          },
+          {
+            "proposal": "b76811cf-1c93-499d-8caf-1bcfa678dc49",
+            "version": 2,
+            "state": "submitted",
+            "submission": 1
+          }
+        ],
+        "status": "loaded"
+      }
     }
-  },
+  ],
   "expect": {
     "calls": [
       {

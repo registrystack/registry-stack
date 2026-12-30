@@ -1,7 +1,6 @@
 {
-  "apiVersion": "id.registrystack.org/formats/flow/mapping/v1alpha1",
+  "apiVersion": "id.registrystack.org/formats/flow/mapping/v1alpha2",
   "kind": "FlowMapping",
-  "capabilityVersion": 2,
   "provider": "breg.branches",
   "version": "1",
   "owner": {"product": "breg", "project": "branches"},

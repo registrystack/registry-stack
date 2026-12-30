@@ -1,15 +1,15 @@
 {
-  "apiVersion": "id.registrystack.org/formats/flow/example/v1alpha1",
+  "apiVersion": "id.registrystack.org/formats/flow/example/v1alpha2",
   "kind": "FlowExample",
   "process": "compare",
   "input": {
     "branchId": "00000000-0000-4000-8000-000000000001",
     "counterId": "00000000-0000-4000-8000-000000000003"
   },
-  "responses": {
-    "branch": {"status": "current", "zone": "north"},
-    "counter": {"status": "current", "zone": "north"}
-  },
+  "events": [
+    {"step": "branch", "response": {"status": "current", "zone": "north"}},
+    {"step": "counter", "response": {"status": "current", "zone": "north"}}
+  ],
   "expect": {
     "rule": {"compare_zones": "both_north"},
     "values": {"compare_zones.advice": "match"},
