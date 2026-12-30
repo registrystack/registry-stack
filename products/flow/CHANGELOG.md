@@ -43,6 +43,9 @@
   reason `account-changed` and goes on by itself once the account is back. A
   new token or secret of the same account changes nothing. Let open requests
   finish [before you change an account](https://docs.registrystack.org/dev/operate/flow/#change-the-account-of-flow-at-an-owner).
+- A document or an access that never left for Document Store is sent under the
+  account that Flow uses now. If a policy gives the document to another custodian
+  than the installation names, Flow stores nothing and the run can be cancelled.
 - An upgrade that still serves earlier runs says which token reference or client
   it has to keep.
 - The host can fetch and renew its own tokens. Name a client as `privateKeyJwt`

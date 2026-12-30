@@ -462,6 +462,7 @@ impl Delivery {
                         .archive(&key, &request, store, &bearer, mode, budget)
                         .await
                     {
+                        Err(Failure::Refused) => return Ok(Observation::Refused),
                         Err(Failure::NotSent) => return Ok(Observation::NotDispatched),
                         status => status.map_err(failure)?,
                     }

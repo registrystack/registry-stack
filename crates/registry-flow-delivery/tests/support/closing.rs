@@ -160,6 +160,7 @@ pub(super) async fn check_cancelled_steps() {
     let ready = cancelled_store(&case).await;
     cancelled_access(&case, &ready).await;
     owner_away(&case).await;
+    other_account(&case, &issuer).await;
 
     db.batch_execute(&format!("DROP SCHEMA {schema} CASCADE"))
         .await
@@ -261,6 +262,115 @@ async fn owner_away(case: &Case<'_>) {
     assert_eq!(first.await.err(), Some(Failure::NotSent));
     assert!(matches!(case.close_access(&stopped).await, Ok(None)));
     assert_eq!(case.docs.count("documents_grants").await, grants + 1);
+}
+
+/// Stage a document whose first request finds nobody at `away`.
+async fn not_sent(case: &Case<'_>, away: &Store, run: &'static str) -> (String, Reservation) {
+    let staged = case.staged(run).await;
+    let (source, request) = &staged;
+    let first = case
+        .journal
+        .archive(source, request, away, &case.token, Mode::First, case.budget);
+    assert_eq!(first.await.err(), Some(Failure::NotSent));
+    staged
+}
+
+/// Document Store was away for the first request, and Flow uses another account
+/// when it is back. The caller has prepared the step again under that account.
+async fn other_account(case: &Case<'_>, issuer: &Issuer) {
+    let away = Store::independent(
+        support::documents_client(&support::closed_origin()),
+        "documents.municipal",
+        "city-office",
+        case.docs.policy(),
+        None,
+    )
+    .unwrap();
+    let with = |token| Case {
+        db: case.db,
+        docs: case.docs,
+        journal: Handoff::new(case.db),
+        storing: Store::independent(
+            case.docs.documents_client(),
+            "documents.municipal",
+            "city-office",
+            case.docs.policy(),
+            None,
+        )
+        .unwrap(),
+        granting: Store::independent(
+            case.docs.documents_client(),
+            "documents.municipal",
+            "city-office",
+            case.docs.policy(),
+            Some(48),
+        )
+        .unwrap(),
+        token,
+        budget: case.budget,
+    };
+
+    // The same office at a sign-in service that moved stores it once.
+    let contents = case.docs.count("documents_contents").await;
+    let moved = with(issuer.other_store(true));
+    let staged = not_sent(case, &away, "moved").await;
+    moved.stored(&staged).await;
+    assert!(matches!(
+        moved.store(&staged, Mode::Repeat).await,
+        Ok(Some(Status::Ready(_)))
+    ));
+    assert_eq!(case.docs.count("documents_contents").await, contents + 1);
+
+    // Another office gets the reservation in its own custody. Flow sends no
+    // file there, and a cancel ends the step.
+    let archive = with(issuer.other_store(false));
+    let staged = not_sent(case, &away, "archive").await;
+    for _ in 0..2 {
+        assert_eq!(
+            archive.store(&staged, Mode::Repeat).await.err(),
+            Some(Failure::Refused)
+        );
+        assert!(matches!(
+            archive.store(&staged, Mode::Lookup).await,
+            Ok(None)
+        ));
+    }
+    assert!(matches!(archive.close_store(&staged).await, Ok(None)));
+    assert_eq!(case.docs.count("documents_contents").await, contents + 1);
+
+    // The step goes on when Flow uses the first office again.
+    let staged = not_sent(case, &away, "returned").await;
+    assert_eq!(
+        archive.store(&staged, Mode::Repeat).await.err(),
+        Some(Failure::Refused)
+    );
+    case.stored(&staged).await;
+    assert_eq!(case.docs.count("documents_contents").await, contents + 2);
+
+    // A row that counts its account goes on with it, and with no other.
+    let staged = not_sent(case, &away, "counted").await;
+    let counted = |token: &BearerToken| {
+        let value = serde_json::to_value((staged.1.digest(), token.caller_digest())).unwrap();
+        sha256_uri(&registry_platform_canonical_json::canonicalize_json(&value).unwrap())
+    };
+    let binding = counted(&case.token);
+    let value = serde_json::to_value((&binding, staged.1.upload_key())).unwrap();
+    let upload = sha256_uri(&registry_platform_canonical_json::canonicalize_json(&value).unwrap());
+    for (key, binding) in [(staged.1.key(), &binding), (staged.1.upload_key(), &upload)] {
+        case.db
+            .execute(
+                "UPDATE flow_delivery_attempts SET binding=$2 WHERE operation_key=$1",
+                &[&key, binding],
+            )
+            .await
+            .unwrap();
+    }
+    assert_eq!(
+        moved.store(&staged, Mode::Repeat).await.err(),
+        Some(Failure::Binding)
+    );
+    case.stored(&staged).await;
+    assert_eq!(case.docs.count("documents_contents").await, contents + 3);
 }
 
 async fn cancelled_store(case: &Case<'_>) -> Ready {
