@@ -31,7 +31,7 @@ const PINS: &[(&str, &str)] = &[
     ),
     (
         "0105_closed_keys.sql",
-        "20ac8c315338a7662e8a076eb04e9d81c59d75763c2563adbe8c6cf11fdedce4",
+        "2c373021c7ed7244b8d572505d85d5a1942cdfe8409745bcfac5e232c255b640",
     ),
 ];
 

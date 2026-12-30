@@ -6901,6 +6901,72 @@ async fn a_closed_key_refuses_every_later_reservation_and_grant() {
         .any(|entry| entry.to_string().contains("\"key-closed\"")));
 }
 
+/// Closed keys stay for ever, so one caller cannot write them without end. The
+/// refusal leaves the key open and hides nothing that a key already did.
+#[tokio::test]
+async fn a_caller_that_closes_too_many_keys_waits_and_no_key_is_closed_by_the_refusal() {
+    let deployment = deployment().await;
+    let verifier = FakeVerifier::new("binding-a", APPROVE);
+    let (_prepared, api) = start(&deployment, &verifier).await;
+    let content = pdf(512, 9);
+    let body = reservation_body(
+        "citizen-delivery",
+        CITIZEN.subject,
+        &sha256(&content),
+        512,
+        PDF,
+    );
+    let closed = json!({"status":"closed"});
+    let settle = |caller: support::Principal, key: String| {
+        let (api, body) = (&api, &body);
+        async move {
+            api.send_json(caller, Method::POST, SETTLE_RESERVATION, Some(&key), body)
+                .await
+        }
+    };
+    let made = api.reserve_body(APP, "made", &body).await;
+    assert_eq!(made.status, 201);
+    for number in 0..99 {
+        let answer = settle(APP, format!("cancelled-{number}")).await;
+        assert_eq!(answer.json(), closed, "{number}");
+    }
+    // Two closings that arrive together share the last place.
+    let (one, other) = at_one_moment(
+        &deployment,
+        "LOCK TABLE documents_idempotency IN ACCESS EXCLUSIVE MODE",
+        settle(APP, "last-place-one".to_owned()),
+        settle(APP, "last-place-other".to_owned()),
+    )
+    .await;
+    let mut answers = [one.status, other.status];
+    answers.sort_unstable();
+    assert_eq!(answers, [200, 429]);
+
+    let refused = settle(APP, "refused".to_owned()).await;
+    refused.assert_problem(ProblemCode::IdempotencyClosingLimitExceeded);
+    assert_eq!(refused.headers.get("retry-after").unwrap(), "60");
+    let rows: i64 = deployment
+        .scalar("SELECT count(*) FROM documents_idempotency WHERE resource_id IS NULL")
+        .await;
+    assert_eq!(rows, 100);
+    // The refused key still works, and other answers do not change.
+    assert_eq!(api.reserve_body(APP, "refused", &body).await.status, 201);
+    for key in ["made", "refused"] {
+        let found = settle(APP, key.to_owned()).await;
+        assert_eq!(found.json()["status"], "found", "{key}");
+    }
+    let again = settle(APP, "cancelled-0".to_owned()).await;
+    assert_eq!(again.json(), closed);
+    let neighbour = settle(OTHER_APP, "cancelled-0".to_owned()).await;
+    assert_eq!(neighbour.json(), closed);
+
+    deployment
+        .execute("UPDATE documents_idempotency SET created_at = created_at - interval '1 minute'")
+        .await;
+    let later = settle(APP, "later".to_owned()).await;
+    assert_eq!(later.json(), closed);
+}
+
 /// The first of a write and a closing of the same key wins, never both.
 #[tokio::test]
 async fn a_write_and_a_closing_of_one_key_agree_on_one_outcome() {
