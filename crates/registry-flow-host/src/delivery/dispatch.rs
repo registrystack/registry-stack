@@ -255,7 +255,6 @@ impl Delivery {
             && match &self.task {
                 Task::Message { settles, .. } => *settles,
                 Task::Render { .. } | Task::Store { .. } | Task::Grant { .. } => true,
-                _ => false,
             };
         require(
             r.protected.get("prepared").is_some()
