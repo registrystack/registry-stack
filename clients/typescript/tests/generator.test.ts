@@ -319,7 +319,7 @@ test('the committed clients require original keys on exactly the dedicated recei
     'booking:readAppointmentReceipt', 'casework:lookupReviewAcceptance',
     'documents:readDocumentGrantReceipt', 'documents:readDocumentReservationReceipt',
     'documents:settleDocumentGrant', 'documents:settleDocumentReservation',
-    'notifications:readMessageReceipt',
+    'notifications:readMessageReceipt', 'notifications:settleMessage',
   ])
 })
 

@@ -878,6 +878,11 @@ To give up a Document Store request whose answer was lost, call
 `idempotencyKey` and body. The client refuses the call without the key. The
 answer `closed` is final. `found` returns what the key already created.
 
+To give up a message whose answer was lost, call the Notifications operation
+`settleMessage` with the original `idempotencyKey` and body. The client refuses
+the call without the key. The answer `prevented` is final. `accepted` returns
+the receipt of the message that was already accepted.
+
 For a BReg immediate Action, keep the original target, access profile,
 command (including preconditions) and key. Use `client.call` on the same
 Action operation with `body: { lookupReceipt: command }` or, where supported,
