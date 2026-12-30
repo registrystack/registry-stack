@@ -104,8 +104,8 @@ pub enum Observation {
     },
     Pending,
     /// Definitive proof that no send happened or can still succeed. The
-    /// dispatch costs no attempt, and the next one follows after the usual
-    /// delay until the recovery time ends.
+    /// dispatch costs no attempt, and the next one follows after a pause that
+    /// grows with the absence. The recovery time has not begun.
     NotDispatched,
     /// A predecessor release could not be verified before sending a
     /// correction. This attempt never submitted the successor.
