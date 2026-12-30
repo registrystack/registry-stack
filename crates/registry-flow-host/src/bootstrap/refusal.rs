@@ -250,6 +250,12 @@ impl Site {
                 &format!("\"{label}\" waits for a delivery report, and this transport gives none."),
                 "Use the transport sms-reports, or evidence accepted in the step.",
             ),
+            (None, Some((op, Some(delivery)))) if delivery.misses_the_address(op, step) => self.refuse(
+                error,
+                path,
+                &format!("\"{label}\" writes an address that this transport does not reach."),
+                "Write an email address for smtp or email, or a number like +15555550100 for sms or sms-reports.",
+            ),
             (None, Some((op, Some(delivery)))) if !delivery.fills_every_value(op) => self.refuse(
                 error,
                 path,
