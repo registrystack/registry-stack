@@ -1688,7 +1688,8 @@ fn actions_of_one_office_can_share_a_review_authority() {
         assert_eq!(pair["contextProvider"], provider);
     }
 
-    // The development runner still connects one pair, and names them all.
+    // These development settings name one pair, so the refusal names the
+    // Action of every pair that they must connect.
     let refused = assert_refusal(
         fixture.run(&["--dev-config", "dev.yaml"]),
         "rstack.service.review-binding",
