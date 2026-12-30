@@ -259,6 +259,16 @@ async fn the_worker_goes_on_by_itself_after_the_database_was_away() {
         assert!(service.0.try_wait().unwrap().is_none());
         sleep(Duration::from_millis(250)).await;
     }
+    let said = |text: &str| {
+        let log = std::fs::read_to_string(&log).unwrap();
+        log.lines().filter(|line| line.contains(text)).count()
+    };
+    let failed = "The recovery sweep failed and will be repeated";
+    let succeeds = "The recovery sweep succeeds again";
+    while said(failed) == 0 {
+        assert!(away.elapsed() < Duration::from_secs(30));
+        sleep(Duration::from_millis(50)).await;
+    }
     admin.batch_execute(&accept(true)).await.unwrap();
     let back = Instant::now();
     while office.probe("/ready").await != 200 {
@@ -267,20 +277,24 @@ async fn the_worker_goes_on_by_itself_after_the_database_was_away() {
     }
     office.waiting(&before.status_link).await;
     // The client repeats a refused submission with the same key.
+    let filing = Instant::now();
     let after: Admission = loop {
         let response = office.filing("after").send().await.unwrap();
         if response.status() == 202 {
             break response.json().await.unwrap();
         }
-        assert!(back.elapsed() < Duration::from_secs(15));
+        assert!(filing.elapsed() < Duration::from_secs(15));
         sleep(Duration::from_millis(250)).await;
     };
     office.waiting(&after.status_link).await;
 
-    let log = std::fs::read_to_string(log).unwrap();
-    let said = |text: &str| log.lines().filter(|line| line.contains(text)).count();
-    assert_eq!(said("The recovery sweep failed and will be repeated"), 1);
-    assert_eq!(said("The recovery sweep succeeds again"), 1);
+    // A run can move on before the sweep that started it has ended.
+    let ended = Instant::now();
+    while said(succeeds) == 0 {
+        assert!(ended.elapsed() < Duration::from_secs(15));
+        sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!((said(failed), said(succeeds)), (1, 1));
 }
 
 /// Every row of both schemas, whatever the tables are called.

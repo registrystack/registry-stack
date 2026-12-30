@@ -80,7 +80,23 @@ async fn database_trouble(kind: &str) {
     if s.state == "blocked" {
         command(&flow, &caller, run, Action::Reconcile).await;
     }
-    let s2 = reach(&flow, &engine, &caller, run, &["completed", "blocked"], 90).await;
+    // If the answer was not recorded, its request keeps the lease.
+    let lease: Option<f64> = flow
+        .db
+        .protected_session()
+        .await
+        .unwrap()
+        .query_one(
+            "SELECT extract(epoch FROM max(leased_until)-clock_timestamp())::float8
+             FROM flow_effects WHERE run_id=$1",
+            &[&run],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    let limit = 90.max(lease.map_or(0, |left| left.max(0.0) as u64 + 30));
+    let ends = ["completed", "blocked"];
+    let s2 = reach(&flow, &engine, &caller, run, &ends, limit).await;
     engine.stop().await.unwrap();
     assert!(went_on(&s2), "{s2:?}");
     let modes = owner.modes(run);

@@ -261,10 +261,9 @@ async fn a_destination_outside_the_active_ranges_is_denied_before_a_connection()
     let ranges = [("allowedPrivateCidrs", json!(["10.20.30.6/32"]))];
     let (host, _) = carried(&office, search_rules(), edited(search_rules(), &ranges)).unwrap();
     assert_eq!(host.access(&request).await, Err(Error::Denied));
-    let started = Instant::now();
+    // A connection to this address would end as not sent, never as denied.
     let observed = host.observe(&request, Mode::Dispatch, None).await;
     assert!(matches!(observed, Observation::Denied));
-    assert!(started.elapsed() < Duration::from_millis(400));
 }
 
 #[tokio::test]
@@ -333,7 +332,11 @@ async fn a_carried_read_uses_the_active_answer_size_and_time_limit() {
             let observed = host.observe(&request, Mode::Dispatch, None).await;
             (observed, started.elapsed())
         };
-        let ((observed, elapsed), sent) = tokio::join!(call, plain(&listener, delay, body));
+        let peer = async {
+            let sent = plain(&listener, delay, body).await;
+            (sent, started.elapsed())
+        };
+        let ((observed, elapsed), (sent, replied)) = tokio::join!(call, peer);
         assert!(!sent.is_empty());
         let seen = match observed {
             Observation::Confirmed { .. } => "confirmed",
@@ -342,11 +345,9 @@ async fn a_carried_read_uses_the_active_answer_size_and_time_limit() {
             _ => "other",
         };
         assert_eq!(seen, expected, "case {index}");
-        if expected == "unknown" {
-            assert!(
-                elapsed < Duration::from_millis(850),
-                "case {index}: {elapsed:?}"
-            );
+        // A call that meets its time limit does not wait for the late reply.
+        if expected == "unknown" && delay > 0 {
+            assert!(elapsed < replied, "case {index}: {elapsed:?}, {replied:?}");
         }
     }
 }
