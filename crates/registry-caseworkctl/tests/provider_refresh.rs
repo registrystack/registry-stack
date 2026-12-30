@@ -503,50 +503,61 @@ fn a_field_that_stops_being_required_counts_as_changed() {
 
 #[test]
 fn a_schema_file_that_another_policy_uses_is_never_rewritten() {
-    let fixture = Fixture::new();
-    fixture.edit_policy(|text| {
-        let start = text.find("  entry-review:\n").unwrap();
-        let end = text.find("trustedProducers:\n").unwrap();
-        let pinned = text.find("    context:\n").unwrap();
-        let stages = text.find("    stages:\n").unwrap();
-        // The same policy with context that the requester submits.
-        let paper = format!(
-            "  paper-review:\n{}    context: {{mode: submitted}}\n{}",
-            &text[start + "  entry-review:\n".len()..pinned],
-            &text[stages..end],
-        );
-        format!("{}{paper}{}", &text[..end], &text[end..]).replace(
-            "reviewPolicies: [entry-review]",
-            "reviewPolicies: [entry-review, paper-review]",
+    // The same file under its own name, through a link, and with a second slash.
+    let doubled = SCHEMA.replacen('/', "//", 1);
+    for other_name in [SCHEMA, "schemas/paper-link.json", &doubled] {
+        let fixture = Fixture::new();
+        std::os::unix::fs::symlink(
+            Path::new(SCHEMA).file_name().unwrap(),
+            fixture.project.join("schemas/paper-link.json"),
         )
-    });
-    assert_eq!(fixture.check()["ok"], true, "{}", fixture.check());
-    let (exit, report) = fixture.refresh(&["--apply"]);
-    assert_eq!((exit, &report["outcome"]), (0, &json!("in-agreement")));
+        .unwrap();
+        fixture.edit_policy(|text| {
+            let start = text.find("  entry-review:\n").unwrap();
+            let end = text.find("trustedProducers:\n").unwrap();
+            let pinned = text.find("    context:\n").unwrap();
+            let stages = text.find("    stages:\n").unwrap();
+            // The same policy with context that the requester submits.
+            let paper = format!(
+                "  paper-review:\n{}    context: {{mode: submitted}}\n{}",
+                &text[start + "  entry-review:\n".len()..pinned],
+                &text[stages..end],
+            );
+            let paper = paper.replace(&format!("$ref: {SCHEMA}"), &format!("$ref: {other_name}"));
+            assert!(paper.contains(other_name), "{paper}");
+            format!("{}{paper}{}", &text[..end], &text[end..]).replace(
+                "reviewPolicies: [entry-review]",
+                "reviewPolicies: [entry-review, paper-review]",
+            )
+        });
+        assert_eq!(fixture.check()["ok"], true, "{}", fixture.check());
+        let (exit, report) = fixture.refresh(&["--apply"]);
+        assert_eq!((exit, &report["outcome"]), (0, &json!("in-agreement")));
 
-    fixture.register(
-        &Fixture::second_schema(),
-        json!({"id":"entry-review"}),
-        &["summary", "address"],
-    );
-    let before = fixture.files();
-    for extra in [&[][..], &["--apply"]] {
-        let (exit, report) = fixture.refresh(extra);
-        assert_eq!(
-            (exit, codes(&report)[0]),
-            (1, "casework.provider-refresh.shared-schema"),
-            "{report}"
+        fixture.register(
+            &Fixture::second_schema(),
+            json!({"id":"entry-review"}),
+            &["summary", "address"],
         );
-        let diagnostic = &report["diagnostics"][0];
-        assert_eq!(
-            diagnostic["path"],
-            "/reviewPolicies/paper-review/displaySchema"
-        );
-        let message = diagnostic["message"].as_str().unwrap();
-        for name in ["entry-review", "paper-review", SCHEMA] {
-            assert!(message.contains(name), "{message}");
+        let before = fixture.files();
+        for extra in [&[][..], &["--apply"]] {
+            let (exit, report) = fixture.refresh(extra);
+            assert_eq!(
+                (exit, codes(&report)[0]),
+                (1, "casework.provider-refresh.shared-schema"),
+                "{report}"
+            );
+            let diagnostic = &report["diagnostics"][0];
+            assert_eq!(
+                diagnostic["path"],
+                "/reviewPolicies/paper-review/displaySchema"
+            );
+            let message = diagnostic["message"].as_str().unwrap();
+            for name in ["entry-review", "paper-review", SCHEMA] {
+                assert!(message.contains(name), "{message}");
+            }
+            assert_eq!(fixture.files(), before);
         }
-        assert_eq!(fixture.files(), before);
     }
 }
 
