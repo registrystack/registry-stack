@@ -17,13 +17,62 @@ pub(crate) struct LiteralFault {
     pub position: rhai::Position,
 }
 
-/// `effects` holds the fields each declared write slot takes, by its id.
 pub(crate) fn inspect(
     script: &str,
     entrypoint: &str,
     refusals: &BTreeSet<&str>,
-    effects: &BTreeMap<&str, &BTreeSet<String>>,
+    effects: &BTreeSet<&str>,
 ) -> Vec<LiteralFault> {
+    let mut faults = Vec::new();
+    for outcome in returned_outcomes(script, entrypoint) {
+        if map_keys(&outcome).is_some_and(|keys| keys == ["refusal"]) {
+            if let Some(refusal) = member(&outcome, "refusal") {
+                if let Some(code) = member(&refusal, "code") {
+                    if literal_string(&code).is_some_and(|code| !refusals.contains(code.as_str())) {
+                        faults.push(LiteralFault {code:"breg.action.plan-literal-refusal-undeclared", message:"Direct returned refusal.code is undeclared; correct the literal or declare it in plan.refusals.", position:code.position()});
+                    }
+                }
+            }
+        }
+        for effect in returned_effects(&outcome) {
+            if let Some(id) = member(&effect, "id") {
+                if literal_string(&id).is_some_and(|id| !effects.contains(id.as_str())) {
+                    faults.push(LiteralFault {code:"breg.action.plan-literal-effect-undeclared", message:"Direct returned effects[].id is undeclared; correct the literal or declare the slot in plan.writes.", position:id.position()});
+                }
+            }
+        }
+    }
+    faults
+}
+
+/// Where the script directly returns an effect that sets or clears a field its
+/// slot does not take. `slots` holds the fields of each write slot, by its id.
+pub(crate) fn undeclared_fields(
+    script: &str,
+    entrypoint: &str,
+    slots: &BTreeMap<&str, BTreeSet<&str>>,
+) -> Vec<rhai::Position> {
+    let mut undeclared = Vec::new();
+    for effect in returned_outcomes(script, entrypoint)
+        .iter()
+        .flat_map(returned_effects)
+    {
+        let slot = member(&effect, "id").and_then(|id| literal_string(&id));
+        let Some(fields) = slot.and_then(|slot| slots.get(slot.as_str())) else {
+            continue;
+        };
+        undeclared.extend(
+            literal_fields(&effect)
+                .into_iter()
+                .filter(|(field, _)| !fields.contains(field.as_str()))
+                .map(|(_, position)| position),
+        );
+    }
+    undeclared
+}
+
+/// What the entry point returns directly, in the order written.
+fn returned_outcomes(script: &str, entrypoint: &str) -> Vec<Expr> {
     // Keep authored computed expressions computed. Optimizing first would
     // turn constant propagation into an accidental, broader lint contract.
     // The caller inspects only a source the same engine already compiled and
@@ -55,42 +104,17 @@ pub(crate) fn inspect(
     if let Some(Stmt::Expr(value)) = final_statement {
         returned.push(*value);
     }
-    let mut faults = Vec::new();
-    for outcome in returned {
-        let Some(keys) = map_keys(&outcome) else {
-            continue;
-        };
-        if keys == ["refusal"] {
-            if let Some(refusal) = member(&outcome, "refusal") {
-                if let Some(code) = member(&refusal, "code") {
-                    if literal_string(&code).is_some_and(|code| !refusals.contains(code.as_str())) {
-                        faults.push(LiteralFault {code:"breg.action.plan-literal-refusal-undeclared", message:"Direct returned refusal.code is undeclared; correct the literal or declare it in plan.refusals.", position:code.position()});
-                    }
-                }
-            }
-        } else if keys == ["effects"] {
-            if let Some(array) = member(&outcome, "effects").and_then(|array| array_items(&array)) {
-                for effect in array {
-                    let Some(id) = member(&effect, "id") else {
-                        continue;
-                    };
-                    let Some(literal) = literal_string(&id) else {
-                        continue;
-                    };
-                    let Some(fields) = effects.get(literal.as_str()) else {
-                        faults.push(LiteralFault {code:"breg.action.plan-literal-effect-undeclared", message:"Direct returned effects[].id is undeclared; correct the literal or declare the slot in plan.writes.", position:id.position()});
-                        continue;
-                    };
-                    for (field, position) in literal_fields(&effect) {
-                        if !fields.contains(&field) {
-                            faults.push(LiteralFault {code:"breg.action.plan-literal-field-undeclared", message:"Direct returned effects[] sets or clears a field its slot does not declare; correct the name or add the field to the slot's fields in plan.writes.", position});
-                        }
-                    }
-                }
-            }
-        }
+    returned
+}
+
+/// The effects `outcome` writes literally, when it is a list of effects.
+fn returned_effects(outcome: &Expr) -> Vec<Expr> {
+    if map_keys(outcome).is_none_or(|keys| keys != ["effects"]) {
+        return Vec::new();
     }
-    faults
+    member(outcome, "effects")
+        .and_then(|effects| array_items(&effects))
+        .unwrap_or_default()
 }
 
 /// A call, by literal name, to a function Rhai's standard engine offers but

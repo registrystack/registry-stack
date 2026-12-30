@@ -507,6 +507,7 @@ fn compile_with_source_rules(
         project,
         &timer_actions,
         &hook_profiles,
+        source_rules == SourceRules::Current,
     )
     .map_err(|errors| {
         stopped_compile_failure(
@@ -10810,6 +10811,41 @@ mod polygon_compiler_tests {
                 ..
             }
         ));
+    }
+
+    /// An active package may hold this mistake, and the migration that corrects
+    /// it starts from that package.
+    #[cfg(feature = "tooling")]
+    #[test]
+    fn verified_predecessor_keeps_a_script_that_writes_an_undeclared_field() {
+        let mut project = crate::contract::parse_project_yaml(include_bytes!(
+            "../../../products/breg/fixtures/action-plan-branches/registry.yaml"
+        ))
+        .expect("fixture parses");
+        project.package = Some(crate::contract::PackageIdentitySource {
+            source_revision: "fixture-revision".to_owned(),
+        });
+        let assets = [
+            "plans/create.rhai",
+            "plans/invalid-copy.rhai",
+            "plans/create-dated-entry.rhai",
+        ]
+        .map(|path| ModuleAssetSource {
+            module: None,
+            path: path.to_owned(),
+            bytes: br#"fn plan(ctx) { #{effects: [#{id: "entry", set: #{undeclared: 1}}]} }"#
+                .to_vec(),
+        });
+        let current =
+            compile_project_with_assets(&project, &[], &assets, CompileProfile::Production)
+                .expect_err("the current source is refused");
+        let mut codes = current
+            .diagnostics()
+            .iter()
+            .map(|diagnostic| &diagnostic.code);
+        assert!(codes.any(|code| code == "breg.action.plan-literal-field-undeclared"));
+        compile_verified_predecessor_for_rehearsal(&project, &[], &assets)
+            .expect("the package stays readable");
     }
 
     #[test]

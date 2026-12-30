@@ -73,15 +73,19 @@
     claim for each.
   - `breg.access-profile.revision-access-without-revisions`: a profile sets
     `revisionAccess: true` without the `revisions` operation, so it opens no
-    history. Add the operation, or remove the member.
-  - `breg.action.plan-literal-field-undeclared`: a script writes a field that the
-    `fields` of its write in `plan.writes` do not name, so the Action fails when
-    it runs. Correct the name in the script, or add the field to that write.
+    history. Add the operation, or remove `revisionAccess` together with
+    `provenanceFields`.
+  - `breg.action.plan-literal-field-undeclared`: a script writes a field that no
+    Action using the script names in the `fields` of that write in `plan.writes`,
+    so the Action fails when it runs. Correct the name in the script, or add the
+    field to that write. The check reads only what the `plan` function returns
+    directly, not a variable or what another function returns.
 - Fixed: `bregctl check` reports every format mistake of a project in one run:
   unknown keys, wrong values, missing members, and refused shorthand. Before, it
-  stopped at the first wrong value. A YAML syntax error or a wrong `apiVersion`
-  or `kind` still stops the run, so correct it and check again. When one mapping
-  misses two members, the second may be reported only after you add the first.
+  stopped at the first wrong value. A YAML syntax error, a wrong `apiVersion` or
+  `kind`, a number too large to represent, or a `${...}` expression where none is
+  allowed still stops the run, so correct it and check again. Some mistakes in a
+  mapping or list are reported only after you correct another one there.
   After more than 100 mistakes in one file, the check stops and says that there
   may be more. Mistakes that depend on several files or Record types are still
   reported once every file has the right format.

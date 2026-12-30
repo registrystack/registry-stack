@@ -62,6 +62,7 @@ pub(crate) fn compile_immediate_actions(
     project: &crate::contract::RegistryProject,
     timer_actions: &BTreeSet<String>,
     hook_profiles: &BTreeSet<&str>,
+    refuse_undeclared_fields: bool,
 ) -> Result<CompiledActionInventory, Vec<Diagnostic>> {
     let mut errors = Vec::new();
     validate_action_permission_sources(actions, profiles, &mut errors);
@@ -105,6 +106,9 @@ pub(crate) fn compile_immediate_actions(
             );
         }
     }
+    if refuse_undeclared_fields {
+        validate_script_fields(actions, functions, assets, &mut errors);
+    }
     approval::validate_writers(&compiled_actions, entities, &mut errors);
     routes.sort_by(|left, right| {
         (&left.path, left.method, &left.id).cmp(&(&right.path, right.method, &right.id))
@@ -120,6 +124,71 @@ pub(crate) fn compile_immediate_actions(
         routes,
         access,
     })
+}
+
+/// Refuse a script that directly returns a field no Action that runs it declares
+/// for that write. Actions may share a script and each take their own branch of
+/// it, so no Action is judged alone.
+fn validate_script_fields(
+    actions: &BTreeMap<String, CollectedActionSource>,
+    functions: &BTreeMap<String, CollectedFunctionSource>,
+    assets: &[crate::contract::ModuleAssetSource],
+    errors: &mut Vec<Diagnostic>,
+) {
+    let mut scripts = BTreeMap::new();
+    for action in actions.values() {
+        let crate::contract::ActionPlanSource::Function {
+            function, writes, ..
+        } = &action.source.plan
+        else {
+            continue;
+        };
+        let Some(function) = functions.get(function) else {
+            continue;
+        };
+        let (_, slots) = scripts
+            .entry((
+                function.source_module.as_deref(),
+                function.source.source.as_str(),
+                function.source.entrypoint.as_str(),
+            ))
+            .or_insert_with(|| (&function.source.id, BTreeMap::<_, BTreeSet<_>>::new()));
+        for write in writes {
+            slots
+                .entry(write.id.as_str())
+                .or_default()
+                .extend(write.fields.iter().map(String::as_str));
+        }
+    }
+    for ((module, path, entrypoint), (function, slots)) in scripts {
+        let script = assets
+            .iter()
+            .find(|asset| asset.module.as_deref() == module && asset.path == path)
+            .and_then(|asset| std::str::from_utf8(&asset.bytes).ok())
+            .filter(|script| {
+                crate::rhai_planner::compile_entrypoint_detailed(script, entrypoint).is_ok()
+            });
+        let Some(script) = script else { continue };
+        for position in crate::rhai_literal_lint::undeclared_fields(script, entrypoint, &slots) {
+            errors.push(Diagnostic::error(
+                "breg.action.plan-literal-field-undeclared",
+                format!("actionPlans[id={function}].source"),
+                &format!(
+                    "Direct returned effects[] sets or clears a field its slot does not declare; correct the name or add the field to the slot's fields in plan.writes{}",
+                    script_location(position)
+                ),
+            ));
+        }
+    }
+}
+
+/// A place in a script, to end a message with.
+fn script_location(position: rhai::Position) -> String {
+    match (position.line(), position.position()) {
+        (Some(line), Some(column)) => format!(" at line {line}, column {column}"),
+        (Some(line), None) => format!(" at line {line}"),
+        _ => String::new(),
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -978,14 +1047,12 @@ fn compile_handler(
                     "the handler source exceeds its fixed byte bound".to_owned(),
                 ),
                 EntrypointCompileError::Parse(position) => {
-                    let location = match (position.line(), position.position()) {
-                        (Some(line), Some(column)) => format!(" at line {line}, column {column}"),
-                        (Some(line), None) => format!(" at line {line}"),
-                        _ => String::new(),
-                    };
                     (
                         "breg.action.handler-parse",
-                        format!("correct the Rhai syntax or unsupported construct{location}"),
+                        format!(
+                            "correct the Rhai syntax or unsupported construct{}",
+                            script_location(position)
+                        ),
                     )
                 }
                 EntrypointCompileError::Entrypoint => (
@@ -1024,10 +1091,7 @@ fn compile_handler(
         return None;
     }
     let declared_refusals = refusals.keys().map(String::as_str).collect();
-    let declared_effects = writes
-        .iter()
-        .map(|slot| (slot.id.as_str(), &slot.ceiling.fields))
-        .collect();
+    let declared_effects = writes.iter().map(|slot| slot.id.as_str()).collect();
     let literal_faults = crate::rhai_literal_lint::inspect(
         script,
         &function.entrypoint,
@@ -1049,15 +1113,10 @@ fn compile_handler(
                 )
             });
     for (code, message, position) in literal_faults.chain(unavailable_calls) {
-        let location = match (position.line(), position.position()) {
-            (Some(line), Some(column)) => format!(" at line {line}, column {column}"),
-            (Some(line), _) => format!(" at line {line}"),
-            _ => String::new(),
-        };
         errors.push(Diagnostic::error(
             code,
             format!("{function_path}.source"),
-            &format!("{message}{location}"),
+            &format!("{message}{}", script_location(position)),
         ));
     }
     let conditioned = target_uses
