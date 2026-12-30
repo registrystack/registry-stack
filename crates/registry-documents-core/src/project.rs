@@ -11,6 +11,7 @@
 
 use std::collections::BTreeMap;
 
+use registry_platform_config::claims;
 use registry_platform_hooks::{HookDeclaration, HookHandlerSource, HookPhase as SharedHookPhase};
 use registry_platform_yaml::{
     ApiVersion, BoundedU32, BoundedU64, Decoded, Diagnostic, DisplayText, Document, EnvelopeRule,
@@ -126,10 +127,25 @@ impl DocumentsProject {
         // kind, and any profile can be reached through any issuer entry that
         // admits its client, so profiles of one actor kind must read the
         // subject from one claim.
-        let mut claims: BTreeMap<&str, &str> = BTreeMap::new();
+        let mut principal_by_kind: BTreeMap<&str, &str> = BTreeMap::new();
         for (id, profile) in &self.access_profiles {
             let claim = profile.principal_claim.as_str();
-            if *claims.entry(profile.actor_kind.as_str()).or_insert(claim) != claim {
+            if claim != "sub"
+                && !(claim == "client_id" && profile.actor_kind == ActorKind::Service)
+                && (claims::is_protocol_claim(claim) || claims::is_issuer_owned_claim(claim))
+            {
+                findings.push(document.diagnostic_at_value(
+                    Severity::Error,
+                    "documents.project.reserved-principal-claim",
+                    &format!("/accessProfiles/{id}/principalClaim"),
+                    "principalClaim names a protocol or issuer-owned claim",
+                    "Use sub or a dedicated principal claim. Only profiles with actorKind service may use client_id.",
+                ));
+            } else if *principal_by_kind
+                .entry(profile.actor_kind.as_str())
+                .or_insert(claim)
+                != claim
+            {
                 findings.push(document.diagnostic_at_value(
                     Severity::Error,
                     "documents.project.mixed-principal-claim",
@@ -1558,6 +1574,37 @@ mod tests {
                 "/accessProfiles/staff/principalClaim".to_owned()
             )]
         );
+    }
+
+    #[test]
+    fn reserved_claims_cannot_name_a_principal_except_for_service_client_id() {
+        for claim in [
+            "client_id",
+            "scope",
+            "registry_approver",
+            "registry_grant_id",
+        ] {
+            let text = STARTER.replace("principalClaim: sub", &format!("principalClaim: {claim}"));
+            let Err(report) = DocumentsProject::decode("documents.yaml", text.as_bytes()) else {
+                panic!("accepted {claim}");
+            };
+            let findings = report.diagnostics();
+            assert!(findings
+                .iter()
+                .all(|d| d.code == "documents.project.reserved-principal-claim"
+                    && d.suggested_action.contains("sub")));
+            assert!(findings
+                .iter()
+                .any(|d| d.path == "/accessProfiles/staff/principalClaim"));
+            assert_eq!(
+                findings
+                    .iter()
+                    .any(|d| d.path == "/accessProfiles/custodian-app/principalClaim"),
+                claim != "client_id"
+            );
+        }
+        let text = STARTER.replace("principalClaim: sub", "principalClaim: principal_id");
+        DocumentsProject::decode("documents.yaml", text.as_bytes()).expect("dedicated claim");
     }
 
     #[test]

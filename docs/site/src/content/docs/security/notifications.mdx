@@ -67,7 +67,8 @@ This page states Registry Notifications's trust boundaries, operator obligations
     crates/registry-notifications/src/runtime.rs NOTIFICATIONS_LOG, open_audit;
     crates/registry-notifications/src/activation.rs posture_mismatch;
     crates/registry-notifications/tests/postgres_dispatch.rs a_stale_fence_cannot_finish_a_requeued_message;
-    crates/registry-notifications-core/src/package.rs idempotent_submit, accept_duplicates;
+    crates/registry-notifications-core/src/package.rs idempotent_submit, accept_duplicates,
+    reserved_claims_only_allow_client_id_for_an_explicit_service;
     crates/registry-notifications-core/src/problem.rs MESSAGE_DISPATCH_STARTED_PROBLEM;
     crates/registry-rstack-dev/src/notifications.rs; crates/registry-rstack-dev/src/sinks.rs;
     crates/registry-rstack-dev/src/docker.rs; crates/registry-rstack-dev/src/lib.rs token and stop. */}
@@ -84,7 +85,7 @@ Keep its provider credentials and delivery state separate from other products.
 5. **Enforce edge rate limits** against authenticated floods (`MESSAGING-RES-02`).
 6. **Ship both runtime and `notificationsctl` audit streams** to append-only storage before local `retentionDays` expires. When audit writes to a file, set `audit.retentionDays` (1 to 36500). Notifications does not start without it.
 7. **Require callers to use random idempotency keys**, never personal data or a case number (`MESSAGING-RES-01`, `MESSAGING-RES-10`, [Notifications API](../../reference/apis/registry-notifications/)).
-8. **Set `principalClaim: sub`** on profiles requiring `(issuer, subject)` receipt ownership.
+8. **Set `principalClaim: sub`** on profiles requiring `(issuer, subject)` receipt ownership. If you use a dedicated identifier, avoid [reserved claim names](../../reference/tokens-claims-and-headers/#reserved-claim-names). Only profiles that set `actorKind: service` may use `client_id`.
 9. **Configure `scopeClaim` explicitly** if your issuer places scopes outside `scope`.
 10. **Scope `allowedPrivateCidrs` narrowly and keep `allowInsecureHttp` off in production** (`MESSAGING-RES-09`).
 11. **Manage AWS SMS IAM, origination, secret rotation (restart before temporary keys expire), and `unknown` settlement** (`notificationsctl`). After a restore, `unknown` also means "queued or sending in the backup, and perhaps sent since": [`messages park-restored`](../../operate/advanced/back-up-and-restore/#mark-messages-that-may-have-left) marks those messages, and the attempt it records shows the time of the marking, not of a send. Until you run it, an ordinary start sends them again.

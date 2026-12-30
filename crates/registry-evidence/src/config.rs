@@ -7337,6 +7337,14 @@ fn validate_claim_path(value: &str) -> Result<(), ConfigError> {
     if value.len() > 512 {
         return invalid("claim path is too long");
     }
+    let root = value.split('.').next().unwrap_or_default();
+    if !matches!(root, "sub" | "identity")
+        && (claims::is_protocol_claim(root) || claims::is_issuer_owned_claim(root))
+    {
+        return invalid(
+            "valueClaims path starts with a reserved claim. Use sub, identity or a dedicated subject claim",
+        );
+    }
     for segment in value.split('.') {
         let bytes = segment.as_bytes();
         if bytes.is_empty()
@@ -10764,6 +10772,39 @@ mod tests {
             "fixture mutation must remain effective"
         );
         assert!(EvidenceConfig::parse_yaml(external_revocation.as_bytes()).is_ok());
+    }
+
+    #[test]
+    fn reserved_claims_are_checked_only_at_the_root_of_value_claims() {
+        let fixture =
+            include_str!("../../../products/evidence/fixtures/conformance/selectors/evidence.yaml");
+        for target in ["identity.given_name", "grant.subject.given_name"] {
+            for path in [
+                "sub",
+                "identity.first",
+                "person.scope",
+                "record.registry_approver",
+            ] {
+                let text = fixture.replacen(target, path, 1);
+                assert_ne!(text, fixture);
+                EvidenceConfig::parse_yaml(text.as_bytes()).expect("permitted subject path");
+            }
+            for path in [
+                "azp",
+                "scope.name",
+                "registry_approver.id",
+                "registry_grant_id",
+            ] {
+                let text = fixture.replacen(target, path, 1);
+                let Err(error) = EvidenceConfig::parse_yaml_reporting_rule(text.as_bytes()) else {
+                    panic!("accepted {path}");
+                };
+                assert!(
+                    error.fault().cause().contains("valueClaims"),
+                    "{path}: {error:?}"
+                );
+            }
+        }
     }
 
     #[test]

@@ -380,6 +380,11 @@ An authority profile containing an `authenticated-grant` subject must declare
 nonempty `requesterClients` and one exact `grantSourceIssuer`. Every requester
 client must also appear in an issuer entry's `authentication.oidc.issuers.ISSUER_ID.allowedClients`.
 
+Start a `valueClaims` path with `sub`, `identity` or a dedicated subject
+claim. Evidence refuses other protocol and issuer-owned names in the first
+segment. For example, `person.scope` selects a field inside `person`, while
+`scope.name` would read the token's scope and fails validation.
+
 Claim paths are resolved only from the strictly verified access token. A
 caller-supplied grant reference, selector, consent reference, or approval value
 cannot create authority. The runtime authorizes the principal, optional actor,

@@ -91,6 +91,10 @@
   an editor accepted them.
 - `rstack dev` refuses an `issuer` with a space before or after it, or with a
   backslash, as its schema states.
+- Before upgrading Session, remove protocol and issuer-owned names from
+  `me.claims`. If the browser needs a person attribute under a reserved
+  name, rename the attribute at the issuer and in `me.claims`. Keep `sub`
+  for the subject. The default list needs no change.
 - BREAKING: `registry-session gateway envoy --verify-assembled` reads a member of
   the Envoy file as data by its place, not by its name alone. A filter or a map
   entry named `metadata`, `filter_metadata`, `typed_filter_metadata`,

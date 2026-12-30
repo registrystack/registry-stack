@@ -30,6 +30,8 @@ invariants:
       each be listed, direct content needs the profile's explicit opt-in, and
       only the sender role submits. Authentication, role checks, and per-caller
       rate admission happen before the router buffers the submission body.
+      Project validation refuses protocol and issuer-owned principalClaim names
+      except sub and, for explicitly declared service profiles only, client_id.
       On every bearer route, Notifications resolves the access profile first.
       Scopes must match the active package exactly. A verified predecessor
       package retains its grants. The new starter grants no authority to a

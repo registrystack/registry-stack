@@ -32,10 +32,10 @@ use registry_platform_config::session_functions::{
 pub use registry_platform_config::session_scopes::ScopeToken;
 use registry_platform_config::session_scopes::{ProductTokenScopes, ScopeList};
 use registry_platform_config::{
-    AuditKeyConfig, ConfigBlockError, ConfigBlockErrorKind, DevelopmentSetting, FoundSetting,
-    ListenerBind, ListenerNetworkExposure, LoadedRuntimeConfig, PrivateListenerConfig, RemovedKey,
-    RuntimeConfigLoader, RuntimeEnvelope, RuntimeFileCheck, SecretProvidersConfig, SecretReference,
-    SettingOrigin, TlsTermination,
+    claims, AuditKeyConfig, ConfigBlockError, ConfigBlockErrorKind, DevelopmentSetting,
+    FoundSetting, ListenerBind, ListenerNetworkExposure, LoadedRuntimeConfig,
+    PrivateListenerConfig, RemovedKey, RuntimeConfigLoader, RuntimeEnvelope, RuntimeFileCheck,
+    SecretProvidersConfig, SecretReference, SettingOrigin, TlsTermination,
 };
 use registry_platform_httputil::loopback::loopback_host;
 use registry_platform_posture::DeclaredPosture;
@@ -87,12 +87,8 @@ const MAXIMUM_AUDIT_ROTATE_BYTES: u64 = u32::MAX as u64;
 /// ID-token claims who-am-I returns when the file names none.
 const DEFAULT_CLAIMS: [&str; 4] = ["sub", "name", "email", "email_verified"];
 
-/// Claims that describe a token or its protocol exchange rather than the
-/// person. Who-am-I never returns them.
-const TOKEN_CLAIMS: [&str; 13] = [
-    "iss", "aud", "exp", "nbf", "iat", "jti", "nonce", "at_hash", "c_hash", "s_hash", "azp", "cnf",
-    "sid",
-];
+/// Session also excludes the ID token's state hash from browser disclosure.
+pub(super) const STATE_HASH_CLAIM: &str = "s_hash";
 
 const RUNTIME_ENVELOPE: RuntimeEnvelope = RuntimeEnvelope {
     api_version: RUNTIME_API_VERSION,
@@ -1981,13 +1977,16 @@ fn findings(config: &RuntimeConfig, defers: &dyn Fn(&str) -> bool) -> Vec<Findin
         .flat_map(|claims| claims.iter())
         .enumerate()
     {
-        if TOKEN_CLAIMS.contains(&claim.as_str()) {
+        let name = claim.as_str();
+        if name == STATE_HASH_CLAIM
+            || (name != "sub"
+                && (claims::is_protocol_claim(name) || claims::is_issuer_owned_claim(name)))
+        {
             findings.push(Finding::new(
                 "platform.session-runtime.token-claim",
                 &format!("/me/claims/{index}"),
-                "me.claims names a claim that describes the token or its exchange rather \
-                 than the person",
-                "Remove the claim, and name only claims that describe the person.",
+                "me.claims names a protocol or issuer-owned claim",
+                "Use sub for the subject and list only dedicated person attributes.",
             ));
         }
     }
@@ -4869,7 +4868,21 @@ audit:
             .who_am_i
             .claim_names()
             .is_empty());
-        for token_claim in ["at_hash", "nonce", "iss", "aud", "exp", "c_hash", "sid"] {
+        for token_claim in [
+            "at_hash",
+            "nonce",
+            "iss",
+            "aud",
+            "exp",
+            "c_hash",
+            "sid",
+            "s_hash",
+            "scope",
+            "client_id",
+            "registry_approver",
+            "registry_grant_id",
+            "identity",
+        ] {
             refused(
                 &with(&format!("[sub, {token_claim}]")),
                 &code("token-claim"),

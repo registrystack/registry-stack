@@ -72,6 +72,7 @@ pub enum FindingReason {
     IdempotentSmtp,
     UnknownSenderProfile,
     UnknownTemplate,
+    ReservedPrincipalClaim,
     SharedRequesterClient,
     SenderWithoutTargets,
     OperatorWithSendingPermissions,
@@ -131,6 +132,7 @@ impl FindingReason {
             | Self::IdempotentSmtp
             | Self::UnknownSenderProfile
             | Self::UnknownTemplate
+            | Self::ReservedPrincipalClaim
             | Self::SharedRequesterClient
             | Self::SenderWithoutTargets
             | Self::OperatorWithSendingPermissions
@@ -179,6 +181,7 @@ impl FindingReason {
             Self::IdempotentSmtp => "idempotent-smtp",
             Self::UnknownSenderProfile => "unknown-sender-profile",
             Self::UnknownTemplate => "unknown-template",
+            Self::ReservedPrincipalClaim => "reserved-principal-claim",
             Self::SharedRequesterClient => "shared-requester-client",
             Self::SenderWithoutTargets => "sender-without-targets",
             Self::OperatorWithSendingPermissions => "operator-with-sending-permissions",
@@ -266,6 +269,9 @@ impl FindingReason {
             }
             Self::UnknownTemplate => {
                 "The access profile names a template the project does not declare."
+            }
+            Self::ReservedPrincipalClaim => {
+                "The access profile's principalClaim names a protocol or issuer-owned claim."
             }
             Self::SharedRequesterClient => {
                 "The client is a requester client of an earlier access profile too, and a token \
@@ -380,6 +386,8 @@ impl FindingReason {
             Self::UnknownTemplate => {
                 "Declare a version of the template under templates, or name a declared one."
             }
+            Self::ReservedPrincipalClaim =>
+                "Use sub or a dedicated principal claim. Only profiles with actorKind service may use client_id.",
             Self::SharedRequesterClient => "List the client in one access profile only.",
             Self::SenderWithoutTargets => {
                 "List the senderProfiles and templates the profile may use, or make it an \
@@ -614,6 +622,7 @@ mod tests {
         FindingReason::IdempotentSmtp,
         FindingReason::UnknownSenderProfile,
         FindingReason::UnknownTemplate,
+        FindingReason::ReservedPrincipalClaim,
         FindingReason::SharedRequesterClient,
         FindingReason::SenderWithoutTargets,
         FindingReason::OperatorWithSendingPermissions,

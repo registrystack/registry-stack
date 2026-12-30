@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Before upgrading, rename any protocol or issuer-owned claim used for
+  `principalClaim` at the issuer and in the project, then rebuild the
+  package. Preserve principal values so callers retain their receipts.
+  `sub` stays valid. Only a profile that explicitly sets
+  `actorKind: service` may use `client_id`.
+
 - BREAKING: Registry Messaging is now Registry Notifications. Replace
   `messaging` and `messagingctl` with `notifications` and `notificationsctl`.
   [Upgrade an existing installation](README.md#upgrade-an-existing-installation)

@@ -140,6 +140,47 @@ fn one_claim_everywhere_loads() {
 }
 
 #[test]
+fn reserved_claims_cannot_name_people_or_producers() {
+    for claim in ["azp", "registry_approver", "registry_grant_id", "client_id"] {
+        let mut value = project_value();
+        // Even unanimous profiles and the matching initiator pin must be checked.
+        for profile in value["accessProfiles"]
+            .as_object_mut()
+            .unwrap()
+            .values_mut()
+        {
+            profile["principalClaim"] = json!(claim);
+        }
+        value["trustedProducers"]["notice-service"]["trustedInitiatorPrincipalClaim"] =
+            json!(claim);
+        let Err(ConfigLoadError::Refused(report)) =
+            CaseworkProject::from_slice(&serde_json::to_vec(&value).unwrap())
+        else {
+            panic!("accepted {claim}");
+        };
+        let findings = report.diagnostics();
+        for path in [
+            "/accessProfiles/reviewer/principalClaim",
+            "/accessProfiles/requester/principalClaim",
+            "/trustedProducers/notice-service/trustedInitiatorPrincipalClaim",
+        ] {
+            assert!(
+                findings
+                    .iter()
+                    .any(|d| d.path == path && d.suggested_action.contains("sub")),
+                "{claim} {path}: {findings:?}"
+            );
+        }
+        assert_eq!(
+            findings
+                .iter()
+                .any(|d| d.path == "/accessProfiles/producer/principalClaim"),
+            claim != "client_id"
+        );
+    }
+}
+
+#[test]
 fn a_producer_may_use_a_claim_the_people_do_not() {
     let mut value = project_value();
     value["accessProfiles"]["producer"]["principalClaim"] = json!("client_id");

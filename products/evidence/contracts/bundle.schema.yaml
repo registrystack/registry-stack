@@ -1441,6 +1441,8 @@ $defs:
                       Maps every field of the named selector profile to the claim path in
                       the verified access token that supplies that field's value. Missing,
                       extra, duplicate-target, or invalid claim paths fail startup.
+                      The first segment may name `sub`, `identity` or a dedicated subject
+                      claim. Evidence refuses other protocol and issuer-owned roots.
                     type: object
                     minProperties: 1
                     maxProperties: 16

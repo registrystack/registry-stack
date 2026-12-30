@@ -19,6 +19,7 @@ jsonschema.workspace = true
 # reaches nothing but the closed filters and tests the renderer registers.
 # `fuel` bounds execution.
 minijinja = { workspace = true, features = ["fuel", "serde"] }
+registry-platform-config.workspace = true
 registry-platform-crypto.workspace = true
 registry-platform-yaml.workspace = true
 schemars = { workspace = true, optional = true }

@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
+use registry_platform_config::claims;
 pub use registry_platform_yaml::ProjectIdentity;
 use registry_platform_yaml::{
     duplicate_display_text_diagnostics, local_id_collision_diagnostics, lookalike_local_id_pairs,
@@ -52,6 +53,14 @@ pub fn valid_profile_identifier(value: &str) -> bool {
         && value
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b':'))
+}
+
+fn reserved_principal_claim(name: &str, producer: bool) -> bool {
+    match name {
+        "sub" => false,
+        "client_id" if producer => false,
+        _ => claims::is_protocol_claim(name) || claims::is_issuer_owned_claim(name),
+    }
 }
 
 fn valid_required_scope(value: &str) -> bool {
@@ -1388,11 +1397,24 @@ impl CaseworkProject {
                     .any(|producer| producer.profile == profile.id)
         };
         for (producers, group) in [(false, "people"), (true, "producers")] {
-            let members: Vec<&AccessProfile> = self
+            let mut members = Vec::new();
+            for profile in self
                 .access_profiles
                 .iter()
                 .filter(|profile| is_producer(profile) == producers)
-                .collect();
+            {
+                if reserved_principal_claim(&profile.principal_claim, producers) {
+                    findings.push(
+                        "casework.access-profile.reserved-principal-claim",
+                        format!("{}/principalClaim", keyed("accessProfiles", &profile.id)),
+                        "principalClaim names a protocol or issuer-owned claim",
+                        "Use sub or a dedicated principal claim. Only a trusted producer's requester profile may use client_id.",
+                    );
+                } else {
+                    // Never suggest a reserved name as the claim to match.
+                    members.push(profile);
+                }
+            }
             // The reference is the claim most members use; on a tie, the
             // claim of the first member by profile id (profiles are read
             // sorted by id, not in the order the file writes them).
@@ -1576,6 +1598,7 @@ impl CaseworkProject {
             .iter()
             .filter(|profile| !producer_profiles.contains(profile.id.as_str()))
             .map(|profile| profile.principal_claim.as_str())
+            .filter(|claim| !reserved_principal_claim(claim, false))
             .collect();
         let human_principal_claim = if human_claims.len() == 1 {
             human_claims.first().copied()
@@ -1603,11 +1626,17 @@ impl CaseworkProject {
                 ),
                 _ => {}
             }
-            if let (Some(expected), Some(actual)) = (
-                human_principal_claim,
-                producer.trusted_initiator_principal_claim.as_deref(),
-            ) {
-                if actual != expected {
+            if let Some(actual) = producer.trusted_initiator_principal_claim.as_deref() {
+                if reserved_principal_claim(actual, false) {
+                    findings.push(
+                        "casework.review-producer.reserved-trusted-initiator-principal-claim",
+                        format!("{at}/trustedInitiatorPrincipalClaim"),
+                        "trustedInitiatorPrincipalClaim names a protocol or issuer-owned claim",
+                        "Use sub or the dedicated principal claim shared by human access profiles.",
+                    );
+                } else if let Some(expected) =
+                    human_principal_claim.filter(|claim| *claim != actual)
+                {
                     findings.push(
                         "casework.review-producer.incompatible-trusted-initiator-principal-claim",
                         format!("{at}/trustedInitiatorPrincipalClaim"),

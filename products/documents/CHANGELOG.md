@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Before upgrading, rename any protocol or issuer-owned claim used for
+  `principalClaim` at the issuer and in `documents.yaml`, then rebuild the
+  package. Keep the same subject values and use one claim per actor kind
+  so existing custody and grants still resolve. `sub` stays valid, and
+  only profiles with `actorKind: service` may use `client_id`.
+
 - The Rust and Node.js clients ignore a member of an answer that they do
   not know, as [API stability](../../docs/site/src/content/docs/reference/api-stability.mdx)
   states. Before, a service of a later release that adds one made each such call
