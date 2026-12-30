@@ -30,7 +30,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 
-use super::validation::is_canonical_lowercase_uuid;
+use super::validation::{is_canonical_lowercase_uuid, DirectPageCalls};
 use super::{
     ActingForContext, CallContextCallerKind, CallContextClaims, CallContextValidationError,
     CallVia, RunCorrelation, ScheduleContext, WebhookContext, ACTING_FOR_HEADER,
@@ -521,6 +521,7 @@ impl CallContextKeySet {
 pub struct CallContextVerifier {
     trust_domain: String,
     key_set: CallContextKeySet,
+    direct_page_calls: DirectPageCalls,
 }
 
 impl fmt::Debug for CallContextVerifier {
@@ -529,6 +530,7 @@ impl fmt::Debug for CallContextVerifier {
             .debug_struct("CallContextVerifier")
             .field("trust_domain", &self.trust_domain)
             .field("key_count", &self.key_set.len())
+            .field("direct_page_calls", &self.direct_page_calls)
             .finish()
     }
 }
@@ -542,6 +544,7 @@ impl CallContextVerifier {
         Ok(Self {
             trust_domain: validate_trust_domain(trust_domain)?,
             key_set,
+            direct_page_calls: DirectPageCalls::default(),
         })
     }
 
@@ -567,7 +570,17 @@ impl CallContextVerifier {
         Ok(Self {
             trust_domain,
             key_set,
+            direct_page_calls: DirectPageCalls::default(),
         })
+    }
+
+    /// Also accept a direct page call of a person who has chosen no party.
+    /// Session signs that shape for Registry Documents alone, so every other
+    /// verifier keeps refusing it.
+    #[must_use]
+    pub fn accept_direct_page_without_party(mut self) -> Self {
+        self.direct_page_calls = DirectPageCalls::WithOrWithoutParty;
+        self
     }
 
     /// The configured trust domain (`aud`).
@@ -712,7 +725,7 @@ impl CallContextVerifier {
         let claims: CallContextClaims = serde_json::from_value(payload_value)
             .map_err(|_| CallContextVerificationError::MalformedClaims)?;
 
-        claims.validate_at(now)?;
+        claims.validate_at_with(now, self.direct_page_calls)?;
 
         if claims.aud != self.trust_domain {
             return Err(CallContextVerificationError::TrustDomainMismatch);
@@ -948,7 +961,9 @@ impl VerifiedCallContext {
                     (None, Some(party)) => {
                         CallContextAudit::direct_page(hasher, &self.call_id, person, party)
                     }
-                    (None, None) => Err(CallContextAuditError::InvalidField("actingFor")),
+                    (None, None) => {
+                        CallContextAudit::direct_page_without_party(hasher, &self.call_id, person)
+                    }
                 }
             }
             VerifiedCallContextSubject::Service(service) => {

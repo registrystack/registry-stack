@@ -467,6 +467,142 @@ fn a_verified_context_converts_to_the_exact_audit_shape_for_each_of_the_valid_ca
     }
 }
 
+fn direct_page_claims() -> CallContextClaims {
+    let mut claims = direct_page_party_claims();
+    claims.tctx.audience = DOCUMENTS_AUDIENCE.to_owned();
+    claims.tctx.acting_for = None;
+    claims
+}
+
+#[test]
+fn a_direct_page_call_without_a_party_verifies_as_a_person() {
+    let key = generate_es256_key("ctx-k1");
+    let verifier = build_verifier(&[&key]).accept_direct_page_without_party();
+    let context = verifier
+        .verify_token_at(
+            &sign_claims(&direct_page_claims(), &key),
+            DOCUMENTS_AUDIENCE,
+            SYNTHETIC_BEARER,
+            NOW,
+        )
+        .expect("the verifier asked for this shape");
+    let person = context.person().expect("a person");
+    assert_eq!(person.sign_in_issuer, SIGN_IN_ISSUER);
+    assert_eq!(person.subject, SYNTHETIC_PERSON_SUB);
+    assert!(context.acting_for.is_none());
+    assert!(context.service_role.is_none());
+    assert!(context.function.is_none());
+
+    let hasher = AuditProfile::production_from_secret_bytes(vec![7_u8; 32].into())
+        .expect("audit profile")
+        .key_hasher();
+    let audit = context.to_audit(Some(&hasher)).expect("keyed audit");
+    assert_eq!(
+        json!(audit),
+        json!({
+            "callId": SYNTHETIC_TXN, "callerKind": "person", "via": "page",
+            "signIn": "citizen",
+            "principalPseudonym": derive_principal_pseudonym(
+                &hasher, SIGN_IN_ISSUER, SYNTHETIC_PERSON_SUB
+            ).unwrap(),
+        })
+    );
+}
+
+#[test]
+fn a_direct_page_call_without_a_party_is_refused_by_every_verifier_that_did_not_ask() {
+    let key = generate_es256_key("ctx-k1");
+    let verifier = build_verifier(&[&key]);
+    let missing_party = CallContextVerificationError::InvalidClaims(
+        CallContextValidationError::MissingRequiredClaim("tctx.actingFor"),
+    );
+    let token = sign_claims(&direct_page_claims(), &key);
+    assert_eq!(
+        verifier.verify_token_at(&token, DOCUMENTS_AUDIENCE, SYNTHETIC_BEARER, NOW),
+        Err(missing_party)
+    );
+    assert_eq!(
+        verifier
+            .verify_forwarded_token_at(&token, NOW)
+            .map(|_| ())
+            .unwrap_err(),
+        missing_party
+    );
+}
+
+#[test]
+fn accepting_a_direct_page_call_without_a_party_relaxes_no_other_rule() {
+    let key = generate_es256_key("ctx-k1");
+    let verifier = build_verifier(&[&key]).accept_direct_page_without_party();
+    let verify = |mutate: fn(&mut CallContextClaims)| {
+        let mut claims = direct_page_claims();
+        mutate(&mut claims);
+        verifier
+            .verify_token_at(
+                &sign_claims(&claims, &key),
+                DOCUMENTS_AUDIENCE,
+                SYNTHETIC_BEARER,
+                NOW,
+            )
+            .map(|_| ())
+    };
+    let invalid = CallContextVerificationError::InvalidClaims;
+    assert_eq!(verify(|_| ()), Ok(()));
+    let cases: [(fn(&mut CallContextClaims), CallContextVerificationError); 5] = [
+        (
+            |claims| claims.tctx.service_role = Some("document-reader".to_owned()),
+            invalid(CallContextValidationError::DisallowedClaim(
+                "tctx.serviceRole",
+            )),
+        ),
+        (
+            |claims| claims.rctx.sign_in_issuer = None,
+            invalid(CallContextValidationError::MissingRequiredClaim(
+                "rctx.signInIssuer",
+            )),
+        ),
+        (
+            |claims| {
+                claims.tctx.acting_for = Some(ActingForContext {
+                    register: PRODUCT_AUDIENCE.to_owned(),
+                    party: "not-a-uuid".to_owned(),
+                });
+            },
+            invalid(CallContextValidationError::InvalidClaimValue(
+                "tctx.actingFor.party",
+            )),
+        ),
+        (
+            |claims| claims.tctx.audience = PRODUCT_AUDIENCE.to_owned(),
+            CallContextVerificationError::TargetAudienceMismatch,
+        ),
+        (
+            |claims| claims.ath = expected_ath("another.bearer"),
+            CallContextVerificationError::AccessTokenHashMismatch,
+        ),
+    ];
+    for (mutate, expected) in cases {
+        assert_eq!(verify(mutate), Err(expected));
+    }
+    // A machine call never becomes a direct page call.
+    let mut machine = machine_claims();
+    machine.scope = None;
+    machine.req_wl = None;
+    machine.tctx.declaration_digest = None;
+    machine.tctx.audience = DOCUMENTS_AUDIENCE.to_owned();
+    assert_eq!(
+        verifier
+            .verify_token_at(
+                &sign_claims(&machine, &key),
+                DOCUMENTS_AUDIENCE,
+                SYNTHETIC_BEARER,
+                NOW,
+            )
+            .map(|_| ()),
+        Err(invalid(CallContextValidationError::MissingFunctionClaims))
+    );
+}
+
 #[test]
 fn verifies_every_valid_call_shape_into_typed_context() {
     let key = generate_es256_key("ctx-k1");

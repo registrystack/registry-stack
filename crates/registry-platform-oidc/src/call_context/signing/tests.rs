@@ -326,6 +326,34 @@ impl SigningProvider for StubSigningProvider {
 }
 
 #[tokio::test]
+async fn a_direct_page_call_without_a_party_is_signed_as_the_person_alone() {
+    let signer = CallContextSigner::from_private_jwk(TRUST_DOMAIN, generate_es256_key("ctx-k1"))
+        .expect("signer");
+    let input = signing_input(
+        OTHER_AUDIENCE,
+        CallContextCall::DirectPage {
+            person: person_caller(),
+        },
+    );
+    let signed = signer
+        .sign_at(&input, SYNTHETIC_BEARER, IAT, EXP)
+        .await
+        .expect("signed");
+    let (_, payload, _) = decode_compact_parts(signed.as_str());
+    assert_eq!(payload["tctx"], json!({"audience": OTHER_AUDIENCE}));
+    assert_eq!(payload["rctx"]["signInIssuer"], SIGN_IN_ISSUER);
+    assert_eq!(payload["sub"], SYNTHETIC_PERSON_SUB);
+    let verifier = build_verifier_from_signers(&[&signer]);
+    assert!(verifier
+        .verify_token_at(signed.as_str(), OTHER_AUDIENCE, SYNTHETIC_BEARER, NOW)
+        .is_err());
+    assert!(verifier
+        .accept_direct_page_without_party()
+        .verify_token_at(signed.as_str(), OTHER_AUDIENCE, SYNTHETIC_BEARER, NOW)
+        .is_ok());
+}
+
+#[tokio::test]
 async fn round_trips_every_valid_call_shape_through_shared_verifier() {
     let key = generate_es256_key("ctx-sign-k1");
     let signer =

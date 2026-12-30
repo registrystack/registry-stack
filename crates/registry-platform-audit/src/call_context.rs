@@ -247,6 +247,19 @@ impl CallContextAudit {
         Ok(audit)
     }
 
+    /// Direct page call of a person who has chosen no party
+    /// (`callerKind: person`, `via: page`). Records what [`Self::direct_page`]
+    /// records, without the acting-for pair.
+    pub fn direct_page_without_party(
+        hasher: Option<&AuditKeyHasher>,
+        call_id: &str,
+        person: CallContextPerson<'_>,
+    ) -> Result<Self, CallContextAuditError> {
+        let mut audit = Self::base(CallContextCallerKind::Person, CallContextVia::Page, call_id)?;
+        audit.set_person(hasher, person)?;
+        Ok(audit)
+    }
+
     /// Function call initiated by a signed-in person (`asCaller` or `asService`).
     ///
     /// `acting_for` and `service_role` remain optional and are omitted when
