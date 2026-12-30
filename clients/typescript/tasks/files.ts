@@ -54,6 +54,10 @@ type Progress = { onProgress?: OnProgress }
 // the key of an attempt that may have reached the register and use it for the same request again.
 type Keyed = { idempotencyKey?: string }
 
+/** Who will hold a document: a subject, or a person with the issuer they sign in with,
+ *  such as `ctx.caller.person` in a function. */
+export type Custodian = string | { readonly subject: string; readonly issuer: string }
+
 export interface DocumentCommands<C extends DocumentClient = DocumentClient> {
   /** The client's own calls and page methods, for what these commands do not cover. */
   call: C['call']
@@ -63,7 +67,7 @@ export interface DocumentCommands<C extends DocumentClient = DocumentClient> {
   list(opts?: { cursor?: string; limit?: number } & Signal): Promise<Page<DocumentView>>
   /** Grants other people issued to the caller. */
   received(opts?: { cursor?: string; limit?: number } & Signal): Promise<Page<DocumentGrantView>>
-  upload(file: Blob, opts: { policy: string; label?: string; custodian?: string } & Signal & Progress & Keyed): Promise<DocumentView>
+  upload(file: Blob, opts: { policy: string; label?: string; custodian?: Custodian } & Signal & Progress & Keyed): Promise<DocumentView>
   waitUntilReady(documentId: string, opts?: { timeoutMs?: number; intervalMs?: number } & Signal): Promise<DocumentView>
   download(documentId: string, opts?: Signal & Progress): Promise<Blob>
   share(documentId: string, opts: { with: string; kind?: 'human' | 'service'; expiryHours?: number } & Signal & Keyed): Promise<DocumentGrantView>
@@ -153,7 +157,7 @@ function bound<F>(client: object, method: F): F {
   return ((...args: unknown[]) => Reflect.apply(method as (...args: unknown[]) => unknown, client, args)) as F
 }
 
-export function documentCommands<C extends DocumentClient>(client: C, options: { custodian?: string } = {}): DocumentCommands<C> {
+export function documentCommands<C extends DocumentClient>(client: C, options: { custodian?: Custodian } = {}): DocumentCommands<C> {
   let policies: Promise<Schema_DocumentPolicyView[]> | undefined
   const keptUploadKeys = new Map<string, string>()
   const keptShareKeys = new Map<string, string>()
@@ -198,14 +202,16 @@ export function documentCommands<C extends DocumentClient>(client: C, options: {
         }
 
         // With no custodian the request leaves it out and the register takes the caller's own subject.
-        const subject = custodian ?? options.custodian
+        const named = custodian ?? options.custodian
+        const holder = typeof named === 'object' ? { signInIssuer: named.issuer, subject: named.subject }
+          : named === undefined ? undefined : { subject: named }
         const digest = `sha256:${await sha256Hex(await file.arrayBuffer())}`
-        const key = resolve([digest, file.size, contentType, policy, label ?? null, subject ?? null])
+        const key = resolve([digest, file.size, contentType, policy, label ?? null, holder ?? null])
         const { data: reserved } = await guarded('reserveDocument', client.call('reserveDocument', {
           signal,
           idempotencyKey: key,
           body: {
-            ...(subject === undefined ? {} : { custodian: { subject } }),
+            ...(holder === undefined ? {} : { custodian: holder }),
             expectedDigest: digest,
             length: file.size,
             mediaType: contentType,

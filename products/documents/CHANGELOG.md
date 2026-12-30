@@ -20,6 +20,8 @@
   `custodian.signInIssuer`. Without it `POST /v1/documents` answers
   `422 request.unprocessable`. For people of your own issuer, name that issuer.
   A person who places their own document, and `custodian: institution`, need nothing.
+  With the TypeScript client, a function passes `custodian: ctx.caller.person` to
+  `documents.upload` and the client sends both members.
 - The Rust and Node.js clients ignore a member of an answer that they do
   not know, as [API stability](../../docs/site/src/content/docs/reference/api-stability.mdx)
   states. Before, a service of a later release that adds one made each such call
