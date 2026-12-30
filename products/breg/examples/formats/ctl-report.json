@@ -19,7 +19,7 @@
         "file": "products/breg/examples/facility/registry.yaml",
         "line": 366
       },
-      "suggestedAction": "To keep them apart, write review.type: required with a Casework policy that sets excludeInitiator: true at each stage. The requester's sign-in must state a person. When one person may do both, accept this finding in check-acceptances.yaml with the reason."
+      "suggestedAction": "To have another person approve, write review.type: required with a Casework policy that sets excludeInitiator: true at each stage. The requester's sign-in must state a person. Whoever submits can still apply the approved Proposal if their access profiles allow it. When no other person has to approve, accept this finding in check-acceptances.yaml with the reason."
     },
     {
       "artifact": "BRegProject",
