@@ -169,6 +169,12 @@ project. The template exports for that comparison go to a private temporary
 directory, never into a project. A tool that is not installed is a warning.
 Pass `--deny-warnings` to refuse it.
 
+`rstack service plan --declaration-only` reads `service.yaml` alone and starts
+no product tool. It gives the plan of a service while one of its projects has a
+fault. The JSON report then has `"projectsChecked": false` and no
+`reviewWiring`. Such a plan does not say that the service is valid. It cannot
+prepare `--dev-config`, which needs the review connections.
+
 `rstack service check` lists each public function with its service role,
 products and checked access profiles. When `service.yaml` names a `session`
 file, it also validates that Session file's `PlatformSessionRuntimeConfig`

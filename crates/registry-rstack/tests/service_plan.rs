@@ -2464,6 +2464,45 @@ fn check_finds_an_outdated_review_connection_and_leaves_local_limits_to_the_plan
 }
 
 #[test]
+fn a_plan_of_the_declaration_alone_starts_no_tool_and_says_so() {
+    let fixture = strict_review_fixture();
+    let checked: Value = serde_json::from_slice(&fixture.run_service(&["plan"]).stdout).unwrap();
+    assert!(checked.get("projectsChecked").is_none(), "{checked}");
+    assert_eq!(checked["reviewWiring"]["action"], "accept-repair");
+
+    // The register has a fault, and the tool of the office is missing.
+    let calls = fixture.root().join("bregctl-calls");
+    fixture.write_json("bregctl-check.json", &json!({}));
+    fs::remove_file(fixture.root().join("caseworkctl")).unwrap();
+    for command in ["check", "plan"] {
+        let output = fixture.run_service(&[command, "--deny-warnings"]);
+        assert!(!output.status.success(), "{command}: {output:?}");
+    }
+
+    fs::write(&calls, "").unwrap();
+    let output = fixture.run_service(&["plan", "--declaration-only", "--deny-warnings"]);
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(fs::read_to_string(&calls).unwrap(), "");
+    let plan: Value = serde_json::from_slice(&output.stdout).unwrap();
+    // The rest of the report is the one of a checked service.
+    let mut expected = checked;
+    expected.as_object_mut().unwrap().remove("reviewWiring");
+    expected["projectsChecked"] = json!(false);
+    assert_eq!(plan, expected);
+
+    let refused = fixture.run_service(&["plan", "--declaration-only", "--dev-config", "dev.yaml"]);
+    assert_eq!(refused.status.code(), Some(2), "{refused:?}");
+    fs::write(
+        fixture.root().join("service.yaml"),
+        "kind: RStackService
+",
+    )
+    .unwrap();
+    let refused = fixture.run_service(&["plan", "--declaration-only"]);
+    assert_eq!(refused.status.code(), Some(1), "{refused:?}");
+}
+
+#[test]
 fn review_selection_requires_omission_or_a_pair_of_non_null_pins() {
     let fixture = strict_review_fixture();
     let breg = fixture.root().join("registry/explanation.json");
