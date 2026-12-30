@@ -17,6 +17,16 @@ fn exact<K: Ord + AsRef<str>, V>(map: &BTreeMap<K, V>, expected: &[&str]) -> Res
 fn fits(config: &Config, ctx: &Context<'_>) -> bool {
     check_operation(config, ctx.operation).is_ok()
         && step_issue(ctx.plan, ctx.process, ctx.step).is_none()
+        && !config.misses_the_address(ctx.operation, ctx.step)
+}
+
+fn transport(channel: &Channel) -> Transport {
+    match channel {
+        Channel::Smtp => Transport::Smtp,
+        Channel::Email => Transport::Email,
+        Channel::Sms => Transport::Sms,
+        Channel::SmsReports => Transport::SmsReports,
+    }
 }
 
 /// Whether the installed package itself writes the address, or the name of an
@@ -119,6 +129,23 @@ impl Config {
                 .settings
                 .get("evidence")
                 .is_some_and(|e| e == "delivered")
+    }
+
+    /// The step writes an address that this transport cannot reach, so every run
+    /// would end without a message.
+    pub(crate) fn misses_the_address(
+        &self,
+        op: &Operation,
+        step: &registry_flow_core::Step,
+    ) -> bool {
+        let (Self::Message { transport, .. }, Some(Mapping::Value(to))) =
+            (self, step.inputs.get("to"))
+        else {
+            return false;
+        };
+        !from_the_list(op)
+            && !names_an_office(to)
+            && directory::recipient(Some(to), self::transport(transport)).is_err()
     }
 
     pub(crate) fn fills_every_value(&self, op: &Operation) -> bool {
@@ -581,12 +608,7 @@ impl Config {
                         }
                     }
                 }
-                let transport = match transport {
-                    Channel::Smtp => Transport::Smtp,
-                    Channel::Email => Transport::Email,
-                    Channel::Sms => Transport::Sms,
-                    Channel::SmsReports => Transport::SmsReports,
-                };
+                let transport = self::transport(transport);
                 let (kind, check) = if let Some(a) = access {
                     require(
                         evidence == Evidence::Delivered

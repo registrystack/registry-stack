@@ -614,21 +614,20 @@ impl Delivery {
                     ),
                     To::Address => {
                         let given = values.get("to").and_then(Value::as_str);
-                        let found = given
-                            .and_then(directory::address)
-                            .filter(|to| directory::carries(template.transport(), to));
-                        let Some(address) = found else {
+                        match directory::recipient(given, template.transport()) {
+                            Ok(address) => (address, None),
                             // Nothing was sent, and nothing can be, so the
                             // key needs no closing at Notifications.
-                            if close {
+                            Err(_) if close => {
                                 return Ok(Observation::Closed {
                                     evidence: json!({"prevented":true, "key":trace.key}),
                                 });
                             }
-                            let output = json!({"status":NO_RECIPIENT});
-                            return trace.confirm(&output.clone(), output);
-                        };
-                        (address, None)
+                            Err(reason) => {
+                                let output = json!({"status":NO_RECIPIENT, "reason":reason});
+                                return trace.confirm(&output.clone(), output);
+                            }
+                        }
                     }
                 };
                 let notice = template

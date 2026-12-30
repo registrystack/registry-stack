@@ -376,6 +376,12 @@ the run, and does not count one that is written in the step.
 
 An address that is missing, or that is none for this channel, gives the status
 `no-recipient`. Nothing is sent then. The `message` exists only in the other outcomes.
+With `no-recipient` the step has the result `reason`: `no-address`, or
+`invalid-address` for a typing mistake or the wrong kind of address. An address with
+a double quote or a backslash is invalid too. Show the reason to the office, or ask
+the person for another address on that path. The flow check refuses an
+address that is written in the step and cannot be one.
+
 The run keeps the address with the values of the step, for as long as it keeps
 those. Every repeat uses the same address. It never appears in the
 status of a run, in the results of the step or in the audit. The review says

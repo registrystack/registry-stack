@@ -2,6 +2,7 @@
 //! Entries are installed capabilities. Re-read the pinned source on every
 //! attempt. No contact or secret may be persisted in an effect or echoed.
 use super::*;
+use registry_flow_core::recovery::{INVALID_ADDRESS, NO_ADDRESS};
 use registry_notifications_client::Recipient;
 
 #[derive(Deserialize)]
@@ -93,6 +94,20 @@ pub(super) fn address(text: &str) -> Option<Recipient> {
         Recipient::Phone(text.into())
     };
     recipient.is_well_formed().then_some(recipient)
+}
+
+/// The recipient of a message whose address the run or the step gives, or the
+/// reason why there is none. The reason never repeats the address.
+pub(super) fn recipient(
+    given: Option<&str>,
+    channel: Transport,
+) -> std::result::Result<Recipient, &'static str> {
+    let text = given
+        .filter(|text| !text.trim().is_empty())
+        .ok_or(NO_ADDRESS)?;
+    address(text)
+        .filter(|found| carries(channel, found))
+        .ok_or(INVALID_ADDRESS)
 }
 
 pub(super) fn carries(channel: Transport, recipient: &Recipient) -> bool {

@@ -63,8 +63,11 @@ impl Recovery {
     }
 }
 
-/// The address was missing, or it was not one for this channel.
+/// The address was missing, or it was not one for this channel. The result
+/// `reason` says which.
 pub const NO_RECIPIENT: &str = "no-recipient";
+pub const NO_ADDRESS: &str = "no-address";
+pub const INVALID_ADDRESS: &str = "invalid-address";
 
 fn result(kind: Type, publish: bool) -> Field {
     Field {
@@ -93,6 +96,28 @@ pub fn from_the_list(op: &Operation) -> bool {
 /// name of an office like that, and the operator's list has its address.
 pub fn names_an_office(to: &str) -> bool {
     !to.contains('@') && !to.starts_with('+')
+}
+
+/// One email address, or one number with its country, as Notifications takes
+/// it. The host asks Notifications' own rule, also about the transport. This one
+/// finds a typing mistake before there is an installation.
+pub fn is_an_address(to: &str) -> bool {
+    if let Some(number) = to.strip_prefix('+') {
+        return (2..=15).contains(&number.len())
+            && number.bytes().all(|b| b.is_ascii_digit())
+            && !number.starts_with('0');
+    }
+    to.len() <= 254
+        && to.split_once('@').is_some_and(|(local, domain)| {
+            !local.is_empty()
+                && domain.contains('.')
+                && !domain.starts_with('.')
+                && !domain.ends_with('.')
+                && !domain.contains('@')
+        })
+        && to
+            .bytes()
+            .all(|b| b.is_ascii_graphic() && !b"<>,;\"\\".contains(&b))
 }
 
 /// The outcome that a contract can add, so that the process gets a path for a
@@ -179,6 +204,13 @@ fn results(op: &Operation) -> Option<(Index<Field>, Vec<&'static str>)> {
             (name.into(), Field { on, ..field })
         })
         .collect();
+    if statuses.contains(&NO_RECIPIENT) {
+        let reason = Field {
+            on: codes(&[NO_RECIPIENT]).codes,
+            ..codes(&[NO_ADDRESS, INVALID_ADDRESS])
+        };
+        all.insert("reason".into(), reason);
+    }
     all.insert("status".into(), codes(&statuses));
     Some((all, statuses))
 }
@@ -587,6 +619,17 @@ pub fn step_issue(plan: &Plan, process: &Process, step: &Step) -> Option<Issue> 
             format!("\"{name}\" has a timer. What it has done cannot be taken back after a while."),
             "Remove the timer. A deadline for the whole run stays possible.",
         );
+    }
+    if op.activity == Activity::SendMessage && !from_the_list(op) {
+        if let Some(Mapping::Value(to)) = step.inputs.get("to") {
+            if !names_an_office(to) && !is_an_address(to) {
+                return issue(
+                    "",
+                    format!("\"{name}\" writes an address that is no email address and no telephone number, so it would never send anything."),
+                    "Write one address like office@example.test, or a number with its country like +15555550100.",
+                );
+            }
+        }
     }
     if fills_a_template(op) {
         return None;

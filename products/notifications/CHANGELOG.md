@@ -27,7 +27,10 @@
     day old. Replacing the key of `audit.hashKeyRef` starts the count anew.
 - BREAKING: a recipient address with a quote or a backslash, such as
   `"anna"@example.org`, is refused with `422 request.unprocessable`. Write
-  `anna@example.org`, which reaches the same mailbox.
+  `anna@example.org`, which reaches the same mailbox. That also holds for a
+  repeat of a message that was accepted before the upgrade: the refusal does not say
+  that it was not sent. Close such a key with `POST /v1/messages/settle`, which
+  answers with the receipt.
 - Fixed: `POST /v1/messages/settle` closes a key after its template, a value rule or
   the caller's use of the sender profile was withdrawn. Before, the request was
   checked against the current package first, so the key stayed open and a Flow
