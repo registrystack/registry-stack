@@ -139,9 +139,11 @@ Casework returns the first case or refuses, so a request that arrives late
 never makes a second one. This needs `"protection": "business-key"` and more
 than one attempt, as in the
 [renewal mapping](mappings/renewal/casework.v1alpha2.json). With one attempt
-the run asks until `windowSeconds` ends and then needs a person. For an
-office task, only a verified owner expiry can take a timer boundary. A contract or identity mismatch
-blocks the run. See [the repeat visits](examples/renewal-visits/) and
+the run asks until `windowSeconds` ends and then needs a person. A run of a
+v1alpha1 project always does that, because Casework does not keep the key of
+such a request for good. For an office task, only a verified owner expiry can
+take a timer boundary. A contract or identity mismatch blocks the run. See
+[the repeat visits](examples/renewal-visits/) and
 [the inspection with attachments](examples/inspection/).
 
 ### End the wait when the record changes

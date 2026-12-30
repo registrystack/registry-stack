@@ -183,9 +183,9 @@
         "recipient": "licensing",
         "recovery": {
           "evidenceSeconds": 86400,
-          "maximumAttempts": 3,
+          "maximumAttempts": 1,
           "method": "lookup",
-          "protection": "business-key",
+          "protection": "none",
           "retryDelaySeconds": 5,
           "windowSeconds": 3600
         },

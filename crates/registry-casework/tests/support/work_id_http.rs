@@ -252,6 +252,91 @@ async fn verified_work_admission_lookup_and_close_bind_each_original_id_and_dead
     server.abort();
 }
 
+fn refused<T>(answer: Result<T, CaseworkClientError>) -> u16 {
+    match answer {
+        Err(CaseworkClientError::Problem { status, .. }) => status,
+        Err(other) => panic!("Casework did not answer: {other}"),
+        Ok(_) => panic!("Casework accepted the request"),
+    }
+}
+
+#[tokio::test]
+async fn an_erased_receipt_never_lets_a_second_send_open_a_second_case() {
+    let idp = MockIdp::start().await;
+    let (app, service, _, _, _, _, db) = app_with_project(&idp, policies(&idp.issuer())).await;
+    let (client, server) = native_review_client(app).await;
+    let producer = BearerToken::new(token(&idp)).unwrap();
+    let auth = || CaseworkAuth::new(&producer, "producer");
+    let work = independent_work(&idp, None);
+    let digest = work_submission_digest("registry", "events", &work).unwrap();
+    let send = || client.create_or_recover_review_work(auth(), "erased", &work, &digest);
+    let first = send().await.unwrap().value.accepted;
+    client
+        .cancel_review_request(
+            auth(),
+            &first,
+            "stop",
+            &ReviewCancelRequest {
+                subject: work.request.subject.clone(),
+                reason: "withdraw".into(),
+            },
+        )
+        .await
+        .unwrap();
+    // Casework erases the result first and keeps who sent what. Then it erases
+    // the request itself, with its receipt and its evidence.
+    for (statements, status, kept) in [
+        (
+            [
+                "UPDATE casework_review_results SET available_until=now() WHERE request_id=$1",
+                "UPDATE casework_review_requests SET result_available_until=now()
+                     WHERE request_id=$1",
+            ]
+            .as_slice(),
+            410,
+            1,
+        ),
+        (
+            [
+                "UPDATE casework_review_terminal_events SET retained_until=now()
+                     WHERE request_id=$1",
+                "UPDATE casework_review_completion_outbox SET retained_until=now()
+                     WHERE request_id=$1",
+                "UPDATE casework_review_accountability SET retained_until=now()
+                     WHERE request_id=$1",
+                "UPDATE casework_review_requests SET accountability_retained_until=now()
+                     WHERE request_id=$1",
+            ]
+            .as_slice(),
+            409,
+            0,
+        ),
+    ] {
+        for statement in statements {
+            db.execute(*statement, &[&first.request_id]).await.unwrap();
+        }
+        assert_eq!(service.erase_expired_reviews().await.unwrap(), 1);
+        let found = client
+            .lookup_review_work_acceptance(auth(), "erased", &work, &digest)
+            .await;
+        assert_eq!(refused(found), 404);
+        assert_eq!(refused(send().await), status);
+        let counts = db
+            .query_one(
+                "SELECT (SELECT count(*) FROM casework_review_requests),
+                    (SELECT count(*) FROM casework_review_tasks)",
+                &[],
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            (counts.get::<_, i64>(0), counts.get::<_, i64>(1)),
+            (kept, 0)
+        );
+    }
+    server.abort();
+}
+
 #[tokio::test]
 async fn a_missing_receipt_never_lets_a_second_send_open_a_second_case() {
     let idp = MockIdp::start().await;
@@ -285,18 +370,34 @@ async fn a_missing_receipt_never_lets_a_second_send_open_a_second_case() {
     );
     assert_eq!(first.unwrap().value, repeat.unwrap().value);
 
-    // A change of access hides the receipt from the same producer. The repeat
-    // is refused, so it cannot stand for a second case.
+    // A change of access hides the receipt. The repeat is refused, so it
+    // cannot stand for a second case.
     let mut moved = project.clone();
     let [registry, alternate, ..] = moved.trusted_producers.as_mut_slice() else {
         panic!("the project has two producers")
     };
     std::mem::swap(&mut registry.profile, &mut alternate.profile);
-    let mut narrowed = project;
+    let mut narrowed = project.clone();
     narrowed.trusted_producers[0].review_policies = vec!["fire_safety".into()];
-    for (site, token, profile) in [
-        (moved, alternate_producer_token(&idp), "producer-alternate"),
-        (narrowed, token(&idp), "producer"),
+    let mut elsewhere = project.clone();
+    elsewhere.trusted_producers[0].source_namespaces = vec!["other".into()];
+    for (site, token, profile, status) in [
+        // The producer has another identity.
+        (
+            moved,
+            alternate_producer_token(&idp),
+            "producer-alternate",
+            409,
+        ),
+        // The caller stands for another producer.
+        (
+            project,
+            alternate_producer_token(&idp),
+            "producer-alternate",
+            409,
+        ),
+        (narrowed, token(&idp), "producer", 403),
+        (elsewhere, token(&idp), "producer", 403),
     ] {
         let (changed, other) =
             native_review_client(restart_with_project(&idp, service.store(), site)).await;
@@ -308,17 +409,31 @@ async fn a_missing_receipt_never_lets_a_second_send_open_a_second_case() {
                 .await
                 .unwrap_err()
         ));
-        assert!(matches!(
-            changed
-                .create_or_recover_review_work(auth(), "late", &work, &digest)
-                .await,
-            Err(CaseworkClientError::Problem {
-                status: 403 | 409,
-                ..
-            })
-        ));
+        assert_eq!(
+            refused(
+                changed
+                    .create_or_recover_review_work(auth(), "late", &work, &digest)
+                    .await
+            ),
+            status
+        );
         other.abort();
     }
+
+    // The repeat of a withdrawn request names the same, settled case.
+    client
+        .close_review_work(auth(), "registry", "late", &work, &digest)
+        .await
+        .unwrap();
+    let found = client
+        .lookup_review_work_acceptance(auth(), "late", &work, &digest)
+        .await
+        .unwrap();
+    let again = client
+        .create_or_recover_review_work(auth(), "late", &work, &digest)
+        .await
+        .unwrap();
+    assert_eq!(again.value.accepted, found.value.accepted);
 
     // A key that was closed before its request arrived stays closed.
     let stopped = independent_work(&idp, None);

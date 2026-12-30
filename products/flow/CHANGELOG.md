@@ -187,13 +187,14 @@
   the event. A decision that came first counts. See
   [end the wait when the record changes](activities.md#end-the-wait-when-the-record-changes).
   A read of an exact revision can report a later one with the setting `changed`.
-- A question or a decision whose answer was lost is sent again when Casework
-  says that it holds no receipt for the key. `reconcile` leads to that send too,
-  also for a register action. Before, the run waited until its recovery time
-  ended, or stopped at the order to check, and nobody in the office saw a task.
-  The contract needs `"protection": "business-key"` and more than one attempt,
-  as the mappings and examples now have. Export an existing contract again and approve its new
-  bytes. See [what a lost answer does](activities.md#ask-an-office-or-request-a-decision).
+- A question or a decision of a v1alpha2 project whose answer was lost is sent
+  again when Casework says that it holds no receipt for the key. `reconcile`
+  leads to that send too, also for a register action. Before, the run waited
+  until its recovery time ended, or stopped at the order to check, and nobody
+  in the office saw a task. The contract needs `"protection": "business-key"`
+  and more than one attempt, as the v1alpha2 mappings and examples now have.
+  Export an existing contract again and approve its new bytes. See
+  [what a lost answer does](activities.md#ask-an-office-or-request-a-decision).
 - A call that certainly never left the host uses up no attempt. The next try
   follows after a pause. Before, such a call counted, so an operation with one
   attempt was never made. In format v1alpha2, an answer to a message or
