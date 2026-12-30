@@ -38,6 +38,13 @@
 - In a `v1alpha2` provider contract, an input with `basis: proposed` no longer
   needs an origin to take an answer from outside. A later request can use the
   reply of an earlier one. `flow check` names the files that must accept it.
+- Flow keeps each request with the account that it signs in with at the owner.
+  If that account changes while an answer is missing, the run waits with the
+  reason `account-changed` and goes on by itself once the account is back. A
+  new token or secret of the same account changes nothing. Let open requests
+  finish [before you change an account](https://docs.registrystack.org/dev/operate/flow/#change-the-account-of-flow-at-an-owner).
+- An upgrade that still serves earlier runs says which token reference it has
+  to keep.
 - A call that certainly never left the host uses up no attempt. The next try
   follows after a pause. Before, such a call counted, so an operation with one
   attempt was never made. In format v1alpha2, an answer to a message or
