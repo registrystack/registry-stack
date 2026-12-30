@@ -116,7 +116,7 @@ impl Proof<'_> {
                     && a.available_until - a.created_at
                         <= chrono::Duration::seconds(i64::from(seconds.get())),
             )?;
-            crate::clock::check_moment(a.created_at, now)?;
+            crate::clock::check_moment(&owner.operation, a.created_at, now)?;
         }
         Ok(())
     }

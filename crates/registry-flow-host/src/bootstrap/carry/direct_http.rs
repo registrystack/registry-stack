@@ -2,7 +2,7 @@
 //! Installed direct HTTP requests. A live peer listens only on a disposable
 //! private interface with a certificate issued for it.
 use super::*;
-use crate::clock::tests::logged;
+use crate::clock::tests::{logged, NAMES_THE_CLOCK};
 use chrono::{DateTime, TimeDelta, Utc};
 use registry_flow_core::Stimulus;
 use std::net::IpAddr;
@@ -305,11 +305,11 @@ fn a_saved_acceptance_dated_slightly_ahead_stays_valid_until_its_exact_expiry() 
     for ahead in [-5_000, 0, 250, 30_000, 59_000] {
         let (observed, log) = poll(ahead, 12);
         assert!(matches!(observed, Observation::Unknown), "{ahead}");
-        assert!(!log.contains("clock"), "{ahead}: {log}");
+        assert!(!log.contains(NAMES_THE_CLOCK), "{ahead}: {log}");
     }
     let (observed, log) = poll(65_000, 12);
     assert!(matches!(observed, Observation::Unknown));
-    assert!(log.contains("clock"), "{log}");
+    assert!(log.contains(NAMES_THE_CLOCK), "{log}");
     for (ahead, seconds) in [(-12_000, 12), (-5_000, 5), (30_000, -1), (0, 16)] {
         let (observed, _) = poll(ahead, seconds);
         assert!(matches!(observed, Observation::Invalid), "{ahead}");
@@ -356,12 +356,12 @@ async fn an_acceptance_from_a_partner_too_far_ahead_is_unclear_until_a_lookup_co
     let (office, rules, listener) = live_booking().await;
     let (host, installed) = installed(&office, rules);
     let request = request(&host, &installed, application()).await;
-    let reply = receipt(&request, Utc::now() + TimeDelta::milliseconds(61_500), 12);
+    let reply = receipt(&request, Utc::now() + TimeDelta::milliseconds(65_000), 12);
     let mut sent = vec![];
     for (mode, wait) in [
         (Mode::Dispatch, 0),
         (Mode::Lookup, 0),
-        (Mode::Lookup, 2_000),
+        (Mode::Lookup, 5_500),
     ] {
         sleep(Duration::from_millis(wait)).await;
         let (observed, method) =

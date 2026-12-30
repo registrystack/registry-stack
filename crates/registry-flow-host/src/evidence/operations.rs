@@ -4,7 +4,7 @@
 use super::*;
 use registry_evidence_client::{
     operations::{Kind, Mode as Exchange, Outcome, Receipt, Request},
-    SelectorValue,
+    SelectorValue, VerificationError,
 };
 use registry_flow_core::{evidence::Until, Settlement};
 
@@ -43,8 +43,12 @@ pub(super) struct Profile {
 // decoder classifies as protocol errors. A peer unable to confirm the pinned
 // generation is a configuration failure. Keep both on an access hold so an
 // authorized reconciliation can recheck the original owner after upgrade.
-fn operation_failure(error: EvidenceClientError) -> Error {
+fn operation_failure(operation: &str, error: EvidenceClientError) -> Error {
     match error {
+        // The client uses this for a receipt that is dated too far ahead.
+        EvidenceClientError::Verification(VerificationError::Time) => {
+            crate::clock::unclear(operation)
+        }
         EvidenceClientError::Configuration { .. }
         | EvidenceClientError::Protocol {
             status: 401 | 403, ..
@@ -150,7 +154,7 @@ impl Profile {
             .client
             .operation(Exchange::Observe, &req, self.generation.as_str())
             .await
-            .map_err(operation_failure)?;
+            .map_err(|error| operation_failure(&owner.operation, error))?;
         Ok(())
     }
 
@@ -178,7 +182,7 @@ impl Profile {
             {
                 return Err(Error::Invalid);
             }
-            crate::clock::check_moment(a.created_at, Utc::now())?;
+            crate::clock::check_moment(&owner.operation, a.created_at, Utc::now())?;
         }
         let exchange = match mode {
             Mode::Dispatch if saved.is_none() => {
@@ -202,7 +206,7 @@ impl Profile {
             .client
             .operation(exchange, &req, self.generation.as_str())
             .await
-            .map_err(operation_failure)?
+            .map_err(|error| operation_failure(&owner.operation, error))?
         else {
             return if mode == Mode::Lookup && saved.is_none() {
                 Ok(Observation::NoReceipt)
@@ -240,7 +244,7 @@ impl Profile {
         }
         let output = match (req.kind, receipt.outcome) {
             (Kind::Presentation, Outcome::VerifiedTrue | Outcome::VerifiedFalse) => {
-                let (verified, until) = times(&owner.config, &receipt)?;
+                let (verified, until) = times(owner, &receipt)?;
                 json!({"status":"verified","answer":receipt.outcome==Outcome::VerifiedTrue,
                     "verifiedAt":verified,"usableUntil":until})
             }
@@ -268,7 +272,7 @@ impl Profile {
             (Kind::Status, Outcome::Current | Outcome::Suspended | Outcome::Revoked)
                 if owner.config.selection.status_policy == StatusPolicy::Required =>
             {
-                let (verified, until) = times(&owner.config, &receipt)?;
+                let (verified, until) = times(owner, &receipt)?;
                 evidence["verifiedAt"] = json!(verified);
                 evidence["usableUntil"] = json!(until);
                 json!({"status":receipt.outcome})
@@ -284,18 +288,19 @@ impl Profile {
     }
 }
 
-fn times(c: &Config, receipt: &Receipt) -> Result<(DateTime<Utc>, DateTime<Utc>)> {
+fn times(owner: &RelyingParty, receipt: &Receipt) -> Result<(DateTime<Utc>, DateTime<Utc>)> {
+    let c = &owner.config;
     let now = Utc::now();
     let time = |v: Option<i64>| {
         v.and_then(|t| DateTime::from_timestamp(t, 0))
             .ok_or(Error::Invalid)
     };
     let at = time(receipt.verified_at)?;
-    crate::clock::check_moment(at, now)?;
-    if !receipt.usable_at(now.max(at).timestamp()) {
+    if !receipt.usable_at(now.timestamp()) {
         return Err(Error::Invalid);
     }
     let until = assertion::usable_until(
+        &owner.operation,
         now,
         at,
         time(receipt.usable_until)?,
@@ -318,15 +323,30 @@ mod tests {
             trace_id: None,
             retry_after_seconds: None,
         };
-        assert_eq!(operation_failure(protocol(401)), Error::Denied);
-        assert_eq!(operation_failure(protocol(403)), Error::Denied);
         assert_eq!(
-            operation_failure(EvidenceClientError::Configuration {
-                reason: "upgrade the private peer",
-            }),
+            operation_failure("verifier.check", protocol(401)),
             Error::Denied
         );
-        assert_eq!(operation_failure(protocol(409)), Error::Invalid);
-        assert_eq!(operation_failure(protocol(200)), Error::Invalid);
+        assert_eq!(
+            operation_failure("verifier.check", protocol(403)),
+            Error::Denied
+        );
+        assert_eq!(
+            operation_failure(
+                "verifier.check",
+                EvidenceClientError::Configuration {
+                    reason: "upgrade the private peer",
+                }
+            ),
+            Error::Denied
+        );
+        assert_eq!(
+            operation_failure("verifier.check", protocol(409)),
+            Error::Invalid
+        );
+        assert_eq!(
+            operation_failure("verifier.check", protocol(200)),
+            Error::Invalid
+        );
     }
 }

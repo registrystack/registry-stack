@@ -27,6 +27,10 @@ use crate::{
 
 pub const PATH: &str = "/v1/evidence-operations";
 
+/// How far ahead of this host the owner's clock may date an observation.
+/// It is fixed, and an exclusive deadline never uses it.
+pub const CLOCK_TOLERANCE_SECONDS: u32 = 60;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Kind {
@@ -158,12 +162,18 @@ impl fmt::Debug for Receipt {
 
 impl Receipt {
     /// An owner observation is historical after its exclusive deadline. Looking
-    /// up the original operation never refreshes that deadline.
+    /// up the original operation never refreshes that deadline. The observation
+    /// may lie up to [`CLOCK_TOLERANCE_SECONDS`] ahead.
     #[must_use]
     pub fn usable_at(&self, instant: i64) -> bool {
         self.is_timed()
             && matches!((self.verified_at, self.usable_until),
-            (Some(at),Some(end)) if at > 0 && at <= instant && instant < end)
+            (Some(at),Some(end)) if at > 0 && !self.is_ahead(instant) && instant < end)
+    }
+
+    fn is_ahead(&self, instant: i64) -> bool {
+        let latest = instant.saturating_add(CLOCK_TOLERANCE_SECONDS.into());
+        self.verified_at.is_some_and(|at| at > latest)
     }
 
     fn is_timed(&self) -> bool {
@@ -178,9 +188,7 @@ impl Receipt {
         use Outcome::*;
         let timed = self.is_timed();
         let times = match (self.verified_at, self.usable_until) {
-            (Some(start), Some(end)) => {
-                timed && start > 0 && start < end && start <= Utc::now().timestamp()
-            }
+            (Some(start), Some(end)) => timed && start > 0 && start < end,
             (None, None) => !timed,
             _ => false,
         };
@@ -224,6 +232,8 @@ impl EvidenceClient {
     /// Exactly one authenticated POST. Only an explicit absent observation is
     /// `None`. A malformed, mismatched or unavailable peer is an error.
     /// Use the original installation's fingerprint even when recovering a key.
+    /// A receipt dated more than [`CLOCK_TOLERANCE_SECONDS`] ahead decides
+    /// nothing and is the only cause of [`VerificationError::Time`] here.
     pub async fn operation(
         &self,
         mode: Mode,
@@ -293,6 +303,10 @@ impl EvidenceClient {
             }
         {
             return Err(refused());
+        }
+        let now = Utc::now().timestamp();
+        if answer.receipt.as_ref().is_some_and(|r| r.is_ahead(now)) {
+            return Err(Error::Verification(VerificationError::Time));
         }
         Ok(answer.receipt)
     }
@@ -567,5 +581,93 @@ mod reply_tests {
             br#"{"nonce":"n","generation":"g","receipt":{"generation":"g","handle":"h","outcome":"unknown"}}"#
         )
         .is_err());
+    }
+
+    fn receipt(verified_at: i64, usable_until: i64) -> Receipt {
+        Receipt {
+            generation: "g".into(),
+            handle: RequestNonce::generate().unwrap().as_str().to_owned(),
+            outcome: Outcome::Current,
+            verified_at: Some(verified_at),
+            usable_until: Some(usable_until),
+        }
+    }
+
+    #[test]
+    fn an_observation_may_lie_sixty_seconds_ahead_and_its_end_stays_exact() {
+        let now = 1_800_000_000;
+        for (ahead, usable) in [
+            (-5, true),
+            (0, true),
+            (1, true),
+            (59, true),
+            (60, true),
+            (61, false),
+        ] {
+            let receipt = receipt(now + ahead, now + 100);
+            assert!(receipt.accepts(Kind::Status));
+            assert_eq!(receipt.usable_at(now), usable, "{ahead}");
+            assert_eq!(receipt.is_ahead(now), !usable, "{ahead}");
+            assert!(receipt.usable_at(now + 99), "{ahead}");
+            assert!(!receipt.usable_at(now + 100), "{ahead}");
+        }
+        for (start, end) in [(now, now), (now + 1, now)] {
+            assert!(!receipt(start, end).accepts(Kind::Status));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_reply_dated_too_far_ahead_is_a_matter_of_time_and_not_a_refusal() {
+        use crate::{fixtures::signed_evidence, EvidenceClientConfig, StaticToken};
+        use serde_json::{json, Value};
+        use wiremock::{matchers::path, Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        let client = EvidenceClient::new(EvidenceClientConfig::new_without_peer_policy(
+            server.uri().parse().unwrap(),
+            Arc::new(StaticToken::new("test-token").unwrap()),
+            signed_evidence().trusted_jwks,
+            Vec::new(),
+        ))
+        .unwrap();
+        let mut request: Request = serde_json::from_str(include_str!(
+            "../../../../products/evidence/fixtures/private-operations/presentation.json"
+        ))
+        .unwrap();
+        request.kind = Kind::Status;
+        request.credential_ref = Some("synthetic-credential-reference".into());
+        let generation = format!("sha256:{}", "0".repeat(64));
+        for (ahead, accepted) in [(1, true), (59, true), (90, false)] {
+            let now = Utc::now().timestamp();
+            let mut receipt = receipt(now + ahead, now + 200);
+            receipt.generation.clone_from(&generation);
+            let answer = json!({"generation":generation,"receipt":receipt});
+            Mock::given(path(PATH))
+                .respond_with(move |request: &wiremock::Request| {
+                    let command = request.body_json::<Value>().unwrap();
+                    let mut answer = answer.clone();
+                    answer["nonce"] = command["nonce"].clone();
+                    ResponseTemplate::new(200)
+                        .insert_header(
+                            "traceparent",
+                            "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01",
+                        )
+                        .set_body_json(answer)
+                })
+                .expect(1)
+                .mount(&server)
+                .await;
+            let result = client.operation(Mode::Observe, &request, &generation).await;
+            if accepted {
+                assert!(result.unwrap().is_some(), "{ahead}");
+            } else {
+                assert!(matches!(
+                    result,
+                    Err(Error::Verification(VerificationError::Time))
+                ));
+            }
+            server.verify().await;
+            server.reset().await;
+        }
     }
 }
