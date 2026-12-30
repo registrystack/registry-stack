@@ -51,9 +51,9 @@ use crate::store::{
     StoreError, View,
 };
 use crate::wire::{
-    problem, ProblemKind, ANSWER_MARKER_HEADER, ANSWER_MARKER_VALUE, CALL_CALLER_HEADER,
-    CALL_ID_HEADER, CALL_PASS_HEADER, CALL_TIMEOUT_HEADER, CARRIER_STATUS, CLIENT_HEADER,
-    FETCH_SITE_HEADER, ORIGIN_HEADER, SESSION_STATUS_HEADER, SOURCE_PROFILE_HEADER,
+    problem, ProblemKind, ANSWER_MARKER_HEADER, ANSWER_MARKER_VALUE, CALL_ACTING_FOR_HEADER,
+    CALL_CALLER_HEADER, CALL_ID_HEADER, CALL_PASS_HEADER, CALL_TIMEOUT_HEADER, CARRIER_STATUS,
+    CLIENT_HEADER, FETCH_SITE_HEADER, ORIGIN_HEADER, SESSION_STATUS_HEADER, SOURCE_PROFILE_HEADER,
     TRACEPARENT_HEADER,
 };
 
@@ -144,6 +144,8 @@ pub struct CallHeaders {
     call_id: String,
     /// [`crate::wire::CALL_CALLER_HEADER`]'s value.
     caller: String,
+    /// [`crate::wire::CALL_ACTING_FOR_HEADER`]'s value, for a page's call.
+    acting_for: Option<String>,
     /// The time the call has left, in milliseconds.
     timeout_milliseconds: u128,
     /// [`crate::wire::TRACEPARENT_HEADER`]'s value.
@@ -160,6 +162,7 @@ impl std::fmt::Debug for CallHeaders {
             .field("pass", &self.pass)
             .field("call_id", &self.call_id)
             .field("caller", &"..")
+            .field("acting_for", &"..")
             .field("timeout_milliseconds", &self.timeout_milliseconds)
             .field("traceparent", &self.traceparent)
             .finish()
@@ -363,6 +366,12 @@ impl Decision {
                 );
                 if let Some(webhook) = &call.webhook {
                     webhook.attach(headers);
+                }
+                if let Some(acting_for) = &call.acting_for {
+                    headers.insert(
+                        HeaderName::from_static(CALL_ACTING_FOR_HEADER),
+                        header_value(acting_for),
+                    );
                 }
                 for (name, value) in [
                     (CALL_PASS_HEADER, header_value(call.pass.expose())),
@@ -846,6 +855,7 @@ impl<G: Grants> Checker<G> {
             bound: times.bound,
         };
         let caller = caller_header(&live.issuer, &live.subject, &live.kind, live.claims.clone());
+        let acting_for = acting_for_header(live.acting_for.as_ref());
         let traceparent = match random_hex(8) {
             Ok(span) => format!("00-{call_id}-{span}-01"),
             Err(error) => {
@@ -897,6 +907,7 @@ impl<G: Grants> Checker<G> {
             pass,
             call_id,
             caller,
+            acting_for: Some(acting_for),
             timeout_milliseconds: remaining,
             traceparent,
             machine: false,
@@ -967,6 +978,7 @@ impl<G: Grants> Checker<G> {
             traceparent: format!("00-{call_id}-{span}-01"),
             call_id,
             caller: URL_SAFE_NO_PAD.encode(br#"{"kind":"public","via":"public"}"#),
+            acting_for: None,
             timeout_milliseconds: remaining,
             machine: false,
             webhook: None,
@@ -1578,6 +1590,18 @@ fn caller_header(
         },
     });
     URL_SAFE_NO_PAD.encode(caller.to_string())
+}
+
+/// The party of this one admission, as the host reads it: base64url of its
+/// JSON, or of `null` for a person who acts in their own name.
+fn acting_for_header(acting_for: Option<&ActingForContext>) -> String {
+    let acting_for = acting_for.map(|chosen| {
+        serde_json::json!({
+            "register": chosen.register,
+            "party": chosen.party,
+        })
+    });
+    URL_SAFE_NO_PAD.encode(serde_json::Value::from(acting_for).to_string())
 }
 
 /// The call id doubles as a W3C trace id, which cannot be all zero bytes.
@@ -3706,6 +3730,7 @@ pub(crate) mod tests {
             assert_eq!(reply.status, StatusCode::OK);
             assert_eq!(reply.authorization(), None);
             assert_ne!(reply.header("traceparent"), Some(traceparent));
+            assert_eq!(reply.header(CALL_ACTING_FOR_HEADER), None);
             assert_eq!(
                 reply.header("registry-call-caller"),
                 public["header"].as_str()
@@ -4010,6 +4035,64 @@ pub(crate) mod tests {
         let decoded: Value =
             serde_json::from_slice(&URL_SAFE_NO_PAD.decode(header).unwrap()).unwrap();
         assert_eq!(decoded, person["decoded"]);
+    }
+
+    #[test]
+    fn page_party_header_matches_the_golden_fixture() {
+        let fixture: Value =
+            serde_json::from_str(include_str!("../tests/fixtures/acting-for-headers.json"))
+                .unwrap();
+        for name in ["ownName", "party"] {
+            let decoded = &fixture[name]["decoded"];
+            let chosen = decoded.as_object().map(|pair| ActingForContext {
+                register: pair["register"].as_str().unwrap().to_owned(),
+                party: pair["party"].as_str().unwrap().to_owned(),
+            });
+            let header = acting_for_header(chosen.as_ref());
+            assert_eq!(
+                Some(header.as_str()),
+                fixture[name]["header"].as_str(),
+                "{name}"
+            );
+            let read: Value =
+                serde_json::from_slice(&URL_SAFE_NO_PAD.decode(header).unwrap()).unwrap();
+            assert_eq!(&read, decoded, "{name}");
+        }
+    }
+
+    /// The party comes from the live session. What a page writes under the
+    /// header's name, or in its address, changes nothing.
+    #[tokio::test]
+    async fn a_page_cannot_name_the_party_of_its_call() {
+        let lines = AuditLines::default();
+        let harness = Harness::with_keyed_functions(&functions(), &lines, ADMISSION_AUDIT_KEY);
+        let choice = direct_party_choice();
+        let forged = acting_for_header(Some(&ActingForContext {
+            register: PERSON.to_owned(),
+            party: "33333333-3333-4333-8333-333333333333".to_owned(),
+        }));
+        let cookie = harness.sign_in("citizen");
+        for chosen in [None, Some(&choice)] {
+            if let Some(chosen) = chosen {
+                assert!(harness.choose(&SessionKey::of_cookie(&cookie), chosen.clone()));
+            }
+            let session = harness.cookie_header(&cookie);
+            let origin = harness.config.origin();
+            let reply = harness
+                .call(
+                    "POST",
+                    "/check/api/functions/renew?actingFor=33333333-3333-4333-8333-333333333333",
+                    &[
+                        ("cookie", &session),
+                        ("registry-client", "page"),
+                        ("origin", origin.as_str()),
+                        ("sec-fetch-site", "same-origin"),
+                        (CALL_ACTING_FOR_HEADER, &forged),
+                    ],
+                )
+                .await;
+            assert_admitted_host_headers_name_only_the_admitted_party("forged", &reply, chosen);
+        }
     }
 
     #[tokio::test]
@@ -5038,6 +5121,7 @@ pub(crate) mod tests {
                 pass,
                 call_id: "0123456789abcdef0123456789abcdef".to_owned(),
                 caller: "e30".to_owned(),
+                acting_for: Some("bnVsbA".to_owned()),
                 timeout_milliseconds: 10,
                 traceparent: "00-0123456789abcdef0123456789abcdef-0123456789abcdef-01".to_owned(),
                 machine: false,
@@ -6597,10 +6681,10 @@ pub(crate) mod tests {
         response["record"].clone()
     }
 
-    fn assert_admitted_host_headers_omit_bearer_context_and_party(
+    fn assert_admitted_host_headers_name_only_the_admitted_party(
         label: &str,
         reply: &Reply,
-        party: &str,
+        admitted: Option<&ActingForContext>,
     ) -> String {
         assert_eq!(reply.status, StatusCode::OK, "{label}: status");
         assert!(reply.authorization().is_none(), "{label}: no bearer");
@@ -6615,17 +6699,35 @@ pub(crate) mod tests {
             );
             let text = value.to_str().expect("ascii host header");
             assert!(
-                !text.contains("access-") && !text.contains(party),
-                "{label}: host header {name} leaked bearer or party"
+                !text.contains("access-"),
+                "{label}: host header {name} leaked bearer"
             );
+            // Only the header of the party says a register, and only the one
+            // of this admission.
+            if name != CALL_ACTING_FOR_HEADER {
+                let decoded = URL_SAFE_NO_PAD.decode(text).unwrap_or_default();
+                assert!(
+                    !String::from_utf8_lossy(&decoded).contains(PERSON),
+                    "{label}: host header {name} leaked the party's register"
+                );
+            }
         }
-        let caller = URL_SAFE_NO_PAD
-            .decode(reply.header(CALL_CALLER_HEADER).expect("caller header"))
-            .expect("base64url caller");
-        let caller_text = String::from_utf8(caller).expect("utf-8 caller");
+        let named: Vec<Value> = reply
+            .headers
+            .get_all(CALL_ACTING_FOR_HEADER)
+            .iter()
+            .map(|value| {
+                let decoded = URL_SAFE_NO_PAD.decode(value).expect("base64url party");
+                serde_json::from_slice(&decoded).expect("party JSON")
+            })
+            .collect();
+        let expected = admitted.map_or(
+            Value::Null,
+            |chosen| serde_json::json!({"register": chosen.register, "party": chosen.party}),
+        );
         assert!(
-            !caller_text.contains(party),
-            "{label}: caller header leaked party"
+            named == [expected],
+            "{label}: the host learns the party of this admission once"
         );
         reply
             .header(CALL_ID_HEADER)
@@ -6679,11 +6781,8 @@ pub(crate) mod tests {
 
         // 1. Unchosen session: function-admit ok carries no party members.
         let unchosen = harness.function(&cookie, "POST").await;
-        let unchosen_call_id = assert_admitted_host_headers_omit_bearer_context_and_party(
-            "unchosen",
-            &unchosen,
-            DIRECT_PARTY,
-        );
+        let unchosen_call_id =
+            assert_admitted_host_headers_name_only_the_admitted_party("unchosen", &unchosen, None);
         assert_call_journal_party(
             "unchosen",
             &lines,
@@ -6694,13 +6793,13 @@ pub(crate) mod tests {
             None,
         );
 
-        // 2. Chosen party: function-admit ok names both pair members; host gets no bearer or context.
+        // 2. Chosen party: function-admit ok names both pair members; host gets the party, and no bearer or context.
         assert!(harness.choose(&key, choice.clone()));
         let with_party = harness.function(&cookie, "POST").await;
-        let party_call_id = assert_admitted_host_headers_omit_bearer_context_and_party(
+        let party_call_id = assert_admitted_host_headers_name_only_the_admitted_party(
             "with-party",
             &with_party,
-            DIRECT_PARTY,
+            Some(&choice),
         );
         let party_pass = pass_of(&with_party).to_owned();
         let party_admit = assert_call_journal_party(
@@ -6721,10 +6820,10 @@ pub(crate) mod tests {
         // 3. After clear: next admission carries no party members.
         assert!(harness.clear_choice(&key) == Some(Some(choice)));
         let cleared = harness.function(&cookie, "POST").await;
-        let cleared_call_id = assert_admitted_host_headers_omit_bearer_context_and_party(
+        let cleared_call_id = assert_admitted_host_headers_name_only_the_admitted_party(
             "after-clear",
             &cleared,
-            DIRECT_PARTY,
+            None,
         );
         assert_call_journal_party(
             "after-clear",
@@ -6892,10 +6991,10 @@ pub(crate) mod tests {
         // 1. Admit with first party chosen.
         assert!(harness.choose(&key, first.clone()));
         let first_reply = harness.function(&cookie, "POST").await;
-        assert_admitted_host_headers_omit_bearer_context_and_party(
+        assert_admitted_host_headers_name_only_the_admitted_party(
             "snapshot-first",
             &first_reply,
-            DIRECT_PARTY,
+            Some(&first),
         );
         let first_pass = pass_of(&first_reply).to_owned();
 
@@ -6919,10 +7018,10 @@ pub(crate) mod tests {
             "first pass snapshot must survive session replacement"
         );
         let second_reply = harness.function(&cookie, "POST").await;
-        assert_admitted_host_headers_omit_bearer_context_and_party(
+        assert_admitted_host_headers_name_only_the_admitted_party(
             "snapshot-second",
             &second_reply,
-            SECOND_PARTY,
+            Some(&second),
         );
         let second_pass = pass_of(&second_reply).to_owned();
         assert!(
@@ -6942,10 +7041,10 @@ pub(crate) mod tests {
             "second pass snapshot must survive session clear"
         );
         let cleared_reply = harness.function(&cookie, "POST").await;
-        assert_admitted_host_headers_omit_bearer_context_and_party(
+        assert_admitted_host_headers_name_only_the_admitted_party(
             "snapshot-cleared",
             &cleared_reply,
-            DIRECT_PARTY,
+            None,
         );
         let cleared_pass = pass_of(&cleared_reply).to_owned();
         assert!(

@@ -468,12 +468,14 @@ async fn machine_admission_uses_the_declared_role_and_audits_the_caller() {
         &[
             ("registry-role", "another-role"),
             ("registry-call-caller", &forged),
+            ("registry-call-acting-for", &forged),
         ],
     )
     .await;
     assert_eq!(answer.status, StatusCode::OK);
     assert!(answer.header("authorization").is_none());
     assert!(answer.header("registry-call-pass").is_some());
+    assert!(answer.header("registry-call-acting-for").is_none());
     assert_caller_golden(&answer, "machineNamed");
     let audit = sink.text();
     for value in [

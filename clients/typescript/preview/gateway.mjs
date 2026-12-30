@@ -1063,8 +1063,8 @@ export async function startPreviewGateway({
       headers.set(functionCallHeaders.caller,
         callerHeader({ kind: 'service', via: machineCall.kind, role: machineCall.role, clientId: machineCall.client }))
     } else {
-      for (const name of Object.values(functionCallHeaders)) headers.set(name, sessionCall.get(name))
-      for (const name of webhookCall ? webhookCallHeaders : []) {
+      // Only a page call names a party, and only a webhook call a delivery.
+      for (const name of [...Object.values(functionCallHeaders), ...(webhookCall ? webhookCallHeaders : [])]) {
         const value = sessionCall.get(name)
         if (value !== null) headers.set(name, value)
       }

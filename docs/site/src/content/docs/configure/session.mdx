@@ -480,7 +480,7 @@ Session makes no mandate decision and looks nothing up at the register. Each pro
 While a party is chosen, Session decides by each destination module's declared `product` alone:
 
 - Direct page calls and `asCaller` function swaps carry the party (a signed `Txn-Token` and `Registry-Acting-For`) only to modules declaring `product: breg` or `product: documents`.
-- `asService` function swaps to `product: flow` carry the party in the signed `Txn-Token` alone, without `Registry-Acting-For`. `asService` swaps to any other product omit the party.
+- `asService` function swaps to `product: flow` carry the party in the signed `Txn-Token` alone, without `Registry-Acting-For`. `asService` swaps to any other product omit the party, and the audit entry of the swap says `actingForOmitted: true`. The function can [name the party itself](../../reference/typescript-clients/#a-person-who-acts-for-a-party).
 - Direct page calls or `asCaller` swaps to any other module, including a module that omits `product`, and Casework review reads fail with `403 acting-for.unsupported` before forwarding.
 - Leave `Registry-Acting-For`, `Registry-Acting-For-Actor`, and `Txn-Token` to Session. If a page or function host supplies any of them, Session answers `403 session.refused`.
 
