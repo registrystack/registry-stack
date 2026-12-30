@@ -26,6 +26,9 @@ use std::{
 pub const API_VERSION: &str = "id.registrystack.org/formats/platform/mcp-runtime/v1alpha1";
 pub const KIND: &str = "PlatformMcpRuntimeConfig";
 
+/// The one remedy for a refused resource-server issuer.
+pub const ISSUER_REMEDY: &str = "Write an https issuer URL. For plain http, start with `rstack dev` or declare development with REGISTRY_STACK_POSTURE=development or --posture development; beyond loopback, also set resourceServer.issuers.ISSUER_ID.allowInsecureHttp: true.";
+
 #[derive(Clone, Debug, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -242,11 +245,7 @@ impl RuntimeConfig {
     ) -> Result<LoadedRuntimeConfig<Self>, RuntimeLoadError> {
         let (checked, mut report) = read_runtime(path, true, declared);
         if report.has_errors() || checked.loaded.is_none() {
-            registry_breg_mcp::check::restore_diagnostic_path(
-                report.diagnostics_mut(),
-                path,
-                given,
-            );
+            crate::check::restore_diagnostic_path(report.diagnostics_mut(), path, given);
             return Err(RuntimeLoadError {
                 message: report.render_human(),
                 unavailable: checked.unavailable,
@@ -441,7 +440,7 @@ impl RuntimeConfig {
                             escape_pointer_segment(issuer_id)
                         ),
                         "The issuer uses plain http beyond loopback without allowInsecureHttp.",
-                        registry_breg_mcp::config::ISSUER_REMEDY,
+                        ISSUER_REMEDY,
                     );
                 }
                 ResourceServerConfigError::InvalidAudience { issuer_id } => {

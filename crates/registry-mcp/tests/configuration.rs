@@ -518,7 +518,7 @@ fn an_http_issuer_beyond_loopback_names_its_one_remedy() {
     );
     assert_eq!(
         diagnostic["suggestedAction"],
-        registry_breg_mcp::config::ISSUER_REMEDY
+        registry_mcp::config::ISSUER_REMEDY
     );
 }
 
