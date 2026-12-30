@@ -752,6 +752,35 @@ fn a_missing_owner_tool_is_a_warning_that_can_be_denied() {
 }
 
 #[test]
+fn a_warning_of_an_owner_reaches_the_service_report_and_can_be_denied() {
+    let fixture = Fixture::new();
+    write_several_projects(&fixture);
+    fs::write(fixture.root.join("first/warn-check"), "").unwrap();
+    for command in ["check", "plan"] {
+        let run = |options: &[&str]| {
+            service_command(&fixture, command)
+                .args(["--format", "json"])
+                .args(options)
+                .output()
+                .unwrap()
+        };
+        let output = run(&[]);
+        assert!(output.status.success(), "{output:?}");
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(
+            codes_and_paths(&report),
+            [(
+                "rstack.service.project-warnings",
+                "/products/breg/projects/people/path"
+            )]
+        );
+        assert!(!report.to_string().contains("private-owner-finding"));
+        let denied = run(&["--deny-warnings"]);
+        assert_eq!(denied.status.code(), Some(1), "{denied:?}");
+    }
+}
+
+#[test]
 fn check_names_the_products_whose_role_profiles_it_does_not_compare() {
     let fixture = Fixture::new();
     let service = write_several_projects(&fixture);
