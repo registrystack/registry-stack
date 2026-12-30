@@ -407,7 +407,6 @@ pub(crate) const STARTER: StarterProduct = StarterProduct {
     manifest: "evidence.yaml",
     page: "reference/evidence-configuration.md",
     check: "evidencectl check .",
-    entry: "evidence: {projects: {PROJECT: {path: DIRECTORY}}}",
 };
 
 fn validate_new_destination(path: &Path) -> anyhow::Result<()> {

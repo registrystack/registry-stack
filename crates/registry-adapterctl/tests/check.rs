@@ -3873,15 +3873,15 @@ fn init_beside_a_service_says_how_to_join_it_and_leaves_agent_rules() {
     let (exit, report, _) = run_json(&["init", project.to_str().unwrap()]);
     assert_eq!(exit, ExitCode::SUCCESS, "{report}");
     let note = report["existingService"].as_str().unwrap();
-    assert!(
-        note.contains("write `adapter: {path: source}` under `products`"),
-        "{note}"
-    );
+    assert!(note.contains("#run-several-products-together"), "{note}");
     let rules = std::fs::read_to_string(project.join("AGENTS.md")).unwrap();
     assert!(rules.contains("Run `adapterctl check .`"), "{rules}");
 
     let (exit, report, _) = run_json(&["init", service.path().to_str().unwrap()]);
     assert_ne!(exit, ExitCode::SUCCESS);
     let message = report["diagnostics"][0]["message"].as_str().unwrap();
-    assert!(message.contains("a new directory inside"), "{message}");
+    assert!(
+        message.contains("give each product its own directory"),
+        "{message}"
+    );
 }

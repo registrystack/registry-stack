@@ -3550,10 +3550,7 @@ audit:
         let (exit, report) = json_run(&[OsStr::new("init"), project.as_os_str()]);
         assert_eq!(exit, ExitCode::SUCCESS, "{report}");
         let next = report["next"].to_string();
-        assert!(
-            next.contains("write `notifications: {path: messages}` under `products`"),
-            "{next}"
-        );
+        assert!(next.contains("#run-several-products-together"), "{next}");
         assert!(report["created"].to_string().contains("AGENTS.md"));
         let rules = std::fs::read_to_string(project.join("AGENTS.md")).unwrap();
         assert!(rules.contains("Run `notificationsctl check .`"), "{rules}");
@@ -3563,7 +3560,10 @@ audit:
         let (exit, report) = json_run(&[OsStr::new("init"), service.path().as_os_str()]);
         assert_eq!(exit, ExitCode::from(DOMAIN_REFUSAL_EXIT));
         let message = report["diagnostics"][0]["message"].to_string();
-        assert!(message.contains("a new directory inside"), "{message}");
+        assert!(
+            message.contains("give each product its own directory"),
+            "{message}"
+        );
     }
 
     #[test]

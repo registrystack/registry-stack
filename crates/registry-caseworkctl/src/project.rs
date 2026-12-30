@@ -191,7 +191,6 @@ const STARTER: StarterProduct = StarterProduct {
     manifest: "casework.yaml",
     page: "configure/casework.md",
     check: "caseworkctl check .",
-    entry: "casework: {path: DIRECTORY}",
 };
 
 pub(super) fn init(project: &Path, template: &str) -> Result<Value> {
