@@ -1151,8 +1151,9 @@ impl RuntimeConfig {
     /// Every rule this runtime document breaks against the project it serves:
     /// each destination the project's hooks name must be bound under
     /// `destinations.hooks`. Representation needs a bound register and
-    /// Session's call context verifier. No policy allows a larger document
-    /// than the storage ceiling.
+    /// Session's call context verifier. An access profile that requires no
+    /// scope needs that verifier too. No policy allows a larger document than
+    /// the storage ceiling.
     #[must_use]
     pub fn project_findings(&self, project: &DocumentsProject) -> Vec<Finding> {
         let mut findings = self.client_findings(project);
@@ -1175,6 +1176,19 @@ impl RuntimeConfig {
                 "documents.runtime.representation-without-call-context",
                 "/authentication/callContext",
                 "authentication.callContext is required when a document policy declares representation",
+                "Add authentication.callContext with Session's trust domain and public key set.",
+            ));
+        }
+        if self.authentication.call_context.is_none()
+            && project
+                .access_profiles
+                .values()
+                .any(|profile| profile.required_scopes.is_unrestricted())
+        {
+            findings.push(Finding::new(
+                "documents.runtime.unrestricted-scopes-without-call-context",
+                "/authentication/callContext",
+                "authentication.callContext is required when an access profile requires no scope, because only a call context shows where such a person signed in",
                 "Add authentication.callContext with Session's trust domain and public key set.",
             ));
         }
@@ -1898,6 +1912,36 @@ pub(crate) mod tests {
         let finding = findings.iter().find(|f| f.pointer == pointer).unwrap();
         assert!(finding.message.contains("secretProviders.file"));
         assert!(!finding.message.contains("canary"));
+    }
+
+    #[test]
+    fn an_unrestricted_profile_needs_the_session_verification_key() {
+        let text = include_str!("../../../products/documents/examples/starter/documents.yaml")
+            .replacen(
+                "requiredScopes: [documents:read]",
+                "requiredScopes: unrestricted",
+                1,
+            );
+        let project = DocumentsProject::decode("documents.yaml", text.as_bytes())
+            .unwrap()
+            .value;
+        assert!(parse(&call_context_runtime())
+            .unwrap()
+            .project_findings(&project)
+            .is_empty());
+        let without = parse(STARTER_RUNTIME).unwrap();
+        assert!(without.project_findings(&starter_project()).is_empty());
+        let findings = without.project_findings(&project);
+        assert_eq!(
+            findings
+                .iter()
+                .map(|finding| (finding.code.as_str(), finding.pointer.as_str()))
+                .collect::<Vec<_>>(),
+            [(
+                "documents.runtime.unrestricted-scopes-without-call-context",
+                "/authentication/callContext"
+            )]
+        );
     }
 
     #[test]

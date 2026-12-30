@@ -488,7 +488,7 @@ The choice is session-wide, so a concurrent call to a register would go out in t
 :::
 
 While no party is chosen, a direct page call to a module declaring `product: documents` still carries a signed `Txn-Token` when Session has a [signing key](#configure-call-context-signing).
-It names the person and the issuer they signed in with, and no party. Document Store reads the sign-in issuer from it. A direct call to any other module carries no context.
+It names the person and the issuer they signed in with, and no party. Document Store reads the sign-in issuer from it, for [readers without a scope](../../security/documents/#readers-without-a-scope) and for each document grant that names one. A direct call to any other module carries no context.
 
 The chosen party stays on the session until replaced, cleared, or the session ends.
 Direct-call `Txn-Token` contexts expire 60 seconds after issue.
@@ -616,7 +616,8 @@ What works under the hold depends on the product:
   That service role can reach every person's records permitted by its Casework access profile.
   The function's own code is the only check separating one person from another.
   The registry owner cannot read that rule in a signed configuration file.
-- Registry Document Store: every Document Store access profile requires at least one scope, so an externally signed-in person cannot reach the Document Store directly under the hold.
+- Registry Document Store: an externally signed-in person reaches the Document Store directly without scopes through a recipient profile with `requiredScopes: unrestricted`, and opens only what a document grant gives to that person at that sign-in issuer (see [readers without a scope](../../security/documents/#readers-without-a-scope)).
+  Every other Document Store access profile requires at least one scope.
   Calling the Document Store through an `asService` function has the same boundary as Casework: the Document Store sees only the service identity, permits every document covered by that profile, and enforces no per-person ownership for the caller.
   Per-person separation rests only in function code outside any signed configuration file.
   Document Store party (acting-for) support is unavailable under external scope-free sign-in kinds.

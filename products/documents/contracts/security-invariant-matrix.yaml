@@ -240,7 +240,8 @@ invariants:
       wider meaning.
     enforcementPoint: >-
       The project reader refuses an empty requiredScopes or requesterClients
-      list, and the published schema states the same minimum.
+      list, and the published schema states the same minimum. No scope at all
+      is only the word unrestricted, under DOCUMENTS-SEC-74.
     refusal: >-
       Refuse the project at the empty member.
     negativeTest:
@@ -1535,3 +1536,33 @@ invariants:
     negativeTest:
       path: crates/registry-documents/tests/postgres_operator.rs
       name: a_package_that_drops_or_renames_a_policy_with_documents_is_refused_by_plan_and_apply
+  - id: DOCUMENTS-SEC-74
+    state: enforced
+    threat: >-
+      Two people of two identity providers have one subject, and the tokens
+      they present name the same issuer, so one opens a document that was
+      granted to the other. Or a caller whose token needs no scope reaches
+      more than a grant gives it.
+    enforcementPoint: >-
+      A grant may name the issuer its recipient signs in with. Download and
+      the list of received grants then compare it, inside the query, with the
+      issuer that a verified call context names. The context counts only when
+      it names a person whose subject is the bearer's principal, carries no
+      service role and names no party. A grant without a sign-in issuer never
+      opens for a profile without a scope, and for nobody whose context names
+      another issuer than the token. Only a recipient profile for a person may
+      set requiredScopes to unrestricted, and the runtime refuses to start
+      with such a profile and without authentication.callContext. One gate
+      behind authentication refuses such a caller on every route that is not
+      marked open, before the service is asked. The two open routes are the
+      list of received grants and the content download.
+    refusal: >-
+      Answer 403 profile.not-authorized on a closed route, and on an open one
+      without such a context. Answer 404 resource.not-found for a document
+      granted to somebody else, ended, withdrawn or removed, equal to the
+      answer for a missing one, and leave such grants out of the list and out
+      of its paging. Refuse a sign-in issuer for a service recipient with 422
+      request.unprocessable.
+    negativeTest:
+      path: crates/registry-documents/tests/postgres_signed_in_reader.rs
+      name: the_same_subject_from_another_issuer_gets_the_answer_for_a_missing_document

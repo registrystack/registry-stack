@@ -99,6 +99,8 @@ impl AccessProfiles {
             profile_id: profile_id.clone(),
             role: profile.acts_as,
             institution: profile.institution.clone(),
+            without_scope: profile.required_scopes.is_unrestricted(),
+            sign_in: None,
         })
     }
 
@@ -168,6 +170,51 @@ pub struct Caller {
     pub role: ActsAs,
     /// The institution the caller's profile acts for, never a request value.
     pub institution: Option<ExternalId>,
+    /// Whether the caller's profile requires no scope, so its token alone
+    /// proves no authority here.
+    pub without_scope: bool,
+    /// How the person behind the token signed in, when a verified call
+    /// context says so.
+    pub sign_in: Option<SignIn>,
+}
+
+/// The sign-in a verified call context names for a caller that is a person.
+/// A subject is unique only at the issuer a person signed in with, and the
+/// caller's own token may name another issuer.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SignIn {
+    /// The issuer the person signed in with.
+    pub issuer: String,
+    /// The person's subject at that issuer.
+    pub subject: String,
+    /// Whether the person acts for a party in this call.
+    pub for_party: bool,
+}
+
+impl Caller {
+    /// The sign-in issuer a document grant may name to open for this caller:
+    /// the one a call context names for this very person, acting for nobody
+    /// else. `None` opens no grant that names one.
+    #[must_use]
+    pub fn sign_in_issuer(&self) -> Option<&str> {
+        self.sign_in
+            .as_ref()
+            .filter(|sign_in| sign_in.subject == self.subject && !sign_in.for_party)
+            .map(|sign_in| sign_in.issuer.as_str())
+    }
+
+    /// Whether a document grant that names no sign-in issuer may open for
+    /// this caller. It says nothing about where its recipient signs in, so it
+    /// stays closed for a caller whose profile requires no scope, and for one
+    /// whose call context names another issuer than its token.
+    #[must_use]
+    pub fn opens_grant_without_sign_in_issuer(&self) -> bool {
+        !self.without_scope
+            && self
+                .sign_in
+                .as_ref()
+                .is_none_or(|sign_in| sign_in.issuer == self.issuer)
+    }
 }
 
 /// Why a verified token resolved to no profile.
@@ -523,6 +570,83 @@ mod tests {
             Some("civil-registry")
         );
         assert_eq!(citizen("citizen-1").institution, None);
+    }
+
+    const PROVIDER: &str = "https://provider.example.test";
+
+    fn signed_in(caller: Caller, issuer: &str) -> Caller {
+        let sign_in = SignIn {
+            issuer: issuer.to_owned(),
+            subject: caller.subject.clone(),
+            for_party: false,
+        };
+        Caller {
+            sign_in: Some(sign_in),
+            ..caller
+        }
+    }
+
+    #[test]
+    fn a_grant_with_a_sign_in_issuer_opens_only_for_the_person_the_context_names() {
+        let reader = reader("reader-1");
+        assert_eq!(reader.sign_in_issuer(), None);
+        let named = signed_in(reader, PROVIDER);
+        assert_eq!(named.sign_in_issuer(), Some(PROVIDER));
+        let sign_in = named.sign_in.clone().unwrap();
+        for other in [
+            SignIn {
+                subject: "reader-2".to_owned(),
+                ..sign_in.clone()
+            },
+            SignIn {
+                for_party: true,
+                ..sign_in
+            },
+        ] {
+            let caller = Caller {
+                sign_in: Some(other),
+                ..named.clone()
+            };
+            assert_eq!(caller.sign_in_issuer(), None);
+        }
+    }
+
+    #[test]
+    fn a_grant_without_a_sign_in_issuer_stays_closed_for_an_outside_sign_in() {
+        assert!(reader("reader-1").opens_grant_without_sign_in_issuer());
+        assert!(signed_in(reader("reader-1"), ISSUER).opens_grant_without_sign_in_issuer());
+        let mut outside = signed_in(reader("reader-1"), PROVIDER);
+        assert!(!outside.opens_grant_without_sign_in_issuer());
+        // Whoever the context names, another issuer keeps the grant closed.
+        outside.sign_in.as_mut().unwrap().subject = "reader-2".to_owned();
+        assert!(!outside.opens_grant_without_sign_in_issuer());
+    }
+
+    #[test]
+    fn a_caller_whose_profile_requires_no_scope_never_opens_a_grant_without_a_sign_in_issuer() {
+        let text = STARTER.replacen(
+            "requiredScopes: [documents:read]",
+            "requiredScopes: unrestricted",
+            1,
+        );
+        let project = DocumentsProject::decode("documents.yaml", text.as_bytes())
+            .unwrap()
+            .value;
+        let claims = Map::new();
+        let caller = AccessProfiles::new(&project)
+            .resolve(&facts(
+                "partner-portal",
+                "reader-1",
+                &[],
+                ActorKindClaim::Present(ActorKind::Human),
+                &claims,
+            ))
+            .unwrap();
+        assert!(caller.without_scope);
+        assert!(!reader("reader-1").without_scope);
+        assert!(!caller.opens_grant_without_sign_in_issuer());
+        assert!(!signed_in(caller.clone(), ISSUER).opens_grant_without_sign_in_issuer());
+        assert_eq!(caller.sign_in_issuer(), None);
     }
 
     #[test]

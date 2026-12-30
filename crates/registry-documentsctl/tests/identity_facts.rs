@@ -112,6 +112,36 @@ fn a_two_profile_issuer_states_its_clients_and_profiles_as_golden_facts() {
 }
 
 #[test]
+fn a_profile_without_scopes_leaves_only_its_client() {
+    let temporary = tempfile::tempdir().unwrap();
+    let (project, runtime) = starter(temporary.path());
+    let authored = project.join("documents.yaml");
+    let text = std::fs::read_to_string(&authored).unwrap();
+    let unrestricted = text.replacen(
+        "requiredScopes: [documents:read]",
+        "requiredScopes: unrestricted",
+        1,
+    );
+    assert_ne!(unrestricted, text);
+    std::fs::write(&authored, unrestricted).unwrap();
+    let text = std::fs::read_to_string(&runtime).unwrap();
+    std::fs::write(
+        &runtime,
+        text.replacen(
+            "\naudit:\n",
+            "\n  callContext:\n    trustDomain: https://session.example.test\n    jwksSource:\n      type: static\n      documentRef: secret:file/call-context.jwks.json\naudit:\n",
+            1,
+        ),
+    )
+    .unwrap();
+    let facts = facts_of(&project, &runtime, "main");
+    assert!(facts.contains("- partner-portal\n"), "{facts}");
+    assert!(facts.contains("- id: staff\n"), "{facts}");
+    assert!(!facts.contains("- id: reader\n"), "{facts}");
+    assert!(!facts.contains("documents:read"), "{facts}");
+}
+
+#[test]
 fn a_call_context_verifier_whose_keys_are_not_mounted_is_stated_as_not_compared() {
     let temporary = tempfile::tempdir().unwrap();
     let (project, runtime) = starter(temporary.path());

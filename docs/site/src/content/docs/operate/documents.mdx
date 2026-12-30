@@ -143,6 +143,34 @@ This release does not support brokered external identity providers. Every token 
 | `registry_actor_kind` | Matches the profile's `actorKind` (`service` or `human`) |
 | `principalClaim` (usually `sub`) | Non-empty caller identity string |
 
+A profile with `requiredScopes: unrestricted` needs no scope, for people who sign in through an
+outside provider and [open what a document grant names](../../security/documents/#readers-without-a-scope).
+Declare the kind of its client, because a token without a scope is otherwise refused whatever kind it
+states:
+
+```yaml
+# documents.yaml
+accessProfiles:
+  outside-reader:
+    principalClaim: sub
+    requiredScopes: unrestricted
+    requesterClients: [resident-portal-outside]
+    actorKind: human
+    actsAs: recipient
+```
+
+```yaml
+# runtime.yaml
+authentication:
+  oidc:
+    issuers:
+      main:
+        clientActorKinds:
+          resident-portal-outside: human
+```
+
+List the profile in the `recipientProfiles` of each policy whose documents these people may open.
+
 Failed verification, a missing principal, or a non-string `registry_actor_kind` returns
 `401 authentication.refused`. A verified token matching no profile returns
 `403 profile.not-authorized`. A token carrying `registry_assertion_issuer` is refused
@@ -180,7 +208,9 @@ replace the file and restart `serve` to change keys.
 Configure verification before a page calls the Document Store directly for a selected party, and
 for non-public Session functions even when nobody has selected a party. Bearer-only calls can omit
 `authentication.callContext` if no policy declares
-[`representation`](../../reference/documents-configuration/#representative-access).
+[`representation`](../../reference/documents-configuration/#representative-access) and no access
+profile has `requiredScopes: unrestricted`. A document grant that names a sign-in issuer opens for
+nobody without it.
 
 If your audit reader rejects unknown fields, update it before upgrading the Document Store. It must
 accept an optional `record.callContext` object on `request` entries under the existing
@@ -203,8 +233,8 @@ audit key is needed.
    request entry.
 
 When the store verifies Session's context, the journal adds `callContext` to the audited request
-entry. A direct page request for a selected party omits `function` and `declarationDigest`, and a
-function call includes both. Responses and later worker entries omit the context, so match them to
+entry. A direct page request omits `function` and `declarationDigest`, and a function call includes
+both. Responses and later worker entries omit the context, so match them to
 the request by the journal correlation, even for an `unfinished` outcome. With no context the field
 is absent, never `null`. A `call-context.invalid` refusal happens before the operation writes a
 request entry.
@@ -430,6 +460,7 @@ Before starting the service, check three things in `status`.
 - The runtime role mode is `split` if you use separate migration and runtime roles.
 
 Migration `102` adds the register and party fields and leaves existing documents without a party.
+Migration `106` adds the sign-in issuer to document grants and leaves existing grants without one.
 
 Start the service under a restarting supervisor.
 

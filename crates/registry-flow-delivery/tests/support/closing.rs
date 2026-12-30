@@ -53,6 +53,7 @@ impl Case<'_> {
             issuer: None,
             subject: ExternalId::new("reader").unwrap(),
             kind: ActorKind::Human,
+            sign_in_issuer: None,
         };
         self.granting
             .prepare_release(effect(run, "grant", "documents.municipal"), reader, ready)

@@ -11,7 +11,7 @@ locale: en
 standards_referenced: []
 ---
 
-This page states Document Store's trust boundaries, operator obligations (1 to 16), and accepted residuals (`DOCUMENTS-RES-01` to `DOCUMENTS-RES-23`). Enforced invariants (`DOCUMENTS-SEC-01` to `DOCUMENTS-SEC-73`) live in the [security invariant matrix](https://github.com/registrystack/registry-stack/blob/main/products/documents/contracts/security-invariant-matrix.yaml). See [configuration reference](../../reference/documents-configuration/) and [restore drill](../../operate/documents/#restore-from-a-backup).
+This page states Document Store's trust boundaries, operator obligations (1 to 16), and accepted residuals (`DOCUMENTS-RES-01` to `DOCUMENTS-RES-23`). Enforced invariants (`DOCUMENTS-SEC-01` to `DOCUMENTS-SEC-74`) live in the [security invariant matrix](https://github.com/registrystack/registry-stack/blob/main/products/documents/contracts/security-invariant-matrix.yaml). See [configuration reference](../../reference/documents-configuration/) and [restore drill](../../operate/documents/#restore-from-a-backup).
 
 ## Scope and trust boundaries
 
@@ -137,6 +137,37 @@ Covers `DOCUMENTS-SEC-57` to `DOCUMENTS-SEC-72` for dead-lettered verification j
     crates/registry-documents-core/src/wire.rs, OperatorReasonCode;
     crates/registry-platform-audit/src/operator_reason.rs, OperatorReference and OperatorReason;
     products/documents/contracts/recorded-decisions.yaml, DOCUMENTS-DEC-38, DOCUMENTS-DEC-40 to DOCUMENTS-DEC-44, and DOCUMENTS-DEC-46. */}
+
+## Readers without a scope
+
+A person who signs in through an outside identity provider can hold a token without any product scope. An access profile with `requiredScopes: unrestricted` lets such a person open what a document grant names, and nothing else. Only a profile with `actsAs: recipient` and `actorKind: human` may use it.
+
+The token alone proves nothing for such a profile. Its `iss` names the issuer that made the token, not the one the person signed in with, and two providers can give two people the same subject. A grant can therefore also name the sign-in issuer in `grantee.signInIssuer`, and only Session's signed `Txn-Token` proves that issuer to the Document Store.
+
+| Grant | Who can open it |
+| --- | --- |
+| With `signInIssuer` | Only a person whose verified context names this issuer and the subject of the bearer token, with a scope or without one |
+| Without `signInIssuer` | A caller whose profile requires scopes, as long as no verified context names another sign-in issuer than the `iss` of the token |
+
+- **The context**: it must name a person whose subject is the caller's own. A context for a function that calls as a service, or with a selected party, does not count.
+- **No context**: a reader without a scope gets `403 profile.not-authorized`, with no list and no download. The runtime refuses to start with such a profile and without `authentication.callContext` (`documents.runtime.unrestricted-scopes-without-call-context`).
+- **Two routes**: such a reader reaches `GET /v1/document-grants` and the content download. Every other route answers `403 profile.not-authorized` before any lookup.
+- **One answer**: a letter that is missing, given to somebody else, ended, withdrawn or removed answers the same `404 resource.not-found`.
+- **What you still trust**: Session states the sign-in issuer, and the provider keeps its subjects unique. The Document Store cannot tell two people apart to whom one provider gave one subject.
+
+{/* Evidence: products/documents/contracts/security-invariant-matrix.yaml DOCUMENTS-SEC-74;
+    crates/registry-documents-core/src/project.rs, RequiredScopes, unrestricted_scopes_are_only_for_a_human_recipient;
+    crates/registry-documents-core/src/access.rs, SignIn, sign_in_issuer, opens_grant_without_sign_in_issuer;
+    crates/registry-documents/src/auth.rs, sign_in, a_service_context_a_party_or_another_subject_supplies_no_sign_in_issuer;
+    crates/registry-documents/src/http.rs, DocumentRoute, admit_without_scope;
+    crates/registry-documents/src/config.rs, project_findings, an_unrestricted_profile_needs_the_session_verification_key;
+    crates/registry-documents/src/service.rs, holds_grant_in; crates/registry-documents/src/service/grants.rs, received_grants;
+    crates/registry-documents/tests/postgres_signed_in_reader.rs,
+    the_same_subject_from_another_issuer_gets_the_answer_for_a_missing_document,
+    a_grant_without_an_issuer_never_opens_for_a_reader_without_a_scope,
+    a_grant_without_an_issuer_stays_closed_when_the_context_names_another_issuer,
+    a_reader_without_a_scope_reaches_two_routes_only, a_refused_route_answers_before_the_service_is_asked,
+    an_ended_withdrawn_or_removed_letter_answers_like_a_missing_one. */}
 
 ## Who can read a party's documents
 

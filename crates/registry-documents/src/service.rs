@@ -1051,12 +1051,16 @@ impl DocumentService {
                 "SELECT EXISTS (
                      SELECT 1 FROM documents_grants
                       WHERE version_id = $1 AND grantee_issuer = $2 AND grantee_subject = $3
-                        AND grantee_kind = $4 AND revoked_at IS NULL AND expires_at > now())",
+                        AND grantee_kind = $4 AND revoked_at IS NULL AND expires_at > now()
+                        AND (grantee_sign_in_issuer = $5
+                             OR (grantee_sign_in_issuer IS NULL AND $6)))",
                 &[
                     &version_id,
                     &caller.issuer,
                     &caller.subject,
                     &caller.kind.as_str(),
+                    &caller.sign_in_issuer(),
+                    &caller.opens_grant_without_sign_in_issuer(),
                 ],
             )
             .await
@@ -2517,6 +2521,8 @@ mod tests {
             profile_id: LocalId::new("custodian-app").unwrap(),
             role: registry_documents_core::ActsAs::Custodian,
             institution: None,
+            without_scope: false,
+            sign_in: None,
         }
     }
 

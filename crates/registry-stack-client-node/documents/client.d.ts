@@ -83,7 +83,7 @@ export interface DocumentContent { mediaType: string; bytes: Buffer }
 
 export type ActorKind = 'service' | 'human'
 /** Without `issuer`, a request names the issuer of the caller. An answer gives it. */
-export interface GranteeRef { issuer?: string; subject: string; kind: ActorKind }
+export interface GranteeRef { issuer?: string; signInIssuer?: string; subject: string; kind: ActorKind }
 export interface IssueGrantRequest { versionId: string; grantee: GranteeRef; expiryHours?: SafeInteger }
 export type GrantState = 'active' | 'expired' | 'revoked'
 export interface DocumentGrantView {

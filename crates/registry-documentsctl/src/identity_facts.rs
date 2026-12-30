@@ -149,6 +149,11 @@ pub(crate) fn facts(
             .insert(scope_claim.to_owned(), ClaimType::StringArray);
     }
     for (profile_id, profile) in &project.access_profiles {
+        // A profile that requires no scope gives the issuer nothing to grant.
+        // Its clients are still stated among the admitted ones.
+        if profile.required_scopes.is_unrestricted() {
+            continue;
+        }
         let requesters: Vec<String> = profile
             .requester_clients
             .as_slice()

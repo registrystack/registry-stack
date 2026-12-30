@@ -29,17 +29,20 @@ const PERFORMANCE_INDEXES_MIGRATION: &str =
 const VERIFICATION_JOB_PART_MIGRATION: &str =
     include_str!("../migrations/0104_verification_job_part.sql");
 const CLOSED_KEYS_MIGRATION: &str = include_str!("../migrations/0105_closed_keys.sql");
+const GRANT_SIGN_IN_ISSUER_MIGRATION: &str =
+    include_str!("../migrations/0106_grant_sign_in_issuer.sql");
 
 /// Every schema version, in the order it is applied. Readiness requires the
 /// applied set to be exactly this list. The 1.0 baseline is version
 /// [`BASELINE_SCHEMA_VERSION`]; each later migration takes the next number.
-pub(crate) const MIGRATIONS: [(i64, &str); 6] = [
+pub(crate) const MIGRATIONS: [(i64, &str); 7] = [
     (100, DOCUMENTS_MIGRATION),
     (101, ACTIVATION_POSTURE_MIGRATION),
     (102, DOCUMENT_PARTY_MIGRATION),
     (103, PERFORMANCE_INDEXES_MIGRATION),
     (104, VERIFICATION_JOB_PART_MIGRATION),
     (105, CLOSED_KEYS_MIGRATION),
+    (106, GRANT_SIGN_IN_ISSUER_MIGRATION),
 ];
 
 const ACTIVE_PACKAGE_QUERY: &str = "SELECT database_id = $1 AND package_digest = $2 AND posture = $3

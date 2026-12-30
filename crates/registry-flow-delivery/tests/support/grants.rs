@@ -56,6 +56,7 @@ pub(super) async fn check_grant_limits_and_revocation(
                 issuer: None,
                 subject: ExternalId::new("reader").unwrap(),
                 kind: ActorKind::Human,
+                sign_in_issuer: None,
             },
             &ready,
         )

@@ -158,16 +158,20 @@ fn answered_grantee<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Grante
     #[derive(Deserialize)]
     struct Answered {
         issuer: Option<ExternalId>,
+        #[serde(rename = "signInIssuer")]
+        sign_in_issuer: Option<ExternalId>,
         subject: ExternalId,
         kind: ActorKind,
     }
     let Answered {
         issuer,
+        sign_in_issuer,
         subject,
         kind,
     } = Answered::deserialize(deserializer)?;
     Ok(GranteeRef {
         issuer,
+        sign_in_issuer,
         subject,
         kind,
     })
@@ -271,6 +275,12 @@ pub struct GranteeRef {
     /// it out names the caller's issuer; an answer always gives it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub issuer: Option<ExternalId>,
+    /// The issuer a person signs in with, when it is another one than
+    /// `issuer`, such as an outside identity provider. The grant then opens
+    /// only for a call whose verified call context names this issuer and
+    /// `subject`. Not for a service.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sign_in_issuer: Option<ExternalId>,
     pub subject: ExternalId,
     pub kind: ActorKind,
 }
@@ -825,6 +835,31 @@ mod tests {
         ] {
             assert!(serde_json::from_value::<IssueGrantRequest>(refused).is_err());
         }
+    }
+
+    #[test]
+    fn a_grant_request_may_name_the_issuer_its_recipient_signs_in_with() {
+        let body = json!({
+            "versionId": "v",
+            "grantee": {
+                "subject": "reader-1",
+                "kind": "human",
+                "signInIssuer": "https://provider.example.test",
+            },
+        });
+        let request: IssueGrantRequest = serde_json::from_value(body.clone()).unwrap();
+        assert_eq!(
+            request
+                .grantee
+                .sign_in_issuer
+                .as_ref()
+                .map(ExternalId::as_str),
+            Some("https://provider.example.test")
+        );
+        assert_eq!(serde_json::to_value(&request).unwrap(), body);
+        let mut empty = body;
+        empty["grantee"]["signInIssuer"] = json!("");
+        assert!(serde_json::from_value::<IssueGrantRequest>(empty).is_err());
     }
 
     #[test]

@@ -20,7 +20,7 @@ use std::sync::Arc;
 
 use axum::http::HeaderMap;
 use registry_documents_core::{
-    AccessProfiles, AccessRefusal, ActorKind, ActorKindClaim, Caller, VerifiedTokenFacts,
+    AccessProfiles, AccessRefusal, ActorKind, ActorKindClaim, Caller, SignIn, VerifiedTokenFacts,
 };
 use registry_platform_authcommon::{validate_compact_access_token, DeclaredScope, FailedCheck};
 use registry_platform_oidc::call_context::{
@@ -121,12 +121,14 @@ impl DocumentsAuthenticator {
         self
     }
 
+    /// Verify call contexts with `verifier`. A person who opens a document on
+    /// a page may have chosen no party, so that shape is accepted here.
     #[must_use]
     pub(crate) fn with_call_context_verifier(
         mut self,
         verifier: Option<CallContextVerifier>,
     ) -> Self {
-        self.call_context = verifier;
+        self.call_context = verifier.map(CallContextVerifier::accept_direct_page_without_party);
         self
     }
 
@@ -165,13 +167,14 @@ impl DocumentsAuthenticator {
 
     /// Resolve the caller once, then verify the optional Session context against
     /// that same bearer and issuer rule. Without a configured key the header
-    /// is ignored. The context grants no authority to the caller.
+    /// is ignored. The context grants no authority to the caller. It only
+    /// says how the person signed in, which a document grant may ask for.
     pub async fn authenticate_with_context(
         &self,
         token: &str,
         headers: &HeaderMap,
     ) -> Result<(Caller, Option<VerifiedCallContext>), RequestRefusal> {
-        let (caller, settings) = self
+        let (mut caller, settings) = self
             .authenticate_with_settings(token)
             .await
             .map_err(RequestRefusal::Authentication)?;
@@ -186,6 +189,7 @@ impl DocumentsAuthenticator {
             _ => Err(CallContextVerificationError::TargetAudienceMismatch),
         }
         .map_err(RequestRefusal::CallContext)?;
+        caller.sign_in = context.as_ref().and_then(sign_in);
         Ok((caller, context))
     }
 
@@ -290,6 +294,20 @@ impl std::fmt::Debug for DocumentsAuthenticator {
             .field("issuers", &"<redacted>")
             .finish_non_exhaustive()
     }
+}
+
+/// The sign-in `context` names for its caller. A function that calls as a
+/// service names the person it serves, who is not the caller, so its context
+/// supplies none.
+fn sign_in(context: &VerifiedCallContext) -> Option<SignIn> {
+    if context.service_role.is_some() {
+        return None;
+    }
+    context.person().map(|person| SignIn {
+        issuer: person.sign_in_issuer.clone(),
+        subject: person.subject.clone(),
+        for_party: context.acting_for.is_some(),
+    })
 }
 
 /// Keep a context refusal separate from the bearer and profile checks.
@@ -470,6 +488,42 @@ pub(crate) mod tests {
             "case-portal".to_owned(),
             "unprofiled-client".to_owned(),
         ])
+    }
+
+    /// An authenticator whose `staff` profile requires no scope. Its issuer
+    /// entry declares the kind of that client, because a token without a
+    /// scope says nothing about its caller.
+    pub(crate) fn authenticator_without_scopes() -> DocumentsAuthenticator {
+        let text = include_str!("../../../products/documents/examples/starter/documents.yaml")
+            .replacen(
+                "requiredScopes: [documents:staff]",
+                "requiredScopes: unrestricted",
+                1,
+            );
+        let project = DocumentsProject::decode("documents.yaml", text.as_bytes())
+            .unwrap()
+            .value;
+        let declared = DeclaredKinds::Clients(
+            [(
+                "case-portal".to_owned(),
+                registry_platform_oidc::ActorKind::Human,
+            )]
+            .into(),
+        );
+        DocumentsAuthenticator::new(
+            vec![main_source(verifier(), declared)],
+            AccessProfiles::new(&project),
+        )
+        .unwrap()
+    }
+
+    /// The token of a person whose profile requires no scope.
+    pub(crate) fn token_without_scopes() -> String {
+        token(json!({
+            "sub": "partner-reader",
+            "azp": "case-portal",
+            "scope": "openid",
+        }))
     }
 
     /// The verifier profile of the partner issuer: its own audience, scope
@@ -1081,11 +1135,7 @@ pub(crate) mod tests {
             call_id: "0123456789abcdef0123456789abcdef".to_owned(),
             audience: audience.to_owned(),
             call: CallContextCall::PersonFunction {
-                person: CallContextPerson {
-                    sign_in_issuer: PARTNER_ISSUER.to_owned(),
-                    subject: "partner-reader".to_owned(),
-                    sign_in: "partner".to_owned(),
-                },
+                person: context_person(),
                 function: CallContextFunction {
                     function: "read-letter".to_owned(),
                     service: "portal".to_owned(),
@@ -1095,10 +1145,102 @@ pub(crate) mod tests {
                 acting_for,
             },
         };
-        let signed = signer.sign(&input, bearer, 60).await.unwrap();
+        signed_headers(signer, &input, bearer).await
+    }
+
+    fn context_person() -> CallContextPerson {
+        CallContextPerson {
+            sign_in_issuer: PARTNER_ISSUER.to_owned(),
+            subject: "partner-reader".to_owned(),
+            sign_in: "partner".to_owned(),
+        }
+    }
+
+    /// The context of a page's own call, without a party.
+    pub(crate) async fn direct_context_headers(
+        signer: &CallContextSigner,
+        audience: &str,
+        bearer: &str,
+    ) -> HeaderMap {
+        let input = CallContextSigningInput {
+            call_id: "0123456789abcdef0123456789abcdef".to_owned(),
+            audience: audience.to_owned(),
+            call: CallContextCall::DirectPage {
+                person: context_person(),
+            },
+        };
+        signed_headers(signer, &input, bearer).await
+    }
+
+    async fn signed_headers(
+        signer: &CallContextSigner,
+        input: &CallContextSigningInput,
+        bearer: &str,
+    ) -> HeaderMap {
+        let signed = signer.sign(input, bearer, 60).await.unwrap();
         let mut headers = HeaderMap::new();
         headers.insert(TXN_TOKEN_HEADER, signed.as_str().parse().unwrap());
         headers
+    }
+
+    #[tokio::test]
+    async fn a_verified_context_says_where_the_person_signed_in() {
+        let (signer, verifier) = context_keys();
+        let auth = authenticator_without_scopes().with_call_context_verifier(Some(verifier));
+        let bearer = token_without_scopes();
+        let (caller, _) = auth
+            .authenticate_with_context(&bearer, &HeaderMap::new())
+            .await
+            .unwrap();
+        assert!(caller.without_scope);
+        assert_eq!(caller.sign_in, None);
+        for headers in [
+            direct_context_headers(&signer, AUDIENCE, &bearer).await,
+            context_headers(&signer, AUDIENCE, &bearer, None, None).await,
+        ] {
+            let (caller, _) = auth
+                .authenticate_with_context(&bearer, &headers)
+                .await
+                .unwrap();
+            assert_eq!(caller.issuer, ISSUER, "the token still names its own");
+            assert_eq!(caller.sign_in_issuer(), Some(PARTNER_ISSUER));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_service_context_a_party_or_another_subject_supplies_no_sign_in_issuer() {
+        let (signer, verifier) = context_keys();
+        let auth = authenticator_without_scopes().with_call_context_verifier(Some(verifier));
+        let bearer = token_without_scopes();
+        let as_service = context_headers(&signer, AUDIENCE, &bearer, Some("issuer"), None).await;
+        let (caller, _) = auth
+            .authenticate_with_context(&bearer, &as_service)
+            .await
+            .unwrap();
+        assert_eq!(caller.sign_in, None);
+
+        let party = registry_platform_oidc::call_context::ActingForContext {
+            register: "urn:example:register".to_owned(),
+            party: uuid::Uuid::new_v4().to_string(),
+        };
+        let for_party = context_headers(&signer, AUDIENCE, &bearer, None, Some(party)).await;
+        let (caller, _) = auth
+            .authenticate_with_context(&bearer, &for_party)
+            .await
+            .unwrap();
+        assert_eq!(caller.sign_in_issuer(), None);
+
+        let other = token(json!({
+            "sub": "another-reader",
+            "azp": "case-portal",
+            "scope": "openid",
+        }));
+        let headers = direct_context_headers(&signer, AUDIENCE, &other).await;
+        let (caller, _) = auth
+            .authenticate_with_context(&other, &headers)
+            .await
+            .unwrap();
+        assert_eq!(caller.sign_in_issuer(), None);
     }
 
     #[tokio::test]

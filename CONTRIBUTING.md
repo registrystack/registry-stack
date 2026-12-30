@@ -630,6 +630,7 @@ DOCUMENTS_TEST_DATABASE_URL=<disposable database> cargo test --locked \
   -p registry-documents --features postgres-test \
   --test postgres_startup --test postgres_operator --test postgres_operator_reads \
   --test postgres_operator_actions --test postgres_documents --test postgres_s3 \
+  --test postgres_signed_in_reader \
   --test postgres_hooks
 DOCUMENTS_TEST_DATABASE_URL=<disposable database> cargo test --locked \
   -p registry-documentsctl --features postgres-test --test postgres_cli

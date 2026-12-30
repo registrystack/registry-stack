@@ -47,6 +47,7 @@ fn grant_request() -> IssueGrantRequest {
             issuer: None,
             subject: ExternalId::new("clerk-0001").expect("fixture subject"),
             kind: ActorKind::Human,
+            sign_in_issuer: None,
         },
         expiry_hours: Some(24),
     }

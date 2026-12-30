@@ -299,11 +299,30 @@ pub struct DocumentRoutes {
     pub posture: PostureReport,
 }
 
-/// Only list, read and download can require a representative's context.
-#[derive(Clone, Copy)]
+/// What a route is, for the checks that differ between routes.
+#[derive(Clone, Copy, Debug)]
 enum DocumentRoute {
+    /// The list of documents and the details of one.
     Read,
+    /// The content of one version.
+    Download,
+    /// The active grants that name the caller.
+    ReceivedGrants,
     Other,
+}
+
+impl DocumentRoute {
+    /// Only list, read and download can require a representative's context.
+    const fn allows_party(self) -> bool {
+        matches!(self, Self::Read | Self::Download)
+    }
+
+    /// Whether a caller whose profile requires no scope may use the route.
+    /// Its token alone proves no authority, so a route stays closed until it
+    /// is named here. Both that are open answer only what a grant names.
+    const fn open_without_scope(self) -> bool {
+        matches!(self, Self::Download | Self::ReceivedGrants)
+    }
 }
 
 impl DocumentRoutes {
@@ -439,7 +458,11 @@ impl DocumentRoutes {
         headers: &HeaderMap,
         target: ReadTarget,
     ) -> Result<(Caller, Arc<DocumentService>), Refusal> {
-        let (caller, context) = self.caller(headers, DocumentRoute::Read).await?;
+        let route = match target {
+            ReadTarget::Download(..) => DocumentRoute::Download,
+            ReadTarget::List | ReadTarget::Read(_) => DocumentRoute::Read,
+        };
+        let (caller, context) = self.caller(headers, route).await?;
         if !headers.contains_key(ACTING_FOR_HEADER) {
             let service = match target {
                 ReadTarget::Download(..) => self.service.for_request(context, None)?,
@@ -498,7 +521,11 @@ async fn authenticate_request(
             RequestRefusal::CallContext(error) => invalid_context(error),
         })?;
 
-    if !matches!(route, DocumentRoute::Other) && headers.contains_key(ACTING_FOR_HEADER) {
+    if caller.without_scope {
+        admit_without_scope(&caller, headers, route, context.is_some())?;
+    }
+
+    if route.allows_party() && headers.contains_key(ACTING_FOR_HEADER) {
         let verified = context.as_ref().ok_or_else(|| Refusal {
             error: ServiceError::Refused {
                 code: RefusalCode::CallContextRequired,
@@ -529,6 +556,40 @@ async fn authenticate_request(
         ));
     }
     Ok((caller, context))
+}
+
+/// Admit a caller whose profile requires no scope to an open route, and only
+/// with a call context that says where this very person signed in. Nothing
+/// is looked up before this answer.
+fn admit_without_scope(
+    caller: &Caller,
+    headers: &HeaderMap,
+    route: DocumentRoute,
+    verified: bool,
+) -> Result<(), Refusal> {
+    if !route.open_without_scope() {
+        return Err(ServiceError::not_authorized(FailedCheck::Operation).into());
+    }
+    refuse_unsupported_acting_for(headers)?;
+    if caller.sign_in_issuer().is_some() {
+        return Ok(());
+    }
+    let check = if verified {
+        FailedCheck::TokenClaims
+    } else {
+        FailedCheck::CredentialMissing
+    };
+    Err(Refusal {
+        error: ServiceError::not_authorized(check),
+        declared: None,
+        remedy: Some(if verified {
+            "call-context-names-another-caller"
+        } else if headers.contains_key(TXN_TOKEN_HEADER) {
+            "call-context-key-not-configured"
+        } else {
+            "call-context-missing"
+        }),
+    })
 }
 
 /// Select the register before any document lookup. Only an operator binding
@@ -1122,7 +1183,9 @@ async fn received_grants(
 ) -> Response {
     answer(
         async {
-            let (caller, _context) = routes.caller(&headers, DocumentRoute::Other).await?;
+            let (caller, _context) = routes
+                .caller(&headers, DocumentRoute::ReceivedGrants)
+                .await?;
             let page = page(&uri)?;
             Ok(Json(routes.service.received_grants(&caller, &page).await?).into_response())
         }
@@ -1399,7 +1462,8 @@ async fn policies(State(routes): State<DocumentRoutes>, headers: HeaderMap) -> R
 mod tests {
     use super::*;
     use crate::auth::tests::{
-        authenticator, citizen_claims, context_headers, context_keys, token, AUDIENCE,
+        authenticator, authenticator_without_scopes, citizen_claims, context_headers, context_keys,
+        direct_context_headers, token, token_without_scopes, AUDIENCE,
     };
     use axum::body::{to_bytes, Body};
     use axum::http::{HeaderMap, Request};
@@ -1955,14 +2019,11 @@ mod tests {
         ) -> Response {
             answer(
                 async {
-                    let route = if method == axum::http::Method::GET
-                        && matches!(
-                            path.as_str(),
-                            DOCUMENTS_PATH | DOCUMENT_PATH | DOCUMENT_CONTENT_PATH
-                        ) {
-                        DocumentRoute::Read
-                    } else {
-                        DocumentRoute::Other
+                    let route = match path.as_str() {
+                        _ if method != axum::http::Method::GET => DocumentRoute::Other,
+                        DOCUMENTS_PATH | DOCUMENT_PATH => DocumentRoute::Read,
+                        DOCUMENT_CONTENT_PATH => DocumentRoute::Download,
+                        _ => DocumentRoute::Other,
                     };
                     let (caller, _context) = authenticate_request(
                         &authenticator,
@@ -2198,6 +2259,120 @@ mod tests {
         assert_eq!(caller.profile_id.as_str(), "citizen");
         assert_eq!(caller.subject, "citizen-1");
         assert_eq!(context.person().unwrap().subject, "partner-reader");
+    }
+
+    async fn without_scope(
+        auth: &DocumentsAuthenticator,
+        bearer: &str,
+        mut headers: HeaderMap,
+        route: DocumentRoute,
+    ) -> Result<Caller, (ProblemCode, FailedCheck, Option<&'static str>)> {
+        headers.extend(authorization(&format!("Bearer {bearer}")));
+        authenticate_request(auth, &headers, route, &BTreeMap::new(), &BTreeMap::new())
+            .await
+            .map(|(caller, _)| caller)
+            .map_err(|refusal| {
+                let ServiceError::Refused { check, .. } = refusal.error else {
+                    panic!("a refusal names its check");
+                };
+                (refusal.error.problem(), check, refusal.remedy)
+            })
+    }
+
+    #[tokio::test]
+    async fn a_reader_without_a_scope_passes_the_gate_of_two_routes_only() {
+        let (signer, verifier) = context_keys();
+        let auth = authenticator_without_scopes().with_call_context_verifier(Some(verifier));
+        let bearer = token_without_scopes();
+        let headers = direct_context_headers(&signer, AUDIENCE, &bearer).await;
+        for route in [DocumentRoute::Download, DocumentRoute::ReceivedGrants] {
+            let caller = without_scope(&auth, &bearer, headers.clone(), route)
+                .await
+                .unwrap();
+            assert_eq!(caller.profile_id.as_str(), "staff");
+        }
+        for route in [DocumentRoute::Read, DocumentRoute::Other] {
+            assert_eq!(
+                without_scope(&auth, &bearer, headers.clone(), route)
+                    .await
+                    .unwrap_err(),
+                (
+                    ProblemCode::ProfileNotAuthorized,
+                    FailedCheck::Operation,
+                    None
+                ),
+                "{route:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_reader_without_a_scope_needs_a_context_that_names_this_very_person() {
+        let (signer, verifier) = context_keys();
+        let unkeyed = authenticator_without_scopes();
+        let auth = authenticator_without_scopes().with_call_context_verifier(Some(verifier));
+        let bearer = token_without_scopes();
+        let direct = direct_context_headers(&signer, AUDIENCE, &bearer).await;
+        let as_service = context_headers(&signer, AUDIENCE, &bearer, Some("issuer"), None).await;
+        let missing = FailedCheck::CredentialMissing;
+        for (auth, headers, check, remedy) in [
+            (&auth, HeaderMap::new(), missing, "call-context-missing"),
+            (&unkeyed, direct, missing, "call-context-key-not-configured"),
+            (
+                &auth,
+                as_service,
+                FailedCheck::TokenClaims,
+                "call-context-names-another-caller",
+            ),
+        ] {
+            for route in [DocumentRoute::Download, DocumentRoute::ReceivedGrants] {
+                assert_eq!(
+                    without_scope(auth, &bearer, headers.clone(), route)
+                        .await
+                        .unwrap_err(),
+                    (ProblemCode::ProfileNotAuthorized, check, Some(remedy)),
+                    "{route:?}"
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn the_acting_for_header_opens_nothing_for_a_reader_without_a_scope() {
+        let (signer, verifier) = context_keys();
+        let auth = authenticator_without_scopes().with_call_context_verifier(Some(verifier));
+        let bearer = token_without_scopes();
+        let party = ActingForContext {
+            register: "urn:example:register".to_owned(),
+            party: Uuid::new_v4().to_string(),
+        };
+        let own = direct_context_headers(&signer, AUDIENCE, &bearer).await;
+        let for_party =
+            context_headers(&signer, AUDIENCE, &bearer, None, Some(party.clone())).await;
+        for signed in [own, for_party.clone()] {
+            for name in [ACTING_FOR_HEADER, ACTING_FOR_ACTOR_HEADER] {
+                let mut headers = signed.clone();
+                headers.insert(name, party.party.parse().unwrap());
+                for route in [DocumentRoute::Download, DocumentRoute::ReceivedGrants] {
+                    assert_eq!(
+                        without_scope(&auth, &bearer, headers.clone(), route)
+                            .await
+                            .unwrap_err()
+                            .0,
+                        ProblemCode::ActingForUnsupported,
+                        "{name} {route:?}"
+                    );
+                }
+            }
+        }
+        // A signed party without its header is no personal call either.
+        assert_eq!(
+            without_scope(&auth, &bearer, for_party, DocumentRoute::Download)
+                .await
+                .unwrap_err()
+                .0,
+            ProblemCode::ProfileNotAuthorized
+        );
     }
 
     #[test]

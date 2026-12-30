@@ -12,6 +12,18 @@
 - A grant can name a recipient of another sign-in issuer with the optional
   `grantee.issuer`. Without it the recipient is at the caller's issuer, as before.
   An answer always gives the issuer.
+- A person who signs in through an outside provider, and whose token has no scope,
+  can open a document that a grant gives them. The grant names their sign-in
+  issuer in the optional `grantee.signInIssuer`, and opens only for a call whose
+  verified call context names that issuer and the same subject. An access profile
+  states it with `requiredScopes: unrestricted`, only for `actsAs: recipient` and
+  `actorKind: human`. It reaches the list of its own active grants and the
+  download, and no other route. The runtime then needs `authentication.callContext`.
+  Migration 0106 is applied by `documentsctl apply`.
+- Security note: a grant without a sign-in issuer stays closed for a caller whose
+  verified call context names another issuer than its token. Before, it opened for
+  each person with the same subject. If people of an outside provider open such
+  grants through Session now, give the grants again with `grantee.signInIssuer`.
 - The Rust and Node.js clients ignore a member of an answer that they do
   not know, as [API stability](../../docs/site/src/content/docs/reference/api-stability.mdx)
   states. Before, a service of a later release that adds one made each such call

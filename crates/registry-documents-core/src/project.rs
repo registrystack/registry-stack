@@ -13,9 +13,9 @@ use std::collections::BTreeMap;
 
 use registry_platform_hooks::{HookDeclaration, HookHandlerSource, HookPhase as SharedHookPhase};
 use registry_platform_yaml::{
-    ApiVersion, BoundedU32, BoundedU64, Decoded, Diagnostic, DisplayText, Document, EnvelopeRule,
-    Expect, ExternalId, FormatSpec, Identified, Invalid, LocalId, ProjectIdentity, Reader,
-    RemovedKey, Report, RetiredApiVersion, Severity, UniqueIdList, UniqueList,
+    shape_union, ApiVersion, BoundedU32, BoundedU64, Decoded, Diagnostic, DisplayText, Document,
+    EnvelopeRule, Expect, ExternalId, FormatSpec, Identified, Invalid, LocalId, ProjectIdentity,
+    Reader, RemovedKey, Report, RetiredApiVersion, Severity, UniqueIdList, UniqueList,
 };
 use serde::{Deserialize, Serialize};
 
@@ -182,6 +182,17 @@ impl DocumentsProject {
                     "Remove institution from the operator profile: an operator reserves no document, so no issuing institution is recorded for it.",
                 ));
             }
+            if profile.required_scopes.is_unrestricted()
+                && (profile.acts_as != ActsAs::Recipient || profile.actor_kind != ActorKind::Human)
+            {
+                findings.push(document.diagnostic_at_value(
+                    Severity::Error,
+                    "documents.project.unrestricted-scopes-not-a-person-recipient",
+                    &format!("/accessProfiles/{id}/requiredScopes"),
+                    "only a recipient profile for a person may require no scope",
+                    "List the scopes this profile requires, or set actsAs: recipient and actorKind: human for people who only open what a document grant names.",
+                ));
+            }
             if profile.acts_as == ActsAs::Operator && profile.actor_kind != ActorKind::Human {
                 findings.push(document.diagnostic_at_value(
                     Severity::Error,
@@ -303,7 +314,10 @@ impl DocumentsProject {
     /// also requires. A person signs in through any client of the
     /// deployment, so a profile is selected safely by its client only when
     /// its scope gate cannot be met by a token meant for another profile.
-    /// A sole profile has no other to share with.
+    /// A sole profile has no other to share with. A profile that requires no
+    /// scope is left out: a token meant for another profile gains nothing
+    /// there, because it opens only a grant that names the sign-in issuer of
+    /// a verified call context.
     fn profiles_without_own_scope(&self) -> Vec<&LocalId> {
         let mut holders: BTreeMap<&str, usize> = BTreeMap::new();
         for profile in self.access_profiles.values() {
@@ -314,11 +328,12 @@ impl DocumentsProject {
         self.access_profiles
             .iter()
             .filter(|(_, profile)| {
-                profile
-                    .required_scopes
-                    .as_slice()
-                    .iter()
-                    .all(|scope| holders[scope.as_str()] > 1)
+                !profile.required_scopes.is_unrestricted()
+                    && profile
+                        .required_scopes
+                        .as_slice()
+                        .iter()
+                        .all(|scope| holders[scope.as_str()] > 1)
             })
             .map(|(id, _)| id)
             .collect()
@@ -401,8 +416,10 @@ pub struct AccessProfile {
     /// `sub`, or the name of another string claim identifying the principal.
     /// Every profile of one actor kind names the same claim.
     pub principal_claim: ExternalId,
-    /// The scopes a token must carry; at least one.
-    pub required_scopes: ListedIds,
+    /// The scopes a token must carry, at least one, or `unrestricted`. A
+    /// person whose profile is `unrestricted` lists and downloads only what
+    /// document grants naming their sign-in issuer release to them.
+    pub required_scopes: RequiredScopes,
     /// The OAuth clients whose tokens resolve to this profile; at least one.
     pub requester_clients: ListedIds,
     /// The actor kind the token must claim.
@@ -472,6 +489,73 @@ impl<T: schemars::JsonSchema> schemars::JsonSchema for ListedIds<T> {
         let mut schema = generator.subschema_for::<UniqueList<T>>();
         schema.insert("minItems".to_owned(), 1.into());
         schema
+    }
+}
+
+const SCOPES_EXPECTED: &str = "unrestricted, or a list of at least one scope";
+const SCOPES_ACTION: &str =
+    "List the scopes a token must carry, or write unrestricted to require none.";
+
+/// The keyword `unrestricted`.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct UnrestrictedKeyword;
+
+impl<'de> Deserialize<'de> for UnrestrictedKeyword {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        if String::deserialize(deserializer)? == "unrestricted" {
+            Ok(Self)
+        } else {
+            Err(Invalid::expected(SCOPES_EXPECTED, SCOPES_ACTION).into_error())
+        }
+    }
+}
+
+#[cfg(feature = "schema")]
+impl schemars::JsonSchema for UnrestrictedKeyword {
+    fn inline_schema() -> bool {
+        true
+    }
+
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        "UnrestrictedKeyword".into()
+    }
+
+    fn json_schema(_generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        schemars::json_schema!({
+            "description": "Require no scope.",
+            "type": "string",
+            "const": "unrestricted",
+        })
+    }
+}
+
+/// The scopes an access profile requires: the keyword `unrestricted`, or a
+/// list of at least one scope. An empty list is refused, because it reads as
+/// both "none" and "any" (CFG-EMPTY-2).
+#[derive(Clone, Debug, Eq, PartialEq)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "schema", schemars(untagged))]
+pub enum RequiredScopes {
+    Unrestricted(UnrestrictedKeyword),
+    Listed(ListedIds),
+}
+
+shape_union!(RequiredScopes { scalar => Unrestricted, list => Listed });
+
+impl RequiredScopes {
+    /// Whether a token needs no scope at all.
+    #[must_use]
+    pub const fn is_unrestricted(&self) -> bool {
+        matches!(self, Self::Unrestricted(_))
+    }
+
+    /// The listed scopes, in authored order; none for `unrestricted`.
+    #[must_use]
+    pub fn as_slice(&self) -> &[ExternalId] {
+        match self {
+            Self::Unrestricted(_) => &[],
+            Self::Listed(scopes) => scopes.as_slice(),
+        }
     }
 }
 
@@ -1459,6 +1543,96 @@ mod tests {
         assert_eq!(
             own_scope_refusals(&text),
             ["/accessProfiles/staff/requiredScopes"]
+        );
+    }
+
+    #[test]
+    fn unrestricted_scopes_are_only_for_a_human_recipient() {
+        let unrestricted = |scope: &str| {
+            let text = STARTER.replacen(
+                &format!("requiredScopes: [{scope}]"),
+                "requiredScopes: unrestricted",
+                1,
+            );
+            assert_ne!(text, STARTER, "{scope}");
+            text
+        };
+        let project =
+            DocumentsProject::decode("documents.yaml", unrestricted("documents:read").as_bytes())
+                .expect("a recipient profile for a person may require no scope")
+                .value;
+        let reader = &project.access_profiles[&LocalId::new("reader").unwrap()];
+        assert!(reader.required_scopes.is_unrestricted());
+        assert!(reader.required_scopes.as_slice().is_empty());
+
+        let refused = "documents.project.unrestricted-scopes-not-a-person-recipient";
+        for (scope, profile) in [
+            ("documents:custody", "custodian-app"),
+            ("documents:own", "citizen"),
+            ("documents:operate", "operations"),
+        ] {
+            assert_eq!(
+                refusals(&unrestricted(scope)),
+                [(
+                    refused.to_owned(),
+                    format!("/accessProfiles/{profile}/requiredScopes")
+                )]
+            );
+        }
+        // A recipient that is a service is no person either.
+        let service = unrestricted("documents:read").replacen(
+            "requesterClients: [partner-portal]\n    actorKind: human",
+            "requesterClients: [partner-portal]\n    actorKind: service",
+            1,
+        );
+        assert!(service.contains("requesterClients: [partner-portal]\n    actorKind: service"));
+        assert_eq!(
+            refusals(&service),
+            [(
+                refused.to_owned(),
+                "/accessProfiles/reader/requiredScopes".to_owned()
+            )]
+        );
+    }
+
+    #[test]
+    fn required_scopes_are_a_list_or_the_one_word() {
+        for written in ["any", "[]", "null"] {
+            let text = STARTER.replacen(
+                "requiredScopes: [documents:read]",
+                &format!("requiredScopes: {written}"),
+                1,
+            );
+            assert_ne!(text, STARTER, "{written}");
+            assert!(
+                refusals(&text)
+                    .iter()
+                    .all(|(_, path)| path == "/accessProfiles/reader/requiredScopes"),
+                "{written}"
+            );
+        }
+    }
+
+    #[test]
+    fn two_profiles_with_the_same_scope_are_still_refused() {
+        // A third profile requires none, which excuses only itself.
+        let text = STARTER
+            .replacen(
+                "requiredScopes: [documents:read]",
+                "requiredScopes: unrestricted",
+                1,
+            )
+            .replacen(
+                "requiredScopes: [documents:staff]",
+                "requiredScopes: [documents:own]",
+                1,
+            );
+        assert_eq!(
+            own_scope_refusals(&text),
+            [
+                "/accessProfiles/citizen/requiredScopes",
+                "/accessProfiles/staff/requiredScopes"
+            ]
         );
     }
 

@@ -888,6 +888,7 @@ impl Store {
                 issuer: None,
                 subject: approval.application.target.selected()?.grantee.clone(),
                 kind: ActorKind::Human,
+                sign_in_issuer: None,
             },
             ready,
         )

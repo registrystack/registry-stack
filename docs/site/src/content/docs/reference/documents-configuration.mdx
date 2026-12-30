@@ -27,7 +27,8 @@ JSON Schema alone is not the acceptance path. Run `documentsctl check` to verify
 |---|---|
 | `documents.project.shared-requester-client` | One OAuth client appears in `requesterClients` of two profiles. |
 | `documents.project.mixed-principal-claim` | Two profiles with the same `actorKind` use different `principalClaim` values. |
-| `documents.project.profile-without-own-scope` | Every entry in a profile's `requiredScopes` is also required by other profiles (every profile, including service profiles, needs at least one unique scope). |
+| `documents.project.profile-without-own-scope` | Every entry in a profile's `requiredScopes` is also required by other profiles (every profile, including service profiles, needs at least one unique scope). A profile with `requiredScopes: unrestricted` is left out. |
+| `documents.project.unrestricted-scopes-not-a-person-recipient` | A profile with `requiredScopes: unrestricted` is not `actsAs: recipient` with `actorKind: human` (at the profile's `requiredScopes`). |
 | `documents.project.standard-scope-name` | `requiredScopes` contains `openid`, `profile`, `email`, `phone`, `address`, or `roles`. |
 | `documents.project.invalid-scope` | A `requiredScopes` entry contains whitespace, quotes, backslash, non-ASCII bytes, `*`, or exceeds 128 bytes. |
 | `documents.project.unknown-profile` | A policy's `representation.representativeProfiles` names a profile the project does not declare. |
@@ -35,9 +36,10 @@ JSON Schema alone is not the acceptance path. Run `documentsctl check` to verify
 | `documents.runtime.unbound-hook-destination` | A project hook's `handler.destinationId` is missing from `destinations.hooks` (enforced by `check PROJECT --runtime-config FILE`, `serve` startup before database connection, and `documentsctl verification replay`). |
 | `documents.runtime.unbound-mandate-register` | A local register ID a policy names has no entry under `mandateChecks` (at `/mandateChecks`). |
 | `documents.runtime.representation-without-call-context` | A policy declares `representation` and `authentication.callContext` is missing (at `/authentication/callContext`). |
+| `documents.runtime.unrestricted-scopes-without-call-context` | A profile has `requiredScopes: unrestricted` and `authentication.callContext` is missing (at `/authentication/callContext`). |
 | `documents.runtime.invalid-mandate-checks` | `mandateChecks` breaks an entry rule (at `/mandateChecks`): at most 32 entries, distinct absolute `audience` URIs, valid `baseUrl` and `tokenEndpoint` URLs (HTTPS, or HTTP only on loopback), a non-blank `clientId` and `clientAssertionAudience`, and a single `scope` token. |
 
-See [Access tokens](../../operate/documents/#access-tokens) for the claims and headers tokens must match.
+See [Access tokens](../../operate/documents/#access-tokens) for the claims and headers tokens must match, and [Readers without a scope](../../security/documents/#readers-without-a-scope) for what `requiredScopes: unrestricted` opens.
 
 {/* Evidence: docs/site/scripts/generate-documents-configuration.mjs, CONTRACTS;
     crates/registry-documents-core/src/project.rs, DocumentsProject and reference_findings;

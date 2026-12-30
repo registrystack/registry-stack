@@ -501,6 +501,7 @@ impl Delivery {
                     issuer: None,
                     subject: row.recipient,
                     kind: ActorKind::Human,
+                    sign_in_issuer: None,
                 };
                 let request = store
                     .prepare_release(effect, reader, &ready)

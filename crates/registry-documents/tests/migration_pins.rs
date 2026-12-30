@@ -33,6 +33,10 @@ const PINS: &[(&str, &str)] = &[
         "0105_closed_keys.sql",
         "20ac8c315338a7662e8a076eb04e9d81c59d75763c2563adbe8c6cf11fdedce4",
     ),
+    (
+        "0106_grant_sign_in_issuer.sql",
+        "10708e989cf34d8253a66c43b75e83bd53c6e678a640b390a75f5fa120c9e4c9",
+    ),
 ];
 
 #[test]
