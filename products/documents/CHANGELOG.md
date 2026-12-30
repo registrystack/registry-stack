@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- `POST /v1/document-reservation-settlements` and
+  `POST /v1/documents/{documentId}/grant-settlements` close an `Idempotency-Key`
+  for ever, or answer what it already created. A caller that cancels after a lost
+  answer can now be sure that a late request creates nothing. The Rust client has
+  `settle_reservation` and `settle_grant`. Migration 0105 is applied by
+  `documentsctl apply`.
 - The Rust and Node.js clients ignore a member of an answer that they do
   not know, as [API stability](../../docs/site/src/content/docs/reference/api-stability.mdx)
   states. Before, a service of a later release that adds one made each such call
