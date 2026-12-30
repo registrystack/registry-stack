@@ -199,43 +199,50 @@ A host that runs the generated binding passes the declared clocks in `HostCall.l
 
 ### A person who acts for a party
 
-On a page call, `ctx.caller.person.actingFor` is `{ register, party }`, or `null` when the person acts in their own name.
-It is the party of this one call. The person's other parties are not in it.
+On a page call, `ctx.chosenParty()` gives `{ register, party }`, or `null` when the person acts in their own name.
+It is the party that the person chose for this one call. The person's other parties are not in it.
 It comes from the person's Session, never from the page, so do not take the party from a form field.
+Nobody has checked yet that the person may act for it.
 
 Use it when the function writes with `ctx.asService`. That product sees only the service, except for Flow, so without your help the result belongs to nobody or to the wrong one.
 A letter, the access to it or an appointment belongs to the party. The person only asked for it.
 
 ```ts
+const companies = 'urn:example:companies'
+
 export const requestLetter = defineFunction('request-letter', async (_request, ctx) => {
   if (ctx.caller.kind !== 'person') return new Response(null, { status: 403 })
-  const { subject, actingFor } = ctx.caller.person
-  // Session does not check the mandate. BReg does, when the function reads as the caller.
-  if (actingFor) {
-    await ctx.asCaller.companies.read('company', actingFor.party, { accessProfile: 'company-agent' })
+  const { subject } = ctx.caller.person
+  const chosen = ctx.chosenParty()
+  if (chosen) {
+    if (chosen.register !== companies) return new Response(null, { status: 403 })
+    // BReg checks the mandate when the function reads as the caller. The read throws without one.
+    await ctx.asCaller.companies.read('company', chosen.party, { accessProfile: 'company-agent' })
   }
   await ctx.asService.letters.invoke('request-letter', {
     // Two fields, so a reader of the record can tell a company from a person.
-    ...(actingFor ? { holderCompany: actingFor.party } : { holderPerson: subject }),
+    ...(chosen ? { holderCompany: chosen.party } : { holderPerson: subject }),
     requestedBy: subject,
   }, { accessProfile: 'letter-service', idempotencyKey: ctx.idempotencyKey('request-letter') })
-  return new Response(null, { status: 204 })
+  return Response.json({ holder: chosen ? 'company' : 'person' })
 })
 ```
 
-`company-agent` must admit the person through a membership. BReg then refuses a person who does not hold the party.
-If people can choose parties from several registers, compare `actingFor.register` first.
+The read proves that the person has a membership that `company-agent` accepts. It does not prove that they may order letters, so give that profile only to memberships that may.
 Record both names, as `holderCompany` and `requestedBy` do here. Session's audit names both when it admits the call, and marks a service call that left out the party with `actingForOmitted`.
 
-A function that does not read `actingFor` behaves as before.
-Reading it throws `function.party-unknown` when Session or its gateway configuration is older than this field.
-Read it from `ctx.caller.person` itself. A copy such as `{ ...person }` drops the field in that case and looks like a person's own name.
-In tests, `fakeContext` acts in the person's own name. Pass a `caller` with `actingFor` to test a party.
+The choice belongs to the session. If the person clears it in another tab, the next call from this tab gives `null`. Say in the answer for whom you did it.
+A retry keeps its idempotency key after such a change. BReg then refuses the changed request. For a system that does not, add the party to the key: `ctx.idempotencyKey('request-letter', chosen?.party ?? '')`.
+A party can be a person, such as a child. Its ID now reaches the function host, so keep it out of your logs.
+
+A function that does not call `ctx.chosenParty()` behaves as before.
+The call throws `function.party-unknown` when Session or its gateway configuration is older than this feature, and for a machine, webhook or public call.
+In tests, `fakeContext` acts in the person's own name. Pass `chosenParty: () => ({ register, party })` to test a party.
 
 {/* Evidence: crates/registry-session/src/wire.rs CALL_ACTING_FOR_HEADER;
     crates/registry-session/src/check.rs acting_for_header, a_page_cannot_name_the_party_of_its_call;
     crates/registry-session/src/check/pass_door.rs SwapParty::decide;
-    clients/typescript/generate-service.ts FunctionPerson, withParty;
+    clients/typescript/generate-service.ts readChosenParty, serveCall;
     clients/typescript/tests/generate-preview.test.ts;
     clients/typescript/tests/function-testing.test.ts. */}
 

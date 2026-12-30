@@ -19,11 +19,9 @@ test('function test contexts expose deterministic defaults and refuse unstubbed 
 })
 
 test('a function test context acts in the person\'s own name unless the test names a party', () => {
-  const own = fakeContext('renew').caller
-  assert.ok(own.kind === 'person' && own.person.actingFor === null)
-  const actingFor = { register: 'urn:example:companies', party: '6f1c7a52-3c1d-4c0a-9a43-0b7c5a1f2e10' }
-  const { caller } = fakeContext('renew', { caller: { ...own, person: { ...own.person, actingFor } } })
-  assert.deepEqual(caller.kind === 'person' && caller.person.actingFor, actingFor)
+  assert.equal(fakeContext('renew').chosenParty(), null)
+  const party = { register: 'urn:example:companies', party: '6f1c7a52-3c1d-4c0a-9a43-0b7c5a1f2e10' }
+  assert.deepEqual(fakeContext('renew', { chosenParty: () => party }).chosenParty(), party)
 })
 
 test('function test contexts default to no connections and accept test endpoints', () => {
