@@ -215,7 +215,8 @@ export const requestLetter = defineFunction('request-letter', async (_request, c
     await ctx.asCaller.companies.read('company', actingFor.party, { accessProfile: 'company-agent' })
   }
   await ctx.asService.letters.invoke('request-letter', {
-    holder: actingFor?.party ?? subject,
+    // Two fields, so a reader of the record can tell a company from a person.
+    ...(actingFor ? { holderCompany: actingFor.party } : { holderPerson: subject }),
     requestedBy: subject,
   }, { accessProfile: 'letter-service', idempotencyKey: ctx.idempotencyKey('request-letter') })
   return new Response(null, { status: 204 })
@@ -224,10 +225,11 @@ export const requestLetter = defineFunction('request-letter', async (_request, c
 
 `company-agent` must admit the person through a membership. BReg then refuses a person who does not hold the party.
 If people can choose parties from several registers, compare `actingFor.register` first.
-Record both names, as `holder` and `requestedBy` do here. Session's audit names both when it admits the call, and marks a service call that left out the party with `actingForOmitted`.
+Record both names, as `holderCompany` and `requestedBy` do here. Session's audit names both when it admits the call, and marks a service call that left out the party with `actingForOmitted`.
 
 A function that does not read `actingFor` behaves as before.
 Reading it throws `function.party-unknown` when Session or its gateway configuration is older than this field.
+Read it from `ctx.caller.person` itself. A copy such as `{ ...person }` drops the field in that case and looks like a person's own name.
 In tests, `fakeContext` acts in the person's own name. Pass a `caller` with `actingFor` to test a party.
 
 {/* Evidence: crates/registry-session/src/wire.rs CALL_ACTING_FOR_HEADER;
