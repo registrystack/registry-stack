@@ -212,14 +212,18 @@ async fn recover_same_attempt_with_original_clock_and_distinct_operation_keys() 
     // leave starts the clock. A later one does not start it again.
     let budget = TimeDelta::milliseconds(500);
     one.attach(&separate, &[&short]).await.unwrap();
-    let hand = |at: &'static str| {
-        db.execute(
-            "UPDATE flow_effects SET first_handed_at=clock_timestamp()+$2::text::interval
-             WHERE operation_key=$1",
-            &[&separate, &at],
-        )
+    let (ledger, effect) = (&db, &separate);
+    let hand = |at: &'static str| async move {
+        ledger
+            .execute(
+                "UPDATE flow_effects SET first_handed_at=clock_timestamp()+$2::text::interval
+                 WHERE operation_key=$1",
+                &[effect, &at],
+            )
+            .await
+            .unwrap();
     };
-    hand("0").await.unwrap();
+    hand("0").await;
     assert!(matches!(
         two.attempt(&short, &binding, Mode::Repeat, budget).await,
         Err(Failure::Expired)
@@ -234,11 +238,11 @@ async fn recover_same_attempt_with_original_clock_and_distinct_operation_keys() 
         two.attempt(&short, &binding, Mode::Repeat, budget).await,
         Err(Failure::Expired)
     ));
-    hand("0").await.unwrap();
+    hand("0").await;
     two.attempt(&short, &binding, Mode::Repeat, budget)
         .await
         .unwrap();
-    hand("-1 second").await.unwrap();
+    hand("-1 second").await;
     assert!(matches!(
         two.attempt(&short, &binding, Mode::Repeat, budget).await,
         Err(Failure::Expired)
