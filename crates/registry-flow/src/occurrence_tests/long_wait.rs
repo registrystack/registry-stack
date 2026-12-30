@@ -179,13 +179,19 @@ impl Wait {
         )
         .await
         .unwrap();
+        // The engine waits for locks of its own, so only this one counts.
+        let holder: i32 = held
+            .query_one("SELECT pg_backend_pid()", &[])
+            .await
+            .unwrap()
+            .get(0);
         self.engine.sweep().await.unwrap();
         let held_up = "SELECT count(*) FROM pg_stat_activity
-             WHERE datname=current_database() AND wait_event_type='Lock'";
+             WHERE datname=current_database() AND $1=ANY(pg_blocking_pids(pid))";
         let began = Instant::now();
         while self
             .db
-            .query_one(held_up, &[])
+            .query_one(held_up, &[&holder])
             .await
             .unwrap()
             .get::<_, i64>(0)
@@ -233,10 +239,16 @@ impl Wait {
         assert_eq!(self.number(generation, run).await, 1);
     }
 
+    /// Under load an ordinary check can add a turn to the last one.
     async fn turn_until(&self, run: Uuid, turns: i64) {
         while self.turns(run).await < turns {
             self.turn(run).await;
         }
+    }
+
+    /// Stop at this turn, for what the next one does.
+    async fn turn_exactly_until(&self, run: Uuid, turns: i64) {
+        self.turn_until(run, turns).await;
         assert_eq!(self.turns(run).await, turns);
     }
 
@@ -409,7 +421,7 @@ async fn a_history_stays_bounded_over_many_checks() {
 async fn a_restart_and_a_flood_of_hints_cross_the_change_of_history() {
     let mut wait = Wait::begin().await;
     let run = wait.run("a").await;
-    wait.turn_until(run, TURNS - 1).await;
+    wait.turn_exactly_until(run, TURNS - 1).await;
     assert_eq!(wait.executions(run).await, 1);
     wait.restart().await;
     wait.turn(run).await;
@@ -420,7 +432,7 @@ async fn a_restart_and_a_flood_of_hints_cross_the_change_of_history() {
     assert_eq!(wait.number(numbers, run).await, 0);
 
     // More hints than the engine carries into a successor.
-    wait.turn_until(run, 2 * TURNS - 1).await;
+    wait.turn_exactly_until(run, 2 * TURNS - 1).await;
     wait.engine.stop().await.unwrap();
     for _ in 0..150 {
         let event = Uuid::new_v4().to_string();
@@ -444,7 +456,7 @@ async fn a_run_ends_at_every_place_around_the_change_of_history() {
     let mut histories = std::collections::BTreeSet::new();
     for turns in TURNS - 5..=TURNS + 2 {
         let run = wait.run(&turns.to_string()).await;
-        wait.turn_until(run, turns).await;
+        wait.turn_exactly_until(run, turns).await;
         command(&wait.flow, &wait.caller, run, Action::Cancel).await;
         let began = Instant::now();
         let status = loop {
@@ -477,7 +489,7 @@ async fn a_lost_change_of_history_continues_the_run() {
         ("refused", "RAISE EXCEPTION 'refused'"),
     ] {
         let run = wait.run(key).await;
-        wait.turn_until(run, TURNS - 1).await;
+        wait.turn_exactly_until(run, TURNS - 1).await;
         // The sequence keeps its value when the failed commit is undone.
         wait.db
             .batch_execute(&format!(
