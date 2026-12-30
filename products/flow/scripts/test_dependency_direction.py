@@ -8,6 +8,7 @@ from pathlib import Path
 check = runpy.run_path(str(Path(__file__).with_name("check_dependency_direction.py")))
 CORE = "registry-flow-core"
 CLI = "registry-flowctl"
+LANGUAGE = "registry-flow-feel"
 HOST = "registry-flow"
 ADAPTER = "registry-flow-casework"
 POLICY = "registry-casework-core"
@@ -63,6 +64,13 @@ class FlowDependencyTests(unittest.TestCase):
             (CONFIG, "postgres", "dev"),
         )
         self.assertEqual(check["violations"](metadata), [])
+
+    def test_the_condition_language_stands_below_the_checker(self):
+        members = (CORE, LANGUAGE, HOST)
+        self.assertEqual(
+            check["violations"](graph((CORE, LANGUAGE), (HOST, CORE), members=members)), []
+        )
+        self.assert_rejects(graph((LANGUAGE, CORE), members=members), CORE)
 
     def test_offline_checker_has_no_hidden_client_or_runtime_edge(self):
         for denied in [

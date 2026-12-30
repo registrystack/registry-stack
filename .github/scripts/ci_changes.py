@@ -67,6 +67,7 @@ SHARDS = {
     "flow": (
         "registry-flow-core",
         "registry-flow-delivery",
+        "registry-flow-feel",
         "registry-flowctl",
     ),
     "breg": (

@@ -3121,6 +3121,7 @@ version = "0.63.0"
 dependencies = [
  "chrono",
  "chrono-tz",
+ "registry-flow-feel",
  "registry-platform-calendar",
  "registry-platform-canonical-json",
  "registry-platform-config",
@@ -3156,6 +3157,14 @@ dependencies = [
  "url",
  "uuid",
  "zeroize",
+]
+
+[[package]]
+name = "registry-flow-feel"
+version = "0.63.0"
+dependencies = [
+ "registry-platform-predicate",
+ "time",
 ]
 
 [[package]]
@@ -3465,6 +3474,17 @@ dependencies = [
 [[package]]
 name = "registry-platform-posture"
 version = "0.63.0"
+
+[[package]]
+name = "registry-platform-predicate"
+version = "0.63.0"
+dependencies = [
+ "chrono",
+ "registry-platform-yaml",
+ "serde",
+ "serde_json",
+ "time",
+]
 
 [[package]]
 name = "registry-platform-script"

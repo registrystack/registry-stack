@@ -39,6 +39,7 @@ not products of their own.
 
 | Area | Owns |
 |---|---|
+| `crates/registry-flow-feel` | Conditions and table cells in FEEL: reading, types, limits and exact answers |
 | `crates/registry-flow-core`, `crates/registry-flowctl` | Offline process and decision checks, examples, packages and the `flow` CLI |
 | `crates/registry-flow`, `crates/registry-flow-host`, `crates/registry-flow-delivery` | Durable execution, product calls and receipt handling |
 | `products/flow` | Single-office procedures, examples, owner contracts and hosted journeys |

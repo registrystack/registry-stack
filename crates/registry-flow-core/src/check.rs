@@ -2,6 +2,7 @@
 //! Static checking over the acyclic procedure. Exclusive merges retain
 //! common fields. Matched parallel joins collect all guaranteed arm fields.
 use crate::{
+    condition::{review, Reviewed},
     fields::{field_name, local, qualified, selection},
     problem, Activity, Basis, Checked, Diagnostic, Field, Fields, FlowProvider, Index, Kind,
     Mapping, Method, Operation, Origin, Plan, Process, Protection, Step, Type,
@@ -1181,10 +1182,9 @@ impl Plan {
                         let next = &p.steps[&p.routes[&step.outgoing[0]].target];
                         if next.kind != Kind::Split
                             || !next.outgoing.iter().any(|edge| {
-                                p.routes[edge]
-                                    .condition
-                                    .as_ref()
-                                    .is_some_and(|c| c.field == format!("{id}.status"))
+                                p.routes[edge].condition.as_ref().is_some_and(|c| {
+                                    c.fields().contains(format!("{id}.status").as_str())
+                                })
                             })
                         {
                             return Err(graph(&id));
@@ -1249,10 +1249,32 @@ impl Plan {
             if state.len() > 1024 {
                 return Err(graph(&id));
             }
-            let exits = branches(p, step, &state)?;
+            // One code for each path needs no order and no missing path.
+            // Everything else is proved over all values it can tell apart.
+            let by_code = step.kind != Kind::Split
+                || self.composition.is_none()
+                || p.switch(step).is_some_and(|name| {
+                    available(&state, name).is_some_and(|f| f.kind == Type::Code && !f.optional)
+                });
+            let exits = if by_code {
+                branches(p, step, &state)?
+            } else {
+                Branches::new()
+            };
+            for edge in &step.outgoing {
+                if let Some(condition) = &mut p.routes.get_mut(edge).unwrap().condition {
+                    condition.check(&id, edge, &state)?;
+                }
+            }
+            let mut reviewed = if by_code {
+                Reviewed::default()
+            } else {
+                review(p, step, &state)?
+            };
             for edge in &step.outgoing {
                 let route = &p.routes[edge];
                 let mut next = state.clone();
+                reviewed.narrow(edge, &mut next);
                 if let Some((field, codes)) = exits.get(edge) {
                     next.get_mut(field).unwrap().codes = codes.clone();
                 }
@@ -1333,6 +1355,11 @@ impl Plan {
                 .into_iter()
                 .map(|(edge, (_, codes))| (edge, codes))
                 .collect();
+            for (edge, earlier) in std::mem::take(&mut reviewed.earlier) {
+                if let Some(condition) = &mut p.routes.get_mut(&edge).unwrap().condition {
+                    condition.earlier = earlier;
+                }
+            }
         }
         for (join, (fork, branches)) in arrivals {
             if !p.steps[&fork].reference.is_empty()
@@ -1388,6 +1415,8 @@ fn intersect(left: &mut Fields, right: &Fields) {
             let codes: BTreeSet<_> = f.codes.iter().chain(other.codes.iter()).cloned().collect();
             f.codes = UniqueList::new(codes.into_iter().collect()).unwrap();
         }
+        // A condition can prove on one path that the value is there.
+        f.optional |= other.optional;
         true
     })
 }

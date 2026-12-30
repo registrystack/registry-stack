@@ -1,0 +1,16 @@
+[package]
+name = "registry-flow-feel"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Bounded FEEL conditions and table cells over the typed values of a Registry Flow process."
+repository.workspace = true
+readme = "README.md"
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+registry-platform-predicate.workspace = true
+time.workspace = true

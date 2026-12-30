@@ -698,6 +698,25 @@
       ],
       "type": "object"
     },
+    "ConditionForm": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Condition"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "expression": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "expression"
+          ],
+          "type": "object"
+        }
+      ]
+    },
     "Control": {
       "description": "A checked decoration on one callable activity. The operator never grants\ncontrol flow an identity or the ability to dispatch work of its own.",
       "oneOf": [
@@ -4515,7 +4534,7 @@
       "additionalProperties": false,
       "properties": {
         "condition": {
-          "$ref": "#/$defs/Condition"
+          "$ref": "#/$defs/ConditionForm"
         },
         "id": {
           "$ref": "#/$defs/LocalId"

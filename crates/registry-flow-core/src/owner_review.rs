@@ -507,9 +507,11 @@ fn authority(plan: &Plan, p: &Process) -> String {
 fn route(p: &Process, s: &Step, edge: &str) -> String {
     let r = &p.routes[edge];
     let condition = if let Some(c) = &r.condition {
-        format!("if {} is {}, ", c.field, c.code)
+        format!("if {c}, ")
     } else if let Some(codes) = s.exit_codes.get(edge) {
         format!("for the other covered codes ({}), ", list(codes.iter()))
+    } else if s.default.as_deref() == Some(edge) {
+        "if no condition is true, ".to_owned()
     } else {
         String::new()
     };
@@ -1236,6 +1238,31 @@ impl Changes {
                     self.note(
                         matches!(s.kind, Kind::User | Kind::Split | Kind::Wait),
                         format!("{id}.{key} — {old_work} Check any safeguards it supplied."),
+                    );
+                }
+            }
+            for (key, s) in &q.steps {
+                let kept = |edge: &&String| {
+                    [p, q].iter().all(|body| {
+                        body.routes
+                            .get(*edge)
+                            .is_some_and(|r| r.source == *key && r.condition.is_some())
+                    })
+                };
+                let asked =
+                    |s: &Step| -> Vec<String> { s.outgoing.iter().filter(kept).cloned().collect() };
+                let Some(earlier) = p.steps.get(key).filter(|_| q.asks_in_order(s)) else {
+                    continue;
+                };
+                let (before, after) = (asked(earlier), asked(s));
+                if before != after {
+                    self.note(
+                        true,
+                        format!(
+                            "{id}.{key} asks its paths in another order, and the first true condition decides. Previously {}. Now {}.",
+                            before.join(", "),
+                            after.join(", ")
+                        ),
                     );
                 }
             }

@@ -359,3 +359,12 @@ cargo test --locked --manifest-path crates/registry-flow/Cargo.toml --workspace 
 Some database tests need a separate disposable PostgreSQL instance. See
 the runtime guide for the test variables and the integration guide for
 checks that launch their own services.
+
+## Thanks
+
+The condition language of Registry Flow is adapted from the FEEL engine of
+[NanoBPM](https://github.com/nanobpm/nano-bpm), made available under the Apache
+License 2.0. We thank its authors. NanoBPM checks its engine against the
+behavior of [feel-scala](https://github.com/camunda/feel-scala) by Camunda, and
+our tests use rows of that table. The
+[third-party notices](../../THIRD_PARTY_NOTICES) name the version and the files.

@@ -240,10 +240,9 @@ impl Draft {
                 .filter(|s| {
                     s.kind == Kind::Split
                         && s.outgoing.iter().any(|e| {
-                            p.routes[e]
-                                .condition
-                                .as_ref()
-                                .is_some_and(|c| c.field == format!("{id}.status"))
+                            p.routes[e].condition.as_ref().is_some_and(|c| {
+                                c.fields().contains(format!("{id}.status").as_str())
+                            })
                         })
                 });
         }
@@ -253,7 +252,7 @@ impl Draft {
                 edge.id, edge.source
             );
             if let Some(c) = &edge.condition {
-                write!(redirect, ">{}</sequenceFlow>", condition(&c.field, &c.code)).unwrap();
+                write!(redirect, ">{}</sequenceFlow>", condition(&c.text())).unwrap();
             } else {
                 redirect.push_str("/>");
             }
@@ -326,7 +325,7 @@ impl Draft {
             write!(
                 routes,
                 "\n<sequenceFlow id=\"{edge}\" sourceRef=\"{gateway}\">\n  {}\n</sequenceFlow>",
-                condition(&format!("{id}.status"), code.as_str())
+                condition(&format!("{id}.status = \"{code}\""))
             )
             .unwrap();
             self.routes.push(Outcome {
@@ -389,6 +388,7 @@ impl Draft {
     }
 }
 
-fn condition(field: &str, code: &str) -> String {
-    format!("<conditionExpression xsi:type=\"bpmn:tFormalExpression\">{field} = \"{code}\"</conditionExpression>")
+fn condition(text: &str) -> String {
+    let text = text.replace('&', "&amp;").replace('<', "&lt;");
+    format!("<conditionExpression xsi:type=\"bpmn:tFormalExpression\">{text}</conditionExpression>")
 }

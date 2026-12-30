@@ -169,16 +169,19 @@ fn later_store(ctx: &Context<'_>, render: &str, outcome: &str) -> bool {
             pending.push(&timer.id);
         }
         let routes = step.outgoing.iter().map(|edge| &process.routes[edge]);
+        // Only a gateway that compares nothing but this status is decided.
+        let decided = process.switch(step) == Some(status.as_str());
         if let Some(selected) = routes.clone().find(|route| {
-            route
-                .condition
-                .as_ref()
-                .is_some_and(|c| c.field == status && c.code == outcome)
+            decided
+                && route
+                    .condition
+                    .as_ref()
+                    .is_some_and(|c| c.code_case() == Some((status.as_str(), outcome)))
         }) {
             pending.push(&selected.target);
         } else {
             for route in routes {
-                if route.condition.as_ref().is_none_or(|c| c.field != status) {
+                if !decided || route.condition.is_none() {
                     pending.push(&route.target);
                 }
             }

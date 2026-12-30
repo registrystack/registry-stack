@@ -166,6 +166,15 @@ impl Coverage {
                         ));
                     }
                 }
+                // Conditions that compare more than codes have one alternative
+                // for each path.
+                if step.kind == Kind::Split && step.exit_codes.is_empty() {
+                    for edge in &step.outgoing {
+                        inventory
+                            .untested
+                            .insert(alternative(p, step, Some(edge), None));
+                    }
+                }
                 // A timed task has two alternatives even without a gateway.
                 if p.timers.contains_key(&step.id) || step.kind == Kind::Timer {
                     inventory
@@ -190,11 +199,11 @@ impl Progress {
     ) {
         let code = match step.kind {
             Kind::End | Kind::Timer => None,
-            Kind::Split => step
-                .outgoing
-                .iter()
-                .find_map(|route| p.routes[route].condition.as_ref())
-                .and_then(|c| observed.get(&c.field))
+            // Without checked codes the compared value stays out of the report.
+            Kind::Split if step.exit_codes.is_empty() => None,
+            Kind::Split => p
+                .switch(step)
+                .and_then(|field| observed.get(field))
                 .and_then(serde_json::Value::as_str),
             _ if edge.is_some() && p.timers.contains_key(&step.id) => None,
             _ => return,

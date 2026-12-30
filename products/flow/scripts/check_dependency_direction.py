@@ -15,7 +15,9 @@ closure = _graph["closure"]
 
 CORE = "registry-flow-core"
 RUNTIME = "registry-flow"
-OFFLINE = {CORE, "registry-flowctl"}
+# The condition language reads no project and knows no product.
+LANGUAGE = "registry-flow-feel"
+OFFLINE = {CORE, LANGUAGE, "registry-flowctl"}
 CLI_SUPPORT = {"registry-cli-reference", "registry-cli-report"}
 CLIENTS = {
     "registry-breg-client", "registry-casework-client", "registry-documents-client",
@@ -85,7 +87,9 @@ def violations(metadata: dict) -> list[str]:
                 continue
             if target not in members and not dep.startswith("registry-"):
                 continue
-            if dep.startswith("registry-platform-") or dep in CLI_SUPPORT or dep == CORE:
+            if dep.startswith("registry-platform-") or dep in CLI_SUPPORT or dep == LANGUAGE:
+                continue
+            if dep == CORE and name != LANGUAGE:
                 continue
             if name not in OFFLINE:
                 if dep == "registry-evidence-client" and name != "registry-flow-host":

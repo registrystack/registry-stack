@@ -7661,7 +7661,7 @@
       "description": "Namespace for Registry Flow JSON Schemas.",
       "source": {
         "path": "crates/registry-flow-core/src/schema.rs",
-        "sha256": "41b4e6bdc58d7dcb0ad48fed40beab42c98a9724e22682d152a1363c357486ab"
+        "sha256": "ed26dcc09b273e9d5e0f356df0fe01371029f26f3155e9f845a6381e408a2710"
       }
     },
     {
@@ -7674,7 +7674,7 @@
       "description": "Registry Flow authoring and checker report JSON Schema.",
       "source": {
         "path": "crates/registry-flow-core/src/schema.rs",
-        "sha256": "41b4e6bdc58d7dcb0ad48fed40beab42c98a9724e22682d152a1363c357486ab"
+        "sha256": "ed26dcc09b273e9d5e0f356df0fe01371029f26f3155e9f845a6381e408a2710"
       },
       "artifact": {
         "path": "products/flow/generated/authoring/example.schema.json",
@@ -7692,7 +7692,7 @@
       "description": "Registry Flow authoring and checker report JSON Schema.",
       "source": {
         "path": "crates/registry-flow-core/src/schema.rs",
-        "sha256": "41b4e6bdc58d7dcb0ad48fed40beab42c98a9724e22682d152a1363c357486ab"
+        "sha256": "ed26dcc09b273e9d5e0f356df0fe01371029f26f3155e9f845a6381e408a2710"
       },
       "artifact": {
         "path": "products/flow/generated/authoring/example.v1alpha2.schema.json",
@@ -7746,7 +7746,7 @@
       "description": "Registry Flow authoring and checker report JSON Schema.",
       "source": {
         "path": "crates/registry-flow-core/src/schema.rs",
-        "sha256": "41b4e6bdc58d7dcb0ad48fed40beab42c98a9724e22682d152a1363c357486ab"
+        "sha256": "ed26dcc09b273e9d5e0f356df0fe01371029f26f3155e9f845a6381e408a2710"
       },
       "artifact": {
         "path": "products/flow/generated/authoring/mapping.schema.json",
@@ -7764,7 +7764,7 @@
       "description": "Registry Flow authoring and checker report JSON Schema.",
       "source": {
         "path": "crates/registry-flow-core/src/schema.rs",
-        "sha256": "41b4e6bdc58d7dcb0ad48fed40beab42c98a9724e22682d152a1363c357486ab"
+        "sha256": "ed26dcc09b273e9d5e0f356df0fe01371029f26f3155e9f845a6381e408a2710"
       },
       "artifact": {
         "path": "products/flow/generated/authoring/mapping.v1alpha2.schema.json",
@@ -7782,7 +7782,7 @@
       "description": "Registry Flow authoring and checker report JSON Schema.",
       "source": {
         "path": "crates/registry-flow-core/src/schema.rs",
-        "sha256": "41b4e6bdc58d7dcb0ad48fed40beab42c98a9724e22682d152a1363c357486ab"
+        "sha256": "ed26dcc09b273e9d5e0f356df0fe01371029f26f3155e9f845a6381e408a2710"
       },
       "artifact": {
         "path": "products/flow/generated/authoring/project.schema.json",
@@ -7800,7 +7800,7 @@
       "description": "Registry Flow authoring and checker report JSON Schema.",
       "source": {
         "path": "crates/registry-flow-core/src/schema.rs",
-        "sha256": "41b4e6bdc58d7dcb0ad48fed40beab42c98a9724e22682d152a1363c357486ab"
+        "sha256": "ed26dcc09b273e9d5e0f356df0fe01371029f26f3155e9f845a6381e408a2710"
       },
       "artifact": {
         "path": "products/flow/generated/authoring/project.v1alpha2.schema.json",
@@ -7818,7 +7818,7 @@
       "description": "Registry Flow authoring and checker report JSON Schema.",
       "source": {
         "path": "crates/registry-flow-core/src/schema.rs",
-        "sha256": "41b4e6bdc58d7dcb0ad48fed40beab42c98a9724e22682d152a1363c357486ab"
+        "sha256": "ed26dcc09b273e9d5e0f356df0fe01371029f26f3155e9f845a6381e408a2710"
       },
       "artifact": {
         "path": "products/flow/generated/authoring/provider.schema.json",
@@ -7836,7 +7836,7 @@
       "description": "Registry Flow authoring and checker report JSON Schema.",
       "source": {
         "path": "crates/registry-flow-core/src/schema.rs",
-        "sha256": "41b4e6bdc58d7dcb0ad48fed40beab42c98a9724e22682d152a1363c357486ab"
+        "sha256": "ed26dcc09b273e9d5e0f356df0fe01371029f26f3155e9f845a6381e408a2710"
       },
       "artifact": {
         "path": "products/flow/generated/authoring/provider.v1alpha2.schema.json",
@@ -7854,7 +7854,7 @@
       "description": "Registry Flow authoring and checker report JSON Schema.",
       "source": {
         "path": "crates/registry-flow-core/src/schema.rs",
-        "sha256": "41b4e6bdc58d7dcb0ad48fed40beab42c98a9724e22682d152a1363c357486ab"
+        "sha256": "ed26dcc09b273e9d5e0f356df0fe01371029f26f3155e9f845a6381e408a2710"
       },
       "artifact": {
         "path": "products/flow/generated/authoring/report.schema.json",
@@ -7872,11 +7872,11 @@
       "description": "Registry Flow authoring and checker report JSON Schema.",
       "source": {
         "path": "crates/registry-flow-core/src/schema.rs",
-        "sha256": "41b4e6bdc58d7dcb0ad48fed40beab42c98a9724e22682d152a1363c357486ab"
+        "sha256": "ed26dcc09b273e9d5e0f356df0fe01371029f26f3155e9f845a6381e408a2710"
       },
       "artifact": {
         "path": "products/flow/generated/authoring/report.v1alpha2.schema.json",
-        "sha256": "c97e469a69be98d407c4981f10266e8237fc4ff4c436db26f36e4114ca2fc1d8",
+        "sha256": "71d47492b5bdef162949b4b704e868f4714b4fbb40159b49d379b16aa9cdc763",
         "mediaType": "application/schema+json"
       }
     },

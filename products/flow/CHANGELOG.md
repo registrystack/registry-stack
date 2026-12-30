@@ -2,6 +2,21 @@
 
 ## Unreleased
 
+- The condition of a gateway can compare every earlier value of the process:
+  a text, a whole number, a decimal, a date, a date and time, a yes or no, or
+  a choice. It uses the FEEL comparisons `=`, `!=`, `<`, `<=`, `>`, `>=`,
+  `between` and `in`, joined with `and` and `or`. Numbers are compared
+  exactly. This needs a v1alpha2 project. See the
+  [checker guide](../../crates/registry-flow-core/README.md#conditions).
+- The paths of such a gateway are asked in their `<outgoing>` order, and the
+  first true condition decides. `flow check` proves that every value takes a
+  path and that every path can be taken. A value that can be missing needs a
+  path with `= null`. Two paths that can be true together are the advisory
+  warning `flow.condition.overlap`, which `--deny-warnings` does not refuse.
+- A gateway that compares one choice with one code for each path keeps its
+  meaning, its plan and its package digest.
+- A condition that cannot be read or compared is `flow.condition.invalid` in a
+  v1alpha2 project. It was `flow.xml.unsupported`.
 - BREAKING: `flow export` refuses an office mapping that cannot report a
   decision of the selected policy, or that declares a status code no decision
   can give. The finding names the decision and the member to change. Add the

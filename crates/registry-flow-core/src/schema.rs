@@ -265,6 +265,8 @@ fn document<T: JsonSchema>(
                 "type":"object","required":["flatten"],"additionalProperties":false,
                 "properties":{"flatten":generator.subschema_for::<crate::local::Flatten>()}
             }));
+        v["$defs"]["Route"]["properties"]["condition"] =
+            json!(generator.subschema_for::<crate::condition::ConditionForm>());
         v["$defs"]["Step"]["properties"]["wait"] = json!(generator.subschema_for::<crate::Wait>());
         v["$defs"]["Step"]["properties"]["control"] =
             json!(generator.subschema_for::<crate::Control>());
