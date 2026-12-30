@@ -191,6 +191,7 @@ fn the_largest_pending_summary_fits_the_existing_machine_client() {
                 )
             })
             .collect(),
+        unanswered: Default::default(),
     };
     let envelope = serde_json::json!({
         "statusLink":"/v1/runs/00000000-0000-0000-0000-000000000001",

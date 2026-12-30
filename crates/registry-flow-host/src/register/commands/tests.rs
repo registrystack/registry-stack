@@ -3,6 +3,7 @@ mod live;
 use super::*;
 use registry_breg_client::{BRegProposal, BRegProposalSubmission};
 use registry_flow_core::proposal::{ApplicationMode, Until, Wait};
+use registry_platform_httputil::client::{BearerToken, TokenError, TokenProvider};
 use uuid::Uuid;
 use wait::{classify, Resolution};
 
@@ -49,6 +50,67 @@ fn available(operation: &str) -> Value {
     json!({"method":"POST","path":format!("/v1/proposals/{ID}/{operation}"),
         "operation":operation,"ifMatch":"\"3\"","accessProfile":"staff",
         "availability":{"available":true,"observedRevision":3}})
+}
+
+struct Issuer(TokenError);
+
+#[async_trait::async_trait]
+impl TokenProvider for Issuer {
+    async fn bearer_token(&self) -> std::result::Result<BearerToken, TokenError> {
+        Err(self.0)
+    }
+}
+
+#[tokio::test]
+async fn a_refused_token_denies_a_proposal_command_at_once() {
+    let recovery = json!({"method":"read","protection":"none","maximumAttempts":1,
+        "retryDelaySeconds":5,"windowSeconds":3600,"evidenceSeconds":3600});
+    let commands = |failure| Commands {
+        config: serde_json::from_value(json!({
+            "source":"ledger","registryRevision":ContentDigest::for_bytes(b"register"),
+            "action":"amend","definitionRevision":ContentDigest::for_bytes(b"definition"),
+            "version":"1","operation":"wait","maximumBytes":65536
+        }))
+        .unwrap(),
+        process: "filing".into(),
+        step: "wait".into(),
+        operation: "ledger.wait".into(),
+        export: serde_json::from_value(json!({
+            "activity":"await-proposal","recipient":"ledger","purpose":"filing",
+            "settings":{"action":"amend","version":"1"},"inputs":{},"outputs":{},"origins":{},
+            "wait":selection(),"recovery":recovery
+        }))
+        .unwrap(),
+        binding: Binding {
+            destination: "ledger".into(),
+            audience: "ledger".into(),
+            role: "staff".into(),
+            kind: registry_flow::Kind::Read,
+            owner_expiry: false,
+            maximum_attempts: 1,
+            retry_delay_seconds: 5,
+            attempt_timeout_milliseconds: 3000,
+            recovery_seconds: 3600,
+            receipt_seconds: 3600,
+            business_uniqueness: false,
+        },
+        profile: "staff".into(),
+        client: BaseRegistryClient::new(BaseRegistryClientConfig::new(
+            "https://ledger.example.test".parse().unwrap(),
+            registry_platform_httputil::PeerPolicy::RefuseDevelopmentPeer,
+        ))
+        .unwrap(),
+        token: Arc::new(Issuer(failure)),
+        producer: None,
+    };
+    for status in [400, 401, 403] {
+        let refused = commands(TokenError::Protocol { status }).caller().await;
+        assert_eq!(refused.err(), Some(Error::Denied));
+    }
+    for status in [429, 502, 503, 504] {
+        let absent = commands(TokenError::Protocol { status }).caller().await;
+        assert_eq!(absent.err(), Some(Error::Unavailable));
+    }
 }
 
 #[test]
