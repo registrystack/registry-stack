@@ -156,13 +156,24 @@ impl Proof<'_> {
         let status = response.status;
         let mut rule = owner.mapping.response(status);
         let text = rule.is_some_and(|r| r.fields.values().any(|f| f.body.is_some()));
-        let data = response.data(text)?;
+        let data = match response.data(text) {
+            // A page of something in front of the partner.
+            Err(_unreadable) if owner.config.protocol.is_some() => return Ok(Observation::Unknown),
+            data => data?,
+        };
         if let Some(p) = &owner.config.protocol {
-            if status == 404 && self.mode == Mode::Lookup {
-                valid(
-                    data.get("requestKey").is_none_or(|v| v == self.key)
-                        && data.get("requestDigest").is_none_or(|v| v == &self.digest),
-                )?;
+            // Only the key that a partner repeats shows that it speaks about
+            // this request. An API gateway answers an unknown route with a 404
+            // too. Such an answer proves nothing, so the partner is asked again.
+            let missing = status == 404 && self.mode == Mode::Lookup;
+            if data
+                .get("requestKey")
+                .is_none_or(|key| missing && key != self.key)
+            {
+                return Ok(Observation::Unknown);
+            }
+            if missing {
+                valid(data.get("requestDigest").is_none_or(|v| v == &self.digest))?;
                 return Ok(if self.accepted.is_some() {
                     Observation::Pending
                 } else {

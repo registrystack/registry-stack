@@ -26,6 +26,8 @@ mod files;
 mod policy;
 mod protocol;
 mod transport;
+#[cfg(test)]
+pub(crate) use files::unreadable;
 use files::{FileGrant, Files};
 pub(crate) use policy::Config;
 use policy::{Authentication, Limits, Network};

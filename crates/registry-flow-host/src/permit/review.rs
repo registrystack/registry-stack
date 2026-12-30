@@ -15,7 +15,7 @@ use registry_review_protocol::{
 use serde::Serialize;
 use serde_json::json;
 
-fn office_error(error: CaseworkClientError) -> Error {
+pub(crate) fn office_error(error: CaseworkClientError) -> Error {
     match error {
         CaseworkClientError::Problem {
             status: 401 | 403, ..

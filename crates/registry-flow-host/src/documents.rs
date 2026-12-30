@@ -36,6 +36,8 @@ use review::Office;
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+pub(crate) use review::office_error;
 
 /// Implemented by the host's authorised contact directory. A missing,
 /// ambiguous or no-longer-authorised tuple must fail closed.

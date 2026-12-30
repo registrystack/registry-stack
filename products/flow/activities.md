@@ -193,6 +193,16 @@ Both examples return proposed values. A remote field called `approval`
 cannot authorize a registry change. For an unresolved write, follow the
 [officer procedure](README.md#close-an-unverified-write).
 
+A `directHttp` variant with a `protocol` lets Flow ask the partner about a
+write whose answer was lost. Each answer of the partner, to the write, to the
+question and to the settlement, must be JSON and repeat the `requestKey`. If
+the partner does not know the key, it answers the question with `404` and
+`{"requestKey":"<the key>"}`. Only that answer permits Flow to send the same
+request again. An API gateway also answers an unknown route with `404`, so a
+`404` that is empty or does not repeat the key decides nothing, and Flow
+asks again later. The [test partner](integration/direct_booking.py) gives
+these answers.
+
 ## Notify a system
 
 `notify-a-system` has no settings. Bind `eventRef` and `record` directly

@@ -162,8 +162,9 @@ fn subject_digest(
     digest(&facts)
 }
 
-pub(super) fn breg_error(error: BaseRegistryClientError) -> Error {
+pub(crate) fn breg_error(error: BaseRegistryClientError) -> Error {
     match error.status() {
+        _ if crate::register::foreign(&error) => Error::Unavailable,
         Some(401 | 403) => Error::Denied,
         _ if matches!(error, BaseRegistryClientError::Token(_)) => Error::Denied,
         _ if error.is_outcome_unknown()

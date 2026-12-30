@@ -66,7 +66,7 @@ routes:
                 rhai: {file: scripts/receipt.rhai, entrypoint: project}
 scripts:
   - path: scripts/receipt.rhai
-    digest: sha256:fbd82d99bb884e6366e8bd8f88a00db2175f5272f83af30146fd7adde6667019
+    digest: sha256:dc49a0cdaf0f9ebd05abb84f017ef956b3d3d216e001a53b0ee325aa45aece8a
 capabilities:
   components: [http]
   languages: [header, rhai]

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 use super::*;
 
-fn owner_error(error: CaseworkClientError) -> Error {
+pub(crate) fn owner_error(error: CaseworkClientError) -> Error {
     match error {
         CaseworkClientError::Problem {
             status: 401 | 403 | 404,

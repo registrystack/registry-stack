@@ -47,7 +47,9 @@ fn operation_failure(error: EvidenceClientError) -> Error {
     match error {
         EvidenceClientError::Configuration { .. }
         | EvidenceClientError::Protocol {
-            status: 401 | 403, ..
+            status: 401 | 403,
+            trace_id: Some(_),
+            ..
         } => Error::Denied,
         other => assertion::failure(other),
     }
@@ -310,12 +312,17 @@ mod tests {
 
     #[test]
     fn private_access_refusals_are_distinct_from_conflicting_evidence() {
-        let protocol = |status| EvidenceClientError::Protocol {
+        let answer = |status, trace_id| EvidenceClientError::Protocol {
             status,
             code: None,
-            trace_id: None,
+            trace_id,
             retry_after_seconds: None,
         };
+        let protocol = |status| answer(status, Some("a".repeat(32)));
+        // A proxy answers without a trace, and decides nothing.
+        for status in [200, 400, 401, 403, 404, 409, 410, 502] {
+            assert_eq!(operation_failure(answer(status, None)), Error::Unavailable);
+        }
         assert_eq!(operation_failure(protocol(401)), Error::Denied);
         assert_eq!(operation_failure(protocol(403)), Error::Denied);
         assert_eq!(

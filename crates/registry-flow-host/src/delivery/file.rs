@@ -95,14 +95,22 @@ impl Office {
             .open_review_result_file(auth, id, file)
             .await
             .map(|response| response.value)
-            .map_err(|error| match error {
-                CaseworkClientError::Problem {
-                    status: 401 | 403 | 404 | 410,
-                    ..
-                } => Error::Denied,
-                CaseworkClientError::Protocol { .. }
-                | CaseworkClientError::InvalidRequest { .. } => Error::Invalid,
-                _ => Error::Unavailable,
-            })
+            .map_err(unreadable)
+    }
+}
+
+/// An answer without a trace comes from something in front of Casework. It says
+/// nothing about the file, so the read goes again.
+pub(crate) fn unreadable(error: CaseworkClientError) -> Error {
+    match error {
+        CaseworkClientError::Problem {
+            status: 401 | 403 | 404 | 410,
+            ..
+        } => Error::Denied,
+        CaseworkClientError::Protocol {
+            trace_id: Some(_), ..
+        }
+        | CaseworkClientError::InvalidRequest { .. } => Error::Invalid,
+        _ => Error::Unavailable,
     }
 }

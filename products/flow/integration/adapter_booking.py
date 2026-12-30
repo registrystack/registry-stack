@@ -101,7 +101,7 @@ class Office(direct.Partner):
             return None
         status, response = result
         if status == 404:
-            return status, {}
+            return status, response
         fingerprint = self.events[response["requestKey"]][-1][1]
         return status, dict(response, requestDigest=fingerprint)
 

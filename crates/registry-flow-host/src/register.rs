@@ -55,11 +55,21 @@ fn digest(value: &impl Serialize) -> Result<ContentDigest> {
     ))
 }
 
-fn breg_error(error: BaseRegistryClientError) -> Error {
+/// An answer without a trace comes from something in front of the register, for
+/// example a proxy. It says nothing about a request that may have arrived.
+pub(crate) fn foreign(error: &BaseRegistryClientError) -> bool {
+    matches!(
+        error,
+        BaseRegistryClientError::Protocol { trace_id: None, .. }
+    )
+}
+
+pub(crate) fn breg_error(error: BaseRegistryClientError) -> Error {
     if let BaseRegistryClientError::Token(missing) = error {
         return crate::no_token(missing);
     }
     match error.status() {
+        _ if foreign(&error) => Error::Unavailable,
         Some(401 | 403 | 404) => Error::Denied,
         Some(408 | 429 | 500..=599) => Error::Unavailable,
         _ if error.is_outcome_unknown()

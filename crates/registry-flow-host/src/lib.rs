@@ -15,6 +15,8 @@ pub mod external;
 mod function;
 mod human;
 mod owner;
+#[cfg(test)]
+mod proxy_tests;
 mod register;
 mod selection;
 pub use owner::{NotificationInstallation, ProductOwner};

@@ -3,7 +3,7 @@ use super::*;
 use registry_platform_httputil::client::StaticToken;
 use uuid::Uuid;
 
-fn config() -> Config {
+pub(crate) fn config() -> Config {
     serde_json::from_value(json!({
         "contractDigest":sha256_uri(b"artifacts"),
         "nativeBindingDigest":sha256_uri(b"grant"),
@@ -122,7 +122,7 @@ fn receipts_are_exact_even_when_the_gateway_claims_success() {
     }
     assert!(matches!(
         read(Mode::Lookup, 404, json!({})),
-        Observation::NoReceipt
+        Observation::Unknown
     ));
     assert!(matches!(
         read(Mode::Dispatch, 409, json!({})),
@@ -172,7 +172,7 @@ fn receipts_are_exact_even_when_the_gateway_claims_success() {
     ));
 }
 
-fn binding() -> Binding {
+pub(crate) fn binding() -> Binding {
     Binding {
         destination: "inspection".into(),
         audience: "registry-adapter-test".into(),
@@ -190,7 +190,7 @@ fn binding() -> Binding {
 
 // Exercise the installation interface using the existing checked register
 // producer. The booking step is local to this test, outside shared wiring.
-fn owner(cfg: &Config, b: &Binding, port: u16, token: &str) -> Result<Arc<dyn Owner>> {
+pub(crate) fn owner(cfg: &Config, b: &Binding, port: u16, token: &str) -> Result<Arc<dyn Owner>> {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../products/flow/examples/renewal");
     let plan = registry_flow_core::load(path).unwrap().plan;
@@ -229,7 +229,7 @@ fn owner(cfg: &Config, b: &Binding, port: u16, token: &str) -> Result<Arc<dyn Ow
     )
 }
 
-fn invocation(id: u128, application: &str) -> Invocation {
+pub(crate) fn invocation(id: u128, application: &str) -> Invocation {
     let run = Uuid::from_u128(id);
     let place = |step: &str| Occurrence {
         run: run.to_string(),

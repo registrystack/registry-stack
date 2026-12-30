@@ -7,11 +7,16 @@ use registry_evidence_client::{
     PublicValue, SelectorValueOrigin, SubjectBindingMode, SubjectExpectations, SubjectRequest,
 };
 
-pub(super) fn failure(error: EvidenceClientError) -> Error {
+pub(crate) fn failure(error: EvidenceClientError) -> Error {
     use EvidenceClientError::*;
     match error {
         Token(missing) => crate::no_token(missing),
-        Transport { .. } | Unavailable { .. } | Denied { status: 429, .. } => Error::Unavailable,
+        // An answer without a trace comes from something in front of the
+        // owner, and decides nothing.
+        Transport { .. }
+        | Unavailable { .. }
+        | Denied { status: 429, .. }
+        | Protocol { trace_id: None, .. } => Error::Unavailable,
         Denied { .. } | DevelopmentPeer => Error::Denied,
         _ => Error::Invalid,
     }

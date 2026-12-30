@@ -7,7 +7,9 @@ use std::collections::BTreeSet;
 
 use base64::{engine::general_purpose::STANDARD, Engine};
 use chrono::{DateTime, TimeDelta, Utc};
-use registry_document_generation_client::DocumentGenerationClient;
+use registry_document_generation_client::{
+    DocumentGenerationClient, DocumentGenerationClientError,
+};
 use registry_documents_client::{
     ActorKind, CustodianRef, DocumentGrantView, DocumentLabel, DocumentStatus, DocumentView,
     DocumentsClient, DocumentsClientError, GrantState, GranteeRef, IssueGrantRequest, PageRequest,
@@ -114,11 +116,7 @@ impl DocumentTemplate {
                 self.package.as_str(),
             )
             .await
-            .map_err(|e| match e.status {
-                Some(401 | 403) => Failure::Denied,
-                _ if e.kind == "protocol" => Failure::InvalidEvidence,
-                _ => Failure::Unavailable,
-            })?;
+            .map_err(|e| unrendered(&e))?;
         if !found {
             return Err(Failure::Binding);
         }
@@ -179,6 +177,19 @@ impl DocumentTemplate {
     }
 }
 
+/// An answer without a trace comes from something in front of Document
+/// Generation, for example a proxy while the service restarts. A PDF changes
+/// nothing outside, so the same request simply goes again.
+fn unrendered(error: &DocumentGenerationClientError) -> Failure {
+    let owner = error.trace_id.is_some();
+    match error.status {
+        Some(429) if owner => Failure::Busy(None),
+        Some(401 | 403) if owner => Failure::Denied,
+        _ if owner && error.kind == "protocol" => Failure::InvalidEvidence,
+        _ => Failure::Unavailable,
+    }
+}
+
 pub struct Render<'a> {
     key: String,
     binding: String,
@@ -213,14 +224,11 @@ impl Render<'_> {
             )
             .await
             .map_err(|e| match e.status {
-                Some(401 | 403) => Failure::Denied,
-                _ if e.kind == "protocol" => Failure::InvalidEvidence,
                 // The same request would be refused again. The code shows that
                 // Document Generation itself answered.
                 Some(400 | 404 | 405 | 413 | 415 | 422) if e.code.is_some() => Failure::Refused,
-                Some(429) => Failure::Busy(None),
                 _ if e.transport_kind == Some(TransportKind::Connect) => Failure::NotSent,
-                _ => Failure::Unavailable,
+                _ => unrendered(&e),
             })?;
         if !document.warnings.is_empty() {
             return Err(Failure::InvalidEvidence);
@@ -1220,5 +1228,19 @@ fn failure(error: DocumentsClientError) -> Failure {
         DocumentsClientError::Problem { status: 409, .. } => Failure::Binding,
         _ if error.is_outcome_unknown() => Failure::Unknown,
         _ => Failure::Unavailable,
+    }
+}
+
+#[test]
+fn an_answer_that_is_not_of_the_owner_decides_nothing() {
+    use registry_documents_client::DocumentsProtocolFailure;
+    for status in [200, 401, 403, 404, 409, 410, 429, 502, 503, 504] {
+        let foreign = || DocumentsClientError::Protocol {
+            status,
+            failure: DocumentsProtocolFailure::Status,
+            trace_id: None,
+        };
+        assert_eq!(failure(foreign()), Failure::Unknown, "{status}");
+        assert_eq!(write_failure(foreign()), Failure::Unknown, "{status}");
     }
 }

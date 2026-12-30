@@ -213,19 +213,30 @@ impl Files {
             .client
             .download_content(&token, &file.document, &file.version, &file.digest)
             .await
-            .map_err(|e| match e {
-                DocumentsClientError::Transport { .. } => Error::Unavailable,
-                DocumentsClientError::Problem { .. } | DocumentsClientError::DevelopmentPeer => {
-                    Error::Denied
-                }
-                _ => Error::Invalid,
-            })?
+            .map_err(unreadable)?
             .value;
         let bytes = Zeroizing::new(content.bytes);
         if content.media_type != media || bytes.len() as u64 != file.length {
             return Err(Error::Invalid);
         }
         Ok(bytes)
+    }
+}
+
+/// An answer without a trace comes from something in front of the Document
+/// Store. It says nothing about the file, so the read goes again.
+pub(crate) fn unreadable(error: DocumentsClientError) -> Error {
+    match error {
+        DocumentsClientError::Problem {
+            status: 408 | 429 | 500..=599,
+            ..
+        }
+        | DocumentsClientError::Protocol { trace_id: None, .. }
+        | DocumentsClientError::Transport { .. } => Error::Unavailable,
+        DocumentsClientError::Problem { .. } | DocumentsClientError::DevelopmentPeer => {
+            Error::Denied
+        }
+        _ => Error::Invalid,
     }
 }
 

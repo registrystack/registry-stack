@@ -680,6 +680,46 @@ async fn lost_reply_then_lookup_miss_and_duplicate_conflict_leave_one_booking() 
 
 #[tokio::test]
 #[ignore = "requires disposable TLS fixture"]
+async fn an_answer_that_does_not_repeat_the_key_decides_nothing() {
+    let l = listener(LOCAL).await;
+    let f = protected_booking(&l, false).await;
+    let html = |status| {
+        let page = "<html>The gateway speaks for itself.</html>";
+        let length = page.len();
+        format!("HTTP/1.1 {status} Result\r\nContent-Type: text/html\r\nConnection: close\r\nContent-Length: {length}\r\n\r\n{page}")
+    };
+    for mode in [Mode::Dispatch, Mode::Lookup, Mode::Close] {
+        for status in [200, 201, 404, 409, 410] {
+            for page in [
+                html(status),
+                reply(status, json!({})),
+                reply(
+                    status,
+                    json!({"message":"no Route matched with those values"}),
+                ),
+            ] {
+                let (observed, _) = exchange(&f, &l, true, mode, None, Some(page)).await;
+                assert!(matches!(observed, Observation::Unknown), "{status}");
+            }
+        }
+    }
+    let other = reply(404, json!({"requestKey":"other"}));
+    let (observed, _) = exchange(&f, &l, true, Mode::Lookup, None, Some(other)).await;
+    assert!(matches!(observed, Observation::Unknown));
+}
+
+#[tokio::test]
+#[ignore = "requires disposable TLS fixture"]
+async fn an_empty_404_never_says_that_a_key_is_unknown() {
+    let l = listener(LOCAL).await;
+    let f = protected_booking(&l, false).await;
+    let empty = "HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\n\r\n";
+    let (observed, _) = exchange(&f, &l, true, Mode::Lookup, None, Some(empty.into())).await;
+    assert!(matches!(observed, Observation::Unknown));
+}
+
+#[tokio::test]
+#[ignore = "requires disposable TLS fixture"]
 async fn retirement_is_correlated_and_prevents_late_arrival() {
     let l = listener(LOCAL).await;
     let f = protected_booking(&l, false).await;

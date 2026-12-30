@@ -169,7 +169,7 @@ fn accepted(trace: &Trace, record: &Acceptance) -> Result<ReviewAcceptance> {
     Ok(saved.receipt)
 }
 
-fn office_error(e: CaseworkClientError) -> Error {
+pub(crate) fn office_error(e: CaseworkClientError) -> Error {
     match e {
         CaseworkClientError::Problem {
             status: 401 | 403, ..

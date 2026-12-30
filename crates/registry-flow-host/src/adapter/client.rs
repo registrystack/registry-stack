@@ -14,6 +14,7 @@ const CONTRACT: &str = "x-registry-adapter-contract";
 const PROFILE: &str = "x-registry-adapter-native-profile";
 const PIN: &str = "x-registry-adapter-native-binding";
 const RETENTION: &str = "x-registry-adapter-retention-seconds";
+const REQUEST: &str = "x-registry-request-id";
 const CREATE: &str = "v1/inspection/book";
 
 impl Adapter {
@@ -110,6 +111,12 @@ impl Adapter {
         let headers = response.headers();
         validate_response_headers(headers, self.peer)
             .map_err(|_invalid_adapter_headers| Error::Invalid)?;
+        // The Adapter numbers each of its answers. A page without a number comes
+        // from something in front of it, and says nothing about a request that
+        // may have arrived.
+        if !headers.contains_key(REQUEST) {
+            return Err(Error::Unavailable);
+        }
         let status = response.status().as_u16();
         match status {
             401 | 403 | 412 => return Err(Error::Denied),

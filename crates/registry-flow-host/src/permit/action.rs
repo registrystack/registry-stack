@@ -310,8 +310,8 @@ fn confirmed(
     })
 }
 
-pub(super) fn failure(error: &BaseRegistryClientError, mode: Mode) -> Observation {
-    if matches!(error.status(), Some(401 | 403))
+pub(crate) fn failure(error: &BaseRegistryClientError, mode: Mode) -> Observation {
+    if matches!(error.status(), Some(401 | 403)) && !crate::register::foreign(error)
         || matches!(error, BaseRegistryClientError::Token(_))
     {
         return Observation::Denied;

@@ -266,8 +266,11 @@ impl EvidenceClient {
             .expect_success(response, JSON_MEDIA_TYPE, 4096)
             .await
             .map_err(|error| match error {
+                // Without a trace it is the page of something in between.
                 Error::Protocol {
-                    status: 400 | 404, ..
+                    status: 400 | 404,
+                    trace_id: Some(_),
+                    ..
                 } => incompatible(),
                 other => other,
             })?;
