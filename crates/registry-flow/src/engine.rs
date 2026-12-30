@@ -655,6 +655,11 @@ impl Engine {
     /// advanced, and so is overdue work of the first interpreter. The second
     /// interpreter gets a new execution as long as that can help.
     pub async fn sweep(&self) -> Result<Sweep> {
+        // All steps together are too large for the stack of a caller.
+        Box::pin(self.sweep_once()).await
+    }
+
+    async fn sweep_once(&self) -> Result<Sweep> {
         let mut report = Sweep::default();
         report.step(crate::schedule::sweep(&self.flow)).await?;
         let mut pending = self
