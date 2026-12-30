@@ -84,8 +84,11 @@ if [[ $command == explain ]]; then
 fi
 if [[ $command == generate ]]; then command='generate templates'; fi
 identity='"apiVersion":"id.registrystack.org/formats/{format}","kind":"{kind}","version":"1.0.0","command":"'$command'"'
-if [[ -f $project/refuse-check || ( -f $project/refuse-templates && $* == *--template-contracts* ) ]]; then
-  printf '{{%s,"ok":false,"status":"domain-refusal","diagnostics":[{{"severity":"error","code":"owner.finding","path":"/private","message":"private-owner-finding","suggestedAction":"Correct it."}}]}}\n' "$identity"
+refusal=
+if [[ -f $project/refuse-check ]]; then refusal=owner.finding; fi
+if [[ -f $project/refuse-templates && $* == *--template-contracts* ]]; then refusal=flow.template.mismatch; fi
+if [[ -n $refusal ]]; then
+  printf '{{%s,"ok":false,"status":"domain-refusal","diagnostics":[{{"severity":"error","code":"'$refusal'","path":"/private","message":"private-owner-finding","suggestedAction":"Correct it."}}]}}\n' "$identity"
   exit 1
 fi
 contracts='{{}}'

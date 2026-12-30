@@ -268,7 +268,11 @@ pub fn check_unstarted_flows(
                     missing_tool_action("flow")
                 ),
             ),
-            Err(ReviewToolFailure::Failed | ReviewToolFailure::Interrupted) => (
+            Err(
+                ReviewToolFailure::Failed
+                | ReviewToolFailure::TimedOut
+                | ReviewToolFailure::Interrupted,
+            ) => (
                 FlowCheck::NotChecked,
                 format!(
                     "Flow project {project} is not started, and its check did not complete. Run {} to see why.",
@@ -409,7 +413,9 @@ fn project_finding(
             format!("{binary} refuses project {name}."),
             format!("Run {command} and correct what it reports."),
         ),
-        ReviewToolFailure::Failed | ReviewToolFailure::Interrupted => (
+        ReviewToolFailure::Failed
+        | ReviewToolFailure::TimedOut
+        | ReviewToolFailure::Interrupted => (
             Severity::Error,
             PROJECT_CHECK_FAILED,
             format!(
