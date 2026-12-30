@@ -263,6 +263,7 @@ Check that `/ready` returns HTTP 200 on the private network before admitting fil
 
 Before an upgrade, stop admissions and all writers. Back up both schemas together and keep the original binaries or image digests, packages, bindings and audit keys.
 Follow the [upgrade procedure](https://github.com/registrystack/registry-stack/blob/main/crates/registry-flow/README.md#upgrading-an-installation) for open runs.
+Upgrade Notifications before Flow: an earlier Notifications refuses a message to an address written in the step, and Flow holds that step with `not-sent` until you upgrade Notifications and use `reconcile`.
 If you must [restore a backup](https://github.com/registrystack/registry-stack/blob/main/crates/registry-flow/README.md#if-the-upgrade-fails), keep the other copy offline and reconcile the original requests with their owners before resuming.
 Restoring Flow cannot undo a licence change.
 

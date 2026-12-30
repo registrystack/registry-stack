@@ -290,3 +290,85 @@ fn a_run_without_a_person_gives_the_applicant_no_access() {
     let unsigned = json!({"caller":portal,"person":{"subject":"mara"}});
     assert!(dispatch::applicant(&run(unsigned)).is_err());
 }
+
+/// The step of a message whose address the author mapped as given. A script of
+/// the same flow always returns one address.
+fn addressed(to: &str, field: Value, origins: Value) -> bool {
+    let person = json!({"type":"string","maximumLength":254,"basis":"confirmed"});
+    let form = json!({"apiVersion":"id.registrystack.org/formats/flow/provider/v1alpha2",
+        "kind":"FlowProvider","provider":"service.notice","version":"1",
+        "requests":{"submit":{"version":"1","fields":{"to":person}}}});
+    let mail = json!({"apiVersion":"id.registrystack.org/formats/flow/provider/v1alpha2",
+        "kind":"FlowProvider","provider":"notifications.email","version":"1",
+        "operations":{"send":[{"activity":"send-message","recipient":"mail-service",
+            "purpose":"send-email",
+            "settings":{"sender":"office","template":"ready","version":"1","locale":"en"},
+            "inputs":{"to":field},"origins":origins}]}});
+    let process = format!(
+        r#"<definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL" xmlns:flow="urn:registry:flow:1" targetNamespace="urn:example:notice"><process id="service" isExecutable="true">
+<startEvent id="start"><extensionElements><flow:request ref="form.submit"/></extensionElements></startEvent>
+<scriptTask id="choose" scriptFormat="rhai"><extensionElements><flow:script ref="address"><flow:input name="given" from="start.to"/></flow:script></extensionElements></scriptTask>
+<serviceTask id="tell"><extensionElements><flow:call ref="mail.send" sender="office" template="ready" version="1" locale="en"><flow:input name="to" {to}/></flow:call></extensionElements></serviceTask>
+<endEvent id="done"/><sequenceFlow id="a" sourceRef="start" targetRef="choose"/><sequenceFlow id="b" sourceRef="choose" targetRef="tell"/><sequenceFlow id="c" sourceRef="tell" targetRef="done"/></process></definitions>"#
+    );
+    let flow = r#"apiVersion: id.registrystack.org/formats/flow/project/v1alpha2
+kind: FlowProject
+project: {id: notice, version: "1"}
+connections: {form: service.notice, mail: notifications.email}
+processes:
+  service:
+    file: processes/service.bpmn
+    callers: {machine: {roles: [intake]}}
+    asService: {role: worker, products: [mail]}
+scripts:
+  address:
+    runtime: rhai
+    file: scripts/address.rhai
+    inputs: {given: {type: string, maximumLength: 254, basis: confirmed}}
+    outputs: {to: {type: string, maximumLength: 254}}
+"#;
+    let script = r#"fn transform(input) { #{to: "office@example.test"} }"#;
+    let files = [
+        ("flow.yaml", flow.as_bytes().to_vec()),
+        ("processes/service.bpmn", process.into_bytes()),
+        ("scripts/address.rhai", script.as_bytes().to_vec()),
+        (
+            "contracts/providers/service.notice.json",
+            serde_json::to_vec(&form).unwrap(),
+        ),
+        (
+            "contracts/providers/notifications.email.json",
+            serde_json::to_vec(&mail).unwrap(),
+        ),
+    ];
+    let files = files.map(|(name, bytes)| (name.to_owned(), bytes));
+    let plan = match registry_flow_core::load_sources(files.into_iter().collect()) {
+        Ok(project) => project.plan,
+        Err(problems) => panic!("{to}: {problems:?}"),
+    };
+    let step = &plan.processes["service"].steps["tell"];
+    install::fixed_recipient(step, plan.operation(step).unwrap())
+}
+
+#[test]
+fn only_an_address_that_stands_in_the_installed_step_is_fixed() {
+    let constant = json!({"type":"string","maximumLength":254,"constant":true});
+    for to in ["office@example.test", "+15555550100", "licensing-office"] {
+        let written = format!(r#"value="{to}""#);
+        assert!(addressed(&written, constant.clone(), json!({})), "{to}");
+    }
+    let value = |basis: &str| json!({"type":"string","maximumLength":254,"basis":basis});
+    let from_the_form = json!({"to":{"group":"request","field":"to","start":true,
+        "trigger":{"provider":"service.notice","request":"submit","version":"1"}}});
+    assert!(!addressed(
+        r#"from="start.to""#,
+        value("confirmed"),
+        from_the_form
+    ));
+    // The script returns the address of the office for every run.
+    assert!(!addressed(
+        r#"from="choose.to""#,
+        value("derived"),
+        json!({})
+    ));
+}
