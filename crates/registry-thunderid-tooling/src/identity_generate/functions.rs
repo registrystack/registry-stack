@@ -371,7 +371,7 @@ pub(super) fn bind(
         document,
         found: Vec::new(),
     };
-    let inventory = if service.root().pointer("/products").is_some()
+    let mut inventory = if service.root().pointer("/products").is_some()
         && declarations
             .values()
             .any(|function| function.as_service.is_some())
@@ -382,6 +382,11 @@ pub(super) fn bind(
     } else {
         BTreeMap::new()
     };
+    // The inventory names this product by a member. Functions, roles and
+    // identity facts use its product ID.
+    if let Some(entry) = inventory.remove("documentGeneration") {
+        inventory.insert("document-generation".to_owned(), entry);
+    }
     let has_function_identity = declarations.values().any(|function| {
         function.as_service.is_some()
             || function

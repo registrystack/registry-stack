@@ -2868,6 +2868,70 @@ fn a_function_reaches_the_one_project_of_a_product_by_the_product_name() {
 }
 
 #[test]
+fn a_function_reaches_each_product_by_the_product_id() {
+    for (kind, member) in [
+        ("adapter", "adapter"),
+        ("booking", "booking"),
+        ("casework", "casework"),
+        ("documents", "documents"),
+        ("document-generation", "documentGeneration"),
+        ("notifications", "notifications"),
+    ] {
+        machine_service_deployment(
+            |_, service, fixture| {
+                fixture.facts.push((
+                    kind.to_owned(),
+                    person_facts(kind, &format!("{kind}:use"))
+                        .replace("urn:person:example", "urn:product:example")
+                        .replace("citizen-pages", "permits-functions-requester")
+                        + "  - id: other\n    scopes: [other:use]\n",
+                ));
+                service["products"] = json!({member: {"path": "project"}});
+                service["roles"]["requester"] =
+                    json!({"actorKind": "service", "accessProfiles": {kind: ["read"]}});
+                service["functions"]["draft-notice"]["asService"] =
+                    json!({"role": "requester", "products": [kind]});
+            },
+            |output, receipt| {
+                let bound =
+                    &receipt["functionBindings"]["serviceRoles"]["requester"]["products"][kind];
+                assert_eq!(bound["kind"], kind);
+                assert_eq!(bound["accessProfiles"], json!(["read"]));
+                let id = &receipt["clients"]["permits-functions-requester"];
+                assert_eq!(
+                    grants_for(&deployment_resources(output), &id["sub"]),
+                    BTreeMap::from([("urn:product:example", json!([format!("{kind}:use")]))]),
+                );
+            },
+        )
+        .unwrap_or_else(|refused| panic!("{kind}: {refused}"));
+    }
+}
+
+#[test]
+fn a_function_needs_a_profile_of_its_role_for_document_generation() {
+    let refusal = machine_service_deployment(
+        |_, service, _| {
+            service["products"] = json!({"documentGeneration": {"path": "project"}});
+            service["roles"]["requester"] = json!({
+                "actorKind": "service", "accessProfiles": {"evidence": ["other-product-read"]}
+            });
+            service["functions"]["draft-notice"]["asService"] =
+                json!({"role": "requester", "products": ["document-generation"]});
+        },
+        |_, _| panic!("the role lists no profile for this product"),
+    )
+    .unwrap_err();
+    let [diagnostic] = refusal.report().unwrap().diagnostics() else {
+        panic!("expected exactly one diagnostic: {refusal}");
+    };
+    assert_eq!(
+        diagnostic.code,
+        "identity.deployment.function-role-no-access-profile"
+    );
+}
+
+#[test]
 fn a_function_service_identity_does_not_reach_one_of_several_casework_projects() {
     for (named, code) in [
         ("north", "identity.deployment.ambiguous-function-product"),
