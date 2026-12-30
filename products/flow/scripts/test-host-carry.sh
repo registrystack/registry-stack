@@ -272,7 +272,8 @@ run_long() {
 }
 # Four at a time, because some count the steps of a run and more load adds one.
 # Each takes a place and gives it back when it ends, and each is waited for by
-# its process, so none that has already ended is missed.
+# its process, so none that has already ended is missed. The database stays
+# until the last one has ended, so one failure does not cause others.
 mkfifo "$partner/places"
 exec 9<>"$partner/places"
 printf '%4s' '' >&9
@@ -285,8 +286,10 @@ for i in "${!long_tests[@]}"; do
 	) &
 	running+=("$!")
 done
-for pid in "${running[@]}"; do wait "$pid"; done
+failed=0
+for pid in "${running[@]}"; do wait "$pid" || failed=1; done
 exec 9>&-
+((failed == 0))
 
 for target in postgres_upgrade postgres_replay; do
 	docker exec "$container" createdb -U postgres "$target"
