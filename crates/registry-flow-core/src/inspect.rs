@@ -153,6 +153,10 @@ impl Project {
                     item["deadlineSeconds"] = json!(timer.seconds);
                     dependencies.insert(ident(&timer.id));
                 }
+                if let Some(recheck) = p.rechecks.get(&step.id) {
+                    item["recheck"] = json!(recheck);
+                    dependencies.extend(recheck.exits.keys().map(|event| ident(event)));
+                }
                 if let Some(source) = &step.initiator {
                     item["initiator"] = json!(source)
                 }

@@ -246,10 +246,32 @@ impl Plan {
                     add.waits = 1;
                     add.bytes = object_bound(&op.inputs).checked_add(object_bound(&op.outputs))?;
                     add.proof_bytes = object_bound(&op.outputs);
+                    // The repeated read runs beside the wait. It keeps one
+                    // request and, at most, the one answer that ends the wait.
+                    if let Some(recheck) = p.rechecks.get(&step.id) {
+                        let read = p.steps.get(recheck.step())?;
+                        let shape = self.operation(read)?;
+                        arms.entry(arm)
+                            .or_default()
+                            .entry(read.reference.clone())
+                            .or_insert(1);
+                        add.waits = 2;
+                        add.bytes = add
+                            .bytes
+                            .checked_add(object_bound(&shape.inputs))?
+                            .checked_add(object_bound(&shape.outputs))?;
+                        add.proof_bytes =
+                            add.proof_bytes.checked_add(object_bound(&shape.outputs))?;
+                    }
                 }
                 Kind::Callable | Kind::Event | Kind::Request => add.bytes = object_bound(&p.input),
                 Kind::End | Kind::Local => add.bytes = object_bound(&step.local_outputs),
-                Kind::Fork | Kind::Decide | Kind::Merge | Kind::Split | Kind::Timer => {}
+                Kind::Fork
+                | Kind::Decide
+                | Kind::Merge
+                | Kind::Split
+                | Kind::Timer
+                | Kind::Recheck => {}
             }
             *cost = cost.sequence(add)?;
             cost.within(Bounds::LIMITS).then_some(())
@@ -260,7 +282,7 @@ impl Plan {
 }
 
 impl Process {
-    /// The same checked routes, timer alternatives, and balanced fork regions
+    /// The same checked routes, event alternatives, and balanced fork regions
     /// govern scalar execution limits and per-recipient request bounds.
     pub(crate) fn path_bound<'a, T: Default>(
         &'a self,
@@ -307,7 +329,7 @@ impl Process {
                     };
                     (&self.routes[edge].target, scope)
                 })
-                .chain(self.timers.get(id).map(|t| (&t.id, arm)))
+                .chain(self.events(id).map(|event| (event, arm)))
             {
                 let (v, next) = costs.entry(dest.clone()).or_default();
                 *next = scope;

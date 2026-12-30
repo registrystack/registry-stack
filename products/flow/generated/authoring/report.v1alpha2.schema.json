@@ -2406,7 +2406,8 @@
         "call",
         "wait",
         "fork",
-        "join"
+        "join",
+        "recheck"
       ],
       "type": "string"
     },
@@ -3626,6 +3627,15 @@
           },
           "type": "object"
         },
+        "rechecks": {
+          "additionalProperties": {
+            "$ref": "#/$defs/Recheck"
+          },
+          "propertyNames": {
+            "$ref": "#/$defs/LocalId"
+          },
+          "type": "object"
+        },
         "routes": {
           "additionalProperties": {
             "$ref": "#/$defs/Route"
@@ -4016,6 +4026,42 @@
       },
       "required": [
         "status"
+      ],
+      "type": "object"
+    },
+    "Recheck": {
+      "additionalProperties": false,
+      "description": "A read that is repeated while another step waits. Only a listed answer\nends the wait. No answer, a refusal and any other answer leave it open.",
+      "properties": {
+        "exits": {
+          "additionalProperties": {
+            "$ref": "#/$defs/Condition"
+          },
+          "description": "The events and their conditions, all on one field of one read.",
+          "propertyNames": {
+            "$ref": "#/$defs/LocalId"
+          },
+          "type": "object"
+        },
+        "open": {
+          "description": "Codes without an event. The step stays open on them.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "seconds": {
+          "description": "The shortest time between two reads.",
+          "format": "uint32",
+          "maximum": 31536000,
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "seconds",
+        "exits",
+        "open"
       ],
       "type": "object"
     },

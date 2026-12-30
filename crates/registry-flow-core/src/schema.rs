@@ -102,6 +102,8 @@ fn normalize(schema: &mut Value, key: &str, version: &str) {
                     | "bounds"
                     | "deadlinesDays"
                     | "scripts"
+                    | "rechecks"
+                    | "exits"
                     | "scriptPins"
                     | "schedules"
                     | "schedulePreviews"
@@ -269,6 +271,8 @@ fn document<T: JsonSchema>(
                 "type":"object","required":["flatten"],"additionalProperties":false,
                 "properties":{"flatten":generator.subschema_for::<crate::local::Flatten>()}
             }));
+        v["$defs"]["Process"]["properties"]["rechecks"] =
+            json!(generator.subschema_for::<Index<crate::Recheck>>());
         v["$defs"]["Step"]["properties"]["wait"] = json!(generator.subschema_for::<crate::Wait>());
         v["$defs"]["Step"]["properties"]["control"] =
             json!(generator.subschema_for::<crate::Control>());
@@ -281,6 +285,7 @@ fn document<T: JsonSchema>(
                 crate::Kind::Wait,
                 crate::Kind::Fork,
                 crate::Kind::Join,
+                crate::Kind::Recheck,
             ]
             .map(|kind| json!(kind)),
         );

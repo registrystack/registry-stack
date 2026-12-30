@@ -284,7 +284,7 @@ impl<'a> Place<'a> {
                 let edge = p.routes.get(id)?;
                 let source = p.steps.get(&edge.source)?;
                 // No insertion between a multi-outcome call and its required split.
-                if source.kind == Kind::Timer
+                if matches!(source.kind, Kind::Timer | Kind::Recheck)
                     || matches!(source.kind, Kind::Service | Kind::User)
                         && project?
                             .plan

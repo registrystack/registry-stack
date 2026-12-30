@@ -941,6 +941,7 @@ impl Plan {
                     | Kind::Join
                     | Kind::Split
                     | Kind::Timer
+                    | Kind::Recheck
                     | Kind::Wait
                     | Kind::End => {}
                 }

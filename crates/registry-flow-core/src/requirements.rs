@@ -174,6 +174,9 @@ impl Plan {
                 Kind::Timer => {
                     r.features.insert("owner-expiry".into());
                 }
+                Kind::Recheck => {
+                    r.features.insert("recheck".into());
+                }
                 Kind::Callable
                 | Kind::Event
                 | Kind::Request

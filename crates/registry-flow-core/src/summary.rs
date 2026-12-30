@@ -392,6 +392,16 @@ impl Plan {
                             elapsed(timer.seconds)
                         ));
                     }
+                    if let Some(recheck) = body.rechecks.get(&s.id) {
+                        lines.push(format!(
+                            "While {at} waits, the process repeats {id}.{} about every {}, or up to five minutes apart when the wait is long. It leaves {at} if {} is {}. {at} stays open on any other answer{}.",
+                            recheck.step(),
+                            elapsed(recheck.seconds),
+                            recheck.field(),
+                            recheck.exits.values().map(|c| c.code.as_str()).collect::<Vec<_>>().join(" or "),
+                            if recheck.open.is_empty() { String::new() } else { format!(" ({})", recheck.open.join(", ")) },
+                        ));
+                    }
                 }
             }
         }
