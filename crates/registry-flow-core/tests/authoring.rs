@@ -11,7 +11,11 @@ fn one_origin_substitution_and_scoped_edges() {
     let refusal = p
         .routes
         .values()
-        .find(|r| r.condition.as_ref().is_some_and(|c| c.code == "rejected"))
+        .find(|r| {
+            r.condition
+                .as_ref()
+                .is_some_and(|c| c.code_case().is_some_and(|(_, code)| code == "rejected"))
+        })
         .unwrap();
     let good = analyze_sources(files.clone(), Some(("permit_issue", &refusal.id)), None);
     assert_eq!(

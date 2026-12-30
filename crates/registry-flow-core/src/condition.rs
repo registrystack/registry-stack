@@ -14,7 +14,7 @@ use std::{
     fmt,
 };
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[cfg_attr(
     feature = "schema",
     derive(schemars::JsonSchema),
@@ -25,7 +25,7 @@ pub(crate) struct CodeCase {
     code: String,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(untagged)]
 pub(crate) enum ConditionForm {
@@ -43,6 +43,15 @@ pub struct Condition {
     /// each with an example.
     pub(crate) earlier: Index<feel::Example>,
 }
+
+/// Two conditions are equal if a file writes them alike. What a check adds
+/// follows from that and from the process.
+impl PartialEq for Condition {
+    fn eq(&self, other: &Self) -> bool {
+        self.form == other.form
+    }
+}
+impl Eq for Condition {}
 
 impl Serialize for Condition {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
@@ -159,7 +168,7 @@ impl Condition {
 
     /// `Missing` if the answer depends on a value that is not there. An error
     /// means that a value does not have its checked type.
-    pub(crate) fn answer(&self, values: &Index<Value>) -> Result<feel::Answer, feel::Error> {
+    pub fn answer(&self, values: &Index<Value>) -> Result<feel::Answer, feel::Error> {
         let mut world = BTreeMap::new();
         self.observe(values, &mut world)?;
         self.parsed.answer(&world, &mut feel::Budget::default())
