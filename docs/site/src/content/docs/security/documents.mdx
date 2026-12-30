@@ -150,6 +150,7 @@ The token alone proves nothing for such a profile. Its `iss` names the issuer th
 | Without `signInIssuer` | A caller whose profile requires scopes, as long as no verified context names another sign-in issuer than the `iss` of the token |
 
 - **The context**: it must name a person whose subject is the caller's own. A context for a function that calls as a service, or with a selected party, does not count.
+- **What you must do with an outside provider**: give Session a [signing key](../../configure/session/#configure-call-context-signing) and the Document Store `authentication.callContext`, or name the sign-in issuer in every grant. Without a context the store cannot tell where a person signed in. A grant that names no sign-in issuer then opens for each person who has its subject and a token with the scopes of the profile, also for someone of another provider.
 - **No context**: a reader without a scope gets `403 profile.not-authorized`, with no list and no download. The runtime refuses to start with such a profile and without `authentication.callContext` (`documents.runtime.unrestricted-scopes-without-call-context`).
 - **Two routes**: such a reader reaches `GET /v1/document-grants` and the content download. Every other route answers `403 profile.not-authorized` before any lookup.
 - **One answer**: a letter that is missing, given to somebody else, ended, withdrawn or removed answers the same `404 resource.not-found`.

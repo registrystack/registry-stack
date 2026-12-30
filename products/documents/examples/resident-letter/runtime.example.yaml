@@ -1,0 +1,63 @@
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/documents/runtime/runtime.v1alpha1.schema.json
+# The runtime file for the letter to a resident. Only what this example needs
+# is explained here. ../starter/runtime.example.yaml explains every other key.
+apiVersion: id.registrystack.org/formats/documents/runtime/v1alpha1
+kind: DocumentsRuntimeConfig
+identity:
+  databaseId: permit-office-letters
+package:
+  root: /srv/registry-documents/package
+listener:
+  bind: 127.0.0.1:8116
+  tlsTermination: operator-controlled-upstream
+  networkExposure: private-address
+secretProviders:
+  file:
+    root: /run/secrets/registry-documents
+database:
+  runtimeUrlRef: secret:file/runtime-database-url
+  migrationUrlRef: secret:file/migration-database-url
+authentication:
+  # Session's public keys. Only its signed context shows at which provider a
+  # person signed in, so the profile without a scope is refused without this.
+  callContext:
+    # Session's public origin.
+    trustDomain: https://permits.example.test
+    jwksSource:
+      type: static
+      documentRef: secret:file/session-context-jwks
+  oidc:
+    issuers:
+      main:
+        # Session's issuer.id. The outside provider is no entry of its own:
+        # this issuer exchanges its sign-in for a token of ours.
+        issuer: https://identity.example.test
+        audience: urn:example:documents
+        allowedClients:
+          - permit-letters
+          - resident-portal
+          - resident-product-exchange
+          - resident-own-documents
+          - operations-console
+        # A token without a scope is admitted only from a client whose kind is
+        # declared here.
+        clientActorKinds:
+          resident-product-exchange: human
+        # The provider whose sign-ins this client may exchange. An exchanged
+        # token that names another one is refused.
+        assertionIssuers:
+          resident-product-exchange: [https://national-id.example.test]
+audit:
+  destination: file
+  path: /var/lib/registry-documents/audit.ndjson
+  retentionDays: 90
+  hashKeyRef: secret:file/documents-audit-key
+storage:
+  type: database
+contentVerification:
+  type: http
+  url: https://scanner.example.test/v1/verify
+  authorizationRef: secret:file/content-verifier-authorization
+  policyId: documents-default
+cleanup:
+  erasure: active

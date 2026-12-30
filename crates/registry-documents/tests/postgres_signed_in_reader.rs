@@ -37,6 +37,29 @@ const OUTSIDER: Principal = Principal {
     ..READER
 };
 
+/// The published example for a letter to a resident, and those it names.
+const RESIDENT_LETTER: &str =
+    include_str!("../../../products/documents/examples/resident-letter/documents.yaml");
+const LETTER_KEEPER: Principal = Principal {
+    subject: "permit-letters",
+    client: "permit-letters",
+    scope: "documents:custody",
+    kind: "service",
+};
+const RESIDENT: Principal = Principal {
+    subject: "resident-1",
+    client: "resident-portal",
+    scope: "documents:letters",
+    kind: "human",
+};
+/// Another person than [`RESIDENT`], whom an outside provider gave the same
+/// subject.
+const OUTSIDE_RESIDENT: Principal = Principal {
+    client: "resident-product-exchange",
+    scope: "openid",
+    ..RESIDENT
+};
+
 /// The access project with the `reader` profile requiring no scope.
 fn unrestricted_project() -> String {
     let project = access_project().replacen(
@@ -58,16 +81,23 @@ struct Store {
 
 impl Store {
     async fn new() -> Self {
+        Self::of(&unrestricted_project(), OUTSIDER.client).await
+    }
+
+    /// Serve `project`, whose client `outside` presents tokens without a scope.
+    async fn of(project: &str, outside: &str) -> Self {
         let mut deployment =
-            Deployment::with_project(DATABASE_STORAGE, DISABLED_VERIFIER, &unrestricted_project())
-                .await;
+            Deployment::with_project(DATABASE_STORAGE, DISABLED_VERIFIER, project).await;
+        deployment.admit_package_clients();
         let signer = deployment.configure_call_context();
         // A token without a scope is admitted only from a client whose kind
         // the operator declared.
         let runtime = std::fs::read_to_string(&deployment.runtime).unwrap();
         let declared = runtime.replacen(
             "        allowedClients:",
-            "        clientActorKinds:\n          partner-portal: human\n        allowedClients:",
+            &format!(
+                "        clientActorKinds:\n          {outside}: human\n        allowedClients:"
+            ),
             1,
         );
         assert_ne!(declared, runtime);
@@ -156,10 +186,22 @@ async fn start(deployment: &Deployment) -> (Prepared, Api) {
 }
 
 async fn letter(prepared: &Prepared, api: &Api, seed: u8) -> Letter {
+    letter_of(prepared, api, APP, POLICY, "resident-1", seed).await
+}
+
+/// A letter that `keeper` stores under `policy` for `subject`.
+async fn letter_of(
+    prepared: &Prepared,
+    api: &Api,
+    keeper: Principal,
+    policy: &str,
+    subject: &str,
+    seed: u8,
+) -> Letter {
     let content = pdf(500, seed);
-    let reserved = api.reserve(APP, POLICY, "resident-1", &content, PDF).await;
+    let reserved = api.reserve(keeper, policy, subject, &content, PDF).await;
     let (document, version, path) = reservation(&reserved);
-    let put = api.put(APP, &path, PDF, Body::from(content)).await;
+    let put = api.put(keeper, &path, PDF, Body::from(content)).await;
     assert_eq!(put.status, 200, "{}", text(&put));
     assert_eq!(prepared.verify_due().await, 1);
     Letter { document, version }
@@ -167,8 +209,12 @@ async fn letter(prepared: &Prepared, api: &Api, seed: u8) -> Letter {
 
 /// Give `grantee` access to `letter`, as the institution's own system.
 async fn give(api: &Api, letter: &Letter, grantee: Value) -> Answer {
+    give_as(APP, api, letter, grantee).await
+}
+
+async fn give_as(keeper: Principal, api: &Api, letter: &Letter, grantee: Value) -> Answer {
     api.send_json(
-        APP,
+        keeper,
         Method::POST,
         &format!("/v1/documents/{}/grants", letter.document),
         Some(&Uuid::new_v4().to_string()),
@@ -294,6 +340,46 @@ async fn the_named_person_opens_the_letter() {
     let own = store.own_grants(OUTSIDER, PROVIDER, "").await;
     assert_eq!(own["items"].as_array().unwrap().len(), 1, "{own}");
     assert_eq!(own["items"][0]["id"], grant.as_str());
+}
+
+/// The published example, as a service would copy it: a letter for a person
+/// of the office's own issuer, and one for a person of an outside provider who
+/// has the same subject. Each opens their own and nobody else's.
+#[tokio::test]
+async fn the_example_for_a_letter_to_a_resident_serves_both_ways_to_sign_in() {
+    let store = Store::of(RESIDENT_LETTER, OUTSIDE_RESIDENT.client).await;
+    for (seed, reader, issuer, named) in [
+        (21, RESIDENT, TEST_ISSUER, None),
+        (22, OUTSIDE_RESIDENT, PROVIDER, Some(PROVIDER)),
+    ] {
+        let letter = letter_of(
+            &store.prepared,
+            &store.api,
+            LETTER_KEEPER,
+            "resident_letters",
+            LETTER_KEEPER.subject,
+            seed,
+        )
+        .await;
+        let refused = store.open(reader, issuer, &letter).await;
+        assert_like_missing(&store, &refused, reader, issuer).await;
+        let mut grantee = json!({"subject": reader.subject, "kind": "human"});
+        if let Some(named) = named {
+            grantee["signInIssuer"] = json!(named);
+        }
+        let given = give_as(LETTER_KEEPER, &store.api, &letter, grantee).await;
+        assert_eq!(given.status, 201, "{}", text(&given));
+        let opened = store.open(reader, issuer, &letter).await;
+        assert_eq!(opened.status, 200, "{}", text(&opened));
+        assert_eq!(opened.body, pdf(500, seed));
+        let (other, elsewhere) = if named.is_some() {
+            (RESIDENT, TEST_ISSUER)
+        } else {
+            (OUTSIDE_RESIDENT, PROVIDER)
+        };
+        let refused = store.open(other, elsewhere, &letter).await;
+        assert_like_missing(&store, &refused, other, elsewhere).await;
+    }
 }
 
 /// Without a scope and without a context the token proves nothing here.

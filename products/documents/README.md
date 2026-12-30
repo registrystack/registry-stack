@@ -315,7 +315,8 @@ Two operator documents configure a deployment:
 
 - `documents.yaml`, a `DocumentsProject`: document policies, the access
   profiles they reference, and after-commit URL observers. See
-  `examples/starter/documents.yaml`.
+  `examples/starter/documents.yaml`. For a letter that one person opens in a
+  portal, copy `examples/resident-letter/`.
 - the runtime configuration, a `DocumentsRuntimeConfig`: listener, database,
   authentication, audit, storage, content verification, cleanup, hook
   destinations, and retention. See the

@@ -535,6 +535,8 @@ entries:
     tests:
       - {path: crates/registry-documents/tests/postgres_signed_in_reader.rs, name: the_same_subject_from_another_issuer_gets_the_answer_for_a_missing_document}
       - {path: crates/registry-documents/tests/postgres_signed_in_reader.rs, name: the_named_person_opens_the_letter}
+      - {path: crates/registry-documents/tests/postgres_signed_in_reader.rs, name: the_example_for_a_letter_to_a_resident_serves_both_ways_to_sign_in}
+      - {path: crates/registry-documentsctl/tests/check_runtime.rs, name: the_example_policy_for_a_letter_to_a_resident_is_accepted}
       - {path: crates/registry-documents/tests/postgres_signed_in_reader.rs, name: a_reader_without_a_scope_and_without_a_context_gets_no_list_and_no_letter}
       - {path: crates/registry-documents/tests/postgres_signed_in_reader.rs, name: a_grant_without_an_issuer_never_opens_for_a_reader_without_a_scope}
       - {path: crates/registry-documents/tests/postgres_signed_in_reader.rs, name: a_grant_without_an_issuer_stays_closed_when_the_context_names_another_issuer}

@@ -131,7 +131,8 @@ See [Trust an internal certificate authority](../advanced/connect-an-oidc-issuer
 ## Access tokens
 
 Issue each caller an RFC 9068 access token signed by an issuer in `authentication.oidc.issuers`.
-This release does not support brokered external identity providers. Every token needs:
+Do not list an outside identity provider there. Its people bring a token that your own issuer made
+from their sign-in. Every token needs:
 
 | Part | Requirement |
 | ---- | ----------- |
@@ -167,9 +168,13 @@ authentication:
       main:
         clientActorKinds:
           resident-portal-outside: human
+        assertionIssuers:
+          resident-portal-outside: [https://provider.example.test]
 ```
 
 List the profile in the `recipientProfiles` of each policy whose documents these people may open.
+The [example for a letter to a resident](https://github.com/registrystack/registry-stack/tree/main/products/documents/examples/resident-letter)
+has a whole policy and runtime file, for ordinary sign-ins and for an outside provider.
 
 Failed verification, a missing principal, or a non-string `registry_actor_kind` returns
 `401 authentication.refused`. A verified token matching no profile returns
@@ -456,11 +461,48 @@ Reapplying the active package records nothing only when no migration or grant wa
 Before starting the service, check three things in `status`.
 
 - The active digest matches the package you installed.
-- The schema version matches your release's last migration (`102` in v0.60.0, `104` on `main`).
+- The schema version matches your release's last migration (`102` in v0.60.0, `106` on `main`).
 - The runtime role mode is `split` if you use separate migration and runtime roles.
 
 Migration `102` adds the register and party fields and leaves existing documents without a party.
 Migration `106` adds the sign-in issuer to document grants and leaves existing grants without one.
+
+### If people open documents through Session
+
+Stop every old Document Store process before `apply`, because an old one does not compare the sign-in
+issuer of a grant. Upgrade the Document Store before Session. A new Session signs a `Txn-Token` for each direct page call
+to the store, and an earlier store that verifies call contexts answers it with
+`400 call-context.invalid`.
+
+After the upgrade, a grant that names no sign-in issuer stays closed for a person who signed in at an
+[outside provider](../../configure/session/#configure-a-separate-sign-in-provider). It answers
+`404 resource.not-found`, although the grant is still active. This concerns you only if a sign-in in
+Session's file has an `identityProvider` and requests Document Store scopes in `productTokens.scopes`.
+Without scopes these people could not open a document before. People who sign in at your own issuer
+need nothing new.
+
+The store never recorded where a person signs in, so it cannot name those people. List the active
+grants that name nobody's sign-in issuer:
+
+```sql
+SELECT document_id, version_id, grant_id, grantee_subject, expires_at
+  FROM documents_grants
+ WHERE grantee_kind = 'human' AND grantee_sign_in_issuer IS NULL
+   AND revoked_at IS NULL AND expires_at > now()
+ ORDER BY grantee_subject, expires_at;
+```
+
+The result holds personal identifiers. Compare the subjects with those your portal or the provider
+knows as outside sign-ins. For each of them, the service that holds the document gives access again
+with `grantee.signInIssuer` set to the `identityProvider.id` of that sign-in, and then ends the old
+grant. A grant that ends soon can also run out.
+
+{/* Evidence: crates/registry-documents/migrations/0106_grant_sign_in_issuer.sql;
+    crates/registry-session/src/check.rs, sign_direct_allow;
+    crates/registry-documents/src/service.rs, holds_grant_in;
+    crates/registry-documents/tests/postgres_signed_in_reader.rs,
+    a_grant_without_an_issuer_stays_closed_when_the_context_names_another_issuer,
+    the_sign_in_issuer_migration_leaves_an_existing_grant_without_one. */}
 
 Start the service under a restarting supervisor.
 

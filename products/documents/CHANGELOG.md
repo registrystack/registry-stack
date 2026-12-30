@@ -24,6 +24,10 @@
   verified call context names another issuer than its token. Before, it opened for
   each person with the same subject. If people of an outside provider open such
   grants through Session now, give the grants again with `grantee.signInIssuer`.
+  [How to find them](../../docs/site/src/content/docs/operate/documents.mdx#if-people-open-documents-through-session).
+- `examples/resident-letter` is a project and runtime file for a letter that one
+  resident opens in a portal, after an ordinary sign-in or one at an outside
+  provider.
 - The Rust and Node.js clients ignore a member of an answer that they do
   not know, as [API stability](../../docs/site/src/content/docs/reference/api-stability.mdx)
   states. Before, a service of a later release that adds one made each such call

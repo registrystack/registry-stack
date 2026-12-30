@@ -7,6 +7,11 @@ use registry_documents::config::{RuntimeConfig, RuntimeConfigError};
 const STARTER_RUNTIME: &str =
     include_str!("../../../products/documents/examples/starter/runtime.example.yaml");
 
+const RESIDENT_LETTER: &str =
+    include_str!("../../../products/documents/examples/resident-letter/documents.yaml");
+const RESIDENT_LETTER_RUNTIME: &str =
+    include_str!("../../../products/documents/examples/resident-letter/runtime.example.yaml");
+
 const CALL_CONTEXT: &str = "  callContext:
     trustDomain: https://session.example.test
     jwksSource:
@@ -85,6 +90,51 @@ fn check_representation(runtime: &str, expected: Option<(&str, &str, &str, &str)
     assert_eq!(findings[0].pointer, pointer);
     assert_eq!(findings[0].message, message);
     assert_eq!(findings[0].suggested_action, action);
+}
+
+/// `documentsctl check` over the example for a letter to a resident, with
+/// `runtime` as its runtime file: the exit status and each diagnostic's code.
+fn check_resident_letter(runtime: &str) -> (Option<i32>, Vec<String>) {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("runtime.yaml");
+    std::fs::write(temp.path().join("documents.yaml"), RESIDENT_LETTER).unwrap();
+    std::fs::write(&path, runtime).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_documentsctl"))
+        .args(["--format", "json", "check"])
+        .arg(temp.path())
+        .arg("--runtime-config")
+        .arg(&path)
+        .output()
+        .unwrap();
+    assert!(output.stderr.is_empty(), "{output:?}");
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let codes = report["diagnostics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|diagnostic| diagnostic["code"].as_str().unwrap().to_owned())
+        .collect();
+    (output.status.code(), codes)
+}
+
+#[test]
+fn the_example_policy_for_a_letter_to_a_resident_is_accepted() {
+    assert_eq!(
+        check_resident_letter(RESIDENT_LETTER_RUNTIME),
+        (Some(0), Vec::new())
+    );
+    // The profile without a scope is worth nothing without Session's key.
+    let start = RESIDENT_LETTER_RUNTIME.find("  callContext:\n").unwrap();
+    let end = RESIDENT_LETTER_RUNTIME.find("  oidc:\n").unwrap();
+    let mut without = RESIDENT_LETTER_RUNTIME.to_owned();
+    without.replace_range(start..end, "");
+    assert_eq!(
+        check_resident_letter(&without),
+        (
+            Some(1),
+            vec!["documents.runtime.unrestricted-scopes-without-call-context".to_owned()]
+        )
+    );
 }
 
 #[test]

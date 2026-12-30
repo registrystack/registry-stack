@@ -1,0 +1,80 @@
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/documents/project/project.v1alpha2.schema.json
+# A letter to a resident: the office stores a PDF, gives one named person
+# access to it, and that person opens it in the portal. Copy the policy and the
+# profiles it names into your own project, and rename the clients.
+# `documentsctl check` accepts this file with runtime.example.yaml beside it.
+apiVersion: id.registrystack.org/formats/documents/project/v1alpha2
+kind: DocumentsProject
+project:
+  id: permit-office-letters
+  version: "1"
+
+accessProfiles:
+  letter-keeper:
+    principalClaim: sub
+    requiredScopes: [documents:custody]
+    # The client whose token stores the letter and gives the access. For a flow
+    # that is the client of its Document Store connection.
+    requesterClients: [permit-letters]
+    actorKind: service
+    actsAs: custodian
+    institution: permit-office
+  resident:
+    principalClaim: sub
+    # People who sign in at your own issuer. Session asks for this scope.
+    requiredScopes: [documents:letters]
+    requesterClients: [resident-portal]
+    actorKind: human
+    # recipient: opens exactly the letters a document grant names.
+    actsAs: recipient
+  resident-outside:
+    principalClaim: sub
+    # People who sign in at an outside provider, such as a national ID. Their
+    # token has no scope. They open a letter only if the grant names that
+    # provider in grantee.signInIssuer, and only through Session. Leave this
+    # profile out if your portal has no such sign-in.
+    requiredScopes: unrestricted
+    # Session's productTokens.clientId for that sign-in.
+    requesterClients: [resident-product-exchange]
+    actorKind: human
+    actsAs: recipient
+  # Every policy names a personProfile. The office keeps each letter itself, so
+  # this profile opens nothing here, and nobody signs in with its client.
+  person-concerned:
+    principalClaim: sub
+    requiredScopes: [documents:own]
+    requesterClients: [resident-own-documents]
+    actorKind: human
+    actsAs: person
+  operations:
+    principalClaim: sub
+    requiredScopes: [documents:operate]
+    requesterClients: [operations-console]
+    actorKind: human
+    actsAs: operator
+
+documentPolicies:
+  resident_letters:
+    version: "1"
+    label: Letters to residents
+    custodyProfiles: [letter-keeper]
+    grantingProfiles: [letter-keeper]
+    personProfile: person-concerned
+    personGrants: refused
+    # The office stays the holder. The resident gets access, not the document.
+    custodian: institution
+    # Both ways to sign in. A grant still names one person.
+    recipientProfiles: [resident, resident-outside]
+    operatorProfiles: [operations]
+    recoveryProfiles: [operations]
+    mandatoryRestrictions:
+      maximumDocumentBytes: 16777216
+      # For all letters of the office together.
+      maximumCustodianBytes: 107374182400
+      allowedContentTypes: [application/pdf]
+      # How long a resident can open a letter, in hours: 30 days when the grant
+      # does not say, a year at most. These are placeholders. Choose them with
+      # the office.
+      grantExpiryHours: 720
+      maximumGrantExpiryHours: 8760
+      cleanupGraceHours: 24

@@ -186,7 +186,9 @@ Reloading Records changes their IDs. Stop if you cannot remap references or acco
 5. Upgrade [Booking](../../booking/) and [Notifications](../../notifications/) independently.
    On a fresh database, account for outstanding appointments before reopening capacity.
    A callback for a message missing from the new database can return `204` without recording the report.
-6. Confirm each service is ready and test a request with the matching client before resuming traffic.
+6. Stop every old Document Store process before you run `documentsctl apply`, and start the new ones before you
+   upgrade Session. [The v0.63.0 section](#upgrade-the-document-store-to-v0630) gives the reasons.
+7. Confirm each service is ready and test a request with the matching client before resuming traffic.
    If a check fails, keep callers paused and [assess rollback](#roll-back).
 
 {/* Evidence: release/notes/v0.59.0.md, Compatibility and upgrade;
@@ -407,9 +409,19 @@ Until then, an operator profile that every remaining policy lists sees the work 
 
 The same check applies when you go back to an older package that lacks a newer policy.
 
+Stop every old Document Store process before `documentsctl apply` runs migration `106`. That migration
+lets a grant name the issuer a person signs in with. An old process beside a new one does not know the
+new column, so it opens such a grant for another person who has the same subject.
+Start the new Document Store before you upgrade Session. A new Session signs a context for each direct
+page call to the store, and an old store that verifies contexts refuses these calls.
+If people sign in at an outside provider,
+[check which of them need new grants](../../documents/#if-people-open-documents-through-session).
+
 {/* Evidence: crates/registry-documents/src/activation.rs, undeclared_policies;
     crates/registry-documents/tests/postgres_operator.rs,
-    a_deployment_that_already_lost_a_policy_upgrades_and_is_repaired_by_declaring_it_again. */}
+    a_deployment_that_already_lost_a_policy_upgrades_and_is_repaired_by_declaring_it_again;
+    crates/registry-documents/migrations/0106_grant_sign_in_issuer.sql;
+    crates/registry-session/src/check.rs, sign_direct_allow. */}
 
 ## Upgrade Evidence targets to v0.63.0
 

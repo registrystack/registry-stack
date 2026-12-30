@@ -1413,7 +1413,7 @@ mod tests {
     }
 
     #[test]
-    fn the_starter_examples_satisfy_their_schemas() {
+    fn the_examples_satisfy_their_schemas() {
         for (documents, file, example_path) in [
             (
                 runtime_documents().unwrap(),
@@ -1424,6 +1424,16 @@ mod tests {
                 project_documents().unwrap(),
                 PROJECT_SCHEMA_FILE,
                 "examples/starter/documents.yaml",
+            ),
+            (
+                runtime_documents().unwrap(),
+                RUNTIME_SCHEMA_FILE,
+                "examples/resident-letter/runtime.example.yaml",
+            ),
+            (
+                project_documents().unwrap(),
+                PROJECT_SCHEMA_FILE,
+                "examples/resident-letter/documents.yaml",
             ),
         ] {
             let validator = config_validator(&documents, file);
