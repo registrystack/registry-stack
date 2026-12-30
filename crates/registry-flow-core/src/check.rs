@@ -1493,21 +1493,22 @@ fn branches(p: &Process, step: &Step, state: &Fields) -> Checked<Branches> {
             return Err(fail());
         }
         if let Some(c) = condition {
-            let f = available(state, &c.field).ok_or_else(fail)?;
+            let (field, code) = c.code_case().ok_or_else(fail)?;
+            let f = available(state, field).ok_or_else(fail)?;
             if f.kind != Type::Code || f.optional {
                 return Err(fail());
             }
             if tested.is_none() {
-                tested = Some(&c.field);
+                tested = Some(field);
                 remaining.extend(f.codes.iter().cloned());
             }
-            let code = LocalId::new(&c.code).map_err(|_invalid_case_code| fail())?;
-            if tested != Some(&c.field) || !remaining.remove(&code) {
+            let code = LocalId::new(code).map_err(|_invalid_case_code| fail())?;
+            if tested != Some(field) || !remaining.remove(&code) {
                 return Err(fail());
             }
             exits.insert(
                 edge.clone(),
-                (c.field.clone(), UniqueList::new(vec![code]).unwrap()),
+                (field.to_owned(), UniqueList::new(vec![code]).unwrap()),
             );
         }
     }
@@ -1518,7 +1519,7 @@ fn branches(p: &Process, step: &Step, state: &Fields) -> Checked<Branches> {
         exits.insert(
             edge.clone(),
             (
-                tested.ok_or_else(fail)?.clone(),
+                tested.ok_or_else(fail)?.to_owned(),
                 UniqueList::new(remaining.into_iter().collect()).unwrap(),
             ),
         );
