@@ -153,6 +153,35 @@ impl Attempt {
         Ok(locked)
     }
 
+    // On restart, take the obligation only from the original guarded owner
+    // read. Release the transaction before any journal read or writer check.
+    pub(in crate::mutation::action) async fn recover_publication(
+        &self,
+        mut guarded: GuardedTransaction<'_>,
+        presented: &Match,
+        binding: &ResolvedIdempotencyBinding,
+        audit: &RegistryAudit,
+        posture: registry_platform_config::Posture,
+    ) -> Result<Option<recovery::Accepted>> {
+        let history = self.lock(&mut guarded, presented, binding).await?.history;
+        guarded
+            .rollback()
+            .await
+            .map_err(|_may_quote_database_detail| MutationError::Unavailable)?;
+        match history {
+            History::Terminal {
+                published: true, ..
+            } => Ok(None),
+            History::Terminal {
+                fact,
+                published: false,
+            } => recovery::accepted(self, fact, audit, posture)
+                .await
+                .map(Some),
+            _ => Err(MutationError::Unavailable),
+        }
+    }
+
     // After native settlement and before commit in that same transaction.
     // A duplicate or loser must resolve the original, never append again.
     pub(in crate::mutation::action) async fn record_stop(
@@ -343,14 +372,14 @@ impl<'db> Locked<'_, 'db> {
     // was accepted. Never perform an audit append under an owner lock.
     pub(in crate::mutation::action) async fn record_publication(
         self,
-        accepted: &AuditEntry,
+        accepted: &recovery::Accepted,
     ) -> Result<()> {
         let History::Terminal { fact, published } = &self.history else {
             return Err(MutationError::Unavailable);
         };
-        let marker = self.attempt.publication(fact, accepted)?;
+        let marker = accepted.marker(fact)?;
         if !published {
-            self.insert(&marker).await?;
+            self.insert(marker).await?;
         }
         Ok(())
     }

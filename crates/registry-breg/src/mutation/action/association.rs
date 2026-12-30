@@ -8,6 +8,7 @@ use super::*;
 use crate::idempotency::{sha256_reference, ResolvedIdempotencyBinding};
 use serde::{Deserialize, Serialize};
 
+pub(super) mod recovery;
 mod schema;
 pub(super) mod store;
 #[cfg(test)]
@@ -114,7 +115,7 @@ enum Event {
     },
 }
 
-#[derive(Clone)]
+#[derive(Clone, Eq, PartialEq)]
 struct Fact {
     key: String,
     binding: String,
