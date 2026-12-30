@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 use clap::{CommandFactory, Parser};
 use registry_mcp::{
+    check,
     cli::{Cli, Command, Format, GenerateCommand},
     config::RuntimeConfig,
     runtime,
@@ -85,8 +86,7 @@ async fn main() -> ExitCode {
         command: GenerateCommand::IdentityFacts { output, issuer },
     } = &cli.command
     {
-        let Some(absolute) = registry_breg_mcp::check::absolute_runtime_path(&runtime_config)
-        else {
+        let Some(absolute) = check::absolute_runtime_path(&runtime_config) else {
             eprintln!("the configuration path cannot be resolved");
             return ExitCode::from(3);
         };
@@ -113,34 +113,29 @@ async fn main() -> ExitCode {
 
     if let Command::Check(arguments) = cli.command {
         let given = &runtime_config;
-        let (report, unavailable, settings) =
-            match registry_breg_mcp::check::absolute_runtime_path(given) {
-                Some(path) => {
-                    let (mut report, unavailable, settings) =
-                        RuntimeConfig::check_with_settings(&path, arguments.environment, declared);
-                    registry_breg_mcp::check::restore_diagnostic_path(
-                        report.diagnostics_mut(),
-                        &path,
-                        given,
-                    );
-                    (report, unavailable, settings)
-                }
-                None => {
-                    use registry_platform_yaml::{Diagnostic, Report, Source};
-                    let mut diagnostic = Diagnostic::error(
-                        "platform.runtime-config.unavailable",
-                        "",
-                        "the runtime file path could not be made absolute",
-                        "Name the runtime file by an absolute path, then run the check again.",
-                    );
-                    diagnostic.source = Some(Source {
-                        file: given.display().to_string(),
-                        line: None,
-                        column: None,
-                    });
-                    (Report::new(vec![diagnostic]), true, Vec::new())
-                }
-            };
+        let (report, unavailable, settings) = match check::absolute_runtime_path(given) {
+            Some(path) => {
+                let (mut report, unavailable, settings) =
+                    RuntimeConfig::check_with_settings(&path, arguments.environment, declared);
+                check::restore_diagnostic_path(report.diagnostics_mut(), &path, given);
+                (report, unavailable, settings)
+            }
+            None => {
+                use registry_platform_yaml::{Diagnostic, Report, Source};
+                let mut diagnostic = Diagnostic::error(
+                    "platform.runtime-config.unavailable",
+                    "",
+                    "the runtime file path could not be made absolute",
+                    "Name the runtime file by an absolute path, then run the check again.",
+                );
+                diagnostic.source = Some(Source {
+                    file: given.display().to_string(),
+                    line: None,
+                    column: None,
+                });
+                (Report::new(vec![diagnostic]), true, Vec::new())
+            }
+        };
         // Each explicit production setting the file states, as every check
         // reports it: a fact for review, not a diagnostic.
         let file = given.display().to_string();

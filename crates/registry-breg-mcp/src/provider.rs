@@ -323,25 +323,49 @@ fn provider_failure(error: ToolError) -> ProviderFailure {
 mod tests {
     #[test]
     fn provider_options_use_the_loaded_runtime_posture() {
-        use registry_platform_config::{DeclaredPosture, Posture, PostureSource};
+        use registry_platform_config::{
+            DeclaredPosture, Posture, PostureSource, RuntimeConfigLoader, RuntimeEnvelope,
+        };
         use registry_platform_httputil::PeerPolicy;
 
-        let (_directory, path) = crate::config::tests::written(&crate::config::tests::document());
+        // Only the loader makes a development witness, so the test reads the
+        // smallest file it accepts.
+        #[derive(serde::Deserialize)]
+        #[serde(rename_all = "camelCase", deny_unknown_fields)]
+        #[allow(dead_code)]
+        struct Envelope {
+            api_version: String,
+            kind: String,
+        }
+
+        let directory = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
+        let path = directory.path().join("runtime.yaml");
+        std::fs::write(&path, "apiVersion: test/v1\nkind: Test\n").unwrap();
+        let (registry, _) = crate::config::tests::outbound_sections(
+            "https://registry.example.test/",
+            "https://login.example.test/token",
+        );
         for (posture, policy) in [
             (Posture::Production, PeerPolicy::RefuseDevelopmentPeer),
             (Posture::Development, PeerPolicy::AcceptDevelopmentPeer),
         ] {
-            let loaded = crate::config::RuntimeConfig::load_with_posture(
-                &path,
-                DeclaredPosture {
-                    posture,
-                    source: PostureSource::Flag,
-                },
-            )
-            .unwrap();
+            let envelope = RuntimeEnvelope {
+                api_version: "test/v1",
+                kind: "Test",
+            };
+            let declared = DeclaredPosture {
+                posture,
+                source: PostureSource::Flag,
+            };
+            let loaded = RuntimeConfigLoader::new(envelope, declared)
+                .check_offline::<Envelope>(&path, true, |_| {
+                    registry_platform_config::DEFAULT_STAND_IN
+                })
+                .loaded
+                .expect("the envelope loads");
             let options = super::BRegProviderOptions::from_product_config(
-                &loaded.config.registry,
-                &loaded.config.service,
+                &registry,
+                &crate::config::tests::service(),
                 loaded.development.as_ref(),
             )
             .unwrap();

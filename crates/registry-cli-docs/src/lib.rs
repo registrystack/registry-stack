@@ -34,7 +34,6 @@ pub fn catalog() -> Catalog {
         command_reference(registry_manifest_cli::command(), None, None),
         rstack_reference(),
         command_reference(registry_breg::command(), None, None),
-        mcp_reference(registry_breg_mcp::command()),
         command_reference(registry_breg_review::command(), None, None),
         breg_reference(),
         command_reference(registry_document_generation::command(), None, None),
@@ -48,9 +47,9 @@ pub fn catalog() -> Catalog {
     }
 }
 
-/// The two gateways require the runtime file at their entrypoint. Clap
-/// requires a global argument to be optional in its parser so it can take
-/// the value from a nested command.
+/// The gateway requires the runtime file at its entrypoint. Clap requires a
+/// global argument to be optional in its parser so it can take the value from
+/// a nested command.
 fn mcp_reference(command: clap::Command) -> CommandReference {
     let mut reference = command_reference(command, None, None);
     require_gateway_config(&mut reference);
@@ -201,7 +200,6 @@ mod tests {
                 "booking",
                 "bookingctl",
                 "breg",
-                "breg-mcp",
                 "breg-review",
                 "bregctl",
                 "casework",
@@ -250,27 +248,25 @@ mod tests {
     #[test]
     fn identity_facts_reference_matches_the_gateway_config_and_offer_issuer_requirements() {
         let catalog = catalog();
-        for binary in ["breg-mcp", "registry-mcp"] {
-            for suffix in [
-                "",
-                " check",
-                " generate",
-                " generate identity-facts",
-                " serve",
-            ] {
-                let invocation = format!("{binary}{suffix}");
-                let command = find_command(&catalog.binaries, &invocation);
-                assert!(
-                    command.usage.contains("--runtime-config <FILE>"),
-                    "{invocation}"
-                );
-                assert!(
-                    command.options.iter().any(|option| {
-                        option.display == "--runtime-config <FILE>" && option.always_required
-                    }),
-                    "{invocation}"
-                );
-            }
+        for suffix in [
+            "",
+            " check",
+            " generate",
+            " generate identity-facts",
+            " serve",
+        ] {
+            let invocation = format!("registry-mcp{suffix}");
+            let command = find_command(&catalog.binaries, &invocation);
+            assert!(
+                command.usage.contains("--runtime-config <FILE>"),
+                "{invocation}"
+            );
+            assert!(
+                command.options.iter().any(|option| {
+                    option.display == "--runtime-config <FILE>" && option.always_required
+                }),
+                "{invocation}"
+            );
         }
         let command = find_command(
             &catalog.binaries,

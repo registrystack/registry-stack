@@ -1,13 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! A citizen-facing MCP gateway beside the Base Registry Engine.
+//! The Base Registry Engine binding of the MCP gateway: the citizen's tools,
+//! the per-call delegation, and the settings one binding declares. The
+//! `registry-mcp` program serves it.
 
 #[cfg(not(unix))]
 compile_error!("registry-breg-mcp requires a Unix target for owner-only secret file guarantees");
 
-pub mod check;
-#[doc(hidden)]
-pub mod cli;
 mod client;
 pub mod config;
 mod contract;
@@ -19,10 +18,6 @@ mod idempotency;
 mod mock_registry;
 mod problems;
 mod provider;
-pub mod runtime;
-#[cfg(feature = "schema")]
-pub mod schema;
 mod tools;
 
-pub use cli::command;
 pub use provider::{breg_binding, BRegBindingError, BREG_TOOL_NAMES};
