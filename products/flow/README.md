@@ -250,7 +250,11 @@ flow-host --posture development --installation "$current/installation.yaml" \
 
 Check the ledger, active predecessor, package digest, binding revision,
 `priorBindingRevisions` and retention periods. Resolve `inventory.incompatible`
-before activation. Check each [proposed hold](replay.md#review-and-recover-held-runs)
+before activation. `openRunVersions` names the versions that you left out and
+their runs, and `apply` answers `flow.deployment.open-runs` until you give all
+of them. A new version that removes or changes the operation of a waiting step,
+its purpose, recipient or grant cannot carry that run. Finish or cancel the run
+on the active version first. Check each [proposed hold](replay.md#review-and-recover-held-runs)
 in `inventory.blocked`. Old exports cannot restore a revoked grant. If a
 binding is unavailable, recover the exact authorized configuration and
 obtain a new plan. Get independent approval of the plan digest before

@@ -83,6 +83,7 @@ fn failed_attempt(error: Error) -> Observation {
         | Error::PageRequired
         | Error::Missing
         | Error::Conflict
-        | Error::Incompatible => Observation::Invalid,
+        | Error::Incompatible
+        | Error::OpenRuns => Observation::Invalid,
     }
 }

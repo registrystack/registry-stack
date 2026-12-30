@@ -11,7 +11,8 @@ state. Use invented inputs and a private output directory.
 
 Review `inventory.open`, `inventory.incompatible` and `inventory.blocked`
 alongside the package and binding digests. A missing prior for an unresolved
-operation, withdrawal or late delivery lookup prevents activation. Supply
+operation, withdrawal or late delivery lookup prevents activation. The plan
+names the version that is missing under `openRunVersions`. Supply
 the original authorized runtime with `--prior` or settle the work on the
 existing deployment. The runtime cannot borrow a grant from an older role.
 

@@ -84,7 +84,7 @@ def handoff(old, new, first):
     omitted = host.cli("plan")
     assert omitted["inventory"] == dict(inventory, incompatible=inventory["open"])
     assert omitted["openRunConflict"] == "prior-installation-mismatch"
-    upgrade.refuse(host, "apply", "flow.request.conflict", *APPROVE, omitted["planDigest"])
+    upgrade.refuse(host, "apply", "flow.deployment.open-runs", *APPROVE, omitted["planDigest"])
     options = ["--prior", old.root / "runtime.yaml"]
 
     def paired(prior):

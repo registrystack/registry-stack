@@ -125,7 +125,11 @@ def refuse(host, operation, code, *options):
     assert result.returncode == 1 and not result.stdout
     # A refused host must not announce a successful startup before its error.
     assert len(result.stderr.splitlines()) == 1, (operation, "expected one refusal record")
-    assert json.loads(result.stderr) == {"code": code}
+    error = json.loads(result.stderr)
+    assert error.pop("code") == code
+    if code == "flow.deployment.open-runs":
+        assert "--prior" in error.pop("suggestedAction")
+    assert not error
     print("Without prior", operation, code, flush=True)
 
 
@@ -147,7 +151,7 @@ def upgrade(old, new, prior, original, activation, admission):
     omitted = migrate(1)
     assert migrate(2) == omitted
     approve = ["--operator", "supervisor", "--approved-plan"]
-    refuse(new, "apply", "flow.request.conflict", *approve, omitted["planDigest"])
+    refuse(new, "apply", "flow.deployment.open-runs", *approve, omitted["planDigest"])
     plan = new.cli("plan", "--prior", prior)
     assert plan["inventory"] == before
     assert plan["priorBindingRevisions"] == [original["bindingRevision"]]

@@ -138,7 +138,7 @@ async fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         Err(error) => {
-            let mut problem = serde_json::json!({"code":error.to_string()});
+            let mut problem = error.report();
             if let Some(diagnostic) = diagnostic {
                 problem["diagnostic"] = serde_json::json!(diagnostic);
             }

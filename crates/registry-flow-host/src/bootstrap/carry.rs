@@ -565,9 +565,13 @@ async fn open_runs_require_the_original_installation() {
     assert_eq!(blocked["inventory"]["open"], json!([run]));
     assert_eq!(blocked["inventory"]["incompatible"], json!([run]));
     assert_eq!(blocked["openRunConflict"], "prior-installation-mismatch");
+    let first = api.flow.package();
+    let needed = json!([{"version":"1","packageDigest":first.package_digest,
+        "bindingRevision":first.binding_revision().unwrap(),"runs":[run]}]);
+    assert_eq!(blocked["openRunVersions"], needed);
     assert!(matches!(
         host(&added, apply(&blocked, &[])).await,
-        Err(Error::Conflict)
+        Err(Error::OpenRuns)
     ));
     assert!(matches!(
         host(&added, plan(prior)).await,
@@ -583,7 +587,7 @@ async fn open_runs_require_the_original_installation() {
         assert_eq!(report["inventory"]["incompatible"], json!([run]));
         assert!(matches!(
             host(&changed, apply(&report, prior)).await,
-            Err(Error::Conflict)
+            Err(Error::OpenRuns)
         ));
     }
 
@@ -592,13 +596,14 @@ async fn open_runs_require_the_original_installation() {
     assert_eq!(missing["inventory"]["incompatible"], json!([run]));
     let compatible = host(&same, plan(prior)).await.unwrap();
     assert_eq!(compatible["inventory"]["incompatible"], json!([]));
+    assert!(compatible.get("openRunVersions").is_none());
     assert_eq!(
         compatible["priorBindingRevisions"],
         json!([api.flow.package().binding_revision().unwrap()])
     );
     assert!(matches!(
         host(&same, apply(&compatible, &[])).await,
-        Err(Error::Conflict)
+        Err(Error::OpenRuns)
     ));
     // A grant removed from the candidate's service cannot be borrowed from v1.
     let service = root.join("restricted.yaml");
@@ -630,6 +635,16 @@ async fn open_runs_require_the_original_installation() {
             .await,
         Err(Error::Incompatible)
     ));
+    // The version that runs now does not stand in for the one before it.
+    let third = deployment(root, "4", false);
+    let last = host(&third, plan(std::slice::from_ref(&same.0)))
+        .await
+        .unwrap();
+    assert_eq!(last["inventory"]["incompatible"], json!([run]));
+    assert_eq!(last["openRunVersions"], needed);
+    let every = [same.0.clone(), original.0.clone()];
+    let complete = host(&third, plan(&every)).await.unwrap();
+    assert_eq!(complete["inventory"]["incompatible"], json!([]));
     assert_eq!(
         host(&added, plan(&[])).await.unwrap()["inventory"]["incompatible"],
         json!([run])
@@ -691,7 +706,7 @@ async fn check_prior_reconstruction(field: &str, value: &str) {
         .contains("--prior"));
     assert!(matches!(
         host(&changed, apply(&report, inputs)).await,
-        Err(Error::Conflict)
+        Err(Error::OpenRuns)
     ));
     assert_eq!(
         json!(db.inspect().await.unwrap().active),

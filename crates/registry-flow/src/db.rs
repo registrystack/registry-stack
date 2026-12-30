@@ -561,6 +561,33 @@ impl Database {
         })
     }
 
+    /// The deployment that each of these runs began with, oldest first.
+    pub(crate) async fn versions_of(&self, runs: &[Uuid]) -> Result<Vec<RunVersion>> {
+        let rows = self
+            .client()
+            .await?
+            .query(
+                "SELECT p.version,a.package_digest,p.binding_revision,
+                    array_agg(r.run_id ORDER BY r.run_id) AS runs
+                 FROM flow_runs r JOIN flow_packages p USING(activation_id)
+                 JOIN flow_activations a USING(activation_id)
+                 WHERE r.run_id=ANY($1)
+                 GROUP BY a.apply_order,p.version,a.package_digest,p.binding_revision
+                 ORDER BY a.apply_order",
+                &[&runs],
+            )
+            .await?;
+        Ok(rows
+            .iter()
+            .map(|row| RunVersion {
+                version: row.get("version"),
+                package_digest: row.get("package_digest"),
+                binding_revision: row.get("binding_revision"),
+                runs: row.get("runs"),
+            })
+            .collect())
+    }
+
     /// Refuse a stale plan, wrong database, changed role, or incompatible
     /// history before admitting any runs under a new activation.
     pub async fn activate(
@@ -793,6 +820,16 @@ impl Database {
         }
         Ok(a.activation_id)
     }
+}
+
+/// An earlier deployment and the runs that still need it.
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct RunVersion {
+    version: String,
+    package_digest: String,
+    binding_revision: String,
+    runs: Vec<Uuid>,
 }
 
 #[derive(serde::Serialize)]

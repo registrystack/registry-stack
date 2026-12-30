@@ -403,9 +403,8 @@ impl Runtime {
         }
         if !inventory.incompatible.is_empty() {
             value["openRunConflict"] = json!("prior-installation-mismatch");
-            value["openRunRecovery"] = json!(
-                "Use the original runtimes and bindings with --prior for plan, apply and serve, or finish open runs and reconcile cancelled deliveries on the active version before retrying."
-            );
+            value["openRunVersions"] = json!(db.versions_of(&inventory.incompatible).await?);
+            value["openRunRecovery"] = json!(model::OPEN_RUNS_REMEDY);
         }
         if !inventory.blocked.is_empty() {
             value["blockedRunRecovery"] = json!(
@@ -462,7 +461,10 @@ impl Runtime {
 
     pub async fn apply(&self, db: &Database, approved: &str, operator: &str) -> Result<Value> {
         let (inventory, report) = self.activation_plan(db).await?;
-        if report["planDigest"] != approved || !inventory.incompatible.is_empty() {
+        if !inventory.incompatible.is_empty() {
+            return Err(Error::OpenRuns);
+        }
+        if report["planDigest"] != approved {
             return Err(Error::Conflict);
         }
         // Plan against the serving role's inventory. Only the owner may

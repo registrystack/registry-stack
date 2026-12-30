@@ -4,7 +4,6 @@ use registry_flow::{
     cli::{run_with_provider, Check, Cli, Operation},
     runtime::{Providers, RuntimeConfig, ENVELOPE},
 };
-use serde_json::json;
 use std::process::ExitCode;
 
 #[cfg(test)]
@@ -55,7 +54,7 @@ async fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         Err(e) => {
-            eprintln!("{}", json!({"code":e.to_string()}));
+            eprintln!("{}", e.report());
             ExitCode::FAILURE
         }
     }

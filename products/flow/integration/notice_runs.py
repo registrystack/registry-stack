@@ -90,7 +90,7 @@ def refuse_relocation(host, config, replacement, activation):
                             env=host.env, capture_output=True, timeout=60, check=False)
     assert denied.returncode == 1 and not denied.stdout
     error = json.loads(denied.stderr)
-    assert error == {"code": "flow.request.conflict"}
+    assert error["code"] == "flow.deployment.open-runs"
     assert host.cli("plan")["planDigest"] == before["planDigest"]
     print("Rejected changed-library-endpoint", error["code"], flush=True)
     return run

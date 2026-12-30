@@ -49,6 +49,10 @@
   `conflict`. Nothing is sent to the
   register. The run stopped for an operator before. Without the path it still
   stops with `duplicate-business-key`.
+- `apply` answers `flow.deployment.open-runs` when open runs need a version that
+  was not given with `--prior`. It answered `flow.request.conflict` before. The
+  plan lists these versions under `openRunVersions`, each with its package
+  digest, its binding revision and its runs.
 - `flow check` warns when a register action can be refused or meet a conflict and
   the process has no path for that, because a person then has to end the run.
   The warning names the step and its position in the file. It also warns when

@@ -6,7 +6,7 @@ use registry_platform_dispatch::{
     idempotency_key, AttemptTimeoutBound, JobPolicy, RetrySchedule, UncertainOutcome,
 };
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::{collections::BTreeMap, time::Duration};
 use uuid::Uuid;
 
@@ -33,6 +33,9 @@ pub enum Error {
     Conflict,
     #[error("flow.deployment.incompatible")]
     Incompatible,
+    /// An installation left out a version that open runs still need.
+    #[error("flow.deployment.open-runs")]
+    OpenRuns,
     #[error("flow.runtime.unavailable")]
     Unavailable,
 }
@@ -42,6 +45,15 @@ pub type Result<T> = std::result::Result<T, Error>;
 // Keep database, file and audit details out of both HTTP problems and
 // durable activity results. An unconfirmed audit write blocks the action.
 impl Error {
+    /// What the operator commands print for a refusal.
+    pub fn report(&self) -> Value {
+        let mut report = json!({"code":self.to_string()});
+        if *self == Self::OpenRuns {
+            report["suggestedAction"] = json!(OPEN_RUNS_REMEDY);
+        }
+        report
+    }
+
     pub(crate) fn io_unavailable(_may_include_private_path: std::io::Error) -> Self {
         Self::Unavailable
     }
@@ -78,6 +90,7 @@ pub const COMMAND_REASONS: [&str; 4] =
     ["requested", "incident", "receiver-recovered", "superseded"];
 pub(crate) const REASON_REMEDY: &str =
     "Set reasonCode to requested, incident, receiver-recovered or superseded.";
+pub(crate) const OPEN_RUNS_REMEDY: &str = "Read openRunVersions in the plan. Either give each of these versions with --prior, and its installation with --prior-installation, on plan, apply and serve. Or end their runs on the active version first: finish or cancel them, and reconcile cancelled deliveries. Only the second way works if the new version removes or changes the operation of a waiting step, its purpose, recipient or grant.";
 pub(crate) const LOOKUP_REMEDY: &str =
     r#"Add "page": {} to the request to list runs. Open a run for its result."#;
 
