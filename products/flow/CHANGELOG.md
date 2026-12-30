@@ -11,6 +11,17 @@
   `flow check` refuse any other code. The host refused such a contract before,
   at installation. Remove the code and its route, then export the contract
   again and have it approved.
+- BREAKING: `flow export` refuses a plain register read that declares more
+  than one status code. The host reports one code for a read by ID and for a
+  list, and refused such a contract at installation. Keep one code, or export
+  a search for one record, and have the contract approved again.
+- A process can find one record by the value of its fields. Select the fields
+  under `inputs` of a `read-record` mapping. The step ends in `one`, `none` or
+  `several`, and only `one` gives the record's ID, revision and fields. A
+  later step can change the found record. The operator selects `lookup` in the
+  installation. The access profile needs `list` and the compared fields under
+  `filterableFields`, and `get` when a later step changes the record. Text is
+  compared exactly.
 - A process can give a refused register action its own path. Add `refused` or
   `conflict` to the status codes, use by-key settlement and give every other
   output `on: [committed]`. The host reports a refusal only after the register
@@ -30,7 +41,7 @@
   more goes out than before. `flow review` names the fields that each returned
   result rests on.
 - The status of a run carries `proposed` beside `output`: the names of the
-  returned fields that rest on a value nobody confirmed. Migration 12 adds the
+  returned fields that rest on a value nobody confirmed. Migration 13 adds the
   column that keeps them. Run `registry-flow migrate` before you start this
   version.
 - A register action can change a record that an earlier register action of the

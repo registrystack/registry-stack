@@ -219,7 +219,13 @@ pub struct Operation {
     pub recovery: Recovery,
 }
 
-/// A result that an immediate register action cannot give. `at` is a pointer
+/// The three results of a search for one record.
+pub const SEARCH_RESULTS: [&str; 3] = ["one", "none", "several"];
+/// The outputs that identify the found record in an exported search.
+pub const FOUND_RECORD: &str = "recordId";
+pub const FOUND_REVISION: &str = "revision";
+
+/// A result that a register step cannot give. `at` is a pointer
 /// inside the operation.
 pub struct ResultIssue {
     pub at: String,
@@ -228,6 +234,51 @@ pub struct ResultIssue {
 }
 
 impl Operation {
+    /// A register read with conditions on the fields of the record. It expects
+    /// one record. A read by ID and a list pin no owner field for their inputs.
+    pub fn finds_one(&self) -> bool {
+        self.activity == Activity::ReadRecord
+            && self.native.as_ref().is_some_and(|n| !n.inputs.is_empty())
+    }
+
+    /// The fields of the record exist only when the register found exactly
+    /// one. Export, the checker and the host all apply this rule.
+    pub fn search_issue(&self) -> Option<ResultIssue> {
+        let codes = self
+            .outputs
+            .get("status")
+            .filter(|f| f.kind == Type::Code)
+            .map_or(&[][..], |f| &f.codes[..]);
+        if codes.len() != SEARCH_RESULTS.len()
+            || SEARCH_RESULTS
+                .iter()
+                .any(|result| codes.iter().all(|code| code.as_str() != *result))
+        {
+            return Some(ResultIssue {
+                at: "/outputs/status/codes".into(),
+                message: "The results of a search for one record are one, none and several.",
+                fix: "Declare these three codes.",
+            });
+        }
+        if let Some((name, _)) = self.outputs.iter().find(|(name, f)| {
+            *name != "status" && !(f.on.len() == 1 && f.on[0].as_str() == SEARCH_RESULTS[0])
+        }) {
+            return Some(ResultIssue {
+                at: format!("/outputs/{name}/on"),
+                message: "Without exactly one record there is no such result.",
+                fix: "Give this output only on one.",
+            });
+        }
+        self.inputs
+            .iter()
+            .find(|(_, f)| f.optional || !f.kind.comparable())
+            .map(|(name, _)| ResultIssue {
+                at: format!("/inputs/{name}"),
+                message: "A search compares required texts, codes, yes or no values, whole numbers, references and dates.",
+                fix: "Use a field of one of these types as the condition.",
+            })
+    }
+
     /// The register answers an immediate action with a commit receipt or a
     /// refusal, so no other code can ever reach the process. A refusal is a
     /// result only when settlement by key can confirm that nothing was saved.
@@ -373,6 +424,21 @@ pub enum Type {
     Instant,
     Reference,
     Collection,
+}
+
+impl Type {
+    /// A register can compare a value of this type for equality.
+    pub fn comparable(self) -> bool {
+        matches!(
+            self,
+            Self::String
+                | Self::Code
+                | Self::Boolean
+                | Self::Integer
+                | Self::Reference
+                | Self::Date
+        )
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

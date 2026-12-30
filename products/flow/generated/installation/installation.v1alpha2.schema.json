@@ -2100,6 +2100,11 @@
           "required": [
             "proposal"
           ]
+        },
+        {
+          "required": [
+            "lookup"
+          ]
         }
       ],
       "properties": {
@@ -2108,6 +2113,9 @@
         },
         "collection": {
           "$ref": "#/$defs/RegisterCollection"
+        },
+        "lookup": {
+          "$ref": "#/$defs/RegisterLookup"
         },
         "proposal": {
           "$ref": "#/$defs/RegisterProposal"
@@ -2217,6 +2225,74 @@
         "claimField",
         "subjectField",
         "firstSubmittedAt"
+      ],
+      "type": "object"
+    },
+    "RegisterLookup": {
+      "additionalProperties": false,
+      "description": "Find one record by the value of its fields. The results are one, none and\nseveral. Only one gives the fields of the record.",
+      "properties": {
+        "dataset": {
+          "$ref": "#/$defs/LocalId"
+        },
+        "equals": {
+          "additionalProperties": false,
+          "description": "Public register field to Flow input. The record must match them all.",
+          "patternProperties": {
+            "^[^\\u0000-\\u001F\\u007F-\\u009F]+$": {
+              "$ref": "#/$defs/ExternalId"
+            }
+          },
+          "propertyNames": {
+            "$ref": "#/$defs/ExternalId"
+          },
+          "type": "object"
+        },
+        "fields": {
+          "additionalProperties": false,
+          "description": "Flow output to public register field. No wildcard or implicit fields.",
+          "patternProperties": {
+            "^[^\\u0000-\\u001F\\u007F-\\u009F]+$": {
+              "$ref": "#/$defs/ExternalId"
+            }
+          },
+          "propertyNames": {
+            "$ref": "#/$defs/ExternalId"
+          },
+          "type": "object"
+        },
+        "identity": {
+          "$ref": "#/$defs/ExternalId",
+          "description": "Output holding the UUID of the found record."
+        },
+        "proposed": {
+          "default": [],
+          "description": "Only these fields carry proposed data. Omit for confirmed data only.",
+          "items": {
+            "$ref": "#/$defs/ExternalId"
+          },
+          "type": "array",
+          "uniqueItems": true
+        },
+        "recordType": {
+          "$ref": "#/$defs/LocalId"
+        },
+        "route": {
+          "$ref": "#/$defs/LocalId"
+        },
+        "version": {
+          "$ref": "#/$defs/ExternalId",
+          "description": "Output holding the revision of the found record."
+        }
+      },
+      "required": [
+        "recordType",
+        "route",
+        "dataset",
+        "equals",
+        "identity",
+        "version",
+        "fields"
       ],
       "type": "object"
     },

@@ -215,6 +215,53 @@ An immediate action reports `committed`. It can also report `refused` and
 [Run a register action](activities.md#run-a-register-action) explains when
 the host reports them.
 
+### Find one record by a field
+
+A process often knows a record by its number, not by its ID. Select the
+fields that identify it under `inputs` of a `read-record` mapping, and the
+fields that the process needs under `outputs`:
+
+```json
+{
+  "contract": {
+    "activity": "read-record",
+    "recipient": "holdings",
+    "purpose": "intake",
+    "settings": {"projection": "by-number"},
+    "inputs": {},
+    "origins": {},
+    "outputs": {},
+    "recovery": {
+      "method": "read",
+      "protection": "none",
+      "maximumAttempts": 3,
+      "retryDelaySeconds": 5,
+      "windowSeconds": 3600,
+      "evidenceSeconds": 86400
+    }
+  },
+  "recordType": "licence",
+  "inputs": {"number": "registrationNumber"},
+  "outputs": {"holder": "holderName"}
+}
+```
+
+Leave the contract's own `inputs` and `outputs` empty. The exporter writes
+the types and adds three outputs. `status` is `one`, `none` or `several`.
+`recordId` and `revision` identify the record. Those two and every selected
+field exist only on `one`, so `flow check` asks for a path for each result
+and refuses the use of a field on another path. You cannot give a selected
+output one of these three names.
+
+A condition is an equality. With more than one condition, the record must
+match them all. Search by a text, a code, a yes or no value, a whole number,
+a reference or a date. The value can come from a form.
+[Find one record](activities.md#find-one-record) explains what each result
+means and what the register has to grant.
+
+A read by ID and a list have one result. The export refuses a longer list
+of status codes for them.
+
 ### Export the steps of a proposal
 
 A register action can work through a proposal: the process starts it,

@@ -53,6 +53,7 @@ fields and one of the following selections.
 | Batch | Named ID inputs. Return the complete ordered set. | Every requested ID must resolve exactly once in the authorized dataset. |
 | Relationship | A source ID and the installed relationship. Return its projected rows. | The source, path and destination must match the installed metadata. |
 | Query | Mapped equality operands and a fixed snapshot choice. Return the declared rows. | Keep one cursor chain and enforce the page, row and byte bounds. A retained snapshot must keep its identity. |
+| Search | Mapped equality operands. Return `one`, `none` or `several`, and the identity, the revision and the declared fields only on `one`. | Ask for at most two rows. Compare only fields that the register lets this service filter. |
 | Proposal | A Proposal ID, a retained submission version or the specified target. | Pin the action and its definition. Keep the submitted values separate from the target Record. |
 
 The success code and fields come from the selected contract. A concealed
@@ -67,6 +68,48 @@ labels and retained Proposal status. In [the Proposal enquiry](examples/proposal
 the signed submission, verified party and exact target select one question.
 Another submission has independent work. The enquiry grants no permission
 to apply a Proposal.
+
+### Find one record
+
+A search looks for the one record whose fields have the given values. Its
+contract comes from [the export](owner-exports.md#find-one-record-by-a-field).
+Give each result its own path:
+
+- `one`: exactly one record matches. Its fields are confirmed by the
+  register, as in a read by ID. A later register action can change this
+  record, and an office can receive it.
+- `none`: no record that this service may read matches. The register can
+  hold one that it hides from this service. It does not say so, and neither
+  does Flow. Do not tell a person that no such record exists.
+- `several`: more than one record matches. The run keeps nothing of them.
+  Ask for another value or send the case to an office.
+
+A person can type any number. The register confirms the record that it
+found. It does not confirm that the number belongs to the person who gave
+it. Compare another fact, or let an office decide, before you show or change
+anything for that person.
+
+The register compares text exactly. Capitals, spaces and accents count, so
+`b-12` does not find `B-12`, and `B-12` with a space at the end does not
+either. Flow changes nothing in the value. Say in the form how to write the
+number. A text that the register cannot look for finds nothing: one with a
+control character, one of more than 1024 bytes, or one shorter than the
+register's minimum for a search. A value that is not a record ID finds
+nothing in a reference field.
+
+The answer holds for one moment. A repeat of the step after a stop returns
+the kept answer. While the register is away, the step asks again within its
+limits, as every read does. An action that changes the found record is
+refused when the record has changed since the search.
+
+The operator selects `lookup` in the installation and names the record type,
+the route, the dataset, the compared fields, the outputs for the ID and the
+revision, and the returned fields. The access profile needs `list` on the
+record type, the compared fields under `filterableFields` by their field ID,
+the returned fields as readable fields, and pages of at least two records.
+If a later step changes the found record, the profile also needs `get`,
+because the action reads the record again by its ID. `flow export` notes
+this need. The host names the grants when the register refuses them.
 
 ### Wait for a reviewed change
 

@@ -611,16 +611,19 @@ fn schema_for(envelope: cfg::RuntimeEnvelope) -> serde_json::Result<Vec<u8>> {
         doc["properties"][key]["propertyNames"] = json!({"$ref":"#/$defs/LocalId"});
     }
     for (definition, selectors) in [
-        ("Variant", ["register", "human", "delivery", "notification"]),
+        (
+            "Variant",
+            &["register", "human", "delivery", "notification"][..],
+        ),
         (
             "RegisterConfig",
-            ["read", "action", "collection", "proposal"],
+            &["read", "action", "collection", "proposal", "lookup"],
         ),
     ] {
         // The loader permits omitted selectors but refuses explicit nulls.
         // Keep the component reference and any description on each property.
         let schema = &mut doc["$defs"][definition];
-        for name in selectors {
+        for &name in selectors {
             let property = schema["properties"][name]
                 .as_object_mut()
                 .expect("selector");
@@ -633,7 +636,10 @@ fn schema_for(envelope: cfg::RuntimeEnvelope) -> serde_json::Result<Vec<u8>> {
                 .expect("component reference");
             property.insert("$ref".into(), reference.clone());
         }
-        schema["oneOf"] = json!(selectors.map(|name| json!({"required":[name]})));
+        schema["oneOf"] = selectors
+            .iter()
+            .map(|name| json!({"required":[name]}))
+            .collect();
     }
     doc["$defs"]["Grant"]["properties"]["tokenRef"] = json!({"$ref":"#/$defs/SecretReference"});
     doc["$defs"]["Provider"]["properties"]["operations"]["minProperties"] = json!(1);
@@ -752,6 +758,7 @@ fn component_schemas(defs: &mut serde_json::Value) {
         "HumanConfig",
         "EvidenceRead",
         "RegisterRead",
+        "RegisterLookup",
         "RegisterAction",
         "RegisterApproval",
         "RegisterCollection",

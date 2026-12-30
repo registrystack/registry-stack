@@ -18,6 +18,7 @@ pub struct Config {
     pub(crate) action: Option<Action>,
     pub(crate) collection: Option<Collection>,
     pub(super) proposal: Option<Proposal>,
+    pub(crate) lookup: Option<Lookup>,
 }
 
 impl Config {
@@ -26,7 +27,59 @@ impl Config {
             + usize::from(self.action.is_some())
             + usize::from(self.collection.is_some())
             + usize::from(self.proposal.is_some())
+            + usize::from(self.lookup.is_some())
             == 1
+    }
+
+    /// Name the grants that a refused step needs. The register does not say
+    /// which one is missing, so this lists them all.
+    pub(crate) fn preflight_problem(
+        &self,
+        operation: &str,
+        error: &Error,
+    ) -> Option<registry_platform_yaml::Diagnostic> {
+        if !matches!(error, Error::Denied | Error::Invalid) {
+            return None;
+        }
+        let (alias, name) = operation.split_once('.')?;
+        let list = |names: Vec<&str>| names.join(", ");
+        let (message, fix) = if let Some(lookup) = &self.lookup {
+            (
+                "The register does not let this access profile search for one record as the contract asks.",
+                format!(
+                    "Give the profile list on {} with {} under filterableFields and {} readable, and allow two records on a page. These are the public field names. A profile names a field by its id.",
+                    lookup.record_type,
+                    list(lookup.equals.keys().map(ExternalId::as_str).collect()),
+                    list(lookup.fields.values().map(ExternalId::as_str).collect()),
+                ),
+            )
+        } else {
+            let action = self.action.as_ref().filter(|a| !a.targets.is_empty())?;
+            let reads = action
+                .targets
+                .values()
+                .map(|target| {
+                    format!(
+                        "get on {} with the field {} readable",
+                        target.record_type, target.field
+                    )
+                })
+                .collect::<Vec<_>>();
+            (
+                "The register refused the action or the read by ID that precedes it.",
+                format!(
+                    "The action reads the record again before the change. Give the access profile of the step that reads or finds the record {}. When an earlier action created the record, the profile of this step needs it. Give the profile of this step the action {}.",
+                    reads.join(" and "),
+                    action.name,
+                ),
+            )
+        };
+        Some(registry_platform_yaml::Diagnostic::error(
+            "flow.register.access-refused",
+            format!("/providers/{alias}/operations/{name}"),
+            message,
+            fix,
+        ))
     }
 }
 
@@ -37,7 +90,7 @@ impl<'de> Deserialize<'de> for Config {
             return Err(serde::de::Error::custom(
                 registry_platform_yaml::Invalid::expected(
                     "exactly one register operation",
-                    "Choose one of read, action, collection or proposal.",
+                    "Choose one of read, action, collection, proposal or lookup.",
                 ),
             ));
         }
@@ -76,6 +129,34 @@ pub(crate) struct Read {
     pub proposed: UniqueList<ExternalId>,
     /// Omit for a plain record read with no trusted human filing.
     pub filing: Option<Filing>,
+}
+
+/// Find one record by the value of its fields. The results are one, none and
+/// several. Only one gives the fields of the record.
+#[derive(Clone, Deserialize)]
+#[cfg_attr(
+    feature = "schema",
+    derive(schemars::JsonSchema),
+    schemars(rename = "RegisterLookup")
+)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub(crate) struct Lookup {
+    pub record_type: LocalId,
+    pub route: LocalId,
+    pub dataset: LocalId,
+    /// Public register field to Flow input. The record must match them all.
+    #[cfg_attr(feature = "schema", schemars(transform = crate::installation::external_keys))]
+    pub equals: BTreeMap<ExternalId, ExternalId>,
+    /// Output holding the UUID of the found record.
+    pub identity: ExternalId,
+    /// Output holding the revision of the found record.
+    pub version: ExternalId,
+    /// Flow output to public register field. No wildcard or implicit fields.
+    #[cfg_attr(feature = "schema", schemars(transform = crate::installation::external_keys))]
+    pub fields: BTreeMap<ExternalId, ExternalId>,
+    /// Only these fields carry proposed data. Omit for confirmed data only.
+    #[serde(default)]
+    pub proposed: UniqueList<ExternalId>,
 }
 
 #[derive(Clone, Deserialize)]

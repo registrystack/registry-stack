@@ -3,8 +3,9 @@
 //! Pagination belongs to the BReg client. It never follows an external link.
 use super::*;
 use registry_breg_client::{
-    BRegBatchGetItem, BRegListRequest, BRegRelationshipListRequest, BRegResponseMetadata,
-    BRegSnapshotListRequest, RegistryRecord, RegistryRecordCollectionResponse, RegistryRecordMeta,
+    BRegBatchGetItem, BRegListRequest, BRegMetadataField, BRegMetadataOperation,
+    BRegRelationshipListRequest, BRegResponseMetadata, BRegSnapshotListRequest, RegistryRecord,
+    RegistryRecordCollectionResponse, RegistryRecordMeta,
 };
 
 #[cfg(test)]
@@ -165,6 +166,103 @@ pub(super) fn row_fields(op: &Operation, output: &str, items: u32) -> Result<Fie
 // BReg advertises "equals" in metadata and spells it "eq" on the wire.
 pub(super) fn supports_equality(operators: &[String]) -> bool {
     operators.iter().any(|operator| operator == "equals")
+}
+
+/// The one operation of this kind that the register gives this profile.
+pub(super) fn only_grant<'a>(
+    meta: &'a BRegMetadata,
+    profile: &str,
+    kind: BRegOperationKind,
+    path: &str,
+    source: &str,
+    returned: &str,
+) -> Result<&'a BRegMetadataOperation> {
+    let mut eligible = meta.operations().iter().filter(|grant| {
+        grant.method() == "GET"
+            && grant.path() == path
+            && grant.source_record_type() == source
+            && grant.response_record_type() == returned
+            && grant.access_profile() == profile
+            && *grant.kind() == kind
+            && grant.required_capabilities().is_empty()
+    });
+    let grant = eligible.next().ok_or(Error::Denied)?;
+    require(eligible.next().is_none())?;
+    Ok(grant)
+}
+
+pub(super) fn readable<'a>(
+    grant: &'a BRegMetadataOperation,
+    api: &ExternalId,
+) -> Result<&'a BRegMetadataField> {
+    grant
+        .fields()
+        .iter()
+        .find(|f| {
+            f.api_name() == api.as_str()
+                && grant
+                    .readable_fields()
+                    .iter()
+                    .any(|id| id == f.identifier())
+        })
+        .ok_or(Error::Denied)
+}
+
+/// The register decides which fields this caller may compare.
+pub(super) fn may_compare(
+    grant: &BRegMetadataOperation,
+    equals: &BTreeMap<ExternalId, ExternalId>,
+    inputs: &Fields,
+) -> Result<()> {
+    let query = grant.query().ok_or(Error::Denied)?;
+    require(
+        grant.read_path().is_none()
+            && equals.len() as u64 <= query.maximum_filter_clauses
+            && (query.required_filters.is_empty()
+                || query.required_filters.iter().any(|alternative| {
+                    alternative
+                        .fields
+                        .iter()
+                        .all(|field| equals.keys().any(|api| api.as_str() == field))
+                })),
+    )?;
+    for (api, name) in equals {
+        let field = grant
+            .fields()
+            .iter()
+            .find(|f| f.api_name() == api.as_str())
+            .ok_or(Error::Denied)?;
+        require(
+            read::schema_matches(&inputs[name.as_str()], field.schema())
+                && query
+                    .filterable_fields
+                    .iter()
+                    .any(|f| f.api_name == api.as_str() && supports_equality(&f.operators)),
+        )?;
+    }
+    Ok(())
+}
+
+/// A value is always one quoted literal, so it can never add a clause.
+pub(super) fn clauses(equals: &BTreeMap<ExternalId, ExternalId>, values: &Value) -> Result<String> {
+    let mut clauses = Vec::new();
+    for (api, name) in equals {
+        require(
+            api.as_str()
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-')),
+        )?;
+        let literal = match &values[name.as_str()] {
+            Value::String(s) if !s.chars().any(char::is_control) => {
+                format!("'{}'", s.replace('\'', "''"))
+            }
+            Value::Bool(v) => v.to_string(),
+            Value::Number(v) if v.is_i64() => v.to_string(),
+            _ => return Err(Error::Invalid),
+        };
+        clauses.push(format!("{api} eq {literal}"));
+    }
+    Ok(clauses.join(" and "))
 }
 
 // A selected structured field belongs to its parent record and revision.
@@ -339,34 +437,12 @@ impl Collection {
                 source_record_type.as_str(),
             ),
         };
-        let mut eligible = meta.operations().iter().filter(|grant| {
-            grant.method() == "GET"
-                && grant.path() == path
-                && grant.source_record_type() == source
-                && grant.response_record_type() == collection
-                && grant.access_profile() == profile
-                && *grant.kind() == kind
-                && grant.required_capabilities().is_empty()
-        });
-        let grant = eligible.next().ok_or(Error::Denied)?;
-        require(
-            eligible.next().is_none()
-                && meta.record_surface(collection) == Some((route, self.dataset.as_str())),
-        )?;
+        let grant = only_grant(meta, profile, kind, &path, source, collection)?;
+        require(meta.record_surface(collection) == Some((route, self.dataset.as_str())))?;
         check_status(op, &self.status)?;
         let rows = row_fields(op, self.output.as_str(), self.maximum_items.get())?;
         for (name, api) in &self.fields {
-            let field = grant
-                .fields()
-                .iter()
-                .find(|f| {
-                    f.api_name() == api.as_str()
-                        && grant
-                            .readable_fields()
-                            .iter()
-                            .any(|id| id == f.identifier())
-                })
-                .ok_or(Error::Denied)?;
+            let field = readable(grant, api)?;
             let child = &rows[name.as_str()];
             require(if child.kind == Type::Collection {
                 matches_child(child, field.schema())
@@ -395,32 +471,8 @@ impl Collection {
             );
         }
         if let CollectionRequest::Query { equals, snapshot } = &self.request {
-            require(
-                grant.read_path().is_none()
-                    && query.kind == if *snapshot { "snapshot" } else { "list" }
-                    && equals.len() as u64 <= query.maximum_filter_clauses
-                    && (query.required_filters.is_empty()
-                        || query.required_filters.iter().any(|alternative| {
-                            alternative
-                                .fields
-                                .iter()
-                                .all(|field| equals.keys().any(|api| api.as_str() == field))
-                        })),
-            )?;
-            for (api, name) in equals {
-                let field = grant
-                    .fields()
-                    .iter()
-                    .find(|f| f.api_name() == api.as_str())
-                    .ok_or(Error::Denied)?;
-                require(
-                    read::schema_matches(&op.inputs[name.as_str()], field.schema())
-                        && query
-                            .filterable_fields
-                            .iter()
-                            .any(|f| f.api_name == api.as_str() && supports_equality(&f.operators)),
-                )?;
-            }
+            require(query.kind == if *snapshot { "snapshot" } else { "list" })?;
+            may_compare(grant, equals, &op.inputs)?;
         }
         Ok(())
     }
@@ -429,24 +481,8 @@ impl Collection {
         let CollectionRequest::Query { equals, .. } = &self.request else {
             return Err(Error::Invalid);
         };
-        let mut clauses = Vec::new();
-        for (api, name) in equals {
-            require(
-                api.as_str()
-                    .bytes()
-                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-')),
-            )?;
-            let literal = match &values[name.as_str()] {
-                Value::String(s) if !s.chars().any(char::is_control) => {
-                    format!("'{}'", s.replace('\'', "''"))
-                }
-                Value::Bool(v) => v.to_string(),
-                Value::Number(v) if v.is_i64() => v.to_string(),
-                _ => return Err(Error::Invalid),
-            };
-            clauses.push(format!("{api} eq {literal}"));
-        }
-        Ok((!clauses.is_empty()).then(|| clauses.join(" and ")))
+        let clauses = clauses(equals, values)?;
+        Ok((!clauses.is_empty()).then_some(clauses))
     }
 
     pub(super) async fn observe(&self, host: &Register, values: &Value) -> Result<Observation> {

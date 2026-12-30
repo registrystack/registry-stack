@@ -203,6 +203,7 @@ fn dispatch<'a>(plan: &'a Plan, step: &Step) -> Option<(&'a str, &'a Operation)>
 
 fn effect(op: &Operation) -> String {
     let action = match op.activity {
+        Activity::ReadRecord if op.finds_one() => "looks for one record by the value of its fields",
         Activity::ReadRecord => "reads a record",
         Activity::CallExternal if op.function.is_some() => {
             "asks an approved service Function to calculate a result"
@@ -369,6 +370,19 @@ fn deadline_terms(seconds: Option<u64>, op: &Operation) -> String {
     format!("{} ({check}{permitted})", list(seconds.map(duration)))
 }
 
+/// Whether an action of this process changes the record that this step finds.
+fn changes_found(plan: &Plan, p: &Process, search: &Step) -> bool {
+    let found = format!("{}.{}", search.id, crate::FOUND_RECORD);
+    p.steps.values().any(|step| {
+        dispatch(plan, step).is_some_and(|(_, op)| op.activity == Activity::RunRegistryAction)
+            && step
+                .inputs
+                .values()
+                .filter_map(Mapping::source)
+                .any(|from| p.direct_source(from) == Some(found.as_str()))
+    })
+}
+
 fn delivery(plan: &Plan, p: &Process, s: &Step, out: &mut Vec<String>) {
     let at = format!("{}.{}", p.id, s.id);
     let (provider, op) = dispatch(plan, s).expect("checked operation");
@@ -406,6 +420,12 @@ fn delivery(plan: &Plan, p: &Process, s: &Step, out: &mut Vec<String>) {
                 .any(|code| matches!(code.as_str(), "refused" | "conflict"))
         }) {
             out.push("A refused or conflicting request follows its own path only after the register confirms that it saved nothing. Its business key stays spent, so a later request with that key is refused.".into());
+        }
+    }
+    if op.finds_one() {
+        out.push("The register compares every field sent and looks only among the records that this service may read. The result none does not say that no such record exists. A found record does not show that a number belongs to the person who gave it.".into());
+        if changes_found(plan, p, s) {
+            out.push("A later step changes the found record and reads it again by its ID. The access profile of this read needs get as well as list.".into());
         }
     }
     for (required, path) in op.requires.iter().zip(s.evidence_sources()) {

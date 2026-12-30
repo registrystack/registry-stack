@@ -65,20 +65,21 @@ fn selectors_count_present_keys_even_when_a_second_choice_is_null() {
     for (name, choices) in [
         (
             "Variant",
-            [
+            &[
                 ("register", "RegisterConfig"),
                 ("human", "HumanConfig"),
                 ("delivery", "DeliveryConfig"),
                 ("notification", "Notification"),
-            ],
+            ][..],
         ),
         (
             "RegisterConfig",
-            [
+            &[
                 ("read", "RegisterRead"),
                 ("action", "RegisterAction"),
                 ("collection", "RegisterCollection"),
                 ("proposal", "RegisterProposal"),
+                ("lookup", "RegisterLookup"),
             ],
         ),
     ] {
@@ -86,10 +87,13 @@ fn selectors_count_present_keys_even_when_a_second_choice_is_null() {
         // A second key must count even in e.g. {notification: {}, register: null}.
         assert_eq!(
             definition["oneOf"],
-            json!(choices.map(|(key, _)| json!({"required":[key]})))
+            choices
+                .iter()
+                .map(|(key, _)| json!({"required":[key]}))
+                .collect::<Value>()
         );
         for (key, target) in choices {
-            let property = &definition["properties"][key];
+            let property = &definition["properties"][*key];
             assert_eq!(property["$ref"], format!("#/$defs/{target}"));
             assert!(property.get("anyOf").is_none());
         }

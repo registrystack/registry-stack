@@ -2,7 +2,7 @@
 //! Owner review of a checked model. Only declared names and limits enter this
 //! view. Input values, examples, result values and proof handles stay out.
 use crate::limits::PathMerge;
-use crate::{Activity, Index, Kind, Plan, Process, Step, Wait};
+use crate::{Activity, Index, Kind, Operation, Plan, Process, Step, Wait};
 use serde::Serialize;
 use serde_json::json;
 use std::collections::BTreeSet;
@@ -149,8 +149,9 @@ fn elapsed(seconds: u64) -> String {
     unreachable!()
 }
 
-fn activity(kind: Activity) -> &'static str {
-    match kind {
+fn activity(op: &Operation) -> &'static str {
+    match op.activity {
+        Activity::ReadRecord if op.finds_one() => "looks for one record",
         Activity::ReadRecord => "reads a record",
         Activity::CallExternal => "calls a named external operation",
         Activity::CheckEvidence => "checks an Evidence answer",
@@ -317,7 +318,7 @@ impl Plan {
                         op.recipient,
                         s.mapped_fields(),
                         op.purpose,
-                        activity(op.activity)
+                        activity(op)
                     ));
                     if let Some(timer) = body.timers.get(&s.id) {
                         lines.push(format!(

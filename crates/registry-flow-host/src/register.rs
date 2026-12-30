@@ -25,6 +25,9 @@ mod collection;
 pub(crate) mod commands;
 #[cfg(test)]
 mod group_tests;
+mod lookup;
+#[cfg(test)]
+mod lookup_tests;
 mod proposal;
 mod read;
 mod refusal;
@@ -149,6 +152,8 @@ pub(crate) fn check_contract(config: &Config, op: &Operation, provider: &str) ->
         (Activity::ReadRecord, None, None) if op.recovery.method == Method::Read => {
             if let Some(proposal) = &config.proposal {
                 proposal.check(op, provider)?;
+            } else if let Some(lookup) = &config.lookup {
+                lookup.check(op, provider)?;
             } else {
                 config
                     .collection
@@ -425,6 +430,8 @@ impl Register {
             self.preflight().await?;
             if let Some(collection) = &self.config.collection {
                 collection.observe(self, values).await?
+            } else if let Some(lookup) = &self.config.lookup {
+                lookup.observe(self, values).await?
             } else {
                 self.config
                     .read
@@ -510,6 +517,8 @@ impl Owner for Register {
                 proposal.grant(&meta, &self.profile, &self.export)
             } else if let Some(collection) = &self.config.collection {
                 collection.grant(&meta, &self.profile, &self.export)
+            } else if let Some(lookup) = &self.config.lookup {
+                lookup.grant(&meta, &self.profile, &self.export)
             } else {
                 self.config.read.as_ref().ok_or(Error::Incompatible)?.grant(
                     &meta,

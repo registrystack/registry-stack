@@ -35,6 +35,7 @@ fn component_maps_preserve_the_readers_identifier_types() {
         ("RegisterApproval", "LocalId", &["answers"]),
         ("RegisterCollection", "ExternalId", &["fields"]),
         ("RegisterRead", "ExternalId", &["fields"]),
+        ("RegisterLookup", "ExternalId", &["equals", "fields"]),
         ("EvidenceRead", "ExternalId", &["selectors"]),
         ("DirectHttp", "ExternalId", &["files"]),
         ("Variant", "ExternalId", &["settings"]),

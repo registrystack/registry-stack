@@ -108,6 +108,19 @@ impl Variant {
                         pin.outputs.get(flow.as_str()).map(String::as_str) == Some(name.as_str())
                     });
             }
+            if let Some(search) = &register.lookup {
+                return pin.record_type.as_ref() == Some(&search.record_type)
+                    && pin.action_revision.is_none()
+                    && pin.effects.is_empty()
+                    && pin.inputs.len() == search.equals.len()
+                    && search.equals.iter().all(|(name, flow)| {
+                        pin.inputs.get(flow.as_str()).map(String::as_str) == Some(name.as_str())
+                    })
+                    && pin.outputs.len() == search.fields.len()
+                    && search.fields.iter().all(|(flow, name)| {
+                        pin.outputs.get(flow.as_str()).map(String::as_str) == Some(name.as_str())
+                    });
+            }
             if let Some(rows) = &register.collection {
                 // A collection exports its row contract under the bounded
                 // list. Its fields are checked by register::check_contract.
@@ -170,7 +183,7 @@ impl Variant {
             == 1
     }
 
-    fn accepts(&self, op: &Operation) -> bool {
+    pub(crate) fn accepts(&self, op: &Operation) -> bool {
         use Activity::*;
         // Only installed owners implementing the matching settlement
         // protocol may create work under the extended contract.

@@ -809,3 +809,311 @@ fn a_proposal_export_says_what_the_register_still_has_to_grant() {
     let body: Value = serde_json::from_str(&run("json")).unwrap();
     assert_eq!(body["export"]["notes"].as_array().unwrap().len(), 1);
 }
+
+/// Look a licence up by its number, then change the one that was found.
+fn search_mapping() -> Value {
+    let mut change = action_mapping()["operations"]["add"][0].clone();
+    change["contract"]["settings"] = json!({"action":"relabel"});
+    change["contract"]["origins"]["licence"] = json!({"group":"found","provider":"breg.holdings",
+        "operation":"find","field":"recordId","settings":{"projection":"by-number"}});
+    change["contract"]["origins"]
+        .as_object_mut()
+        .unwrap()
+        .remove("quantity");
+    change["inputs"] = json!({"reference":"reference","licence":"licence"});
+    json!({"apiVersion":"id.registrystack.org/formats/flow/mapping/v1alpha2","kind":"FlowMapping",
+        "provider":"breg.holdings","version":"1","owner":{"product":"breg","project":"holdings"},
+        "operations":{"find":[{"contract":{
+            "activity":"read-record","recipient":"holdings","purpose":"intake",
+            "settings":{"projection":"by-number"},"inputs":{},"origins":{},"outputs":{},
+            "recovery":{"method":"read","protection":"none",
+                "maximumAttempts":3,"retryDelaySeconds":1,"windowSeconds":10,"evidenceSeconds":86400}},
+            "recordType":"licence","inputs":{"number":"registrationNumber"},
+            "outputs":{"holder":"holderName","ends":"endDate"}}],
+        "change":[change]}})
+}
+
+fn search_report() -> Value {
+    let mut report = action_report(json!({"type":"integer"}));
+    report["explanation"]["recordTypes"] = json!([{"id":"licence","constraints":{},"fields":[
+        {"id":"registration-number","apiName":"registrationNumber","required":true,
+            "schema":{"type":"string","minLength":4,"maxLength":20}},
+        {"id":"holder-name","apiName":"holderName","required":true,
+            "schema":{"type":"string","minLength":1,"maxLength":80}},
+        {"id":"end-date","apiName":"endDate","required":false,
+            "schema":{"anyOf":[{"type":"string","format":"date"},{"type":"null"}]}},
+        {"id":"opened","apiName":"openedAt","required":true,
+            "schema":{"type":"string","format":"date-time"}}]}]);
+    report["explanation"]["actions"] = json!([{"id":"relabel","revision":digest('a'),
+        "execution":{"mode":"immediate"},
+        "plan":{"effects":[{"id":"item","target":{"recordType":"licence"}}]},
+        "inputs":[
+            {"apiName":"reference","required":true,
+                "schema":{"type":"string","minLength":1,"maxLength":40}},
+            {"apiName":"licence","required":true,
+                "schema":{"type":"string","format":"uuid"}}]}]);
+    report
+}
+
+#[test]
+fn a_search_for_one_record_exports_its_conditions_and_three_results() {
+    let (mapping, report) = (search_mapping(), search_report());
+    let provider = export(&mapping, &report).unwrap();
+    let find = &provider["operations"]["find"][0];
+    let number = &find["inputs"]["number"];
+    assert_eq!(
+        (&number["type"], &number["maximumLength"], &number["basis"]),
+        (&json!("string"), &json!(20), &json!("proposed"))
+    );
+    // A short number is a valid question. It finds nothing.
+    assert_eq!(number["allowEmpty"], true);
+    assert!(number.get("minimumLength").is_none());
+    let outputs = find["outputs"].as_object().unwrap();
+    assert!(outputs
+        .keys()
+        .eq(["ends", "holder", "recordId", "revision", "status"]));
+    assert_eq!(
+        outputs["status"]["codes"],
+        json!(["one", "none", "several"])
+    );
+    for (name, field) in outputs {
+        assert_eq!(field["basis"], "confirmed", "{name}");
+        let on = if name == "status" {
+            json!([])
+        } else {
+            json!(["one"])
+        };
+        assert_eq!(field["on"], on, "{name}");
+    }
+    assert_eq!(outputs["ends"]["optional"], true);
+    assert_eq!(
+        find["native"]["inputs"],
+        json!({"number":"registrationNumber"})
+    );
+}
+
+#[test]
+fn a_search_that_the_host_could_not_run_is_not_exported() {
+    let report = search_report();
+    let changed = |path: &str, value: Value| {
+        let mut mapping = search_mapping();
+        let (parent, name) = path.rsplit_once('/').unwrap();
+        mapping.pointer_mut(parent).unwrap()[name] = value;
+        export(&mapping, &report)
+    };
+    const FIND: &str = "/operations/find/0";
+    for (at, value, path, words) in [
+        (
+            "inputs",
+            json!({"number":"other"}),
+            "inputs/number",
+            "no such field",
+        ),
+        (
+            "inputs",
+            json!({"number":"openedAt"}),
+            "inputs/number",
+            "cannot search",
+        ),
+        ("outputs", json!({}), "outputs", "selects no field"),
+        (
+            "outputs",
+            json!({"recordId":"holderName"}),
+            "outputs/recordId",
+            "belongs to the search",
+        ),
+        (
+            "contract/outputs",
+            json!({"status":{"type":"code","codes":["one"],"basis":"confirmed"}}),
+            "contract/outputs",
+            "exporter writes",
+        ),
+        (
+            "contract/inputs",
+            json!({"number":{"type":"string","maximumLength":20}}),
+            "contract/inputs",
+            "exporter writes",
+        ),
+    ] {
+        refused(
+            changed(&format!("{FIND}/{at}"), value),
+            &format!("{FIND}/{path}"),
+            words,
+        );
+    }
+
+    // The three results without a condition on a field were a promise that no
+    // host keeps.
+    let mut by_hand = search_mapping();
+    let find = by_hand.pointer_mut(FIND).unwrap();
+    find["inputs"] = json!({});
+    find["contract"]["inputs"] = json!({"number":{"type":"string","maximumLength":20}});
+    find["contract"]["outputs"] =
+        json!({"status":{"type":"code","codes":["one","none","several"],"basis":"confirmed"}});
+    refused(
+        export(&by_hand, &report),
+        &format!("{FIND}/contract/outputs/status/codes"),
+        "have one result",
+    );
+}
+
+const SEARCH_PROCESS: &str = r#"<definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL"
+    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+    xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+    xmlns:flow="urn:registry:flow:1" targetNamespace="urn:example:holdings"
+    expressionLanguage="urn:registry:flow:condition:1">
+  <process id="relabel" isExecutable="true">
+    <startEvent id="start"><extensionElements><flow:request ref="intake.submit"/></extensionElements></startEvent>
+    <serviceTask id="find"><extensionElements><flow:call ref="register.find" projection="by-number">
+      <flow:input name="number" from="start.number"/>
+    </flow:call></extensionElements></serviceTask>
+    <exclusiveGateway id="found" gatewayDirection="Diverging"/>
+    <serviceTask id="change"><extensionElements><flow:call ref="register.change" action="relabel">
+      <flow:input name="reference" from="start.reference"/>
+      <flow:input name="licence" from="find.recordId"/>
+    </flow:call></extensionElements></serviceTask>
+    <endEvent id="done"/>
+    <endEvent id="unknown"/>
+    <endEvent id="unclear"/>
+    <sequenceFlow id="a" sourceRef="start" targetRef="find"/>
+    <sequenceFlow id="b" sourceRef="find" targetRef="found"/>
+    <sequenceFlow id="c" sourceRef="found" targetRef="change">
+      <conditionExpression xsi:type="bpmn:tFormalExpression">find.status = "one"</conditionExpression>
+    </sequenceFlow>
+    <sequenceFlow id="d" sourceRef="found" targetRef="unknown">
+      <conditionExpression xsi:type="bpmn:tFormalExpression">find.status = "none"</conditionExpression>
+    </sequenceFlow>
+    <sequenceFlow id="e" sourceRef="found" targetRef="unclear">
+      <conditionExpression xsi:type="bpmn:tFormalExpression">find.status = "several"</conditionExpression>
+    </sequenceFlow>
+    <sequenceFlow id="f" sourceRef="change" targetRef="done"/>
+  </process>
+</definitions>"#;
+
+#[test]
+fn the_checker_asks_for_a_path_for_each_result_of_an_exported_search() {
+    let provider = export(&search_mapping(), &search_report()).unwrap();
+    let intake = json!({"apiVersion":"id.registrystack.org/formats/flow/provider/v1alpha2",
+        "kind":"FlowProvider","provider":"service.intake","version":"1","operations":{},
+        "requests":{"submit":{"version":"1","fields":{
+            "reference":{"type":"string","minimumLength":4,"maximumLength":40,"basis":"confirmed"},
+            "number":{"type":"string","maximumLength":20,"basis":"proposed"}}}}});
+    let run = |command: &str, provider: &Value, process: &str| {
+        let dir = tempfile::tempdir().unwrap();
+        for (file, text) in [
+            (
+                "flow.yaml",
+                r#"apiVersion: id.registrystack.org/formats/flow/project/v1alpha2
+kind: FlowProject
+project: {id: relabel, version: "1"}
+connections: {intake: service.intake, register: breg.holdings}
+processes:
+  relabel:
+    file: processes/relabel.bpmn
+    callers: {machine: {roles: [front-desk]}}
+    asService: {role: holdings-worker, products: [register]}
+"#
+                .to_owned(),
+            ),
+            ("processes/relabel.bpmn", process.to_owned()),
+            (
+                "contracts/providers/breg.holdings.json",
+                provider.to_string(),
+            ),
+            (
+                "contracts/providers/service.intake.json",
+                intake.to_string(),
+            ),
+        ] {
+            let to = dir.path().join(file);
+            std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+            std::fs::write(to, text).unwrap();
+        }
+        let result = Command::new(env!("CARGO_BIN_EXE_flow"))
+            .args([command, "--format", "json"])
+            .arg(dir.path())
+            .output()
+            .unwrap();
+        (
+            result.status.success(),
+            String::from_utf8(result.stdout).unwrap(),
+        )
+    };
+    let check = |provider: &Value, process: &str| run("check", provider, process);
+    // The number comes from a form. The register confirms the record, so the
+    // action takes its identity.
+    let (passed, report) = check(&provider, SEARCH_PROCESS);
+    assert!(passed, "{report}");
+    let (reviewed, report) = run("review", &provider, SEARCH_PROCESS);
+    assert!(reviewed, "{report}");
+    for words in [
+        "looks for one record by the value of its fields",
+        "does not say that no such record exists",
+        "needs get as well as list",
+    ] {
+        assert!(report.contains(words), "{report}");
+    }
+
+    // Every result needs a path, and a record exists on one path alone.
+    let changed = |edits: &[(&str, &str)]| {
+        edits
+            .iter()
+            .fold(SEARCH_PROCESS.to_owned(), |process, (before, after)| {
+                assert!(process.contains(before), "{before}");
+                process.replace(before, after)
+            })
+    };
+    for edits in [
+        &[(r#"find.status = "several""#, r#"find.status = "none""#)][..],
+        &[(r#"find.status = "one""#, r#"find.status = "found""#)],
+        &[
+            (r#"targetRef="unclear""#, r#"targetRef="change""#),
+            (r#"<endEvent id="unclear"/>"#, ""),
+        ],
+    ] {
+        assert!(!check(&provider, &changed(edits)).0, "{edits:?}");
+    }
+
+    let mut promised = provider.clone();
+    promised["operations"]["find"][0]["outputs"]["holder"]["on"] = json!([]);
+    let (passed, report) = check(&promised, SEARCH_PROCESS);
+    assert!(!passed);
+    assert!(report.contains("Without exactly one record"), "{report}");
+
+    // The same typed number stays refused where nobody confirms the result.
+    let mut by_id = provider;
+    by_id["operations"]["find"][0]["native"]["inputs"] = json!({});
+    assert!(!check(&by_id, SEARCH_PROCESS).0);
+}
+
+#[test]
+fn an_exported_search_says_which_grant_a_later_change_needs() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = |name: &str| dir.path().join(name);
+    std::fs::write(path("report.json"), search_report().to_string()).unwrap();
+    let notes = |mapping: &Value, output: &str| {
+        std::fs::write(path("mapping.json"), mapping.to_string()).unwrap();
+        let result = Command::new(env!("CARGO_BIN_EXE_flow"))
+            .arg("export")
+            .arg(path("mapping.json"))
+            .arg("--owner-report")
+            .arg(path("report.json"))
+            .arg("--output")
+            .arg(path(output))
+            .args(["--format", "json"])
+            .output()
+            .unwrap();
+        assert!(result.status.success());
+        let body: Value = serde_json::from_slice(&result.stdout).unwrap();
+        body["export"]["notes"].to_string()
+    };
+    let mut mapping = search_mapping();
+    let stated = notes(&mapping, "changed.json");
+    assert!(stated.contains("needs get as well as list"), "{stated}");
+    mapping["operations"]
+        .as_object_mut()
+        .unwrap()
+        .remove("change");
+    let stated = notes(&mapping, "found.json");
+    assert!(!stated.contains("get as well as list"), "{stated}");
+}

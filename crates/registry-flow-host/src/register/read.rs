@@ -196,7 +196,7 @@ pub(super) fn options(
 }
 
 impl Read {
-    fn selected(&self) -> BTreeSet<&str> {
+    pub(super) fn selected(&self) -> BTreeSet<&str> {
         self.fields
             .values()
             .map(ExternalId::as_str)

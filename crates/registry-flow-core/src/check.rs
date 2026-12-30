@@ -194,14 +194,19 @@ pub(crate) fn check_provider(provider: &FlowProvider, v2: bool) -> Checked<()> {
                     | Activity::CheckEvidence
                     | Activity::CheckCredentialStatus
             ) || external && r.method == Method::Read;
-            if let Some(issue) = op
-                .native
-                .as_ref()
-                .filter(|n| {
-                    op.activity == Activity::RunRegistryAction && n.action_revision.is_some()
-                })
-                .and_then(|_| op.immediate_result_issue())
-            {
+            let action = op.activity == Activity::RunRegistryAction
+                && op
+                    .native
+                    .as_ref()
+                    .is_some_and(|n| n.action_revision.is_some());
+            let issue = if action {
+                op.immediate_result_issue()
+            } else if op.finds_one() {
+                op.search_issue()
+            } else {
+                None
+            };
+            if let Some(issue) = issue {
                 let member = issue.at.split('/').nth(2).unwrap_or_default();
                 return Err(problem(
                     "operation.result",
@@ -925,7 +930,9 @@ impl Plan {
                     if from.basis == Basis::Proposed
                         && self.contracts[alias].capability_version.is_some()
                         && (f.basis != Basis::Proposed
-                            || !constraint.is_some_and(|o| {
+                            // The register confirms the record that it finds,
+                            // whoever typed the value that it looks for.
+                            || !op.finds_one() && !constraint.is_some_and(|o| {
                                 o.basis == Some(Basis::Proposed)
                                     && op.requires.iter().any(|proof| {
                                         proof.group == o.group

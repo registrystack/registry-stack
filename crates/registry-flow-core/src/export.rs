@@ -10,7 +10,7 @@ use crate::{
     problem,
     proposal::{self, Verb, HANDLE},
     verify_provider, Activity, Basis, Diagnostic, Errors, Field, FlowProvider, Index, Operation,
-    Origin, Resource, Settlement, Trigger, Type,
+    Origin, Resource, Settlement, Trigger, Type, FOUND_RECORD, FOUND_REVISION, SEARCH_RESULTS,
 };
 use registry_platform_canonical_json::{parse_json_strict_within, ParseLimits};
 use registry_platform_config::sha256_uri;
@@ -614,7 +614,6 @@ fn other_activity() -> Cause {
 
 fn bind_read(s: &mut Selection, model: &Value) -> Result<(), Cause> {
     for (at, absent) in [
-        ("/inputs", s.inputs.is_empty()),
         ("/effects", s.effects.is_empty()),
         ("/resultOn", s.result_on.is_empty()),
     ] {
@@ -644,24 +643,29 @@ fn bind_read(s: &mut Selection, model: &Value) -> Result<(), Cause> {
                 "Use the identifier of a record type in the owner report.",
             )
         })?;
+    // Conditions make the read a search. Without them it is a read by ID or a
+    // list, whose inputs the contract states.
+    let search = !s.inputs.is_empty();
+    if search {
+        bind_search(s, record)?;
+    } else if s
+        .contract
+        .outputs
+        .get("status")
+        .is_some_and(|f| f.codes.len() > 1)
+    {
+        return Err(cause(
+            "/contract/outputs/status/codes",
+            "A read by ID and a list have one result. The host cannot report another code.",
+            "Keep one code. To find one record by a field, select that field under inputs and leave the contract's inputs and outputs empty.",
+        ));
+    }
     for (dst, name) in &s.outputs {
         let source =
             find(&record["fields"], "/apiName", name).ok_or_else(|| unknown("outputs", dst))?;
         let proposed = s.proposed.iter().any(|k| k.as_str() == dst);
-        // Optional BReg fields use an explicit value-or-null union.
         // A selected proposed field must be present in the filing.
-        let schema = &source["schema"];
-        let schema = match schema.get("anyOf") {
-            Some(choices)
-                if source["required"] == false
-                    && list(choices).len() == 2
-                    && choices[1] == json!({"type":"null"}) =>
-            {
-                &choices[0]
-            }
-            Some(_) => return Err(unsupported("outputs", dst)),
-            None => schema,
-        };
+        let schema = stated(source).ok_or_else(|| unsupported("outputs", dst))?;
         // The model lists the rules of a record type beside its fields.
         let mut schema = schema.clone();
         if open_integer(&schema) {
@@ -702,11 +706,127 @@ fn bind_read(s: &mut Selection, model: &Value) -> Result<(), Cause> {
         f.optional = source["required"] != true
             && !proposed
             && !s.required_outputs.iter().any(|k| k.as_str() == dst);
+        if search {
+            f.on = only_one();
+        }
         if s.contract.outputs.insert(dst.clone(), f).is_some() {
             return Err(duplicate("outputs", dst));
         }
     }
     Ok(())
+}
+
+/// Optional BReg fields use an explicit value-or-null union.
+fn stated(source: &Value) -> Option<&Value> {
+    let schema = &source["schema"];
+    match schema.get("anyOf") {
+        Some(choices)
+            if source["required"] == false
+                && list(choices).len() == 2
+                && choices[1] == json!({"type":"null"}) =>
+        {
+            Some(&choices[0])
+        }
+        Some(_) => None,
+        None => Some(schema),
+    }
+}
+
+fn only_one() -> UniqueList<LocalId> {
+    serde_json::from_value(json!([SEARCH_RESULTS[0]])).expect("a fixed code")
+}
+
+/// Write what a search for one record already fixes: its results, the
+/// identity of the record and a condition for each selected field. Which
+/// fields a caller may search is a permission that only the register knows.
+fn bind_search(s: &mut Selection, record: &Value) -> Result<(), Cause> {
+    let op = &mut s.contract;
+    for (at, absent) in [
+        ("/contract/inputs", op.inputs.is_empty()),
+        ("/contract/outputs", op.outputs.is_empty()),
+    ] {
+        if !absent {
+            return Err(cause(
+                at,
+                "The exporter writes this member of a search for one record.",
+                "Leave it empty. Select the conditions under inputs and the results under outputs.",
+            ));
+        }
+    }
+    if s.outputs.is_empty() {
+        return Err(cause(
+            "/outputs",
+            "The search selects no field of the record.",
+            "Select at least one field that the process needs.",
+        ));
+    }
+    if let Some(taken) = s
+        .outputs
+        .keys()
+        .find(|key| ["status", FOUND_RECORD, FOUND_REVISION].contains(&key.as_str()))
+    {
+        return Err(cause(
+            member("outputs", taken),
+            "This name belongs to the search itself.",
+            "Give the selected output another name.",
+        ));
+    }
+    for (dst, name) in &s.inputs {
+        let source =
+            find(&record["fields"], "/apiName", name).ok_or_else(|| unknown("inputs", dst))?;
+        let schema = stated(source).ok_or_else(|| unsupported("inputs", dst))?;
+        let mut f = if schema["type"] == "integer" {
+            sent_integer(&[schema], Basis::Proposed)
+        } else {
+            field(schema, Basis::Proposed)
+        }
+        .filter(|f| f.kind.comparable())
+        .ok_or_else(|| {
+            cause(
+                member("inputs", dst),
+                "Flow cannot search by a field of this type or without the bounds that the owner states.",
+                "Search by a text with a maximum length, a code, a yes or no value, a whole number, a reference or a date.",
+            )
+        })?;
+        // A text that is too short for the register finds nothing.
+        if f.kind == Type::String {
+            f.minimum_length = None;
+            f.allow_empty = true;
+        }
+        op.inputs.insert(dst.clone(), f);
+    }
+    let fixed = |kind| Field {
+        kind,
+        basis: Basis::Confirmed,
+        on: only_one(),
+        ..Default::default()
+    };
+    op.outputs.insert(
+        "status".into(),
+        Field {
+            codes: serde_json::from_value(json!(SEARCH_RESULTS)).expect("fixed codes"),
+            on: Default::default(),
+            ..fixed(Type::Code)
+        },
+    );
+    op.outputs
+        .insert(FOUND_RECORD.into(), fixed(Type::Reference));
+    op.outputs.insert(
+        FOUND_REVISION.into(),
+        Field {
+            minimum: Some(1),
+            maximum: Some(EXACT),
+            ..fixed(Type::Integer)
+        },
+    );
+    Ok(())
+}
+
+/// Whether an origin allows this selection of its operation.
+fn selects(origin: &Origin, op: &Operation) -> bool {
+    std::iter::once(&origin.settings)
+        .chain(origin.alternative_settings.iter().flatten())
+        .any(|settings| *settings == op.settings)
 }
 
 /// The record types that a reference in this output can have.
@@ -774,9 +894,7 @@ fn state_sources(
             continue;
         };
         for op in sources {
-            let mut settings = std::iter::once(&origin.settings)
-                .chain(origin.alternative_settings.iter().flatten());
-            if !settings.any(|settings| *settings == op.settings) {
+            if !selects(&origin, op) {
                 continue;
             }
             let gives = returned(op, &origin.field, model).contains(&resource.name.as_str());
@@ -1506,6 +1624,21 @@ pub fn export(
         .iter()
         .flat_map(|(name, ops)| ops.iter().map(move |op| (name, op)))
     {
+        if op.finds_one()
+            && next.operations.values().flatten().any(|later| {
+                later.activity == Activity::RunRegistryAction
+                    && later.origins.values().any(|o| {
+                        o.field == FOUND_RECORD
+                            && o.provider.as_deref() == Some(provider)
+                            && o.operation.as_ref().map(LocalId::as_str) == Some(name.as_str())
+                            && selects(o, op)
+                    })
+            })
+        {
+            comparison.notes.push(format!(
+                "{name}: a later action changes the found record and reads it again by its ID. The access profile of this read needs get as well as list on that record type. The register's report does not say which profile Flow uses."
+            ));
+        }
         let reviewed = selected_action(op, &report["explanation"])
             .is_ok_and(|action| action["execution"]["proposal"]["review"]["type"] != "none");
         match op.proposal.as_ref().map(|c| c.command) {
