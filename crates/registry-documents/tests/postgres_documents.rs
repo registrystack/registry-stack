@@ -6781,3 +6781,43 @@ async fn a_request_the_policy_does_not_admit_can_still_be_closed() {
         .await;
     assert_eq!(closed.json(), json!({"status":"closed"}));
 }
+
+/// A grant can name a person of another sign-in issuer. The same subject at
+/// the caller's own issuer is somebody else and opens nothing.
+#[tokio::test]
+async fn a_grant_that_names_an_issuer_opens_for_that_issuer_alone() {
+    let deployment = deployment().await;
+    let verifier = FakeVerifier::new("binding-a", APPROVE);
+    let (prepared, api) = start(&deployment, &verifier).await;
+    let (document, version) = ready(&prepared, &api, &pdf(700, 45)).await;
+    let path = format!("/v1/documents/{document}/grants");
+    let issue = |issuer: &str| {
+        json!({"versionId":version,
+            "grantee":{"issuer":issuer,"subject":READER.subject,"kind":"human"}})
+    };
+    let elsewhere = api
+        .send_json(
+            CITIZEN,
+            Method::POST,
+            &path,
+            Some("grant-1"),
+            &issue("https://elsewhere.example.test"),
+        )
+        .await;
+    assert_eq!(elsewhere.status, 201);
+    assert_eq!(
+        elsewhere.json()["grantee"]["issuer"],
+        "https://elsewhere.example.test"
+    );
+    api.read(READER, &document)
+        .await
+        .assert_problem(ProblemCode::ResourceNotFound);
+    let own: String = deployment
+        .scalar("SELECT granted_by_issuer FROM documents_grants")
+        .await;
+    let named = api
+        .send_json(CITIZEN, Method::POST, &path, Some("grant-2"), &issue(&own))
+        .await;
+    assert_eq!(named.status, 201);
+    assert_eq!(api.read(READER, &document).await.status, 200);
+}

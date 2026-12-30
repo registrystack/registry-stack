@@ -8,6 +8,9 @@
   answer can now be sure that a late request creates nothing. The Rust client has
   `settle_reservation` and `settle_grant`. Migration 0105 is applied by
   `documentsctl apply`.
+- A grant can name a recipient of another sign-in issuer with the optional
+  `grantee.issuer`. Without it the recipient is at the caller's issuer, as before.
+  An answer always gives the issuer.
 - The Rust and Node.js clients ignore a member of an answer that they do
   not know, as [API stability](../../docs/site/src/content/docs/reference/api-stability.mdx)
   states. Before, a service of a later release that adds one made each such call

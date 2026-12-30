@@ -157,11 +157,20 @@ fn answered_custodian<'de, D: Deserializer<'de>>(
 fn answered_grantee<'de, D: Deserializer<'de>>(deserializer: D) -> Result<GranteeRef, D::Error> {
     #[derive(Deserialize)]
     struct Answered {
+        issuer: Option<ExternalId>,
         subject: ExternalId,
         kind: ActorKind,
     }
-    let Answered { subject, kind } = Answered::deserialize(deserializer)?;
-    Ok(GranteeRef { subject, kind })
+    let Answered {
+        issuer,
+        subject,
+        kind,
+    } = Answered::deserialize(deserializer)?;
+    Ok(GranteeRef {
+        issuer,
+        subject,
+        kind,
+    })
 }
 
 /// The answer to a reservation: the document, its version, and where to
@@ -252,13 +261,16 @@ pub struct IssueGrantRequest {
     pub expiry_hours: Option<u32>,
 }
 
-/// The recipient a grant names: a subject at the caller's issuer, and the
-/// actor kind a caller must resolve to for the grant to release
-/// anything to it.
+/// The recipient a grant names: a subject at one issuer, and the actor kind
+/// a caller must resolve to for the grant to release anything to it.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct GranteeRef {
+    /// The issuer of the recipient's own access tokens. A request that leaves
+    /// it out names the caller's issuer; an answer always gives it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub issuer: Option<ExternalId>,
     pub subject: ExternalId,
     pub kind: ActorKind,
 }
