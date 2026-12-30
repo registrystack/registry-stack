@@ -18,6 +18,10 @@
         "additionalProperties": false,
         "description": "The custodian a reservation names: a subject at the caller's issuer.",
         "properties": {
+          "signInIssuer": {
+            "$ref": "#/components/schemas/ExternalId",
+            "description": "The issuer the person signs in with, also when it is the issuer of\ntheir access tokens. A service that places a document in a person's\ncustody must name it when the deployment verifies call contexts. An\nanswer gives it only when it is another issuer than the tokens'."
+          },
           "subject": {
             "$ref": "#/components/schemas/ExternalId"
           }
@@ -449,6 +453,10 @@
         "properties": {
           "kind": {
             "$ref": "#/components/schemas/ActorKind"
+          },
+          "signInIssuer": {
+            "$ref": "#/components/schemas/ExternalId",
+            "description": "The issuer the person signs in with, also when it is the issuer of\ntheir access tokens. A grant to a person must name it when the\ndeployment verifies call contexts. With another issuer than the\ntokens', the grant opens only for a call whose verified call context\nnames it and `subject`, and an answer gives it only then. Not for a\nservice."
           },
           "subject": {
             "$ref": "#/components/schemas/ExternalId"

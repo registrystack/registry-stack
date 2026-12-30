@@ -1,11 +1,11 @@
 // Generated for Stack version 0.63.0, client version 0.63.0.
-// Source SHA-256 29eb6868ff29890d74ddf80e14a55748c4b30785f71b3049195f8141c45ec8da
+// Source SHA-256 bec4e2d1c0e93c88a81c39e6673da9daa4f6cf6528449d25baa91d42ce03609c
 import { assertClientVersion, type Transport, type Answer, type CallOptions, type JsonValue, type Operation, type Page, type RequestValues, type ResponseVariant, type WireBytes, type WireText } from "../core.ts"
 import { validator } from "../schema.ts"
 
 export type Schema_ActorKind = ("service" | "human") & (string)
 export type Schema_ContentType = (string)
-export type Schema_CustodianRef = ({ "subject": Schema_ExternalId })
+export type Schema_CustodianRef = ({ "signInIssuer"?: Schema_ExternalId; "subject": Schema_ExternalId })
 export type Schema_Digest = (string)
 export type Schema_DocumentAction = ("download" | "share" | "revoke-share" | "list-shares" | "request-erasure") & (string)
 export type Schema_DocumentGrantPage = ({ "items": (Array<Schema_DocumentGrantView>); "nextCursor"?: (string) })
@@ -22,7 +22,7 @@ export type Schema_ErasureJobView = ({ "attempt": (number); "deadLetteredAt"?: (
 export type Schema_ExternalId = (string)
 export type Schema_GrantReceipt = (({ "status": "absent" & (string) }) | ({ "status": "found" & (string); "value": Schema_DocumentGrantView }))
 export type Schema_GrantState = ("active" | "expired" | "revoked") & (string)
-export type Schema_GranteeRef = ({ "kind": Schema_ActorKind; "subject": Schema_ExternalId })
+export type Schema_GranteeRef = ({ "kind": Schema_ActorKind; "signInIssuer"?: Schema_ExternalId; "subject": Schema_ExternalId })
 export type Schema_HookDeliveryPage = ({ "items": (Array<Schema_HookDeliveryView>); "nextCursor"?: (string) })
 export type Schema_HookDeliveryView = ({ "attempt": (number); "createdAt": (string); "deadLetteredAt"?: (string); "deliveryId": (string); "destinationId": (string); "eventId": (string); "failureClass"?: (string); "generation": (number); "hookId": (string); "nextAttemptAt"?: (string); "policyId": Schema_LocalId; "state": Schema_WorkState; "trigger": (string); "updatedAt": (string) })
 export type Schema_IssueGrantRequest = ({ "expiryHours"?: (number); "grantee": Schema_GranteeRef; "versionId": (string) })
@@ -74,7 +74,7 @@ export interface Operations {
 const rules: Record<string, unknown> = Object.fromEntries([
   ["/components/schemas/ActorKind", JSON.parse("{\"enum\":[\"service\",\"human\"],\"type\":\"string\"}")],
   ["/components/schemas/ContentType", JSON.parse("{\"pattern\":\"^[a-z0-9][a-z0-9!#$&^_.+-]{0,126}/[a-z0-9][a-z0-9!#$&^_.+-]{0,126}$\",\"type\":\"string\"}")],
-  ["/components/schemas/CustodianRef", JSON.parse("{\"additionalProperties\":false,\"properties\":{\"subject\":{\"$ref\":\"/components/schemas/ExternalId\"}},\"required\":[\"subject\"],\"type\":\"object\"}")],
+  ["/components/schemas/CustodianRef", JSON.parse("{\"additionalProperties\":false,\"properties\":{\"signInIssuer\":{\"$ref\":\"/components/schemas/ExternalId\"},\"subject\":{\"$ref\":\"/components/schemas/ExternalId\"}},\"required\":[\"subject\"],\"type\":\"object\"}")],
   ["/components/schemas/Digest", JSON.parse("{\"pattern\":\"^sha256:[0-9a-f]{64}$\",\"type\":\"string\"}")],
   ["/components/schemas/DocumentAction", JSON.parse("{\"enum\":[\"download\",\"share\",\"revoke-share\",\"list-shares\",\"request-erasure\"],\"type\":\"string\"}")],
   ["/components/schemas/DocumentGrantPage", JSON.parse("{\"additionalProperties\":false,\"properties\":{\"items\":{\"items\":{\"$ref\":\"/components/schemas/DocumentGrantView\"},\"type\":\"array\"},\"nextCursor\":{\"type\":\"string\"}},\"required\":[\"items\"],\"type\":\"object\"}")],
@@ -91,7 +91,7 @@ const rules: Record<string, unknown> = Object.fromEntries([
   ["/components/schemas/ExternalId", JSON.parse("{\"maxLength\":512,\"minLength\":1,\"pattern\":\"^[^\\\\u0000-\\\\u001F\\\\u007F-\\\\u009F]+$\",\"type\":\"string\"}")],
   ["/components/schemas/GrantReceipt", JSON.parse("{\"oneOf\":[{\"additionalProperties\":false,\"properties\":{\"status\":{\"const\":\"absent\",\"type\":\"string\"}},\"required\":[\"status\"],\"type\":\"object\"},{\"additionalProperties\":false,\"properties\":{\"status\":{\"const\":\"found\",\"type\":\"string\"},\"value\":{\"$ref\":\"/components/schemas/DocumentGrantView\"}},\"required\":[\"status\",\"value\"],\"type\":\"object\"}]}")],
   ["/components/schemas/GrantState", JSON.parse("{\"enum\":[\"active\",\"expired\",\"revoked\"],\"type\":\"string\"}")],
-  ["/components/schemas/GranteeRef", JSON.parse("{\"additionalProperties\":false,\"properties\":{\"kind\":{\"$ref\":\"/components/schemas/ActorKind\"},\"subject\":{\"$ref\":\"/components/schemas/ExternalId\"}},\"required\":[\"subject\",\"kind\"],\"type\":\"object\"}")],
+  ["/components/schemas/GranteeRef", JSON.parse("{\"additionalProperties\":false,\"properties\":{\"kind\":{\"$ref\":\"/components/schemas/ActorKind\"},\"signInIssuer\":{\"$ref\":\"/components/schemas/ExternalId\"},\"subject\":{\"$ref\":\"/components/schemas/ExternalId\"}},\"required\":[\"subject\",\"kind\"],\"type\":\"object\"}")],
   ["/components/schemas/HookDeliveryPage", JSON.parse("{\"additionalProperties\":false,\"properties\":{\"items\":{\"items\":{\"$ref\":\"/components/schemas/HookDeliveryView\"},\"type\":\"array\"},\"nextCursor\":{\"type\":\"string\"}},\"required\":[\"items\"],\"type\":\"object\"}")],
   ["/components/schemas/HookDeliveryView", JSON.parse("{\"additionalProperties\":false,\"properties\":{\"attempt\":{\"minimum\":0,\"type\":\"integer\"},\"createdAt\":{\"type\":\"string\"},\"deadLetteredAt\":{\"type\":\"string\"},\"deliveryId\":{\"type\":\"string\"},\"destinationId\":{\"type\":\"string\"},\"eventId\":{\"type\":\"string\"},\"failureClass\":{\"type\":\"string\"},\"generation\":{\"minimum\":0,\"type\":\"integer\"},\"hookId\":{\"type\":\"string\"},\"nextAttemptAt\":{\"type\":\"string\"},\"policyId\":{\"$ref\":\"/components/schemas/LocalId\"},\"state\":{\"$ref\":\"/components/schemas/WorkState\"},\"trigger\":{\"type\":\"string\"},\"updatedAt\":{\"type\":\"string\"}},\"required\":[\"eventId\",\"deliveryId\",\"hookId\",\"trigger\",\"destinationId\",\"policyId\",\"state\",\"generation\",\"attempt\",\"createdAt\",\"updatedAt\"],\"type\":\"object\"}")],
   ["/components/schemas/IssueGrantRequest", JSON.parse("{\"additionalProperties\":false,\"properties\":{\"expiryHours\":{\"minimum\":0,\"type\":\"integer\"},\"grantee\":{\"$ref\":\"/components/schemas/GranteeRef\"},\"versionId\":{\"type\":\"string\"}},\"required\":[\"versionId\",\"grantee\"],\"type\":\"object\"}")],

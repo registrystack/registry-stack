@@ -158,6 +158,7 @@ fn the_active_list_adds_only_a_missing_sign_in_issuer() {
         serde_json::from_value(row).unwrap()
     };
     let people = ("recipientSignInIssuer", json!("https://people.example"));
+    let with_issuer = std::slice::from_ref(&people);
     let other = ("recipientSignInIssuer", json!("https://other.example"));
     let issuer = |row: Result<directory::Entry>| {
         let reader = row.unwrap().reader().unwrap();
@@ -166,12 +167,12 @@ fn the_active_list_adds_only_a_missing_sign_in_issuer() {
     };
     let named = Some("https://people.example".to_owned());
     assert_eq!(
-        issuer(entry(&[]).completed_by(Ok(entry(&[people.clone()])))),
+        issuer(entry(&[]).completed_by(Ok(entry(with_issuer)))),
         named
     );
     // The list that the run pinned decides, wherever it says something.
     assert_eq!(
-        issuer(entry(&[people.clone()]).completed_by(Ok(entry(&[other])))),
+        issuer(entry(with_issuer).completed_by(Ok(entry(&[other])))),
         named
     );
     for change in [
