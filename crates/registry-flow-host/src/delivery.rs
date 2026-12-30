@@ -60,6 +60,10 @@ pub(crate) fn migrations() -> &'static [registry_flow::Migration] {
             id: "handoff-terminal-v1",
             sql: handoff::TERMINAL,
         },
+        registry_flow::Migration {
+            id: "handoff-spent-v1",
+            sql: handoff::SPENT,
+        },
     ]
 }
 

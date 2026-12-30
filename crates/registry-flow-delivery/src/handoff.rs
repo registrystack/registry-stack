@@ -27,6 +27,7 @@ pub const MIGRATION: &str = include_str!("../migrations/001.sql");
 pub const RETENTION: &str = include_str!("../migrations/002.sql");
 pub const UPLOAD: &str = include_str!("../migrations/003.sql");
 pub const TERMINAL: &str = include_str!("../migrations/004.sql");
+pub const SPENT: &str = include_str!("../migrations/005.sql");
 
 /// Use an autocommit connection to a private, trusted Flow schema.
 pub struct Handoff<'a> {
@@ -161,11 +162,12 @@ impl<'a> Handoff<'a> {
                  AND e.occurrence_id IS NOT NULL
              WHERE a.operation_key=$1",
             &[&key]).await.map_err(unavailable)?.ok_or(Failure::Unknown)?;
-        if row.get::<_, String>(0) != binding || row.get::<_, i64>(2) != ms {
-            return Err(Failure::Binding);
-        }
+        // A retired attempt keeps its key only. Any repeat of it is recognised.
         if row.get::<_, bool>(4) {
             return Err(Failure::Expired);
+        }
+        if row.get::<_, String>(0) != binding || row.get::<_, i64>(2) != ms {
+            return Err(Failure::Binding);
         }
         if !inserted && mode == Mode::First {
             return Err(Failure::UnsafeRepeat);
@@ -325,12 +327,12 @@ impl<'a> Handoff<'a> {
             .await
             .map_err(unavailable)?;
         let Some(row) = row else { return Ok(None) };
-        if row.get::<_, String>(0) != binding {
-            return Err(Failure::Binding);
-        }
         let value = row.get::<_, Option<Value>>(1);
         if value.as_ref().is_some_and(Value::is_null) {
             return Err(Failure::Expired);
+        }
+        if row.get::<_, String>(0) != binding {
+            return Err(Failure::Binding);
         }
         value
             .map(serde_json::from_value)
