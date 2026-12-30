@@ -1003,3 +1003,333 @@ fn narrow_and_wide_integer_fields_enforce_distinct_wire_encodings() {
         );
     }
 }
+
+/// The three tables of `tables_beyond_the_cell_limit_are_proved_by_the_rows_that_stay`
+/// that have more cells than a walk visits.
+#[test]
+fn every_combination_of_these_large_tables_runs_as_proved() {
+    let eight: Index<Value> = (0..8).map(|i| (format!("o{i}"), json!(5))).collect();
+    for (xml, lengths, output) in [
+        (dimensions(3, 1, 1), vec![128, 128, 2], json!({"o0":5})),
+        (dimensions(2, 8, 10), vec![100, 101], json!(eight)),
+        (
+            dimensions(2, 1, 34).replace("ANY", r#"COLLECT" aggregation="SUM"#),
+            vec![100, 100],
+            json!({"o0":170}),
+        ),
+    ] {
+        let d = read_v2(FILE, &xml).unwrap();
+        d.prove_outputs(&domains(&lengths)).unwrap();
+        let every_row: Vec<_> = d.rules.iter().map(|r| r.id.clone()).collect();
+        for combination in 0..lengths.iter().product::<usize>() {
+            let mut rest = combination;
+            let mut inputs = Index::new();
+            for (i, length) in lengths.iter().enumerate() {
+                inputs.insert(format!("c{i}"), json!(format!("v{}", rest % length)));
+                rest /= length;
+            }
+            let (result, matched) = d.evaluate_outputs(&inputs).unwrap();
+            assert_eq!(json!(result), output, "{inputs:?}");
+            assert_eq!(matched, every_row, "{inputs:?}");
+        }
+    }
+}
+
+/// A cell, and whether it takes `v0`, `v1`, `v2` and the missing value.
+const CELLS: [(&str, [bool; 4]); 8] = [
+    ("-", [true, true, true, true]),
+    ("\"v0\"", [true, false, false, false]),
+    ("\"v1\"", [false, true, false, false]),
+    ("\"v2\"", [false, false, true, false]),
+    ("\"v0\", \"v2\"", [true, false, true, false]),
+    ("not(\"v1\")", [true, false, true, false]),
+    ("null", [false, false, false, true]),
+    ("\"v1\", \"v2\"", [false, true, true, false]),
+];
+
+/// The three cells of a row, as places in `CELLS`, and its result.
+type RandomRow = ([usize; 3], i64);
+
+/// Always the same sequence, so that a failure can be repeated.
+struct Random(u64);
+
+impl Random {
+    fn below(&mut self, n: usize) -> usize {
+        self.0 = self
+            .0
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        ((self.0 >> 33) % n as u64) as usize
+    }
+
+    fn rows(&mut self) -> Vec<RandomRow> {
+        let mut rows = Vec::new();
+        match self.below(5) {
+            // Any rows, half of the time with a last row that takes the rest.
+            kind @ (0 | 1) => {
+                for _ in 0..=self.below(5) {
+                    rows.push([0; 3].map(|any| match self.below(2) {
+                        0 => self.below(CELLS.len()),
+                        _ => any,
+                    }));
+                }
+                if kind == 1 {
+                    rows.push([0; 3]);
+                }
+            }
+            // Two rows that only together can hide the third.
+            4 => {
+                let column = self.below(3);
+                rows = vec![[0; 3]; 4];
+                rows[0][column] = 4;
+                rows[1][column] = 2;
+                rows[2][column] = 7;
+                rows[2][(column + 1) % 3] = self.below(CELLS.len());
+            }
+            // One row split again and again, half of the time with a mistake.
+            kind => {
+                rows.push([0; 3]);
+                for _ in 0..=self.below(3) {
+                    let (row, column) = (self.below(rows.len()), self.below(3));
+                    if rows[row][column] == 0 {
+                        let whole = rows.remove(row);
+                        for part in [1, 7, 6] {
+                            let mut row = whole;
+                            row[column] = part;
+                            rows.push(row);
+                        }
+                    }
+                }
+                if kind == 3 {
+                    let (row, column) = (self.below(rows.len()), self.below(3));
+                    rows[row][column] = self.below(CELLS.len());
+                }
+            }
+        }
+        rows.into_iter()
+            .map(|cells| (cells, self.below(2) as i64))
+            .collect()
+    }
+}
+
+/// The rows that take these three cases, without the code under test.
+fn taken(rows: &[RandomRow], cases: [usize; 3]) -> Vec<usize> {
+    (0..rows.len())
+        .filter(|row| (0..3).all(|column| CELLS[rows[*row].0[column]].1[cases[column]]))
+        .collect()
+}
+
+/// The finding for these matching rows, if the policy does not allow them.
+fn fault(policy: &str, rows: &[RandomRow], matching: &[usize]) -> Option<&'static str> {
+    match (policy, matching) {
+        ("UNIQUE" | "ANY" | "FIRST", []) => Some("flow.decision.gap"),
+        ("UNIQUE", [_, _, ..]) => Some("flow.decision.overlap"),
+        ("ANY", [first, rest @ ..]) if rest.iter().any(|r| rows[*r].1 != rows[*first].1) => {
+            Some("flow.decision.overlap")
+        }
+        _ => None,
+    }
+}
+
+#[test]
+fn random_tables_are_proved_as_trying_every_combination_says() {
+    let ids = |rows: &[usize]| rows.iter().map(|r| format!("r{r}")).collect::<Vec<_>>();
+    let mut seen = Index::<usize>::new();
+    let mut random = Random(7);
+    for number in 0..150 {
+        let rows = random.rows();
+        let every: Vec<_> = (0..64)
+            .map(|n| [n % 4, n / 4 % 4, n / 16])
+            .map(|cases| (cases, taken(&rows, cases)))
+            .collect();
+        let winners: BTreeSet<_> = every.iter().filter_map(|(_, m)| m.first()).collect();
+        let hidden = (0..rows.len()).find(|row| !winners.contains(row));
+        for policy in [
+            "UNIQUE",
+            "ANY",
+            "FIRST",
+            "RULE ORDER",
+            r#"COLLECT" aggregation="COUNT"#,
+            r#"COLLECT" aggregation="SUM"#,
+        ] {
+            let mut faults: BTreeSet<_> = every
+                .iter()
+                .filter_map(|(_, matching)| fault(policy, &rows, matching))
+                .collect();
+            let ordered = policy == "FIRST" && faults.is_empty();
+            if let Some(row) = hidden.filter(|_| ordered) {
+                faults.insert("flow.decision.hidden");
+                let alone = (0..row).any(|other| {
+                    every
+                        .iter()
+                        .all(|(_, m)| !m.contains(&row) || m.contains(&other))
+                });
+                if !alone {
+                    *seen.entry("hidden by several rows".into()).or_default() += 1;
+                }
+            }
+            for name in &faults {
+                *seen.entry(format!("{policy} {name}")).or_default() += 1;
+            }
+            if faults.is_empty() {
+                *seen.entry(format!("{policy} accepted")).or_default() += 1;
+            }
+
+            // Three more columns that no row tests take the same table over
+            // the limit of 16,384 cells, and so to the proof by joined cases.
+            for joined in [false, true] {
+                let at = format!("table {number}, {policy}, joined {joined}: {rows:?}");
+                let columns: &[&str] = if joined {
+                    &["a0", "a1", "b0", "b1", "b2", "c0"]
+                } else {
+                    &["b0", "b1", "b2"]
+                };
+                let mut fields = Fields::new();
+                for name in columns {
+                    let (count, optional) = match &name[..1] {
+                        "a" => (128, false),
+                        "b" => (3, true),
+                        _ => (2, false),
+                    };
+                    let codes: Vec<_> = (0..count).map(|i| format!("v{i}")).collect();
+                    let field = json!({"type":"code","codes":codes,"optional":optional});
+                    fields.insert((*name).into(), serde_json::from_value(field).unwrap());
+                }
+                let inputs: String = columns.iter().map(|name| input(name, "string")).collect();
+                let xml: String = rows
+                    .iter()
+                    .enumerate()
+                    .map(|(i, (cells, result))| {
+                        let mut tests: Vec<_> = cells.iter().map(|c| CELLS[*c].0).collect();
+                        if joined {
+                            tests.splice(0..0, ["-", "-"]);
+                            tests.push("-");
+                        }
+                        row(&format!("r{i}"), &tests, &[&result.to_string()])
+                    })
+                    .collect();
+                let d = read_v2(FILE, &table(policy, &inputs, POINTS, &xml)).unwrap();
+                match d.review(&fields) {
+                    Ok(review) => {
+                        assert!(faults.is_empty(), "accepted {faults:?} in {at}");
+                        let witnesses: BTreeSet<Vec<String>> = review["witnesses"]
+                            .as_array()
+                            .unwrap()
+                            .iter()
+                            .map(|w| serde_json::from_value(w["rules"].clone()).unwrap())
+                            .collect();
+                        let expected: BTreeSet<_> = every.iter().map(|(_, m)| ids(m)).collect();
+                        assert_eq!(witnesses, expected, "{at}");
+                    }
+                    Err(e) => {
+                        assert!(faults.contains(e.code.as_str()), "{} in {at}", e.code);
+                        // The example is real: these rows match, and they are
+                        // the fault that the finding names.
+                        let example = e.counterexample.as_ref().unwrap();
+                        let cases =
+                            ["b0", "b1", "b2"].map(|name| match example["inputs"][name].as_str() {
+                                None => 3,
+                                Some(code) => code[1..].parse().unwrap(),
+                            });
+                        let matching = taken(&rows, cases);
+                        assert_eq!(example["rules"], json!(ids(&matching)), "{at}");
+                        if e.code == "flow.decision.hidden" {
+                            let row = hidden.unwrap();
+                            assert_eq!(e.object_id, format!("r{row}"), "{at}");
+                            assert!(matching.contains(&row) && matching[0] != row, "{at}");
+                        } else {
+                            let found = fault(policy, &rows, &matching);
+                            assert_eq!(found, Some(e.code.as_str()), "{at}");
+                        }
+                    }
+                }
+                if joined {
+                    continue;
+                }
+                // A run gives what the rows say, for every combination.
+                for (cases, matching) in &every {
+                    let inputs: Index<Value> = columns
+                        .iter()
+                        .zip(cases)
+                        .filter(|(_, case)| **case < 3)
+                        .map(|(name, case)| ((*name).to_owned(), json!(format!("v{case}"))))
+                        .collect();
+                    let result = d.evaluate_outputs(&inputs);
+                    if let Some(code) = fault(policy, &rows, matching) {
+                        assert_eq!(result.unwrap_err().code, code, "{at}");
+                        continue;
+                    }
+                    let points: Vec<_> = matching.iter().map(|row| rows[*row].1).collect();
+                    let (output, matched) = match policy {
+                        "UNIQUE" | "ANY" => (json!({"points":points[0]}), &matching[..]),
+                        "FIRST" => (json!({"points":points[0]}), &matching[..1]),
+                        "RULE ORDER" => {
+                            let items: Vec<_> =
+                                points.iter().map(|n| json!({"points":n})).collect();
+                            (json!({"items":items,"count":points.len()}), &matching[..])
+                        }
+                        _ if policy.contains("COUNT") => {
+                            (json!({"points":points.len()}), &matching[..])
+                        }
+                        _ => (json!({"points":points.iter().sum::<i64>()}), &matching[..]),
+                    };
+                    let (result, trace) = result.unwrap();
+                    assert_eq!(json!(result), output, "{at}");
+                    assert_eq!(trace, ids(matched), "{at}");
+                }
+            }
+        }
+    }
+    // The random tables contain every case that this test is about.
+    for case in [
+        "UNIQUE accepted",
+        "UNIQUE flow.decision.gap",
+        "UNIQUE flow.decision.overlap",
+        "ANY accepted",
+        "ANY flow.decision.gap",
+        "ANY flow.decision.overlap",
+        "FIRST accepted",
+        "FIRST flow.decision.gap",
+        "FIRST flow.decision.hidden",
+        "RULE ORDER accepted",
+        r#"COLLECT" aggregation="COUNT accepted"#,
+        r#"COLLECT" aggregation="SUM accepted"#,
+        "hidden by several rows",
+    ] {
+        assert!(seen.get(case).is_some_and(|n| *n >= 10), "{case}: {seen:?}");
+    }
+}
+
+/// The time of a proof is bounded by its count of steps, because a time on
+/// the clock depends on the machine. One step is one row, or one set of rows,
+/// that is asked for one case.
+#[test]
+fn a_table_just_inside_the_limit_ends_within_one_million_steps() {
+    // Five columns with eight codes and seven rows each, and a last column
+    // that no row tests. After `k` columns there are 8^k sets of rows.
+    let steps = |last: usize| {
+        let columns: usize = (0..5)
+            .map(|k| {
+                let sets = 8usize.pow(k as u32);
+                8 * (sets * (7 * (5 - k) + 1) + 7 * k * sets / 8)
+            })
+            .sum();
+        columns + last * (8usize.pow(5) + 5 * 7 * 8usize.pow(4))
+    };
+    let inputs: String = (0..6).map(|i| input(&format!("c{i}"), "string")).collect();
+    let rows: String = (0..35)
+        .map(|i| {
+            let code = format!("\"v{}\"", i % 7);
+            let mut tests = ["-"; 6];
+            tests[i / 7] = &code;
+            row(&format!("r{i}"), &tests, &["1"])
+        })
+        .collect();
+    let policy = r#"COLLECT" aggregation="SUM"#;
+    let d = read_v2(FILE, &table(policy, &inputs, POINTS, &rows)).unwrap();
+    assert_eq!(steps(3), 991_768);
+    d.prove_outputs(&domains(&[8, 8, 8, 8, 8, 3])).unwrap();
+    assert_eq!(steps(4), 1_167_896);
+    let e = d.prove_outputs(&domains(&[8, 8, 8, 8, 8, 4])).unwrap_err();
+    assert_eq!(e.code, "flow.decision.limit");
+}
