@@ -631,6 +631,51 @@ fn proposal_steps_export_the_contract_that_a_reviewer_would_write() {
 }
 
 #[test]
+fn a_proposal_states_the_record_type_where_its_reference_comes_from() {
+    let mut report = proposal_report("manual");
+    let actions = report["explanation"]["actions"].as_array_mut().unwrap();
+    actions[0]["inputs"][0]["fieldType"] = json!({"type":"reference","target":"resident"});
+    actions.push(json!({"id":"add-resident","revision":digest('b'),
+        "execution":{"mode":"immediate"},
+        "plan":{"effects":[{"id":"resident","target":{"recordType":"resident"}}]},
+        "inputs":[{"apiName":"number","required":true,
+            "schema":{"type":"string","minLength":1,"maxLength":40}}]}));
+    let mut mapping = proposal_mapping();
+    let mut add = action_mapping()["operations"]["add"][0].clone();
+    add["contract"]["recipient"] = json!("registry");
+    add["contract"]["settings"] = json!({"action":"add-resident"});
+    add["contract"]["origins"] = json!({"number":add["contract"]["origins"]["reference"]});
+    add["contract"]["exclusiveKey"] = json!("number");
+    add["contract"]["outputs"]["person"] = json!({"type":"reference","basis":"confirmed"});
+    add["inputs"] = json!({"number":"number"});
+    add["effects"] = json!(["resident"]);
+    mapping["operations"]["add"] = json!([add]);
+    mapping["operations"]["start"][0]["contract"]["origins"]["resident"] = json!({
+        "group":"added","provider":"breg.registry","operation":"add",
+        "field":"person","settings":{"action":"add-resident"}});
+    let resident = json!({"kind":"record","name":"resident","source":"breg.registry"});
+    let exported = export(&mapping, &report).unwrap();
+    let step = |name: &str| exported["operations"][name][0].clone();
+    assert_eq!(step("start")["inputs"]["resident"]["resource"], resident);
+    assert_eq!(step("add")["outputs"]["person"]["resource"], resident);
+    assert!(step("start")["inputs"]["address"].get("resource").is_none());
+
+    // An author who already states it gets the same contract.
+    let mut stated = mapping.clone();
+    stated["operations"]["add"][0]["contract"]["outputs"]["person"]["resource"] = resident;
+    assert_eq!(export(&stated, &report).unwrap(), exported);
+
+    // The register would refuse a record of another type.
+    let created = "/explanation/actions/1/plan/effects/0/target/recordType";
+    *report.pointer_mut(created).unwrap() = json!("household");
+    refused(
+        export(&mapping, &report),
+        "/operations/start/0/contract/origins/resident",
+        "type \"resident\"",
+    );
+}
+
+#[test]
 fn a_proposal_step_that_the_register_would_refuse_is_not_exported() {
     let report = proposal_report("manual");
     let changed = |at: &str, value: Value, report: &Value| {

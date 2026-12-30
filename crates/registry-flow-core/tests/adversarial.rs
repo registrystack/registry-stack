@@ -1460,3 +1460,28 @@ fn legacy_import_cannot_bypass_the_version_check_with_null_settlement_fields() {
         );
     }
 }
+
+#[test]
+fn a_record_type_is_asked_of_a_source_only_when_the_step_names_one() {
+    const OFFICE: &str = "contracts/providers/casework.licensing.json";
+    const RECORDS: &str = "contracts/providers/breg.licensing.json";
+    let licence = json!({"source":"breg.licensing","kind":"record","name":"licence"});
+    let mut files = starter("enquiry").sources().clone();
+    update(&mut files, RECORDS, |v| {
+        v["operations"]["read"][0]["outputs"]["subject"]["resource"] = licence.clone();
+    });
+    load_sources(files).unwrap();
+
+    let mut files = starter("enquiry").sources().clone();
+    update(&mut files, OFFICE, |v| {
+        for group in ["inputs", "outputs"] {
+            v["operations"]["ask"][0][group]["subject"]["resource"] = licence.clone();
+        }
+    });
+    let found = load_sources(files).unwrap_err();
+    assert_eq!(found[0].code, "flow.mapping.invalid");
+    assert!(found[0].message.contains("type \"licence\""));
+    assert!(found[0]
+        .suggested_action
+        .contains("source \"breg.licensing\""));
+}

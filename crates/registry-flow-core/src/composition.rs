@@ -519,7 +519,7 @@ impl Plan {
             let valid = match step.inputs.get(key) {
                 None => field.optional,
                 Some(Mapping::From(k)) => available(state, k)
-                    .is_some_and(|v| field.accepts_type(v) && (!field.publish || v.publish)),
+                    .is_some_and(|v| field.takes(v) && (!field.publish || v.publish)),
                 Some(Mapping::Value(v)) => field.literal(v).is_some(),
             };
             if !valid {

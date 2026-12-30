@@ -10,7 +10,7 @@ use crate::{
     problem,
     proposal::{self, Verb, HANDLE},
     verify_provider, Activity, Basis, Diagnostic, Errors, Field, FlowProvider, Index, Operation,
-    Settlement, Trigger, Type,
+    Origin, Resource, Settlement, Trigger, Type,
 };
 use registry_platform_canonical_json::{parse_json_strict_within, ParseLimits};
 use registry_platform_config::sha256_uri;
@@ -709,6 +709,101 @@ fn bind_read(s: &mut Selection, model: &Value) -> Result<(), Cause> {
     Ok(())
 }
 
+/// The record types that a reference in this output can have.
+fn returned<'a>(op: &'a Operation, output: &str, model: &'a Value) -> Vec<&'a str> {
+    if op.activity == Activity::RunRegistryAction {
+        return selected_action(op, model)
+            .map(|action| list(&action["plan"]["effects"]))
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|effect| effect["target"]["recordType"].as_str())
+            .collect();
+    }
+    let Some((native, record)) = op
+        .native
+        .as_ref()
+        .and_then(|native| Some((native, native.record_type.as_ref()?.as_str())))
+    else {
+        return Vec::new();
+    };
+    match native.outputs.get(output) {
+        None => vec![record],
+        Some(api) => find(&model["recordTypes"], "/id", record)
+            .and_then(|found| find(&found["fields"], "/apiName", api))
+            .and_then(|field| field["fieldType"]["target"].as_str())
+            .into_iter()
+            .collect(),
+    }
+}
+
+/// Write the record type of a proposal's input at the step it comes from, so
+/// that both ends of the mapping state the same one.
+fn state_sources(
+    operations: &mut Index<Vec<Operation>>,
+    provider: &str,
+    model: &Value,
+) -> Vec<(String, usize, Cause)> {
+    let mut refused = Vec::new();
+    let mut wanted: Vec<(String, usize, String, Origin, Resource)> = Vec::new();
+    for (name, choices) in operations.iter() {
+        for (i, op) in choices.iter().enumerate() {
+            if op.activity != Activity::ProposalOperation {
+                continue;
+            }
+            for (dst, field) in &op.inputs {
+                if let (Some(resource), Some(origin)) = (&field.resource, op.origins.get(dst)) {
+                    if resource.kind == "record" && origin.provider.as_deref() == Some(provider) {
+                        wanted.push((
+                            name.clone(),
+                            i,
+                            dst.clone(),
+                            origin.clone(),
+                            resource.clone(),
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    for (name, i, dst, origin, resource) in wanted {
+        let Some(sources) = origin
+            .operation
+            .as_ref()
+            .and_then(|operation| operations.get_mut(operation.as_str()))
+        else {
+            continue;
+        };
+        for op in sources {
+            let mut settings = std::iter::once(&origin.settings)
+                .chain(origin.alternative_settings.iter().flatten());
+            if !settings.any(|settings| *settings == op.settings) {
+                continue;
+            }
+            let gives = returned(op, &origin.field, model).contains(&resource.name.as_str());
+            let Some(field) = op.outputs.get_mut(&origin.field) else {
+                continue;
+            };
+            if !gives {
+                refused.push((
+                    name.clone(),
+                    i,
+                    cause(
+                        format!("/contract/origins/{}", escape_pointer_segment(&dst)),
+                        format!(
+                            "The register expects a record of the type \"{}\" here, and this source gives another one.",
+                            resource.name
+                        ),
+                        "Take the reference from a step that reads, creates or changes a record of that type.",
+                    ),
+                ));
+            } else if field.kind == Type::Reference && field.resource.is_none() {
+                field.resource = Some(resource.clone());
+            }
+        }
+    }
+    refused
+}
+
 /// Returns the pinned revision of the action's definition.
 fn bind_action(s: &mut Selection, model: &Value) -> Result<Digest, Cause> {
     for (at, absent) in [
@@ -954,6 +1049,18 @@ fn bind_proposal(
                 ));
             }
             action_inputs(op, &s.inputs, action)?;
+            // The host starts a proposal only with references of a known type.
+            for (dst, api) in &s.inputs {
+                let target = find(&action["inputs"], "/apiName", api)
+                    .and_then(|input| input["fieldType"]["target"].as_str());
+                if let (Some(name), Some(field)) = (target, op.inputs.get_mut(dst)) {
+                    field.resource = Some(Resource {
+                        source: provider.to_owned(),
+                        kind: "record".into(),
+                        name: name.to_owned(),
+                    });
+                }
+            }
             if let Some(command) = &mut op.proposal {
                 for (dst, api) in &s.inputs {
                     let pair = ExternalId::new(api)
@@ -1351,6 +1458,22 @@ pub fn export(
         return Err(refused);
     }
     let provider = spec.provider.as_str();
+    for (name, i, Cause { at, message, fix }) in
+        state_sources(&mut operations, provider, &report["explanation"])
+    {
+        refused.push(placed(
+            &document,
+            "flow.export.incompatible",
+            &name,
+            i,
+            &at,
+            &message,
+            &fix,
+        ));
+    }
+    if !refused.is_empty() {
+        return Err(refused);
+    }
     let mut contract = json!(FlowProvider {
         capability_version: spec.capability_version,
         provider: provider.to_owned(),

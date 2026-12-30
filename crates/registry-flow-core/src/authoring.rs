@@ -703,7 +703,7 @@ fn eligible(
             };
             let matches = match step.kind {
                 Kind::User | Kind::Service | Kind::Call => {
-                    if required.is_some_and(|input| !input.accepts_type(from)) {
+                    if required.is_some_and(|input| !input.takes(from)) {
                         continue;
                     }
                     if let Some(potential) = draft.as_deref_mut() {
@@ -859,7 +859,7 @@ impl Query {
                 }
                 continue;
             };
-            if available(state, from).is_none_or(|f| !field.accepts_type(f)) {
+            if available(state, from).is_none_or(|f| !field.takes(f)) {
                 implicated.insert(name.clone());
             }
             if let Some(origin) = required {
@@ -987,6 +987,17 @@ impl Query {
                     (source.kind == expected.kind && (low < least || high > most))
                         .then_some((from, low, high, least, most))
                 });
+            // So does a source that does not name the type of its record.
+            let untyped = step
+                .inputs
+                .get(&name)
+                .and_then(Mapping::source)
+                .and_then(|from| available(state, from))
+                .is_some_and(|source| {
+                    source.kind == Type::Reference
+                        && source.resource.is_none()
+                        && expected.resource.is_some()
+                });
             let complete = exhaustive && !multiple;
             // The structured advice retains every verified source. Bound
             // the human preview independently from the search budget.
@@ -1014,6 +1025,7 @@ impl Query {
             } else {
                 match candidates.as_slice(){
                     [only]=>format!("Use {only} for {port}. Replace the mapping with <flow:input name=\"{name}\" from=\"{only}\"/> and run flow check again."),
+                    [] if untyped=>original.suggested_action.clone(),
                     []=>"No one-field substitution passes the call. Check the upstream route, required proof and common filing revision.".into(),
                     _=>format!("Choose one verified source for {port} and run flow check again. Choices include {preview}{more}."),
                 }

@@ -295,6 +295,17 @@ impl Field {
             })
     }
 
+    /// Whether a step can take this source as its input. A step that states no
+    /// record type takes a reference to a record of any type.
+    pub(crate) fn takes(&self, source: &Field) -> bool {
+        if self.resource.is_none() && source.resource.is_some() {
+            let mut plain = source.clone();
+            plain.resource = None;
+            return self.accepts_type(&plain);
+        }
+        self.accepts_type(source)
+    }
+
     pub(crate) fn accepts_type(&self, source: &Field) -> bool {
         self.kind == source.kind
             && self.resource == source.resource

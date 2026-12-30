@@ -15,6 +15,13 @@
   output `on: [committed]`. The host reports a refusal only after the register
   confirms that nothing was saved. The business key stays spent. Without the
   code, a refusal still stops the run.
+- Fixed: the host refused an exported proposal step that takes a reference to a
+  record, because the contract did not name the type of the record.
+  `flow export` now writes the type into the proposal step and into the step
+  that the reference comes from. It refuses a source with another type. Export
+  the register's contract again.
+- `flow check` accepts a reference with a stated type for an input that states
+  none. It names the missing type when only the input states one.
 - A register action can change a record that an earlier register action of the
   run created or changed, without a `read-record` step in between. The host
   refused such a process before, at installation.

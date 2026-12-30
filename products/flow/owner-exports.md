@@ -229,6 +229,11 @@ and the types.
   inputs only for `start`, `edit`, `revise` and `rebase`.
 - `await-proposal` takes a `wait` whose `applicationMode` matches the
   action.
+- An action input that refers to a record takes only a record of the right
+  type. The exporter writes that type as `resource` on the input and on the
+  field of this register that it comes from. When the reference comes from
+  another contract, write `resource` on the field there. `flow check` names
+  the field and the type.
 - After `start`, state one origin for `proposalId`. The other two parts of
   the handle follow from the same step. Give all three yourself when that
   step uses other names.

@@ -935,7 +935,23 @@ impl Plan {
                     }
                     if self.composition.is_some() && from.is_nested() {
                         crate::nested::projection_shape(from, f, &at)?;
-                    } else if !f.accepts_type(from) {
+                    } else if !f.takes(from) {
+                        if let (Some(wanted), None, Type::Reference) =
+                            (&f.resource, &from.resource, from.kind)
+                        {
+                            return Err(problem(
+                                "mapping.invalid",
+                                &at,
+                                &format!(
+                                    "This step needs a reference to a {} of the type \"{}\", and its source does not say what it refers to.",
+                                    wanted.kind, wanted.name
+                                ),
+                                &format!(
+                                    "Add resource with kind \"{}\", name \"{}\" and source \"{}\" to the field in the contract that provides it.",
+                                    wanted.kind, wanted.name, wanted.source
+                                ),
+                            ));
+                        }
                         return Err(invalid(&at));
                     }
                 }
