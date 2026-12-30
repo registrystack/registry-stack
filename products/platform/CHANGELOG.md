@@ -12,15 +12,16 @@
     valid. Use the `apiName` of a field, or its `id` in camel case when it has
     none.
   - A step of the BReg project's `tests/journeys.yaml` that states another
-    `claims.principal` than the subject of its test person.
+    `claims.principal` than the subject of its test person, when the run signs
+    the tokens itself.
   - A Casework project whose review policies all read the BReg project through a
     context provider, while `dev.yaml` has no
     `bindings.caseworkContextProvider`.
   - A step that expects Booking to hold, book or change an appointment in a run
     that issues no task grant.
 
-  Correct the step or add the binding the message names. A step that expects a
-  refusal is not judged.
+  Correct the step or add the binding the message names. The checks of a
+  request to BReg or Booking leave a step that expects a refusal alone.
 - `rstack dev check` says when a run with Booking has nothing that issues a task
   grant, so it can show free times but cannot book. The JSON report has
   `bookingTaskGrants: none-issued`.
