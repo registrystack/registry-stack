@@ -15,6 +15,14 @@ fn fits(config: &Config, ctx: &Context<'_>) -> bool {
         && step_issue(ctx.plan, ctx.process, ctx.step).is_none()
 }
 
+/// Whether the installed package itself writes the address, or the name of an
+/// office, in the step. A value that the run brings never counts as fixed, even
+/// if a script always returns the same address. Neither does an entry of the
+/// operator's list for one person.
+pub(super) fn fixed_recipient(step: &registry_flow_core::Step, op: &Operation) -> bool {
+    !from_the_list(op) && matches!(step.inputs.get("to"), Some(Mapping::Value(_)))
+}
+
 /// What an installation can say about a document or a message without a plan,
 /// an owner or its protected list.
 pub(crate) fn check_operation(config: &Config, op: &Operation) -> Result<()> {
@@ -560,11 +568,7 @@ impl Config {
                     evidence,
                 )
                 .map_err(failure)?;
-                // The address, or the name of an office, stands in the step. A
-                // value of the run, or an entry of the operator's list for one
-                // person, does not.
-                let written = matches!(ctx.step.inputs.get("to"), Some(Mapping::Value(_)));
-                let template = if written && !listed {
+                let template = if fixed_recipient(ctx.step, op) {
                     template.to_fixed_recipient()
                 } else {
                     template
