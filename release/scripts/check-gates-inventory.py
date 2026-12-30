@@ -1333,6 +1333,11 @@ REQUIRED_RELEASE_SECURITY_GATES = (
     ),
 )
 
+REQUIRED_PROMOTION_DEPENDENCIES = (
+    ("finalize-assets", "Checksum signing before image promotion"),
+    ("check-previous-rstack", "Rstack check before image promotion"),
+)
+
 ORDERED_RELEASE_SECURITY_GATES = (
     (
         "Evidence development smoke before publication permission",
@@ -1363,12 +1368,6 @@ ORDERED_RELEASE_SECURITY_GATES = (
         ".github/workflows/release.yml",
         "name: Reconcile exact staged draft before first public image write",
         "name: Reconcile exact image digests",
-    ),
-    (
-        "Exact image promotion before checksum signing",
-        ".github/workflows/release.yml",
-        "name: Reconcile exact image digests",
-        "name: Sign the checksum closure",
     ),
     (
         "Exact image promotion before release publication",
@@ -1968,7 +1967,10 @@ def candidate_attestation_isolation_violations(
 def promotion_first_write_barrier_violations(
     workflow: str | None,
 ) -> list[str]:
-    """Allow only an absent destination or the already-promoted exact digest."""
+    """Require the signed draft and installer check before reconciling destinations.
+
+    Allow only an absent destination or the already-promoted exact digest.
+    """
 
     gate = "Promotion first-write destination barrier"
     if workflow is None:
@@ -1976,6 +1978,18 @@ def promotion_first_write_barrier_violations(
     publish = yaml_job_block(workflow, "promote-images")
     if publish is None:
         return [gate]
+    # Job order in the file is immaterial. Read only this job's needs list.
+    needs = set()
+    for line in publish.partition("\n    needs:\n")[2].splitlines():
+        line = line.partition("#")[0].rstrip()
+        if not line:
+            continue
+        if not line.startswith("      - "):
+            break
+        needs.add(line.removeprefix("      - "))
+    missing = [name for job, name in REQUIRED_PROMOTION_DEPENDENCIES if job not in needs]
+    if missing:
+        return missing
     promotion_steps = [
         step
         for step in yaml_step_blocks(publish)
@@ -2299,6 +2313,7 @@ def main() -> int:
     declared_gate_count = (
         len(REQUIRED_GATES)
         + len(REQUIRED_RELEASE_SECURITY_GATES)
+        + len(REQUIRED_PROMOTION_DEPENDENCIES)
         + len(ORDERED_RELEASE_SECURITY_GATES)
         + len(FORBIDDEN_RELEASE_SECURITY_GATES)
         + len(REQUIRED_SECURITY_WORKFLOW_SELECTIONS)

@@ -689,6 +689,28 @@ class GateInventoryTest(unittest.TestCase):
                     self.module.promotion_rebuild_violations(mutated),
                 )
 
+    def test_promotion_requires_both_checks_regardless_of_job_order(self) -> None:
+        path = ".github/workflows/release.yml"
+        workflow = (ROOT / path).read_text(encoding="utf-8")
+        promote = self.module.yaml_job_block(workflow, "promote-images")
+        check = self.module.yaml_job_block(workflow, "check-previous-rstack")
+        self.assertIsNotNone(promote)
+        self.assertIsNotNone(check)
+        reordered = workflow.replace(promote, "").replace(check, f"{check}\n{promote}")
+        ordered = tuple(row for row in self.module.ORDERED_RELEASE_SECURITY_GATES if row[1] == path)
+        barrier = self.module.promotion_first_write_barrier_violations
+        with self.subTest(order="promotion after rstack"):
+            self.assertEqual([], self.module.workflow_policy_violations({path: reordered}, ordered=ordered))
+            self.assertEqual([], barrier(reordered))
+        for dependency, gate in (
+            ("finalize-assets", "Checksum signing before image promotion"),
+            ("check-previous-rstack", "Rstack check before image promotion"),
+        ):
+            with self.subTest(dependency=dependency):
+                # The same names occur in other jobs and cannot satisfy this job's needs.
+                changed = promote.replace(f"      - {dependency}\n", "")
+                self.assertEqual([gate], barrier(workflow.replace(promote, changed)))
+
     def test_promotion_rechecks_every_destination_before_first_write(self) -> None:
         workflow = self.module.policy_file_texts(
             ROOT,

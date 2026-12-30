@@ -3434,9 +3434,8 @@ class RegistryReleaseTest(TestCase):
         self.assertNotIn("registryctl", workflow)
         self.assertNotIn("image-lock", workflow)
         self.assertNotIn("if ((minor < 19)); then", workflow)
-        promotion = workflow.split("\n  promote-images:", 1)[1].split(
-            "\n  finalize-assets:", 1
-        )[0]
+        steps = yaml.safe_load(workflow)["jobs"]["promote-images"]["steps"]
+        promotion = "\n".join(step.get("run", "") for step in steps)
         self.assertIn("require-package-visibility", promotion)
         self.assertIn("--visibility public", promotion)
         self.assertNotIn("if ((minor >= 19)); then", workflow)

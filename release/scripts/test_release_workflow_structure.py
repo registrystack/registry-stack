@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 from __future__ import annotations
 
+import hashlib
 import json
 import importlib.util
 import os
@@ -3169,6 +3170,102 @@ class PreviousRstackWorkflowStructureTest(unittest.TestCase):
                 if step.get("with", {}).get("path") == "contract"
             ],
         )
+
+    UPLOAD = "Upload the checksum closure and its provenance"
+    RECONCILE = "Reconcile exact staged draft before first public image write"
+    EXPIRY = "Recheck candidate expiry immediately before registry login"
+
+    def test_draft_checks_cannot_be_skipped_or_ignored(self) -> None:
+        for name in ("finalize-assets", "promote-images"):
+            job = self.jobs[name]
+            self.assertNotIn("continue-on-error", job)
+            for step in job["steps"]:
+                self.assertNotIn("continue-on-error", step, step.get("name"))
+                if step.get("name") in (self.UPLOAD, self.RECONCILE, self.EXPIRY):
+                    self.assertNotIn("if", step)
+                    self.assertEqual(step["shell"], "bash")
+        steps = [step["name"] for step in self.jobs["promote-images"]["steps"]]
+        self.assertLess(steps.index(self.RECONCILE), steps.index(self.EXPIRY))
+        self.assertLess(steps.index(self.EXPIRY), steps.index("Log in for exact candidate promotion"))
+
+    def run_draft_step(self, root: Path, name: str, refuse: str = "") -> subprocess.CompletedProcess[str]:
+        job = "finalize-assets" if name == self.UPLOAD else "promote-images"
+        script = (
+            step_run(self.document, job, name)
+            .replace("${{ needs.verify.outputs.tag }}", "v0.63.0")
+            .replace("${{ needs.verify.outputs.asset_prefix }}", "stack")
+            .replace("${{ needs.verify.outputs.manifest_sha256 }}", "0" * 64)
+        )
+        self.assertNotIn("${{", script)
+        stubs = """
+cosign() {
+    [[ "$1 $2" == "verify-blob release-assets/SHA256SUMS" ]] || return 90
+    [[ "$REFUSE" != signature ]] || return 41
+}
+gh() {
+    case "$1 $2" in
+        "attestation verify") [[ "$REFUSE" != provenance ]] || return 42 ;;
+        "api repos/example/stack/releases/7") cat contract/draft-release.json ;;
+        "release upload") touch uploaded ;;
+        "release download") cp release-assets/* draft/ ;;
+        *) return 91 ;;
+    esac
+}
+"""
+        return subprocess.run(
+            ["/bin/bash", "--noprofile", "--norc", "-eo", "pipefail"], input=stubs + script, cwd=root,
+            env={"PATH": "/usr/bin:/bin", "GITHUB_REPOSITORY": "example/stack",
+                 "PROVENANCE_BUNDLE": "bundle.json", "REFUSE": refuse, "LC_ALL": "C"},
+            capture_output=True, text=True, timeout=10, check=False,
+        )
+
+    def test_only_a_verified_draft_can_reach_image_promotion(self) -> None:
+        for case in ("valid", "signature", "provenance", "extra", "checksum"):
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                assets = root / "release-assets"
+                assets.mkdir()
+                (assets / "payload").write_bytes(b"fixture")
+                digest = "0" * 64 if case == "checksum" else hashlib.sha256(b"fixture").hexdigest()
+                (assets / "SHA256SUMS").write_text(f"{digest}  payload\n")
+                (assets / "stack-SHA256SUMS.sigstore.json").write_text("{}")
+                (root / "bundle.json").write_text('{"dsseEnvelope":{"payloadType":"application/vnd.in-toto+json"}}')
+                contract = root / "contract"
+                contract.mkdir()
+                (contract / "staged-assets.json").write_text('[{"name":"payload"}]')
+                draft = {"id": 7, "draft": True, "prerelease": False, "tag_name": "v0.63.0",
+                         "name": "RegistryStack v0.63.0", "body": self.MARKER}
+                release = contract / "draft-release.json"
+                release.write_text(json.dumps(draft))
+                result = self.run_draft_step(root, self.UPLOAD, case)
+                expected = {"signature": 41, "provenance": 42}.get(case, 0)
+                self.assertEqual(result.returncode, expected, result.stderr)
+                self.assertEqual((root / "uploaded").exists(), expected == 0)
+                if expected:
+                    continue
+
+                # Match the upload contract even when SHA256SUMS itself lists a wrong digest.
+                files = json.loads((contract / "final-assets.json").read_text())
+                draft["assets"] = [{"name": f["name"], "digest": "sha256:" + f["sha256"]} for f in files]
+                if case == "extra":
+                    draft["assets"].append({"name": "unexpected-file"})
+                release.write_text(json.dumps(draft))
+                result = self.run_draft_step(root, self.RECONCILE)
+                self.assertEqual(result.returncode, 0 if case == "valid" else 1, result.stderr)
+                if case != "valid":
+                    self.assertIn("unexpected-file" if case == "extra" else "payload: FAILED", result.stdout)
+
+    def test_image_promotion_rejects_an_expired_candidate(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "promotion").mkdir()
+            manifest = root / "promotion/release-candidate-manifest.json"
+            for year, expected in ((2099, 0), (2000, 1)):
+                manifest.write_text(json.dumps({"validity": {"expires_at": f"{year}-01-01T00:00:00Z"}}))
+                result = self.run_draft_step(root, self.EXPIRY)
+                self.assertEqual(result.returncode, expected, result.stderr)
+                if expected:
+                    self.assertIn("Candidate expired before public image promotion", result.stderr)
 
     def test_the_check_only_reads_and_nothing_switches_it_off(self) -> None:
         job = self.jobs[self.JOB]
