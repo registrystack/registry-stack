@@ -461,3 +461,22 @@ fn the_starter_identifies_its_example_and_the_next_command() {
         assert!(help.contains(term), "{term} missing in {help}");
     }
 }
+
+#[test]
+fn a_deeply_nested_process_is_refused_with_a_report() {
+    let dir = starter("quote");
+    let process = dir.path().join("draft/processes/quote.bpmn");
+    for depth in [33, 2_000, 100_000] {
+        fs::write(
+            &process,
+            format!("{}{}", "<a>".repeat(depth), "</a>".repeat(depth)),
+        )
+        .unwrap();
+        let result = report(dir.path(), &["check", "draft"], 1);
+        let finding = &result["diagnostics"][0];
+        assert_eq!(finding["code"], "flow.xml.invalid", "{result}");
+        // The first element past the limit.
+        assert_eq!(finding["source"]["line"], 1, "{result}");
+        assert_eq!(finding["source"]["column"], 32 * 3 + 1, "{result}");
+    }
+}

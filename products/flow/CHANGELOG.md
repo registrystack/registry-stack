@@ -20,6 +20,8 @@
   carries exactly where the owner states no end. A number that Flow reads
   still needs both ends. For a register field they can come from an `int-range`
   constraint, and a refusal names the field that has none.
+- Fixed: a process or decision file with thousands of nested elements stopped
+  `flow check` without a report. It is now refused with `flow.xml.invalid`.
 - `flow check` states both ranges when a whole number from a form or a register
   can fall outside what the step accepts, and names the field to limit.
 - `flow export` writes the contracts of proposal steps from the register's

@@ -4,8 +4,10 @@ use crate::{
     problem, Checked, Condition, Index, Kind, Mapping, Process, ProcessFile, Route, Step, Timer,
     Wait,
 };
-use registry_platform_yaml::{lookalike_local_id_pairs, DisplayText};
-use roxmltree::{Document, Node, ParsingOptions};
+use registry_platform_yaml::{
+    first_xml_element_deeper_than, lookalike_local_id_pairs, DisplayText,
+};
+use roxmltree::{Document, Node, ParsingOptions, TextPos};
 use std::collections::BTreeSet;
 use time::{format_description::well_known::Rfc3339, OffsetDateTime};
 
@@ -38,6 +40,14 @@ pub(crate) fn parse(text: &str) -> Checked<Document<'_>> {
     };
     if text.len() > 1_048_576 || text.contains("<!DOCTYPE") {
         return Err(bad());
+    }
+    // The parser recurses into every element, so the limit comes first.
+    if let Some(start) = first_xml_element_deeper_than(text, 32) {
+        let line = text[..start].rfind('\n').map_or(0, |at| at + 1);
+        return Err(bad().position(TextPos {
+            row: 1 + text[..start].matches('\n').count() as u32,
+            col: 1 + text[line..start].chars().count() as u32,
+        }));
     }
     let doc = Document::parse_with_options(
         text,

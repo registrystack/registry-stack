@@ -120,6 +120,7 @@ mod secret;
 mod structure;
 mod types;
 mod union;
+mod xml;
 
 #[cfg(feature = "schema")]
 pub use check_acceptances::check_acceptances_schema;
@@ -159,3 +160,4 @@ pub use types::{
 };
 #[doc(hidden)]
 pub use union::__private;
+pub use xml::first_xml_element_deeper_than;

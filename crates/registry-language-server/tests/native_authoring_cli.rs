@@ -806,3 +806,26 @@ fn discovery_and_the_wire_schema_state_the_same_file_limit() {
             ["maxItems"]
     );
 }
+
+#[test]
+fn a_deeply_nested_process_still_gets_an_answer() {
+    let root = tempfile::tempdir().unwrap();
+    for depth in [2_000, 100_000] {
+        let process = format!("{}{}", "<a>".repeat(depth), "</a>".repeat(depth));
+        let answer = run(
+            root.path(),
+            &["--authoring-snapshot"],
+            &json!({
+                "request": {"protocol":PROTOCOL,"scope":"local","operation":"symbols"},
+                "snapshot": {"selection":"flow.yaml","basis":"editing","files":[
+                    source("flow.yaml", include_str!("../../../products/flow/examples/decision/flow.yaml")),
+                    source("processes/service.bpmn", &process),
+                ]},
+            }),
+            true,
+        );
+        // Like any process that Flow cannot read, it leaves a gap.
+        assert_eq!(answer["coverage"]["status"], "partial", "{answer}");
+        assert_eq!(answer["locations"], json!([]));
+    }
+}
