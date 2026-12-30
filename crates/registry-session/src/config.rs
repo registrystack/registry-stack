@@ -119,6 +119,9 @@ const DEVELOPMENT_LOOPBACK: DevelopmentSetting = DevelopmentSetting {
     production: "Use operator-controlled-upstream TLS termination and HTTPS endpoints.",
 };
 
+/// The setting of the Document Store that `check` and startup note.
+const DOCUMENT_STORE_NOTE: &str = "people of an external sign-in kind reach a Documents module: set authentication.callContext in the Document Store, which otherwise does not know their provider";
+
 /// The operational log level. The vocabulary is closed so configuration cannot
 /// turn on debug output or dependency logging.
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq)]
@@ -1251,6 +1254,9 @@ pub struct RuntimeCheck {
     /// The explicit production settings the file states, which `check`
     /// reports beside its diagnostics.
     pub explicit_settings: Vec<registry_platform_config::FoundExplicitSetting>,
+    /// What the Document Store's own file must state, which `check` reports
+    /// beside its diagnostics.
+    pub document_store_note: Option<&'static str>,
 }
 
 /// The route a request path belongs to.
@@ -1319,6 +1325,27 @@ impl RuntimeConfig {
     #[must_use]
     pub fn development(&self) -> bool {
         self.listener.tls_termination == TlsTermination::DevelopmentLoopback
+    }
+
+    /// Whether people who sign in at an outside provider reach a module that
+    /// declares the Document Store.
+    fn outside_person_reaches_documents(&self) -> bool {
+        self.sign_ins
+            .iter()
+            .filter(|kind| kind.identity_provider.is_some())
+            .any(|kind| {
+                self.modules.iter().any(|module| {
+                    module.product == Some(ModuleProduct::Documents)
+                        && module.admits(kind.id.as_str())
+                })
+            })
+    }
+
+    /// What the Document Store's own file must state for the people of this
+    /// one. Session does not see that file, so it can only say it.
+    pub(crate) fn document_store_note(&self) -> Option<&'static str> {
+        self.outside_person_reaches_documents()
+            .then_some(DOCUMENT_STORE_NOTE)
     }
 
     pub(crate) fn cookie_namespace(&self) -> Option<&str> {
@@ -1591,6 +1618,10 @@ pub(crate) fn read_runtime_file(
     if refused {
         check.loaded = None;
     }
+    let document_store_note = check
+        .loaded
+        .as_ref()
+        .and_then(|loaded| loaded.config.document_store_note());
     (
         check,
         RuntimeCheck {
@@ -1598,6 +1629,7 @@ pub(crate) fn read_runtime_file(
             unavailable,
             deferred_audiences,
             explicit_settings,
+            document_store_note,
         },
     )
 }
@@ -2424,16 +2456,7 @@ fn module_findings(
 /// the Document Store asks for it. A function that needs the key as well has
 /// its own finding.
 fn outside_person_findings(config: &RuntimeConfig, findings: &mut Vec<Finding>) {
-    let reaches_documents = config
-        .sign_ins
-        .iter()
-        .filter(|kind| kind.identity_provider.is_some())
-        .any(|kind| {
-            config.modules.iter().any(|module| {
-                module.product == Some(ModuleProduct::Documents) && module.admits(kind.id.as_str())
-            })
-        });
-    if reaches_documents
+    if config.outside_person_reaches_documents()
         && config.call_context.is_none()
         && !functions::requires_call_context_signing_key(config)
     {
@@ -3412,6 +3435,19 @@ audit:
             "a Documents module for people from home only",
             &without_key.replace(documents, &format!("{documents}    signIns: [staff]\n")),
         );
+    }
+
+    #[test]
+    fn the_document_store_note_is_for_people_of_an_outside_provider_alone() {
+        let note = |text: &str| {
+            let (_directory, path) = written(text);
+            let check = check_runtime(&path, false, TEST_PRODUCTION);
+            assert!(check.diagnostics.is_empty(), "the note is no diagnostic");
+            check.document_store_note
+        };
+        let outside = external_sign_in(&document(), "citizen", "https://identity.example");
+        assert!(note(&outside).is_some_and(|note| note.contains("authentication.callContext")));
+        assert_eq!(note(&document()), None);
     }
 
     #[test]

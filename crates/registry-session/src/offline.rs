@@ -67,13 +67,17 @@ struct CtlReport {
     /// Each explicit production setting the file states: a fact for review,
     /// not a diagnostic.
     explicit_production_settings: Vec<registry_platform_config::ExplicitSettingLine>,
+    /// What the Document Store's own file must state, which this check does
+    /// not see: a note, not a diagnostic.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    document_store: Option<&'static str>,
 }
 
 /// Run `registry-session check` and report every finding (CFG-DIAG-4): exit 0 when
 /// nothing was refused, 1 when something was or a warning was reported under
 /// `--deny-warnings`, and 3 when the file could not be read.
 pub fn run(request: &CheckRequest<'_>, stdout: &mut dyn Write, stderr: &mut dyn Write) -> u8 {
-    let (mut diagnostics, mut unavailable, settings) =
+    let (mut diagnostics, mut unavailable, settings, document_store) =
         check_runtime_file(request.runtime, request.environment, request.posture);
     if let (Some(receipt), false) = (request.identity_receipt, diagnostics.iter().any(is_error)) {
         let (found, unreadable) = receipt_diagnostics(
@@ -126,6 +130,7 @@ pub fn run(request: &CheckRequest<'_>, stdout: &mut dyn Write, stderr: &mut dyn 
                         )
                     })
                     .collect(),
+                document_store,
             };
             let written = serde_json::to_writer_pretty(&mut *stdout, &document)
                 .map_err(std::io::Error::other)
@@ -137,6 +142,11 @@ pub fn run(request: &CheckRequest<'_>, stdout: &mut dyn Write, stderr: &mut dyn 
         OutputFormat::Human if exit == 0 => {
             for found in &settings {
                 if writeln!(stderr, "{}", found.notice()).is_err() {
+                    return OPERATIONAL_FAILURE_EXIT;
+                }
+            }
+            if let Some(note) = document_store {
+                if writeln!(stderr, "note: {note}").is_err() {
                     return OPERATIONAL_FAILURE_EXIT;
                 }
             }
@@ -160,8 +170,8 @@ pub fn run(request: &CheckRequest<'_>, stdout: &mut dyn Write, stderr: &mut dyn 
 
 /// Check the runtime file at `path` as given: the loader needs an absolute,
 /// lexically normal path, and every diagnostic names the file as given.
-/// Returns the findings, whether the file could not be read at all, and the
-/// explicit production settings it states.
+/// Returns the findings, whether the file could not be read at all, the
+/// explicit production settings it states, and the note on the Document Store.
 fn check_runtime_file(
     path: &Path,
     environment: bool,
@@ -170,6 +180,7 @@ fn check_runtime_file(
     Vec<Diagnostic>,
     bool,
     Vec<registry_platform_config::FoundExplicitSetting>,
+    Option<&'static str>,
 ) {
     let given = path.display().to_string();
     let Some(absolute) = absolute_lexical(path) else {
@@ -184,7 +195,7 @@ fn check_runtime_file(
             line: None,
             column: None,
         });
-        return (vec![diagnostic], true, Vec::new());
+        return (vec![diagnostic], true, Vec::new(), None);
     };
     let checked = crate::config::check_runtime(&absolute, environment, posture);
     let absolute = absolute.display().to_string();
@@ -205,7 +216,12 @@ fn check_runtime_file(
             diagnostic
         })
         .collect();
-    (diagnostics, checked.unavailable, checked.explicit_settings)
+    (
+        diagnostics,
+        checked.unavailable,
+        checked.explicit_settings,
+        checked.document_store_note,
+    )
 }
 
 /// `path` made absolute against the working directory, with `.` and `..`
@@ -684,6 +700,43 @@ mod tests {
                 "platform.session-check.person-module-not-a-member"
             ]
         );
+    }
+
+    #[test]
+    fn the_note_on_the_document_store_passes_deny_warnings_in_both_formats() {
+        let outside = crate::config::tests::external_sign_in(
+            &crate::config::tests::document(),
+            "citizen",
+            "https://identity.example",
+        );
+        let (_directory, runtime) = crate::config::tests::written(&outside);
+        let check = |format| {
+            let (mut stdout, mut stderr) = (Vec::new(), Vec::new());
+            let exit = run(
+                &CheckRequest {
+                    runtime: &runtime,
+                    posture: crate::config::tests::TEST_PRODUCTION,
+                    environment: false,
+                    format,
+                    deny_warnings: true,
+                    identity_receipt: None,
+                },
+                &mut stdout,
+                &mut stderr,
+            );
+            assert_eq!(exit, 0);
+            (stdout, String::from_utf8(stderr).expect("utf8"))
+        };
+        let (_, stderr) = check(OutputFormat::Human);
+        assert!(stderr.starts_with("note: "), "{stderr}");
+        assert!(stderr.contains("authentication.callContext"), "{stderr}");
+        let (stdout, stderr) = check(OutputFormat::Json);
+        assert!(stderr.is_empty(), "{stderr}");
+        let report: serde_json::Value = serde_json::from_slice(&stdout).expect("a JSON report");
+        assert_eq!(report["warnings"], 0);
+        assert!(report["documentStore"]
+            .as_str()
+            .is_some_and(|note| note.contains("authentication.callContext")));
     }
 
     #[test]

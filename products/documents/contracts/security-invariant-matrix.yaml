@@ -1548,7 +1548,9 @@ invariants:
       a person of the token's issuer. A service that places a document in a
       person's custody names that issuer, and so does every new grant to a
       person, wherever authentication.callContext is configured. The token's
-      own issuer is recorded as none.
+      own issuer is recorded as none. The operator sets
+      authentication.callContext before people of an outside provider sign in.
+      Without it the store verifies no context and starts all the same.
     refusal: >-
       Answer 404 resource.not-found, equal to the answer for a missing
       document, and leave the document or grant out of the list and out of its

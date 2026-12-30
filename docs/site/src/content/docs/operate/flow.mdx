@@ -335,6 +335,7 @@ If the store has none, what happens depends on the recovery window of the first 
 
 To give this person access all the same, let the institution that holds the document [issue the grant itself](../../reference/apis/registry-documents/#grants-retries-and-pagination),
 with `grantee.signInIssuer`. Flow does not record that grant and sends no notice about it, so tell the person yourself.
+Take the person's subject and issuer from the case, not from what the person says. A cancel in Flow does not take this grant back, so the institution must revoke it by hand.
 Do not count on a new run for the same case. If the procedure runs a registry action with an `exclusiveKey` before it gives
 access, the open run keeps that key, and the new run stops with `duplicate-business-key`.
 
