@@ -136,15 +136,15 @@ pub async fn execute_compiled_ddl_statement_for_test(
     .await
 }
 pub(crate) use interlock::{
-    check_existing_hierarchies_in, covered_field_encryption_fields, field_plaintext_string,
-    hierarchy_fill_entities, lock_wait_ended, prepare_unique_blind_index_preflight,
-    prior_plaintext_projection, read_activation_status, record_unique_blind_index_page,
-    recursive_member_path, reindexed_blind_index_fields, scan_blind_index_reindex,
-    set_force_row_security, ActivationStatusRead,
-    DedicatedApplyConnection as VerifiedPackageApplyConnection, FieldEncryptionCoveredField,
-    MaintenanceSnapshot, MaintenanceTransition, PackageDdlStatement, ReviewedExecutionOutcome,
-    ReviewedFieldEncryptionContext, ReviewedMigrationProgress, ReviewedPackageExecutionRequest,
-    SettledOpenWork, SuccessorCatalogCheck,
+    check_existing_hierarchies_in, compiler_statement_runs_after_reviewed_steps,
+    covered_field_encryption_fields, field_plaintext_string, hierarchy_fill_entities,
+    lock_wait_ended, prepare_unique_blind_index_preflight, prior_plaintext_projection,
+    read_activation_status, record_unique_blind_index_page, recursive_member_path,
+    reindexed_blind_index_fields, scan_blind_index_reindex, set_force_row_security,
+    ActivationStatusRead, DedicatedApplyConnection as VerifiedPackageApplyConnection,
+    FieldEncryptionCoveredField, MaintenanceSnapshot, MaintenanceTransition, PackageDdlStatement,
+    ReviewedExecutionOutcome, ReviewedFieldEncryptionContext, ReviewedMigrationProgress,
+    ReviewedPackageExecutionRequest, SettledOpenWork, SuccessorCatalogCheck,
 };
 #[cfg(feature = "tooling")]
 pub(crate) use interlock::{EngineTable, TrialFailure, TrialInstallation, TrialNotRun};
