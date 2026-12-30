@@ -9,7 +9,10 @@ use registry_platform_httputil::client::{
     build_client, read_failure_kind, send_failure_kind, OutboundOptions, ServiceBaseUrl,
 };
 use registry_platform_httputil::{read_bounded, validate_response_headers, ResponseHeaderError};
-use reqwest::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE};
+use reqwest::{
+    header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE},
+    StatusCode,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest as _, Sha256};
@@ -194,6 +197,15 @@ fn error(kind: &'static str) -> DocumentGenerationClientError {
         status: None,
         code: None,
         trace_id: None,
+    }
+}
+
+/// An answer that breaks the contract. Without a trace it did not come from the
+/// service, but from something in front of it.
+fn protocol(status: StatusCode) -> DocumentGenerationClientError {
+    DocumentGenerationClientError {
+        status: Some(status.as_u16()),
+        ..error("protocol")
     }
 }
 
@@ -413,7 +425,7 @@ impl DocumentGenerationClient {
                 format!("sha256:{}", hex::encode(Sha256::digest(&body))),
             )
         });
-        let value = self
+        let (value, broken) = self
             .exchange(token, Route::Render, document_type, body)
             .await?;
         if let Some((version, package, request)) = expected {
@@ -421,14 +433,14 @@ impl DocumentGenerationClient {
                 || value["packageDigest"] != package
                 || value["requestDigest"] != request
             {
-                return Err(error("protocol"));
+                return Err(broken);
             }
         }
         let document: RenderedDocument =
-            serde_json::from_value(value).map_err(|_| error("protocol"))?;
+            serde_json::from_value(value).map_err(|_| broken.clone())?;
         let pdf = base64::engine::general_purpose::STANDARD
             .decode(&document.pdf_base64)
-            .map_err(|_| error("protocol"))?;
+            .map_err(|_| broken.clone())?;
         if !pdf.starts_with(b"%PDF-")
             || digest_hex(&document.pdf_digest) != Some(hex::encode(Sha256::digest(&pdf)).as_str())
             || digest_hex(&document.data_digest).is_none()
@@ -438,7 +450,7 @@ impl DocumentGenerationClient {
                 &document.warnings,
             )
         {
-            return Err(error("protocol"));
+            return Err(broken);
         }
         Ok(document)
     }
@@ -469,17 +481,17 @@ impl DocumentGenerationClient {
         request: &Value,
     ) -> Result<SealedDocument, DocumentGenerationClientError> {
         let body = Self::validate_request(document_type, request)?;
-        let value = self
+        let (value, broken) = self
             .exchange(token, Route::Seal, document_type, body)
             .await?;
-        let wire: SealedWire = serde_json::from_value(value).map_err(|_| error("protocol"))?;
+        let wire: SealedWire = serde_json::from_value(value).map_err(|_| broken.clone())?;
         let pdf = base64::engine::general_purpose::STANDARD
             .decode(&wire.pdf_base64)
-            .map_err(|_| error("protocol"))?;
+            .map_err(|_| broken.clone())?;
         let level = match wire.seal.level.as_str() {
             "B-B" => SealLevel::BaselineB,
             "B-T" => SealLevel::BaselineT,
-            _ => return Err(error("protocol")),
+            _ => return Err(broken),
         };
         let timestamp_consistent = match (level, &wire.seal.timestamped_at) {
             (SealLevel::BaselineB, None) => true,
@@ -503,7 +515,7 @@ impl DocumentGenerationClient {
             || wire.seal.id.len() > 256
             || !bounded_version_and_warnings(document_type, &wire.document_version, &wire.warnings)
         {
-            return Err(error("protocol"));
+            return Err(broken);
         }
         Ok(SealedDocument {
             pdf,
@@ -531,7 +543,7 @@ impl DocumentGenerationClient {
         route: Route,
         document_type: &str,
         body: Vec<u8>,
-    ) -> Result<Value, DocumentGenerationClientError> {
+    ) -> Result<Answer, DocumentGenerationClientError> {
         let url = self
             .base_url
             .join(&format!("v1/{}/{document_type}", route.segment()))
@@ -569,30 +581,28 @@ impl DocumentGenerationClient {
             .base_url
             .join("v1/document-types")
             .map_err(|_invalid_service_url| error("invalid-request"))?;
-        let value = self
+        let (value, broken) = self
             .send_json(token, Route::Render, self.http.get(url))
             .await?;
         let docs = value["documentTypes"]
             .as_array()
-            .ok_or_else(|| error("protocol"))?;
-        let bundle = value["bundleHash"]
-            .as_str()
-            .ok_or_else(|| error("protocol"))?;
+            .ok_or_else(|| broken.clone())?;
+        let bundle = value["bundleHash"].as_str().ok_or_else(|| broken.clone())?;
         if bundle.len() != 64
             || !bundle
                 .bytes()
                 .all(|c| c.is_ascii_digit() || matches!(c, b'a'..=b'f'))
         {
-            return Err(error("protocol"));
+            return Err(broken);
         }
         let mut found = false;
         let mut names = std::collections::BTreeSet::new();
         for doc in docs {
-            let id = doc["id"].as_str().ok_or_else(|| error("protocol"))?;
-            let active = doc["version"].as_u64().ok_or_else(|| error("protocol"))?;
-            let labels = doc["labels"].as_array().ok_or_else(|| error("protocol"))?;
+            let id = doc["id"].as_str().ok_or_else(|| broken.clone())?;
+            let active = doc["version"].as_u64().ok_or_else(|| broken.clone())?;
+            let labels = doc["labels"].as_array().ok_or_else(|| broken.clone())?;
             if !names.insert(id) || active == 0 || !labels.iter().all(Value::is_string) {
-                return Err(error("protocol"));
+                return Err(broken);
             }
             if id == document_type
                 && active == u64::from(version)
@@ -609,7 +619,7 @@ impl DocumentGenerationClient {
         token: &BearerToken,
         route: Route,
         request: reqwest::RequestBuilder,
-    ) -> Result<Value, DocumentGenerationClientError> {
+    ) -> Result<Answer, DocumentGenerationClientError> {
         let mut builder = request
             .header(AUTHORIZATION, token.authorization_header_value())
             .header(ACCEPT, "application/json");
@@ -622,21 +632,23 @@ impl DocumentGenerationClient {
             .send()
             .await
             .map_err(|error| transport_error(send_failure_kind(&error)))?;
+        // Read before the headers are judged. Something in front of the service
+        // answers with a status of its own, and without a trace.
+        let status = response.status();
         validate_response_headers(response.headers(), self.peer_policy).map_err(|failure| {
             match failure {
                 ResponseHeaderError::DevelopmentPeer => error("development-peer"),
-                _ => error("protocol"),
+                _ => protocol(status),
             }
         })?;
         let trace = response_trace_id(response.headers())
-            .map_err(|_| error("protocol"))?
+            .map_err(|_| protocol(status))?
             .to_owned();
-        let status = response.status();
         let mut content_types = response.headers().get_all(CONTENT_TYPE).iter();
         let content_type = content_types
             .next()
             .and_then(|value| value.to_str().ok())
-            .ok_or_else(|| error("protocol"))?
+            .ok_or_else(|| protocol(status))?
             .split(';')
             .next()
             .unwrap_or("")
@@ -649,8 +661,12 @@ impl DocumentGenerationClient {
                     "application/problem+json"
                 }
         {
-            return Err(error("protocol"));
+            return Err(protocol(status));
         }
+        let broken = DocumentGenerationClientError {
+            trace_id: Some(trace.as_str().to_owned()),
+            ..protocol(status)
+        };
         let limit = if status.is_success() {
             self.maximum_response_bytes
         } else {
@@ -659,26 +675,23 @@ impl DocumentGenerationClient {
         let bytes = read_bounded(response, limit)
             .await
             .map_err(|error| transport_error(read_failure_kind(&error)))?;
-        let value = parse_json_strict(&bytes).map_err(|_| error("protocol"))?;
+        let value = parse_json_strict(&bytes).map_err(|_| broken.clone())?;
         if !status.is_success() {
-            let mut fields = value
-                .as_object()
-                .cloned()
-                .ok_or_else(|| error("protocol"))?;
+            let mut fields = value.as_object().cloned().ok_or_else(|| broken.clone())?;
             let pointers: Vec<String> = fields
                 .remove("pointers")
                 .map(serde_json::from_value)
                 .transpose()
-                .map_err(|_| error("protocol"))?
+                .map_err(|_| broken.clone())?
                 .unwrap_or_default();
             let problem: ProblemDocument =
-                serde_json::from_value(Value::Object(fields)).map_err(|_| error("protocol"))?;
+                serde_json::from_value(Value::Object(fields)).map_err(|_| broken.clone())?;
             let slug = match problem.code.as_str() {
                 "acting-for.unsupported" => "forbidden",
                 "call-context.invalid" => "invalid-argument",
                 code => code
                     .strip_prefix("document-generation.")
-                    .ok_or_else(|| error("protocol"))?,
+                    .ok_or_else(|| broken.clone())?,
             };
             let expected_status = match slug {
                 "unauthorized" => 401,
@@ -705,7 +718,7 @@ impl DocumentGenerationClient {
                 | "data-invalid"
                 | "asset-invalid"
                 | "issued-at-missing" => 400,
-                _ => return Err(error("protocol")),
+                _ => return Err(broken),
             };
             if problem.status != status.as_u16()
                 || problem.status != expected_status
@@ -719,7 +732,7 @@ impl DocumentGenerationClient {
                     pointer.len() > 1024 || (!pointer.is_empty() && !pointer.starts_with('/'))
                 })
             {
-                return Err(error("protocol"));
+                return Err(broken);
             }
             return Err(DocumentGenerationClientError {
                 kind: "problem",
@@ -730,12 +743,15 @@ impl DocumentGenerationClient {
                 trace_id: Some(trace.as_str().to_owned()),
             });
         }
-        if status != reqwest::StatusCode::OK {
-            return Err(error("protocol"));
+        if status != StatusCode::OK {
+            return Err(broken);
         }
-        Ok(value)
+        Ok((value, broken))
     }
 }
+
+/// The value, and the error for a value that does not fit the request.
+type Answer = (Value, DocumentGenerationClientError);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Route {

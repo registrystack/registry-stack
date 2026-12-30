@@ -393,6 +393,61 @@ async fn incomplete_response_exposes_an_uncertain_exchange_without_retry() {
     task.await.unwrap();
 }
 
+/// A proxy answers for itself, for example while the service restarts. The
+/// caller can tell such an answer from one of the service.
+#[tokio::test]
+async fn every_answer_outside_the_contract_keeps_its_status() {
+    let token = BearerToken::new("canary-render-token").unwrap();
+    let package = format!("sha256:{}", "a".repeat(64));
+    let trace = format!("00-{TRACE}-1234567890abcdef-01");
+    for status in [401, 403, 404, 429, 502, 503, 504, 302, 200] {
+        for traced in [false, true] {
+            let trace = traced.then(|| trace.clone());
+            let page = move || async move {
+                let mut response = (
+                    StatusCode::from_u16(status).unwrap(),
+                    axum::response::Html("canary-page"),
+                )
+                    .into_response();
+                if let Some(trace) = trace {
+                    let headers = response.headers_mut();
+                    headers.insert("traceparent", trace.parse().unwrap());
+                }
+                response
+            };
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let base = format!("http://{}", listener.local_addr().unwrap());
+            let app = Router::new().fallback(page);
+            let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+            let client = DocumentGenerationClient::new_without_peer_policy(
+                DocumentGenerationClientConfig::new(base),
+            )
+            .unwrap();
+            let rendered = client.render(&token, "receipt", &request()).await;
+            let read = client
+                .check_document_type(&token, "receipt", 1, "en", &package)
+                .await;
+            for error in [rendered.unwrap_err(), read.unwrap_err()] {
+                assert_eq!(error.kind, "protocol", "{status}");
+                assert_eq!(error.status, Some(status));
+                assert_eq!((error.code, error.trace_id), (None, None), "{status}");
+                assert!(error.is_outcome_unknown(), "{status}");
+                assert!(!format!("{error} {error:?}").contains("canary"));
+            }
+            task.abort();
+        }
+    }
+    // A success of the service itself that does not fit the request.
+    let (api, task) = client(200, rendered(b"%PDF-fixture", "receipt v2")).await;
+    let error = api
+        .render_pinned(&token, "receipt", 1, &package, &request())
+        .await
+        .unwrap_err();
+    assert_eq!((error.kind, error.status), ("protocol", Some(200)));
+    assert_eq!(error.trace_id.as_deref(), Some(TRACE));
+    task.abort();
+}
+
 #[tokio::test]
 async fn server_pointer_budget_remains_a_typed_problem() {
     // A 256-character pointer can occupy 1,021 UTF-8 bytes. The real server
