@@ -400,7 +400,7 @@ export function generateService(description: ServiceDescription, settings: Servi
       ' * a page.',
       ' */',
       'export function createRegistryServerClient(options: ServerClientOptions): RegistryServerClient {',
-      "  if (typeof globalThis.document !== 'undefined') {",
+      "  if ((globalThis as { document?: unknown }).document !== undefined) {",
       "    throw new TypeError('A server client cannot run in a page, so use createRegistryClient in a page.')",
       '  }',
       "  if (typeof options.token !== 'function') throw new TypeError('A server client needs a token function.')",

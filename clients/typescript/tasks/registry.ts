@@ -75,7 +75,7 @@ export function withRegistryMetadata<T extends object>(
   { register, scoped }: { register: T; scoped: Transport },
   problemValidators: Operation['problemValidators'],
 ) {
-  if (typeof globalThis.document !== 'undefined') throw new TypeError('Registry metadata requires a server client.')
+  if ((globalThis as { document?: unknown }).document !== undefined) throw new TypeError('Registry metadata requires a server client.')
   return Object.assign(register, {
     registryMetadata({ signal, maxResponseBytes }: Pick<CallOptions, 'signal' | 'maxResponseBytes'> = {}): Promise<Answer<RegistryMetadata>> {
       return scoped.call({ ...metadata, problemValidators }, { signal, maxResponseBytes })

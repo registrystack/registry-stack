@@ -1356,7 +1356,7 @@ export function generate(source: string, settings: Settings = {}): string {
     '  readonly #transport: ' + (breg ? 'Pick<Transport, "call" | "profile">' : 'Transport'),
     '  constructor(transport: ' + (breg ? 'Pick<Transport, "call" | "profile">' : 'Transport') + ') {',
     ...(product && serverOnly.includes(product) ? [
-      "    if (typeof globalThis.document !== 'undefined') throw new TypeError('This product client runs only on a server.')",
+      "    if ((globalThis as { document?: unknown }).document !== undefined) throw new TypeError('This product client runs only on a server.')",
     ] : []),
     '    assertClientVersion(' + quote(packageVersion) + ')',
     '    this.#transport = transport',
