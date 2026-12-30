@@ -191,7 +191,10 @@ impl Variant {
         } else if let Some(method) = op.recovery.settlement {
             if method != registry_flow_core::Settlement::ByKey
                 || !(op.activity.human()
-                    || (op.activity == SendMessage && self.delivery.is_some())
+                    || (matches!(
+                        op.activity,
+                        StoreDocument | GrantDocumentAccess | SendMessage
+                    ) && self.delivery.is_some())
                     || matches!(
                         op.activity,
                         RunRegistryAction

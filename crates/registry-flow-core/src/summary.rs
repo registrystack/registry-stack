@@ -171,13 +171,20 @@ fn activity(kind: Activity) -> &'static str {
     }
 }
 
-/// How a document or a message recovers, including every value that its author
-/// left out.
+/// How a delivery step recovers, including every value that its author left
+/// out.
 fn delivery(op: &crate::Operation) -> Option<String> {
     let kept = match op.activity {
         Activity::RenderDocument => {
-            "Flow keeps the first PDF it receives. Document Generation keeps no copy.".into()
+            "Flow holds the first PDF it receives until the last step that stores it has finished, or until the run ends. Without such a step it deletes the PDF at once. Document Generation keeps no copy.".into()
         }
+        Activity::StoreDocument => {
+            "Document Store keeps the document. After a cancel, no further upload is sent.".into()
+        }
+        Activity::GrantDocumentAccess => format!(
+            "The person can open the document for {} from the moment access is given. A cancel does not take access back.",
+            elapsed(u64::from(crate::recovery::access_hours(op.settings.get("expiryHours")?)?) * 3_600)
+        ),
         Activity::SendMessage => format!(
             "The step ends when the message is {} (evidence).",
             op.settings.get("evidence")?

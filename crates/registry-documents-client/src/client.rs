@@ -760,6 +760,26 @@ impl DocumentsClient {
             .await
     }
 
+    /// Whether this Document Store has the settlement routes. It asks for a
+    /// method that they do not have, so it closes no key and leaves no record.
+    pub async fn closes_keys(&self, token: &BearerToken) -> Result<bool, DocumentsClientError> {
+        let url = self.url(RESERVATION_SETTLEMENTS_PATH, &[])?;
+        let response = self
+            .send(self.authorized(self.http.get(url), token))
+            .await?;
+        match problem_or_status(response).await {
+            DocumentsClientError::Problem {
+                code: ProblemCode::RequestMethodNotAllowed,
+                ..
+            } => Ok(true),
+            DocumentsClientError::Problem {
+                code: ProblemCode::RequestNotFound,
+                ..
+            } => Ok(false),
+            error => Err(error),
+        }
+    }
+
     /// One page of the content verification jobs of the policies the caller
     /// operates, in version reservation order, only those in `state` when
     /// one is given. Only the job under each version's current verifier

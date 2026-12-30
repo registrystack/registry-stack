@@ -15,6 +15,9 @@ pub(super) struct Entry {
     application: ExternalId,
     selector: LocalId,
     pub recipient: ExternalId,
+    /// Where the recipient signs in, as an access token states it in `iss`.
+    /// Only a step that opens a document asks for it.
+    pub recipient_issuer: Option<ExternalId>,
     pub address: Option<Recipient>,
     pub document: Option<uuid::Uuid>,
     pub version: Option<uuid::Uuid>,
@@ -103,6 +106,7 @@ impl Directory {
         process: &str,
         selector: &str,
         channel: Option<Transport>,
+        opens: bool,
     ) -> Result<()> {
         let entries = rows(self.read(resolver)?)?;
         let mut matched = false;
@@ -111,6 +115,9 @@ impl Directory {
             .filter(|e| e.process.as_str() == process && e.selector.as_str() == selector)
         {
             matched = true;
+            if opens && row.recipient_issuer.is_none() {
+                return Err(Error::Incompatible);
+            }
             if let Some(channel) = channel {
                 require(matches!(
                     (&row.address, channel),

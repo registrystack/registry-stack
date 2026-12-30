@@ -649,11 +649,12 @@ impl BoundOwner {
         site: &Site,
         process: &str,
         step: &str,
+        error: &Error,
     ) -> Option<Diagnostic> {
         let site = self.prior.as_deref().unwrap_or(site);
         let mut problem = match self.owner.component_finding(process, step).await {
             Some(finding) => finding,
-            None => self.return_problem(site, process, step)?,
+            None => self.step_problem(site, process, step, error)?,
         };
         problem.artifact = Some(site.envelope.kind.to_owned());
         problem.source = Some(registry_platform_yaml::Source {
@@ -664,7 +665,13 @@ impl BoundOwner {
         Some(problem)
     }
 
-    fn return_problem(&self, site: &Site, process: &str, step: &str) -> Option<Diagnostic> {
+    fn step_problem(
+        &self,
+        site: &Site,
+        process: &str,
+        step: &str,
+        error: &Error,
+    ) -> Option<Diagnostic> {
         let plan = self.plan.checked();
         let step = plan.processes.get(process)?.steps.get(step)?;
         let variant = site
@@ -672,7 +679,13 @@ impl BoundOwner {
             .ok()?
             .selection(plan.operation(step)?)
             .ok()?;
-        variant.human.as_ref()?.preflight_problem(&step.reference)
+        match (&variant.human, &variant.delivery) {
+            (Some(human), _) => human.preflight_problem(&step.reference),
+            (None, Some(_)) => {
+                crate::delivery::preflight_problem(step, plan.operation(step)?, error)
+            }
+            _ => None,
+        }
     }
 }
 
@@ -1008,7 +1021,9 @@ async fn run_installed(
     if proposed || matches!(cli.command, Operation::Serve { .. }) {
         for bound in owners.values() {
             if let Err((process, step, error)) = bound.owner.preflight_components().await {
-                *diagnostic = bound.preflight_problem(&dispatch.site, process, step).await;
+                *diagnostic = bound
+                    .preflight_problem(&dispatch.site, process, step, &error)
+                    .await;
                 return Err(error);
             }
         }
