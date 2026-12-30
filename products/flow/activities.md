@@ -132,8 +132,14 @@ that field mandatory at an end event.
 The approval reference must be the configured receipt field. When named
 `receipt`, it remains reserved for that use. The installation checks its
 projected codes against the policy’s actual approval outcomes. Withdrawal, replacement and expiry
-cannot count as approvals. On a lost response, recover the original
-Casework acceptance before polling the exact request. For an
+cannot count as approvals. After a lost response, Flow first asks Casework
+for the original acceptance. If Casework holds none, Flow sends the same
+submission again under its key, up to `maximumAttempts` of the contract.
+Casework returns the first case or refuses, so a request that arrives late
+never makes a second one. This needs `"protection": "business-key"` and more
+than one attempt, as in the
+[renewal mapping](mappings/renewal/casework.v1alpha2.json). With one attempt
+the run asks until `windowSeconds` ends and then needs a person. For an
 office task, only a verified owner expiry can take a timer boundary. A contract or identity mismatch
 blocks the run. See [the repeat visits](examples/renewal-visits/) and
 [the inspection with attachments](examples/inspection/).

@@ -253,6 +253,109 @@ async fn verified_work_admission_lookup_and_close_bind_each_original_id_and_dead
 }
 
 #[tokio::test]
+async fn a_missing_receipt_never_lets_a_second_send_open_a_second_case() {
+    let idp = MockIdp::start().await;
+    let project = policies(&idp.issuer());
+    let (app, service, _, _, _, _, db) = app_with_project(&idp, project.clone()).await;
+    let (client, server) = native_review_client(app).await;
+    let producer = BearerToken::new(token(&idp)).unwrap();
+    let auth = || CaseworkAuth::new(&producer, "producer");
+    let absent = |error: CaseworkClientError| {
+        matches!(
+            error,
+            CaseworkClientError::Problem {
+                status: 404,
+                code: registry_casework_client::CaseworkProblemCode::RequestNotFound,
+                ..
+            }
+        )
+    };
+    let work = independent_work(&idp, None);
+    let digest = work_submission_digest("registry", "events", &work).unwrap();
+    assert!(absent(
+        client
+            .lookup_review_work_acceptance(auth(), "late", &work, &digest)
+            .await
+            .unwrap_err()
+    ));
+    // The first request arrives late, beside its repeat.
+    let (first, repeat) = tokio::join!(
+        client.create_or_recover_review_work(auth(), "late", &work, &digest),
+        client.create_or_recover_review_work(auth(), "late", &work, &digest),
+    );
+    assert_eq!(first.unwrap().value, repeat.unwrap().value);
+
+    // A change of access hides the receipt from the same producer. The repeat
+    // is refused, so it cannot stand for a second case.
+    let mut moved = project.clone();
+    let [registry, alternate, ..] = moved.trusted_producers.as_mut_slice() else {
+        panic!("the project has two producers")
+    };
+    std::mem::swap(&mut registry.profile, &mut alternate.profile);
+    let mut narrowed = project;
+    narrowed.trusted_producers[0].review_policies = vec!["fire_safety".into()];
+    for (site, token, profile) in [
+        (moved, alternate_producer_token(&idp), "producer-alternate"),
+        (narrowed, token(&idp), "producer"),
+    ] {
+        let (changed, other) =
+            native_review_client(restart_with_project(&idp, service.store(), site)).await;
+        let token = BearerToken::new(token).unwrap();
+        let auth = || CaseworkAuth::new(&token, profile);
+        assert!(absent(
+            changed
+                .lookup_review_work_acceptance(auth(), "late", &work, &digest)
+                .await
+                .unwrap_err()
+        ));
+        assert!(matches!(
+            changed
+                .create_or_recover_review_work(auth(), "late", &work, &digest)
+                .await,
+            Err(CaseworkClientError::Problem {
+                status: 403 | 409,
+                ..
+            })
+        ));
+        other.abort();
+    }
+
+    // A key that was closed before its request arrived stays closed.
+    let stopped = independent_work(&idp, None);
+    let digest = work_submission_digest("registry", "events", &stopped).unwrap();
+    assert!(matches!(
+        client
+            .close_review_work(auth(), "registry", "stopped", &stopped, &digest)
+            .await
+            .unwrap()
+            .value,
+        ReviewSubmissionClosure::Prevented { .. }
+    ));
+    assert!(absent(
+        client
+            .lookup_review_work_acceptance(auth(), "stopped", &stopped, &digest)
+            .await
+            .unwrap_err()
+    ));
+    assert!(matches!(
+        client
+            .create_or_recover_review_work(auth(), "stopped", &stopped, &digest)
+            .await,
+        Err(CaseworkClientError::Problem { status: 409, .. })
+    ));
+    let counts = db
+        .query_one(
+            "SELECT (SELECT count(*) FROM casework_review_requests),
+                (SELECT count(*) FROM casework_review_tasks)",
+            &[],
+        )
+        .await
+        .unwrap();
+    assert_eq!((counts.get::<_, i64>(0), counts.get::<_, i64>(1)), (1, 1));
+    server.abort();
+}
+
+#[tokio::test]
 async fn erased_work_refuses_rebinding_and_never_becomes_a_prevention() {
     let idp = MockIdp::start().await;
     let (app, service, _, _, _, _, db) = app_with_project(&idp, policies(&idp.issuer())).await;

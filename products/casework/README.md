@@ -133,8 +133,11 @@ original access profile, `Idempotency-Key` and
 recomputes the digest locally, including any deadline. The request body
 stays with the caller. The read cannot create a task or settle an overdue review.
 
-Keep the submission unresolved after a missing response, refusal or missing
-receipt. A concurrent create might still commit. Use a successful receipt to
+Keep the submission unresolved after a missing response or a refusal. After a
+missing receipt (404 `request.not-found`) a concurrent create might still
+commit. Send the same submission again under its original key and digest. Never
+send it under a new one. Casework returns the first request, or refuses when the
+receipt was only hidden or the key was closed. Use a successful receipt to
 read the exact result by request ID. A 410 reports lost evidence.
 
 ### Ask for independent reviews of the same filing

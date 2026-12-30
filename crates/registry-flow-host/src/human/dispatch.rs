@@ -17,6 +17,19 @@ fn owner_error(error: CaseworkClientError) -> Error {
     }
 }
 
+/// Casework's own answer that it holds no receipt for this key. The client
+/// checked the whole problem, so the page of a proxy never counts.
+pub(super) fn holds_no_receipt(error: &CaseworkClientError) -> bool {
+    matches!(
+        error,
+        CaseworkClientError::Problem {
+            status: 404,
+            code: CaseworkProblemCode::RequestNotFound,
+            ..
+        }
+    )
+}
+
 impl Office {
     async fn bearer(&self) -> Result<BearerToken> {
         self.token.bearer_token().await.map_err(crate::no_token)
@@ -171,10 +184,12 @@ impl Office {
             let receipt = match response {
                 Ok(found) => found.value,
                 // A concurrent create could still commit, or the owner could
-                // conceal or have forgotten the receipt. A question has no
-                // business key, so only the order of a person rearms dispatch.
+                // conceal the receipt. The same submission may be sent again
+                // all the same: Casework keeps its key, work ID and digest,
+                // so it returns the first case or refuses.
+                Err(error) if holds_no_receipt(&error) => return Ok(Observation::NoReceipt),
                 Err(CaseworkClientError::Problem { status: 404, .. }) => {
-                    return Ok(Observation::NoReceipt)
+                    return Ok(Observation::Unknown)
                 }
                 Err(error) => return Err(owner_error(error)),
             };
