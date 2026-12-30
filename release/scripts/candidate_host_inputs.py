@@ -51,6 +51,7 @@ SOURCE_PATHS = (
     PREVIEW,
     LOCK_HELPER,
     "products/casework/examples/standalone-decision/casework.yaml",
+    "products/casework/examples/standalone-decision/dev-journeys.yaml",
     "clients/typescript/package.json",
     "clients/typescript/package-lock.json",
     "release/scripts/candidate-host.compose.yaml",

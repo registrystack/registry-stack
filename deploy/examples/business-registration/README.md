@@ -772,11 +772,16 @@ two-registrar BReg sign-ins, exact reads, logout, and stale-cookie refusal.
 With `casework`, the [Compose overlay](casework/compose.yaml) adds Casework to
 the private upstream namespace with its own database roles and package.
 The browser checks that a reviewer can read a newly registered business and
-the exact seeded review task through one Session sign-in. It compares the
-Session subject and cookie across both reads, requires Casework to refuse
+the exact seeded review task through one Session sign-in. The reviewer
+claims that task, checks its submitted context and records the decision from
+the standalone starter journey. The retained receipt must match on the task
+and in the reviewer's own decisions. The browser compares the Session subject
+and cookie across those calls, requires Casework to refuse
 the reviewer on an administrator route and the BReg-only citizen on a staff
 route, and checks browser requests for Authorization headers. A separate
 administrator staffs the queue and a machine client seeds the synthetic work.
+That same producer reads its result and checks the request, subject,
+submission digest, policy and outcome. The browser never gets its credential.
 
 The `casework` run also follows one signed call across three logs. Before
 export, the runner adds a test function, `open-business-review`, to its

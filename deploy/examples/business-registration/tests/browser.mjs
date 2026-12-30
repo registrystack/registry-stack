@@ -7,6 +7,7 @@ import { isAbsolute, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { BrowserAuthorizationError, BrowserAuthorizationEvidence, browserStages, logoutCheckpoints, readBrowserAuthorizationRecords, requestFrameForDiagnostics, withIssuerLogoutCallback } from './browser-authorization.mjs'
 import { browserEvidenceFilename, browserEvidenceHeader, maxBrowserEvidenceRows } from './browser-edge.mjs'
+import { checkReviewResult, reviewSeededTask } from './browser-review.mjs'
 import { registerBusiness } from './browser-registration.mjs'
 import { assertReceipt } from './receipt.mjs'
 
@@ -304,11 +305,17 @@ async function caseworkJson(page, path, options = {}) {
       cache: 'no-store',
       headers: { 'Registry-Client': 'page', ...options.headers },
     })
-    return { status: response.status, body: await response.json() }
+    return { status: response.status, body: response.status === 204 ? null : await response.json() }
   }, { path, options })
 }
 
 async function checkCasework() {
+  const { parse } = await import(pathToFileURL(process.env.REFERENCE_YAML_MODULE))
+  const journey = new URL('../../../../products/casework/examples/standalone-decision/dev-journeys.yaml', import.meta.url)
+  const { steps } = parse(await readFile(journey, 'utf8')).journeys.find(item => item.id === 'confirm-a-decision')
+  const submission = steps.find(step => step.id === 'request-a-decision').body
+  const { decision } = steps.find(step => step.id === 'confirm').body
+
   startStage(browserStages.staffQueue)
   const admin = await signIn({
     username: 'reference-review-admin', password: 'ADMIN_REVIEW_PASSWORD',
@@ -330,7 +337,8 @@ async function checkCasework() {
   startStage(browserStages.seedReview)
   const args = [...compose, 'run', '-T', '--rm', '--no-deps', '--pull', 'never', 'casework-seed']
   const { stdout } = await promisify(execFile)('docker', args, { timeout: 60_000 })
-  const { requestId } = JSON.parse(stdout)
+  const accepted = JSON.parse(stdout)
+  const { requestId } = accepted
   assert.match(requestId, /^[0-9a-f-]{36}$/iu)
 
   startStage(browserStages.reviewerRead)
@@ -353,7 +361,7 @@ async function checkCasework() {
   const [task] = list.body.items
   assert.match(task.taskId, /^[0-9a-f-]{36}$/iu)
   assert.equal(task.requestId, requestId)
-  assert.equal(task.subject.id, 'synthetic-batch-0042')
+  assert.deepEqual(task.subject, submission.subject)
   assert.equal(task.queue, 'decisions')
   assert.deepEqual(task.eligibleProfiles, ['staff'])
   const taskPath = 'review-tasks/' + encodeURIComponent(task.taskId) + '?accessProfile=staff'
@@ -361,10 +369,23 @@ async function checkCasework() {
   assert.equal(read.status, 200)
   assert.equal(read.body.taskId, task.taskId)
   assert.equal(read.body.requestId, requestId)
+  assert.equal(read.body.revision, task.revision)
+  assert.equal(read.body.queue, task.queue)
+  assert.equal(businessSubject, reviewerSubject)
+  startStage(browserStages.reviewerDecision)
+  const review = await reviewSeededTask((path, options) => caseworkJson(page, path, options), {
+    task: read.body, submission, decision, reviewer: { issuer, subject: reviewerSubject }, accepted,
+  })
   const caseworkSubject = (await sessionIdentity(page)).claims?.sub
   const lastCookie = (await reviewer.context.cookies(origin)).find(cookie => cookie.name === cookieName)
   assert.ok(lastCookie?.value === firstCookie.value)
   assert.equal(reviewer.authorizations.size, 2)
+
+  startStage(browserStages.producerRead)
+  const returned = await promisify(execFile)('docker', [...args, 'read-result', requestId], { timeout: 60_000 })
+  const { status: producerRead, result } = JSON.parse(returned.stdout)
+  assert.equal(producerRead, 200)
+  checkReviewResult(accepted, result, decision)
 
   startStage(browserStages.refuseReviewer)
   const adminRefusal = await caseworkJson(page, 'directory/bootstrap?accessProfile=administrator', bootstrap)
@@ -378,6 +399,8 @@ async function checkCasework() {
     sameReviewerSubject: businessSubject === reviewerSubject && caseworkSubject === reviewerSubject,
     businessRead,
     caseworkRead: read.status,
+    producerRead,
+    review,
     reviewerAdminRefusal: { status: adminRefusal.status, code: adminRefusal.body.code },
     citizenCaseworkRefusal: { status: citizenRefusal.status, code: citizenRefusal.body.code },
   }

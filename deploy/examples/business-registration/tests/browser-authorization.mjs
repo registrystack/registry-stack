@@ -77,6 +77,8 @@ export const browserStages = Object.freeze({
   staffQueue: 'sign in the Casework administrator and staff the queue',
   seedReview: 'seed one review request with the independent machine producer',
   reviewerRead: 'sign in once and read both products as the reviewer',
+  reviewerDecision: 'claim the seeded task, check its context and read back the reviewer decision',
+  producerRead: 'verify the retained result as the independent producer',
   refuseReviewer: 'refuse the reviewer on a Casework administrator route',
   refuseCitizen: 'refuse the BReg-only citizen on a Casework staff route',
   collectMarkers: 'collect browser edge response markers',

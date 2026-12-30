@@ -925,7 +925,7 @@ if [[ "$profile" != casework ]] && ! "$candidate"; then
   # Bound the browser phase within the reference-host step's 15-minute budget.
   browser_command=(timeout --kill-after=10s 180s "${browser_command[@]}")
 fi
-if "${browser_command[@]}" >"$proof_path"; then
+if REFERENCE_YAML_MODULE="$yaml" "${browser_command[@]}" >"$proof_path"; then
   phase 'validate browser receipt'
 else
   status=$?
