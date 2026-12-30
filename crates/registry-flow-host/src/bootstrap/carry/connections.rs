@@ -8,7 +8,7 @@ use super::{
     },
     *,
 };
-use std::time::Instant;
+use std::{collections::BTreeSet, time::Instant};
 use tokio::net::TcpListener;
 
 /// The host of `active` with one deployment carried over from `old`.
@@ -198,6 +198,36 @@ fn a_run_whose_connection_was_removed_is_refused_at_activation() {
         assert!(matches!(variant, Some(Error::Denied | Error::Incompatible)));
         carried(&office, rules.clone(), rules.clone()).unwrap();
     }
+}
+
+/// Both installations list revoked keys. Neither list may bring back a key
+/// that the other one refuses.
+#[test]
+fn an_earlier_run_trusts_no_key_that_the_active_installation_revokes() {
+    let office = booking();
+    let rules = booking_rules(PARTNER);
+    let load = |name: &str, revoked: &str| {
+        let (mut site, runtime) = office.load(name, rules.clone()).unwrap();
+        let mut evidence = crate::evidence::installation_fixture();
+        evidence["revokedKeyIds"] = json!([revoked]);
+        for provider in site.config.providers.values_mut() {
+            for grant in provider.operations.values_mut() {
+                for variant in grant.variants.iter_mut().flatten() {
+                    variant.evidence = Some(serde_json::from_value(evidence.clone()).unwrap());
+                }
+            }
+        }
+        (site, runtime)
+    };
+    let (first, second) = ("A".repeat(43), "E".repeat(43));
+    let (active, _) = load("active.yaml", &second);
+    let (mut earlier, _) = load("earlier.yaml", &first);
+    earlier.follow(&active).unwrap();
+    let revoked: Vec<_> = earlier
+        .evidence()
+        .map(crate::evidence::Config::revoked_keys)
+        .collect();
+    assert_eq!(revoked, [BTreeSet::from([first, second])]);
 }
 
 #[test]
