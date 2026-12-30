@@ -63,7 +63,7 @@
   `products.casework.path` keeps its names, plan and generated client. With
   several, each role, `asCaller` and `asService` names a project by its ID. A
   role that says only `casework` is refused with
-  `rstack.service.role-casework-project`, so it never reaches the cases of an
+  `rstack.service.role-project`, so it never reaches the cases of an
   office it does not name. `rstack service plan` finds the project that
   declares each review policy, and refuses a policy that two of them declare
   for the same reviews (`rstack.service.review-policy-ambiguous`). The
@@ -71,6 +71,21 @@
   options need a `routePrefix` for each. `rstack dev` still starts one Casework
   project and names the projects when a service has several. An earlier
   `rstack` cannot read a file that uses this form.
+- A service with several BReg or Evidence projects names each one by its ID in
+  `roles.<role>.accessProfiles`. Before, the access report and
+  `rstack service check` read the profiles under `breg` or `evidence`, while
+  `rstack dev` read those under the project ID, so the report could name other
+  profiles than the function got. A role that says only `breg` or `evidence`
+  is now refused with `rstack.service.role-project` when the service has
+  several projects of that product. To correct a role, repeat its profiles
+  under the ID of each project it needs. A Flow project that uses such a role
+  takes the project ID as its provider alias. A service with one project of a
+  product keeps the product name. `rstack service check` now refuses the
+  project ID there, as `rstack dev check` does.
+- A project ID in `service.yaml` can no longer be the name of another product,
+  for example a Flow project called `breg`. `rstack service check` refuses it
+  with `rstack.service.product-id`. Rename the project, and also the member of
+  `audiences` in `dev.yaml` that uses its ID.
 - `rstack service plan` reports every pair of a reviewed BReg Action and a
   Casework policy. Before, a second pair was refused with
   `rstack.service.review-ambiguous`. A service with one pair keeps

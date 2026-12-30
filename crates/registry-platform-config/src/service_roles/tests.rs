@@ -333,19 +333,55 @@ fn profiles_and_claims_stay_with_their_own_products() {
 }
 
 #[test]
-fn every_reader_of_roles_refuses_the_product_name_for_several_casework_projects() {
-    let role = |projects: &str, key: &str| {
+fn every_reader_of_roles_refuses_the_product_name_for_several_projects() {
+    let role = |product: &str, projects: &str, key: &str| {
         roles(&format!(
-            "products: {{casework: {projects}}}\nroles: {{clerk: {{actorKind: human, accessProfiles: {{{key}: [staff]}}}}}}\n"
+            "products: {{{product}: {projects}}}\nroles: {{clerk: {{actorKind: human, accessProfiles: {{{key}: [staff]}}}}}}\n"
         ))
     };
     let several = "{projects: {north: {path: north}, south: {path: south}}}";
-    let report = role(several, "casework").unwrap_err();
-    assert_eq!(
-        report.diagnostics()[0].code,
-        "rstack.service.role-casework-project"
-    );
-    assert!(role(several, "north").is_ok());
-    assert!(role("{projects: {north: {path: north}}}", "casework").is_ok());
-    assert!(role("{path: north}", "casework").is_ok());
+    for product in ["breg", "casework", "evidence"] {
+        let report = role(product, several, product).unwrap_err();
+        assert_eq!(report.diagnostics()[0].code, "rstack.service.role-project");
+        assert!(role(product, several, "north").is_ok());
+        assert!(role(product, "{projects: {north: {path: north}}}", product).is_ok());
+    }
+    assert!(role("casework", "{path: north}", "casework").is_ok());
+    // The key is then the ID of one project, and says which one it means.
+    let named = "{projects: {breg: {path: north}, land: {path: south}}}";
+    assert!(role("breg", named, "breg").is_ok());
+}
+
+#[test]
+fn every_check_of_roles_asks_for_the_product_name_of_the_only_project() {
+    let document = |projects: &str| {
+        decode_role_document(
+            "service.yaml",
+            format!("{HEADER}products: {{breg: {{projects: {projects}}}}}\nroles: {{clerk: {{actorKind: human, accessProfiles: {{births: [reader]}}}}}}\n").as_bytes(),
+        )
+        .unwrap()
+    };
+    let one = document("{births: {path: births}}");
+    let unassigned = BTreeSet::new();
+    for refused in [
+        one.validate_references(&unassigned, |_, _| None),
+        one.validate_development_references(&unassigned, |_, _| None),
+        one.validate_instance_references(&unassigned, |_, _| None, |_| true),
+    ] {
+        let report = refused.unwrap_err();
+        let [diagnostic] = report.diagnostics() else {
+            panic!("expected one role reference diagnostic: {report}");
+        };
+        assert_eq!(diagnostic.code, "identity.deployment.unknown-product");
+        assert_eq!(diagnostic.path, "/roles/clerk/accessProfiles/births");
+        assert!(diagnostic.suggested_action.starts_with("Write breg."));
+    }
+    // A deployment can give its instances names of its own.
+    assert!(one
+        .validate_references(&unassigned, |_, _| Some(true))
+        .is_ok());
+    let two = document("{births: {path: births}, land: {path: land}}");
+    assert!(two
+        .validate_references(&unassigned, |_, _| Some(true))
+        .is_ok());
 }
