@@ -9,10 +9,11 @@
 # publisher_check_break of the release manifest, or empty.
 #
 # The new release must install itself, and nothing excuses a failure there. The
-# previous rstack must accept TAG. BREAK_REASON excuses only a refusal of its
+# previous rstack must accept TAG except at the v0.63.0 installation boundary.
+# BREAK_REASON excuses only a refusal of its
 # publisher check, or an installer of the previous release that stops.
 #
-# Writes answer=accepted or answer=refused to GITHUB_OUTPUT and exits 0 when the
+# Writes accepted, refused or new-installation to GITHUB_OUTPUT and exits 0 when the
 # release can go on. Exits 75 when GitHub did not answer, so that nobody could
 # ask the previous rstack.
 set -euo pipefail
@@ -177,6 +178,18 @@ done
 
 # The files of both releases are the signed ones. So what follows is the opinion
 # of the previous release, and not the result of a damaged file.
+# A tagged draft may never be published. Compare the last stable release
+# with the installation boundary even when the candidate is a later patch.
+floor=v0.63.0
+crosses_floor="$(jq -nr --arg previous "${previous}" --argjson target "${target}" --arg floor "${floor}" '
+	def version: ltrimstr("v") | split(".") | map(tonumber);
+	($previous | version) < ($floor | version) and $target >= ($floor | version)
+')"
+if [[ "${crosses_floor}" == true ]]; then
+	jq -e --arg floor "${floor}" '.components.oldest_release_to_update_from == $floor' \
+		"${directory}/registry-stack-${tag}-release-manifest.json" >/dev/null ||
+		broken "The release manifest must require a new installation."
+fi
 excusable=0
 if bash "${work}/release/rstack-${previous}-install.sh" --asset-dir "${work}/release" \
 	--bin-dir "${work}/bin" --install-root "${work}/lib"; then
@@ -184,6 +197,16 @@ if bash "${work}/release/rstack-${previous}-install.sh" --asset-dir "${work}/rel
 	answer="$("${work}/bin/rstack" --bin-dir "${work}/bin" --install-root "${work}/lib" \
 		--asset-dir "${directory}" update --dry-run --release "${tag}" 2>&1)" || status=$?
 	printf '%s\n' "${answer}"
+	if [[ "${crosses_floor}" == true ]]; then
+		# The backticks are literal punctuation in the released diagnostic.
+		# shellcheck disable=SC2016
+		expected='rstack: cannot parse release manifest: unknown field `oldest_release_to_update_from`, expected one of `schema_version`, `release`, `launcher`, `components`'
+		if [[ "${status}" -ne 3 || "${answer}" != "${expected}" ]]; then
+			printf '::error title=Unexpected update result::Expected rstack %s to refuse %s because of oldest_release_to_update_from. Check the signed manifest.\n' "${previous}" "${tag}"
+			exit 1
+		fi
+		go_on new-installation
+	fi
 	if [[ "${status}" -eq 0 ]]; then
 		if [[ -n "${reason}" ]]; then
 			printf '::warning title=The announced refusal does not happen::'
@@ -201,6 +224,7 @@ if bash "${work}/release/rstack-${previous}-install.sh" --asset-dir "${work}/rel
 		excusable=1
 	fi
 else
+	[[ "${crosses_floor}" != true ]] || unusable "The installer of ${previous} stopped before the update check."
 	title="The installer of ${previous} stops"
 	excusable=1
 fi

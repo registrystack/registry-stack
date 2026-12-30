@@ -19,6 +19,8 @@ const SESSION_COMPONENT_FIRST_RELEASE: (u64, u64, u64) = (0, 55, 0);
 pub struct ComponentManifest {
     pub schema_version: String,
     pub release: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub oldest_release_to_update_from: Option<String>,
     pub launcher: BTreeMap<String, Asset>,
     pub components: BTreeMap<String, Component>,
 }
@@ -99,8 +101,13 @@ impl ComponentManifest {
         if !self.release.starts_with('v') {
             return Err("release must use a v-prefixed tag".into());
         }
-        parse_release_version(&self.release)
+        let release = parse_release_version(&self.release)
             .map_err(|_| "release must use a canonical semantic version tag")?;
+        if let Some(oldest) = &self.oldest_release_to_update_from {
+            if parse_release_version(oldest)? > release {
+                return Err("oldest_release_to_update_from is newer than the release".into());
+            }
+        }
         for (platform, asset) in &self.launcher {
             if !PLATFORMS.contains(&platform.as_str()) {
                 return Err(format!("unsupported launcher platform {platform}"));

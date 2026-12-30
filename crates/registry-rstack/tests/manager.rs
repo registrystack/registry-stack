@@ -257,6 +257,7 @@ impl Fixture {
             "components": {
                 "schema_version": "registry-stack.components.v1",
                 "release": release.as_str(),
+                "oldest_release_to_update_from": "v0.63.0",
                 "launcher": {(platform): {
                     "name": launcher_name,
                     "size": launcher_bytes.len(),
@@ -433,7 +434,7 @@ impl Fixture {
             );
         }
         let manifest_name = format!("registry-stack-{release}-release-manifest.json");
-        let manifest = json!({
+        let mut manifest = json!({
             "schema_version": "registry-stack.release-candidate.v2",
             "repository": "registrystack/registry-stack",
             "release": {
@@ -454,6 +455,9 @@ impl Fixture {
                 "components": components,
             },
         });
+        if release != "v0.62.0" {
+            manifest["components"]["oldest_release_to_update_from"] = json!("v0.63.0");
+        }
         let manifest_bytes = serde_json::to_vec(&manifest).unwrap();
         fs::write(self.assets.join(&manifest_name), &manifest_bytes).unwrap();
         let mut checksum_lines = Vec::new();
@@ -1235,6 +1239,56 @@ fn update_refuses_downgrade_and_unavailable_installed_component() {
             .release,
         current_release()
     );
+}
+
+#[test]
+fn installer_and_update_leave_a_pre_floor_installation_intact() {
+    let fixture = Fixture::new();
+    let old = Fixture::new();
+    old.write_release("v0.62.0", false, true);
+    let store = fixture.store();
+    {
+        let guard = store.lock_mutation().unwrap();
+        let stage = guard.stage_generation("v0.62.0-0001").unwrap();
+        let dir = stage.path();
+        write_versioned_executable(&dir.join("rstack"), "rstack", "0.62.0");
+        fs::copy(
+            old.assets
+                .join("registry-stack-v0.62.0-release-manifest.json"),
+            dir.join("manifest.json"),
+        )
+        .unwrap();
+        fs::copy(old.checksums, dir.join("SHA256SUMS")).unwrap();
+        fs::write(
+            dir.join("selection.json"),
+            json!({
+                "schema_version": "registry-stack.install-selection.v1",
+                "release": "v0.62.0", "platform": target_platform(), "components": []
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let generation = stage.publish_preverified().unwrap();
+        guard.ensure_public_link().unwrap();
+        guard.activate(&generation).unwrap();
+    }
+    let message = bootstrap(fixture.bootstrap_options(&[])).unwrap_err();
+    for phrase in [
+        "v0.62.0",
+        "cannot replace",
+        "Nothing was changed",
+        &format!("bash rstack-{}-install.sh", current_release()),
+        "--install-root",
+        "--bin-dir",
+    ] {
+        assert!(message.contains(phrase), "{message}");
+    }
+    for dry_run in [true, false] {
+        let error = update(&fixture.manager_options(), &current_release(), dry_run).unwrap_err();
+        assert_eq!(error.message, message);
+    }
+    assert_eq!(fixture.active_name(), "v0.62.0-0001");
+    assert_eq!(fs::read_dir(store.generations_dir()).unwrap().count(), 1);
 }
 
 #[test]

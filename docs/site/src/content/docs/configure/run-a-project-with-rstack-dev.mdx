@@ -147,13 +147,13 @@ If your shell cannot find it, run `export PATH="$HOME/.local/bin:$PATH"`.
 ### Add a component or upgrade
 
 Run `rstack components list` to see your release and installed components.
-To upgrade, replace `<tag>` with the exact release tag, including the leading `v`.
+An earlier `rstack` cannot update to v0.63.0. [Check the release and install it separately](../../operate/advanced/check-a-release/) with new databases.
+For a supported upgrade, replace `<tag>` with the exact release tag, including the leading `v`.
 Run `rstack update --release <tag> --dry-run` and review the downloads and component changes.
 If they match your plan, run `rstack update --release <tag>`.
 The update switches the whole managed installation. It does not migrate your databases.
 
 From v0.63.0, `rstack` checks who published a release before it changes anything.
-An earlier `rstack` compares checksums only, so [check the release yourself](../../operate/advanced/check-a-release/) for the update to v0.63.0 or later.
 
 For a missing component, run `rstack install breg`, replacing `breg` with its name.
 To use files you have already checked, run either command in their directory and insert `--asset-dir "$PWD"` immediately after `rstack`.

@@ -45,6 +45,14 @@ def component_name_enum(node: object) -> list[str]:
 
 
 class ComponentManifestTests(unittest.TestCase):
+    def test_only_new_releases_declare_the_update_floor(self):
+        for version in ("0.62.0", "0.63.0", "0.64.0"):
+            manifest = rstack_components.build_component_manifest(version, payloads(version))
+            if version == "0.62.0":
+                self.assertNotIn("oldest_release_to_update_from", manifest)
+            else:
+                self.assertEqual("v0.63.0", manifest["oldest_release_to_update_from"])
+
     def test_release_inventory_ships_launcher_on_each_published_platform(self) -> None:
         inventory = release_candidate._release_payload_inventory("0.44.0")
         for platform in rstack_components.PLATFORMS:

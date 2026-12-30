@@ -346,6 +346,7 @@ pub fn bootstrap(options: BootstrapOptions) -> Result<InstallReport, String> {
         }
         let active = read_active_release(current.path())?;
         ensure_not_downgrade(&active.selection.release, &manifest.release.tag)?;
+        ensure_update_supported(&active.selection.release, &manifest)?;
     }
     let source = AssetProvider::new(&manifest.release.tag, options.asset_dir)?;
     source.check_present(component_asset_names(&manifest, target, &plan.components))?;
@@ -940,6 +941,8 @@ fn prepare_update(
 ) -> Result<UpdatePlan, ManagerError> {
     ensure_not_downgrade(&active.selection.release, release).map_err(ManagerError::domain)?;
     let target = resolve_release(release, options, &active.selection.components)?;
+    ensure_update_supported(&active.selection.release, &target.manifest)
+        .map_err(ManagerError::domain)?;
     if release == active.selection.release
         && (target.manifest_bytes != active.manifest_bytes || target.checksums != active.checksums)
     {
@@ -986,6 +989,21 @@ fn prepare_update(
         added_components,
         download_bytes: selection.download_bytes,
     })
+}
+
+fn ensure_update_supported(current: &str, target: &ReleaseManifest) -> Result<(), String> {
+    if let Some(oldest) = &target.components.oldest_release_to_update_from {
+        if parse_release_version(current)? < parse_release_version(oldest)? {
+            let tag = &target.release.tag;
+            return Err(format!(
+                "{tag} cannot replace the installed {current}. The oldest release you can update \
+                 from is {oldest}. Nothing was changed. Keep {current} for its data. For a new \
+                 installation, use new databases and run the installer with separate directories. \
+                 Use bash rstack-{tag}-install.sh --install-root DIR --bin-dir DIR."
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn ensure_not_downgrade(current_release: &str, target_release: &str) -> Result<(), String> {

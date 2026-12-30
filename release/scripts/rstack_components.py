@@ -251,6 +251,7 @@ def build_component_manifest(version: str, payloads: list[dict[str, Any]]) -> di
     return {
         "schema_version": SCHEMA_VERSION,
         "release": tag,
+        **({"oldest_release_to_update_from": "v0.63.0"} if parsed_version >= (0, 63, 0) else {}),
         "launcher": launcher,
         "components": components,
     }

@@ -15,7 +15,9 @@ standards_referenced: []
 
 From v0.63.0, `rstack` checks who published a release before it adds or updates a program.
 It cannot check an `rstack` that the installer downloads, because the installer starts it at once.
-**v0.63.0 supports new installations only.** For that release, use a clean host and follow the first installation steps below.
+**v0.63.0 supports new installations only.** For that release, use a clean host or separate directories, and follow the first installation steps below.
+If an earlier `rstack` reports `` unknown field `oldest_release_to_update_from` ``, leave the existing installation and its data in place.
+On the same host, give the installer separate directories with `--install-root` and `--bin-dir`, and use new databases.
 
 Follow these five steps yourself in three cases:
 

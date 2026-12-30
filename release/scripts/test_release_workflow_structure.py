@@ -3320,6 +3320,7 @@ class PreviousRstackWorkflowStructureTest(unittest.TestCase):
         notes: str,
         answer: str = "accepted",
         unit: str = "stack",
+        tag: str = "v0.64.0",
     ) -> tuple[subprocess.CompletedProcess[str], bool]:
         """Run the last step of publish, and tell whether it published."""
         step = next(
@@ -3336,7 +3337,7 @@ class PreviousRstackWorkflowStructureTest(unittest.TestCase):
         )
         script = (
             step["run"]
-            .replace("${{ needs.verify.outputs.tag }}", "v0.63.0")
+            .replace("${{ needs.verify.outputs.tag }}", tag)
             .replace("${{ needs.verify.outputs.unit }}", unit)
             .replace("${{ needs.verify.outputs.manifest_sha256 }}", "0" * 64)
         )
@@ -3348,8 +3349,8 @@ class PreviousRstackWorkflowStructureTest(unittest.TestCase):
                 "draft": True,
                 "published_at": None,
                 "prerelease": False,
-                "tag_name": "v0.63.0",
-                "name": "RegistryStack v0.63.0",
+                "tag_name": tag,
+                "name": f"RegistryStack {tag}",
                 "body": f"{notes}\n<!-- {self.MARKER} -->\n",
             }
             published = {**draft, "draft": False, "published_at": "2027-01-01T00:00:00Z"}
@@ -3389,6 +3390,11 @@ class PreviousRstackWorkflowStructureTest(unittest.TestCase):
             )
             return result, (root / "patched").exists()
 
+    def test_publish_accepts_proof_of_a_new_installation_even_after_an_abandoned_tag(self) -> None:
+        for tag in ("v0.63.0", "v0.63.1", "v0.64.0"):
+            result, published = self.run_publication("draft", "", "", answer="new-installation", tag=tag)
+            self.assertTrue(published, result.stderr)
+
     def test_publish_refuses_draft_notes_without_the_announced_reason(self) -> None:
         for notes in self.NOTES_WITHOUT_THE_REASON:
             with self.subTest(notes=notes):
@@ -3408,6 +3414,7 @@ class PreviousRstackWorkflowStructureTest(unittest.TestCase):
     def test_publish_needs_an_answer_and_a_reason_for_a_refusal(self) -> None:
         for answer, reason, unit, expected in (
             ("accepted", "", "stack", True),
+            ("unexpected", "", "stack", False),
             ("refused", self.REASON, "stack", True),
             ("refused", "", "stack", False),
             ("", "", "stack", False),

@@ -1,5 +1,14 @@
 use registry_rstack::{ComponentManifest, Selection};
 
+#[test]
+fn the_update_floor_must_be_a_release_at_or_before_the_target() {
+    for invalid in ["0.43.0", "v0.44.1"] {
+        let mut manifest = sample();
+        manifest.oldest_release_to_update_from = Some(invalid.into());
+        assert!(manifest.validate().is_err());
+    }
+}
+
 fn sample() -> ComponentManifest {
     serde_json::from_str(
         r#"{
