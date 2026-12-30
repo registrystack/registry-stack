@@ -101,6 +101,67 @@ async fn one_browser_hop_exchanges_the_verified_identity_for_all_audiences() {
 }
 
 #[tokio::test]
+async fn a_direct_call_to_registry_documents_carries_the_sign_in_issuer() {
+    let (harness, provider) = setup(Options {
+        functions: true,
+        ..Options::default()
+    })
+    .await;
+    let signed = harness.sign_in("/staff/", "external-person").await;
+    let answer = harness
+        .check("GET", "/api/documents/v1/grants", Some(&signed.cookie))
+        .await;
+    assert_eq!(answer.status, StatusCode::OK, "{}", answer.body);
+    let bearer = answer
+        .header("authorization")
+        .and_then(|value| value.strip_prefix("Bearer "))
+        .expect("the bearer of the session")
+        .to_owned();
+    let token = answer.header("txn-token").expect("a signed context");
+    assert!(answer.header("registry-acting-for").is_none());
+    let context = harness
+        .call_context_verifier
+        .clone()
+        .expect("a context key")
+        .accept_direct_page_without_party()
+        .verify_token(token, PERSON_AUDIENCE, &bearer)
+        .expect("the context verifies");
+    let person = context.person().expect("a person");
+    assert_eq!(person.sign_in_issuer, provider.origin());
+    assert_ne!(person.sign_in_issuer, harness.issuer.origin());
+    assert_eq!(person.subject, "external-person");
+    assert!(context.acting_for.is_none() && context.function.is_none());
+}
+
+#[tokio::test]
+async fn a_direct_call_to_another_product_carries_no_context() {
+    let (harness, _provider) = setup(Options {
+        functions: true,
+        ..Options::default()
+    })
+    .await;
+    let signed = harness.sign_in("/staff/", "external-person").await;
+    for path in ["/api/registry/records", "/api/casework/v1/review-tasks"] {
+        let answer = harness.check("GET", path, Some(&signed.cookie)).await;
+        assert_eq!(answer.status, StatusCode::OK, "{path}: {}", answer.body);
+        assert!(answer.header("authorization").is_some(), "{path}");
+        assert!(answer.header("txn-token").is_none(), "{path}");
+    }
+}
+
+#[tokio::test]
+async fn without_a_signing_key_a_direct_call_to_registry_documents_carries_no_context() {
+    let (harness, _provider) = setup(Options::default()).await;
+    let signed = harness.sign_in("/staff/", "external-person").await;
+    let answer = harness
+        .check("GET", "/api/documents/v1/grants", Some(&signed.cookie))
+        .await;
+    assert_eq!(answer.status, StatusCode::OK, "{}", answer.body);
+    assert!(answer.header("authorization").is_some());
+    assert!(answer.header("txn-token").is_none());
+}
+
+#[tokio::test]
 async fn product_exchange_scopes_follow_the_requested_audience() {
     for (scopes, expected) in [
         (

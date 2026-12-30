@@ -69,10 +69,10 @@ pub enum Decision {
     /// Let the call through. `authorization` is the bearer token to attach to
     /// a module call; a page call carries none.
     Allow { authorization: Option<BearerToken> },
-    /// Let a direct module call through while a party is chosen, with its
-    /// bearer token, signed `Txn-Token` context, and `Registry-Acting-For`
-    /// header.
-    AllowDirectParty(Box<DirectPartyAllow>),
+    /// Let a direct module call through with its bearer token and a signed
+    /// `Txn-Token` context, and with a `Registry-Acting-For` header while a
+    /// party is chosen.
+    AllowDirectSigned(Box<DirectSignedAllow>),
     /// Send the browser to sign in. Holds the `Location` value.
     SignIn(String),
     /// 403 `session.refused`.
@@ -118,21 +118,21 @@ pub enum Decision {
     },
 }
 
-/// Direct-module allow carrying a signed `Txn-Token` context and the chosen
-/// party header.
-pub struct DirectPartyAllow {
+/// Direct-module allow carrying a signed `Txn-Token` context, and the party
+/// header when a party is chosen.
+pub struct DirectSignedAllow {
     authorization: BearerToken,
     context: SignedCallContext,
-    party: String,
+    party: Option<String>,
 }
 
-impl std::fmt::Debug for DirectPartyAllow {
+impl std::fmt::Debug for DirectSignedAllow {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
-            .debug_struct("DirectPartyAllow")
+            .debug_struct("DirectSignedAllow")
             .field("authorization", &self.authorization)
             .field("context", &self.context)
-            .field("party", &"<redacted>")
+            .field("party", &self.party.as_ref().map(|_| "<redacted>"))
             .finish()
     }
 }
@@ -236,6 +236,9 @@ static MODULE_PARTY_ALLOW_REMOVES: LazyLock<HeaderValue> = LazyLock::new(|| {
         &[TXN_TOKEN_HEADER, ACTING_FOR_HEADER],
     )
 });
+static MODULE_CONTEXT_ALLOW_REMOVES: LazyLock<HeaderValue> = LazyLock::new(|| {
+    removal_header_value_excluding(MODULE_ALLOW_BASE_REMOVES, &[TXN_TOKEN_HEADER])
+});
 static MACHINE_CALL_REMOVES: LazyLock<HeaderValue> =
     LazyLock::new(|| removal_header_value(crate::wire::MACHINE_REMOVES));
 static PUBLIC_CALL_REMOVES: LazyLock<HeaderValue> = LazyLock::new(|| {
@@ -259,11 +262,18 @@ impl Decision {
                 authorization: None,
             } => (None, &*PAGE_ALLOW_REMOVES),
             Self::Allow { authorization } => (authorization, &*MODULE_ALLOW_REMOVES),
-            Self::AllowDirectParty(allow) => {
+            Self::AllowDirectSigned(allow) => {
                 let mut response = Response::new(Body::empty());
                 let headers = response.headers_mut();
                 // Envoy overwrites attached headers before it applies these removals.
-                set_removed_headers(headers, &MODULE_PARTY_ALLOW_REMOVES);
+                set_removed_headers(
+                    headers,
+                    if allow.party.is_some() {
+                        &MODULE_PARTY_ALLOW_REMOVES
+                    } else {
+                        &MODULE_CONTEXT_ALLOW_REMOVES
+                    },
+                );
                 headers.insert(
                     header::AUTHORIZATION,
                     allow.authorization.authorization_header_value(),
@@ -272,10 +282,12 @@ impl Decision {
                     HeaderName::from_static(TXN_TOKEN_HEADER),
                     txn_token_header_value(&allow.context),
                 );
-                headers.insert(
-                    HeaderName::from_static(ACTING_FOR_HEADER),
-                    acting_for_header_value(&allow.party),
-                );
+                if let Some(party) = &allow.party {
+                    headers.insert(
+                        HeaderName::from_static(ACTING_FOR_HEADER),
+                        acting_for_header_value(party),
+                    );
+                }
                 return response;
             }
             Self::SignIn(location) => {
@@ -392,7 +404,7 @@ impl Decision {
     /// The outcome word logs carry.
     fn outcome(&self) -> &'static str {
         match self {
-            Self::Allow { .. } | Self::AllowDirectParty(_) => "allow",
+            Self::Allow { .. } | Self::AllowDirectSigned(_) => "allow",
             Self::SignIn(_) => "sign-in",
             Self::Refused => "refused",
             Self::ActingForUnsupported => "acting-for-unsupported",
@@ -1128,10 +1140,19 @@ impl<G: Grants> Checker<G> {
             .flatten()
     }
 
-    /// Direct page call to a module route. Without a chosen party this delegates
-    /// unchanged to [`Self::module_call`]; with a chosen party it refuses
-    /// destinations other than `breg` and `documents` (after access checks) and
-    /// signs a fresh per-request `Txn-Token` bound to the selected bearer.
+    /// Whether a direct page call to `module` carries a signed context while
+    /// no party is chosen. Registry Documents alone reads one, to compare the
+    /// sign-in issuer of a person. Every other product refuses the shape.
+    fn signs_direct_person(&self, module: &ModuleConfig) -> bool {
+        module.product == Some(ModuleProduct::Documents) && self.inner.call_context_signer.is_some()
+    }
+
+    /// Direct page call to a module route. A fresh per-request `Txn-Token`
+    /// bound to the selected bearer is signed while a party is chosen, and on
+    /// every call to `documents` when a signing key is configured. Any other
+    /// call delegates unchanged to [`Self::module_call`]. A chosen party is
+    /// refused at destinations other than `breg` and `documents`, after the
+    /// access checks.
     async fn direct_module_call(
         &self,
         module: &ModuleConfig,
@@ -1139,13 +1160,14 @@ impl<G: Grants> Checker<G> {
         live: &View,
         deadline: Instant,
     ) -> Decision {
-        let Some(acting_for) = live.acting_for.as_ref() else {
+        let acting_for = live.acting_for.as_ref();
+        if acting_for.is_none() && !self.signs_direct_person(module) {
             return self.module_call(module, key, live, deadline).await;
-        };
+        }
         let Some(audience) = self.module_audience_for(module, live) else {
             return Decision::Refused;
         };
-        if !supports_direct_acting_for(module.product) {
+        if acting_for.is_some() && !supports_direct_acting_for(module.product) {
             return match held_access(&self.inner.store, key, live, audience).await {
                 Ok(_) => Decision::ActingForUnsupported,
                 Err(decision) => decision,
@@ -1162,16 +1184,16 @@ impl<G: Grants> Checker<G> {
             }
             return decision;
         };
-        self.sign_direct_party_allow(live, audience, token, acting_for)
+        self.sign_direct_allow(live, audience, token, acting_for)
             .await
     }
 
-    async fn sign_direct_party_allow(
+    async fn sign_direct_allow(
         &self,
         live: &View,
         audience: &str,
         token: BearerToken,
-        acting_for: &ActingForContext,
+        acting_for: Option<&ActingForContext>,
     ) -> Decision {
         let call_id = match random_call_id() {
             Ok(id) => id,
@@ -1186,16 +1208,20 @@ impl<G: Grants> Checker<G> {
             tracing::error!("a direct module call was refused: call context expiry overflowed");
             return Decision::Internal;
         };
+        let person = CallContextPerson {
+            sign_in_issuer: live.issuer.clone(),
+            subject: live.subject.clone(),
+            sign_in: live.kind.clone(),
+        };
         let input = CallContextSigningInput {
             call_id,
             audience: audience.to_owned(),
-            call: CallContextCall::DirectPageParty {
-                person: CallContextPerson {
-                    sign_in_issuer: live.issuer.clone(),
-                    subject: live.subject.clone(),
-                    sign_in: live.kind.clone(),
+            call: match acting_for {
+                Some(acting_for) => CallContextCall::DirectPageParty {
+                    person,
+                    acting_for: acting_for.clone(),
                 },
-                acting_for: acting_for.clone(),
+                None => CallContextCall::DirectPage { person },
             },
         };
         let context = match self
@@ -1216,10 +1242,10 @@ impl<G: Grants> Checker<G> {
         // so the session is not read again here. A signing provider that
         // leaves the process would make signing an outside wait, and a fresh
         // read would follow it.
-        Decision::AllowDirectParty(Box::new(DirectPartyAllow {
+        Decision::AllowDirectSigned(Box::new(DirectSignedAllow {
             authorization: token,
             context,
-            party: acting_for.party.clone(),
+            party: acting_for.map(|acting_for| acting_for.party.clone()),
         }))
     }
 
@@ -5019,10 +5045,10 @@ pub(crate) mod tests {
         let decisions = [
             Decision::allow(None),
             Decision::allow(Some(BearerToken::new("token-value").expect("token"))),
-            Decision::AllowDirectParty(Box::new(DirectPartyAllow {
+            Decision::AllowDirectSigned(Box::new(DirectSignedAllow {
                 authorization: BearerToken::new("token-value").expect("token"),
                 context: direct_context,
-                party: DIRECT_PARTY.to_owned(),
+                party: Some(DIRECT_PARTY.to_owned()),
             })),
             Decision::SignIn("/session/sign-in".to_owned()),
             Decision::Refused,
@@ -5059,7 +5085,7 @@ pub(crate) mod tests {
             // test lists it.
             match &decision {
                 Decision::Allow { .. }
-                | Decision::AllowDirectParty(_)
+                | Decision::AllowDirectSigned(_)
                 | Decision::SignIn(_)
                 | Decision::Refused
                 | Decision::ActingForUnsupported
@@ -5777,12 +5803,55 @@ pub(crate) mod tests {
         }
 
         async fn assert_after_clear(&self, cookie: &str) {
-            for (label, module) in [
-                ("breg-after-clear", DIRECT_BREG),
-                ("documents-after-clear", DIRECT_DOCUMENTS),
-            ] {
-                self.assert_unsigned(label, "GET", module, cookie).await;
-            }
+            self.assert_unsigned("breg-after-clear", "GET", DIRECT_BREG, cookie)
+                .await;
+            self.assert_signed_person("documents-after-clear", "GET", cookie)
+                .await;
+        }
+
+        /// A direct call to Registry Documents while no party is chosen: the
+        /// context names the person of the session and nothing else.
+        async fn assert_signed_person(&self, label: &str, method: &str, cookie: &str) {
+            let (reply, expected_auth) = self
+                .allow_module(label, method, DIRECT_DOCUMENTS, cookie)
+                .await;
+            assert_signed_allow_context_headers(
+                label,
+                &reply.headers,
+                DIRECT_MODULE_UNRELATED_REMOVES,
+            );
+            let token = reply
+                .headers
+                .get(TXN_TOKEN_HEADER)
+                .and_then(|value| value.to_str().ok())
+                .unwrap_or_else(|| panic!("{label}: {TXN_TOKEN_HEADER} must be ASCII"));
+            let bearer = raw_bearer_of(label, &expected_auth);
+            assert_eq!(
+                self.verifier
+                    .verify_token_at(token, DOCUMENTS, bearer, DIRECT_WALL_SECS),
+                Err(CallContextVerificationError::InvalidClaims(
+                    CallContextValidationError::MissingRequiredClaim("tctx.actingFor")
+                )),
+                "{label}: a product that did not ask for the shape refuses it"
+            );
+            let verified = self
+                .verifier
+                .clone()
+                .accept_direct_page_without_party()
+                .verify_token_at(token, DOCUMENTS, bearer, DIRECT_WALL_SECS)
+                .unwrap_or_else(|err| panic!("{label}: verify failed ({})", err.reason()));
+            assert!(
+                verified.function.is_none()
+                    && verified.service_role.is_none()
+                    && verified.acting_for.is_none(),
+                "{label}: the context names the person alone"
+            );
+            let view = self.harness.view(cookie).expect("live session person");
+            let person = verified.person().expect("person subject");
+            assert!(
+                person.sign_in_issuer == view.issuer && person.subject == view.subject,
+                "{label}: rctx person identity mismatch"
+            );
         }
 
         async fn assert_signed(
@@ -5966,12 +6035,24 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    async fn direct_call_to_documents_without_party_names_the_person_alone() {
+        let fx = DirectCallFixture::new();
+        for method in ["GET", "POST"] {
+            fx.assert_signed_person("documents-no-party", method, &fx.cookie)
+                .await;
+        }
+        assert!(
+            fx.lines.text().is_empty(),
+            "direct calls without a party write no journal entries"
+        );
+    }
+
+    #[tokio::test]
     async fn direct_call_without_party_sends_no_context() {
         let fx = DirectCallFixture::new();
         for (label, method, module) in [
             ("breg-get-no-party", "GET", DIRECT_BREG),
             ("breg-post-no-party", "POST", DIRECT_BREG),
-            ("documents-get-no-party", "GET", DIRECT_DOCUMENTS),
         ] {
             fx.assert_unsigned(label, method, module, &fx.cookie).await;
         }

@@ -487,6 +487,9 @@ While a party is chosen, Session decides by each destination module's declared `
 The choice is session-wide, so a concurrent call to a register would go out in the person's own name.
 :::
 
+While no party is chosen, a direct page call to a module declaring `product: documents` still carries a signed `Txn-Token` when Session has a [signing key](#configure-call-context-signing).
+It names the person and the issuer they signed in with, and no party. Document Store reads the sign-in issuer from it. A direct call to any other module carries no context.
+
 The chosen party stays on the session until replaced, cleared, or the session ends.
 Direct-call `Txn-Token` contexts expire 60 seconds after issue.
 A function pass keeps the choice it saw at admission until release, session end or the [pass deadline](#streamed-answers), even after a later `PUT` or `DELETE`.
@@ -497,7 +500,7 @@ See [Acting for a party and the choice journal](../../security/session/#acting-f
     acting_for_put_preserves_check_precedence_before_body_errors,
     acting_for_put_rejects_non_object_extra_field_duplicate_and_oversized_bodies;
     crates/registry-session/src/wire.rs ProblemKind, CALL_CONTEXT_HEADERS;
-    crates/registry-session/src/check.rs direct_module_call, sign_direct_party_allow,
+    crates/registry-session/src/check.rs direct_module_call, sign_direct_allow,
     supports_direct_acting_for, has_forbidden_call_context_header, function_call,
     page_sent_party_header_is_refused_not_forwarded;
     crates/registry-session/src/check/pass_door.rs SwapParty, record_swap,
