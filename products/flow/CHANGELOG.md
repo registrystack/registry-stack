@@ -4,9 +4,8 @@
 
 - BREAKING: `flow check` refuses a document or message of format v1alpha2 that
   the host cannot install, and names the step and the remedy. This covers other
-  settings, results or outcomes than the closed ones, fixed or optional values,
-  a timer on the step, a flow that only a schedule starts, and words of a returned decision that could reach
-  somebody else. The setting `template` of `render-document` is gone, because
+  settings, results or outcomes than the closed ones and a timer on the step.
+  The setting `template` of `render-document` can be left out, because
   `documentType` already names it. `store-document`, `grant-document-access` and
   `notify-a-system` are refused in this format for now. The host refused all of
   these before, at installation and without a reason.
@@ -15,6 +14,20 @@
   values in the review. After a lost answer it asks with the first key. Only an
   answer without a receipt permits the same request again. Cancelling closes
   the key, so a late request cannot arrive.
+- BREAKING: A message of format v1alpha2 takes its address from its input `to`,
+  which can come from any earlier value of the flow or be written in the step:
+  an email address, a telephone number in international form, or the name of an
+  office from the operator's list. The setting `selector` and the input
+  `application` are gone, except for the SMS of a formal return with one attempt.
+  The list of recipients in the installation is needed for office names only.
+- Without an address, or with one that is none, a message ends with the status
+  `no-recipient` and nothing is sent. Draw a path for it.
+- Every flow can make a document and send a message, whether a person, another
+  system, an event or a date started it. The template takes up to 128 values:
+  fixed, perhaps missing, lists, and texts that a person wrote.
+- A contract can add the outcome `refused` to a message or `failed` to a
+  document. A clear refusal of the first request then takes the path that the
+  process draws for it. An unclear answer still waits.
 - The host installs an email that Notifications can settle by its key, and a
   rendered document. `data` in the installation can be left out when the step and the
   template use the same names.

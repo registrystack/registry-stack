@@ -31,27 +31,45 @@ async fn office(
     letter: bool,
     attempts: i16,
 ) -> (Flow, Principal, tempfile::TempDir) {
+    drawn(owner, letter, attempts, None).await
+}
+
+/// `refused` is the outcome for which the author drew a path.
+async fn drawn(
+    owner: Arc<Scripted>,
+    letter: bool,
+    attempts: i16,
+    refused: Option<&str>,
+) -> (Flow, Principal, tempfile::TempDir) {
     let mut files = recovery::project(false);
     let mut source: Value = serde_json::from_slice(&files[recovery::PROVIDER]).unwrap();
     let (reserved, kind) = if letter {
         ("issuedAt", "instant")
     } else {
-        ("application", "reference")
+        ("to", "string")
     };
-    let field = json!({"type":kind,"basis":"confirmed"});
+    let mut field = json!({"type":kind,"basis":"confirmed"});
+    if !letter {
+        field["maximumLength"] = json!(254);
+    }
     source["requests"]["submit"]["fields"][reserved] = field.clone();
     let op = &mut source["operations"]["check"][0];
     op["inputs"][reserved] = field;
     op["origins"][reserved] = json!({"start":true,"group":"filing","field":reserved});
     let object = op.as_object_mut().unwrap();
     object.remove("outputs");
+    if let Some(refused) = refused {
+        let made = if letter { "rendered" } else { "accepted" };
+        let codes = json!({"status":{"type":"code","basis":"confirmed","codes":[made,refused]}});
+        object.insert("outputs".into(), codes);
+    }
     let settings = if letter {
         object["activity"] = json!("render-document");
         json!({"documentType":"letter","version":"1","locale":"en"})
     } else {
         object["activity"] = json!("send-message");
         json!({"sender":"office","template":"ready","version":"1","locale":"en",
-            "selector":"licensing-office","evidence":"accepted"})
+            "evidence":"accepted"})
     };
     let mut recovery = json!({"method":"lookup","protection":"business-key","maximumAttempts":attempts,
         "retryDelaySeconds":1,"windowSeconds":60,"evidenceSeconds":300});
@@ -111,7 +129,7 @@ async fn filed(flow: &Flow, caller: &Principal, letter: bool, number: usize) -> 
     let input = if letter {
         json!({"finding":"blocked","issuedAt":"2027-01-03T08:00:00Z"})
     } else {
-        json!({"finding":"blocked","application":format!("fixture:application-{number}")})
+        json!({"finding":"blocked","to":format!("person@example{number}.test")})
     };
     flow.admit(caller, "accept", &format!("delivery-{number}"), input, None)
         .await
@@ -174,6 +192,42 @@ async fn the_deadline_of_the_process_ends_a_run_that_waits_after_a_refusal() {
     ended(&flow, &caller, run, &mut at).await;
     assert_eq!(owner.modes(), [Mode::Dispatch]);
     assert_eq!(disposition(&flow, run).await, "suppressed");
+}
+
+async fn takes_the_path_of_a_refusal(letter: bool, refused: &str) {
+    let owner = Scripted::new([Some(Observation::Refused)]);
+    let (flow, caller, _dir) = drawn(owner.clone(), letter, 3, Some(refused)).await;
+    let run = filed(&flow, &caller, letter, 1).await;
+    assert!(matches!(work(&flow, run, &mut 1).await, Turn::Done(_)));
+    assert_eq!(owner.modes(), [Mode::Dispatch]);
+    assert_eq!(disposition(&flow, run).await, "committed");
+}
+
+#[tokio::test]
+async fn a_refused_message_takes_the_path_that_the_author_drew_for_it() {
+    takes_the_path_of_a_refusal(false, "refused").await;
+}
+
+#[tokio::test]
+async fn a_failed_letter_takes_the_path_that_the_author_drew_for_it() {
+    takes_the_path_of_a_refusal(true, "failed").await;
+}
+
+#[tokio::test]
+async fn an_unclear_answer_never_takes_the_path_of_a_refusal() {
+    let owner = Scripted::new([
+        Some(Observation::Unknown),
+        Some(Observation::NoReceipt),
+        Some(Observation::Refused),
+        prevented(),
+    ]);
+    let (flow, caller, _dir) = drawn(owner.clone(), false, 3, Some("refused")).await;
+    let run = filed(&flow, &caller, false, 1).await;
+    let mut at = 1;
+    assert!(matches!(work(&flow, run, &mut at).await, Turn::Blocked));
+    command(&flow, &caller, run, Action::Cancel).await;
+    assert!(matches!(work(&flow, run, &mut at).await, Turn::Done(_)));
+    assert_eq!(owner.modes().last(), Some(&Mode::Close));
 }
 
 #[tokio::test]
@@ -949,4 +1003,72 @@ async fn a_document_is_made_again_without_a_statement() {
         called(&flow, run, &mut at, &owner, calls.len()).await;
         assert_eq!(owner.modes(), calls, "row {number}");
     }
+}
+
+/// The columns that keep the address, over the whole database.
+async fn kept_address(flow: &Flow) -> Vec<String> {
+    let db = flow.db.protected_session().await.unwrap();
+    let columns = db
+        .query(
+            "SELECT c.table_name::text,c.column_name::text FROM information_schema.columns c
+             JOIN information_schema.tables t USING(table_schema,table_name)
+             WHERE c.table_schema=current_schema() AND t.table_type='BASE TABLE' ORDER BY 1,2",
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(columns.len() > 50);
+    let mut found = Vec::new();
+    for row in columns {
+        let (table, column): (String, String) = (row.get(0), row.get(1));
+        let query = format!(
+            "SELECT EXISTS(SELECT 1 FROM \"{table}\" WHERE \"{column}\"::text LIKE '%person@example%')"
+        );
+        if db.query_one(&query, &[]).await.unwrap().get(0) {
+            found.push(format!("{table}.{column}"));
+        }
+    }
+    found
+}
+
+/// Only the protected input, state and request of the run keep the address.
+/// Audit, results, evidence, commands and the status never do.
+async fn keeps_the_address_private(answers: Vec<Option<Observation>>, stop: bool) {
+    let owner = Scripted::new(answers);
+    let (flow, mut caller, run, _dir) = started(owner.clone(), false).await;
+    caller.permissions.push(Permission::ReadAll);
+    let mut at = 1;
+    if stop {
+        called(&flow, run, &mut at, &owner, 1).await;
+        command(&flow, &caller, run, Action::Cancel).await;
+        ended(&flow, &caller, run, &mut at).await;
+    } else {
+        work(&flow, run, &mut at).await;
+    }
+    for place in kept_address(&flow).await {
+        assert!(
+            matches!(
+                place.as_str(),
+                "flow_runs.input" | "flow_execution.state" | "flow_effects.request"
+            ),
+            "{place}"
+        );
+    }
+    let status = flow.status(&caller, run).await.unwrap();
+    assert!(!json!(status).to_string().contains("person@example"));
+}
+
+#[tokio::test]
+async fn the_address_of_an_accepted_message_stays_private() {
+    keeps_the_address_private(vec![Some(Observation::Unknown), accepted()], false).await;
+}
+
+#[tokio::test]
+async fn the_address_of_a_refused_message_stays_private() {
+    keeps_the_address_private(vec![Some(Observation::Refused)], false).await;
+}
+
+#[tokio::test]
+async fn the_address_of_a_cancelled_message_stays_private() {
+    keeps_the_address_private(vec![Some(Observation::Unknown), prevented()], true).await;
 }

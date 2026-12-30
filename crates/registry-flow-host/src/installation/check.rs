@@ -390,7 +390,11 @@ fn connections(
             for (index, variant) in grant.variants.iter().flatten().enumerate() {
                 let selection = format!("{operation}/variants/{index}");
                 if let Some(
-                    Delivery::Grant { directory, .. } | Delivery::Message { directory, .. },
+                    Delivery::Grant { directory, .. }
+                    | Delivery::Message {
+                        directory: Some(directory),
+                        ..
+                    },
                 ) = &variant.delivery
                 {
                     reference(
