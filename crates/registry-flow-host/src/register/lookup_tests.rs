@@ -137,7 +137,7 @@ fn contract() -> Value {
     json!({
         "activity":"read-record","recipient":"records","purpose":"intake",
         "settings":{"projection":"by-number"},
-        "inputs":{"typed":{"type":"string","maximumLength":20,"allowEmpty":true,
+        "inputs":{"typed":{"type":"string","maximumLength":40,"allowEmpty":true,
             "basis":"proposed"}},
         "origins":{},
         "outputs":{
@@ -276,7 +276,8 @@ async fn none_and_several_leave_nothing_of_a_record_in_the_run() {
 
 #[tokio::test]
 async fn a_value_that_the_register_cannot_look_for_finds_nothing() {
-    for typed in ["L-1\t00", "L-1\n"] {
+    // A control character, and a text below or above the field's own length.
+    for typed in ["L-1\t00", "L-10\n", "", "L-1", "L-0000000000000000000000"] {
         let answer = Some(rows(&[FOUND], Value::Null));
         let (observed, lists) = search(metadata(), answer, typed).await;
         assert!(matches!(observed, Observation::Confirmed { output, .. }
@@ -286,8 +287,8 @@ async fn a_value_that_the_register_cannot_look_for_finds_nothing() {
     // A register can demand a least number of characters.
     let mut demanding = metadata();
     demanding["operations"][0]["query"]["requiredFilters"] =
-        json!([{"fields":["number"],"minimumLength":4}]);
-    for (typed, status, asked) in [("L-1", "none", 0), ("L-10", "one", 1)] {
+        json!([{"fields":["number"],"minimumLength":6}]);
+    for (typed, status, asked) in [("L-100", "none", 0), ("L-1000", "one", 1)] {
         let answer = Some(rows(&[FOUND], Value::Null));
         let (observed, lists) = search(demanding.clone(), answer, typed).await;
         let Observation::Confirmed { output, .. } = observed else {

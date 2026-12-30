@@ -4,7 +4,7 @@
 //! never a hint that the register holds another record.
 use super::*;
 use registry_breg_client::{
-    BRegListRequest, BRegQueryDescriptor, RegistryRecordCollectionResponse,
+    BRegListRequest, BRegMetadataField, BRegMetadataOperation, RegistryRecordCollectionResponse,
     RegistryRecordSingleResponse,
 };
 use registry_flow_core::SEARCH_RESULTS;
@@ -91,7 +91,7 @@ impl Lookup {
         meta: &'a BRegMetadata,
         profile: &str,
         op: &Operation,
-    ) -> Result<&'a BRegQueryDescriptor> {
+    ) -> Result<&'a BRegMetadataOperation> {
         let (route, kind) = (self.route.as_str(), self.record_type.as_str());
         let grant = collection::only_grant(
             meta,
@@ -120,38 +120,57 @@ impl Lookup {
                     .all(|name| query.selectable_fields.iter().any(|f| f.api_name == *name)),
         )?;
         collection::may_compare(grant, &self.equals, &op.inputs)?;
-        Ok(query)
+        Ok(grant)
     }
 
     /// The register takes no question about these values, so none of its
     /// records can answer to them. The process gets the same result as for
     /// any other value that finds nothing. Every other refusal is an error.
-    fn can_match(&self, query: &BRegQueryDescriptor, op: &Operation, values: &Value) -> bool {
-        // A register can demand some of the conditions, and a least number of
+    fn can_match(&self, grant: &BRegMetadataOperation, op: &Operation, values: &Value) -> bool {
+        let given = |api: &str| {
+            self.equals
+                .iter()
+                .find(|(name, _)| name.as_str() == api)
+                .map(|(_, input)| (&op.inputs[input.as_str()], &values[input.as_str()]))
+        };
+        // The register refuses a condition with a value that its own field
+        // could not hold.
+        let holds = |field: &BRegMetadataField| {
+            let Some((input, Value::String(text))) = given(field.api_name()) else {
+                return true;
+            };
+            let stored = field.schema();
+            let stored = stored["anyOf"]
+                .as_array()
+                .and_then(|kinds| kinds.iter().find(|kind| kind["type"] != "null"))
+                .unwrap_or(stored);
+            let length = text.chars().count() as u64;
+            text.len() <= MAXIMUM_TEXT_BYTES
+                && !text.chars().any(char::is_control)
+                && stored["minLength"]
+                    .as_u64()
+                    .is_none_or(|least| length >= least)
+                && stored["maxLength"]
+                    .as_u64()
+                    .is_none_or(|most| length <= most)
+                && (input.kind != Type::Reference
+                    || Uuid::parse_str(text).is_ok_and(|id| id.to_string() == *text))
+        };
+        // It can also demand some of the conditions, with a least number of
         // characters in each of them.
-        let long_enough = query.required_filters.is_empty()
-            || query.required_filters.iter().any(|demand| {
-                let least = demand.minimum_length.unwrap_or_default() as usize;
-                demand.fields.iter().all(|field| {
-                    self.equals
-                        .iter()
-                        .find(|(api, _)| api.as_str() == field)
-                        .is_some_and(|(_, name)| {
-                            values[name.as_str()]
+        let demanded = grant.query().map_or(&[][..], |q| &q.required_filters[..]);
+        grant.fields().iter().all(holds)
+            && (demanded.is_empty()
+                || demanded.iter().any(|demand| {
+                    let least = demand.minimum_length.unwrap_or_default() as usize;
+                    demand.fields.iter().all(|api| {
+                        given(api).is_some_and(|(_, value)| {
+                            value
                                 .as_str()
                                 .is_none_or(|text| text.chars().count() >= least)
                         })
-                })
-            });
-        long_enough
-            && self.equals.values().all(|name| {
-                values[name.as_str()].as_str().is_none_or(|text| {
-                    text.len() <= MAXIMUM_TEXT_BYTES
-                        && !text.chars().any(char::is_control)
-                        && (op.inputs[name.as_str()].kind != Type::Reference
-                            || Uuid::parse_str(text).is_ok())
-                })
-            })
+                    })
+                }))
     }
 
     fn without_record(&self, source: &str, result: &str) -> Observation {
