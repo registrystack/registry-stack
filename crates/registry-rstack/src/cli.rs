@@ -677,12 +677,6 @@ struct ThunderidArguments {
     /// Evidence OID4VP Evidence issuer entry id, overriding --issuer.
     #[arg(long, value_name = "ID", requires = "oid4vp_evidence_runtime_config")]
     oid4vp_evidence_issuer: Option<String>,
-    /// Base Registry Engine MCP runtime configuration file.
-    #[arg(long, value_name = "FILE")]
-    breg_mcp_runtime_config: Option<PathBuf>,
-    /// Base Registry Engine MCP issuer entry id, overriding --issuer.
-    #[arg(long, value_name = "ID", requires = "breg_mcp_runtime_config")]
-    breg_mcp_issuer: Option<String>,
     /// Registry MCP runtime configuration file.
     #[arg(long, value_name = "FILE")]
     mcp_runtime_config: Option<PathBuf>,
@@ -793,12 +787,6 @@ impl ThunderidArguments {
             &None,
             &self.oid4vp_evidence_runtime_config,
             &self.oid4vp_evidence_issuer,
-        );
-        push(
-            "breg-mcp",
-            &None,
-            &self.breg_mcp_runtime_config,
-            &self.breg_mcp_issuer,
         );
         push("mcp", &None, &self.mcp_runtime_config, &self.mcp_issuer);
         inputs
@@ -3495,8 +3483,8 @@ fn set_selected_generation_environment(
     for (component_name, binary, variable) in [
         ("breg", "bregctl", "RSTACK_BREGCTL_BIN"),
         ("breg", "breg", "RSTACK_BREG_BIN"),
-        ("breg", "breg-mcp", "RSTACK_BREG_MCP_BIN"),
-        ("breg", "breg-review", "RSTACK_BREG_REVIEW_BIN"),
+        ("breg", "registry-mcp", "RSTACK_MCP_BIN"),
+        ("breg", "confirmation", "RSTACK_CONFIRMATION_BIN"),
         ("casework", "caseworkctl", "RSTACK_CASEWORKCTL_BIN"),
         ("casework", "casework", "RSTACK_CASEWORK_BIN"),
         ("evidence", "evidencectl", "RSTACK_EVIDENCECTL_BIN"),
@@ -3757,8 +3745,8 @@ mod tests {
                 "components": {
                     "breg": {"entrypoint":"bregctl","dependencies":[],"platforms":{
                         (platform): {"assets":[
-                            {"name":format!("breg-mcp-v0.44.0-{platform}{suffix}"),"size":1,"sha256":"a".repeat(64)},
-                            {"name":format!("breg-review-v0.44.0-{platform}{suffix}"),"size":1,"sha256":"a".repeat(64)}
+                            {"name":format!("registry-mcp-v0.44.0-{platform}{suffix}"),"size":1,"sha256":"a".repeat(64)},
+                            {"name":format!("confirmation-v0.44.0-{platform}{suffix}"),"size":1,"sha256":"a".repeat(64)}
                         ],"capabilities":{}}
                     }},
                     "evidence": {"entrypoint":"evidencectl","dependencies":[],"platforms":{
@@ -3789,8 +3777,8 @@ mod tests {
             .collect();
         let canonical_generation = generation.path().canonicalize().unwrap();
         for (variable, component, binary) in [
-            ("RSTACK_BREG_MCP_BIN", "breg", "breg-mcp"),
-            ("RSTACK_BREG_REVIEW_BIN", "breg", "breg-review"),
+            ("RSTACK_MCP_BIN", "breg", "registry-mcp"),
+            ("RSTACK_CONFIRMATION_BIN", "breg", "confirmation"),
             (
                 "RSTACK_EVIDENCE_OID4VCI_BIN",
                 "evidence",

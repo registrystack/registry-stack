@@ -180,9 +180,9 @@ Complete new-image onboarding outside the release clock, in this order:
    token on the command line:
 
 ```sh
-package="${PACKAGE:?set PACKAGE to evidence, discovery, breg, breg-mcp, breg-review, casework, booking, notifications, registry-document-generation, evidence-oid4vci, evidence-oid4vp, registry-session, functions-host, documents, registry-service-runtime, registry-service-tools, or registry-compact}"
+package="${PACKAGE:?set PACKAGE to evidence, discovery, breg, casework, booking, notifications, registry-document-generation, evidence-oid4vci, evidence-oid4vp, registry-session, functions-host, documents, registry-service-runtime, registry-service-tools, or registry-compact}"
 case "${package}" in
-  evidence|discovery|breg|breg-mcp|breg-review|casework|booking|notifications|registry-document-generation|evidence-oid4vci|evidence-oid4vp|registry-session|functions-host|documents|registry-service-runtime|registry-service-tools|registry-compact) ;;
+  evidence|discovery|breg|casework|booking|notifications|registry-document-generation|evidence-oid4vci|evidence-oid4vp|registry-session|functions-host|documents|registry-service-runtime|registry-service-tools|registry-compact) ;;
   *) echo "unsupported release image package: ${package}" >&2; exit 1 ;;
 esac
 
@@ -239,7 +239,9 @@ Starting with `v0.21.0`, the release requires public `relay`, `evidence`, and
 `v0.26.0`, and `casework` from `v0.30.0`. Mint is retired from `v0.31.0`;
 `scheduling` joins from `v0.33.0`. The paired `breg-mcp` and `breg-review`
 supporting services, Registry Messaging, Registry Render, and the separate
-`evidence-oid4vci` image join from `v0.38.0`.
+`evidence-oid4vci` image join from `v0.38.0`. The two services leave the image
+roster at `v0.63.0`, where their binaries become `registry-mcp` and
+`confirmation` under `PRODUCT_NAMES_FIRST_RELEASE`.
 Registry Relay's final numbered release is `v0.38.0`; releases from `v0.39.0`
 exclude its image, binaries, installers, and client namespace.
 `BREG_SERVICES_FIRST_RELEASE`, `MESSAGING_FIRST_RELEASE`,
@@ -352,7 +354,9 @@ The two Base Registry Engine supporting services, the citizen MCP gateway
 `BREG_SERVICES_FIRST_RELEASE` in `release/scripts/release_roster.py` is the
 single place that decides the first release that ships them, and every release
 script and workflow reads it. From that release both checks include both
-services. The release
+services. From `v0.63.0`, `PRODUCT_NAMES` in the same file names the binaries
+`registry-mcp` and `confirmation`, and neither has an image of its own. The
+rest of this section on images applies to `v0.38.0` through `v0.62.0`. The release
 source deny-lists the public `breg-mcp` and `breg-review` packages and
 includes the bootstrapped private `breg-mcp-candidate` and
 `breg-review-candidate` packages in scheduled cleanup. Verify all four
@@ -1684,7 +1688,8 @@ workflow then:
   `v0.24.0`, Base Registry Engine joins at `v0.26.0`, and Casework joins at
   `v0.30.0`. Mint is excluded from `v0.31.0` onward. Scheduling joins at
   `v0.33.0`; `breg-mcp`, `breg-review`, Messaging, Registry Render, and the
-  Evidence OID4VCI image join at `v0.38.0`.
+  Evidence OID4VCI image join at `v0.38.0`. The images of `breg-mcp` and
+  `breg-review` are excluded from `v0.63.0` onward.
 - Builds the exact locked release documentation archive once, in parallel with
   binary and client builds, and includes it in the candidate payload closure.
 - Publishes images only to private candidate packages.
@@ -1809,7 +1814,7 @@ evidence with the scanner versions pinned in the candidate workflow:
 ```sh
 run_id=<failed-run-id>
 run_attempt=<failed-run-attempt>
-name=evidence # or discovery, breg, breg-mcp, breg-review, casework, booking, notifications, registry-document-generation, evidence-oid4vci, or evidence-oid4vp
+name=evidence # or discovery, breg, casework, booking, notifications, registry-document-generation, evidence-oid4vci, or evidence-oid4vp
 candidate_tag="ghcr.io/registrystack/${name}-candidate:candidate-${run_id}-${run_attempt}"
 digest="$(crane digest "${candidate_tag}")"
 candidate_ref="ghcr.io/registrystack/${name}-candidate@${digest}"
