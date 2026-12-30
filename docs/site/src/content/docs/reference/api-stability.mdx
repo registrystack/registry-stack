@@ -165,6 +165,8 @@ Removed configuration keys become refusals, never silently ignored. Pre-`1.0.0` 
 
 ## Upgrades and state
 
+v0.63.0 requires a fresh installation. There is no supported upgrade from v0.62.0.
+
 Upgrades are forward-only and usually one release at a time: each release reads the state its immediate predecessor wrote (the last release of the previous minor line, or the previous patch on the same line), except at fresh-install baselines. **`v1.0.0` is a fresh install with no upgrade from `v0.x`.** Before it ships, we plan to test moving data and open work from the last `v0.x` release, and we will publish the result. This is not a promise of an upgrade. To roll back an in-place migration, restore the pre-upgrade backup and run the previous release ([Roll back](../../operate/advanced/upgrade-and-retire/#roll-back)).
 
 Within a major version from `v1.0.0`, an item opened under one release can still be completed under every later one, or the later release's `plan` names it, with a count and a way on, before the upgrade starts.
@@ -189,7 +191,7 @@ Within a major version from `v1.0.0`, an item opened under one release can still
   - `v0.60.0`: BReg accepts packages sealed by `v0.58.x` or `v0.59.x` in one activation ([upgrade BReg directly to v0.60.0](https://docs.registrystack.org/v/0.60.0/operate/advanced/upgrade-and-retire/#upgrade-breg-directly-to-v0600)). Complete any required intermediate upgrades for other products.
   - `v0.61.0`: Coordinator schema v10 replaces v8 without conversion, on a fresh namespace. [Finish the open cases first](../../operate/advanced/upgrade-and-retire/#replace-the-coordinator-database).
   - `v0.62.0`: [Upgrade Coordinator on a fresh database](../../operate/advanced/upgrade-and-retire/#upgrade-coordinator-to-v0620). Open cases stay on the original installation.
-  - `v0.63.0`: BReg does not start on a package that `v0.62.0` or earlier built. The database stays: [build the package again and activate it](../../operate/advanced/upgrade-and-retire/#upgrade-breg-to-v0630) before you start `breg`.
+  - `v0.63.0`: Start with a [fresh installation](../../operate/advanced/upgrade-and-retire/). There is no supported upgrade from v0.62 or migration from Coordinator to Flow. Keep existing cases on the original installation.
   - Casework review-only replacement and BReg native Record/Action/Proposal replacement: fresh databases without in-place conversion.
 
 See [Upgrade and retire](../../operate/advanced/upgrade-and-retire/#upgrade-in-this-order) for exact cutover procedures and [What you need](../../operate/breg/#what-you-need) for BReg deployment prerequisites.

@@ -11,16 +11,21 @@ locale: en
 standards_referenced: []
 ---
 
-**v0.63.0 supports new installations only.** [Install it separately](#install-v0630-separately) and keep the original deployment intact.
-
-For releases that support upgrades, upgrade one release at a time. If you [keep a Base Registry Engine (BReg) database](#upgrade-a-retained-breg-database),
-check which versions can read its sealed package before you schedule downtime.
-Check the [target release notes](https://github.com/registrystack/registry-stack/releases) before stopping a service.
-A release that needs a fresh database cannot carry your pending work across the switch.
+:::danger[Start v0.63.0 separately]
+Use a fresh installation. There is no supported upgrade from v0.62 to v0.63.
 v0.63.0 removes Coordinator. [Check for dependencies before stopping services](#protect-open-coordinator-cases-before-upgrading).
-For v0.63.0, [build your BReg package again](#upgrade-breg-to-v0630), also if your project did not change.
-If you use Evidence, also [state the clients in each target](#upgrade-evidence-targets-to-v0630).
-The runtime files of the [wallet services](#upgrade-the-wallet-services-to-v0630) and the [Adapter](#upgrade-the-adapter-to-v0630) also need one more line.
+Keep the original services, databases, keys and audit records together for existing work.
+Use new databases, secrets and audit paths for v0.63.0.
+Do not run `rstack update` from v0.62.0. [Install the release separately](#install-v0630-separately).
+:::
+
+[Prepare Base Registry Engine (BReg)](#prepare-breg-for-v0630) and [state the clients in each Evidence target](#prepare-evidence-targets-for-v0630).
+Check the new listener settings for the [wallet services](#prepare-the-wallet-services-for-v0630) and [Adapter](#prepare-the-adapter-for-v0630).
+
+{/* Evidence: release/notes/v0.63.0.md. */}
+
+For releases that support upgrades, upgrade one release at a time and check the [target release notes](https://github.com/registrystack/registry-stack/releases) before scheduling downtime.
+If you [keep a BReg database](#upgrade-a-retained-breg-database), check which versions can read its sealed package.
 For v0.62.0, [upgrade Casework first](#upgrade-from-v0610-to-v0620) and back up its database before you do.
 For v0.61.0, [prepare the upgrade from v0.60.x](#upgrade-from-v060x-to-v0610) before the maintenance window.
 If you're [retiring a service](#retire-a-deployment), stop its callers first.
@@ -29,7 +34,8 @@ If you're [retiring a service](#retire-a-deployment), stop its callers first.
 
 Check the [verified release files](../check-a-release/) before changing a project.
 If the release still uses an earlier name, follow that version's instructions.
-Move the three components, their clients and their callers together.
+For v0.63.0, work on a copy of each authored project.
+Use the names below for the new installation and update its clients and callers together.
 
 | Earlier component | Component to install | Project file and kind | Service key |
 | --- | --- | --- | --- |
@@ -43,11 +49,13 @@ Use `registry-document-generation` for both local generation and serving. The Do
 Keep `/v1/render/{documentType}`, `/v1/seal/{documentType}` and `/v1/messages` in your clients.
 Read the booking policy at `GET /v1/booking`. Its `projectId` identifies the project. Flow's `bookingId` identifies a reservation.
 
-Keep the original packages, signed files, identifiers and audit history with the backup.
-Do not rename values inside them. Review scopes, grants and subscriptions with each caller before restarting writers.
+Keep the original packages, signed files, identifiers and audit history with the original installation and its backup.
+Do not rename values inside them.
+Review scopes, grants and subscriptions with each caller before starting writers on the new installation.
 For Registry Evidence, only the display name changes.
 
-{/* Evidence: products/booking/generated/registry-booking.openapi.json;
+{/* Evidence: release/notes/v0.63.0.md;
+    products/booking/generated/registry-booking.openapi.json;
     products/document-generation/generated/registry-document-generation.openapi.json;
     products/notifications/generated/registry-notifications.openapi.json;
     products/platform/config-formats.yaml. */}
@@ -182,8 +190,9 @@ changes policy digests restarts at the first stage when it is resubmitted.
 
 ## Upgrade in this order
 
-Before you stop any service for v0.63.0, [check for Coordinator dependencies](#protect-open-coordinator-cases-before-upgrading)
-in shared configurations, even if you run all services in one process.
+Use a fresh installation for v0.63.0. There is no supported upgrade from v0.62.
+v0.63.0 removes Coordinator. [Check for Coordinator dependencies](#protect-open-coordinator-cases-before-upgrading) in shared configurations, even if you run all services in one process.
+Keep open work on its original installation. The following steps apply only to supported upgrades.
 
 Apply only the steps for the services you run.
 If you are moving from v0.41.0 to v0.42.0, use the
@@ -380,30 +389,23 @@ There is no supported migration to Registry Flow. [New Flow projects](../../../s
 
 {/* Evidence: release/notes/v0.63.0.md Registry Coordinator retirement and release/notes/v0.62.0.md. */}
 
-## Upgrade BReg to v0.63.0
+## Prepare BReg for v0.63.0
 
-BReg v0.63.0 does not start on a package of v0.62.0 or earlier. Build it again with the new `bregctl`, plan and apply, and only then start the new `breg`.
+Start with a fresh database. Keep your v0.62.0 packages and runtime files with the original installation.
+If you reuse project source, check it and build a fresh package with the v0.63.0 tools.
 
-1. Start from v0.62.0. If an activation is still in maintenance, finish it with the v0.62.0 tools.
-2. Copy the runtime file and add `listener.tlsTermination` to the copy. The v0.63.0 tools and `breg` require the key, and v0.62.0 refuses it:
+Set `listener.tlsTermination` in the new runtime file.
 
-   ```yaml
-   listener:
-     bind: 127.0.0.1:8080
-     tlsTermination: loopback-plaintext
-   ```
+```yaml
+listener:
+  bind: 127.0.0.1:8080
+  tlsTermination: loopback-plaintext
+```
 
-   Use `loopback-plaintext` for a loopback `bind`, or `operator-controlled-upstream` for a private address behind your TLS proxy.
-   To bind `0.0.0.0` or `[::]` in a private container network, use `operator-controlled-upstream` with `networkExposure: container-private`.
-   Confirm with the new `bregctl check PROJECT --runtime-config FILE`. It reports `breg.runtime.public-bind` for an address that does not fit.
-   Use the copy in every step below. Keep the old file with v0.62.0.
-   With the reference Helm chart, name the active runtime file with this member in `breg.operation.activeRuntimeConfig`, as [Upgrade a release](https://github.com/registrystack/registry-stack/blob/main/deploy/OPERATIONS.md#upgrade-a-release) shows.
-3. With the v0.63.0 tools, [build a successor](../../breg-changes/#test-and-package-the-successor) from the same project. Name the active package as `--baseline-package`.
-   Build a package that already waits again too. `plan` and `apply` refuse one that v0.62.0 built with `apply.package.build-mismatch`, and change nothing.
-   `plan` says that a person decides, for every project, because v0.63.0 writes other files and adds a table. `apply --unattended` refuses. Read the reasons and run `apply` without that option.
-   While v0.62.0 still serves, let the open events end that `plan` counts under `openHookAnswers`. BReg refuses their answers after the activation.
-4. Stop `breg` and [activate the successor](../../breg-changes/#activate-the-successor). Your Records and open Proposals stay.
-5. Point the new runtime file at the new package, and start `breg` v0.63.0.
+Use `loopback-plaintext` for a loopback `bind`, or `operator-controlled-upstream` for a private address behind your TLS proxy.
+To bind `0.0.0.0` or `[::]` in a private container network, use `operator-controlled-upstream` with `networkExposure: container-private`.
+Run `bregctl check PROJECT --runtime-config FILE`. If it reports `breg.runtime.public-bind`, check the listener address and TLS placement.
+[Build a package](../../breg/#check-test-package) with the v0.63.0 tools and [activate it](../../breg/#activate-and-serve) with `--initial`.
 
 {/* Evidence: crates/registry-breg/src/package.rs rederive, REBUILD_SUCCESSOR_PATH;
     crates/registry-bregctl/tests/provision_postgres.rs
@@ -413,26 +415,25 @@ BReg v0.63.0 does not start on a package of v0.62.0 or earlier. Build it again w
     a_listener_without_tls_termination_is_refused_at_the_listener,
     a_listener_address_its_placement_does_not_allow_is_refused. */}
 
-## Upgrade Casework to v0.63.0
+## Prepare Casework for v0.63.0
 
 This section matters only if a review policy [accepts a file](../../../configure/casework/).
 
-1. Finish or withdraw the cases with a file before the upgrade. Casework v0.63.0 cannot open a file that v0.62.0 recorded.
+1. Finish existing cases on the original installation. Casework v0.63.0 cannot open a file that v0.62.0 recorded.
 2. Read and send the size of a file as `byteSize` instead of `length`, in your Transforms, scenario files, fixtures and producer code.
-3. Upgrade the Casework clients, your staff pages and `registry-mcp` together with Casework.
+3. Use matching versions of Casework, its clients, staff pages and `registry-mcp`.
 
 {/* Evidence: crates/registry-casework-core/src/review_file.rs ReviewResultFile;
     crates/registry-casework/tests/review_files_postgres.rs
     a_stored_reference_that_does_not_read_is_an_error. */}
 
-## Upgrade the Document Store to v0.63.0
+## Prepare the Document Store for v0.63.0
 
-Keep every policy that still holds documents in your package. From v0.63.0, `documentsctl plan` and
-`apply` refuse a changed package without it. If you removed or renamed one before, the upgrade with
-the package you have works, and `plan` gives a warning that names the policy.
-[Declare it again](../../documents/#rename-or-remove-a-policy) in your next package.
-Until then, an operator profile that every remaining policy lists sees the work about its documents,
-[also if it did not operate that policy](../../../security/documents/#operator-routes-v1operator).
+Keep the original Document Store available to services that use its documents.
+Give the new installation its own database and storage.
+From v0.63.0, `documentsctl plan` and `apply` refuse a changed package that omits a policy still holding documents.
+[Check the policy before renaming or removing it](../../documents/#rename-or-remove-a-policy).
+Review [operator access](../../../security/documents/#operator-routes-v1operator) to work across policies.
 
 The same check applies when you go back to an older package that lacks a newer policy.
 
@@ -440,10 +441,10 @@ The same check applies when you go back to an older package that lacks a newer p
     crates/registry-documents/tests/postgres_operator.rs,
     a_deployment_that_already_lost_a_policy_upgrades_and_is_repaired_by_declaring_it_again. */}
 
-## Upgrade Evidence targets to v0.63.0
+## Prepare Evidence targets for v0.63.0
 
 `evidencectl` v0.63.0 refuses an Evidence target when an entry of `authentication.oidc.issuers` has no `allowedClients`.
-A package that you already built keeps working. v0.62.0 also reads the member, so you can add it before you upgrade.
+Check each target before building the new package.
 
 1. In each target file, list the clients that each issuer entry admits:
 
@@ -465,10 +466,10 @@ A package that you already built keeps working. v0.62.0 also reads the member, s
     crates/registry-evidence-authoring/tests/authoring_schema.rs, a_target_issuer_states_its_allowed_clients;
     crates/registry-evidencectl/tests/identity_facts.rs, target_check_refuses_an_issuer_without_allowed_clients. */}
 
-## Upgrade the wallet services to v0.63.0
+## Prepare the wallet services for v0.63.0
 
 `evidence-oid4vci` and `evidence-oid4vp` v0.63.0 require `listener.tlsTermination`, and v0.62.0 refuses it.
-Change each binary and its runtime file together. Keep the old file, and restore it with the old binary if you roll back.
+Write separate runtime files for the new installation.
 
 1. Add `tlsTermination` to the `listener` of each runtime file:
 
@@ -489,10 +490,10 @@ Change each binary and its runtime file together. Keep the old file, and restore
     crates/registry-evidence-oid4vp/tests/startup.rs,
     serve_revalidates_the_listener_address_before_any_socket_is_bound. */}
 
-## Upgrade the Adapter to v0.63.0
+## Prepare the Adapter for v0.63.0
 
 The Adapter v0.63.0 requires `listener.tlsTermination` in its runtime file, and v0.62.0 refuses it.
-Change the binaries and the file together. Keep the old file, and restore it with the old binaries if you roll back.
+Keep the old runtime file with the old installation.
 The job runtime file does not change.
 
 1. Add `tlsTermination` to `listener`:
@@ -1075,6 +1076,9 @@ To send these events, restore the old destination and restart.
 
 ## Upgrade a retained BReg database
 
+For v0.63.0, [start with a fresh database](#prepare-breg-for-v0630).
+The steps below apply only to releases that support retaining the database.
+
 For v0.61.0, [create the policy roles](#create-the-policy-roles) and then
 [activate the successor](#stop-services-and-activate-the-successor).
 
@@ -1084,7 +1088,6 @@ because its creator cannot read, resume or cancel it after the upgrade.
 Check `manifest.compiler.release` in the active `package.json`.
 Changing the running binary can leave an older seal in place.
 BReg v0.61.0 reads v0.60.x seals without WASM.
-BReg v0.63.0 reads v0.62.x seals, but only to [build the package again](#upgrade-breg-to-v0630).
 BReg v0.62.0 reads v0.61.x seals. It refuses a v0.60.x seal, except for a package that it rebuilds to the same bytes. From v0.60.x, activate a v0.61.0 successor first.
 If the active package contains WASM, [activate a replacement on the previous release](../../../configure/breg-wasm-action-handlers/) first.
 From a v0.58.x or v0.59.x seal, first activate a v0.60.0 successor with the v0.60.0 tools, following
@@ -1106,9 +1109,8 @@ For a `v1alpha1` package, follow [Move to stable format identifiers](#move-to-st
 For an unmarked v1 seal or the v0.55.0 generated identifier defect, follow
 [Recover retained BReg state with v0.55.1](#recover-retained-breg-state-with-v0551) first.
 
-On an empty database, `bregctl apply --initial` can accept an older release's package.
+An empty database does not guarantee that `bregctl apply --initial` accepts an old package.
 BReg refuses the package if the current compiler cannot reproduce its generated files byte for byte.
-Even if all checks pass, this fresh installation falls outside the upgrade floor.
 Use the release you plan to run to [test and package the project](../../breg/#check-test-package),
 then [activate that package](../../breg/#activate-and-serve) with `--initial`.
 
@@ -1117,7 +1119,7 @@ then [activate that package](../../breg/#activate-and-serve) with `--initial`.
 After a change of release, you build the BReg package again from the same project.
 A deploy job can activate that package with `bregctl apply --unattended`, but only when `bregctl plan` answers yes to `applies unattended`.
 
-From v0.62.0 to v0.63.0, a person always decides.
+This procedure excludes the move from v0.62.0 to v0.63.0, which requires a fresh installation.
 The first yes across releases is possible from v0.63.0 to the next release. It is not certain: a release that writes other files or changes BReg's own tables needs a person again.
 
 The answer is yes when the project, the packaged files and the schema are the same, a trial installation in your database changed nothing else, and [no other reason](../../breg-changes/#decide-whether-a-plan-applies-unattended) needs a person.
@@ -1680,7 +1682,7 @@ Rerun Casework JSON report producers with the matching tools and update their co
 See [Plan, apply, and serve Casework](../../casework/#plan-apply-and-serve).
 
 For Coordinator on v0.62.0 only, follow the [workflow instructions for that release](https://docs.registrystack.org/v/0.62.0/operate/coordinator/#change-the-workflows).
-For v0.63.0, [check Coordinator dependencies](#protect-open-coordinator-cases-before-upgrading) before upgrading.
+For a fresh v0.63.0 installation, [check Coordinator dependencies](#protect-open-coordinator-cases-before-upgrading) first.
 
 ### Evidence and Discovery
 
@@ -1961,6 +1963,7 @@ Restoring a database cannot undo a message sent or an appointment confirmed afte
 If you cannot account for every effect, keep traffic stopped and repair the upgraded deployment.
 :::
 
+- For Messaging through v0.62.0, use the [matching restore procedure](../back-up-and-restore/#restore-registry-notifications).
 - For Notifications, a restored queue sends again on an ordinary start. While Notifications is stopped,
   [mark the messages that may have left](../back-up-and-restore/#mark-messages-that-may-have-left), and settle each from provider records.
   Do not cancel a message that may have left: `cancelled` says that it was never sent.

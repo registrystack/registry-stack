@@ -55,11 +55,8 @@ Run `notifications --runtime-config ABSOLUTE_FILE serve` with envelope `apiVersi
 
 - **Package pin**: `package.root` points to a built package (`SHA256SUMS`, `notifications.yaml`, `providers/`, `templates/`). When `package.expectedDigest` is set, `serve`, `check`, and `apply` refuse a mismatched `sha256:` digest before connecting to PostgreSQL.
 - **OIDC `allowedClients`**: required on every issuer entry. Set `from-package` to admit exactly the package's `requesterClients`, or provide a nonempty list covering every profile's requester clients (`notifications.runtime.profile-client-not-allowed` otherwise). Omission, empty lists, duplicates, and `unrestricted` are refused (`notifications.runtime.allowed-clients-required`). `assertionIssuers` binds each allowed client to at most 16 assertion authorities (when omitted, tokens carrying `registry_assertion_issuer` are refused). The former `jwksUri` key is refused in favour of `jwksSource`. See [Request an access token](../../configure/request-an-access-token/) for token rules.
-- **Audit**: `audit.hashKeyRef` keys caller and recipient pseudonyms (it does not sign or chain logs). Rotating it breaks pseudonym joins across the rotation boundary but does not free idempotency keys. For `audit.path` set to `audit.ndjson`, applied `notificationsctl` commands append `registry-notifications-audit/v1` entries to `audit.messagingctl.ndjson`. Keep reading `registry-messaging-audit/v1` entries from the same file. When `audit.destination` is `stdout`, the operator stream goes to stderr. A failed writer makes `/ready` fail until restart.
+- **Audit**: `audit.hashKeyRef` keys caller and recipient pseudonyms (it does not sign or chain logs). Rotating it breaks pseudonym joins across the rotation boundary but does not free idempotency keys. A failed writer makes `/ready` fail until restart.
 - **Metrics**: when `metricsListener.bind` is set, `/metrics` exposes closed-label Prometheus series:
-
-{/* Evidence: crates/registry-platform-audit/src/writer.rs, for_process();
-    crates/registry-notifications/src/audit.rs, NOTIFICATIONS_AUDIT_SCHEMA. */}
 
 | Series | Type | Labels |
 |---|---|---|
@@ -81,6 +78,23 @@ Run `notifications --runtime-config ABSOLUTE_FILE serve` with envelope `apiVersi
     crates/registry-notifications/src/http.rs, notifications_limit_refusals_total;
     products/notifications/generated/runtime/runtime.schema.json, assertionIssuers, hashKeyRef and transport. */}
 {/* TODO[evidence]: the substitution rules belong to the shared RuntimeConfigLoader; cite its test for expressions in Ref members. No single test enumerates all metric series and label values; the 16-authority cap on assertionIssuers and failed-writer /ready behaviour have no cited test. */}
+
+### Operator audit file
+
+For file audit, `notificationsctl` inserts `.messagingctl` before the extension of `audit.path`, even on a fresh installation.
+If the service writes to `audit.ndjson`, the operator file is `audit.messagingctl.ndjson`.
+Both use the same `audit.rotateBytes` and `audit.retentionDays`.
+Archive both active files and their sealed segments.
+With `audit.destination` set to `stdout`, operator audit entries go to stderr.
+
+Read the `schema` field of each entry.
+Notifications writes `registry-notifications-audit/v1`.
+For archived v0.62.0 entries, keep a reader for `registry-messaging-audit/v1`.
+
+{/* Evidence: crates/registry-platform-audit/src/writer.rs, for_process(), renamed_commands_keep_their_existing_audit_streams();
+    crates/registry-notifications/src/runtime.rs, open_audit();
+    crates/registry-notifications/src/audit.rs, NOTIFICATIONS_AUDIT_SCHEMA.
+    Historical schema at v0.62.0 in <https://github.com/registrystack/registry-stack/blob/v0.62.0/crates/registry-messaging/src/audit.rs>. */}
 
 ### Verify Session calls
 

@@ -97,10 +97,11 @@ contains only `requestId`, `resultId` and `submissionDigest`. The owner
 rechecks these facts at admission and before each approval. The reviewer sees
 the configured display. The correlation references stay protected.
 
-## Upgrade without changing open work
+## Activate a policy without changing open work
 
-Back up the disposable test deployment and exercise the upgrade there before
-activation. Migrations 0210 and 0211 add nullable signed results and file slots.
+Start v0.63.0 on a fresh database. Finish earlier work on its original installation.
+Test the new policy in a disposable deployment before activating it.
+Migrations 0210 and 0211 add nullable signed results and file slots.
 Existing single files keep their original reservations. Leave earlier
 migrations intact. Keep the old producer grants, policy dependencies and
 Document Store connected until retained work and erasures finish. Earlier

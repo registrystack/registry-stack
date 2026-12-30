@@ -3069,6 +3069,13 @@ class RegistryReleaseTest(TestCase):
 
 
 
+    def test_product_name_exercise_starts_fresh(self):
+        exercise = (ROOT / "release/exercises/product-names.md").read_text()
+        self.assertNotIn("--from-tag v0.62.0", exercise)
+        self.assertIn("new databases", exercise)
+        self.assertIn("audit.schedulingctl.ndjson", exercise)
+        self.assertIn("audit.messagingctl.ndjson", exercise)
+
     def test_product_name_warnings_have_matching_notes_and_checks(self):
         module = load_registry_release()
         warnings = yaml.safe_load((ROOT / "release/exercises/product-name-warnings.yaml").read_text())

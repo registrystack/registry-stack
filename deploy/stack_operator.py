@@ -149,8 +149,8 @@ def successor_job_values(deployed, target, active_runtime=None):
 def refuse_retired_workload(values):
     if "messaging" in values:
         raise OperationError(
-            "The chart now uses notifications. Stop the old sender with its original chart, "
-            "settle outstanding messages and migrate the recorded settings before continuing."
+            "This chart rejects the earlier messaging settings. Keep Messaging on its "
+            "original chart and operator. Use notifications for a fresh v0.63.0 installation."
         )
     if "coordinator" in values:
         raise OperationError("The chart no longer accepts coordinator settings. "
@@ -181,8 +181,8 @@ def require_supported_bundle_workloads(values, declared=(), *, status_only=False
         )
     if "messaging" in declared or "messaging" in values:
         raise OperationError(
-            "Use the original operator to stop Messaging and migrate to notifications "
-            "with the ordinary chart deployment procedure."
+            "This bundle declares messaging. Keep Messaging on its original chart and operator. "
+            "Use notifications for a fresh v0.63.0 installation."
         )
     if "coordinator" in declared or "coordinator" in values:
         raise OperationError("Keep Coordinator cases on their original installation and use its operator.")

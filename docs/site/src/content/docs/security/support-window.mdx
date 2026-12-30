@@ -27,7 +27,8 @@ For independently released Discovery (`discovery/vX.Y.Z`), support covers the Di
 ## Rolling forward and fix delivery
 
 - **Low-risk updates**. Patches contain fixes only, and covered surfaces follow [API stability and versioning](../../reference/api-stability/).
-  [Upgrade one release at a time](../../reference/api-stability/#upgrades-and-state) unless the product documents a direct upgrade.
+  Start v0.63.0 on a fresh installation. For supported upgrades,
+  [move one release at a time](../../reference/api-stability/#upgrades-and-state) unless the product documents a direct upgrade.
   Manifest has no database to migrate.
   Evidence migrates its PostgreSQL ledger at startup when [credential status](../../reference/evidence-configuration/#credential-status) is enabled.
 - **Release verification**: security fixes ship with keyless-signed `SHA256SUMS` ([SECURITY.md](https://github.com/registrystack/registry-stack/blob/main/SECURITY.md)). From v0.63.0, `rstack` checks this signature before an update. It warns when a release is more than 60 days old, but it cannot know whether a newer one exists. [Check a release](../../operate/advanced/check-a-release/) yourself before the first installation. Release notes flag security-relevant changes and any shortened deprecation window ([Deprecation and removal](../../reference/api-stability/#deprecation-and-removal)).

@@ -4,7 +4,7 @@
   products: [booking]
   surface: configuration
   detail: Registry Booking replaces Scheduling. Calls to /v1/scheduling move to /v1/booking and the service description now returns projectId.
-  action: Stop writers, restore a copy, convert the authored project and runtime envelopes, reissue booking scopes and task grants, and plan against the previous activation before applying.
+  action: Start a fresh installation. Convert a copy of the authored project. Configure a new database, issue booking scopes and request new task grants.
   example:
     file: booking.yaml
     before: |
@@ -23,7 +23,7 @@
   products: [document-generation]
   surface: configuration
   detail: Registry Document Generation replaces Render. One registry-document-generation binary provides authoring, compilation and serving.
-  action: Convert the authored project, package it in a new directory, and compare a fixed-input PDF and its verification result before restarting the service.
+  action: Start a fresh installation. Package a copy of the authored project in a new directory and check a fixed-input PDF before starting the service.
   example:
     file: document-generation.yaml
     before: |
@@ -38,8 +38,8 @@
   classification: breaking-product-replacement
   products: [notifications]
   surface: configuration
-  detail: Registry Notifications replaces Messaging. Message receipts, dispatch history and provider references must survive the change.
-  action: Stop dispatch, preserve the active package, configure the same provider identities, reissue notifications permissions, and reconcile uncertain sends with the provider before enabling workers.
+  detail: Registry Notifications replaces Messaging. Keep message receipts, dispatch history and provider references on the original installation.
+  action: Leave outstanding sends on the original installation. Reconcile uncertain sends with the provider. Configure new permissions, callbacks and subscriptions for the fresh installation.
   example:
     file: notifications.yaml
     before: |

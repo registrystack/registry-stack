@@ -154,98 +154,80 @@ contract rather than assuming rollback. The
 [configuration reference](https://docs.registrystack.org/reference/notifications-configuration/)
 documents every key.
 
-## Upgrade an existing installation
+## Reuse an authored project
 
-v0.63.0 supports new installations only. For that release, use the
-following checks only to rehearse on an isolated copy.
+Use a fresh installation for v0.63.0. You can reuse the editable project from
+Registry Messaging. Work in a copy of the source tree. Leave the earlier
+installation, its database, installed packages and audit archive intact.
+Do not start Notifications against a Messaging database or replay sends from it.
 
-Before using a new writer, stop the old workers and callers. Back up the database,
-packages, runtime configuration, secret references and audit files together.
-Record the previous `messagingctl status` and `messagingctl messages list` reports
-with `--runtime-config /abs/runtime.yaml`. Check the list for truncation and
-account for all open work. Verify the callback endpoint, provider credentials,
-issuer, audience and grants.
-Rehearse on an isolated copy with local sinks. Before the first `apply` or
-start of a new writer you can return to the old tools and untouched backup.
-After a write, keep the ledger and reconcile with the provider before any
-restore. Never start both generations against one installation.
+In the copy, rename `messaging.yaml` to `notifications.yaml`. Set each
+`apiVersion` to `id.registrystack.org/formats/notifications/` followed by the
+suffix in the table. Use the corresponding `kind`.
 
-1. Keep the installed package, its digest pin and any signatures intact.
-   In a copy of the runtime file, change only the two envelope fields below.
-   Keep `identity.databaseId`, the database and role names, posture, audit path,
-   hash key, provider IDs, credentials, callback URLs and principal identities.
-   A verified earlier package continues to use its declared scopes.
+| File | Suffix | Kind |
+|---|---|---|
+| `notifications.yaml` | `project/v1alpha1` | `NotificationsProject` |
+| `providers/ID/provider.yaml` | `provider/v1alpha1` | `NotificationsProvider` |
+| `templates/ID/VERSION/template.yaml` | `template/v1alpha1` | `NotificationsTemplate` |
 
-   | Runtime field | Before | After |
-   |---|---|---|
-   | `apiVersion` | `id.registrystack.org/formats/messaging/runtime/v1alpha1` | `id.registrystack.org/formats/notifications/runtime/v1alpha1` |
-   | `kind` | `MessagingRuntimeConfig` | `NotificationsRuntimeConfig` |
+For the starter, replace `messaging:send` and `messaging:operate` with
+`notifications:send` and `notifications:operate` in `requiredScopes` and the
+issuer's grants. Issue tokens for those scopes. Review custom scopes, template
+IDs, scripts and message content with their owners. Use `notifications` in the
+dev plan and check any binary overrides (`RSTACK_NOTIFICATIONSCTL_BIN`,
+`RSTACK_NOTIFICATIONS_BIN`, `NOTIFICATIONS_BIN`).
 
-2. Check the installed directory and inspect the read-only plan. Stop on a
-   refusal. For a database identity mismatch, check the target and restore the
-   recorded identity in the configuration. For a digest mismatch, recover the
-   pinned package. Never drop the pin to clear the refusal. Compare the plan
-   with the prior activation and review pending migrations and grants.
+Test the copy with local sinks. Check the source, compare the dry-run digest
+with the built package digest and verify the installed directory.
 
-   ```bash
-   notificationsctl check --package /abs/installed
-   notificationsctl check --runtime-config /abs/runtime.yaml
-   notificationsctl plan --runtime-config /abs/runtime.yaml
-   ```
+```bash
+notificationsctl check ./notices
+notificationsctl package ./notices --dry-run
+notificationsctl package ./notices --output ./notices-installed
+notificationsctl check --package ./notices-installed
+```
 
-3. After approval, run `notificationsctl apply --runtime-config /abs/runtime.yaml`.
-   Verify `notificationsctl status --runtime-config /abs/runtime.yaml` against the
-   previous digest and history. A second apply should report `change: none`.
-   The existing `messaging_*` tables, applied migrations, provider keys and
-   request bindings remain in use. Do not create a second database.
-   Keep collecting the same operator journal. For `audit.path` set to
-   `audit.ndjson`, `notificationsctl` appends to `audit.messagingctl.ndjson`.
-   Read new entries as `registry-notifications-audit/v1` and keep the
-   `registry-messaging-audit/v1` reader for historical entries.
+Start from [the runtime example](examples/starter/runtime.example.yaml)
+with `kind: NotificationsRuntimeConfig` and
+`apiVersion: id.registrystack.org/formats/notifications/runtime/v1alpha1`.
+Set `package.root` to the absolute installed directory and
+`package.expectedDigest` to the verified digest. Configure a fresh PostgreSQL
+database, its `identity.databaseId`, roles, secrets and a separate audit directory.
+Verify the issuer, audience, grants, callback endpoint and provider credentials
+before allowing sends.
 
-4. To edit the project, start from the source tree. Rename `messaging.yaml` to
-   `notifications.yaml`. In the following three documents, change the
-   `apiVersion` segment `/formats/messaging/` to `/formats/notifications/`
-   and keep the corresponding suffix. Use these kinds together.
+With file audit, collect the service file and the operator file beside it.
+For `audit.ndjson`, `notificationsctl` writes `audit.messagingctl.ndjson`.
+Archive both active files and all sealed segments before local retention
+expires. Keep readers for archived `registry-messaging-audit/v1` entries
+alongside the reader for `registry-notifications-audit/v1`.
 
-   | File | Suffix | Before | After |
-   |---|---|---|---|
-   | `notifications.yaml` | `project/v1alpha1` | `MessagingProject` | `NotificationsProject` |
-   | `providers/ID/provider.yaml` | `provider/v1alpha1` | `MessagingProvider` | `NotificationsProvider` |
-   | `templates/ID/VERSION/template.yaml` | `template/v1alpha1` | `MessagingTemplate` | `NotificationsTemplate` |
+```bash
+notificationsctl check --runtime-config /abs/runtime.yaml
+notificationsctl --format json plan --runtime-config /abs/runtime.yaml
+```
 
-   For the starter grants, change `messaging:send` and `messaging:operate` to
-   `notifications:send` and `notifications:operate` in `requiredScopes` and the
-   issuer's grants. Reissue tokens for those scopes at cutover.
-   Custom scopes, template IDs, scripts and message content belong to the
-   operator. Update the product key in the dev plan and any binary overrides
-   (`RSTACK_NOTIFICATIONSCTL_BIN`, `RSTACK_NOTIFICATIONS_BIN`, `NOTIFICATIONS_BIN`).
+Stop on a refusal. Check the database target and identity, or verify the
+package against its digest pin. Never drop the pin to clear a refusal.
+On a fresh database, expect `activeDigest` to be null and `databaseId` to be
+`not-recorded`. Stop if the plan shows an existing activation. Review
+`packageDigest`, `pendingSchemaVersions` and the role grants before approving
+the initial activation.
 
-   ```bash
-   notificationsctl check ./notices
-   notificationsctl package ./notices --dry-run
-   notificationsctl package ./notices --output ./notices-next
-   notificationsctl check --package ./notices-next
-   ```
+```bash
+notificationsctl apply --runtime-config /abs/runtime.yaml
+notificationsctl --format json status --runtime-config /abs/runtime.yaml
+```
 
-   Set `package.root` and `package.expectedDigest` to the verified new directory
-   and digest. Repeat the plan, apply and status checks. Review the new
-   activation and confirm the earlier digest is still in history.
-
-5. Restart `notifications` after activation. Compare the message IDs, attempts,
-   status and original receipts with the saved list. Keep the caller, original
-   request bytes and `Idempotency-Key` for `POST /v1/messages/receipt` and
-   `POST /v1/messages/settle`. Never issue a fresh key to resolve uncertainty.
-   Version 4 message IDs keep their original receipts. If the receipt and
-   message records disagree, investigate `receipt.unresolved` with the provider.
-   A provider acceptance is `submitted`. A verified delivery report can
-   establish `delivered`. When a send is `unknown`, compare the provider's log
-   with the message, acceptance time and attempt. Leave it held if evidence is
-   incomplete. For a confirmed send, preview
-   `notificationsctl messages settle ID --outcome sent --runtime-config /abs/runtime.yaml`
-   and repeat with `--apply` to record the submission. After a database restore,
-   use [the restore procedure](CHANGELOG.md#unreleased) to park potentially
-   sent messages **before** the first restart.
+Confirm that `active.packageDigest` and `active.databaseId` match the runtime
+file and `grantsCurrent` is true before starting the service.
+Check `/ready` for HTTP 200. If a send has an unknown outcome, keep the original
+request and `Idempotency-Key`. Check the [original receipt](#observe-an-original-receipt)
+and [settle the attempt](https://docs.registrystack.org/operate/notifications/#settle-an-unknown-outcome)
+with evidence from the provider. A submission does not prove delivery.
+After a database restore, [park potentially sent messages](https://docs.registrystack.org/operate/advanced/back-up-and-restore/#restore-registry-notifications)
+before the first restart.
 
 ## HTTP contract
 

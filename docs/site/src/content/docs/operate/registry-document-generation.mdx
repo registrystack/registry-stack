@@ -471,7 +471,11 @@ every render fails closed with `audit-failed` until a restart.
 
 ## Upgrade
 
-Before switching binaries, update strict `document-generation.registrystack.org/audit/v1` readers to accept
+Use a [fresh installation for v0.63.0](../advanced/upgrade-and-retire/) and keep signed documents and audit records with the original installation.
+
+{/* Evidence: release/notes/v0.63.0.md; products/document-generation/CHANGELOG.md. */}
+
+Before starting the service, update strict `document-generation.registrystack.org/audit/v1` readers to accept
 optional `record.callContext` on requests and `record.traceId` on both phases. The
 [audit schema name](#keep-the-audit-file) stays the same. Keep accepting earlier entries without
 these fields.

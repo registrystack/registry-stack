@@ -17,6 +17,56 @@ test('Booking warns before replacing the supply records', () => {
   assert.match(page.slice(page.lastIndexOf('\n## ', apply), apply), /:::danger/u);
 });
 
+test('operators can archive both audit files and read each schema on a fresh install', () => {
+  const backup = guide('advanced/back-up-and-restore').split('### Audit files')[1]?.split('\n## ')[0];
+  assert.ok(backup, 'missing audit backup instructions');
+  assert.match(backup, /sealed segments?/u);
+  assert.match(backup, /live audit directory/u);
+  for (const [product, suffix, schemas] of [
+    ['booking', 'schedulingctl', ['booking-activation-audit/v1', 'registry-booking-audit/v1']],
+    ['notifications', 'messagingctl', ['registry-notifications-audit/v1']],
+  ]) {
+    const reference = guide(`../reference/${product}-configuration`);
+    const pages = [backup, reference];
+    if (product === 'notifications') pages.push(guide('notifications'));
+    for (const page of pages) {
+      for (const file of ['audit.ndjson', `audit.${suffix}.ndjson`]) {
+        assert.ok(page.includes(file), `missing ${product} audit file ${file}`);
+      }
+      assert.ok(!page.includes(`audit.${product}ctl.ndjson`), `wrong ${product} operator file`);
+    }
+    for (const term of [...schemas, 'stderr', 'audit.retentionDays', 'sealed segments']) {
+      assert.ok(reference.includes(term), `missing ${product} audit detail ${term}`);
+    }
+  }
+});
+
+test('Messaging backups go to the matching release before the Notifications commands', () => {
+  const page = guide('advanced/back-up-and-restore');
+  const restore = page.split('## Restore Registry Notifications')[1]?.split('\n## ')[0];
+  assert.ok(restore);
+  const archive = restore.indexOf('/v/0.62.0/operate/advanced/back-up-and-restore/#restore-registry-messaging');
+  const command = restore.indexOf('notificationsctl messages park-restored');
+  assert.ok(archive >= 0 && archive < command);
+  assert.match(restore.slice(0, command), /rejects the old Messaging runtime file/u);
+});
+
+test('Notifications reuses editable source and validates a fresh installation', () => {
+  const readme = readFileSync(new URL('../../../products/notifications/README.md', import.meta.url), 'utf8');
+  assert.ok(!readme.includes('## Upgrade an existing installation'));
+  const section = readme.split('## Reuse an authored project')[1]?.split('\n## ')[0];
+  assert.ok(section);
+  for (const term of [
+    'notifications.yaml', 'NotificationsProject', 'NotificationsProvider', 'NotificationsTemplate',
+    'NotificationsRuntimeConfig', 'requiredScopes', 'package.expectedDigest', 'audit.messagingctl.ndjson',
+    'notificationsctl check --package', 'notificationsctl check --runtime-config',
+    'notificationsctl --format json plan', 'notificationsctl apply', 'notificationsctl --format json status',
+    'active.packageDigest', 'active.databaseId',
+  ]) {
+    assert.ok(section.includes(term), `missing ${term}`);
+  }
+});
+
 test('Document Store recovery warns before selecting S3 keys for deletion', () => {
   const page = guide('documents');
   const keys = page.indexOf('documents/<scope>/<sha256>');

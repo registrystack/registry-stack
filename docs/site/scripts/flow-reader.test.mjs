@@ -35,6 +35,8 @@ test('both upgrade entry points flag Coordinator dependencies before downtime', 
   const intro = guide.split('\n## ')[0];
   const order = guide.split('## Upgrade in this order')[1].split('\n1. ')[0];
   for (const entry of [intro, order]) {
+    assert.match(entry, /fresh installation/i);
+    assert.match(entry, /no supported upgrade/i);
     assert.match(entry, /v0\.63\.0.*Coordinator.*#protect-open-coordinator-cases-before-upgrading/);
   }
   assert.match(order, /shared configuration/);
