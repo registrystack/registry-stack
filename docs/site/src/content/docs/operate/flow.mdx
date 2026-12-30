@@ -303,6 +303,19 @@ Keep checking the original message with Notifications.
 - `delivery-unknown` means the delivery still needs confirmation. Keep the original connection available for a late receipt, even after cancellation.
 - `delivered-access-inactive` means the notice arrived but access ended. Ask the document owner to check the original grant. The receipt cannot show whether the recipient opened the document.
 
+For a procedure that gives a person access to a document, the reason can be `recipient-sign-in-issuer-missing`.
+The Document Store refused the request because it does not say where the recipient signs in. Nobody got access.
+
+1. Add [`recipientSignInIssuer`](../../reference/flow-configuration/#say-where-a-recipient-signs-in) to the list of people or to the reader in the installation.
+2. Set the list's new `entriesDigest`, then plan and apply the installation. Keep the earlier installation as a prior one for its open runs.
+3. Read the run's revision and issue `reconcile`. The same step goes on. Do not start the case again.
+
+An open run takes from the active installation only a missing issuer, for the same recipient and document.
+When the service that started the run left the value out of the start input, the input cannot change. Cancel the run,
+and let the service start another one with the value.
+
+{/* Evidence: crates/registry-flow/src/occurrence_tests/independent.rs naming_the_sign_in_issuer_lets_the_same_step_go_on a_case_without_the_sign_in_issuer_can_be_cancelled, crates/registry-flow-host/src/delivery/tests.rs an_earlier_installation_takes_missing_sign_in_issuers_from_the_active_one the_active_list_adds_only_a_missing_sign_in_issuer */}
+
 Before replacing an installation, [check the plan for open runs](https://github.com/registrystack/registry-stack/blob/main/crates/registry-flow/README.md#upgrading-an-installation).
 If the new host cannot use the original permissions and connections, pause new submissions and finish that work on the running version.
 

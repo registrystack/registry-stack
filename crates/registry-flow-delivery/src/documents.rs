@@ -11,7 +11,8 @@ use registry_document_generation_client::DocumentGenerationClient;
 use registry_documents_client::{
     ActorKind, CustodianRef, DocumentGrantView, DocumentLabel, DocumentStatus, DocumentView,
     DocumentsClient, DocumentsClientError, GrantState, GranteeRef, IssueGrantRequest, PageRequest,
-    PolicyBinding, Receipt, ReservationView, ReserveDocumentRequest, MAXIMUM_PAGE_SIZE,
+    PolicyBinding, ProblemCode, Receipt, ReservationView, ReserveDocumentRequest,
+    MAXIMUM_PAGE_SIZE,
 };
 use registry_platform_httputil::client::BearerToken;
 use registry_platform_yaml::{Digest, ExternalId, LocalId};
@@ -430,12 +431,18 @@ pub struct AccessRequest {
     request: IssueGrantRequest,
 }
 impl AccessRequest {
-    pub(crate) fn accepts(&self, grant: &Grant) -> bool {
-        grant.covers(&self.ready) && grant.receipt.grantee == self.request.grantee
+    pub(crate) fn accepts(&self, grant: &Grant, token: &BearerToken) -> bool {
+        grant.covers(&self.ready) && self.names(&grant.receipt.grantee, token)
+    }
+    fn names(&self, answer: &GranteeRef, token: &BearerToken) -> bool {
+        answer.answers(&self.request.grantee, token.unverified_issuer().as_deref())
     }
     pub fn key(&self) -> &str {
         &self.key
     }
+    /// Commits to the document, the reader and the period. It leaves out the
+    /// sign-in issuer, which an operator can still name after the step was
+    /// prepared. The store compares the complete request under its key.
     pub fn digest(&self) -> &str {
         &self.binding
     }
@@ -458,8 +465,9 @@ impl Grant {
             && self.receipt.state == GrantState::Active
             && self.receipt.revoked_at.is_none()
     }
-    pub fn recipient(&self) -> &str {
-        self.receipt.grantee.subject.as_str()
+    /// The person this grant opens for, as the store recorded them.
+    pub fn recipient(&self) -> &GranteeRef {
+        &self.receipt.grantee
     }
 
     pub fn covers(&self, ready: &Ready) -> bool {
@@ -481,12 +489,15 @@ impl Grant {
     }
     pub(crate) fn matches(&self, approval: &Approval) -> bool {
         self.ready.subject == approval.identity
-            && approval
-                .application
-                .target
-                .selected()
-                .is_ok_and(|address| self.receipt.grantee.subject == address.grantee)
-            && self.receipt.grantee.kind == ActorKind::Human
+            && approval.application.target.selected().is_ok_and(|address| {
+                let (asked, given) = (address.reader(), &self.receipt.grantee);
+                // The store leaves out an issuer that is the token's own.
+                // Issuance has compared that one with the request.
+                given.subject == asked.subject
+                    && given.kind == asked.kind
+                    && (given.sign_in_issuer.is_none()
+                        || given.sign_in_issuer == asked.sign_in_issuer)
+            })
             && self.receipt.document_id == self.document()
             && self.receipt.version_id == self.version()
     }
@@ -843,7 +854,7 @@ impl Store {
         }
         self.prepare_release(
             effect,
-            approval.application.target.selected()?.grantee.clone(),
+            approval.application.target.selected()?.reader(),
             ready,
         )
     }
@@ -910,26 +921,27 @@ impl Store {
     pub fn prepare_release(
         &self,
         effect: Effect<'_>,
-        recipient: ExternalId,
+        reader: GranteeRef,
         ready: &Ready,
     ) -> Result<AccessRequest, Failure> {
         if effect.destination != self.destination.as_str()
             || ready.store != self.binding()?
             || self.expiry_hours == 0
+            || reader.kind != ActorKind::Human
         {
             return Err(Failure::Binding);
         }
-        let request = IssueGrantRequest {
+        let mut request = IssueGrantRequest {
             version_id: ready.version.clone(),
             grantee: GranteeRef {
                 sign_in_issuer: None,
-                subject: recipient,
-                kind: ActorKind::Human,
+                ..reader
             },
             expiry_hours: Some(self.expiry_hours),
         };
         let key = effect.key("grant")?;
         let binding = digest(&(&key, &ready, &request))?;
+        request.grantee.sign_in_issuer = reader.sign_in_issuer;
         Ok(AccessRequest {
             key,
             binding,
@@ -957,9 +969,20 @@ impl Store {
                 &request.request,
             )
             .await
-            .map_err(failure)?
+            .map_err(|error| match error {
+                // Flow has checked the rest of the request against the
+                // version and the policy, and a period that is too long has a
+                // code of its own.
+                DocumentsClientError::Problem {
+                    code: ProblemCode::RequestUnprocessable,
+                    ..
+                } if request.request.grantee.sign_in_issuer.is_none() => {
+                    Failure::SignInIssuerMissing
+                }
+                error => failure(error),
+            })?
             .value;
-        self.issued(request, receipt)
+        self.issued(request, token, receipt)
     }
 
     pub(crate) async fn grant_receipt(
@@ -985,19 +1008,20 @@ impl Store {
             .value
         {
             Receipt::Absent => Ok(None),
-            Receipt::Found(receipt) => self.issued(request, receipt).map(Some),
+            Receipt::Found(receipt) => self.issued(request, token, receipt).map(Some),
         }
     }
 
     fn issued(
         &self,
         request: &AccessRequest,
+        token: &BearerToken,
         receipt: DocumentGrantView,
     ) -> Result<Grant, Failure> {
         if !valid_id(&receipt.id)
             || receipt.document_id != request.ready.document
             || receipt.version_id != request.ready.version
-            || receipt.grantee != request.request.grantee
+            || !request.names(&receipt.grantee, token)
             || receipt.state != GrantState::Active
             || receipt.revoked_at.is_some()
             || instant(&receipt.expires_at)? - instant(&receipt.issued_at)?

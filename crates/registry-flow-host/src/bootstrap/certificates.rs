@@ -137,6 +137,10 @@ impl Site {
                         name.to_string(),
                         Reader {
                             recipient: binding.recipient.to_string(),
+                            recipient_sign_in_issuer: binding
+                                .recipient_sign_in_issuer
+                                .as_ref()
+                                .map(ToString::to_string),
                             contact: binding.contact.to_string(),
                         },
                     )

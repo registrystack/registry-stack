@@ -90,6 +90,10 @@ pub enum Failure {
     Unavailable,
     #[error("the required document access is no longer active")]
     InactiveGrant,
+    /// The store asks where the person signs in, and the installation does
+    /// not say. The store refused the request before it recorded anything.
+    #[error("the installation does not name the sign-in issuer of the recipient")]
+    SignInIssuerMissing,
 }
 
 // Serde can quote a protected value. Keep the distinction between an

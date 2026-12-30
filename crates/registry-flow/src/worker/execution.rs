@@ -400,7 +400,10 @@ async fn historical_acceptance(
 }
 
 fn access_hold(reason: &str) -> bool {
-    matches!(reason, "authority-denied" | "owner-unavailable")
+    matches!(
+        reason,
+        "authority-denied" | "owner-unavailable" | RECIPIENT_SIGN_IN_MISSING
+    )
 }
 
 fn clear_access_hold(state: &mut Execution, key: &str) -> bool {
@@ -499,8 +502,29 @@ pub(crate) async fn mark_rechecks(
         // A manual write that may have left has no owner observation.
         if !handed || plain_read(op) {
             let spent = i64::from(e.get::<_, i16>("attempts"));
-            if stopping || expired || spent >= i64::from(op.recovery.maximum_attempts.get()) {
+            // The owner recorded nothing, so this window protects no earlier
+            // send. The corrected request gets one of its own.
+            let corrected = !handed && reason == Some(RECIPIENT_SIGN_IN_MISSING);
+            if stopping
+                || expired && !corrected
+                || spent >= i64::from(op.recovery.maximum_attempts.get())
+            {
                 continue;
+            }
+            if corrected {
+                let window = plan
+                    .package()
+                    .bindings
+                    .get(&request.operation)
+                    .ok_or(Error::Incompatible)?
+                    .recovery_seconds;
+                tx.execute(
+                    "UPDATE flow_effects
+                    SET recovery_until=clock_timestamp()+$3::bigint*interval '1 second'
+                    WHERE run_id=$1 AND step=$2",
+                    &[&run, key, &window],
+                )
+                .await?;
             }
         } else if op.recovery.settlement == Some(registry_flow_core::Settlement::Manual)
             || stopping && e.get::<_, &str>("kind") == "read"
@@ -1047,7 +1071,9 @@ impl Flow {
         let permitted = async {
             self.before("owner-attempt", &actor).await?;
             self.owner.access(&request).await?;
-            if first && mode == Mode::Dispatch {
+            // A request that the owner refused without a record keeps its
+            // preparation. It is a first attempt again.
+            if first && mode == Mode::Dispatch && request.protected.get("prepared").is_none() {
                 let prepared = self.owner.prepare(&request).await?;
                 match prepared {
                     Some(value) if value.is_object() => request.protected["prepared"] = value,
@@ -1571,6 +1597,19 @@ impl Flow {
                     // its owner instead of counting this one.
                     phase = if stopping { "unknown" } else { "unsent" };
                 }
+            }
+            Observation::RecipientSignInMissing
+                if acceptance.is_none() && a.mode == Mode::Dispatch =>
+            {
+                // The refusal is no attempt: the owner recorded nothing, and
+                // it answers every copy of this request in the same way.
+                tx.execute(
+                    "UPDATE flow_effects SET first_handed_at=NULL,phase='unsent',attempts=attempts-1
+                    WHERE run_id=$1 AND step=$2",
+                    &[&run, key],
+                )
+                .await?;
+                return hold(tx, ticket, key, RECIPIENT_SIGN_IN_MISSING).await;
             }
             Observation::ConditionRefused
                 if a.first

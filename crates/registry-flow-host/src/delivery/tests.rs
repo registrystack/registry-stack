@@ -118,3 +118,162 @@ fn event_directory_rejects_another_source_or_application() {
     assert!(select("XYZ", &event).is_err());
     assert!(select("ABC", &json!({"source":"other","objectType":"case"})).is_err());
 }
+
+#[test]
+fn a_row_says_where_the_recipient_signs_in() {
+    let row = json!({"process":"submit","issuer":"https://issuer.example","subject":"worker","application":"ABC","selector":"attorney","recipient":"rep"});
+    let identity = json!({"issuer":"https://issuer.example","subject":"worker"});
+    let reader = |issuer: Option<Value>| {
+        let mut row = row.clone();
+        if let Some(issuer) = issuer {
+            row["recipientSignInIssuer"] = issuer;
+        }
+        directory::select(json!([row]), "submit", &identity, "ABC", "attorney")
+            .and_then(|row| row.reader())
+    };
+    let named = reader(Some(json!("https://people.example"))).unwrap();
+    assert_eq!(named.subject.as_str(), "rep");
+    assert_eq!(named.kind, registry_documents_client::ActorKind::Human);
+    assert_eq!(
+        named.sign_in_issuer.unwrap().as_str(),
+        "https://people.example"
+    );
+    // Flow does not guess the issuer of a row that leaves it out.
+    assert!(reader(None).unwrap().sign_in_issuer.is_none());
+    for wrong in [json!("the city"), json!(""), json!(7)] {
+        assert!(reader(Some(wrong.clone())).is_err(), "{wrong}");
+    }
+}
+
+#[test]
+fn the_active_list_adds_only_a_missing_sign_in_issuer() {
+    let document = uuid::Uuid::from_u128(1);
+    let version = uuid::Uuid::from_u128(2);
+    let row = json!({"process":"submit","issuer":"https://issuer.example","subject":"worker","application":"ABC","selector":"attorney","recipient":"rep","document":document,"version":version});
+    let entry = |changes: &[(&str, Value)]| -> directory::Entry {
+        let mut row = row.clone();
+        for (name, value) in changes {
+            row[*name] = value.clone();
+        }
+        serde_json::from_value(row).unwrap()
+    };
+    let people = ("recipientSignInIssuer", json!("https://people.example"));
+    let other = ("recipientSignInIssuer", json!("https://other.example"));
+    let issuer = |row: Result<directory::Entry>| {
+        let reader = row.unwrap().reader().unwrap();
+        assert_eq!(reader.subject.as_str(), "rep");
+        reader.sign_in_issuer.map(|issuer| issuer.to_string())
+    };
+    let named = Some("https://people.example".to_owned());
+    assert_eq!(
+        issuer(entry(&[]).completed_by(Ok(entry(&[people.clone()])))),
+        named
+    );
+    // The list that the run pinned decides, wherever it says something.
+    assert_eq!(
+        issuer(entry(&[people.clone()]).completed_by(Ok(entry(&[other])))),
+        named
+    );
+    for change in [
+        ("recipient", json!("somebody-else")),
+        ("document", json!(version)),
+        ("version", json!(document)),
+    ] {
+        let active = entry(&[people.clone(), change]);
+        assert_eq!(issuer(entry(&[]).completed_by(Ok(active))), None);
+    }
+    assert_eq!(issuer(entry(&[]).completed_by(Err(Error::Denied))), None);
+    // An unreadable list is no answer.
+    assert!(matches!(
+        entry(&[]).completed_by(Err(Error::Unavailable)),
+        Err(Error::Unavailable)
+    ));
+}
+
+#[test]
+fn an_active_list_does_not_change_what_a_step_pins() {
+    let config = |name: &str| -> Config {
+        serde_json::from_value(json!({"type":"grant",
+            "policy":{"id":"reports","version":"4","digest":pin()},"custodian":"institution",
+            "directory":{"entriesRef":format!("secret:file/{name}"),"entriesDigest":pin()}}))
+        .unwrap()
+    };
+    let mut pinned = config("earlier");
+    let before = pinned.pin_value().unwrap();
+    pinned.follow(&config("active"));
+    assert_eq!(pinned.pin_value().unwrap(), before);
+    let Config::Grant { directory, .. } = &pinned else {
+        panic!("a grant stays a grant");
+    };
+    assert!(directory.current.is_some());
+}
+
+#[test]
+fn an_earlier_installation_takes_missing_sign_in_issuers_from_the_active_one() {
+    use crate::installation::Installation;
+    let installation = |list: &str, readers: Value| -> Installation {
+        let step = |selector: &str| {
+            json!({"settings":{"selector":selector},"delivery":{"type":"grant",
+            "policy":{"id":"reports","version":"4","digest":pin()},"custodian":"institution",
+            "directory":{"entriesRef":format!("secret:file/{list}-{selector}"),"entriesDigest":pin()}}})
+        };
+        serde_json::from_value(json!({
+            "secretProviders":{"environment":{}}, "hooks":{},
+            "providers":{"store":{"provider":"documents.municipal","contractRef":"secret:env/EXPORT",
+                "expectedDigest":pin(),"operations":{"grant":{"role":"worker","profile":"custodian",
+                    "attemptTimeoutMilliseconds":1000,"tokenRef":"secret:env/ACCESS",
+                    "variants":[step("applicant"),step(list)]}}}},
+            "publication":{"renderPackageDigest":pin(),
+                "documentPolicy":{"id":"reports","version":"4","digest":pin()},"custodian":"desk",
+                "contactsRef":"secret:env/CONTACTS","contactsDigest":pin(),"budgetSeconds":60,
+                "readers":readers}
+        }))
+        .unwrap()
+    };
+    let person = |recipient: &str, issuer: Option<&str>| {
+        let mut reader = json!({"recipient":recipient,"contact":"mail"});
+        if let Some(issuer) = issuer {
+            reader["recipientSignInIssuer"] = json!(issuer);
+        }
+        reader
+    };
+    let mut earlier = installation(
+        "earlier",
+        json!({"office":person("ada", None),"relief":person("ben", None),
+            "counter":person("cara", Some("https://first.example"))}),
+    );
+    let active = installation(
+        "active",
+        json!({"office":person("ada", Some("https://people.example")),
+            "relief":person("dan", Some("https://people.example")),
+            "counter":person("cara", Some("https://second.example"))}),
+    );
+    earlier.follow_sign_in_issuers(&active);
+
+    let readers = &earlier.publication.as_ref().unwrap().readers;
+    let issuer = |name: &str| {
+        let reader = &readers[&LocalId::new(name).unwrap()];
+        reader
+            .recipient_sign_in_issuer
+            .as_ref()
+            .map(ToString::to_string)
+    };
+    assert_eq!(issuer("office").as_deref(), Some("https://people.example"));
+    // Another person has that name now, and an issuer that is there stays.
+    assert_eq!(issuer("relief"), None);
+    assert_eq!(issuer("counter").as_deref(), Some("https://first.example"));
+
+    let store = &earlier.providers[&LocalId::new("store").unwrap()];
+    let variants = store.operations.values().next().unwrap();
+    let lists: Vec<_> = variants
+        .variants
+        .iter()
+        .flatten()
+        .map(|variant| match &variant.delivery {
+            Some(Config::Grant { directory, .. }) => directory.current.is_some(),
+            _ => panic!("every step of this installation gives access"),
+        })
+        .collect();
+    // Only the step with the same reviewed settings reads the active list.
+    assert_eq!(lists, [true, false]);
+}

@@ -7,6 +7,7 @@
 use std::collections::BTreeMap;
 
 use chrono::{DateTime, Utc};
+use registry_documents_client::{ActorKind, GranteeRef};
 use registry_notifications_client::Recipient;
 use registry_platform_yaml::{Digest, ExternalId, LocalId};
 use serde::Serialize;
@@ -47,7 +48,21 @@ impl Origin {
 #[derive(Serialize)]
 pub(crate) struct Address {
     pub(crate) grantee: ExternalId,
+    /// Not part of the binding. An operator can name it while a run waits
+    /// for it, and the grant itself records it.
+    #[serde(skip)]
+    sign_in_issuer: Option<ExternalId>,
     pub(crate) contact: Recipient,
+}
+
+impl Address {
+    pub(crate) fn reader(&self) -> GranteeRef {
+        GranteeRef {
+            sign_in_issuer: self.sign_in_issuer.clone(),
+            subject: self.grantee.clone(),
+            kind: ActorKind::Human,
+        }
+    }
 }
 
 /// The direct case keeps its original serialized binding. A counter
@@ -75,8 +90,18 @@ impl Target {
         }
         Ok(Self(Audience::Direct(Address {
             grantee: identifier(subject)?,
+            sign_in_issuer: None,
             contact,
         })))
+    }
+
+    /// Say where the one person of this target signs in.
+    pub fn signing_in_at(self, issuer: &str) -> Result<Self, Failure> {
+        let Audience::Direct(mut address) = self.0 else {
+            return Err(Failure::Binding);
+        };
+        address.sign_in_issuer = Some(identifier(issuer)?);
+        Ok(Self(Audience::Direct(address)))
     }
 
     pub fn directory(

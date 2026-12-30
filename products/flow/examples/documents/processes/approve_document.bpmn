@@ -41,6 +41,7 @@
           <flow:input name="document" from="store.document"/>
           <flow:input name="version" from="store.version"/>
           <flow:input name="recipient" from="start.recipient"/>
+          <flow:input name="recipientSignInIssuer" from="start.recipientSignInIssuer"/>
         </flow:call>
       </extensionElements>
     </serviceTask>

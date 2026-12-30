@@ -239,6 +239,9 @@ impl Delivery {
         let selector = match &route {
             RecipientRoute::Applicant(start) => {
                 grant_values["recipient"] = json!(start.recipient);
+                if let Some(issuer) = &start.recipient_sign_in_issuer {
+                    grant_values["recipientSignInIssuer"] = json!(issuer);
+                }
                 notice_values["contact"] = json!(start.contact);
                 None
             }
@@ -367,8 +370,11 @@ impl Delivery {
                 }
                 let grant = journal
                     .grant(&cmd, &self.store, &bearer, mode, self.budget)
-                    .await
-                    .map_err(failure)?;
+                    .await;
+                if matches!(grant, Err(Failure::SignInIssuerMissing)) {
+                    return Ok(Observation::RecipientSignInMissing);
+                }
+                let grant = grant.map_err(failure)?;
                 Ok(trace.confirm(&grant, grant_output(&grant)?))
             }
             Command::Message(message) => {

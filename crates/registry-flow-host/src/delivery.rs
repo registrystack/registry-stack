@@ -66,6 +66,23 @@ pub(crate) fn migrations() -> &'static [registry_flow::Migration] {
 type Projection = BTreeMap<ExternalId, ExternalId>;
 
 impl Config {
+    /// Let this step of an earlier installation take a missing sign-in issuer
+    /// from the list that the same step reads in the active one.
+    pub(crate) fn follow(&mut self, active: &Self) {
+        if let (
+            Self::Grant { directory, .. } | Self::Message { directory, .. },
+            Self::Grant {
+                directory: list, ..
+            }
+            | Self::Message {
+                directory: list, ..
+            },
+        ) = (self, active)
+        {
+            directory.current = Some(Box::new(list.clone()));
+        }
+    }
+
     /// Resolve custody from the selected operation, independently of aliases.
     /// The caller checks that the actual document producer is a store.
     pub(crate) fn linked_custody(&self) -> Option<(&Policy, &ExternalId)> {
@@ -158,6 +175,11 @@ pub enum Channel {
 pub struct Directory {
     pub(crate) entries_ref: SecretReference,
     entries_digest: Digest,
+    /// The list of the active installation, for a step that an earlier one
+    /// pinned. It can add a sign-in issuer that the earlier list leaves out,
+    /// and nothing else.
+    #[serde(skip)]
+    current: Option<Box<Directory>>,
 }
 
 #[derive(Clone, Deserialize, Serialize, PartialEq, Eq)]
@@ -256,7 +278,10 @@ fn failure(error: Failure) -> Error {
     match error {
         Failure::Denied | Failure::InactiveGrant => Error::Denied,
         Failure::Unavailable | Failure::Unknown | Failure::UnsafeRepeat => Error::Unavailable,
-        Failure::Binding | Failure::Expired | Failure::InvalidEvidence => Error::Invalid,
+        Failure::Binding
+        | Failure::Expired
+        | Failure::InvalidEvidence
+        | Failure::SignInIssuerMissing => Error::Invalid,
     }
 }
 async fn token(provider: &Arc<dyn TokenProvider>) -> Result<BearerToken> {

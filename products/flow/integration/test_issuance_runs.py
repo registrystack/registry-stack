@@ -82,7 +82,7 @@ class IssuanceTests(unittest.TestCase):
         from issuance_runs import directories
         hook = dict(source="urn:test:licensing", objectType="licence")
         env = {}
-        pins = directories(env, hook)
+        pins = directories(env, hook, "https://people.example.test")
         self.assertEqual(set(pins), {"applicant", "representative", "sms"})
         representative, applicant, sms = [json.loads(env[pins[key]["entriesRef"].split("/")[-1]])[0]
                                          for key in ("representative", "applicant", "sms")]
@@ -93,6 +93,7 @@ class IssuanceTests(unittest.TestCase):
         self.assertEqual(sms, applicant)
         self.assertEqual(applicant["application"], representative["application"])
         self.assertEqual(applicant["source"], hook["source"])
+        self.assertEqual(applicant["recipientSignInIssuer"], "https://people.example.test")
 
     def test_origins_refuse_substitution_before_install(self):
         original = (PROJECT / "processes/service.bpmn").read_text()
@@ -126,12 +127,12 @@ class IssuanceTests(unittest.TestCase):
         from issuance_runs import directories
         hook = dict(source="urn:test:licensing", objectType="licence")
         reference = {}
-        pins = directories(reference, hook)
+        pins = directories(reference, hook, "https://people.example.test")
         for scenario, changed in (("no-contact", "application"), ("wrong-source", "source"),
                                   ("wrong-recipient", "recipient")):
             with self.subTest(scenario=scenario):
                 env = {}
-                entries = directories(env, hook, scenario)
+                entries = directories(env, hook, "https://people.example.test", scenario)
                 for key in ("applicant", "representative"):
                     self.assertEqual(pins[key], entries[key])
                 self.assertNotEqual(pins["sms"], entries["sms"])

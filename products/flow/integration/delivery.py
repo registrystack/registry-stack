@@ -97,8 +97,9 @@ def store(service, content):
     wait_for(lambda: call(path)["version"]["status"] == "ready", 30)
     assert call(path)["version"]["id"] == version
     download(service, document, version, "documents-staff", expected=(404,))
-    grant = dict(versionId=version, grantee=dict(kind="human", subject="starter-staff"),
-                 expiryHours=48)
+    reader = dict(kind="human", subject="starter-staff",
+                  signInIssuer=service.sign_in_issuer("documents-staff"))
+    grant = dict(versionId=version, grantee=reader, expiryHours=48)
     submit = dict(method="POST", body=grant, key="grant-one", expected=(201,))
     issued = call(path + "/grants", **submit)
     assert call(path + "/grants", **submit) == issued

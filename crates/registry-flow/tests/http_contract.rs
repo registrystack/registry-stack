@@ -262,6 +262,14 @@ fn document_projection_requires_opaque_contact_and_verified_identity() {
             assert!(serde_json::from_value::<registry_flow::DocumentStart>(invalid).is_err());
         }
     }
+    let mut named = input.clone();
+    named["recipientSignInIssuer"] = json!("https://people.example.test");
+    let valid: registry_flow::DocumentStart = serde_json::from_value(named.clone()).unwrap();
+    assert_eq!(serde_json::to_value(valid).unwrap(), named);
+    for wrong in [json!("the city"), json!(""), json!(null)] {
+        named["recipientSignInIssuer"] = wrong;
+        assert!(serde_json::from_value::<registry_flow::DocumentStart>(named.clone()).is_err());
+    }
     let mut spoof = input;
     spoof["caller"] = json!({"issuer":"fake","subject":"fake"});
     assert!(serde_json::from_value::<registry_flow::DocumentStart>(spoof).is_err());

@@ -94,6 +94,9 @@ fn original_caller_contact_and_effect_are_part_of_the_binding() {
         assert_ne!(stamp(&changed, &phone), saved);
     }
     assert_ne!(stamp(&r, &Recipient::Phone("+15555550101".into())), saved);
+    let mut elsewhere = r.clone();
+    elsewhere.protected["start"]["recipientSignInIssuer"] = json!("https://people.example.test");
+    assert_ne!(stamp(&elsewhere, &phone), saved);
     let mut changed = r.clone();
     changed.run = Uuid::new_v4();
     assert_ne!(stamp(&changed, &phone), saved);

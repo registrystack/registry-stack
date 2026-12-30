@@ -245,6 +245,27 @@ A document notice requires reporting SMS and `evidence="delivered"`.
 Match the recipient selector to the grant and the grant duration to `access.expiryHours`.
 Keep it within the message retention period, with a maximum of 720 hours.
 
+### Say where a recipient signs in
+
+A person is a subject and the issuer they sign in with. A Document Store with `authentication.callContext`
+gives a person access only when the request names both. Name the issuer as `recipientSignInIssuer`:
+
+| Who names the recipient | Where to add `recipientSignInIssuer` |
+| --- | --- |
+| A list of people (`entriesRef`) | In each row that has a `recipient`, for grants and for document notices |
+| A reader of `publication.readers` in the installation | Beside `recipient` and `contact` |
+| The service that starts the certificate procedure | In the start input, beside `recipient` |
+
+For people of your own issuer, name that issuer. The value is an absolute URL. `plan` and startup refuse
+any other value in a list or in the installation. The service that starts the certificate procedure answers
+for the recipient and for the issuer: Flow passes both on as they are.
+
+When the value is missing, Flow sends no issuer and does not guess one. The store then gives no access, and
+the run shows [`recipient-sign-in-issuer-missing`](../../operate/flow/). A list or an installation without the
+value stays valid for a store without `authentication.callContext`.
+
+{/* Evidence: crates/registry-flow-host/src/delivery/tests.rs a_row_says_where_the_recipient_signs_in, crates/registry-flow-host/src/installation.rs ReaderBinding, crates/registry-flow/src/admission.rs DocumentStart, crates/registry-flow-delivery/tests/support/signed_in.rs two_people_with_one_subject_open_only_their_own_letter */}
+
 {/* Evidence: products/flow/examples/issuance/processes/service.bpmn expiryHours and products/flow/examples/issuance/examples/delivered.json mediaType and products/flow/activities.md payloadRetentionDays and crates/registry-flow-host/src/delivery/install.rs grant_hours_use_the_document_store_year_and_canonical_decimal document_notice_expiry_must_fit_the_longest_notifications_payload_retention and crates/registry-flow-delivery/src/notices.rs Transport::SmsReports */}
 
 ## Configuration files and checks

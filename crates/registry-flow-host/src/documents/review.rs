@@ -216,7 +216,10 @@ impl DocumentOwner {
             .map_err(failure)
         };
         let id = receipt.accepted;
-        let target = Target::new(&input.start.recipient, contact).map_err(failure)?;
+        let mut target = Target::new(&input.start.recipient, contact).map_err(failure)?;
+        if let Some(issuer) = &input.start.recipient_sign_in_issuer {
+            target = target.signing_in_at(issuer).map_err(failure)?;
+        }
         let application = Application::new(
             self.delivery
                 .effect(&r.run.to_string(), &prior.trace.key, REVIEW)?,

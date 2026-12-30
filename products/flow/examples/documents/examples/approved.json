@@ -6,6 +6,7 @@
     "application": "fixture:certificate-12-v1",
     "name": "Sam Lake",
     "recipient": "fixture:subject-4",
+    "recipientSignInIssuer": "https://people.example.test",
     "contact": "fixture:phone-32"
   },
   "responses": {
@@ -72,7 +73,8 @@
         "values": {
           "document": "fixture:document-1",
           "version": "fixture:v1",
-          "recipient": "fixture:subject-4"
+          "recipient": "fixture:subject-4",
+          "recipientSignInIssuer": "https://people.example.test"
         }
       },
       {

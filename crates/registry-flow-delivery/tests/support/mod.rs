@@ -12,8 +12,12 @@ use registry_documents_core::DocumentsProject;
 use registry_flow_delivery::{documents::Store, notices::Sender};
 use registry_notifications_client::NotificationsClientConfig;
 use registry_platform_config::package::{verify_package, PackageLimits};
-use registry_platform_crypto::PrivateJwk;
+use registry_platform_crypto::{generate_private_jwk, GeneratedKeyAlgorithm, PrivateJwk};
 use registry_platform_httputil::{client::BearerToken, PeerPolicy};
+use registry_platform_oidc::call_context::{
+    CallContextCall, CallContextPerson, CallContextSigner, CallContextSigningInput,
+    TXN_TOKEN_HEADER,
+};
 use registry_platform_testing::{
     access_token_test_key, jwks_from_private_jwk, sign_compact_jwt_with_key, ReservedPort,
 };
@@ -36,7 +40,18 @@ pub use gateway::Gateway;
 pub use verifier::Verifier;
 
 const PEER: PeerPolicy = PeerPolicy::AcceptDevelopmentPeer;
-const ISSUER: &str = "https://issuer.example.test";
+pub const ISSUER: &str = "https://issuer.example.test";
+
+/// Signs the call contexts that a Session sends with the calls of a person.
+pub struct Session(CallContextSigner);
+
+impl Session {
+    pub fn new() -> Self {
+        let mut key = generate_private_jwk(GeneratedKeyAlgorithm::Es256).unwrap();
+        key.kid = Some("session".to_owned());
+        Self(CallContextSigner::from_private_jwk("https://session.example.test", key).unwrap())
+    }
+}
 
 pub struct Issuer(PrivateJwk);
 
@@ -160,15 +175,21 @@ pub struct Deployment {
 
 impl Deployment {
     pub async fn start(name: &str, issuer: &Issuer, gateway: Option<&Gateway>) -> Self {
-        Self::install(name, name, issuer, gateway, None).await
+        Self::install(name, name, issuer, gateway, None, None).await
     }
 
     pub async fn permits(issuer: &Issuer) -> Self {
-        Self::install("document-generation", "permits", issuer, None, None).await
+        Self::install("document-generation", "permits", issuer, None, None, None).await
     }
 
     pub async fn verified_documents(issuer: &Issuer, verifier: &Verifier) -> Self {
-        Self::install("documents", "documents", issuer, None, Some(verifier)).await
+        Self::install("documents", "documents", issuer, None, Some(verifier), None).await
+    }
+
+    /// A store that verifies call contexts, as every store does whose
+    /// documents a person opens on a page.
+    pub async fn session_documents(issuer: &Issuer, session: &Session) -> Self {
+        Self::install("documents", "documents", issuer, None, None, Some(session)).await
     }
 
     async fn install(
@@ -177,6 +198,7 @@ impl Deployment {
         issuer: &Issuer,
         gateway: Option<&Gateway>,
         verifier: Option<&Verifier>,
+        session: Option<&Session>,
     ) -> Self {
         let root = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
         let home = root.path();
@@ -258,6 +280,14 @@ impl Deployment {
                     json!({"type":"disabled"})
                 };
                 runtime["cleanup"] = json!({"erasure":"active"});
+                if let Some(Session(signer)) = session {
+                    let keys = json!({"keys":[signer.public_jwk()]});
+                    private_file(&secrets.join("session-keys"), keys.to_string().as_bytes());
+                    runtime["authentication"]["callContext"] = json!({
+                        "trustDomain":signer.trust_domain(),
+                        "jwksSource":{"type":"static","documentRef":"secret:file/session-keys"}
+                    });
+                }
             } else {
                 let gateway = gateway.expect("isolated SMS gateway");
                 private_file(&secrets.join("gateway"), gateway.authorization.as_bytes());
@@ -326,7 +356,7 @@ impl Deployment {
         .unwrap()
     }
 
-    pub fn store(&self) -> Store {
+    fn policy() -> PolicyBinding {
         let project = DocumentsProject::decode(
             "documents.yaml",
             include_bytes!("../../fixtures/documents/documents.yaml"),
@@ -334,15 +364,76 @@ impl Deployment {
         .unwrap()
         .value;
         let id = LocalId::new("issued_certificates").unwrap();
-        let policy: PolicyBinding = project.document_policies[&id].binding(&id).unwrap();
+        project.document_policies[&id].binding(&id).unwrap()
+    }
+
+    pub fn store(&self) -> Store {
         Store::new(
             self.documents_client(),
             "documents.municipal",
             "city-office",
-            policy,
+            Self::policy(),
             48,
         )
         .unwrap()
+    }
+
+    /// The store of a step that keeps a document, or that gives access for
+    /// this many hours.
+    pub fn independent_store(&self, hours: Option<u32>) -> Store {
+        Store::independent(
+            self.documents_client(),
+            "documents.municipal",
+            "city-office",
+            Self::policy(),
+            hours,
+        )
+        .unwrap()
+    }
+
+    /// Ask for the content on a page of `session`, as the person `subject`
+    /// who signed in at `sign_in_issuer`.
+    pub async fn open(
+        &self,
+        session: &Session,
+        reader: &BearerToken,
+        (subject, sign_in_issuer): (&str, &str),
+        document: &str,
+        version: &str,
+    ) -> (u16, Vec<u8>) {
+        let authorization = reader.authorization_header_value();
+        let bearer = authorization
+            .to_str()
+            .unwrap()
+            .strip_prefix("Bearer ")
+            .unwrap();
+        let input = CallContextSigningInput {
+            call_id: Uuid::new_v4().simple().to_string(),
+            audience: "urn:example:documents".into(),
+            call: CallContextCall::DirectPage {
+                person: CallContextPerson {
+                    subject: subject.into(),
+                    sign_in_issuer: sign_in_issuer.into(),
+                    sign_in: "sign-in".into(),
+                },
+            },
+        };
+        let context = session.0.sign(&input, bearer, 60).await.unwrap();
+        registry_platform_crypto::tls::install_default_provider().unwrap();
+        let answer = reqwest::Client::new()
+            .get(format!(
+                "{}/v1/documents/{document}/versions/{version}/content",
+                self.port.origin().trim_end_matches('/')
+            ))
+            .bearer_auth(bearer)
+            .header(TXN_TOKEN_HEADER, context.as_str())
+            .send()
+            .await
+            .unwrap();
+        (
+            answer.status().as_u16(),
+            answer.bytes().await.unwrap().to_vec(),
+        )
     }
 
     pub fn sender(&self) -> Sender {
