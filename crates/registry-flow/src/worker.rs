@@ -223,6 +223,7 @@ async fn reserve_business(
                 action,
                 destination: &request.destination,
                 key,
+                routed: false,
                 step,
             })
             .collect(),
@@ -238,6 +239,8 @@ struct BusinessClaim<'a> {
     action: &'a str,
     destination: &'a str,
     key: String,
+    /// The step has a path for a held key, so a held key blocks nothing here.
+    routed: bool,
     step: String,
 }
 
@@ -256,6 +259,7 @@ async fn reserve_claims(
         action,
         destination,
         key,
+        routed,
         step,
     } in claims
     {
@@ -281,7 +285,7 @@ async fn reserve_claims(
                 &[&provider, &action, &destination, &key, &run, &step],
             )
             .await?;
-        if original.is_none() {
+        if original.is_none() && !routed {
             tx.batch_execute("ROLLBACK TO SAVEPOINT business_claims")
                 .await?;
             return Ok(false);

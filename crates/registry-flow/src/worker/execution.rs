@@ -825,8 +825,26 @@ impl Flow {
             suppress(&tx, run).await?;
         }
         tx.batch_execute("SAVEPOINT occurrence_intents").await?;
-        let mut claims = Vec::with_capacity(change.claims.len());
-        for (at, process, value) in change.claims {
+        // A step with a path for a held key reserves with the others, in one
+        // order. Two runs that need the same keys can then never wait for
+        // each other. Freeze reads what this step got.
+        let mut wanted = Vec::with_capacity(change.claims.len() + change.intents.len());
+        wanted.extend(change.claims.into_iter().map(|claim| (claim, false)));
+        for intent in &change.intents {
+            let step = &compiled.processes[&intent.process].steps[&intent.call.step];
+            let op = compiled.operation(step).ok_or(Error::Incompatible)?;
+            if let Some(field) = op.exclusive_key.as_ref().filter(|_| op.routes_conflict()) {
+                let value = intent.call.values.get(field).ok_or(Error::Invalid)?;
+                let at = (
+                    intent.occurrence.clone(),
+                    intent.process.clone(),
+                    value.clone(),
+                );
+                wanted.push((at, true));
+            }
+        }
+        let mut claims = Vec::with_capacity(wanted.len());
+        for ((at, process, value), routed) in wanted {
             let step = &compiled.processes[&process].steps[&at.step];
             let op = compiled.operation(step).ok_or(Error::Incompatible)?;
             let alias = step.reference.split_once('.').ok_or(Error::Invalid)?.0;
@@ -840,6 +858,7 @@ impl Flow {
                 action: op.settings.get("action").ok_or(Error::Invalid)?,
                 destination: &binding.destination,
                 key: digest(&value)?,
+                routed,
                 step: at.key().map_err(crate::installed::invalid_projection)?,
             });
         }

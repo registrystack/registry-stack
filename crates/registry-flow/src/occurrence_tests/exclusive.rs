@@ -164,8 +164,12 @@ async fn file(flow: &Flow, caller: &Principal, key: &str) -> (Uuid, Status) {
         .await
         .unwrap()
         .run;
+    (run, drive(flow, caller, run, 1).await)
+}
+
+async fn drive(flow: &Flow, caller: &Principal, run: Uuid, from: i64) -> Status {
     let mut finalize = false;
-    for invocation in 1..40 {
+    for invocation in from..40 {
         match step(flow, run, invocation, finalize).await {
             Turn::Continue => {}
             Turn::Wait(milliseconds) => {
@@ -173,7 +177,7 @@ async fn file(flow: &Flow, caller: &Principal, key: &str) -> (Uuid, Status) {
             }
             Turn::Finalize => finalize = true,
             Turn::Done(_) | Turn::Blocked => {
-                return (run, flow.status(caller, run).await.unwrap());
+                return flow.status(caller, run).await.unwrap();
             }
             Turn::Fenced => panic!("one worker drives this run"),
         }
@@ -258,4 +262,91 @@ async fn a_held_business_key_takes_the_drawn_path_and_sends_nothing() {
         .await
         .unwrap();
     assert_eq!(holder.get::<_, Uuid>(0), first);
+}
+
+/// Two arms open two shelves at once. Each has a path for a held key.
+fn both_arms() -> registry_flow_core::Index<Vec<u8>> {
+    const STOCK: &str = "contracts/providers/breg.stock.json";
+    let mut files = project(Some("serial"), &["committed", "conflict"]);
+    let mut book: Value = serde_json::from_slice(&files[STOCK]).unwrap();
+    book["requests"]["order"]["fields"]["other"] =
+        book["requests"]["order"]["fields"]["serial"].clone();
+    let mut first = book["operations"]["action"][0].take();
+    first["settings"]["projection"] = json!("serial");
+    let mut second = first.clone();
+    second["settings"]["projection"] = json!("other");
+    second["origins"]["serial"]["field"] = json!("other");
+    book["operations"]["action"] = json!([first, second]);
+    files.insert(STOCK.into(), serde_json::to_vec(&book).unwrap());
+    let arm = |id: &str, field: &str| {
+        let path = |code: &str| {
+            format!(
+                r#"<sequenceFlow id="{id}_{code}" sourceRef="{id}_result" targetRef="{id}_seen">
+                <conditionExpression xsi:type="bpmn:tFormalExpression">{id}.status = "{code}"</conditionExpression>
+                </sequenceFlow>"#
+            )
+        };
+        format!(
+            r#"<serviceTask id="{id}"><extensionElements><flow:call ref="book.action" action="open" projection="{field}">
+              <flow:input name="serial" from="start.{field}"/></flow:call></extensionElements></serviceTask>
+            <exclusiveGateway id="{id}_result"/><exclusiveGateway id="{id}_seen" gatewayDirection="Converging"/>
+            <sequenceFlow id="{id}_in" sourceRef="fork" targetRef="{id}"/>
+            <sequenceFlow id="{id}_after" sourceRef="{id}" targetRef="{id}_result"/>{}{}
+            <sequenceFlow id="{id}_out" sourceRef="{id}_seen" targetRef="join"/>"#,
+            path("committed"),
+            path("conflict")
+        )
+    };
+    let process = std::str::from_utf8(&files["processes/put.bpmn"]).unwrap();
+    let start = process.find(r#"<serviceTask id="open""#).unwrap();
+    let end = process.find("</process>").unwrap();
+    let process = format!(
+        r#"{}<parallelGateway id="fork"/><parallelGateway id="join"/><endEvent id="done"/>{}{}
+        <sequenceFlow id="entry" sourceRef="start" targetRef="fork"/>
+        <sequenceFlow id="finish" sourceRef="join" targetRef="done"/>{}"#,
+        &process[..start],
+        arm("left", "serial"),
+        arm("right", "other"),
+        &process[end..]
+    );
+    files.insert("processes/put.bpmn".into(), process.into_bytes());
+    files
+}
+
+#[tokio::test]
+async fn two_runs_with_crossed_keys_never_wait_for_each_other() {
+    let owner = Arc::new(Shelf::default());
+    let (flow, caller, _dir) = fixture(&owner, both_arms()).await;
+    // Hold each run after every key it takes, so both hold one at a time.
+    flow.db
+        .protected_session()
+        .await
+        .unwrap()
+        .batch_execute(
+            "CREATE FUNCTION slow_key() RETURNS trigger LANGUAGE plpgsql AS
+             $$ BEGIN PERFORM pg_sleep(0.5); RETURN NULL; END $$;
+             CREATE TRIGGER slow_key AFTER INSERT ON flow_business_identities
+             FOR EACH ROW EXECUTE FUNCTION slow_key()",
+        )
+        .await
+        .unwrap();
+    let mut runs = Vec::new();
+    for (key, serial, other) in [("one", "R-1", "R-2"), ("two", "R-2", "R-1")] {
+        let filing = json!({"serial":serial,"other":other});
+        let admitted = flow.admit(&caller, "put", key, filing, None).await;
+        runs.push(admitted.unwrap().run);
+    }
+    let (first, second) = tokio::join!(
+        step(&flow, runs[0], 1, false),
+        step(&flow, runs[1], 1, false)
+    );
+    assert!(matches!((first, second), (Turn::Continue, Turn::Continue)));
+    for run in &runs {
+        let status = drive(&flow, &caller, *run, 2).await;
+        assert_eq!(status.outcome.as_deref(), Some("done"));
+    }
+    // One run got both keys. The other took its conflict path twice.
+    let changes = owner.changes.lock().unwrap().clone();
+    assert_eq!(changes.len(), 2);
+    assert_eq!(changes[0].0, changes[1].0);
 }
