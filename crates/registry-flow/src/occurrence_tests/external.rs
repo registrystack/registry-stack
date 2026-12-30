@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Only exhausted, side-effect-free, unavailable requests have a failure route.
+use super::scripted::work;
 use super::*;
 
 #[derive(Default)]
@@ -796,9 +797,10 @@ async fn supervisor_distinguishes_scheduled_lookups_from_parked_uncertainty() {
     caller.permissions.push(Permission::ReadAll);
     let run = lose_booking(&flow, &caller, "absent").await;
     let db = flow.db.protected_session().await.unwrap();
-    // Keep the automatic check in the future throughout this comparison.
+    // Keep the automatic check in the future throughout this comparison. The
+    // partner approved two sends, and none of them is left.
     db.execute(
-        "UPDATE flow_effects SET next_check=clock_timestamp()+interval '30 seconds'
+        "UPDATE flow_effects SET next_check=clock_timestamp()+interval '30 seconds',attempts=2
         WHERE run_id=$1",
         &[&run],
     )
@@ -849,6 +851,13 @@ async fn explicit_unavailable_lookup_parks_while_verified_pending_stays_schedule
     for case in ["unavailable", "pending"] {
         owner.calls.lock().unwrap().clear();
         let run = lose_booking(&flow, &caller, case).await;
+        // No send is left, so the answer cannot lead to another one.
+        db.execute(
+            "UPDATE flow_effects SET attempts=2 WHERE run_id=$1",
+            &[&run],
+        )
+        .await
+        .unwrap();
         command(&flow, &caller, run, Action::Reconcile).await;
         assert!(matches!(step(&flow, run, 3, false).await, Turn::Continue));
         let record = db
@@ -858,7 +867,7 @@ async fn explicit_unavailable_lookup_parks_while_verified_pending_stays_schedule
             )
             .await
             .unwrap();
-        assert_eq!(record.get::<_, i16>(2), 1);
+        assert_eq!(record.get::<_, i16>(2), 2);
         assert_eq!(record.get::<_, bool>(1), case == "pending");
         if case == "unavailable" {
             assert_eq!(record.get::<_, &str>(0), "owner-unavailable");
@@ -879,6 +888,65 @@ async fn explicit_unavailable_lookup_parks_while_verified_pending_stays_schedule
         }
         assert_eq!(*owner.calls.lock().unwrap(), [Mode::Dispatch, Mode::Lookup]);
     }
+}
+
+/// The partner may take a second send, so the case goes on by itself while the
+/// partner is away. It stops for a person when the time for that is over.
+#[tokio::test]
+async fn an_order_to_check_does_not_stop_a_retry_that_goes_on_by_itself() {
+    let owner = Arc::new(Booking::default());
+    let (flow, caller, _dir) = booking_fixture(owner.clone(), false).await;
+    let db = flow.db.protected_session().await.unwrap();
+    let run = lose_booking(&flow, &caller, "unavailable").await;
+    command(&flow, &caller, run, Action::Reconcile).await;
+    assert!(matches!(step(&flow, run, 3, false).await, Turn::Continue));
+    assert_eq!(*owner.calls.lock().unwrap(), [Mode::Dispatch, Mode::Lookup]);
+    assert!(matches!(step(&flow, run, 4, false).await, Turn::Wait(_)));
+    let status = flow.status(&caller, run).await.unwrap();
+    assert_eq!(status.state, "waiting");
+    let planned: bool = db
+        .query_one(
+            "SELECT next_check IS NOT NULL FROM flow_effects WHERE run_id=$1",
+            &[&run],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert!(planned);
+    db.execute(
+        "UPDATE flow_effects SET first_handed_at=first_handed_at-interval '100 seconds',
+         next_check=next_check-interval '100 seconds',recovery_until=recovery_until-interval '100 seconds'
+         WHERE run_id=$1",
+        &[&run],
+    )
+    .await
+    .unwrap();
+    for tick in 5..=7 {
+        step(&flow, run, tick, false).await;
+    }
+    let status = flow.status(&caller, run).await.unwrap();
+    assert_eq!(status.state, "blocked");
+    assert_eq!(status.reason.as_deref(), Some("recovery-expired"));
+}
+
+/// Nobody can ask this partner about a key, and it takes one send. Nothing
+/// happens by itself, so the case does not say that it waits.
+#[tokio::test]
+async fn an_uncertain_call_to_a_partner_that_cannot_be_asked_is_parked() {
+    let owner = Arc::new(Booking::default());
+    let (flow, mut caller, _dir) = booking_fixture(owner.clone(), true).await;
+    caller.permissions.push(Permission::ReadAll);
+    let run = lose_booking(&flow, &caller, "manual").await;
+    let mut tick = 3;
+    work(&flow, run, &mut tick).await;
+    for _ in 0..2 {
+        let status = flow.status(&caller, run).await.unwrap();
+        assert_eq!(status.state, "blocked");
+        assert_eq!(status.reason.as_deref(), Some("unknown"));
+        command(&flow, &caller, run, Action::Reconcile).await;
+        work(&flow, run, &mut tick).await;
+    }
+    assert_eq!(*owner.calls.lock().unwrap(), [Mode::Dispatch]);
 }
 
 #[tokio::test]

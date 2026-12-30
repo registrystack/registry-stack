@@ -21,6 +21,16 @@ async fn limited(
     letter: bool,
     attempts: i16,
 ) -> (Flow, Principal, Uuid, tempfile::TempDir) {
+    let (flow, caller, dir) = office(owner, letter, attempts).await;
+    let run = filed(&flow, &caller, letter, 1).await;
+    (flow, caller, run, dir)
+}
+
+async fn office(
+    owner: Arc<Scripted>,
+    letter: bool,
+    attempts: i16,
+) -> (Flow, Principal, tempfile::TempDir) {
     let mut files = recovery::project(false);
     let mut source: Value = serde_json::from_slice(&files[recovery::PROVIDER]).unwrap();
     let (reserved, kind) = if letter {
@@ -70,7 +80,7 @@ async fn limited(
             ),
         )
         .into_bytes();
-    let (flow, caller, dir) = worker_fixture(
+    worker_fixture(
         owner,
         files,
         "intake",
@@ -93,24 +103,20 @@ async fn limited(
             business_uniqueness: true,
         },
     )
-    .await;
-    let value = if letter {
-        json!("2027-01-03T08:00:00Z")
+    .await
+}
+
+/// The runs of one test share its ledger.
+async fn filed(flow: &Flow, caller: &Principal, letter: bool, number: usize) -> Uuid {
+    let input = if letter {
+        json!({"finding":"blocked","issuedAt":"2027-01-03T08:00:00Z"})
     } else {
-        json!("fixture:application-1")
+        json!({"finding":"blocked","application":format!("fixture:application-{number}")})
     };
-    let run = flow
-        .admit(
-            &caller,
-            "accept",
-            "delivery",
-            json!({"finding":"blocked",reserved:value}),
-            None,
-        )
+    flow.admit(caller, "accept", &format!("delivery-{number}"), input, None)
         .await
         .unwrap()
-        .run;
-    (flow, caller, run, dir)
+        .run
 }
 
 /// The run waits for an operator. Its deadline can still schedule a turn.
@@ -403,9 +409,12 @@ async fn cancelling_after_a_busy_receiver_closes_the_key() {
 /// One step at a time, until the owner has seen this many calls.
 async fn called(flow: &Flow, run: Uuid, at: &mut i64, owner: &Scripted, calls: usize) {
     while owner.modes().len() < calls {
-        assert!(*at < 10);
-        step(flow, run, *at, false).await;
+        assert!(*at < 20);
+        let turn = step(flow, run, *at, false).await;
         *at += 1;
+        if let Turn::Wait(ms @ ..10_000) = turn {
+            tokio::time::sleep(std::time::Duration::from_millis(ms + 20)).await;
+        }
     }
 }
 
@@ -808,19 +817,24 @@ async fn a_later_try_that_never_left_does_not_hide_the_first_one() {
 async fn the_owner_is_asked_again_after_a_later_try_that_it_did_not_take() {
     // The first request can arrive while a later one is refused a connection
     // or told to wait.
-    for later in [
+    let owner = Scripted::new([]);
+    let (flow, caller, _dir) = office(owner.clone(), false, 3).await;
+    for (number, later) in [
         Observation::NotDispatched,
         Observation::Busy {
             retry_after_seconds: None,
         },
-    ] {
-        let owner = Scripted::new([
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        owner.then([
             Some(Observation::Unknown),
             Some(Observation::NoReceipt),
             Some(later),
             accepted(),
         ]);
-        let (flow, caller, run, _dir) = started(owner.clone(), false).await;
+        let run = filed(&flow, &caller, false, number).await;
         let mut at = 1;
         ended(&flow, &caller, run, &mut at).await;
         assert_eq!(
@@ -883,12 +897,14 @@ async fn only_a_dispatch_that_took_nothing_gives_its_attempt_back() {
             1,
         ),
     ];
+    let owner = Scripted::new([]);
+    let (flow, caller, _dir) = office(owner.clone(), false, 3).await;
     for (row, (answer, counted)) in answers.into_iter().enumerate() {
         if let Some(answer) = &answer {
             assert_eq!(answer.took_nothing(), counted == 0, "row {row}");
         }
-        let owner = Scripted::new([answer]);
-        let (flow, _caller, run, _dir) = started(owner.clone(), false).await;
+        owner.then([answer]);
+        let run = filed(&flow, &caller, false, row).await;
         called(&flow, run, &mut 1, &owner, 1).await;
         assert_eq!(attempts(&flow, run).await, counted, "row {row}");
     }
@@ -898,30 +914,39 @@ async fn only_a_dispatch_that_took_nothing_gives_its_attempt_back() {
 async fn a_document_is_made_again_without_a_statement() {
     // Whatever answered these requests, a second document changes nothing
     // outside Flow.
-    for first in [
-        Observation::Refused,
-        Observation::Denied,
-        Observation::Unknown,
-    ] {
-        let refused = matches!(first, Observation::Refused);
-        let owner = Scripted::new([
-            Some(first),
-            Some(Observation::NoReceipt),
-            Some(Observation::Confirmed {
-                output: json!({"status":"rendered","content":"fixture:letter-1"}),
-                evidence: json!({"kept":true}),
-                completed_at: None,
-            }),
-        ]);
-        let (flow, caller, run, _dir) = limited(owner.clone(), true, 1).await;
+    let owner = Scripted::new([]);
+    let (flow, caller, _dir) = office(owner.clone(), true, 1).await;
+    // Only after a clear refusal is there nothing to look for first.
+    for (number, (first, looked)) in [
+        (Observation::Refused, false),
+        (Observation::Denied, true),
+        (Observation::Invalid, true),
+        (Observation::Unknown, true),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let made = Observation::Confirmed {
+            output: json!({"status":"rendered","content":"fixture:letter-1"}),
+            evidence: json!({"kept":true}),
+            completed_at: None,
+        };
+        let absent = looked.then_some(Some(Observation::NoReceipt));
+        let answers = [Some(Some(first)), absent, Some(Some(made))];
+        owner.then(answers.into_iter().flatten());
+        let calls: Vec<Mode> = [
+            Some(Mode::Dispatch),
+            looked.then_some(Mode::Lookup),
+            Some(Mode::Dispatch),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        let run = filed(&flow, &caller, true, number).await;
         let mut at = 1;
         called(&flow, run, &mut at, &owner, 1).await;
         command(&flow, &caller, run, Action::Reconcile).await;
-        called(&flow, run, &mut at, &owner, 3).await;
-        assert_eq!(
-            owner.modes(),
-            [Mode::Dispatch, Mode::Lookup, Mode::Dispatch],
-            "refused {refused}"
-        );
+        called(&flow, run, &mut at, &owner, calls.len()).await;
+        assert_eq!(owner.modes(), calls, "row {number}");
     }
 }

@@ -562,6 +562,19 @@ mod tests {
         for status in [401, 403, 429, 502, 503, 504] {
             assert_eq!(submission_failure(gateway(status)), Failure::Unknown);
         }
+        // The owner took the message, and only its answer cannot be read.
+        for unread in [
+            NotificationsProtocolFailure::Body,
+            NotificationsProtocolFailure::HeaderBounds,
+            NotificationsProtocolFailure::MediaType,
+        ] {
+            let taken = NotificationsClientError::Protocol {
+                status: 202,
+                failure: unread,
+                trace_id: None,
+            };
+            assert_eq!(submission_failure(taken), Failure::Unknown);
+        }
         // The read after an accepted submission has its own rule. Neither a
         // limit nor a closed port says there that the message never left.
         assert_eq!(failure(limit()), Failure::Unavailable);

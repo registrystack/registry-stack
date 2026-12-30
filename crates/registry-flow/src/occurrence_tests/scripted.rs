@@ -40,6 +40,12 @@ impl Scripted {
         })
     }
 
+    /// Answers for the next run, whose calls are counted from here.
+    pub(super) fn then(&self, answers: impl IntoIterator<Item = Option<Observation>>) {
+        *self.answers.lock().unwrap() = answers.into_iter().collect();
+        self.calls.lock().unwrap().clear();
+    }
+
     /// The next checks for this step get no answer.
     pub(super) fn absent(&self, step: &str, checks: usize) {
         self.absent.lock().unwrap().insert(step.into(), checks);
