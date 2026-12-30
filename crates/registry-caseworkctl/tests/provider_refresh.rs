@@ -486,6 +486,55 @@ fn a_field_that_no_reviewer_may_read_is_named() {
     fixture.register(
         &Fixture::second_schema(),
         json!({"id":"entry-review"}),
+#[test]
+fn a_schema_file_that_another_policy_uses_is_never_rewritten() {
+    let fixture = Fixture::new();
+    fixture.edit_policy(|text| {
+        let start = text.find("  entry-review:\n").unwrap();
+        let end = text.find("trustedProducers:\n").unwrap();
+        let pinned = text.find("    context:\n").unwrap();
+        let stages = text.find("    stages:\n").unwrap();
+        // The same policy with context that the requester submits.
+        let paper = format!(
+            "  paper-review:\n{}    context: {{mode: submitted}}\n{}",
+            &text[start + "  entry-review:\n".len()..pinned],
+            &text[stages..end],
+        );
+        format!("{}{paper}{}", &text[..end], &text[end..]).replace(
+            "reviewPolicies: [entry-review]",
+            "reviewPolicies: [entry-review, paper-review]",
+        )
+    });
+    assert_eq!(fixture.check()["ok"], true, "{}", fixture.check());
+    let (exit, report) = fixture.refresh(&["--apply"]);
+    assert_eq!((exit, &report["outcome"]), (0, &json!("in-agreement")));
+
+    fixture.register(
+        &Fixture::second_schema(),
+        json!({"id":"entry-review"}),
+        &["summary", "address"],
+    );
+    let before = fixture.files();
+    for extra in [&[][..], &["--apply"]] {
+        let (exit, report) = fixture.refresh(extra);
+        assert_eq!(
+            (exit, codes(&report)[0]),
+            (1, "casework.provider-refresh.shared-schema"),
+            "{report}"
+        );
+        let diagnostic = &report["diagnostics"][0];
+        assert_eq!(
+            diagnostic["path"],
+            "/reviewPolicies/paper-review/displaySchema"
+        );
+        let message = diagnostic["message"].as_str().unwrap();
+        for name in ["entry-review", "paper-review", SCHEMA] {
+            assert!(message.contains(name), "{message}");
+        }
+        assert_eq!(fixture.files(), before);
+    }
+}
+
         &["title", "address"],
     );
     let (exit, report) = fixture.refresh(&[]);
