@@ -330,6 +330,7 @@ one name to see the rest.
 | 32,767 lines in one source | `unavailable` with `limit` for access. Native diagnostics report a syntax error that is not in the file. Write short lists on one line. |
 | 1,024 documents or 16 MiB in one project | `unavailable` with `limit`. |
 | 32,768 operations over the providers of one Flow project | `unavailable` with `limit`. |
+| 5 seconds for one question | The error `unavailable`, without `limit` and without a partial answer. |
 | 8 registers in one `--authoring-prepare` request | The error `limit`. |
 | 256 changes in one `--authoring-review` answer | `partial`. |
 
