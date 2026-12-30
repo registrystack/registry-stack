@@ -73,6 +73,9 @@ done
 
 COSIGN = """#!/usr/bin/env bash
 printf '%s\\n' "$*" >>"${FIXTURE}/cosign.log"
+if [[ "$2" == */release/SHA256SUMS && -f "${FIXTURE}/refuse-previous" ]]; then
+	exit 1
+fi
 exit "$(<"${FIXTURE}/cosign-exit")"
 """
 
@@ -121,6 +124,72 @@ def other_job(tag: str) -> str:
 
 def release(tag: str, *, draft: bool = False, prerelease: bool = False) -> dict:
     return {"tag_name": tag, "draft": draft, "prerelease": prerelease}
+
+
+class RenamedComponentsTest(unittest.TestCase):
+    def test_populated_check_runs_after_authentication_and_before_any_exception(self) -> None:
+        script = SCRIPT.read_text(encoding="utf-8")
+        check = script.index("check-renamed-rstack.sh")
+        self.assertLess(script.index('is_listed "${work}/release"'), check)
+        self.assertLess(check, script.index("excusable=0"))
+        guard = script[script.rindex("\nif ", 0, check) : check]
+        self.assertIn('if [[ "${tag}" == v0.63.0 ]]', guard)
+
+    def test_only_an_unchanged_retired_name_refusal_allows_uninstall(self) -> None:
+        # Stop at uninstall. This models only the old CLI, with no signing step.
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "rstack-v0.62.0-install.sh").write_text(
+                r"""set -eu
+[[ "$*" == *"scheduling messaging render manifest" ]]
+mkdir -p "$4" "$6/generations/old"
+ln -s generations/old "$6/current"
+echo original > "$6/current/selection.json"
+cat > "$4/rstack" <<'EOF'
+#!/usr/bin/env bash
+case "$*" in
+*doctor)
+  echo '{"release":"v0.62.0","status":"ok","generation":"old","components":["manifest","messaging","render","scheduling"]}' ;;
+*"update --dry-run --release v0.63.0")
+  case "$CASE" in
+    accepted) exit 0 ;;
+    unrelated) echo 'rstack: unavailable' >&2; exit 1 ;;
+    changed) echo changed > "$4/current/selection.json" ;;
+    switched) cp -r "$4/generations/old" "$4/generations/other"; ln -sfn generations/other "$4/current" ;;
+  esac
+  echo 'rstack: unknown component messaging' >&2; exit 1 ;;
+*"uninstall scheduling messaging render") exit 97 ;;
+*) exit 98 ;;
+esac
+EOF
+chmod +x "$4/rstack"
+""",
+                encoding="utf-8",
+            )
+            for case, expected in (
+                ("retired", 97),
+                ("accepted", 1),
+                ("unrelated", 1),
+                ("changed", 1),
+                ("switched", 1),
+            ):
+                with self.subTest(case=case):
+                    result = subprocess.run(
+                        [
+                            "bash",
+                            SCRIPT.with_name("check-renamed-rstack.sh"),
+                            "v0.62.0",
+                            "v0.63.0",
+                            root,
+                            root,
+                        ],
+                        env={**os.environ, "CASE": case, "TMPDIR": directory},
+                        capture_output=True,
+                        text=True,
+                    )
+                    self.assertEqual(
+                        expected, result.returncode, result.stdout + result.stderr
+                    )
 
 
 class CheckPreviousRstackTest(unittest.TestCase):
@@ -270,7 +339,16 @@ class CheckPreviousRstackTest(unittest.TestCase):
         self.assertIn("release/OPERATIONS.md", result.stdout)
         self.assertNotIn("--failed", result.stdout)
         # Nobody asks for the previous release then.
-        self.assertEqual([], self.log("github"))
+        self.assertEqual([], [key for key in self.log("github") if key != "cosign"])
+
+    def test_an_unconfirmed_candidate_is_never_executed(self) -> None:
+        self.cosign(1)
+        result = self.run_script(reason=REASON)
+        self.assert_result(1, "", result)
+        self.assert_not_started(TAG)
+        self.assert_not_started(PREVIOUS)
+        self.assert_refused_by_itself(result)
+        self.assertIn(f"cosign does not confirm the signature of {TAG}", result.stdout)
 
     def test_a_release_that_its_own_rstack_refuses_has_no_way_around(self) -> None:
         self.stop_installer(TAG)
@@ -323,19 +401,26 @@ class CheckPreviousRstackTest(unittest.TestCase):
                 self.write_list(self.signed)
                 self.assert_not_started(TAG)
 
-    def test_the_previous_release_is_checked_before_it_is_started(self) -> None:
+    def test_both_releases_require_the_protected_workflow_identity(self) -> None:
         self.run_script()
-        [arguments] = self.log("cosign")
-        self.assertTrue(arguments.startswith("verify-blob "), arguments)
-        for expected in (
-            f"/registry-stack-{PREVIOUS}-SHA256SUMS.sigstore.json",
-            "--trusted-root ",
-            "crates/registry-rstack/sigstore/trusted_root.json",
-            f"--certificate-identity https://github.com/{REPOSITORY}/.github/workflows/"
-            "release.yml@refs/heads/main",
-            "--certificate-oidc-issuer https://token.actions.githubusercontent.com",
+        candidate, previous = self.log("cosign")
+        for arguments, directory, tag in (
+            (candidate, "signed", TAG),
+            (previous, "release", PREVIOUS),
         ):
-            self.assertIn(expected, arguments)
+            self.assertTrue(arguments.startswith("verify-blob "), arguments)
+            checksums = Path(arguments.split()[1])
+            self.assertEqual(directory, checksums.parent.name)
+            self.assertEqual("SHA256SUMS", checksums.name)
+            for expected in (
+                f"--bundle {checksums.parent}/registry-stack-{tag}-SHA256SUMS.sigstore.json",
+                "--trusted-root ",
+                "crates/registry-rstack/sigstore/trusted_root.json",
+                f"--certificate-identity https://github.com/{REPOSITORY}/.github/workflows/"
+                "release.yml@refs/heads/main",
+                "--certificate-oidc-issuer https://token.actions.githubusercontent.com",
+            ):
+                self.assertIn(expected, arguments)
 
     def test_the_previous_release_is_the_highest_stable_one_below_the_tag(self) -> None:
         self.releases(
@@ -446,7 +531,7 @@ class CheckPreviousRstackTest(unittest.TestCase):
         self.assert_outside(self.run_script())
 
     def test_an_unconfirmed_previous_release_is_not_started(self) -> None:
-        self.cosign(1)
+        (self.root / "refuse-previous").touch()
         result = self.run_script(reason=REASON)
         self.assert_result(1, "", result)
         self.assert_not_started(PREVIOUS)
@@ -474,6 +559,7 @@ class CheckPreviousRstackTest(unittest.TestCase):
     def test_another_cosign_is_not_started(self) -> None:
         result = self.run_script(COSIGN_LINUX_AMD64_SHA256="0" * 64)
         self.assert_result(1, "", result)
+        self.assert_not_started(TAG)
         self.assert_not_started(PREVIOUS)
         self.assertEqual([], self.log("cosign"))
 

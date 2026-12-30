@@ -640,6 +640,8 @@ jobs:
     needs:
       - verify
       - stage-draft
+      - finalize-assets
+      - check-previous-rstack
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -661,10 +663,10 @@ jobs:
           name: release-promotion-input-${{ github.run_id }}
           path: promotion
 
-      - name: Download exact draft contract
+      - name: Download exact signed draft contract
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: release-draft-contract-${{ github.run_id }}
+          name: release-final-contract-${{ github.run_id }}
           path: contract
 
       - name: Install pinned image inspector
@@ -706,14 +708,10 @@ jobs:
              .name == $title and
              ((.body // "") | contains($marker))' \
             contract/draft-release.json >/dev/null
-          jq -r '.[].name' contract/staged-assets.json \
+          jq -r '.[].name' contract/final-assets.json \
             | sort > contract/expected-assets
           jq -r '.assets[].name' contract/draft-release.json \
-            | sort > contract/observed-assets
-          comm -23 \
-            contract/observed-assets \
-            contract/retryable-final-assets \
-            > contract/actual-assets
+            | sort > contract/actual-assets
           diff -u contract/expected-assets contract/actual-assets
           mkdir -p draft
           gh release download "${tag}" \
@@ -726,8 +724,9 @@ jobs:
               contract/draft-release.json)" = "sha256:${sha256}"
           done < <(
             jq -r '.[] | [.name,.sha256,.size] | @tsv' \
-              contract/staged-assets.json
+              contract/final-assets.json
           )
+          (cd draft && sha256sum --check --strict SHA256SUMS)
 
       - name: Recheck candidate expiry immediately before registry login
         shell: bash
@@ -800,7 +799,6 @@ jobs:
     needs:
       - verify
       - stage-draft
-      - promote-images
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -973,6 +971,18 @@ jobs:
           jq -e '.dsseEnvelope.payloadType == "application/vnd.in-toto+json"' \
             "${PROVENANCE_BUNDLE}" >/dev/null
           cp "${PROVENANCE_BUNDLE}" "${provenance_asset}"
+          # Authenticate the closure before the first public image write.
+          identity="https://github.com/${GITHUB_REPOSITORY}/.github/workflows/release.yml@refs/heads/main"
+          cosign verify-blob release-assets/SHA256SUMS \
+            --bundle "release-assets/${{ needs.verify.outputs.asset_prefix }}-SHA256SUMS.sigstore.json" \
+            --certificate-identity "${identity}" \
+            --certificate-oidc-issuer https://token.actions.githubusercontent.com
+          gh attestation verify release-assets/SHA256SUMS \
+            --bundle "${provenance_asset}" \
+            --repo "${GITHUB_REPOSITORY}" \
+            --signer-workflow "${GITHUB_REPOSITORY}/.github/workflows/release.yml" \
+            --source-ref refs/heads/main \
+            --deny-self-hosted-runners
           mapfile -d '' -t staged < <(
             jq -r '.[].name' contract/staged-assets.json \
               | while IFS= read -r name; do
@@ -1043,6 +1053,12 @@ jobs:
             release-assets/${{ needs.verify.outputs.asset_prefix }}-release-manifest.json
             release-assets/rstack-${{ needs.verify.outputs.tag }}-install.sh
             release-assets/rstack-${{ needs.verify.outputs.tag }}-linux-amd64
+            release-assets/registry-manifest-v0.63.0-linux-amd64
+            release-assets/booking-v0.63.0-linux-amd64
+            release-assets/bookingctl-v0.63.0-linux-amd64
+            release-assets/notifications-v0.63.0-linux-amd64
+            release-assets/notificationsctl-v0.63.0-linux-amd64
+            release-assets/registry-document-generation-v0.63.0-linux-amd64
           if-no-files-found: error
           overwrite: true
           retention-days: 2
@@ -1415,6 +1431,7 @@ jobs:
       - verify
       - finalize-assets
       - check-previous-rstack
+      - promote-images
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     environment: npm
@@ -1596,6 +1613,7 @@ jobs:
       - verify
       - finalize-assets
       - check-previous-rstack
+      - promote-images
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     environment: ${{ matrix.environment }}
