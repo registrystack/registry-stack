@@ -30,7 +30,7 @@ use crate::rhai_runtime::{
 };
 use crate::values::Decimal;
 use registry_evidence_verifier::contracts::evidence_contract_accepts;
-use registry_platform_calendar::Zone;
+use registry_platform_calendar::{UnknownZone, Zone};
 
 const MAXIMUM_PUBLIC_STRING_BYTES: usize = 1_024;
 const MAXIMUM_BUCKET_CODE_BYTES: usize = 128;
@@ -608,7 +608,7 @@ impl OfflineKernel {
             .as_deref()
             .unwrap_or("UTC")
             .parse::<Zone>()
-            .map_err(|_| KernelError::Bundle)?;
+            .map_err(|UnknownZone| KernelError::Bundle)?;
         let local = observed_at.with_timezone(&timezone);
         let parameters = serde_json::to_value(&requirement.derivation.parameters)
             .map_err(|_| KernelError::Bundle)?;
