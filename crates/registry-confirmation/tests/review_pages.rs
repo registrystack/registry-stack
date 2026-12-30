@@ -121,7 +121,7 @@ async fn t6_foreign_or_absolute_return_path_is_refused() {
         assert_eq!(page.status, StatusCode::BAD_REQUEST, "{value}");
         assert_eq!(page.error_code(), Some("return-path-refused"), "{value}");
         assert!(page.header("location").is_none());
-        assert!(page.set_cookie("breg-review-signin").is_none());
+        assert!(page.set_cookie("confirmation-signin").is_none());
     }
     let missing = harness.get("/signin", None).await;
     assert_eq!(missing.status, StatusCode::BAD_REQUEST);
@@ -763,18 +763,18 @@ async fn every_response_carries_the_exact_security_headers() {
 async fn development_cookies_are_http_only_and_same_site() {
     let harness = Harness::start().await;
     let start = harness.get(&sign_in_location(), None).await;
-    let sign_in = start.set_cookie("breg-review-signin").unwrap();
+    let sign_in = start.set_cookie("confirmation-signin").unwrap();
     assert_attributes(&sign_in, "Lax");
     assert!(sign_in.contains("Max-Age=600"));
 
     let callback = harness.sign_in_page(CITIZEN_A).await;
-    let session = callback.set_cookie("breg-review-session").unwrap();
+    let session = callback.set_cookie("confirmation-session").unwrap();
     assert_attributes(&session, "Strict");
-    let cleared = callback.set_cookie("breg-review-signin").unwrap();
+    let cleared = callback.set_cookie("confirmation-signin").unwrap();
     assert!(cleared.contains("Max-Age=0"));
     assert_eq!(
         cookie_pair(&session).len(),
-        "breg-review-session=".len() + 43
+        "confirmation-session=".len() + 43
     );
 }
 
@@ -909,7 +909,7 @@ async fn an_access_token_expired_during_redemption_is_audited_as_refused() {
     assert_eq!(response_outcomes(&journal, "sign-in"), ["refused"]);
     assert_eq!(response.status, StatusCode::BAD_REQUEST);
     assert_eq!(response.error_code(), Some("sign-in-refused"));
-    assert!(response.set_cookie("breg-review-session").is_none());
+    assert!(response.set_cookie("confirmation-session").is_none());
 }
 
 #[tokio::test]
@@ -947,7 +947,7 @@ async fn sign_out_requires_csrf_and_ends_the_session() {
         .await;
     assert_eq!(signed_out.status, StatusCode::OK);
     assert!(signed_out.body.contains("data-outcome=\"signed-out\""));
-    let cleared = signed_out.set_cookie("breg-review-session").unwrap();
+    let cleared = signed_out.set_cookie("confirmation-session").unwrap();
     assert!(cleared.contains("Max-Age=0"));
     let after = harness.get(&review_path(), Some(&cookie)).await;
     assert_eq!(after.status, StatusCode::SEE_OTHER);
@@ -981,7 +981,7 @@ async fn a_sign_out_request_audit_refusal_preserves_the_session() {
         .await;
     assert_eq!(refused.status, StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(refused.error_code(), Some("audit-unavailable"));
-    assert!(refused.set_cookie("breg-review-session").is_none());
+    assert!(refused.set_cookie("confirmation-session").is_none());
 
     std::fs::set_permissions(audit_path, original).unwrap();
     // The failed writer stays failed. A retained session reaches the audit
@@ -1048,7 +1048,7 @@ async fn a_submit_the_registry_signs_out_links_to_sign_in_and_ends_the_session()
         )
         .await;
     assert_links_to_sign_in(&submit);
-    let cleared = submit.set_cookie("breg-review-session").unwrap();
+    let cleared = submit.set_cookie("confirmation-session").unwrap();
     assert!(cleared.contains("Max-Age=0"), "{cleared}");
     assert_eq!(harness.environment.registry.submits(), 0);
 
@@ -1077,7 +1077,7 @@ async fn a_callback_with_a_wrong_state_or_no_sign_in_cookie_is_refused() {
     let harness = Harness::start().await;
     for tamper in [true, false] {
         let start = harness.get(&sign_in_location(), None).await;
-        let sign_in_cookie = cookie_pair(&start.set_cookie("breg-review-signin").unwrap());
+        let sign_in_cookie = cookie_pair(&start.set_cookie("confirmation-signin").unwrap());
         let authorize = format!("{}&login_hint={CITIZEN_A}", start.location());
         let redirected = harness.http.get(authorize).send().await.unwrap();
         let mut callback = redirected
@@ -1100,7 +1100,7 @@ async fn a_callback_with_a_wrong_state_or_no_sign_in_cookie_is_refused() {
         let page = support::page(request.send().await.unwrap()).await;
         assert_eq!(page.status, StatusCode::BAD_REQUEST, "{tamper}");
         assert_eq!(page.error_code(), Some("sign-in-refused"));
-        assert!(page.set_cookie("breg-review-session").is_none());
+        assert!(page.set_cookie("confirmation-session").is_none());
     }
     let journal = harness.environment.audit_text();
     assert!(
@@ -1116,7 +1116,7 @@ async fn a_callback_with_a_wrong_state_or_no_sign_in_cookie_is_refused() {
 async fn a_valid_provider_error_callback_is_audited_as_refused() {
     let harness = Harness::start().await;
     let start = harness.get(&sign_in_location(), None).await;
-    let sign_in_cookie = cookie_pair(&start.set_cookie("breg-review-signin").unwrap());
+    let sign_in_cookie = cookie_pair(&start.set_cookie("confirmation-signin").unwrap());
     let redirected = harness
         .http
         .get(format!("{}&login_hint={CITIZEN_A}", start.location()))
@@ -1137,7 +1137,7 @@ async fn a_valid_provider_error_callback_is_audited_as_refused() {
     let refused = harness.get(&path, Some(&sign_in_cookie)).await;
     assert_eq!(refused.status, StatusCode::BAD_REQUEST, "{}", refused.body);
     assert_eq!(refused.error_code(), Some("sign-in-refused"));
-    assert!(refused.set_cookie("breg-review-session").is_none());
+    assert!(refused.set_cookie("confirmation-session").is_none());
 
     let journal = harness.environment.audit_text();
     let entries: Vec<serde_json::Value> = journal
@@ -1157,7 +1157,7 @@ async fn a_valid_provider_error_callback_is_audited_as_refused() {
 async fn a_sign_in_cookie_is_single_use() {
     let harness = Harness::start().await;
     let start = harness.get(&sign_in_location(), None).await;
-    let sign_in_cookie = cookie_pair(&start.set_cookie("breg-review-signin").unwrap());
+    let sign_in_cookie = cookie_pair(&start.set_cookie("confirmation-signin").unwrap());
     let authorize = format!("{}&login_hint={CITIZEN_A}", start.location());
     let redirected = harness.http.get(authorize).send().await.unwrap();
     let callback = redirected
@@ -1313,7 +1313,7 @@ async fn the_audit_journal_names_pseudonyms_actions_and_outcomes() {
     assert!(!journal.contains(CITIZEN_A));
     assert!(!journal.contains(support::CLIENT_ID));
     assert!(!journal.contains(&csrf));
-    assert!(!journal.contains(&cookie_pair(&cookie)[("breg-review-session=".len())..]));
+    assert!(!journal.contains(&cookie_pair(&cookie)[("confirmation-session=".len())..]));
 }
 
 /// A page whose unauthenticated routes admit `global_burst` requests and whose
@@ -1365,7 +1365,7 @@ async fn the_global_cap_still_limits_sign_in_starts() {
     assert_eq!(refused.status, StatusCode::TOO_MANY_REQUESTS);
     assert_eq!(refused.error_code(), Some("rate-limited"));
     assert!(refused.header("retry-after").is_some());
-    assert!(refused.set_cookie("breg-review-signin").is_none());
+    assert!(refused.set_cookie("confirmation-signin").is_none());
 
     // A signed-in person draws on their own limit, not the global one.
     let page = harness.get(&review_path(), Some(&a)).await;
@@ -1383,7 +1383,7 @@ async fn a_throttled_callback_ends_the_sign_in_whose_cookie_it_clears() {
     .await;
     let start = harness.get(&sign_in_location(), None).await;
     assert_eq!(start.status, StatusCode::SEE_OTHER, "{}", start.body);
-    let sign_in_cookie = cookie_pair(&start.set_cookie("breg-review-signin").unwrap());
+    let sign_in_cookie = cookie_pair(&start.set_cookie("confirmation-signin").unwrap());
     let redirected = harness
         .http
         .get(format!("{}&login_hint={CITIZEN_A}", start.location()))
@@ -1414,7 +1414,7 @@ async fn a_throttled_callback_ends_the_sign_in_whose_cookie_it_clears() {
     assert_eq!(throttled.status, StatusCode::TOO_MANY_REQUESTS);
     assert_eq!(throttled.error_code(), Some("rate-limited"));
     let retry_after: u64 = throttled.header("retry-after").unwrap().parse().unwrap();
-    let cleared = throttled.set_cookie("breg-review-signin").unwrap();
+    let cleared = throttled.set_cookie("confirmation-signin").unwrap();
     assert!(cleared.contains("Max-Age=0"), "{cleared}");
 
     // The browser no longer holds the cookie, so the pending sign-in behind
@@ -1424,7 +1424,7 @@ async fn a_throttled_callback_ends_the_sign_in_whose_cookie_it_clears() {
     let retried = send_callback().await;
     assert_eq!(retried.status, StatusCode::BAD_REQUEST, "{}", retried.body);
     assert_eq!(retried.error_code(), Some("sign-in-refused"));
-    assert!(retried.set_cookie("breg-review-session").is_none());
+    assert!(retried.set_cookie("confirmation-session").is_none());
 }
 
 /// A page whose session store holds at most `maximum_sessions` sessions.
@@ -1453,7 +1453,7 @@ async fn a_sign_in_when_sessions_are_full_records_no_succeeded_sign_in() {
         second.body
     );
     assert_eq!(second.error_code(), Some("sessions-exhausted"));
-    assert!(second.set_cookie("breg-review-session").is_none());
+    assert!(second.set_cookie("confirmation-session").is_none());
 
     let journal = harness.environment.audit_text();
     let succeeded_sign_ins = journal
@@ -1488,13 +1488,13 @@ async fn one_citizen_signing_in_again_and_again_holds_a_bounded_share_of_session
             "attempt {attempt}: {}",
             page.body
         );
-        assert!(page.set_cookie("breg-review-session").is_some());
+        assert!(page.set_cookie("confirmation-session").is_some());
     }
 
     // The one slot beyond that share is still free for another citizen.
     let other = harness.sign_in_page(CITIZEN_B).await;
     assert_eq!(other.status, StatusCode::OK, "{}", other.body);
-    assert!(other.set_cookie("breg-review-session").is_some());
+    assert!(other.set_cookie("confirmation-session").is_some());
 
     // The first citizen holds exactly their share: with the store now
     // full, a third citizen is refused.
@@ -1551,7 +1551,7 @@ async fn an_audit_failure_during_sign_in_leaves_no_session_behind() {
         first.body
     );
     assert_eq!(first.error_code(), Some("audit-unavailable"));
-    assert!(first.set_cookie("breg-review-session").is_none());
+    assert!(first.set_cookie("confirmation-session").is_none());
 
     // After a durable write fails, the audit sink keeps refusing writes.
     // The second sign-in fails at Journal::begin before it checks session
@@ -1595,7 +1595,7 @@ async fn build_custom_issuer_page(
     issuer: &str,
     posture: registry_platform_config::Posture,
     external_listener: bool,
-) -> Result<CustomIssuerPage, registry_breg_review::RuntimeError> {
+) -> Result<CustomIssuerPage, registry_confirmation::RuntimeError> {
     build_custom_issuer_page_with(
         issuer,
         posture,
@@ -1608,7 +1608,7 @@ async fn build_custom_issuer_page(
 
 /// The loaded configuration the review page is built from.
 type LoadedReview =
-    registry_platform_config::LoadedRuntimeConfig<registry_breg_review::RuntimeConfig>;
+    registry_platform_config::LoadedRuntimeConfig<registry_confirmation::RuntimeConfig>;
 
 /// [`build_custom_issuer_page`], with `edit_document` applied to the runtime
 /// document before it loads and `hand_off` applied to what the loader returns
@@ -1619,7 +1619,7 @@ async fn build_custom_issuer_page_with(
     external_listener: bool,
     edit_document: impl FnOnce(String) -> String,
     hand_off: impl FnOnce(&mut LoadedReview),
-) -> Result<CustomIssuerPage, registry_breg_review::RuntimeError> {
+) -> Result<CustomIssuerPage, registry_confirmation::RuntimeError> {
     use std::os::unix::fs::PermissionsExt;
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -1652,8 +1652,8 @@ async fn build_custom_issuer_page_with(
     let audit_path = audit_directory.join("audit.jsonl");
     let config_path = root.join("runtime.yaml");
     let document = format!(
-        "apiVersion: id.registrystack.org/formats/breg/review-runtime/v1alpha1\n\
-         kind: BRegReviewRuntimeConfig\n\
+        "apiVersion: id.registrystack.org/formats/confirmation/runtime/v1alpha1\n\
+         kind: ConfirmationRuntimeConfig\n\
          listener:\n  bind: \"{address}\"\n  tlsTermination: loopback-plaintext\n\
          publicOrigin: {public_origin}\n\
          secretProviders:\n  file:\n    root: {secrets}\n\
@@ -1680,7 +1680,7 @@ async fn build_custom_issuer_page_with(
     std::fs::write(&config_path, edit_document(document)).unwrap();
     std::fs::set_permissions(&config_path, std::fs::Permissions::from_mode(0o600)).unwrap();
 
-    let mut loaded = registry_breg_review::RuntimeConfig::load_with_posture(
+    let mut loaded = registry_confirmation::RuntimeConfig::load_with_posture(
         &config_path,
         registry_platform_config::DeclaredPosture {
             posture,
@@ -1689,9 +1689,9 @@ async fn build_custom_issuer_page_with(
     )
     .expect("runtime document loads");
     hand_off(&mut loaded);
-    let router = registry_breg_review::router_with_posture(loaded).await?;
+    let router = registry_confirmation::router_with_posture(loaded).await?;
     tokio::spawn(async move {
-        registry_breg_review::serve_until(listener, router, std::future::pending())
+        registry_confirmation::serve_until(listener, router, std::future::pending())
             .await
             .expect("review page serves");
     });
@@ -1798,8 +1798,8 @@ async fn client_facing_scheme_controls_cookies_and_hsts() {
     ))
     .await;
     for (posture, external, cookie_name) in [
-        (Posture::Production, false, "__Host-breg-review-signin"),
-        (Posture::Development, true, "breg-review-signin"),
+        (Posture::Production, false, "__Host-confirmation-signin"),
+        (Posture::Development, true, "confirmation-signin"),
     ] {
         let page = build_custom_issuer_page(&provider.issuer, posture, external)
             .await
@@ -1859,13 +1859,13 @@ async fn production_refuses_development_marked_id_token_and_development_accepts_
         (
             Posture::Production,
             StatusCode::BAD_REQUEST,
-            "__Host-breg-review-session=",
+            "__Host-confirmation-session=",
             "refused",
         ),
         (
             Posture::Development,
             StatusCode::OK,
-            "breg-review-session=",
+            "confirmation-session=",
             "ok",
         ),
     ] {
@@ -1955,7 +1955,7 @@ async fn a_sign_in_request_audit_refusal_prevents_provider_io() {
             .unwrap(),
     )
     .await;
-    let sign_in_cookie = cookie_pair(&start.set_cookie("breg-review-signin").unwrap());
+    let sign_in_cookie = cookie_pair(&start.set_cookie("confirmation-signin").unwrap());
     let redirected = page
         .http
         .get(format!("{}&login_hint={CITIZEN_A}", start.location()))
@@ -1981,7 +1981,7 @@ async fn a_sign_in_request_audit_refusal_prevents_provider_io() {
 
     assert_eq!(refused.status, StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(refused.error_code(), Some("audit-unavailable"));
-    assert!(refused.set_cookie("breg-review-session").is_none());
+    assert!(refused.set_cookie("confirmation-session").is_none());
     assert_eq!(provider.token_calls(), 0);
     std::fs::set_permissions(&page.audit_path, original).unwrap();
 }
@@ -2000,7 +2000,7 @@ async fn a_narrowed_token_response_is_refused_with_no_session_created() {
         response.body
     );
     assert_eq!(response.error_code(), Some("sign-in-refused"));
-    assert!(response.set_cookie("breg-review-session").is_none());
+    assert!(response.set_cookie("confirmation-session").is_none());
     assert_eq!(provider.token_calls(), 1);
 }
 
@@ -2139,7 +2139,7 @@ async fn a_sign_out_whose_result_cannot_be_audited_still_signs_out() {
         .await;
     assert_eq!(signed_out.status, StatusCode::OK, "{}", signed_out.body);
     assert!(signed_out.body.contains("data-outcome=\"signed-out\""));
-    let cleared = signed_out.set_cookie("breg-review-session").unwrap();
+    let cleared = signed_out.set_cookie("confirmation-session").unwrap();
     assert!(cleared.contains("Max-Age=0"), "{cleared}");
 
     let after = harness.get(&review_path(), Some(&cookie)).await;
@@ -2258,7 +2258,7 @@ async fn inbound_traceparent_is_recorded_per_request_across_audited_actions_and_
     .await;
     assert_eq!(callback.status, StatusCode::OK);
     assert_no_trace_response_headers(&callback);
-    let cookie = cookie_pair(&callback.set_cookie("breg-review-session").unwrap());
+    let cookie = cookie_pair(&callback.set_cookie("confirmation-session").unwrap());
 
     // Valid, malformed, and absent traceparent on reads in the same session.
     let read_valid = harness
@@ -2413,7 +2413,7 @@ async fn inbound_traceparent_is_recorded_on_refused_and_unfinished_pairs_without
 
     // 1. Audited refused sign-in callback (provider error on a valid pending flow).
     let start = harness.get(&sign_in_location(), None).await;
-    let sign_in_cookie = cookie_pair(&start.set_cookie("breg-review-signin").unwrap());
+    let sign_in_cookie = cookie_pair(&start.set_cookie("confirmation-signin").unwrap());
     let redirected = harness
         .http
         .get(format!("{}&login_hint={CITIZEN_A}", start.location()))

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! `breg-review check`: the offline check of the runtime file (CFG-CHECK-1).
+//! `confirmation check`: the offline check of the runtime file (CFG-CHECK-1).
 //! It reads the file as `serve` does and reports its findings in the shared
 //! diagnostic shape, with no secret material, network call, audit file, or
 //! listener. A secret the file names is resolved, and the audit directory
@@ -16,9 +16,9 @@ use crate::config::RuntimeCheck;
 
 /// The `apiVersion` of the report `check --format json` writes.
 pub const CTL_REPORT_API_VERSION: &str =
-    "id.registrystack.org/formats/breg/review-ctl-report/v1alpha1";
+    "id.registrystack.org/formats/confirmation/ctl-report/v1alpha1";
 /// The `kind` of the report `check --format json` writes.
-pub const CTL_REPORT_KIND: &str = "BRegReviewCtlReport";
+pub const CTL_REPORT_KIND: &str = "ConfirmationCtlReport";
 
 /// Something was refused, or a warning was reported under `--deny-warnings`.
 const DOMAIN_REFUSAL_EXIT: u8 = 1;
@@ -35,7 +35,7 @@ pub enum OutputFormat {
     Json,
 }
 
-/// What one `breg-review check` run reads and how it reports.
+/// What one `confirmation check` run reads and how it reports.
 #[derive(Debug)]
 pub struct CheckRequest<'a> {
     /// The runtime file, as given on the command line.
@@ -66,7 +66,7 @@ struct CtlReport {
     posture: serde_json::Value,
 }
 
-/// Run `breg-review check` and report every finding (CFG-DIAG-4): exit 0 when
+/// Run `confirmation check` and report every finding (CFG-DIAG-4): exit 0 when
 /// nothing was refused, 1 when something was or a warning was reported under
 /// `--deny-warnings`, and 3 when the file could not be read.
 pub fn run(request: &CheckRequest<'_>, stdout: &mut dyn Write, stderr: &mut dyn Write) -> u8 {
@@ -134,9 +134,9 @@ pub fn run(request: &CheckRequest<'_>, stdout: &mut dyn Write, stderr: &mut dyn 
         }
         OutputFormat::Human => {
             let sentence = if exit == OPERATIONAL_FAILURE_EXIT {
-                "breg-review check could not read all of its input."
+                "confirmation check could not read all of its input."
             } else {
-                "breg-review check refused the input."
+                "confirmation check refused the input."
             };
             if write_explicit_settings(stderr, &explicit_settings)
                 .and_then(|()| write!(stderr, "{sentence}\n{}", report.render_human()))
@@ -170,7 +170,7 @@ fn check_runtime_file(
     let given = path.display().to_string();
     let Some(absolute) = absolute_lexical(path) else {
         let mut diagnostic = Diagnostic::error(
-            "breg.review-check.runtime-unreadable",
+            "confirmation.check.runtime-unreadable",
             "",
             "the runtime file path could not be made absolute",
             "Name the runtime file by an absolute path, then run the check again.",

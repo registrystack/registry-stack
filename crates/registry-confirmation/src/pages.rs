@@ -175,7 +175,7 @@ fn render(
                 tracing::error!("the operating system random source failed");
                 return Err(app.problem(Problem::Internal));
             };
-            let key = format!("breg-review-{key}");
+            let key = format!("confirmation-{key}");
             let idempotency = BRegIdempotencyKey::parse(key.clone())
                 .map_err(|_| app.problem(Problem::Internal))?;
             let attempt = caller

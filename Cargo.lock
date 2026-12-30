@@ -6167,44 +6167,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "registry-breg-review"
-version = "0.63.0"
-dependencies = [
- "axum",
- "base64 0.23.1",
- "clap",
- "jsonschema",
- "jsonwebtoken",
- "minijinja",
- "registry-breg-client",
- "registry-cli-report",
- "registry-platform-audit",
- "registry-platform-buildinfo",
- "registry-platform-canonical-json",
- "registry-platform-config",
- "registry-platform-crypto",
- "registry-platform-httpsec",
- "registry-platform-httputil",
- "registry-platform-oidc",
- "registry-platform-ratelimit",
- "registry-platform-testing",
- "registry-platform-yaml",
- "reqwest 0.12.28",
- "schemars",
- "serde",
- "serde_json",
- "sha2 0.11.3",
- "tempfile",
- "thiserror 2.0.24",
- "tokio",
- "tracing",
- "tracing-subscriber",
- "url",
- "uuid",
- "zeroize",
-]
-
-[[package]]
 name = "registry-bregctl"
 version = "0.63.0"
 dependencies = [
@@ -6496,11 +6458,11 @@ dependencies = [
  "registry-booking",
  "registry-bookingctl",
  "registry-breg",
- "registry-breg-review",
  "registry-bregctl",
  "registry-casework",
  "registry-caseworkctl",
  "registry-cli-reference",
+ "registry-confirmation",
  "registry-discovery",
  "registry-discoveryctl",
  "registry-document-generation",
@@ -6568,6 +6530,44 @@ dependencies = [
  "tokio",
  "tracing",
  "tracing-subscriber",
+]
+
+[[package]]
+name = "registry-confirmation"
+version = "0.63.0"
+dependencies = [
+ "axum",
+ "base64 0.23.1",
+ "clap",
+ "jsonschema",
+ "jsonwebtoken",
+ "minijinja",
+ "registry-breg-client",
+ "registry-cli-report",
+ "registry-platform-audit",
+ "registry-platform-buildinfo",
+ "registry-platform-canonical-json",
+ "registry-platform-config",
+ "registry-platform-crypto",
+ "registry-platform-httpsec",
+ "registry-platform-httputil",
+ "registry-platform-oidc",
+ "registry-platform-ratelimit",
+ "registry-platform-testing",
+ "registry-platform-yaml",
+ "reqwest 0.12.28",
+ "schemars",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "tempfile",
+ "thiserror 2.0.24",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+ "url",
+ "uuid",
+ "zeroize",
 ]
 
 [[package]]
@@ -7464,8 +7464,8 @@ dependencies = [
  "jsonwebtoken",
  "registry-breg-client",
  "registry-breg-mcp",
- "registry-breg-review",
  "registry-casework-client",
+ "registry-confirmation",
  "registry-mcp-edge",
  "registry-platform-audit",
  "registry-platform-buildinfo",

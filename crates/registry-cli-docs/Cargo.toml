@@ -25,7 +25,7 @@ registry-evidence-oid4vp.workspace = true
 registry-evidencectl.workspace = true
 registry-document-generation.workspace = true
 registry-breg = { workspace = true, features = ["runtime"] }
-registry-breg-review.workspace = true
+registry-confirmation.workspace = true
 registry-bregctl.workspace = true
 registry-caseworkctl.workspace = true
 registry-casework.workspace = true

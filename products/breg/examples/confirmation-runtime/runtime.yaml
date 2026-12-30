@@ -1,7 +1,7 @@
-# A breg-review runtime file for the address-correction citizen service. Check
-# it offline with `breg-review --runtime-config runtime.yaml check`.
-apiVersion: id.registrystack.org/formats/breg/review-runtime/v1alpha1
-kind: BRegReviewRuntimeConfig
+# A confirmation runtime file for the address-correction citizen service. Check
+# it offline with `confirmation --runtime-config runtime.yaml check`.
+apiVersion: id.registrystack.org/formats/confirmation/runtime/v1alpha1
+kind: ConfirmationRuntimeConfig
 logLevel: info
 listener:
   bind: 127.0.0.1:8115
@@ -9,7 +9,7 @@ listener:
 publicOrigin: https://review.example.test
 secretProviders:
   file:
-    root: /run/secrets/breg-review
+    root: /run/secrets/confirmation
 signIn:
   issuer: https://login.example.test
   clientId: citizen-review-page
@@ -24,7 +24,7 @@ registry:
 audit:
   hashKeyRef: secret:file/audit-key
   destination: file
-  path: /var/lib/breg-review/audit/audit.jsonl
+  path: /var/lib/confirmation/audit/audit.jsonl
   retentionDays: 90
 rateLimits:
   perCitizen:

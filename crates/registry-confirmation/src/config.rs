@@ -37,9 +37,9 @@ use serde::{de, Deserialize, Deserializer};
 use crate::session::MAXIMUM_SESSIONS_PER_CITIZEN;
 
 /// apiVersion of the review page runtime configuration document.
-pub const RUNTIME_API_VERSION: &str = "id.registrystack.org/formats/breg/review-runtime/v1alpha1";
+pub const RUNTIME_API_VERSION: &str = "id.registrystack.org/formats/confirmation/runtime/v1alpha1";
 /// Kind of the review page runtime configuration document.
-pub const RUNTIME_KIND: &str = "BRegReviewRuntimeConfig";
+pub const RUNTIME_KIND: &str = "ConfirmationRuntimeConfig";
 
 /// The operational log level. The vocabulary is closed so configuration
 /// cannot turn on debug output or dependency logging.
@@ -99,12 +99,12 @@ const RUNTIME_ENVELOPE: RuntimeEnvelope = RuntimeEnvelope {
     kind: RUNTIME_KIND,
 };
 
-/// The apiVersion a runtime file carried before its members took their
-/// shared names, refused with the renames it needs.
+/// The apiVersion of a runtime file written for `breg-review`, the program this
+/// one was before it took its own name.
 const RETIRED_RUNTIME_API_VERSIONS: &[RetiredApiVersion<'static>] = &[RetiredApiVersion {
-    api_version: "registry.registrystack.org/breg-review-runtime/v1alpha1",
-    replacement: "Write apiVersion id.registrystack.org/formats/breg/review-runtime/v1alpha1, \
-                  then rename limits to rateLimits and audit.retainDays to audit.retentionDays.",
+    api_version: "id.registrystack.org/formats/breg/review-runtime/v1alpha1",
+    replacement: "Write apiVersion id.registrystack.org/formats/confirmation/runtime/v1alpha1 and \
+                  kind ConfirmationRuntimeConfig. The other members keep their names.",
 }];
 
 /// Keys an earlier runtime file carried, each refused with its replacement.
@@ -127,7 +127,7 @@ const REMOVED_KEYS: &[RemovedKey] = &[
 pub struct RuntimeConfig {
     pub api_version: String,
     pub kind: String,
-    /// Operational log level when `BREG_REVIEW_LOG` is not set. Defaults to
+    /// Operational log level when `CONFIRMATION_LOG` is not set. Defaults to
     /// `info`; accepted values are `error`, `warn`, and `info`.
     #[serde(default = "default_log_level")]
     #[cfg_attr(feature = "schema", schemars(default))]
@@ -137,7 +137,7 @@ pub struct RuntimeConfig {
     /// URL with no path, query, or fragment. Plain HTTP requires declared
     /// development posture. The sign-in redirect
     /// URI is this origin with `/signin/callback`.
-    #[cfg_attr(feature = "schema", schemars(extend("x-registry-development-only" = ["breg.posture.review-http-public-origin"])))]
+    #[cfg_attr(feature = "schema", schemars(extend("x-registry-development-only" = ["confirmation.posture.http-public-origin"])))]
     #[cfg_attr(feature = "schema", schemars(with = "Url"))]
     public_origin: registry_platform_config::Gated<PublicOrigin>,
     pub secret_providers: SecretProvidersConfig,
@@ -607,7 +607,7 @@ impl RuntimeConfig {
 }
 
 const HTTP_PUBLIC_ORIGIN: DevelopmentSetting = DevelopmentSetting {
-    code: "breg.posture.review-http-public-origin",
+    code: "confirmation.posture.http-public-origin",
     key: "publicOrigin",
     summary: "The review page's public origin is plain http",
     production: "Use an https public origin.",
@@ -625,7 +625,7 @@ impl registry_platform_config::DevelopmentClass for PublicOrigin {
     }
 }
 
-/// Check the runtime file at the absolute `path` as `breg-review serve`
+/// Check the runtime file at the absolute `path` as `confirmation serve`
 /// reads it, with no secret material, network, or listener (CFG-CHECK-1).
 ///
 /// With `substitute` set, `${NAME}` expressions are filled from the process
@@ -750,7 +750,7 @@ fn findings(
     let mut findings = Vec::new();
     if !config.listener.is_valid() {
         findings.push(Finding::new(
-            "breg.review-runtime.public-bind",
+            "confirmation.runtime.public-bind",
             "/listener/bind",
             "listener.bind is not a loopback or private address its tlsTermination and \
              networkExposure allow",
@@ -776,7 +776,7 @@ fn findings(
     for (index, scope) in config.sign_in.scopes.iter().enumerate() {
         if scope.as_str() == "openid" {
             findings.push(Finding::new(
-                "breg.review-runtime.openid-scope",
+                "confirmation.runtime.openid-scope",
                 &format!("/signIn/scopes/{index}"),
                 "signIn.scopes names openid, which the page requests on every sign-in",
                 "Remove openid from signIn.scopes and keep the scopes the registry access \
@@ -805,7 +805,7 @@ fn findings(
         .div_ceil(60);
     if u64::from(config.session.maximum_pending_sign_ins.get()) < admitted {
         findings.push(Finding::new(
-            "breg.review-runtime.pending-sign-ins-fillable",
+            "confirmation.runtime.pending-sign-ins-fillable",
             "/session/maximumPendingSignIns",
             "session.maximumPendingSignIns cannot hold every sign-in rateLimits.globalSignIn \
              admits within session.signInLifetimeSeconds",
@@ -843,14 +843,14 @@ fn endpoint_findings(
         };
         if !secure {
             findings.push(Finding::new(
-                "breg.review-runtime.plain-http-endpoint",
+                "confirmation.runtime.plain-http-endpoint",
                 pointer,
                 "the endpoint uses plain http, which is accepted only on a loopback host",
                 "Write an https URL or a plain http loopback URL.",
             ));
         } else if url.query().is_some() || url.fragment().is_some() {
             findings.push(Finding::new(
-                "breg.review-runtime.endpoint-query-or-fragment",
+                "confirmation.runtime.endpoint-query-or-fragment",
                 pointer,
                 "the endpoint carries a query or a fragment",
                 "Remove the query and the fragment from the URL.",
@@ -860,7 +860,7 @@ fn endpoint_findings(
     // The page serves its routes and its callback at the root of its origin.
     if public_origin.is_some_and(|url| url.path() != "/") {
         findings.push(Finding::new(
-            "breg.review-runtime.public-origin-not-origin",
+            "confirmation.runtime.public-origin-not-origin",
             "/publicOrigin",
             "publicOrigin has a path, but the page serves its routes and its sign-in callback at \
              the root of its origin",
@@ -906,25 +906,25 @@ fn pointer_of(dotted: &str) -> String {
 fn block_finding(error: &ConfigBlockError) -> Finding {
     let (code, action) = match error.kind() {
         ConfigBlockErrorKind::RelativePath => (
-            "breg.review-runtime.relative-path",
+            "confirmation.runtime.relative-path",
             "Write the path as an absolute path with no `.` or `..` segment.",
         ),
         ConfigBlockErrorKind::NoSecretProvider => (
-            "breg.review-runtime.no-secret-provider",
+            "confirmation.runtime.no-secret-provider",
             "Declare secretProviders.file with an absolute root, \
              secretProviders.environment: {}, or both.",
         ),
         ConfigBlockErrorKind::InvalidSecretReference => (
-            "breg.review-runtime.invalid-secret-reference",
+            "confirmation.runtime.invalid-secret-reference",
             "Write the reference as secret:file/<name> or secret:env/<NAME>.",
         ),
         ConfigBlockErrorKind::SecretProviderDisabled => (
-            "breg.review-runtime.undeclared-secret-provider",
+            "confirmation.runtime.undeclared-secret-provider",
             "Declare the provider the message names under secretProviders, or reference a \
              declared one.",
         ),
         _ => (
-            "breg.review-runtime.invalid-block",
+            "confirmation.runtime.invalid-block",
             "Correct the member as the message describes.",
         ),
     };
@@ -939,16 +939,18 @@ fn block_finding(error: &ConfigBlockError) -> Finding {
 /// The refusal of the audit block under this file's codes.
 fn audit_finding(error: &AuditDestinationError) -> Finding {
     let code = match error {
-        AuditDestinationError::MissingPath => "breg.review-runtime.missing-audit-path",
-        AuditDestinationError::FileOnlyField { .. } => "breg.review-runtime.file-only-audit-member",
+        AuditDestinationError::MissingPath => "confirmation.runtime.missing-audit-path",
+        AuditDestinationError::FileOnlyField { .. } => {
+            "confirmation.runtime.file-only-audit-member"
+        }
         AuditDestinationError::RelativePath
         | AuditDestinationError::InvalidPathComponent
         | AuditDestinationError::NoFileName
         | AuditDestinationError::FileNameTooLong { .. }
         | AuditDestinationError::PathNamesReservedCompanion { .. } => {
-            "breg.review-runtime.invalid-audit-path"
+            "confirmation.runtime.invalid-audit-path"
         }
-        _ => "breg.review-runtime.invalid-audit",
+        _ => "confirmation.runtime.invalid-audit",
     };
     Finding {
         code,
@@ -1013,8 +1015,8 @@ pub(crate) mod tests {
     use super::*;
 
     pub(crate) fn document() -> String {
-        r#"apiVersion: id.registrystack.org/formats/breg/review-runtime/v1alpha1
-kind: BRegReviewRuntimeConfig
+        r#"apiVersion: id.registrystack.org/formats/confirmation/runtime/v1alpha1
+kind: ConfirmationRuntimeConfig
 listener:
   bind: 10.0.0.5:8115
   tlsTermination: operator-controlled-upstream
@@ -1035,8 +1037,8 @@ registry:
   targetInput: address
   accessProfile: citizen-review
 audit:
-  hashKeyRef: secret:env/BREG_REVIEW_AUDIT_KEY
-  path: /var/lib/breg-review/audit.jsonl
+  hashKeyRef: secret:env/CONFIRMATION_AUDIT_KEY
+  path: /var/lib/confirmation/audit.jsonl
   retentionDays: 90
 "#
         .to_owned()
@@ -1131,8 +1133,8 @@ audit:
     fn log_level_accepts_only_the_closed_vocabulary() {
         for accepted in ["error", "warn", "info"] {
             let text = document().replacen(
-                "kind: BRegReviewRuntimeConfig\n",
-                &format!("kind: BRegReviewRuntimeConfig\nlogLevel: {accepted}\n"),
+                "kind: ConfirmationRuntimeConfig\n",
+                &format!("kind: ConfirmationRuntimeConfig\nlogLevel: {accepted}\n"),
                 1,
             );
             assert_eq!(
@@ -1147,8 +1149,8 @@ audit:
                 refused_value
             };
             let text = document().replacen(
-                "kind: BRegReviewRuntimeConfig\n",
-                &format!("kind: BRegReviewRuntimeConfig\nlogLevel: {yaml_value}\n"),
+                "kind: ConfirmationRuntimeConfig\n",
+                &format!("kind: ConfirmationRuntimeConfig\nlogLevel: {yaml_value}\n"),
                 1,
             );
             refused(&text, "config.unknown-variant", "/logLevel");
@@ -1158,7 +1160,7 @@ audit:
     #[test]
     fn the_committed_example_loads() {
         let (_directory, example) = written(include_str!(
-            "../../../products/breg/examples/review-runtime/runtime.yaml"
+            "../../../products/breg/examples/confirmation-runtime/runtime.yaml"
         ));
         let check = check_runtime(&example, false);
         assert!(check.diagnostics.is_empty(), "{:?}", check.diagnostics);
@@ -1176,19 +1178,29 @@ audit:
     }
 
     #[test]
-    fn the_retired_api_version_names_its_replacement() {
-        let text = document().replace(
-            "id.registrystack.org/formats/breg/review-runtime/v1alpha1",
-            "registry.registrystack.org/breg-review-runtime/v1alpha1",
-        );
-        let error = load(&text).expect_err("the retired apiVersion is refused");
+    fn a_runtime_file_of_the_earlier_program_names_its_replacement() {
+        let text = document()
+            .replace(
+                "id.registrystack.org/formats/confirmation/runtime/v1alpha1",
+                "id.registrystack.org/formats/breg/review-runtime/v1alpha1",
+            )
+            .replace(
+                "kind: ConfirmationRuntimeConfig",
+                "kind: BRegReviewRuntimeConfig",
+            );
+        let error = load(&text).expect_err("the earlier program's file is refused");
         let diagnostic = &error.diagnostics[0];
         assert_eq!(diagnostic.code, "config.retired-api-version");
-        assert!(
-            diagnostic.suggested_action.contains("rateLimits"),
-            "{}",
-            diagnostic.suggested_action
-        );
+        for named in [
+            "id.registrystack.org/formats/confirmation/runtime/v1alpha1",
+            "ConfirmationRuntimeConfig",
+        ] {
+            assert!(
+                diagnostic.suggested_action.contains(named),
+                "{}",
+                diagnostic.suggested_action
+            );
+        }
     }
 
     #[test]
@@ -1203,8 +1215,8 @@ audit:
             ),
             (
                 document().replace(
-                    "  path: /var/lib/breg-review/audit.jsonl\n",
-                    "  path: /var/lib/breg-review/audit.jsonl\n  retainDays: 30\n",
+                    "  path: /var/lib/confirmation/audit.jsonl\n",
+                    "  path: /var/lib/confirmation/audit.jsonl\n  retainDays: 30\n",
                 ),
                 "/audit/retainDays",
             ),
@@ -1228,8 +1240,8 @@ audit:
                 "  tlsTermination: operator-controlled-upstream\n  listenerTypo: x\n",
             )
             .replace(
-                "  hashKeyRef: secret:env/BREG_REVIEW_AUDIT_KEY\n",
-                "  hashKeyRef: secret:env/BREG_REVIEW_AUDIT_KEY\n  auditTypo: x\n",
+                "  hashKeyRef: secret:env/CONFIRMATION_AUDIT_KEY\n",
+                "  hashKeyRef: secret:env/CONFIRMATION_AUDIT_KEY\n  auditTypo: x\n",
             )
             .replace("  accessProfile:", "  bearerToken: x\n  accessProfile:");
         let found = findings_of(&text);
@@ -1299,7 +1311,7 @@ audit:
         };
         refused(
             &with(6119),
-            "breg.review-runtime.pending-sign-ins-fillable",
+            "confirmation.runtime.pending-sign-ins-fillable",
             "/session/maximumPendingSignIns",
         );
         let error = load(&with(6119)).expect_err("a store the cap can fill");
@@ -1316,7 +1328,7 @@ audit:
                 "/signIn/clientKeyRef",
             ),
             (
-                "hashKeyRef: secret:env/BREG_REVIEW_AUDIT_KEY",
+                "hashKeyRef: secret:env/CONFIRMATION_AUDIT_KEY",
                 "/audit/hashKeyRef",
             ),
         ] {
@@ -1358,7 +1370,7 @@ audit:
     fn an_undeclared_secret_provider_is_refused() {
         refused(
             &document().replace("  environment: {}\n", ""),
-            "breg.review-runtime.undeclared-secret-provider",
+            "confirmation.runtime.undeclared-secret-provider",
             "/audit/hashKeyRef",
         );
     }
@@ -1370,15 +1382,15 @@ audit:
         let text = document()
             .replace(
                 "publicOrigin: https://review.example",
-                "publicOrigin: ${BREG_REVIEW_TEST_UNSET_ORIGIN}",
+                "publicOrigin: ${CONFIRMATION_TEST_UNSET_ORIGIN}",
             )
             .replace(
                 "bind: 10.0.0.5:8115",
-                "bind: ${BREG_REVIEW_TEST_UNSET_BIND}",
+                "bind: ${CONFIRMATION_TEST_UNSET_BIND}",
             )
             .replace(
                 "scopes: [address-correction:self]",
-                "scopes: ['${BREG_REVIEW_TEST_UNSET_SCOPE}']",
+                "scopes: ['${CONFIRMATION_TEST_UNSET_SCOPE}']",
             );
         let (_directory, path) = written(&text);
         let check = check_runtime(&path, false);
@@ -1392,7 +1404,7 @@ audit:
     fn distinct_deferred_scopes_are_not_a_repeat() {
         let text = document().replace(
             "scopes: [address-correction:self]",
-            "scopes: ['${BREG_REVIEW_TEST_UNSET_FIRST}', '${BREG_REVIEW_TEST_UNSET_SECOND}']",
+            "scopes: ['${CONFIRMATION_TEST_UNSET_FIRST}', '${CONFIRMATION_TEST_UNSET_SECOND}']",
         );
         assert_ne!(text, document());
         let (_directory, path) = written(&text);
@@ -1474,7 +1486,7 @@ audit:
         })
         .await
         .unwrap_err();
-        assert_eq!(error.to_string(), "/publicOrigin [breg.posture.review-http-public-origin] The review page's public origin is plain http; it is accepted only when the process declares development. Use an https public origin. For a laptop or test run, start it with `rstack dev`, or declare development with REGISTRY_STACK_POSTURE=development or --posture development.");
+        assert_eq!(error.to_string(), "/publicOrigin [confirmation.posture.http-public-origin] The review page's public origin is plain http; it is accepted only when the process declares development. Use an https public origin. For a laptop or test run, start it with `rstack dev`, or declare development with REGISTRY_STACK_POSTURE=development or --posture development.");
     }
 
     /// Every gated member is recorded while the file decodes, at the pointer
@@ -1519,7 +1531,7 @@ audit:
         let found = findings_of(&source);
         assert!(found.contains(&("config.unknown-key".to_owned(), "/unknown".to_owned())));
         assert!(found.contains(&(
-            "breg.posture.review-http-public-origin".to_owned(),
+            "confirmation.posture.http-public-origin".to_owned(),
             "/publicOrigin".to_owned()
         )));
     }
@@ -1531,7 +1543,7 @@ audit:
                 "publicOrigin: https://review.example",
                 "publicOrigin: http://127.0.0.1:8115",
             ),
-            "breg.posture.review-http-public-origin",
+            "confirmation.posture.http-public-origin",
             "/publicOrigin",
         );
     }
@@ -1554,7 +1566,7 @@ audit:
             assert_eq!(report["developmentSettings"][0]["pointer"], "/publicOrigin");
             assert_eq!(
                 report["developmentSettings"][0]["code"],
-                "breg.posture.review-http-public-origin"
+                "confirmation.posture.http-public-origin"
             );
         }
     }
@@ -1635,7 +1647,7 @@ audit:
         ] {
             refused(
                 &document().replace(from, to),
-                "breg.review-runtime.plain-http-endpoint",
+                "confirmation.runtime.plain-http-endpoint",
                 path,
             );
         }
@@ -1644,7 +1656,7 @@ audit:
             .loopback_listener());
         refused(
             &development().replace("http://127.0.0.1:9000", "http://id.example"),
-            "breg.review-runtime.plain-http-endpoint",
+            "confirmation.runtime.plain-http-endpoint",
             "/signIn/issuer",
         );
         // Sign-in sends client credentials to the token endpoint, so the page
@@ -1660,7 +1672,7 @@ audit:
         )));
         refused(
             &development().replace("bind: 127.0.0.1:8115", "bind: 0.0.0.0:8115"),
-            "breg.review-runtime.public-bind",
+            "confirmation.runtime.public-bind",
             "/listener/bind",
         );
     }
@@ -1674,7 +1686,7 @@ audit:
         for host in ["localhost.", "app.localhost", "[::ffff:10.0.0.1]"] {
             refused(
                 &development().replace("http://127.0.0.1:9000", &format!("http://{host}:9000")),
-                "breg.review-runtime.plain-http-endpoint",
+                "confirmation.runtime.plain-http-endpoint",
                 "/signIn/issuer",
             );
         }
@@ -1698,17 +1710,17 @@ audit:
         assert_eq!(
             findings_of(&source),
             [
-                ("breg.review-runtime.plain-http-endpoint", "/signIn/issuer"),
+                ("confirmation.runtime.plain-http-endpoint", "/signIn/issuer"),
                 (
-                    "breg.review-runtime.endpoint-query-or-fragment",
+                    "confirmation.runtime.endpoint-query-or-fragment",
                     "/registry/baseUrl"
                 ),
                 (
-                    "breg.review-runtime.endpoint-query-or-fragment",
+                    "confirmation.runtime.endpoint-query-or-fragment",
                     "/publicOrigin"
                 ),
                 (
-                    "breg.review-runtime.public-origin-not-origin",
+                    "confirmation.runtime.public-origin-not-origin",
                     "/publicOrigin"
                 ),
             ]
@@ -1740,7 +1752,7 @@ audit:
         load(&development).expect("IPv6 loopback development");
         refused(
             &development.replace("bind: \"[::1]:8115\"", "bind: \"[::]:8115\""),
-            "breg.review-runtime.public-bind",
+            "confirmation.runtime.public-bind",
             "/listener/bind",
         );
     }
@@ -1756,11 +1768,11 @@ audit:
         for (origin, code) in [
             (
                 "https://review.example/path",
-                "breg.review-runtime.public-origin-not-origin",
+                "confirmation.runtime.public-origin-not-origin",
             ),
             (
                 "https://review.example/?q=1",
-                "breg.review-runtime.endpoint-query-or-fragment",
+                "confirmation.runtime.endpoint-query-or-fragment",
             ),
         ] {
             refused(
@@ -1856,7 +1868,7 @@ audit:
         );
         refused(
             &scopes("[a, openid]"),
-            "breg.review-runtime.openid-scope",
+            "confirmation.runtime.openid-scope",
             "/signIn/scopes/1",
         );
     }
@@ -1883,14 +1895,14 @@ audit:
     fn stdout_refuses_file_only_audit_settings() {
         refused(
             &document().replace(
-                "  path: /var/lib/breg-review/audit.jsonl\n",
-                "  path: /var/lib/breg-review/audit.jsonl\n  destination: stdout\n",
+                "  path: /var/lib/confirmation/audit.jsonl\n",
+                "  path: /var/lib/confirmation/audit.jsonl\n  destination: stdout\n",
             ),
-            "breg.review-runtime.file-only-audit-member",
+            "confirmation.runtime.file-only-audit-member",
             "/audit/path",
         );
         let missing = audit_finding(&AuditDestinationError::MissingRetainDays);
-        assert_eq!(missing.code, "breg.review-runtime.invalid-audit");
+        assert_eq!(missing.code, "confirmation.runtime.invalid-audit");
         assert_eq!(missing.pointer, "/audit");
         assert!(missing.action.starts_with("Add audit.retentionDays"));
     }

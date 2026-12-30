@@ -82,7 +82,7 @@ members = [
     "crates/registry-breg-mcp",
     "crates/registry-mcp-edge",
     "crates/registry-mcp",
-    "crates/registry-breg-review",
+    "crates/registry-confirmation",
     "crates/registry-session",
     "crates/registry-breg-client-node",
     "crates/registry-breg-client-py",
@@ -199,7 +199,7 @@ registry-breg-client = { path = "crates/registry-breg-client", version = "0.63.0
 registry-breg-mcp = { path = "crates/registry-breg-mcp", version = "0.63.0" }
 registry-mcp = { path = "crates/registry-mcp", version = "0.63.0" }
 registry-mcp-edge = { path = "crates/registry-mcp-edge", version = "0.63.0" }
-registry-breg-review = { path = "crates/registry-breg-review", version = "0.63.0" }
+registry-confirmation = { path = "crates/registry-confirmation", version = "0.63.0" }
 registry-booking = { path = "crates/registry-booking", version = "0.63.0" }
 registry-booking-core = { path = "crates/registry-booking-core", version = "0.63.0" }
 registry-bookingctl = { path = "crates/registry-bookingctl", version = "0.63.0" }

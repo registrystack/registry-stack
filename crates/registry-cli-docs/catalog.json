@@ -4437,421 +4437,6 @@
       "subcommands": []
     },
     {
-      "name": "breg-mcp",
-      "invocation": "breg-mcp",
-      "about": "Serve a citizen-facing MCP gateway over a Base Registry Engine",
-      "long_about": null,
-      "usage": "breg-mcp [OPTIONS] --runtime-config <FILE> <COMMAND>",
-      "arguments": [],
-      "options": [
-        {
-          "display": "--runtime-config <FILE>",
-          "description": "Runtime configuration file. Required for every command",
-          "always_required": true,
-          "repeatable": false,
-          "default_values": [],
-          "possible_values": [],
-          "environment": null
-        },
-        {
-          "display": "--posture <POSTURE>",
-          "description": "Declared posture: development or production. Unset means production",
-          "always_required": false,
-          "repeatable": false,
-          "default_values": [],
-          "possible_values": [],
-          "environment": null
-        },
-        {
-          "display": "-h, --help",
-          "description": "Print help",
-          "always_required": false,
-          "repeatable": false,
-          "default_values": [],
-          "possible_values": [],
-          "environment": null
-        },
-        {
-          "display": "-V, --version",
-          "description": "Print version",
-          "always_required": false,
-          "repeatable": false,
-          "default_values": [],
-          "possible_values": [],
-          "environment": null
-        }
-      ],
-      "constraints": [],
-      "subcommands": [
-        {
-          "name": "check",
-          "invocation": "breg-mcp check",
-          "about": "Check the runtime file offline, reading no secret and opening no socket",
-          "long_about": "Check the runtime file offline, reading no secret and opening no socket. The check reads the runtime file as `serve` does, with no secret material, network call, audit file, or listener. It does not prove that a secret the file names resolves or that the audit directory can be opened: `serve` proves both when it starts.",
-          "usage": "breg-mcp check [OPTIONS] --runtime-config <FILE>",
-          "arguments": [],
-          "options": [
-            {
-              "display": "--production",
-              "description": "Declare production posture",
-              "always_required": false,
-              "repeatable": false,
-              "default_values": [],
-              "possible_values": [],
-              "environment": null
-            },
-            {
-              "display": "--format <FORMAT>",
-              "description": "Emit the selected command's report in this format",
-              "always_required": false,
-              "repeatable": false,
-              "default_values": [
-                "human"
-              ],
-              "possible_values": [
-                "human",
-                "json"
-              ],
-              "environment": null
-            },
-            {
-              "display": "--deny-warnings",
-              "description": "Exit 1 when a warning is reported. Development posture listings do not count",
-              "always_required": false,
-              "repeatable": false,
-              "default_values": [],
-              "possible_values": [],
-              "environment": null
-            },
-            {
-              "display": "--environment",
-              "description": "Fill `${NAME}` expressions in the runtime file from the process environment and check the values they produce. Without it, each expression is checked by syntax and position only",
-              "always_required": false,
-              "repeatable": false,
-              "default_values": [],
-              "possible_values": [],
-              "environment": null
-            },
-            {
-              "display": "--runtime-config <FILE>",
-              "description": "Runtime configuration file. Required for every command",
-              "always_required": true,
-              "repeatable": false,
-              "default_values": [],
-              "possible_values": [],
-              "environment": null
-            },
-            {
-              "display": "--posture <POSTURE>",
-              "description": "Declared posture: development or production. Unset means production",
-              "always_required": false,
-              "repeatable": false,
-              "default_values": [],
-              "possible_values": [],
-              "environment": null
-            },
-            {
-              "display": "-h, --help",
-              "description": "Print help (see a summary with '-h')",
-              "always_required": false,
-              "repeatable": false,
-              "default_values": [],
-              "possible_values": [],
-              "environment": null
-            }
-          ],
-          "constraints": [],
-          "subcommands": []
-        },
-        {
-          "name": "generate",
-          "invocation": "breg-mcp generate",
-          "about": "Write authoring artifacts for the gateway",
-          "long_about": null,
-          "usage": "breg-mcp generate [OPTIONS] --runtime-config <FILE> <COMMAND>",
-          "arguments": [],
-          "options": [
-            {
-              "display": "--runtime-config <FILE>",
-              "description": "Runtime configuration file. Required for every command",
-              "always_required": true,
-              "repeatable": false,
-              "default_values": [],
-              "possible_values": [],
-              "environment": null
-            },
-            {
-              "display": "--posture <POSTURE>",
-              "description": "Declared posture: development or production. Unset means production",
-              "always_required": false,
-              "repeatable": false,
-              "default_values": [],
-              "possible_values": [],
-              "environment": null
-            },
-            {
-              "display": "-h, --help",
-              "description": "Print help",
-              "always_required": false,
-              "repeatable": false,
-              "default_values": [],
-              "possible_values": [],
-              "environment": null
-            }
-          ],
-          "constraints": [],
-          "subcommands": [
-            {
-              "name": "identity-facts",
-              "invocation": "breg-mcp generate identity-facts",
-              "about": "Write identity facts for one inbound resourceServer issuer",
-              "long_about": null,
-              "usage": "breg-mcp generate identity-facts [OPTIONS] --runtime-config <FILE> --output <FILE>",
-              "arguments": [],
-              "options": [
-                {
-                  "display": "--output <FILE>",
-                  "description": "Write a new identity facts document to this file",
-                  "always_required": true,
-                  "repeatable": false,
-                  "default_values": [],
-                  "possible_values": [],
-                  "environment": null
-                },
-                {
-                  "display": "--issuer <ID>",
-                  "description": "Issuer entry id. Required when resourceServer declares several issuers",
-                  "always_required": false,
-                  "repeatable": false,
-                  "default_values": [],
-                  "possible_values": [],
-                  "environment": null
-                },
-                {
-                  "display": "--runtime-config <FILE>",
-                  "description": "Runtime configuration file. Required for every command",
-                  "always_required": true,
-                  "repeatable": false,
-                  "default_values": [],
-                  "possible_values": [],
-                  "environment": null
-                },
-                {
-                  "display": "--posture <POSTURE>",
-                  "description": "Declared posture: development or production. Unset means production",
-                  "always_required": false,
-                  "repeatable": false,
-                  "default_values": [],
-                  "possible_values": [],
-                  "environment": null
-                },
-                {
-                  "display": "-h, --help",
-                  "description": "Print help",
-                  "always_required": false,
-                  "repeatable": false,
-                  "default_values": [],
-                  "possible_values": [],
-                  "environment": null
-                }
-              ],
-              "constraints": [],
-              "subcommands": []
-            }
-          ]
-        },
-        {
-          "name": "serve",
-          "invocation": "breg-mcp serve",
-          "about": "Serve the gateway until it is terminated",
-          "long_about": null,
-          "usage": "breg-mcp serve [OPTIONS] --runtime-config <FILE>",
-          "arguments": [],
-          "options": [
-            {
-              "display": "--runtime-config <FILE>",
-              "description": "Runtime configuration file. Required for every command",
-              "always_required": true,
-              "repeatable": false,
-              "default_values": [],
-              "possible_values": [],
-              "environment": null
-            },
-            {
-              "display": "--posture <POSTURE>",
-              "description": "Declared posture: development or production. Unset means production",
-              "always_required": false,
-              "repeatable": false,
-              "default_values": [],
-              "possible_values": [],
-              "environment": null
-            },
-            {
-              "display": "-h, --help",
-              "description": "Print help",
-              "always_required": false,
-              "repeatable": false,
-              "default_values": [],
-              "possible_values": [],
-              "environment": null
-            }
-          ],
-          "constraints": [],
-          "subcommands": []
-        }
-      ]
-    },
-    {
-      "name": "breg-review",
-      "invocation": "breg-review",
-      "about": "Serve the citizen review page for Base Registry Engine Proposals",
-      "long_about": null,
-      "usage": "breg-review [OPTIONS] --runtime-config <FILE> <COMMAND>",
-      "arguments": [],
-      "options": [
-        {
-          "display": "--runtime-config <FILE>",
-          "description": "Runtime configuration file",
-          "always_required": true,
-          "repeatable": false,
-          "default_values": [],
-          "possible_values": [],
-          "environment": null
-        },
-        {
-          "display": "--posture <POSTURE>",
-          "description": "Declared posture: development or production. Unset means production.",
-          "always_required": false,
-          "repeatable": false,
-          "default_values": [],
-          "possible_values": [],
-          "environment": null
-        },
-        {
-          "display": "-h, --help",
-          "description": "Print help",
-          "always_required": false,
-          "repeatable": false,
-          "default_values": [],
-          "possible_values": [],
-          "environment": null
-        },
-        {
-          "display": "-V, --version",
-          "description": "Print version",
-          "always_required": false,
-          "repeatable": false,
-          "default_values": [],
-          "possible_values": [],
-          "environment": null
-        }
-      ],
-      "constraints": [],
-      "subcommands": [
-        {
-          "name": "check",
-          "invocation": "breg-review check",
-          "about": "Check the runtime file offline, reading no secret and opening no socket",
-          "long_about": "Check the runtime file offline, reading no secret and opening no socket. The check reads the runtime file as `serve` does, with no secret material, network call, audit file, or listener. It does not prove that a secret the file names resolves or that the audit directory can be opened: `serve` proves both when it starts.",
-          "usage": "breg-review --runtime-config <FILE> check [OPTIONS]",
-          "arguments": [],
-          "options": [
-            {
-              "display": "--production",
-              "description": "Declare production posture.",
-              "always_required": false,
-              "repeatable": false,
-              "default_values": [],
-              "possible_values": [],
-              "environment": null
-            },
-            {
-              "display": "--format <FORMAT>",
-              "description": "Emit the selected command's report in this format",
-              "always_required": false,
-              "repeatable": false,
-              "default_values": [
-                "human"
-              ],
-              "possible_values": [
-                "human",
-                "json"
-              ],
-              "environment": null
-            },
-            {
-              "display": "--deny-warnings",
-              "description": "Exit 1 when a warning is reported. Development posture listings do not count.",
-              "always_required": false,
-              "repeatable": false,
-              "default_values": [],
-              "possible_values": [],
-              "environment": null
-            },
-            {
-              "display": "--environment",
-              "description": "Fill `${NAME}` expressions in the runtime file from the process environment and check the values they produce. Without it, each expression is checked by syntax and position only",
-              "always_required": false,
-              "repeatable": false,
-              "default_values": [],
-              "possible_values": [],
-              "environment": null
-            },
-            {
-              "display": "--posture <POSTURE>",
-              "description": "Declared posture: development or production. Unset means production.",
-              "always_required": false,
-              "repeatable": false,
-              "default_values": [],
-              "possible_values": [],
-              "environment": null
-            },
-            {
-              "display": "-h, --help",
-              "description": "Print help (see a summary with '-h')",
-              "always_required": false,
-              "repeatable": false,
-              "default_values": [],
-              "possible_values": [],
-              "environment": null
-            }
-          ],
-          "constraints": [],
-          "subcommands": []
-        },
-        {
-          "name": "serve",
-          "invocation": "breg-review serve",
-          "about": "Serve the review page until it is terminated",
-          "long_about": null,
-          "usage": "breg-review --runtime-config <FILE> serve [OPTIONS]",
-          "arguments": [],
-          "options": [
-            {
-              "display": "--posture <POSTURE>",
-              "description": "Declared posture: development or production. Unset means production.",
-              "always_required": false,
-              "repeatable": false,
-              "default_values": [],
-              "possible_values": [],
-              "environment": null
-            },
-            {
-              "display": "-h, --help",
-              "description": "Print help",
-              "always_required": false,
-              "repeatable": false,
-              "default_values": [],
-              "possible_values": [],
-              "environment": null
-            }
-          ],
-          "constraints": [],
-          "subcommands": []
-        }
-      ]
-    },
-    {
       "name": "bregctl",
       "invocation": "bregctl",
       "about": "Base Registry Engine project checking and deterministic generation",
@@ -15067,6 +14652,156 @@
               "subcommands": []
             }
           ]
+        }
+      ]
+    },
+    {
+      "name": "confirmation",
+      "invocation": "confirmation",
+      "about": "Serve Registry Confirmation, where a signed-in person reviews and submits a draft request",
+      "long_about": null,
+      "usage": "confirmation [OPTIONS] --runtime-config <FILE> <COMMAND>",
+      "arguments": [],
+      "options": [
+        {
+          "display": "--runtime-config <FILE>",
+          "description": "Runtime configuration file",
+          "always_required": true,
+          "repeatable": false,
+          "default_values": [],
+          "possible_values": [],
+          "environment": null
+        },
+        {
+          "display": "--posture <POSTURE>",
+          "description": "Declared posture: development or production. Unset means production.",
+          "always_required": false,
+          "repeatable": false,
+          "default_values": [],
+          "possible_values": [],
+          "environment": null
+        },
+        {
+          "display": "-h, --help",
+          "description": "Print help",
+          "always_required": false,
+          "repeatable": false,
+          "default_values": [],
+          "possible_values": [],
+          "environment": null
+        },
+        {
+          "display": "-V, --version",
+          "description": "Print version",
+          "always_required": false,
+          "repeatable": false,
+          "default_values": [],
+          "possible_values": [],
+          "environment": null
+        }
+      ],
+      "constraints": [],
+      "subcommands": [
+        {
+          "name": "check",
+          "invocation": "confirmation check",
+          "about": "Check the runtime file offline, reading no secret and opening no socket",
+          "long_about": "Check the runtime file offline, reading no secret and opening no socket. The check reads the runtime file as `serve` does, with no secret material, network call, audit file, or listener. It does not prove that a secret the file names resolves or that the audit directory can be opened: `serve` proves both when it starts.",
+          "usage": "confirmation --runtime-config <FILE> check [OPTIONS]",
+          "arguments": [],
+          "options": [
+            {
+              "display": "--production",
+              "description": "Declare production posture.",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            },
+            {
+              "display": "--format <FORMAT>",
+              "description": "Emit the selected command's report in this format",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [
+                "human"
+              ],
+              "possible_values": [
+                "human",
+                "json"
+              ],
+              "environment": null
+            },
+            {
+              "display": "--deny-warnings",
+              "description": "Exit 1 when a warning is reported. Development posture listings do not count.",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            },
+            {
+              "display": "--environment",
+              "description": "Fill `${NAME}` expressions in the runtime file from the process environment and check the values they produce. Without it, each expression is checked by syntax and position only",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            },
+            {
+              "display": "--posture <POSTURE>",
+              "description": "Declared posture: development or production. Unset means production.",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            },
+            {
+              "display": "-h, --help",
+              "description": "Print help (see a summary with '-h')",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            }
+          ],
+          "constraints": [],
+          "subcommands": []
+        },
+        {
+          "name": "serve",
+          "invocation": "confirmation serve",
+          "about": "Serve the review page until it is terminated",
+          "long_about": null,
+          "usage": "confirmation --runtime-config <FILE> serve [OPTIONS]",
+          "arguments": [],
+          "options": [
+            {
+              "display": "--posture <POSTURE>",
+              "description": "Declared posture: development or production. Unset means production.",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            },
+            {
+              "display": "-h, --help",
+              "description": "Print help",
+              "always_required": false,
+              "repeatable": false,
+              "default_values": [],
+              "possible_values": [],
+              "environment": null
+            }
+          ],
+          "constraints": [],
+          "subcommands": []
         }
       ]
     },
