@@ -128,6 +128,41 @@ fn versioned_renewal_exports_change_only_the_declared_contract() {
     }
 }
 
+/// The operator approves the exported bytes, so they name every value that the
+/// author of the mapping left out.
+#[test]
+fn an_office_mapping_without_recovery_exports_the_whole_default() {
+    let mut short = upgraded(CASEWORK);
+    let contract = short["operations"]["review"][0]["contract"]
+        .as_object_mut()
+        .unwrap();
+    contract.remove("recovery").unwrap();
+    let got = compile(&short, &explanation(CASEWORK)).unwrap();
+    let got: Value = serde_json::from_slice(&got).unwrap();
+    assert_eq!(
+        got["operations"]["review"][0]["recovery"],
+        json!({"settlement":"by-key","reconciliationIntervalSeconds":30,"method":"lookup",
+            "protection":"business-key","maximumAttempts":3,"retryDelaySeconds":5,
+            "windowSeconds":3600,"evidenceSeconds":86400})
+    );
+    // The first format and a read have no default.
+    let mut first = mapping(CASEWORK);
+    let mut read = upgraded(BREG);
+    for (owner, mapping, name) in [(CASEWORK, &mut first, "review"), (BREG, &mut read, "read")] {
+        let contract = mapping["operations"][name][0]["contract"]
+            .as_object_mut()
+            .unwrap();
+        contract.remove("recovery").unwrap();
+        let errors = compile(mapping, &explanation(owner)).unwrap_err();
+        assert!(
+            errors
+                .iter()
+                .any(|d| d.suggested_action.starts_with("Write recovery.")),
+            "{errors:?}"
+        );
+    }
+}
+
 #[test]
 fn original_mapping_and_provider_reject_new_keys_even_when_null() {
     for (field, value) in [

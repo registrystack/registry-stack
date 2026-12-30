@@ -2999,7 +2999,7 @@
             "retryDelaySeconds": 120,
             "windowSeconds": 3600
           },
-          "description": "A rendered document or a message in v1alpha2 may leave this out: 10 attempts, 120\nseconds apart, within one hour. Every other operation states it."
+          "description": "In v1alpha2 a rendered document or a message may leave this out: 10 attempts, 120\nseconds apart, within one hour. So may an office task or a register action: 3\nattempts, 5 seconds apart, within one hour. Every other operation states it."
         },
         "requires": {
           "default": [],

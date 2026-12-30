@@ -15,6 +15,12 @@ const ATTEMPTS: u32 = 10;
 const DELAY_SECONDS: u32 = 120;
 const WINDOW_SECONDS: u32 = 3_600;
 const RECEIPT_SECONDS: u32 = 86_400;
+/// A person waits behind an office or a register action. Their owner answers at
+/// once that it never got the request, so the repeat follows soon.
+const PROMPT_ATTEMPTS: u32 = 3;
+const PROMPT_DELAY_SECONDS: u32 = 5;
+/// How often Flow asks an office whether a person has answered.
+const OFFICE_CHECK_SECONDS: u32 = 30;
 /// A form gives at most 128 values too.
 pub const MAXIMUM_VALUES: usize = 128;
 
@@ -45,9 +51,9 @@ fn issue(at: &str, message: String, fix: impl Into<String>) -> Option<Issue> {
 }
 
 impl Recovery {
-    /// What stands for a block that the contract does not have. Only a document
-    /// and an email may leave it out. `left_out` keeps the fact for the check
-    /// and the review.
+    /// What stands for a block that the contract does not have, before `fill`
+    /// knows the activity. `left_out` keeps the fact for the check and the
+    /// review.
     pub(crate) fn left_out() -> Self {
         Self {
             settlement: None,
@@ -248,27 +254,52 @@ fn results(op: &Operation) -> Option<(Index<Field>, Vec<&'static str>)> {
     Some((all, statuses))
 }
 
-/// Only a document and a message may leave out how they recover.
+/// Only a step whose owner keeps the key of a request may leave out how it
+/// recovers. The two activities of an office share one owner.
 pub(crate) fn has_defaults(op: &Operation) -> bool {
     matches!(
         op.activity,
         Activity::RenderDocument | Activity::SendMessage
+    ) || prompt(op)
+}
+
+fn asks_an_office(op: &Operation) -> bool {
+    matches!(
+        op.activity,
+        Activity::AskAnOffice | Activity::RequestDecision
     )
 }
 
-/// Fill in what a v1alpha2 document or message leaves out. Everything else is
-/// kept as written.
+fn prompt(op: &Operation) -> bool {
+    asks_an_office(op) || op.activity == Activity::RunRegistryAction
+}
+
+/// Fill in what a v1alpha2 operation leaves out. Everything else is kept as
+/// written.
 pub(crate) fn fill(op: &mut Operation) {
     if !has_defaults(op) {
         return;
+    }
+    if op.recovery.left_out {
+        // Flow keeps a rendered document itself, so there is no key to close.
+        if op.activity != Activity::RenderDocument {
+            op.recovery.settlement = Some(Settlement::ByKey);
+        }
+        if prompt(op) {
+            op.recovery.maximum_attempts =
+                BoundedU32::new(PROMPT_ATTEMPTS).expect("a bounded default");
+            op.recovery.retry_delay_seconds =
+                BoundedU32::new(PROMPT_DELAY_SECONDS).expect("a bounded default");
+        }
+        if asks_an_office(op) {
+            op.recovery.reconciliation_interval_seconds =
+                Some(BoundedU32::new(OFFICE_CHECK_SECONDS).expect("a bounded default"));
+        }
     }
     if op.activity == Activity::SendMessage {
         op.settings
             .entry("evidence".into())
             .or_insert_with(|| "accepted".into());
-        if op.recovery.left_out {
-            op.recovery.settlement = Some(Settlement::ByKey);
-        }
     }
     // A contract that only adds the outcome of a refusal gets the rest filled in.
     if op.outputs.is_empty() || op.outputs.len() == 1 && refusal(op).is_some() {
@@ -508,7 +539,7 @@ pub(crate) fn sent_once(op: &Operation, name: &str) -> Option<Issue> {
             "Leave out recovery in the contract. The product fills in one hour of careful retries."
         }
         Activity::AskAnOffice | Activity::RequestDecision => {
-            "In the mapping of this office, set protection to business-key and maximumAttempts to 3. Export the contract again and approve its new bytes."
+            "In the mapping of this office, leave out recovery, or set protection to business-key and maximumAttempts to 3. Export the contract again and approve its new bytes."
         }
         _ => return None,
     };
