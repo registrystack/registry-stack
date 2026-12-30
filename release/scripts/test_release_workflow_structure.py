@@ -3203,12 +3203,6 @@ class PreviousRstackWorkflowStructureTest(unittest.TestCase):
                 f"{prefix}-release-manifest.json",
                 "release-assets/rstack-${{ needs.verify.outputs.tag }}-install.sh",
                 "release-assets/rstack-${{ needs.verify.outputs.tag }}-linux-amd64",
-                "release-assets/registry-manifest-v0.63.0-linux-amd64",
-                "release-assets/booking-v0.63.0-linux-amd64",
-                "release-assets/bookingctl-v0.63.0-linux-amd64",
-                "release-assets/notifications-v0.63.0-linux-amd64",
-                "release-assets/notificationsctl-v0.63.0-linux-amd64",
-                "release-assets/registry-document-generation-v0.63.0-linux-amd64",
             ],
             handover["with"]["path"].splitlines(),
         )

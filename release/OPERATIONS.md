@@ -2026,10 +2026,9 @@ Publication:
    anything from that release. It installs this release with its own installer.
    Its `rstack` must also confirm the publisher. No exception applies to either
    check. Then it installs the highest stable release below the tag and
-   asks its `rstack` for a dry run of the update to this release. For v0.63.0
-   the [populated upgrade](#the-check-of-the-previous-rstack-fails) must also
-   pass. `rstack` checks signatures from v0.63.0 on. An earlier one compares
-   only checksums.
+   asks its `rstack` for a dry run of the update to this release. `rstack` checks
+   signatures from v0.63.0 on. An earlier one compares only checksums.
+   v0.63.0 supports new installations only.
 5. Downloads the bound draft again and checks every name, size and digest
    against the final inventory, including both bundles. Checks `SHA256SUMS`
    and candidate expiry before promoting any image. An absent final tag is
@@ -2233,21 +2232,6 @@ The job `check-previous-rstack` runs after signing and before public image
 promotion, npm, PyPI and the release page. It asks the new `rstack` first,
 and then the previous one. A failure leaves the signed draft in place.
 No input, variable or label skips this check. Never publish the draft by hand.
-
-**Populated rstack upgrade failed.** For v0.63.0 the job also installs the
-latest stable v0.62.x in a disposable Linux amd64 directory with `scheduling`,
-`messaging`, `render` and `manifest`. The first dry run must refuse the retired
-name `messaging` and leave the active generation and selection unchanged.
-The old launcher removes only the three retired components, previews and
-applies the update with `manifest` still installed. The new launcher installs
-`booking`, `notifications` and `document-generation` from the signed files.
-Require a checked publisher, all four components at 0.63.0 and a second
-dry run with zero download and no activation. Stop on any discrepancy.
-`publisher_check_break` cannot excuse this failure.
-
-Only the protected release workflow can supply the required signing identity.
-An unsigned local rehearsal cannot clear this check. Keep the separate
-[state, audit backup and rollback exercise](exercises/product-names.md).
 
 **Unexpected verifier checksum.** Stop and find out why the `cosign` download
 changed. Do not change the checksum to make the job pass.

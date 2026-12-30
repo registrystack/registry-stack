@@ -5,8 +5,7 @@
 # Usage: check-previous-rstack.sh TAG DIRECTORY
 #
 # DIRECTORY holds SHA256SUMS of TAG, its Sigstore bundle, the release manifest,
-# the installer and the rstack for Linux amd64. For v0.63.0 it also holds the
-# binaries for the populated upgrade below. BREAK_REASON is the reason in
+# the installer and the rstack for Linux amd64. BREAK_REASON is the reason in
 # publisher_check_break of the release manifest, or empty.
 #
 # The new release must install itself, and nothing excuses a failure there. The
@@ -96,13 +95,6 @@ try() {
 names() {
 	printf '%s\n' "rstack-$1-install.sh" "rstack-$1-linux-amd64" \
 		"registry-stack-$1-release-manifest.json"
-	if [[ "${tag}" == v0.63.0 ]]; then
-		if [[ "$1" == "${tag}" ]]; then
-			printf '%s\n' {registry-manifest,booking,bookingctl,notifications,notificationsctl,registry-document-generation}-"$1"-linux-amd64
-		else
-			printf '%s\n' {registry-manifest,scheduling,schedulingctl,messaging,messagingctl,registry-render}-"$1"-linux-amd64
-		fi
-	fi
 }
 
 # is_listed DIRECTORY NAME
@@ -165,9 +157,6 @@ previous="$(jq -rs --argjson target "${target}" '
 	| "v" + (map(tostring) | join("."))
 ' "${work}/releases.json")"
 [[ -n "${previous}" ]] || outside "GitHub lists no stable release below ${tag}."
-if [[ "${tag}" == v0.63.0 && "${previous}" != v0.62.* ]]; then
-	unusable "The populated upgrade to ${tag} requires the last stable v0.62 release."
-fi
 
 bundle="registry-stack-${previous}-SHA256SUMS.sigstore.json"
 patterns=()
@@ -188,11 +177,6 @@ done
 
 # The files of both releases are the signed ones. So what follows is the opinion
 # of the previous release, and not the result of a damaged file.
-if [[ "${tag}" == v0.63.0 ]]; then
-	# A publisher exception must never excuse a failed migration.
-	bash "${script_dir}/check-renamed-rstack.sh" \
-		"${previous}" "${tag}" "${work}/release" "${directory}"
-fi
 excusable=0
 if bash "${work}/release/rstack-${previous}-install.sh" --asset-dir "${work}/release" \
 	--bin-dir "${work}/bin" --install-root "${work}/lib"; then
