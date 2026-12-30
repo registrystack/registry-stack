@@ -1,0 +1,374 @@
+// SPDX-License-Identifier: Apache-2.0
+//! A run carried over an upgrade keeps its request and connects under the
+//! rules of the active installation.
+use super::{
+    direct_http::{
+        application, booking, booking_rules, certificates, direct, exchange, installed,
+        live_booking, private_listener, receipt, request, serve, tls, Installation,
+    },
+    *,
+};
+use std::time::Instant;
+use tokio::net::TcpListener;
+
+/// The host of `active` with one deployment carried over from `old`.
+fn carried(office: &Installation, old: Value, active: Value) -> Result<(Dispatch, Runtime)> {
+    let (site, current) = office.load("active.yaml", active)?;
+    let (earlier, prior) = office.load("earlier.yaml", old)?;
+    let bound = carry(&site, earlier, &current, &prior, None)?;
+    let revision = prior.plan.package().binding_revision().unwrap();
+    let host = Dispatch {
+        site,
+        by_revision: OnceLock::from(BTreeMap::from([(revision, bound)])),
+    };
+    Ok((host, prior))
+}
+
+/// A maintained project with one value of its manifest replaced.
+fn altered(source: &str, from: &str, to: &str) -> registry_flow_core::Project {
+    let project =
+        registry_flow_core::load(Path::new(env!("CARGO_MANIFEST_DIR")).join(source)).unwrap();
+    let mut files = project.sources().clone();
+    let manifest = String::from_utf8(files.remove("flow.yaml").unwrap()).unwrap();
+    assert!(manifest.contains(from));
+    files.insert("flow.yaml".into(), manifest.replace(from, to).into_bytes());
+    registry_flow_core::load_sources(files).unwrap()
+}
+
+/// A read whose approved address is part of the request itself.
+fn search(link: &str) -> Installation {
+    let project = altered(
+        "../../products/flow/integration/http_requests/search",
+        "http://directory.invalid",
+        link,
+    );
+    Installation::new(project, "http-worker", "http")
+}
+
+fn search_rules() -> Value {
+    json!({"audience":"depot","operations":{"request":{"role":"http-worker","profile":"direct",
+        "attemptTimeoutMilliseconds":2000,"variants":[{"settings":{"request":"search","version":"1"},
+        "directHttp":{"enabled":true,"authentication":"none","destination":"unrestricted",
+            "network":"private","transport":"private-network-plaintext",
+            "allowedPrivateCidrs":["10.0.0.0/8","172.16.0.0/12","192.168.0.0/16"],
+            "effect":"read","recipient":"depot","purpose":"directory","methods":["SEARCH"],
+            "connectTimeoutMilliseconds":500,"attemptTimeoutMilliseconds":2000,
+            "maximumRequestBytes":1024,"maximumResponseBytes":256,"maximumRequestsPerMinute":60}}]}}})
+}
+
+fn item() -> Value {
+    json!({"item":"paper","privateTag":"local-only"})
+}
+
+fn hours() -> Installation {
+    let project = altered(
+        "../../products/flow/examples/district-hours",
+        "enquirer",
+        "counter-intake",
+    );
+    Installation::new(project, "hours-reader", "partner")
+}
+
+fn hours_rules(endpoint: &str, bytes: u32, milliseconds: u32) -> Value {
+    json!({"endpoint":endpoint,"audience":"partner","operations":{"hours":{
+        "role":"hours-reader","profile":"direct","attemptTimeoutMilliseconds":milliseconds,
+        "variants":[{"settings":{"version":"1"},"external":{
+            "allowedPrivateCidrs":["10.0.0.0/8","172.16.0.0/12","192.168.0.0/16"],
+            "maximumResponseBytes":bytes}}]}}})
+}
+
+fn edited(mut provider: Value, fields: &[(&str, Value)]) -> Value {
+    for (name, value) in fields {
+        direct(&mut provider)[*name] = value.clone();
+    }
+    provider
+}
+
+const PARTNER: &str = "https://10.20.30.5";
+
+#[tokio::test]
+async fn an_earlier_request_keeps_its_digest_under_changed_connection_rules() {
+    let office = booking();
+    let old = booking_rules(PARTNER);
+    let (before, runtime) = installed(&office, old.clone());
+    let saved = request(&before, &runtime, application()).await;
+    for fields in [
+        vec![("allowedPrivateCidrs", json!(["10.20.30.5/32"]))],
+        vec![("maximumRequestBytes", json!(1024))],
+        vec![("maximumResponseBytes", json!(256))],
+        vec![("maximumResponseBytes", json!(65536))],
+        vec![("maximumRequestsPerMinute", json!(1))],
+        vec![
+            ("connectTimeoutMilliseconds", json!(100)),
+            ("attemptTimeoutMilliseconds", json!(200)),
+        ],
+    ] {
+        let active = edited(old.clone(), &fields);
+        let (site, current) = office.load("active.yaml", active.clone()).unwrap();
+        site.bind(&current, None, Deployment::Proposed).unwrap();
+        let (host, prior) = carried(&office, old.clone(), active).unwrap();
+        let mut request = saved.clone();
+        // The two hosts read the same earlier installation from two files.
+        request.binding_revision = prior.plan.package().binding_revision().unwrap();
+        assert_eq!(request.binding_revision, saved.binding_revision);
+        // A request is prepared once, so ask for the digest without the saved one.
+        let prepared = request
+            .protected
+            .as_object_mut()
+            .unwrap()
+            .remove("prepared");
+        assert!(prepared.is_some());
+        assert_eq!(host.prepare(&request).await, Ok(prepared), "{fields:?}");
+    }
+}
+
+#[test]
+fn an_earlier_request_for_more_than_the_active_limits_can_still_be_carried() {
+    // The approved request asks for an answer of up to 256 bytes.
+    let office = search("http://10.20.30.5");
+    let narrower = edited(
+        search_rules(),
+        &[
+            ("maximumResponseBytes", json!(32)),
+            ("connectTimeoutMilliseconds", json!(900)),
+            ("attemptTimeoutMilliseconds", json!(700)),
+            ("maximumRequestsPerMinute", json!(1)),
+        ],
+    );
+    let (site, current) = office.load("active.yaml", narrower.clone()).unwrap();
+    assert!(site.bind(&current, None, Deployment::Proposed).is_err());
+    carried(&office, search_rules(), narrower).unwrap();
+}
+
+#[test]
+fn what_an_earlier_request_says_must_still_match_the_active_installation() {
+    let office = booking();
+    let old = booking_rules(PARTNER);
+    let mut path = old.clone();
+    direct(&mut path)["protocol"]["lookupPath"] = json!("/other/{operationKey}");
+    let mut proof = old.clone();
+    direct(&mut proof)["protocol"]["retired"]["equals"] = json!("other");
+    let mut profile = old.clone();
+    profile["operations"]["book"]["tokenRef"] = json!("secret:file/other");
+    for changed in [
+        path,
+        proof,
+        profile,
+        booking_rules("https://10.20.30.6"),
+        edited(old.clone(), &[("methods", json!(["POST", "PUT"]))]),
+        edited(old.clone(), &[("path", json!("/other"))]),
+        edited(old.clone(), &[("purpose", json!("other"))]),
+    ] {
+        let result = carried(&office, old.clone(), changed.clone());
+        assert_eq!(result.err(), Some(Error::Denied), "{changed}");
+    }
+}
+
+#[test]
+fn a_run_whose_connection_was_removed_is_refused_at_activation() {
+    for (office, rules) in [
+        (booking(), booking_rules(PARTNER)),
+        (hours(), hours_rules("http://10.20.30.5", 4096, 3000)),
+    ] {
+        let refused = |remove: fn(&mut Site)| {
+            let (mut active, current) = office.load("active.yaml", rules.clone()).unwrap();
+            let (earlier, prior) = office.load("earlier.yaml", rules.clone()).unwrap();
+            remove(&mut active);
+            carry(&active, earlier, &current, &prior, None).err()
+        };
+        let provider = refused(|site| site.config.providers.clear());
+        assert_eq!(provider, Some(Error::Incompatible));
+        let operation = refused(|site| {
+            for provider in site.config.providers.values_mut() {
+                provider.operations.clear();
+            }
+        });
+        assert_eq!(operation, Some(Error::Denied));
+        let variant = refused(|site| {
+            for provider in site.config.providers.values_mut() {
+                for grant in provider.operations.values_mut() {
+                    grant.variants.iter_mut().for_each(Vec::clear);
+                }
+            }
+        });
+        assert!(matches!(variant, Some(Error::Denied | Error::Incompatible)));
+        carried(&office, rules.clone(), rules.clone()).unwrap();
+    }
+}
+
+#[test]
+fn a_range_without_the_configured_address_is_refused_at_activation() {
+    let office = booking();
+    let ranges = [("allowedPrivateCidrs", json!(["10.20.30.6/32"]))];
+    let active = edited(booking_rules(PARTNER), &ranges);
+    // The active installation does not load, so no run is carried into it.
+    assert_eq!(
+        office.load("active.yaml", active).err(),
+        Some(Error::Denied)
+    );
+}
+
+/// The approved address is part of this request, so only a call can show that
+/// the active installation no longer allows it.
+#[tokio::test]
+async fn a_destination_outside_the_active_ranges_is_denied_before_a_connection() {
+    let office = search("http://10.20.30.5");
+    let (before, runtime) = installed(&office, search_rules());
+    let request = request(&before, &runtime, item()).await;
+    let ranges = [("allowedPrivateCidrs", json!(["10.20.30.6/32"]))];
+    let (host, _) = carried(&office, search_rules(), edited(search_rules(), &ranges)).unwrap();
+    assert_eq!(host.access(&request).await, Err(Error::Denied));
+    let started = Instant::now();
+    let observed = host.observe(&request, Mode::Dispatch, None).await;
+    assert!(matches!(observed, Observation::Denied));
+    assert!(started.elapsed() < Duration::from_millis(400));
+}
+
+#[tokio::test]
+async fn every_attempt_of_a_carried_run_ends_at_the_active_time_limit() {
+    let office = hours();
+    let old = hours_rules("http://10.20.30.5", 4096, 3000);
+    let input = json!({"district":"north","period":"am"});
+    let never = std::future::pending::<()>;
+    let (host, runtime) = installed(&office, old.clone());
+    let request = request(&host, &runtime, input).await;
+    let waiting = timeout(
+        Duration::from_millis(300),
+        host.within(&request, 1, never()),
+    );
+    assert!(waiting.await.is_err());
+    let active = hours_rules("http://10.20.30.5", 4096, 50);
+    let (host, _) = carried(&office, old, active).unwrap();
+    let ended = timeout(Duration::from_secs(2), host.within(&request, 1, never()));
+    assert_eq!(ended.await.unwrap(), Err(Error::Unavailable));
+}
+
+async fn plain(listener: &TcpListener, delay: u64, body: &str) -> String {
+    let (socket, _) = listener.accept().await.unwrap();
+    serve(socket, Duration::from_millis(delay), 200, body.into()).await
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable private listener"]
+async fn a_carried_read_uses_the_active_answer_size_and_time_limit() {
+    let listener = private_listener().await;
+    let endpoint = format!("http://{}", listener.local_addr().unwrap());
+    let body = json!({"available":true,"padding":"a".repeat(200)}).to_string();
+    let hours_input = json!({"district":"north","period":"am"});
+    let search_body = json!({"note":"in stock","padding":"a".repeat(100)}).to_string();
+    let limited = |bytes: u32, milliseconds: u32| {
+        edited(
+            search_rules(),
+            &[
+                ("maximumResponseBytes", json!(bytes)),
+                ("attemptTimeoutMilliseconds", json!(milliseconds)),
+                ("connectTimeoutMilliseconds", json!(milliseconds)),
+            ],
+        )
+    };
+    let read = |bytes, milliseconds| hours_rules(&endpoint, bytes, milliseconds);
+    // Earlier rules, active rules, delay of the peer and the outcome.
+    let cases = [
+        (read(4096, 3000), read(64, 3000), 0, "invalid"),
+        (read(64, 3000), read(4096, 3000), 0, "confirmed"),
+        (read(4096, 3000), read(4096, 300), 900, "unknown"),
+        (read(4096, 3000), read(4096, 3000), 900, "confirmed"),
+        (limited(256, 2000), limited(64, 2000), 0, "invalid"),
+        (limited(256, 2000), limited(256, 300), 900, "unknown"),
+        (limited(256, 2000), limited(256, 2000), 900, "confirmed"),
+    ];
+    for (index, (old, active, delay, expected)) in cases.into_iter().enumerate() {
+        let (office, input, body) = if index < 4 {
+            (hours(), hours_input.clone(), &body)
+        } else {
+            (search(&endpoint), item(), &search_body)
+        };
+        let (host, runtime) = carried(&office, old, active).unwrap();
+        let request = request(&host, &runtime, input).await;
+        let started = Instant::now();
+        let call = async {
+            let observed = host.observe(&request, Mode::Dispatch, None).await;
+            (observed, started.elapsed())
+        };
+        let ((observed, elapsed), sent) = tokio::join!(call, plain(&listener, delay, body));
+        assert!(!sent.is_empty());
+        let seen = match observed {
+            Observation::Confirmed { .. } => "confirmed",
+            Observation::Invalid => "invalid",
+            Observation::Unknown => "unknown",
+            _ => "other",
+        };
+        assert_eq!(seen, expected, "case {index}");
+        if expected == "unknown" {
+            assert!(
+                elapsed < Duration::from_millis(850),
+                "case {index}: {elapsed:?}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable private listener"]
+async fn carried_and_new_requests_share_the_active_request_limit() {
+    let listener = private_listener().await;
+    let office = search(&format!("http://{}", listener.local_addr().unwrap()));
+    let one = edited(search_rules(), &[("maximumRequestsPerMinute", json!(1))]);
+    let (host, runtime) = carried(&office, search_rules(), one.clone()).unwrap();
+    let (_, current) = office.load("active.yaml", one).unwrap();
+    let bound = host.site.bind(&current, None, Deployment::Current).unwrap();
+    let mut owners = host.by_revision.into_inner().unwrap();
+    owners.insert(current.plan.package().binding_revision().unwrap(), bound);
+    assert_eq!(owners.len(), 2);
+    let host = Dispatch {
+        site: host.site,
+        by_revision: OnceLock::from(owners),
+    };
+    let first = request(&host, &current, item()).await;
+    let body = json!({"note":"in stock"}).to_string();
+    let (observed, _) = tokio::join!(
+        host.observe(&first, Mode::Dispatch, None),
+        plain(&listener, 0, &body)
+    );
+    assert!(matches!(observed, Observation::Confirmed { .. }));
+    let second = request(&host, &runtime, item()).await;
+    let observed = host.observe(&second, Mode::Dispatch, None).await;
+    assert!(!matches!(observed, Observation::Confirmed { .. }));
+    let quiet = timeout(Duration::from_millis(100), listener.accept());
+    assert!(quiet.await.is_err());
+}
+
+#[tokio::test]
+#[ignore = "requires disposable TLS fixture"]
+async fn a_carried_write_trusts_only_the_active_certificates() {
+    let (office, rules, listener) = live_booking().await;
+    // The certificate of the peer is no authority for itself.
+    office.write("other.pem", certificates("server.pem"));
+    let other = edited(
+        rules.clone(),
+        &[("caBundleRef", json!("secret:file/other.pem"))],
+    );
+    let (before, runtime) = installed(&office, other.clone());
+    let first = request(&before, &runtime, application()).await;
+    let (host, _) = carried(&office, other.clone(), rules.clone()).unwrap();
+    let reply = receipt(&first, chrono::Utc::now(), 12);
+    let (observed, sent) =
+        exchange(&host, &listener, &first, Mode::Dispatch, None, (202, reply)).await;
+    assert!(matches!(observed, Observation::Accepted(_)));
+    assert_eq!(sent, "POST");
+    let (before, runtime) = installed(&office, rules.clone());
+    let second = request(&before, &runtime, application()).await;
+    let (host, _) = carried(&office, rules, other).unwrap();
+    let (observed, sent) = tokio::join!(host.observe(&second, Mode::Dispatch, None), async {
+        let (socket, _) = listener.accept().await.unwrap();
+        tls().accept(socket).await.is_ok()
+    });
+    assert!(matches!(
+        observed,
+        Observation::Unknown | Observation::Denied
+    ));
+    assert!(
+        !sent,
+        "the request reached a peer outside the active certificates"
+    );
+}

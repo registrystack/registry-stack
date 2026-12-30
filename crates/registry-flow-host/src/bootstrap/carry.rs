@@ -901,4 +901,5 @@ async fn installed_external_read_uses_the_approved_budget() {
     fs::remove_dir_all(root).unwrap();
 }
 
+mod connections;
 mod direct_http;

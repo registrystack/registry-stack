@@ -46,7 +46,7 @@ pub(super) struct Protocol {
 
 /// Limits are ceilings on a single dispatch, including all permitted hops.
 /// Cloning a variant for multiple steps does not reset its sliding window.
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Clone, Deserialize)]
 #[cfg_attr(
     feature = "schema",
     derive(schemars::JsonSchema),
@@ -81,6 +81,56 @@ pub(crate) struct Config {
     pub(super) files: BTreeMap<String, FileGrant>,
     #[serde(skip)]
     recent: Arc<Mutex<VecDeque<Instant>>>,
+    /// Set by `follow` for an earlier request under these limits.
+    #[serde(skip)]
+    carried: bool,
+}
+
+/// Only what a request says. The rules for reaching its partner stay out, so
+/// an earlier request keeps its digest when an operator changes them.
+impl Serialize for Config {
+    fn serialize<S: serde::Serializer>(&self, out: S) -> std::result::Result<S::Ok, S::Error> {
+        let Self {
+            enabled,
+            purpose,
+            recipient,
+            effect,
+            destination,
+            path,
+            methods,
+            authentication,
+            transport,
+            verified_fields,
+            protocol,
+            files,
+            network: _,
+            allowed_private_cidrs: _,
+            ca_bundle_ref: _,
+            connect_timeout_milliseconds: _,
+            attempt_timeout_milliseconds: _,
+            maximum_request_bytes: _,
+            maximum_response_bytes: _,
+            maximum_requests_per_minute: _,
+            maximum_redirects: _,
+            recent: _,
+            carried: _,
+        } = self;
+        (
+            enabled,
+            purpose,
+            recipient,
+            effect,
+            destination,
+            path,
+            methods,
+            authentication,
+            transport,
+            verified_fields,
+            protocol,
+            files,
+        )
+            .serialize(out)
+    }
 }
 
 pub(crate) struct Limits {
@@ -92,13 +142,32 @@ pub(crate) struct Limits {
     pub(super) per_minute: usize,
 }
 
-fn ceiling(base: u32, requested: Option<u32>) -> Result<u32> {
-    let value = requested.unwrap_or(base);
-    require(value <= base)?;
-    Ok(value)
-}
-
 impl Config {
+    /// Reach the partner of an earlier request under the rules of the active
+    /// installation, including its shared request window. The caller has
+    /// compared what both requests say. The approved binding of the earlier
+    /// request still bounds an attempt.
+    pub(crate) fn follow(&mut self, active: &Self, binding: BoundedU32<1, 60000>) {
+        let attempt = active.attempt_timeout_milliseconds;
+        *self = Self {
+            carried: true,
+            attempt_timeout_milliseconds: if attempt.get() < binding.get() {
+                attempt
+            } else {
+                binding
+            },
+            ..active.clone()
+        };
+    }
+
+    /// The lower limit applies to an earlier request. A new request that asks
+    /// for more than the operator allows must be corrected instead.
+    fn ceiling(&self, base: u32, requested: Option<u32>) -> Result<u32> {
+        let value = requested.unwrap_or(base);
+        require(self.carried || value <= base)?;
+        Ok(value.min(base))
+    }
+
     pub(crate) fn unguarded_write(&self) -> bool {
         self.enabled && self.effect == Effect::Write && self.protocol.is_none()
     }
@@ -260,20 +329,25 @@ impl Config {
             require(r.method != Method::Lookup)?;
         }
         let l = m.limits.as_ref();
-        let connect = ceiling(
+        let connect = self.ceiling(
             self.connect_timeout_milliseconds.get(),
             l.and_then(|v| v.connect_timeout_milliseconds)
                 .map(|n| n.get()),
         )?;
-        let attempt = ceiling(
+        let attempt = self.ceiling(
             self.attempt_timeout_milliseconds.get(),
             l.and_then(|v| v.attempt_timeout_milliseconds)
                 .map(|n| n.get()),
         )?;
-        let redirects = ceiling(
+        let redirects = self.ceiling(
             self.maximum_redirects.map_or(0, |n| n.get()),
             Some(l.and_then(|v| v.maximum_redirects).map_or(0, |n| n.get())),
         )?;
+        let connect = if self.carried {
+            connect.min(attempt)
+        } else {
+            connect
+        };
         require(
             connect <= attempt
                 && (redirects == 0
@@ -289,15 +363,15 @@ impl Config {
             attempt: Duration::from_millis(attempt.into()),
             connect: Duration::from_millis(connect.into()),
             redirects,
-            request: ceiling(
+            request: self.ceiling(
                 self.maximum_request_bytes.get(),
                 l.and_then(|v| v.maximum_request_bytes).map(|n| n.get()),
             )? as usize,
-            response: ceiling(
+            response: self.ceiling(
                 self.maximum_response_bytes.get(),
                 l.and_then(|v| v.maximum_response_bytes).map(|n| n.get()),
             )? as usize,
-            per_minute: ceiling(
+            per_minute: self.ceiling(
                 self.maximum_requests_per_minute.get(),
                 l.and_then(|v| v.maximum_requests_per_minute)
                     .map(|n| n.get()),
