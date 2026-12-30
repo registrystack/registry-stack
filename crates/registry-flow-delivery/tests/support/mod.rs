@@ -340,7 +340,7 @@ impl Deployment {
         .unwrap()
     }
 
-    pub fn store(&self) -> Store {
+    pub fn policy(&self) -> PolicyBinding {
         let project = DocumentsProject::decode(
             "documents.yaml",
             include_bytes!("../../fixtures/documents/documents.yaml"),
@@ -348,12 +348,15 @@ impl Deployment {
         .unwrap()
         .value;
         let id = LocalId::new("issued_certificates").unwrap();
-        let policy: PolicyBinding = project.document_policies[&id].binding(&id).unwrap();
+        project.document_policies[&id].binding(&id).unwrap()
+    }
+
+    pub fn store(&self) -> Store {
         Store::new(
             self.documents_client(),
             "documents.municipal",
             "city-office",
-            policy,
+            self.policy(),
             48,
         )
         .unwrap()
@@ -373,6 +376,17 @@ impl Deployment {
             .await
             .unwrap()
             .get(0)
+    }
+
+    /// Change the owner's own rows, for a state that only time brings about.
+    pub async fn set(&self, sql: &str) {
+        self.db
+            .as_ref()
+            .unwrap()
+            .0
+            .batch_execute(sql)
+            .await
+            .unwrap();
     }
 
     pub fn audit(&self) -> String {

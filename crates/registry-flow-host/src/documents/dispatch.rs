@@ -353,7 +353,7 @@ impl Delivery {
                     ),
                     Status::Pending => Observation::Pending,
                     Status::AwaitingContent if mode == Mode::Lookup => Observation::UploadRequired,
-                    Status::AwaitingContent => Observation::Unknown,
+                    Status::AwaitingContent | Status::Removed => Observation::Unknown,
                 })
             }
             Command::Grant(cmd) => {
