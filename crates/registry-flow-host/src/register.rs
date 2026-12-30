@@ -210,7 +210,11 @@ pub(crate) fn install(config: &Config, ctx: Context<'_>) -> Result<Arc<dyn Owner
     if let Some(action) = &config.action {
         for (api, target) in &action.targets {
             let key = action.inputs[api].as_str();
-            let proof = source(&ctx, key, Activity::ReadRecord)?;
+            let proof = source(
+                &ctx,
+                key,
+                &[Activity::ReadRecord, Activity::RunRegistryAction],
+            )?;
             let connection = ctx
                 .connections
                 .get(&proof.operation)
@@ -229,17 +233,25 @@ pub(crate) fn install(config: &Config, ctx: Context<'_>) -> Result<Arc<dyn Owner
                 provider,
                 target.record_type.as_str(),
             )?;
+            // The step that read the record reads it again before the change.
+            // An action may only be allowed to write, so the changing step
+            // itself reads a record that comes from one.
+            let (token, profile) = if producer.activity == Activity::ReadRecord {
+                (&connection.token, &connection.profile)
+            } else {
+                (&ctx.token, &ctx.profile)
+            };
             readers.insert(
                 api.to_string(),
                 Reader {
-                    client: build(connection.endpoint.clone(), connection.token.clone())?,
-                    profile: connection.profile.clone(),
+                    client: build(ctx.endpoint.clone(), token.clone())?,
+                    profile: profile.clone(),
                 },
             );
             proofs.insert(key.to_owned(), proof);
         }
         if let Some(approval) = &action.approval {
-            let subject = source(&ctx, approval.subject.as_str(), Activity::ReadRecord)?;
+            let subject = source(&ctx, approval.subject.as_str(), &[Activity::ReadRecord])?;
             let target = &proofs[action.inputs[&approval.target].as_str()];
             require(
                 subject.step == target.step
@@ -248,7 +260,7 @@ pub(crate) fn install(config: &Config, ctx: Context<'_>) -> Result<Arc<dyn Owner
             )?;
             proofs.insert(approval.subject.to_string(), subject);
             let receipt = approval.receipt.as_str();
-            let proof = source(&ctx, receipt, Activity::RequestDecision)?;
+            let proof = source(&ctx, receipt, &[Activity::RequestDecision])?;
             let review = ctx
                 .plan
                 .operation(&ctx.process.steps[&proof.step])
@@ -314,7 +326,7 @@ fn check_resource(field: &Field, source: &str, record_type: &str) -> Result<()> 
     Ok(())
 }
 
-fn source(ctx: &Context<'_>, input: &str, activity: Activity) -> Result<Proof> {
+fn source(ctx: &Context<'_>, input: &str, activities: &[Activity]) -> Result<Proof> {
     let Some(Mapping::From(mapped)) = ctx.step.inputs.get(input) else {
         return Err(Error::Incompatible);
     };
@@ -331,7 +343,7 @@ fn source(ctx: &Context<'_>, input: &str, activity: Activity) -> Result<Proof> {
         .ok_or(Error::Incompatible)?;
     let op = ctx.plan.operation(producer).ok_or(Error::Incompatible)?;
     require(
-        op.activity == activity
+        activities.contains(&op.activity)
             && field == origin.field
             && op
                 .outputs

@@ -163,6 +163,14 @@ BReg verifies the conditions, approvals and affected rows in its own
 transaction. The `committed` result requires the matching effect names,
 IDs and revisions. A proposal acknowledgement has no such effect.
 
+An action that changes a record needs its ID from a step of the same run
+that read, created or changed the record. No read is needed after a step
+that created it. Take the ID from the step that changed the record last.
+BReg makes the change only if the record still has the revision of that step.
+When the ID comes from an action, the access profile of the changing step
+must be able to read the `field` of the target.
+An action with an approval still needs a read of the record.
+
 In [inventory](examples/inventory/), two steps open distinct slots. Flow
 reserves known keys for consecutive unconditional uses of the same
 action together before sending the first request. A duplicate anywhere in

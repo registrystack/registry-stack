@@ -57,6 +57,33 @@ struct Preparation {
 }
 
 impl Target {
+    /// The revision that the source step established for this record. A read
+    /// also gives the field to compare again. A register action returns no
+    /// field, so its receipt gives the revision alone.
+    pub(super) fn established(
+        &self,
+        registry: &str,
+        source: &Value,
+        identity: &str,
+        id: &str,
+    ) -> Result<(u64, Option<Value>)> {
+        let evidence = &source["evidence"];
+        let named =
+            |row: &&Value| row["recordType"] == self.record_type.as_str() && row["recordId"] == id;
+        require(source["output"][identity] == id)?;
+        let (row, field) = if let Some(results) = evidence["results"].as_object() {
+            (results.values().find(named).ok_or(Error::Invalid)?, None)
+        } else {
+            require(named(&evidence) && evidence["source"] == registry)?;
+            (evidence, Some(self.supporting(source, identity)?))
+        };
+        let revision = row["revision"]
+            .as_u64()
+            .filter(|n| (1..MAX_REVISION).contains(n))
+            .ok_or(Error::Invalid)?;
+        Ok((revision, field))
+    }
+
     pub(super) fn supporting(&self, source: &Value, identity: &str) -> Result<Value> {
         let row = &source["evidence"];
         require(
@@ -261,21 +288,14 @@ impl Action {
             let name = self.inputs[api].as_str();
             let proof = host.proofs.get(name).ok_or(Error::Invalid)?;
             let source = proof.selected(&request.protected)?;
-            let record = &source["evidence"];
             let id = values[name].as_str().ok_or(Error::Invalid)?;
             check_id(id)?;
-            let revision = record["revision"]
-                .as_u64()
-                .filter(|n| (1..MAX_REVISION).contains(n))
-                .ok_or(Error::Invalid)?;
-            require(
-                source["output"][&proof.field] == id
-                    && record["recordId"] == id
-                    && record["recordType"] == target.record_type.as_str()
-                    && record["source"] == host.config.source.as_str()
-                    && seen.insert((&target.record_type, id)),
-            )?;
-            supporting.insert(api.to_string(), target.supporting(source, &proof.field)?);
+            let (revision, field) =
+                target.established(host.config.source.as_str(), source, &proof.field, id)?;
+            require(seen.insert((&target.record_type, id)))?;
+            if let Some(field) = field {
+                supporting.insert(api.to_string(), field);
+            }
             targets.insert(api.to_string(), (id.to_owned(), revision));
         }
         if let Some(approval) = &self.approval {
@@ -334,11 +354,13 @@ impl Action {
                         && row.data.revision_id == revision.to_string()
                         && row.data.domain_data.len() == 1,
                 )?;
-                check_supporting(
-                    instants.contains(api.as_str()),
-                    row.data.domain_data.get(target.field.as_str()),
-                    &command.supporting[api.as_str()],
-                )?;
+                if let Some(projected) = command.supporting.get(api.as_str()) {
+                    check_supporting(
+                        instants.contains(api.as_str()),
+                        row.data.domain_data.get(target.field.as_str()),
+                        projected,
+                    )?;
+                }
             }
         }
         BRegActionInvocationRequest::new(action, command.inputs.clone(), conditions.as_ref())

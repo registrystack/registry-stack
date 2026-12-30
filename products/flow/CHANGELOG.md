@@ -15,6 +15,9 @@
   output `on: [committed]`. The host reports a refusal only after the register
   confirms that nothing was saved. The business key stays spent. Without the
   code, a refusal still stops the run.
+- A register action can change a record that an earlier register action of the
+  run created or changed, without a `read-record` step in between. The host
+  refused such a process before, at installation.
 - `flow export` accepts a whole-number input without a stated range. It uses
   the `storedRange` of the register's report and allows the numbers that JSON
   carries exactly where the owner states no end. A number that Flow reads

@@ -592,3 +592,122 @@ fn single_record_read_rejects_an_unreachable_status() {
     definition["outputs"]["status"]["codes"] = json!(["current", "changed"]);
     assert!(check(definition).is_err());
 }
+
+/// The change follows the creation, and no step reads the record between them.
+fn created_then_changed() -> registry_flow_core::Plan {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../products/flow/examples/inventory");
+    let mut files = registry_flow_core::load(path).unwrap().sources().clone();
+    let process = files.get_mut("processes/transfer.bpmn").unwrap();
+    let text = String::from_utf8(process.clone()).unwrap();
+    let changed = text.replace(r#"from="original.slot""#, r#"from="origin.slot""#);
+    assert_ne!(text, changed);
+    *process = changed.into_bytes();
+    let contract = files
+        .get_mut("contracts/providers/breg.inventory.json")
+        .unwrap();
+    let mut provider: Value = serde_json::from_slice(contract).unwrap();
+    let origin = &mut provider["operations"]["action"][2]["origins"]["slot"];
+    origin["operation"] = json!("action");
+    origin["settings"] = json!({"action":"create_slot","projection":"from"});
+    *contract = serde_json::to_vec(&provider).unwrap();
+    registry_flow_core::load_sources(files).unwrap().plan
+}
+
+#[tokio::test]
+async fn a_record_that_the_run_created_is_changed_without_a_read() {
+    let plan = created_then_changed();
+    let process = &plan.processes["transfer"];
+    let step = &process.steps["rename"];
+    let binding = Binding {
+        destination: "breg.inventory".into(),
+        audience: "urn:example:inventory".into(),
+        role: "stock".into(),
+        kind: registry_flow::Kind::Exclusive,
+        owner_expiry: false,
+        maximum_attempts: 4,
+        retry_delay_seconds: 3,
+        attempt_timeout_milliseconds: 1000,
+        recovery_seconds: 3600,
+        receipt_seconds: 3600,
+        business_uniqueness: true,
+    };
+    // Nothing listens there, so only the checks before the first call pass.
+    let gone = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let endpoint: url::Url = format!("http://{}", gone.local_addr().unwrap())
+        .parse()
+        .unwrap();
+    drop(gone);
+    let token =
+        Arc::new(registry_platform_httputil::client::StaticToken::new("disposable").unwrap());
+    let config: Config = serde_json::from_value(json!({
+        "source":"inventory","registryRevision":ContentDigest::for_bytes(b"register"),
+        "action":{"name":"relabel","definitionRevision":ContentDigest::for_bytes(b"compiled"),
+            "inputs":{"slotId":"slot","label":"label","change":"businessId"},
+            "targets":{"slotId":{"route":"slots","recordType":"slot","dataset":"stock","field":"label"}},
+            "effects":{"changed":{"recordType":"slot","target":"slotId",
+                "recordId":"slot","revision":"version"}}}
+    }))
+    .unwrap();
+    let connections = BTreeMap::from([(
+        "register.action".to_owned(),
+        crate::binding::Connection {
+            endpoint: endpoint.clone(),
+            token: token.clone(),
+            profile: "clerk".into(),
+            binding: binding.clone(),
+        },
+    )]);
+    let owner = install(
+        &config,
+        Context {
+            plan: &plan,
+            process,
+            step,
+            operation: plan.operation(step).unwrap(),
+            binding: &binding,
+            profile: "clerk".into(),
+            endpoint,
+            token,
+            peer: registry_platform_httputil::PeerPolicy::AcceptDevelopmentPeer,
+            database: None,
+            proposed: true,
+            resolver: Arc::new(registry_platform_config::SecretResolver::disabled()),
+            connections: &connections,
+        },
+    )
+    .unwrap();
+    let request = |id: &str, results: Value| Invocation {
+        run: Uuid::new_v4(),
+        step: "rename".into(),
+        operation: "register.action".into(),
+        operation_key: Uuid::new_v4().to_string(),
+        destination: binding.destination.clone(),
+        audience: binding.audience.clone(),
+        service_role: binding.role.clone(),
+        binding_revision: "checked".into(),
+        deadline_seconds: None,
+        call: json!({"step":"rename","operation":"register.action",
+            "action":"relabel","projection":"from",
+            "values":{"slot":id,"label":"next","businessId":Uuid::new_v4()}}),
+        protected: json!({"process":"transfer","roles":{"changed":"origin.slot"},
+            "steps":{"origin":{"operation":"register.action",
+                "output":{"status":"committed","slot":ID,"version":1},
+                "evidence":{"action":"create_slot","applicationId":Uuid::new_v4(),
+                    "results":results}}}}),
+    };
+    let created = |kind: &str, id: &str, revision: u64| json!({"created":{"recordType":kind,"recordId":id,"revision":revision}});
+    let accepted = request(ID, created("slot", ID, 1));
+    assert_eq!(owner.access(&accepted).await, Err(Error::Unavailable));
+    let other = Uuid::new_v4().to_string();
+    for refused in [
+        request(&other, created("slot", ID, 1)),
+        request(&other, created("slot", &other, 1)),
+        request(ID, created("slot", &other, 1)),
+        request(ID, created("shelf", ID, 1)),
+        request(ID, created("slot", ID, 0)),
+        request(ID, json!({})),
+    ] {
+        assert_eq!(owner.access(&refused).await, Err(Error::Invalid));
+    }
+}
