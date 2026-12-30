@@ -211,7 +211,7 @@ fn check_compares_the_values_of_a_field_with_its_vocabulary() {
         1,
         "breg.field.vocabulary-value-unknown",
     );
-    assert_names(&refusal, &["number 2"]);
+    assert_names(&refusal, &["entry 2 of `values`"]);
     assert!(!refusal.to_string().contains("Any Text"), "{refusal:#}");
 
     // A field may take fewer codes than its vocabulary has.
@@ -362,12 +362,20 @@ fn check_refuses_an_example_step_that_cannot_run() {
         ),
     ]);
 
-    // `examples run --from-attempt` starts with the captures of another scenario.
-    accepted(&[(
+    // `examples run --from-attempt` starts with all captures of another
+    // scenario, and the run refuses a name that both capture.
+    let read = (
         CATALOGUE,
         r#""record":"contact""#,
         r#""record":"updated-contact""#,
-    )]);
+    );
+    let create = (
+        CATALOGUE,
+        r#""capture":"contact""#,
+        r#""capture":"own-contact""#,
+    );
+    accepted(&[read, create]);
+    reported(&[read], 1, "breg.examples.capture-unknown");
 }
 
 #[test]

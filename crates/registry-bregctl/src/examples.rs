@@ -330,7 +330,7 @@ impl Step {
 impl Catalogue {
     /// Whether the step at `position` can use the capture. A scenario that makes
     /// it must do so in an earlier step. Otherwise another scenario may make it,
-    /// whose captures `--from-attempt` brings.
+    /// whose captures `--from-attempt` brings, all of them.
     fn captured(
         &self,
         scenario: usize,
@@ -348,8 +348,24 @@ impl Catalogue {
                 .iter()
                 .any(|step| step.captures(alias, wanted));
         }
-        let mut steps = self.scenarios.iter().flat_map(|scenario| &scenario.steps);
-        steps.any(|step| step.captures(alias, wanted))
+        // A run refuses to inherit a name that the scenario captures itself.
+        let repeats = |step: &Step| {
+            let results = step.capture_results.iter().flatten().map(|(_, name)| name);
+            step.capture.iter().chain(results).any(|name| {
+                [
+                    Captured::Record { of: None },
+                    Captured::Proposal { of: None },
+                ]
+                .into_iter()
+                .any(|kind| {
+                    step.captures(name, kind) && own.iter().any(|step| step.captures(name, kind))
+                })
+            })
+        };
+        self.scenarios.iter().any(|scenario| {
+            let mut steps = scenario.steps.iter();
+            steps.any(|step| step.captures(alias, wanted)) && !scenario.steps.iter().any(repeats)
+        })
     }
 }
 
@@ -596,7 +612,7 @@ pub(crate) fn check(
                     "breg.examples.step-not-granted",
                     &format!("/scenarios/{index}/steps/{position}"),
                     "the project does not grant this operation to the step's access profile, or does not return the result the step captures",
-                    "Grant the operation and the result to the access profile, or name a Record type, Action, access profile and result the project declares. A history step, and each Proposal step after start, also needs get.",
+                    "Grant the operation and the result to the access profile, or name a Record type, Action, access profile and result the project declares. A history step also needs get and `revisionAccess: true`, which lets the profile read earlier values. Each Proposal step after start also needs get.",
                 ));
             }
         }
@@ -664,7 +680,7 @@ fn input_problems(
         let (severity, message) = if path.try_exists().unwrap_or(true) {
             (
                 Severity::Error,
-                "the input file is not an ordinary file of at most 1 MiB with a JSON object of named payloads",
+                "the input file cannot be read as a JSON object of named payloads; it must be a regular file of at most 1 MiB",
             )
         } else {
             (
@@ -1105,7 +1121,7 @@ fn catalogue_problems(catalogue: &Catalogue, document: &Document) -> Vec<Diagnos
                     refuse(
                         &format!("{at}/{member}"),
                         "breg.examples.capture-unknown",
-                        &format!("no earlier step of this scenario and no other scenario captures a {noun} under this name"),
+                        &format!("this step has no {noun} capture of this name to use: a scenario that captures the name itself must do so in an earlier step, and another scenario can supply it only if the two repeat no capture name"),
                         &format!("Name the `capture` of an earlier step that makes the {noun}."),
                     );
                 }
@@ -2350,7 +2366,8 @@ mod tests {
         let catalogue = serde_json::from_value::<Catalogue>(json!({
             "scenarios":[
                 {"id":"own","description":"Own","input":"examples/in.json","steps":[create, start]},
-                {"id":"other","description":"Other","input":"examples/in.json","steps":[create]}
+                {"id":"repeats","description":"Repeats","input":"examples/in.json","steps":[create]},
+                {"id":"other","description":"Other","input":"examples/in.json","steps":[]}
             ]
         }))
         .unwrap();
@@ -2364,7 +2381,8 @@ mod tests {
         assert!(!catalogue.captured(0, 2, "begun", proposal(Some("add-entry"))));
         // `--from-attempt` cannot bring a name the scenario captures itself.
         assert!(!catalogue.captured(0, 0, "made", record));
-        assert!(catalogue.captured(1, 0, "begun", proposal(None)));
+        assert!(!catalogue.captured(1, 0, "begun", proposal(None)));
+        assert!(catalogue.captured(2, 0, "begun", proposal(None)));
     }
     #[test]
     fn capture_dependencies_cannot_reference_later_records() {
