@@ -279,6 +279,19 @@ impl Operation {
             })
     }
 
+    /// A read by ID and a list of a register have one result. Export and the
+    /// checker apply this rule, and the host installs no other contract.
+    pub fn plain_read_issue(&self) -> Option<ResultIssue> {
+        (self.activity == Activity::ReadRecord
+            && !self.finds_one()
+            && self.outputs.get("status").is_some_and(|f| f.codes.len() > 1))
+        .then(|| ResultIssue {
+            at: "/outputs/status/codes".into(),
+            message: "A read by ID and a list have one result. The host cannot report another code.",
+            fix: "Keep one code. To find one record by a field, select that field under the mapping's inputs and leave the contract's own inputs and outputs empty.",
+        })
+    }
+
     /// The register answers an immediate action with a commit receipt or a
     /// refusal, so no other code can ever reach the process. A refusal is a
     /// result only when settlement by key can confirm that nothing was saved.

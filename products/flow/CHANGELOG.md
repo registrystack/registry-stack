@@ -11,8 +11,8 @@
   `flow check` refuse any other code. The host refused such a contract before,
   at installation. Remove the code and its route, then export the contract
   again and have it approved.
-- BREAKING: `flow export` refuses a plain register read that declares more
-  than one status code. The host reports one code for a read by ID and for a
+- BREAKING: `flow export` and `flow check` refuse an exported register read
+  that declares more than one status code. The host reports one code for a read by ID and for a
   list, and refused such a contract at installation. Keep one code, or export
   a search for one record, and have the contract approved again.
 - A process can find one record by the value of its fields. Select the fields

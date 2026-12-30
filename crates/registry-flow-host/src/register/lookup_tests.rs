@@ -57,6 +57,13 @@ fn rows(ids: &[&str], cursor: Value) -> (u16, Value) {
     )
 }
 
+fn problem_type(code: BRegProblemCode) -> String {
+    format!(
+        "https://id.registrystack.org/problems/registry-breg/{}",
+        code.code().replace('.', "/")
+    )
+}
+
 /// A register with one answer to every list, or none, and what it was asked.
 async fn serve(
     metadata: Value,
@@ -276,17 +283,43 @@ async fn a_value_that_the_register_cannot_look_for_finds_nothing() {
             if output == json!({"status":"none"})));
         assert!(lists.is_empty(), "a question that the register refuses");
     }
-    // A register can demand a minimum length for the text of a search.
-    let code = BRegProblemCode::QueryFilterRequired;
-    let refusal = json!({
-        "type":format!("https://id.registrystack.org/problems/registry-breg/{}",
-            code.code().replace('.', "/")),
-        "title":"Bad Request","status":code.status(),"detail":code.detail(),
-        "code":code.code(),"traceId":TRACE,
-        "requiredFilters":[{"fields":["number"],"minimumLength":4}]});
-    let (observed, _) = search(metadata(), Some((code.status(), refusal)), "L").await;
-    assert!(matches!(observed, Observation::Confirmed { output, .. }
-        if output == json!({"status":"none"})));
+    // A register can demand a least number of characters.
+    let mut demanding = metadata();
+    demanding["operations"][0]["query"]["requiredFilters"] =
+        json!([{"fields":["number"],"minimumLength":4}]);
+    for (typed, status, asked) in [("L-1", "none", 0), ("L-10", "one", 1)] {
+        let answer = Some(rows(&[FOUND], Value::Null));
+        let (observed, lists) = search(demanding.clone(), answer, typed).await;
+        let Observation::Confirmed { output, .. } = observed else {
+            panic!("{typed} has a result")
+        };
+        assert_eq!((&output["status"], lists.len()), (&json!(status), asked));
+    }
+}
+
+#[tokio::test]
+async fn a_refused_question_is_never_the_result_none() {
+    use BRegProblemCode::*;
+    for (code, title, denied) in [
+        // The register does not know the condition or cannot search the field.
+        (QueryInvalid, "Bad Request", false),
+        (QueryFilterRequired, "Bad Request", false),
+        (ProfileNotAuthorized, "Forbidden", true),
+    ] {
+        let refusal = json!({
+            "type":problem_type(code),"title":title,"status":code.status(),
+            "detail":code.detail(),"code":code.code(),"traceId":TRACE});
+        let (observed, lists) = search(metadata(), Some((code.status(), refusal)), "L-100").await;
+        assert!(!lists.is_empty());
+        assert!(
+            if denied {
+                matches!(observed, Observation::Denied)
+            } else {
+                matches!(observed, Observation::Invalid)
+            },
+            "{code:?}"
+        );
+    }
 }
 
 #[tokio::test]
@@ -297,27 +330,46 @@ async fn a_register_that_is_away_gives_no_result() {
 }
 
 #[tokio::test]
-async fn a_missing_grant_asks_nothing() {
-    for (path, value) in [
-        ("/operations/0/query/filterableFields", json!([])),
-        ("/operations/0/query/selectableFields", json!([])),
-        ("/operations/0/query/maximumPageSize", json!(1)),
-        ("/operations/0/query/kind", json!("snapshot")),
+async fn a_missing_grant_stops_the_step_and_asks_nothing() {
+    for (path, value, denied) in [
+        // The field is not searchable, or not searchable by equality.
+        ("/operations/0/query/filterableFields", json!([]), false),
+        (
+            "/operations/0/query/filterableFields/0/operators",
+            json!(["in"]),
+            false,
+        ),
+        ("/operations/0/query/selectableFields", json!([]), false),
+        ("/operations/0/query/maximumPageSize", json!(1), false),
+        ("/operations/0/query/kind", json!("snapshot"), false),
+        // The register demands a condition that the search does not have.
         (
             "/operations/0/query/requiredFilters",
             json!([{"fields":["holder"]}]),
+            false,
         ),
-        ("/operations/0/readableFields", json!(["number"])),
-        ("/recordTypes/0/datasetIdentifier", json!("elsewhere")),
+        // The service may not read the field, or not list the records.
+        ("/operations/0/readableFields", json!(["number"]), true),
+        ("/operations", json!([]), true),
     ] {
         let mut limited = metadata();
+        if path == "/operations" {
+            limited["recordTypes"][0]["operations"] = json!([]);
+        }
         let (parent, name) = path.rsplit_once('/').unwrap();
         limited.pointer_mut(parent).unwrap()[name] = value;
         // The register still describes itself. Only the grant is too small.
         registry_breg_client::BRegMetadata::from_slice(limited.to_string().as_bytes()).unwrap();
         let answer = Some(rows(&[FOUND], Value::Null));
         let (observed, lists) = search(limited, answer, "L-100").await;
-        assert!(!matches!(observed, Observation::Confirmed { .. }), "{path}");
+        assert!(
+            if denied {
+                matches!(observed, Observation::Denied)
+            } else {
+                matches!(observed, Observation::Invalid)
+            },
+            "{path}"
+        );
         assert!(lists.is_empty(), "{path}");
     }
 }

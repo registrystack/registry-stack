@@ -95,7 +95,9 @@ either. Flow changes nothing in the value. Say in the form how to write the
 number. A text that the register cannot look for finds nothing: one with a
 control character, one of more than 1024 bytes, or one shorter than the
 register's minimum for a search. A value that is not a record ID finds
-nothing in a reference field.
+nothing in a reference field. A missing right, an unknown field or a field
+that the register does not let this service search never gives `none`. The
+step stops, and the run says why.
 
 The answer holds for one moment. A repeat of the step after a stop returns
 the kept answer. While the register is away, the step asks again within its

@@ -648,16 +648,11 @@ fn bind_read(s: &mut Selection, model: &Value) -> Result<(), Cause> {
     let search = !s.inputs.is_empty();
     if search {
         bind_search(s, record)?;
-    } else if s
-        .contract
-        .outputs
-        .get("status")
-        .is_some_and(|f| f.codes.len() > 1)
-    {
+    } else if let Some(issue) = s.contract.plain_read_issue() {
         return Err(cause(
-            "/contract/outputs/status/codes",
-            "A read by ID and a list have one result. The host cannot report another code.",
-            "Keep one code. To find one record by a field, select that field under inputs and leave the contract's inputs and outputs empty.",
+            format!("/contract{}", issue.at),
+            issue.message,
+            issue.fix,
         ));
     }
     for (dst, name) in &s.outputs {

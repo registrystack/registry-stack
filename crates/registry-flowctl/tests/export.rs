@@ -1080,10 +1080,42 @@ processes:
     assert!(!passed);
     assert!(report.contains("Without exactly one record"), "{report}");
 
-    // The same typed number stays refused where nobody confirms the result.
-    let mut by_id = provider;
-    by_id["operations"]["find"][0]["native"]["inputs"] = json!({});
-    assert!(!check(&by_id, SEARCH_PROCESS).0);
+    // The checker and the export give the same reason for a plain read.
+    let mut plain = provider;
+    let find = &mut plain["operations"]["find"][0];
+    find["native"]["inputs"] = json!({});
+    let (passed, report) = check(&plain, SEARCH_PROCESS);
+    assert!(!passed);
+    assert!(
+        report.contains("A read by ID and a list have one result."),
+        "{report}"
+    );
+
+    // Outside a search, a typed value stays refused as the operand.
+    plain["operations"]["find"][0]["outputs"]["status"]["codes"] = json!(["one"]);
+    let straight = SEARCH_PROCESS
+        .replace(
+            r#"sourceRef="find" targetRef="found""#,
+            r#"sourceRef="find" targetRef="change""#,
+        )
+        .lines()
+        .filter(|line| {
+            ![
+                r#"id="found""#,
+                r#"id="unknown""#,
+                r#"id="unclear""#,
+                r#"sourceRef="found""#,
+                "conditionExpression",
+                "</sequenceFlow>",
+            ]
+            .iter()
+            .any(|part| line.contains(part))
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    let (passed, report) = check(&plain, &straight);
+    assert!(!passed);
+    assert!(report.contains("mapping.origin"), "{report}");
 }
 
 #[test]

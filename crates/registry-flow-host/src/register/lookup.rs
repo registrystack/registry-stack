@@ -4,7 +4,7 @@
 //! never a hint that the register holds another record.
 use super::*;
 use registry_breg_client::{
-    BRegListRequest, BRegProblemCode, RegistryRecordCollectionResponse,
+    BRegListRequest, BRegQueryDescriptor, RegistryRecordCollectionResponse,
     RegistryRecordSingleResponse,
 };
 use registry_flow_core::SEARCH_RESULTS;
@@ -83,7 +83,15 @@ impl Lookup {
         require(outputs.len() == op.outputs.len())
     }
 
-    pub(super) fn grant(&self, meta: &BRegMetadata, profile: &str, op: &Operation) -> Result<()> {
+    /// The search that the register lets this service make. A missing right
+    /// or a field that cannot be searched is an error and never the result
+    /// none.
+    pub(super) fn grant<'a>(
+        &self,
+        meta: &'a BRegMetadata,
+        profile: &str,
+        op: &Operation,
+    ) -> Result<&'a BRegQueryDescriptor> {
         let (route, kind) = (self.route.as_str(), self.record_type.as_str());
         let grant = collection::only_grant(
             meta,
@@ -111,21 +119,39 @@ impl Lookup {
                     .iter()
                     .all(|name| query.selectable_fields.iter().any(|f| f.api_name == *name)),
         )?;
-        collection::may_compare(grant, &self.equals, &op.inputs)
+        collection::may_compare(grant, &self.equals, &op.inputs)?;
+        Ok(query)
     }
 
-    /// The register refuses these values in a condition, so none of its
+    /// The register takes no question about these values, so none of its
     /// records can answer to them. The process gets the same result as for
-    /// any other value that finds nothing.
-    fn can_match(&self, op: &Operation, values: &Value) -> bool {
-        self.equals.values().all(|name| {
-            values[name.as_str()].as_str().is_none_or(|text| {
-                text.len() <= MAXIMUM_TEXT_BYTES
-                    && !text.chars().any(char::is_control)
-                    && (op.inputs[name.as_str()].kind != Type::Reference
-                        || Uuid::parse_str(text).is_ok())
+    /// any other value that finds nothing. Every other refusal is an error.
+    fn can_match(&self, query: &BRegQueryDescriptor, op: &Operation, values: &Value) -> bool {
+        // A register can demand some of the conditions, and a least number of
+        // characters in each of them.
+        let long_enough = query.required_filters.is_empty()
+            || query.required_filters.iter().any(|demand| {
+                let least = demand.minimum_length.unwrap_or_default() as usize;
+                demand.fields.iter().all(|field| {
+                    self.equals
+                        .iter()
+                        .find(|(api, _)| api.as_str() == field)
+                        .is_some_and(|(_, name)| {
+                            values[name.as_str()]
+                                .as_str()
+                                .is_none_or(|text| text.chars().count() >= least)
+                        })
+                })
+            });
+        long_enough
+            && self.equals.values().all(|name| {
+                values[name.as_str()].as_str().is_none_or(|text| {
+                    text.len() <= MAXIMUM_TEXT_BYTES
+                        && !text.chars().any(char::is_control)
+                        && (op.inputs[name.as_str()].kind != Type::Reference
+                            || Uuid::parse_str(text).is_ok())
+                })
             })
-        })
     }
 
     fn without_record(&self, source: &str, result: &str) -> Observation {
@@ -170,8 +196,10 @@ impl Lookup {
 
     pub(super) async fn observe(&self, host: &Register, values: &Value) -> Result<Observation> {
         let source = host.config.source.as_str();
-        let [_, none, _] = SEARCH_RESULTS;
-        if !self.can_match(&host.export, values) {
+        let meta = host.metadata(&host.client, &host.profile).await?;
+        let allowed = self.grant(&meta, &host.profile, &host.export)?;
+        if !self.can_match(allowed, &host.export, values) {
+            let [_, none, _] = SEARCH_RESULTS;
             return Ok(self.without_record(source, none));
         }
         let conditions = collection::clauses(&self.equals, values)?;
@@ -180,14 +208,11 @@ impl Lookup {
             .limit(ROWS)
             .and_then(|query| query.filter(conditions))
             .map_err(|_invalid_query| Error::Invalid)?;
-        match host.client.list_records(self.route.as_str(), &query).await {
-            Ok(page) => self.answer(source, page.value.value),
-            // The conditions name every field that the register demands, so
-            // only a text shorter than its minimum is refused in this way.
-            Err(error) if error.problem_code() == Some(BRegProblemCode::QueryFilterRequired) => {
-                Ok(self.without_record(source, none))
-            }
-            Err(error) => Err(breg_error(error)),
-        }
+        let page = host
+            .client
+            .list_records(self.route.as_str(), &query)
+            .await
+            .map_err(breg_error)?;
+        self.answer(source, page.value.value)
     }
 }

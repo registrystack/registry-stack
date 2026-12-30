@@ -259,8 +259,8 @@ a reference or a date. The value can come from a form.
 [Find one record](activities.md#find-one-record) explains what each result
 means and what the register has to grant.
 
-A read by ID and a list have one result. The export refuses a longer list
-of status codes for them.
+A read by ID and a list have one result. The export and `flow check` refuse
+a longer list of status codes for them.
 
 ### Export the steps of a proposal
 

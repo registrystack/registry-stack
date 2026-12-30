@@ -203,6 +203,8 @@ pub(crate) fn check_provider(provider: &FlowProvider, v2: bool) -> Checked<()> {
                 op.immediate_result_issue()
             } else if op.finds_one() {
                 op.search_issue()
+            } else if op.native.is_some() {
+                op.plain_read_issue()
             } else {
                 None
             };
