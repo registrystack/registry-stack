@@ -244,7 +244,7 @@ fn openapi() -> serde_json::Result<Value> {
                 crate::Error::PersonExternal,
             ));
             op["responses"]["409"]["description"] = json!(format!(
-                "Other content or another person under the same Idempotency-Key returns {}. A Txn-Token that already started another run returns {}.",
+                "Other content or another person under the same Idempotency-Key returns {}. A Txn-Token that already started another run returns {}. Repeating a start with its own Idempotency-Key returns the same run, also with the same Txn-Token.",
                 crate::Error::Conflict,
                 crate::Error::ContextUsed,
             ));

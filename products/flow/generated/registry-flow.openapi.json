@@ -1380,7 +1380,7 @@
                 }
               }
             },
-            "description": "Other content or another person under the same Idempotency-Key returns flow.request.conflict. A Txn-Token that already started another run returns flow.start.context-used."
+            "description": "Other content or another person under the same Idempotency-Key returns flow.request.conflict. A Txn-Token that already started another run returns flow.start.context-used. Repeating a start with its own Idempotency-Key returns the same run, also with the same Txn-Token."
           },
           "422": {
             "content": {

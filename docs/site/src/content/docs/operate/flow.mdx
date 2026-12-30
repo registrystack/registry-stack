@@ -220,7 +220,7 @@ Do this if a flow gives something to the person who applied, such as access to a
 | `403 flow.start.person-not-allowed` | Set `mayNamePerson` for this service if you trust it to name the applicant. |
 | `403 flow.start.person-acting-for` | The context names a party. The person must start without a chosen party. |
 | `403 flow.start.person-external` | The person signed in at a separate provider. [Flow cannot serve them yet](../../security/flow/#how-flow-knows-who-applied). |
-| `409 flow.start.context-used` | This context already started another case. The portal must make a new call through Session. |
+| `409 flow.start.context-used` | This context already started another case. The portal must make a new call through Session. To repeat the first start, send it again with the same Idempotency-Key. The answer names the same case, also with the same context. |
 
 Only a flow that needs the person returns the four `403` answers.
 Any other flow starts, and its case has no applicant. Nothing can add one later.
