@@ -100,6 +100,7 @@ FLOW_DELIVERY_TEST_DATABASE_URL="postgresql://postgres:$password@$endpoint/deliv
 # to another. Each exact filter must run one test, even after a rename.
 ledger_tests=(
 	occurrence_tests::absent_owner::a_branch_goes_on_while_the_owner_of_another_is_away
+	occurrence_tests::absent_owner::a_call_that_never_left_stays_here_after_its_run_ends
 	occurrence_tests::absent_owner::a_change_waits_for_a_register_that_is_away
 	occurrence_tests::absent_owner::a_question_keeps_its_own_time_while_the_office_is_away
 	occurrence_tests::absent_owner::a_stopped_run_asks_an_absent_owner_again_without_spinning
