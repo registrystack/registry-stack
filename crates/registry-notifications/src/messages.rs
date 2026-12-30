@@ -1334,9 +1334,14 @@ impl MessageService {
         let counted_recipient = if submission.request.fixed_recipient {
             None
         } else {
+            let template = match &submission.content.source {
+                ContentSource::Template { id, .. } => Some(id.as_str()),
+                ContentSource::Direct => None,
+            };
+            let (profile, to) = (&caller.profile.id, &submission.request.to);
             Some(
                 self.audit
-                    .recipient_limit_reference(&caller.profile.id, &submission.request.to)
+                    .recipient_limit_reference(profile, template, to)
                     .map_err(unavailable)?,
             )
         };
@@ -1639,9 +1644,9 @@ async fn check_daily_limit(
 }
 
 /// Refuse a submission once the address behind `reference` was sent `limit`
-/// messages of its profile in the last 24 hours. The caller holds the lock of
-/// `reference` from [`lock_limit`]. A place is free once the oldest of the
-/// newest `limit` acceptances ages out, also after the limit was lowered.
+/// messages of its profile and template in the last 24 hours. The caller holds
+/// the lock of `reference` from [`lock_limit`]. A place is free once the oldest
+/// of the newest `limit` acceptances ages out, also after the limit was lowered.
 async fn check_recipient_limit(
     transaction: &tokio_postgres::Transaction<'_>,
     reference: &str,

@@ -313,7 +313,7 @@ impl ProblemCode {
             }
             Self::ReceiptUnresolved => "No retained success receipt matches this caller, key, and original request. The original outcome remains unknown; this is not evidence that no effect occurred.",
             Self::RecipientQuotaExceeded => {
-                "Your Notifications access profile has accepted its daily limit of messages to this address. Try again after the time in Retry-After."
+                "Your Notifications access profile has accepted its daily limit of messages to this address with this template, or without a template. Try again after the time in Retry-After."
             }
             Self::RequestBodyTooLarge => "The request body exceeds the accepted size.",
             Self::RequestInvalid => "The request could not be read as a Notifications request.",

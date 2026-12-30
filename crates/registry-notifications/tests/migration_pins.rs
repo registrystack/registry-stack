@@ -35,7 +35,7 @@ const PINS: &[(&str, &str)] = &[
     ),
     (
         "0106_recipient_limit.sql",
-        "7f81cd161831902e29e230adc566b92a2908a6d25d01be8cbd4f290b16b3621d",
+        "451ae9e70498d9ebfb5b8ebf2c4a1e77e2e8ebe445f9e4bacb6c6a1808ef6de3",
     ),
 ];
 
