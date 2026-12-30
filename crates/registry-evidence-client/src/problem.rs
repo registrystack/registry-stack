@@ -7,13 +7,23 @@
 
 use registry_platform_httpsec::ProblemDocument;
 
-use crate::error::EvidenceClientError;
+use crate::{error::EvidenceClientError, wire::decode_response_object};
 
 pub(crate) const PROBLEM_MEDIA_TYPE: &str = "application/problem+json";
+const JSON_MEDIA_TYPE: &str = "application/json";
 #[cfg(test)]
 pub(crate) const TRACEPARENT_HEADER: &str = "traceparent";
 const PROBLEM_TYPE_PREFIX: &str = "https://id.registrystack.org/problems/registry-evidence/";
 const EVIDENCE_NOT_AVAILABLE: &str = "evidence.unavailable";
+
+/// The codes of the private operations of `evidence-oid4vci`.
+const OPERATION_CODES: [&str; 5] = [
+    "access_denied",
+    "invalid_request",
+    "invalid_token",
+    "temporarily_unavailable",
+    "server_error",
+];
 
 /// Longest accepted problem body. The closed contract is far smaller.
 pub(crate) const MAXIMUM_PROBLEM_BYTES: usize = 4 * 1024;
@@ -122,7 +132,12 @@ pub(crate) fn map_problem(
     header_trace_id: Option<&str>,
 ) -> EvidenceClientError {
     let Some(problem) = parse_problem(media_type, body) else {
-        return protocol(status, header_trace_id);
+        return EvidenceClientError::Protocol {
+            status,
+            code: operation_code(media_type, body),
+            trace_id: header_trace_id.map(str::to_owned),
+            retry_after_seconds: None,
+        };
     };
     if problem.status != status || header_trace_id != Some(problem.trace_id.as_str()) {
         return protocol(status, header_trace_id);
@@ -174,6 +189,25 @@ fn protocol(status: u16, trace_id: Option<&str>) -> EvidenceClientError {
         trace_id: trace_id.map(str::to_owned),
         retry_after_seconds: None,
     }
+}
+
+/// The code with which a private operation refuses. Its peer answers in the
+/// form of OAuth, and not with a problem.
+fn operation_code(media_type: Option<&str>, body: &[u8]) -> Option<String> {
+    #[derive(serde::Deserialize)]
+    struct Refusal {
+        error: String,
+        #[serde(rename = "error_description")]
+        _description: String,
+    }
+    let json = media_type.is_some_and(|value| essence(value).eq_ignore_ascii_case(JSON_MEDIA_TYPE));
+    if !json || body.len() > MAXIMUM_PROBLEM_BYTES {
+        return None;
+    }
+    let refusal: Refusal = decode_response_object(body).ok()?;
+    OPERATION_CODES
+        .contains(&refusal.error.as_str())
+        .then_some(refusal.error)
 }
 
 /// Parse the required common problem members under the response-size bound.
@@ -388,6 +422,32 @@ mod tests {
             mapped,
             EvidenceClientError::Denied { ref code, .. } if code == "evidence.denied"
         ));
+    }
+
+    #[test]
+    fn only_a_refusal_of_a_private_operation_keeps_its_code() {
+        let mapped = |media: &str, body: &str| {
+            let error = map_problem(403, Some(media), body.as_bytes(), None, Some(TRACE_ID));
+            assert_eq!(error.status(), Some(403));
+            error.problem_code().map(str::to_owned)
+        };
+        let refusal = r#"{"error":"access_denied","error_description":"refused"}"#;
+        assert_eq!(
+            mapped("application/json", refusal).as_deref(),
+            Some("access_denied")
+        );
+        for (media, body) in [
+            ("text/html", refusal),
+            ("application/json", r#"{"error":"access_denied"}"#),
+            (
+                "application/json",
+                r#"{"error":"gateway","error_description":"refused"}"#,
+            ),
+            ("application/json", r#"{"message":"no Route matched"}"#),
+            ("application/json", ""),
+        ] {
+            assert_eq!(mapped(media, body), None, "{media} {body}");
+        }
     }
 
     #[test]

@@ -43,12 +43,12 @@ pub(super) struct Profile {
 // decoder classifies as protocol errors. A peer unable to confirm the pinned
 // generation is a configuration failure. Keep both on an access hold so an
 // authorized reconciliation can recheck the original owner after upgrade.
-fn operation_failure(error: EvidenceClientError) -> Error {
+pub(crate) fn operation_failure(error: EvidenceClientError) -> Error {
     match error {
         EvidenceClientError::Configuration { .. }
         | EvidenceClientError::Protocol {
             status: 401 | 403,
-            trace_id: Some(_),
+            code: Some(_),
             ..
         } => Error::Denied,
         other => assertion::failure(other),
@@ -312,17 +312,18 @@ mod tests {
 
     #[test]
     fn private_access_refusals_are_distinct_from_conflicting_evidence() {
-        let answer = |status, trace_id| EvidenceClientError::Protocol {
+        let answer = |status, code: Option<&str>| EvidenceClientError::Protocol {
             status,
-            code: None,
-            trace_id,
+            code: code.map(str::to_owned),
+            trace_id: Some("a".repeat(32)),
             retry_after_seconds: None,
         };
-        let protocol = |status| answer(status, Some("a".repeat(32)));
-        // A proxy answers without a trace, and decides nothing.
+        let protocol = |status| answer(status, Some("access_denied"));
+        // A gateway can add a trace, but no code of the owner.
         for status in [200, 400, 401, 403, 404, 409, 410, 502] {
             assert_eq!(operation_failure(answer(status, None)), Error::Unavailable);
         }
+        assert_eq!(operation_failure(protocol(503)), Error::Unavailable);
         assert_eq!(operation_failure(protocol(401)), Error::Denied);
         assert_eq!(operation_failure(protocol(403)), Error::Denied);
         assert_eq!(

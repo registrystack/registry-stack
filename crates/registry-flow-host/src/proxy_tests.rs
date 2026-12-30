@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 //! A proxy in front of an owner answers with a page of its own, for example
 //! while the owner restarts. Such a page does not carry the mark of the owner,
-//! and whatever its status says, it is no word of the owner.
+//! a problem with a code that its client knows. Whatever the status and the
+//! headers of the page say, it is no word of the owner.
 use crate::{adapter, delivery, documents, evidence, external, human, permit, register};
 use chrono::{TimeDelta, Utc};
 use registry_breg_client::{BaseRegistryClient, BaseRegistryClientConfig};
@@ -12,7 +13,7 @@ use registry_document_generation_client::{
     DocumentGenerationClient, DocumentGenerationClientConfig,
 };
 use registry_documents_client::{Digest, DocumentsClient, DocumentsClientConfig};
-use registry_evidence_client::{EvidenceClient, EvidenceClientConfig};
+use registry_evidence_client::{operations, EvidenceClient, EvidenceClientConfig};
 use registry_flow::{Error, Mode, Observation};
 use registry_flow_delivery::{
     delivery::ResultKind,
@@ -34,6 +35,13 @@ use tokio::{
 use url::Url;
 use uuid::Uuid;
 
+struct Page {
+    media: &'static str,
+    body: &'static str,
+    /// A gateway often adds a trace, or sends the trace of the request back.
+    traced: bool,
+}
+
 /// What the worker makes of an answer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Answer {
@@ -45,26 +53,56 @@ enum Answer {
 }
 use Answer::{Decided, Open};
 
-const PAGES: [(&str, &str); 2] = [
-    (
-        "text/html",
-        "<html><body>The proxy speaks for itself.</body></html>",
-    ),
-    (
-        "application/json",
-        r#"{"message":"no Route matched with those values"}"#,
-    ),
-];
+const HTML: (&str, &str) = (
+    "text/html",
+    "<html><body>The proxy speaks for itself.</body></html>",
+);
+const JSON: (&str, &str) = (
+    "application/json",
+    r#"{"message":"no Route matched with those values"}"#,
+);
 
 #[tokio::test]
 async fn a_page_of_a_proxy_is_never_taken_for_the_word_of_an_owner() {
     for status in [200, 401, 403, 404, 409, 410, 429, 502, 503, 504] {
-        for page in PAGES {
-            for (owner, answer) in answers(&proxy(status, page).await).await {
-                assert_eq!(answer, Open, "{owner}: {status} {}", page.0);
+        for (media, body) in [HTML, JSON] {
+            for traced in [false, true] {
+                let page = Page {
+                    media,
+                    body,
+                    traced,
+                };
+                for (owner, answer) in answers(&proxy(status, page).await).await {
+                    assert_eq!(answer, Open, "{owner}: {status} {media} traced {traced}");
+                }
             }
         }
     }
+}
+
+/// The form of a problem is not enough either, only a code that is known.
+#[tokio::test]
+async fn a_problem_with_a_code_that_the_register_does_not_have_decides_nothing() {
+    let page = Page {
+        media: "application/problem+json",
+        body: r#"{"type":"https://id.registrystack.org/problems/registry-breg/gateway/refused","title":"Forbidden","status":403,"detail":"The gateway refused the request.","code":"gateway.refused","traceId":"11111111111111111111111111111111"}"#,
+        traced: true,
+    };
+    let client = register_client(&proxy(403, page).await);
+    let error = || async { refused(client.registry_metadata(Some("worker")).await) };
+    assert_eq!(error().await.kind(), "problem");
+    assert_eq!(asked(register::breg_error(error().await)), Open);
+    assert_eq!(asked(permit::breg_error(error().await)), Open);
+    for mode in [Mode::Dispatch, Mode::Lookup] {
+        assert_eq!(observed(permit::failure(&error().await, mode)), Open);
+    }
+}
+
+fn register_client(origin: &Url) -> BaseRegistryClient {
+    BaseRegistryClient::new(BaseRegistryClientConfig::new_without_peer_policy(
+        origin.clone(),
+    ))
+    .unwrap()
 }
 
 /// Ask each owner through its real client and the mapping that Flow uses for it.
@@ -222,9 +260,10 @@ async fn casework(origin: &Url, token: &BearerToken) -> [(&'static str, Answer);
     ]
 }
 
-async fn registers(origin: &Url) -> [(&'static str, Answer); 5] {
-    let client = BaseRegistryClient::new(BaseRegistryClientConfig::new_without_peer_policy(
-        origin.clone(),
+async fn registers(origin: &Url) -> [(&'static str, Answer); 6] {
+    let client = register_client(origin);
+    let operation = serde_json::from_str(include_str!(
+        "../../../products/evidence/fixtures/private-operations/presentation.json"
     ))
     .unwrap();
     let metadata = || async { refused(client.registry_metadata(Some("worker")).await) };
@@ -253,6 +292,14 @@ async fn registers(origin: &Url) -> [(&'static str, Answer); 5] {
             "Evidence",
             asked(evidence::failure(refused(evidence.discover().await))),
         ),
+        (
+            "Evidence: private operation",
+            asked(evidence::operation_failure(refused(
+                evidence
+                    .operation(operations::Mode::Observe, &operation, &digest('d'))
+                    .await,
+            ))),
+        ),
     ]
 }
 
@@ -280,19 +327,19 @@ async fn booking(origin: &Url) -> [(&'static str, Answer); 4] {
 }
 
 /// One page for every request, whatever it asks.
-async fn proxy(status: u16, page: (&'static str, &'static str)) -> Url {
+async fn proxy(status: u16, page: Page) -> Url {
     let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
     let origin = format!("http://{}/", listener.local_addr().unwrap());
     tokio::spawn(async move {
         loop {
             let (peer, _) = listener.accept().await.unwrap();
-            answer(peer, status, page).await;
+            answer(peer, status, &page).await;
         }
     });
     origin.parse().unwrap()
 }
 
-async fn answer(mut peer: TcpStream, status: u16, (media, page): (&str, &str)) {
+async fn answer(mut peer: TcpStream, status: u16, page: &Page) {
     let mut head = Vec::new();
     while !head.ends_with(b"\r\n\r\n") {
         head.push(peer.read_u8().await.unwrap());
@@ -303,10 +350,16 @@ async fn answer(mut peer: TcpStream, status: u16, (media, page): (&str, &str)) {
         .find_map(|line| line.strip_prefix("content-length:"))
         .map_or(0, |length| length.trim().parse().unwrap());
     peer.read_exact(&mut vec![0; length]).await.unwrap();
-    let length = page.len();
+    let trace = if page.traced {
+        "traceparent: 00-11111111111111111111111111111111-2222222222222222-01\r\n"
+    } else {
+        ""
+    };
+    let Page { media, body, .. } = page;
+    let length = body.len();
     let reply = format!(
         "HTTP/1.1 {status} Page\r\nContent-Type: {media}\r\nContent-Length: {length}\r\n\
-         Connection: close\r\n\r\n{page}"
+         {trace}Cache-Control: no-store\r\nConnection: close\r\n\r\n{body}"
     );
     peer.write_all(reply.as_bytes()).await.unwrap();
     peer.shutdown().await.unwrap();

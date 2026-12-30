@@ -223,15 +223,15 @@ impl Files {
     }
 }
 
-/// An answer without a trace comes from something in front of the Document
-/// Store. It says nothing about the file, so the read goes again.
+/// Only a problem with a code of the Document Store is its own word. Any other
+/// answer can come from something in front of it, so the read goes again.
 pub(crate) fn unreadable(error: DocumentsClientError) -> Error {
     match error {
         DocumentsClientError::Problem {
             status: 408 | 429 | 500..=599,
             ..
         }
-        | DocumentsClientError::Protocol { trace_id: None, .. }
+        | DocumentsClientError::Protocol { .. }
         | DocumentsClientError::Transport { .. } => Error::Unavailable,
         DocumentsClientError::Problem { .. } | DocumentsClientError::DevelopmentPeer => {
             Error::Denied
@@ -287,6 +287,8 @@ mod tests {
             files.download(&versions, "file", "text/plain").await,
             Err(Error::Denied)
         ));
+        // Bytes with another digest can come from something in front of the
+        // owner, so the read goes again.
         for (content, kind) in [("test", mime), ("diff", mime), ("test", "text/plain")] {
             let response = format!("HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\ntraceparent: 00-11111111111111111111111111111111-2222222222222222-01\r\nContent-Length: 4\r\nConnection: close\r\n\r\n{content}");
             let peer = async {
@@ -302,6 +304,8 @@ mod tests {
             assert!(packet.header("authorization") == Some("Bearer synthetic-one"));
             if content == "test" && kind == mime {
                 assert!(result.unwrap().as_slice() == b"test");
+            } else if content == "diff" {
+                assert!(matches!(result, Err(Error::Unavailable)));
             } else {
                 assert!(matches!(result, Err(Error::Invalid)));
             }

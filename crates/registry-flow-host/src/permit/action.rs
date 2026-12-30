@@ -311,7 +311,8 @@ fn confirmed(
 }
 
 pub(crate) fn failure(error: &BaseRegistryClientError, mode: Mode) -> Observation {
-    if matches!(error.status(), Some(401 | 403)) && !crate::register::foreign(error)
+    let foreign = crate::register::foreign(error);
+    if matches!(error.status(), Some(401 | 403)) && !foreign
         || matches!(error, BaseRegistryClientError::Token(_))
     {
         return Observation::Denied;
@@ -324,6 +325,7 @@ pub(crate) fn failure(error: &BaseRegistryClientError, mode: Mode) -> Observatio
     );
     if mode == Mode::Lookup
         && (error.is_outcome_unknown()
+            || foreign
             || connect
             || error.problem_code() == Some(BRegProblemCode::MutationConflict))
     {
@@ -332,7 +334,7 @@ pub(crate) fn failure(error: &BaseRegistryClientError, mode: Mode) -> Observatio
     if connect {
         return Observation::NotDispatched;
     }
-    if error.is_outcome_unknown() {
+    if error.is_outcome_unknown() || foreign {
         return Observation::Unknown;
     }
     Observation::Invalid

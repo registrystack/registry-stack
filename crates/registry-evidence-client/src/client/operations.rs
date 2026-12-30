@@ -266,20 +266,26 @@ impl EvidenceClient {
             .expect_success(response, JSON_MEDIA_TYPE, 4096)
             .await
             .map_err(|error| match error {
-                // Without a trace it is the page of something in between.
+                // Without a code it can be the page of something in between.
                 Error::Protocol {
                     status: 400 | 404,
-                    trace_id: Some(_),
+                    code: Some(_),
                     ..
                 } => incompatible(),
                 other => other,
             })?;
-        let refused = || Error::Protocol {
+        let refused = |code: Option<&str>| Error::Protocol {
             status: 200,
-            code: None,
+            code: code.map(str::to_owned),
             trace_id: raw.trace_id.clone(),
             retry_after_seconds: None,
         };
+        // Only the owner has read the nonce of this request.
+        if !decode_response_object::<serde_json::Value>(&raw.body)
+            .is_ok_and(|answer| answer["nonce"] == nonce.as_str())
+        {
+            return Err(refused(None));
+        }
         let answer: Reply = decode_response_object(&raw.body).map_err(|()| incompatible())?;
         if answer.generation != expected_generation
             || answer
@@ -289,13 +295,12 @@ impl EvidenceClient {
         {
             return Err(incompatible());
         }
-        if answer.nonce != nonce.as_str()
-            || match &answer.receipt {
-                Some(receipt) => !receipt.accepts(request.kind),
-                None => mode != Mode::Observe,
-            }
-        {
-            return Err(refused());
+        let fits = match &answer.receipt {
+            Some(receipt) => receipt.accepts(request.kind),
+            None => mode == Mode::Observe,
+        };
+        if !fits {
+            return Err(refused(Some("invalid_receipt")));
         }
         Ok(answer.receipt)
     }

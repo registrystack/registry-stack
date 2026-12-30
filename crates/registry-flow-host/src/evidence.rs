@@ -33,7 +33,7 @@ use source::{Identity, Source};
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
-pub(crate) use {assertion::failure, tests::installation_fixture};
+pub(crate) use {assertion::failure, operations::operation_failure, tests::installation_fixture};
 
 /// Independent operator approval. Neither service discovery nor the process
 /// can replace the key set, selector mapping or question revision.

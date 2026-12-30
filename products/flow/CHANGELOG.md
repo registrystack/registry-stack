@@ -21,11 +21,12 @@
 - `flow-host` says why it refuses an installation: which step or setting, what
   does not fit and what to do. `flow.deployment.incompatible` alone said none
   of this.
-- The page of a proxy in front of a service decides nothing, whatever its status.
-  A PDF and a read simply go again. After a write Flow first asks the service
-  by the key of the request. Before, such a page could stop a run with
-  `invalid-evidence` or `authority-denied`. A `404` of a proxy in front of an
-  adapter counted as an unknown key, and Flow sent the order again.
+- The page of a proxy in front of a service decides nothing, whatever its status
+  and also if the proxy adds a trace. A PDF and a read simply go again. After a
+  write Flow first asks the service by the key of the request. Only a problem
+  with a code of the service refuses for good. Before, such a page could stop a
+  run with `invalid-evidence` or `authority-denied`. A `404` of a proxy in front
+  of an adapter counted as an unknown key, and Flow sent the order again.
 - BREAKING: A partner of a direct HTTP write that does not know a key must repeat the
   `requestKey` in its `404` answer. Any other `404` decides nothing, and Flow
   asks again.

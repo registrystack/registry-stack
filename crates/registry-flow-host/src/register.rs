@@ -55,12 +55,14 @@ fn digest(value: &impl Serialize) -> Result<ContentDigest> {
     ))
 }
 
-/// An answer without a trace comes from something in front of the register, for
-/// example a proxy. It says nothing about a request that may have arrived.
+/// Only a problem with a code of the register is its own word. Any other answer
+/// can come from something in front of it, which may add a trace too. It says
+/// nothing about a request that may have arrived.
 pub(crate) fn foreign(error: &BaseRegistryClientError) -> bool {
     matches!(
         error,
-        BaseRegistryClientError::Protocol { trace_id: None, .. }
+        BaseRegistryClientError::Protocol { .. }
+            | BaseRegistryClientError::UnrecognizedProblem { .. }
     )
 }
 

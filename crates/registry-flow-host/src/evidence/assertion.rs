@@ -11,12 +11,16 @@ pub(crate) fn failure(error: EvidenceClientError) -> Error {
     use EvidenceClientError::*;
     match error {
         Token(missing) => crate::no_token(missing),
-        // An answer without a trace comes from something in front of the
-        // owner, and decides nothing.
+        // Without a code of the owner the answer can come from something in
+        // front of it, and decides nothing.
         Transport { .. }
         | Unavailable { .. }
         | Denied { status: 429, .. }
-        | Protocol { trace_id: None, .. } => Error::Unavailable,
+        | Protocol { code: None, .. }
+        | Protocol {
+            status: 429 | 500..=599,
+            ..
+        } => Error::Unavailable,
         Denied { .. } | DevelopmentPeer => Error::Denied,
         _ => Error::Invalid,
     }

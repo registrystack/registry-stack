@@ -177,15 +177,15 @@ impl DocumentTemplate {
     }
 }
 
-/// An answer without a trace comes from something in front of Document
-/// Generation, for example a proxy while the service restarts. A PDF changes
-/// nothing outside, so the same request simply goes again.
+/// Only a problem with a code of Document Generation is its own word. Any other
+/// answer can come from something in front of it, for example a proxy while the
+/// service restarts. A PDF changes nothing outside, so the same request simply
+/// goes again.
 fn unrendered(error: &DocumentGenerationClientError) -> Failure {
-    let owner = error.trace_id.is_some();
+    let owner = error.code.is_some();
     match error.status {
         Some(429) if owner => Failure::Busy(None),
         Some(401 | 403) if owner => Failure::Denied,
-        _ if owner && error.kind == "protocol" => Failure::InvalidEvidence,
         _ => Failure::Unavailable,
     }
 }
@@ -1235,12 +1235,14 @@ fn failure(error: DocumentsClientError) -> Failure {
 fn an_answer_that_is_not_of_the_owner_decides_nothing() {
     use registry_documents_client::DocumentsProtocolFailure;
     for status in [200, 401, 403, 404, 409, 410, 429, 502, 503, 504] {
-        let foreign = || DocumentsClientError::Protocol {
-            status,
-            failure: DocumentsProtocolFailure::Status,
-            trace_id: None,
-        };
-        assert_eq!(failure(foreign()), Failure::Unknown, "{status}");
-        assert_eq!(write_failure(foreign()), Failure::Unknown, "{status}");
+        for trace_id in [None, Some("a".repeat(32))] {
+            let foreign = || DocumentsClientError::Protocol {
+                status,
+                failure: DocumentsProtocolFailure::Status,
+                trace_id: trace_id.clone(),
+            };
+            assert_eq!(failure(foreign()), Failure::Unknown, "{status}");
+            assert_eq!(write_failure(foreign()), Failure::Unknown, "{status}");
+        }
     }
 }

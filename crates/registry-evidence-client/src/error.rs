@@ -96,6 +96,9 @@ pub enum EvidenceClientError {
     #[error("the Evidence response does not satisfy the wire contract: status {status}")]
     Protocol {
         status: u16,
+        /// Present only when the owner itself answered: the error code of a
+        /// private operation, or `invalid_receipt`. Something in front of the
+        /// owner can add a status and a trace, so neither shows who answered.
         code: Option<String>,
         trace_id: Option<String>,
         /// Present only when the deployment reported a bounded transient

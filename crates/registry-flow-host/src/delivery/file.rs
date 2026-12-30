@@ -99,18 +99,15 @@ impl Office {
     }
 }
 
-/// An answer without a trace comes from something in front of Casework. It says
-/// nothing about the file, so the read goes again.
+/// Only a problem with a code of Casework is its own word. Any other answer can
+/// come from something in front of it, so the read goes again.
 pub(crate) fn unreadable(error: CaseworkClientError) -> Error {
     match error {
         CaseworkClientError::Problem {
             status: 401 | 403 | 404 | 410,
             ..
         } => Error::Denied,
-        CaseworkClientError::Protocol {
-            trace_id: Some(_), ..
-        }
-        | CaseworkClientError::InvalidRequest { .. } => Error::Invalid,
+        CaseworkClientError::InvalidRequest { .. } => Error::Invalid,
         _ => Error::Unavailable,
     }
 }

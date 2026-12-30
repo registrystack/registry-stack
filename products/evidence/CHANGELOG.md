@@ -9,6 +9,9 @@
   Keep the original generation for outstanding operations. Confirm with
   `cargo test --locked -p registry-evidence-client private_operations_verify_generation_on_absence_and_receipts`.
   The shipped delivery binary leaves this profile disabled.
+- A `protocol` error of the Evidence client for a private operation carries the
+  `code` with which the owner refused. Without a code, the answer can be the page
+  of a proxy, and the client no longer advises to upgrade the owner.
 - BREAKING: `listener.tlsTermination` is now required in the runtime files of
   `evidence-oid4vci` and `evidence-oid4vp`, and both services refuse a
   `listener.bind` that it does not allow, with `evidence.oid4vci.public-bind`

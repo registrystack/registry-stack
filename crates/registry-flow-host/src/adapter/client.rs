@@ -2,7 +2,7 @@
 //! Bounded authenticated calls. The service rechecks both pins on the
 //! replica that handles the command, even after a successful discovery.
 use super::*;
-use registry_platform_canonical_json::{parse_json_strict_within, ParseLimits};
+use registry_platform_canonical_json::{parse_json_strict, parse_json_strict_within, ParseLimits};
 use registry_platform_httputil::{
     client::{build_client, OutboundOptions},
     read_bounded, validate_response_headers,
@@ -118,23 +118,35 @@ impl Adapter {
             return Err(Error::Unavailable);
         }
         let status = response.status().as_u16();
-        match status {
-            401 | 403 | 412 => return Err(Error::Denied),
-            408 | 429 | 500..=599 => return Err(Error::Unavailable),
-            200 | 201 => {}
-            _ => return Ok((status, Value::Null)),
-        }
         let one = |name: &str| {
             let mut values = headers.get_all(name).iter();
             let value = values.next()?.to_str().ok()?;
             values.next().is_none().then_some(value)
         };
-        if !one("content-type").is_some_and(|v| {
-            v.split(';')
-                .next()
-                .is_some_and(|t| t.trim().eq_ignore_ascii_case("application/json"))
-        }) {
-            return Err(Error::Invalid);
+        let media = |expected: &str| {
+            one("content-type").is_some_and(|v| {
+                v.split(';')
+                    .next()
+                    .is_some_and(|t| t.trim().eq_ignore_ascii_case(expected))
+            })
+        };
+        match status {
+            408 | 429 | 500..=599 => return Err(Error::Unavailable),
+            200 | 201 if media("application/json") => {}
+            400..=499 if media("application/problem+json") => {
+                // The pack of the operator names the codes, so any code will do.
+                let problem = read_bounded(response, 8192)
+                    .await
+                    .map_err(|_unreadable_bounded_problem| Error::Unavailable)?;
+                if !parse_json_strict(&problem).is_ok_and(|p| p["code"].is_string()) {
+                    return Err(Error::Unavailable);
+                }
+                return match status {
+                    401 | 403 | 412 => Err(Error::Denied),
+                    _ => Ok((status, Value::Null)),
+                };
+            }
+            _ => return Err(Error::Unavailable),
         }
         let limit = if path == DISCOVER {
             let retention = one(RETENTION)
