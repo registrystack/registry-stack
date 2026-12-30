@@ -275,10 +275,7 @@ fn failure(error: Failure) -> Error {
     }
 }
 async fn token(provider: &Arc<dyn TokenProvider>) -> Result<BearerToken> {
-    provider
-        .bearer_token()
-        .await
-        .map_err(|_no_delivery_credential| Error::Unavailable)
+    provider.bearer_token().await.map_err(crate::no_token)
 }
 fn text<'a>(object: &'a Value, name: &str) -> Result<&'a str> {
     object[name]

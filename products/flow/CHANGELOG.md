@@ -41,17 +41,20 @@
 - A call that certainly never left the host uses up no attempt. The next try
   follows after a pause. Before, such a call counted, so an operation with one
   attempt was never made. In format v1alpha2, an answer to a message or
-  a document that asks to wait (429) costs no attempt either. The same request
-  follows under the same key after the wait it asked for. Stopping the run still
-  asks the receiver.
+  a document that asks to wait (429) costs no attempt either, and its wait is
+  not taken from the recovery time. The same request follows under the same key
+  after the wait it asked for, up to the deadline of the run. Meanwhile the
+  reason is `owner-busy`, and `checkExpectedAt` says when it goes on. Stopping
+  the run still asks the receiver. A 429 of Notifications without its typed
+  problem can come from a gateway, so Flow looks before it sends again.
 - An owner that gives no answer to the check before a call holds no run. The
   check is repeated after a pause, uses up no attempt and leaves other
   branches free. Meanwhile the status is `waiting` with the reason
   `owner-unavailable`. A caller with `read-all` also sees the connection and
   since when in `occurrences.unanswered`. A refusal still holds at once.
-- The recovery time of a call begins when something of it may have left the
-  host. A call that never left goes on until the run ends, however long its
-  owner is away, and needs no operator. The pause grows with the absence up to
+- The recovery time of a call begins with the first request that its owner may
+  have taken. A call that never left, or that was only refused, goes on until
+  the run ends, however long its owner is away, and needs no operator. The pause grows with the absence up to
   five minutes, and a random part keeps the runs apart. A wait for a proposal
   keeps the limit that its author set.
 - Work that an owner accepted is asked for once more before it is held as
