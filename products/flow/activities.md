@@ -221,7 +221,10 @@ installed choice before approving the plan.
 
 In a contract of format v1alpha2, a document and a message need no `recovery`
 and no `outputs`. The product fills in the safe choice: up to 10 tries, 2
-minutes apart, within one hour. After a lost answer Flow asks with the first
+minutes apart, within one hour. An office question, a decision and a register
+action need no `recovery` either. For them it is up to 3 tries, 5 seconds
+apart, within one hour, and Flow asks an office for the answer every 30
+seconds. After a lost answer Flow asks with the first
 key, and only an answer that there is no receipt permits the same request
 again. `flow summary` prints every value that was filled in. Write `recovery`
 only to choose other numbers. `render-document` never has a `settlement`,

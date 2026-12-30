@@ -218,8 +218,9 @@ pub struct Operation {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "schema", schemars(length(min = 1, max = 128)))]
     pub permitted_deadline_seconds: Option<UniqueList<BoundedU32<1, 31536000>>>,
-    /// A rendered document or a message in v1alpha2 may leave this out: 10 attempts, 120
-    /// seconds apart, within one hour. Every other operation states it.
+    /// In v1alpha2 a rendered document or a message may leave this out: 10 attempts, 120
+    /// seconds apart, within one hour. So may an office task or a register action: 3
+    /// attempts, 5 seconds apart, within one hour. Every other operation states it.
     #[serde(default = "Recovery::left_out")]
     pub recovery: Recovery,
 }

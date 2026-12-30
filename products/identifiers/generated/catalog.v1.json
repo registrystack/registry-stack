@@ -7769,7 +7769,7 @@
       },
       "artifact": {
         "path": "products/flow/generated/authoring/mapping.schema.json",
-        "sha256": "57b9fdd7353b7aeb5b22aa7fd17f58c7f8424897e8fc32b5a9abaa69de434f53",
+        "sha256": "e8baa65826d7893897f61bdc9261eba6fa56165fe943942eda9ff37a493d203b",
         "mediaType": "application/schema+json"
       }
     },
@@ -7787,7 +7787,7 @@
       },
       "artifact": {
         "path": "products/flow/generated/authoring/mapping.v1alpha2.schema.json",
-        "sha256": "5f2e8f09c51d6b0f7883f6a0ef700c2c821a7c5bd0cf345c6dacc631c8a05e78",
+        "sha256": "fe77854c4c180b3a008ae737acdfbd23293bd906822f2b91e255ba2078d8b652",
         "mediaType": "application/schema+json"
       }
     },
@@ -7841,7 +7841,7 @@
       },
       "artifact": {
         "path": "products/flow/generated/authoring/provider.schema.json",
-        "sha256": "f3babcbdd3313263f474e59a6ca78eff31cf4cb9ae975c879c49e74d17427147",
+        "sha256": "3665d9090e8fb11d1ef08464fa895679b3803bcb9e3b5ea0e4a0b276a0608456",
         "mediaType": "application/schema+json"
       }
     },
@@ -7859,7 +7859,7 @@
       },
       "artifact": {
         "path": "products/flow/generated/authoring/provider.v1alpha2.schema.json",
-        "sha256": "3646686a63e9f62047a4e098ea7a4e917f1de9e6c2c7c0129dba182ffc8cb5e1",
+        "sha256": "e0052fbced9ba9e0089626427ca6a65cbb40f81f4e6ff2c677ef9e28c845b3e3",
         "mediaType": "application/schema+json"
       }
     },
@@ -7877,7 +7877,7 @@
       },
       "artifact": {
         "path": "products/flow/generated/authoring/report.schema.json",
-        "sha256": "c629e800b05d5e7e50e769dc84f200c5f8bbf14eb06032d20d0ffbb0dae5b7af",
+        "sha256": "0469adc4af0f0022854dc33fe2faa2bee8af340e09e167f53a1eba69c59c5fa9",
         "mediaType": "application/schema+json"
       }
     },
@@ -7895,7 +7895,7 @@
       },
       "artifact": {
         "path": "products/flow/generated/authoring/report.v1alpha2.schema.json",
-        "sha256": "6fa3ac88c36934dfeb42abfdc702ba125688f2ca2bd618c14b7c9f0d77407c90",
+        "sha256": "d86db39c8dd2cf8b03aac62c205885c90d5393a01a2d35bc6b7618df68064f97",
         "mediaType": "application/schema+json"
       }
     },

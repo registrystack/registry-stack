@@ -194,8 +194,8 @@ fn destination(
     })
 }
 
-/// How a document or a message recovers, including every value that its author
-/// left out.
+/// How a document or a message recovers, and every value that the author of an
+/// office task or a register action left out.
 fn delivery(op: &crate::Operation, process: &crate::Process, step: &crate::Step) -> Option<String> {
     let kept = match op.activity {
         Activity::RenderDocument => {
@@ -205,6 +205,15 @@ fn delivery(op: &crate::Operation, process: &crate::Process, step: &crate::Step)
             "The step ends when the message is {} (evidence).",
             op.settings.get("evidence")?
         ),
+        Activity::AskAnOffice | Activity::RequestDecision if op.recovery.left_out => format!(
+            "Flow asks for the answer every {}.",
+            elapsed(u64::from(
+                op.recovery.reconciliation_interval_seconds?.get()
+            ))
+        ),
+        Activity::RunRegistryAction if op.recovery.left_out => {
+            "The register keeps the key of the request, so the action takes effect once.".into()
+        }
         _ => return None,
     };
     let sent = destination(op, process, step).unwrap_or_default();
