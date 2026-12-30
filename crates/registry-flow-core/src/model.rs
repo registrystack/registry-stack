@@ -292,6 +292,18 @@ impl Operation {
         })
     }
 
+    /// Whether the process has a path for a register action that conflicts
+    /// with what is already there. A business key that another run holds takes
+    /// this path too, so the key is not reserved ahead of its own step.
+    pub fn routes_conflict(&self) -> bool {
+        self.activity == Activity::RunRegistryAction
+            && self.native.is_some()
+            && self
+                .outputs
+                .get("status")
+                .is_some_and(|f| f.codes.iter().any(|code| code.as_str() == "conflict"))
+    }
+
     /// The register answers an immediate action with a commit receipt or a
     /// refusal, so no other code can ever reach the process. A refusal is a
     /// result only when settlement by key can confirm that nothing was saved.

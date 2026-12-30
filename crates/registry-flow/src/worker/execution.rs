@@ -212,11 +212,12 @@ async fn freeze(
             .transpose()
             .map_err(|_deadline_overflow| Error::Invalid)?,
     };
+    let mut taken = false;
     if op.exclusive_key.is_some() {
         let local = state
             .scope_input(&compiled.processes[&intent.process], &intent.occurrence)
             .map_err(crate::installed::invalid_projection)?;
-        if !reserve_business(
+        taken = !reserve_business(
             tx,
             plan,
             &intent.process,
@@ -224,8 +225,8 @@ async fn freeze(
             &request,
             Some(&intent.occurrence),
         )
-        .await?
-        {
+        .await?;
+        if taken && !op.routes_conflict() {
             return Err(Error::Conflict);
         }
     }
@@ -249,7 +250,32 @@ async fn freeze(
         json!({"key":key,"operation":request.operation,
         "causes":intent.producers.len(),"roles":intent.roles.keys().collect::<Vec<_>>()}),
     )
-    .await
+    .await?;
+    if taken {
+        // Another occurrence holds this key. The author drew a path for that,
+        // so the step ends here and nothing reaches the register.
+        tx.execute(
+            "UPDATE flow_effects SET phase='confirmed',disposition='committed',
+            evidence=$3,output=$4,confirmed_at=clock_timestamp(),next_check=NULL
+            WHERE run_id=$1 AND step=$2",
+            &[
+                &run,
+                &key,
+                &json!({"businessKeyHeld":true}),
+                &json!({"status":"conflict"}),
+            ],
+        )
+        .await?;
+        audit(
+            tx,
+            run,
+            "business-key-held",
+            "worker",
+            json!({"key":key,"operation":request.operation}),
+        )
+        .await?;
+    }
+    Ok(())
 }
 
 async fn suppress(tx: &Transaction<'_>, run: Uuid) -> Result<()> {

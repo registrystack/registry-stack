@@ -884,7 +884,13 @@ impl Execution {
         if scope.waiting.is_none() {
             if step.kind == Kind::Fork || matches!(step.control, Some(crate::Control::Items { .. }))
             {
-                let group = plan.exclusive_group(p, &scope.occurrence(&self.run), &scope.values)?;
+                let mut group =
+                    plan.exclusive_group(p, &scope.occurrence(&self.run), &scope.values)?;
+                group.retain(|(at, process, _)| {
+                    !plan
+                        .operation(&plan.processes[process].steps[&at.step])
+                        .is_some_and(crate::Operation::routes_conflict)
+                });
                 // Different checked sources can still yield one business key.
                 // Compare all slots, including those that cannot yet run.
                 let mut seen = BTreeSet::new();

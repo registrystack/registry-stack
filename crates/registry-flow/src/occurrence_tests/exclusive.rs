@@ -222,3 +222,40 @@ async fn a_business_key_without_a_path_still_stops_the_second_run() {
     assert_eq!(second.reason.as_deref(), Some("duplicate-business-key"));
     assert_eq!(owner.changes.lock().unwrap().len(), 1);
 }
+
+#[tokio::test]
+async fn a_held_business_key_takes_the_drawn_path_and_sends_nothing() {
+    let owner = Arc::new(Shelf::default());
+    let codes = ["committed", "refused", "conflict"];
+    let (flow, caller, _dir) = fixture(&owner, project(Some("serial"), &codes)).await;
+    let (first, status) = file(&flow, &caller, "first").await;
+    assert_eq!(status.outcome.as_deref(), Some("opened"));
+    let (second, status) = file(&flow, &caller, "second").await;
+    assert_eq!(status.outcome.as_deref(), Some("already-there"));
+    assert_eq!((status.state.as_str(), status.reason), ("completed", None));
+    let changes = owner.changes.lock().unwrap().clone();
+    assert_eq!(
+        changes.iter().map(|(run, _)| *run).collect::<Vec<_>>(),
+        [first]
+    );
+    let db = flow.db.protected_session().await.unwrap();
+    let effect = db
+        .query_one(
+            "SELECT attempts,first_handed_at IS NULL,output,evidence FROM flow_effects WHERE run_id=$1",
+            &[&second],
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        (effect.get::<_, i16>(0), effect.get::<_, bool>(1)),
+        (0, true)
+    );
+    assert_eq!(effect.get::<_, Value>(2), json!({"status":"conflict"}));
+    assert_eq!(effect.get::<_, Value>(3), json!({"businessKeyHeld":true}));
+    // The key stays with the run that used it.
+    let holder = db
+        .query_one("SELECT run_id FROM flow_business_identities", &[])
+        .await
+        .unwrap();
+    assert_eq!(holder.get::<_, Uuid>(0), first);
+}

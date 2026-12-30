@@ -248,7 +248,9 @@ each code in the process:
 - `conflict` covers a change that no longer fits the current state of the
   register, such as a stale revision or a failed condition. A value that
   must be unique but is already registered, and a referenced record that
-  does not exist, also give `conflict`. A message on this
+  does not exist, also give `conflict`. So does a business key that another
+  run holds. Flow then sends nothing to the register. The other run can still
+  be waiting, or its change can have been refused. A message on this
   path that somebody else changed the record can be wrong.
 
 A `conflict` path can tell the person who files that such a record exists.
@@ -258,7 +260,7 @@ licence number, one refused filing can block the rightful person. Put a
 value that is new for each filing, such as a filing number, in the key.
 
 The contract needs by-key settlement, and every other output has
-`on: [committed]`. After such a refusal the host settles the original
+`on: [committed]`. After a refusal by the register the host settles the original
 command under its original key. Only the register's confirmation that
 nothing was saved, and that nothing can be, becomes the result. A receipt
 found there is a normal `committed` result. A timeout, a lost reply, a

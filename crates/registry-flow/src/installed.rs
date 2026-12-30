@@ -346,6 +346,9 @@ impl Plan for InstalledPlan {
         let Some(key) = &selected.exclusive_key else {
             return Ok(identities);
         };
+        if selected.routes_conflict() {
+            return Ok(identities);
+        }
         // Do not anticipate a conditional branch, a timeout or data that
         // belongs to a future reply. Verification binds the reference and
         // action to one destination, definition and key within this process.
@@ -364,6 +367,7 @@ impl Plan for InstalledPlan {
             let operation = self.checked.operation(next).ok_or(Error::Invalid)?;
             if operation.settings.get("action") != selected.settings.get("action")
                 || operation.exclusive_key.as_ref() != Some(key)
+                || operation.routes_conflict()
             {
                 break;
             }

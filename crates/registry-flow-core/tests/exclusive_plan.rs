@@ -612,3 +612,37 @@ fn an_action_that_rests_on_a_decision_keeps_its_key() {
     let errors = load_sources(files).expect_err("one decision allows one change");
     assert_eq!(errors[0].code, "flow.exclusive.decision");
 }
+
+#[test]
+fn a_step_with_a_path_for_a_conflict_reserves_its_key_only_when_it_runs() {
+    let route = |id: &str, code: &str| {
+        format!(
+            r#"<sequenceFlow id="{id}" sourceRef="result" targetRef="seen">
+            <conditionExpression xsi:type="tFormalExpression">left.status = "{code}"</conditionExpression>
+            </sequenceFlow>"#
+        )
+    };
+    let left = command("left", "first")
+        + r#"<exclusiveGateway id="result"/><exclusiveGateway id="seen" gatewayDirection="Converging"/>
+        <sequenceFlow id="after" sourceRef="left" targetRef="result"/>"#
+        + &route("opened", "committed")
+        + &route("held", "conflict");
+    let body = fork(&left, &command("right", "second")).replace(
+        r#"sourceRef="left" targetRef="join""#,
+        r#"sourceRef="seen" targetRef="join""#,
+    );
+    let files = edited(project(&body, None, false), &|op| {
+        if op["settings"]["projection"] == "first" {
+            op["outputs"]["status"]["codes"] = json!(["committed", "conflict"]);
+        }
+    });
+    let plan = load_sources(files).unwrap().plan;
+    let change = plan
+        .decide(&admitted(&plan, "same", "same"), 0, Stimulus::Wake)
+        .unwrap();
+    assert_eq!(change.intents.len(), 2);
+    let [(at, _, key)] = change.claims.as_slice() else {
+        panic!("only the step without a path holds its key ahead")
+    };
+    assert_eq!((at.step.as_str(), key), ("right", &json!("same")));
+}

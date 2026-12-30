@@ -419,9 +419,13 @@ fn delivery(plan: &Plan, p: &Process, s: &Step, out: &mut Vec<String>) {
                 .iter()
                 .any(|code| matches!(code.as_str(), "refused" | "conflict"))
         }) {
-            out.push("A refused or conflicting request follows its own path only after the register confirms that it saved nothing.".into());
+            out.push("A request that the register refuses follows its own path only after the register confirms that it saved nothing.".into());
             if op.exclusive_key.is_some() {
-                out.push("The business key of such a request stays spent, so a later request with that key is refused.".into());
+                out.push(if op.routes_conflict() {
+                    "The business key of such a request stays spent. A request whose key another run holds takes the conflict path, and the register receives nothing. This does not show that the other run saved its change."
+                } else {
+                    "The business key of such a request stays spent, so a later request with that key is refused."
+                }.into());
             }
         }
         if op.exclusive_key.is_none() && op.native.is_some() {
