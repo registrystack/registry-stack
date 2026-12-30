@@ -1190,8 +1190,9 @@ jobs:
     if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-24.04
     # Each job is sized for about ten minutes. This limit only stops a hung
-    # job, so it leaves room for a slow runner and a cold build.
-    timeout-minutes: 35
+    # job, so it leaves room for a slow runner and a cold build. The Flow job
+    # needs the most: it also builds a second workspace and waits in its tests.
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       # ci_changes.py shares jobs between short shards, so every job can start
