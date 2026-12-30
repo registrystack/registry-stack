@@ -267,6 +267,7 @@ impl CallContextSigningInput {
     ) -> CallContextClaims {
         let mut claims = CallContextClaims {
             txn: self.call_id.clone(),
+            jti: None,
             sub: String::new(),
             aud: trust_domain.to_owned(),
             iat: issued_at,

@@ -154,6 +154,7 @@ impl CallContextClaims {
     /// caller access.
     pub fn validate_structure(&self) -> Result<(), CallContextValidationError> {
         require_non_blank_text(&self.txn, "txn")?;
+        require_optional_non_blank_text(self.jti.as_deref(), "jti")?;
         require_non_blank_text(&self.sub, "sub")?;
         require_non_blank_text(&self.aud, "aud")?;
         validate_lifetime(self.iat, self.exp)?;

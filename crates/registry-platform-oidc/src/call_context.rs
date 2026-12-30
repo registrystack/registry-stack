@@ -42,6 +42,10 @@ pub const CALL_CONTEXT_CLOCK_LEEWAY_SECS: i64 = 30;
 pub struct CallContextClaims {
     /// Call identifier (`Registry-Call-Id` / trace id).
     pub txn: String,
+    /// Identifier of this one signed context. Contexts of the same function
+    /// call share `txn` and differ here, so a product can refuse a second use.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub jti: Option<String>,
     /// Subject: verified person subject, admitted client id, or derived inline-webhook URN.
     pub sub: String,
     /// Trust domain (the service's public origin).
@@ -76,6 +80,7 @@ impl fmt::Debug for CallContextClaims {
         formatter
             .debug_struct("CallContextClaims")
             .field("txn", &self.txn)
+            .field("jti", &self.jti)
             .field("sub", &"<redacted>")
             .field("aud", &self.aud)
             .field("iat", &self.iat)

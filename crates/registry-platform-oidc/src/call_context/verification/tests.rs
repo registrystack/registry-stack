@@ -118,6 +118,7 @@ fn headers_from_raw(name: &'static str, values: &[&[u8]]) -> HeaderMap {
 fn base_claims(sub: &str, caller_kind: CallContextCallerKind, via: CallVia) -> CallContextClaims {
     CallContextClaims {
         txn: SYNTHETIC_TXN.to_owned(),
+        jti: None,
         sub: sub.to_owned(),
         aud: TRUST_DOMAIN.to_owned(),
         iat: IAT,
@@ -711,6 +712,32 @@ fn an_external_sign_in_reaches_the_verified_person_as_signed() {
             .unwrap();
         assert_eq!(verified.person().unwrap().sign_in_external, said);
     }
+}
+
+#[test]
+fn a_context_identifier_is_optional_and_never_blank() {
+    let key = generate_es256_key("ctx-k1");
+    let verifier = build_verifier(&[&key]);
+    let verify = |jti: Option<&str>| {
+        let mut claims = person_function_claims("submit-form", Some("lookup"), None);
+        claims.jti = jti.map(str::to_owned);
+        verifier.verify_token_at(
+            &sign_claims(&claims, &key),
+            PRODUCT_AUDIENCE,
+            SYNTHETIC_BEARER,
+            NOW,
+        )
+    };
+    assert_eq!(verify(None).unwrap().context_id, None);
+    let first = verify(Some("context-1")).unwrap();
+    let second = verify(Some("context-2")).unwrap();
+    assert_eq!(first.call_id, second.call_id);
+    assert_eq!(first.context_id.as_deref(), Some("context-1"));
+    assert_eq!(second.context_id.as_deref(), Some("context-2"));
+    assert!(matches!(
+        verify(Some(" ")),
+        Err(CallContextVerificationError::InvalidClaims(_))
+    ));
 }
 
 #[test]

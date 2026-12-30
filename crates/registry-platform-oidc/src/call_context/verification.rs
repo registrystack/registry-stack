@@ -803,6 +803,8 @@ impl ActingForContext {
 #[non_exhaustive]
 pub struct VerifiedCallContext {
     pub call_id: String,
+    /// Identifier of this one context (`jti`), when the signer wrote it.
+    pub context_id: Option<String>,
     pub trust_domain: String,
     pub audience: String,
     pub issued_at: i64,
@@ -868,6 +870,7 @@ impl VerifiedCallContext {
 
         Ok(Self {
             call_id: claims.txn,
+            context_id: claims.jti,
             trust_domain: claims.aud,
             audience: claims.tctx.audience,
             issued_at: claims.iat,
@@ -1032,6 +1035,7 @@ impl fmt::Debug for VerifiedCallContext {
         formatter
             .debug_struct("VerifiedCallContext")
             .field("call_id", &self.call_id)
+            .field("context_id", &self.context_id)
             .field("trust_domain", &self.trust_domain)
             .field("audience", &self.audience)
             .field("issued_at", &self.issued_at)
