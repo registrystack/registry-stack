@@ -217,6 +217,7 @@ ledger_tests=(
 	occurrence_tests::person::a_start_keeps_the_person_of_its_own_call_until_the_data_is_erased
 	occurrence_tests::recheck::a_close_whose_reply_was_lost_is_repeated_with_the_same_key
 	occurrence_tests::recheck::a_decision_that_came_first_counts_and_both_are_recorded
+	occurrence_tests::recheck::a_long_wait_keeps_the_pace_that_the_author_set
 	occurrence_tests::recheck::a_revoked_access_ends_no_wait_even_if_the_record_was_withdrawn
 	occurrence_tests::recheck::a_stopped_run_takes_no_event
 	occurrence_tests::recheck::a_withdrawn_record_closes_the_case_and_takes_its_path_once

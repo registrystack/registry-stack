@@ -394,7 +394,7 @@ impl Plan {
                     }
                     if let Some(recheck) = body.rechecks.get(&s.id) {
                         lines.push(format!(
-                            "While {at} waits, the process repeats {id}.{} about every {}, or up to five minutes apart when the wait is long. It leaves {at} if {} is {}. {at} stays open on any other answer{}.",
+                            "While {at} waits, the process repeats {id}.{} about every {}. It leaves {at} if {} is {}. {at} stays open on any other answer{}.",
                             recheck.step(),
                             elapsed(recheck.seconds),
                             recheck.field(),
