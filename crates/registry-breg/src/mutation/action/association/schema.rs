@@ -130,5 +130,5 @@ pub(super) async fn install(transaction: &tokio_postgres::Transaction<'_>) -> su
     }
     crate::postgres::prepared_indexes::ensure_static_internal_indexes(transaction, INDEXES)
         .await
-        .map_err(|_| MutationError::Unavailable)
+        .map_err(|_may_quote_database_detail| MutationError::Unavailable)
 }

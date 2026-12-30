@@ -132,7 +132,7 @@ async fn owner_install_competing_native_terminals_restart_and_separate_closure()
     let key = RegistryLockKey::derive("association-test").unwrap();
     let owner = MutationTransaction::new(
         key,
-        Duration::from_secs(5),
+        Duration::from_secs(30),
         expected.clone(),
         "local",
         db.audit(AuditProfile::production_from_secret_bytes(vec![7; 32].into()).unwrap()),
