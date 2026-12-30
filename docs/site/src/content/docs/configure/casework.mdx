@@ -781,13 +781,17 @@ caseworkctl provider refresh ./review --provider-id correct-address-context \
 ```
 
 For each policy, the report lists `fieldsGained`, `fieldsLost` and `fieldsChanged`, and `files` names
-what would change. Nothing is written. If reviewers should see these fields, run the command again
+what would change. A field is in `fieldsChanged` when its definition differs, and also when it keeps
+its name and form but shows another field or Record type, or data of another classification. Read
+those fields in the Action's `reviewContext`. Nothing is written. If reviewers should see these fields, run the command again
 with `--apply`. It writes the three pins under `context.contract`, the display schema file and the
 retained export, all of them or none. It keeps comments and every other value in `casework.yaml`, and
 it never changes stages, outcomes, queues, producers or people. A second run reports `in-agreement`.
 
 - `casework.provider-refresh.version-unchanged` (warning): the policy keeps its `version` while its
   digest changes. Write a new version if an activated package already used this one.
+- `casework.provider-refresh.unlisted-difference` (warning): the context changes, but no field does.
+  Check that `--breg-project` names the register that this provider reads.
 - `casework.provider-refresh.register-selection` (warning): the Action selects the policy by an exact
   version and digest. Write the new pair in the BReg project too, after you settle the version.
 - `casework.provider-refresh.required-context-fields-unreadable` (warning): no reviewer profile in the

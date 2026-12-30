@@ -655,8 +655,8 @@ caseworkctl provider refresh ./review --provider-id correct-address-context \
   --breg-project ./facility --action-id correct-address --apply
 ```
 
-The first command lists the fields that reviewers gain and lose and writes
-nothing. `--apply` writes the context pins, the display schema file and the
+The first command lists the fields that reviewers gain and lose, and the fields
+whose definition, source or classification changes. It writes nothing. `--apply` writes the context pins, the display schema file and the
 retained export, all of them or none, and keeps every other byte of
 `casework.yaml`. Stages, outcomes, queues, producers and people never change.
 The report warns when the policy keeps its version and when the BReg project
