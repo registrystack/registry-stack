@@ -16,6 +16,9 @@
 - In a `v1alpha2` provider contract, an input with `basis: proposed` no longer
   needs an origin to take an answer from outside. A later request can use the
   reply of an earlier one. `flow check` names the files that must accept it.
+- BREAKING: `flow export` and `flow check` refuse the settlement
+  `after-cutoff`, and the schemas no longer offer it. No host could run such an
+  operation. Use `by-key` settlement with `business-key` protection.
 - `ask-an-office` and `request-decision` work after any start. Without a filed
   record the case is the run and names nobody who asked. See
   [what the case is about](activities.md#ask-an-office-or-request-a-decision).

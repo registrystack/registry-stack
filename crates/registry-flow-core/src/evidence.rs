@@ -153,14 +153,8 @@ impl Evidence {
                 || expiry > r.evidence_seconds
                 || r.reconciliation_interval_seconds
                     .is_none_or(|interval| interval > r.window_seconds)
-                || !matches!(
-                    (r.settlement, r.protection),
-                    (Some(Settlement::ByKey), Protection::BusinessKey)
-                        | (
-                            Some(Settlement::AfterCutoff),
-                            Protection::AcceptanceDeadline
-                        )
-                )
+                || r.settlement != Some(Settlement::ByKey)
+                || r.protection != Protection::BusinessKey
             {
                 return false;
             }

@@ -365,12 +365,13 @@ pub(crate) fn recovery_issue(
             ))
         }
     };
-    let cutoff = matches!(
-        op.activity,
-        crate::Activity::RequestPresentation | crate::Activity::OfferCredential
-    ) && recovery.settlement == Some(crate::Settlement::AfterCutoff)
-        && recovery.protection == crate::Protection::AcceptanceDeadline;
-    if recovery.settlement != Some(crate::Settlement::ByKey) && !cutoff {
+    if recovery.settlement == Some(crate::Settlement::AfterCutoff) {
+        return Some((
+            settlement,
+            "Use by-key settlement with business-key protection. No host can settle an operation after a cutoff.",
+        ));
+    }
+    if recovery.settlement != Some(crate::Settlement::ByKey) {
         return Some((
             settlement,
             "Use by-key settlement only if the owner supports reconciliation by request key.",

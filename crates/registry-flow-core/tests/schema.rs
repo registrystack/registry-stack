@@ -167,7 +167,7 @@ fn separate_flow_profiles_keep_their_own_envelopes_and_shapes() {
         let recovery = &current["$defs"]["Recovery"]["properties"];
         assert_eq!(
             recovery["settlement"]["enum"],
-            serde_json::json!(["by-key", "after-cutoff", "manual"])
+            serde_json::json!(["by-key", "manual"])
         );
         assert_eq!(
             recovery["reconciliationIntervalSeconds"]["maximum"],
