@@ -110,10 +110,16 @@ disposition. A refused hook row therefore still fails its claim and is
 reported as a transition failure.
 
 The core writes no audit of its own. It calls a store's direct request hook
-before a protected commit and its response hook only after the commit is
-known. A refused request rolls the database transition back. When PostgreSQL
-returns an uncertain COMMIT result, the core makes a bounded set of fresh
-reads and records only the fate that observation proves for this invocation.
+before a protected commit. A refused request rolls the database transition
+back. After a claim or maintenance transaction commits, the core attempts
+each transition and quarantine response once and reports all committed
+expiry and quarantine events. It emits
+`DispatchEvent::TransitionFailed(TransitionCode::ClaimAuditFailed)` for each
+failed response. If any response failed, the claim returns
+`DispatchError::Unavailable` without sending a job.
+
+When PostgreSQL returns an uncertain COMMIT result, the core uses bounded
+fresh reads and records only the fate they prove for this invocation.
 A lease carrying this claim's unique token proves the claim committed. A
 worker transition whose fresh read finds the unchanged pre-state is recorded as
 a rollback, although a session that ended while it committed can still make
