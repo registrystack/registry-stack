@@ -1042,3 +1042,15 @@ pub enum Receipt<T> {
     Absent,
     Found(T),
 }
+
+/// How an idempotency key was settled. `Closed` is final: the key creates
+/// nothing now or later, also for a request that is still on its way.
+/// `Found` is what the key had already created, and closing undoes nothing.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "schema", schemars(deny_unknown_fields))]
+#[serde(tag = "status", content = "value", rename_all = "kebab-case")]
+pub enum Settlement<T> {
+    Closed,
+    Found(T),
+}

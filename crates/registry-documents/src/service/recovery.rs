@@ -446,7 +446,7 @@ impl DocumentService {
             generation: Some(expected + 1),
             answer,
         };
-        let recorded = record_key(&transaction, &key, &digest, item.resource(), days).await;
+        let recorded = record_key(&transaction, &key, &digest, Some(item.resource()), days).await;
         let committed = match recorded {
             Ok(()) => transaction.commit().await.map_err(|error| {
                 let rolled_back = error
