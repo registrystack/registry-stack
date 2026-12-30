@@ -5,6 +5,7 @@
 use super::{decode, shell_word, templates, ProjectFacts};
 use crate::service_authoring::ReviewToolFailure;
 use crate::service_compiler::Product;
+use crate::service_roles::OUTSIDE_SYSTEM;
 use registry_platform_yaml::{Diagnostic, Digest, Document, LocalId, Severity};
 use serde::Deserialize;
 use serde_json::Value;
@@ -45,10 +46,6 @@ impl Owner {
         }
     }
 }
-
-/// The namespace of a contract with a system outside the service. A role can
-/// use it, or the name of the connection, for the profile of its calls.
-pub(super) const OUTSIDE_SYSTEM: &str = "partner";
 
 /// The provider contracts of one checked Flow project.
 pub(super) struct FlowContracts {

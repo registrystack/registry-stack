@@ -136,6 +136,12 @@
   role that names a system outside the service, under `partner` or under the name
   of its connection in a Flow project. Flow needs this entry. Any other name
   that is not a project of the service still gives the warning.
+- Fixed: `rstack dev` and `rstack identity` accept the same role. They refused it
+  with `identity.deployment.unknown-product`, so a service with a role for an
+  outside system could not start in development or generate its identity
+  configuration. The name of a connection is accepted when `service.yaml` lists a
+  Flow project, and `rstack service check` compares the name. A role that a
+  person or client holds still needs identity facts for each product it names.
 - Fixed: when an `RSTACK_..._BIN` variable names a file that does not exist,
   `rstack service check`, `rstack service plan` and `rstack dev` name the
   variable instead of saying that the tool is not installed. When an owning tool

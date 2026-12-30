@@ -458,9 +458,11 @@ mod tests {
                     "{original}  unused:\n    actorKind: human\n    accessProfiles:\n      {product}: [private-profile-marker]\n"
                 )
             };
-            std::fs::write(&service, unused("notifications")).unwrap();
-            let checked = check_file(&deployment, &facts);
-            assert!(!checked.report.has_errors(), "{}", checked.report);
+            for known in ["notifications", "partner"] {
+                std::fs::write(&service, unused(known)).unwrap();
+                let checked = check_file(&deployment, &facts);
+                assert!(!checked.report.has_errors(), "{}", checked.report);
+            }
 
             std::fs::write(&service, unused("unknown-role-product")).unwrap();
             let checked = check_file(&deployment, &facts);
