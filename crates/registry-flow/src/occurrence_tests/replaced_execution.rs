@@ -427,7 +427,7 @@ async fn a_step_that_cannot_finish_leaves_the_other_runs_their_turn() {
         runs.push(admit(&flow, &caller, key, "clear").await);
     }
     for run in &runs {
-        reach(&flow, &engine, &caller, *run, &["waiting"], 30).await;
+        started(&flow, &engine, &caller, *run).await;
     }
     let db = flow.db.protected_session().await.unwrap();
     for run in &runs {
