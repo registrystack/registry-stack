@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! How a letter and an email recover after a lost answer, a refusal and a
 //! cancellation. Each test requires its own empty disposable ledger.
+use super::not_dispatched::attempts;
 use super::scripted::{disposition, work, Scripted};
 use super::*;
 use uuid::Uuid;
@@ -137,13 +138,8 @@ async fn a_first_refusal_was_not_sent_and_cancelling_asks_nobody() {
     assert_eq!(disposition(&flow, run).await, "suppressed");
 }
 
-#[tokio::test]
-async fn the_deadline_of_the_process_ends_a_run_that_waits_after_a_refusal() {
-    let owner = Scripted::new([Some(Observation::Refused)]);
-    let (flow, caller, run, _dir) = started(owner.clone(), false).await;
-    let mut at = 1;
-    stopped(&flow, &caller, run, &mut at, "not-sent").await;
-    // Move the deadline of this disposable run into the past.
+/// Move the deadline of this disposable run into the past.
+async fn expire(flow: &Flow, run: Uuid) {
     let db = flow.db.protected_session().await.unwrap();
     let stored: Value = db
         .query_one("SELECT state FROM flow_execution WHERE run_id=$1", &[&run])
@@ -160,6 +156,15 @@ async fn the_deadline_of_the_process_ends_a_run_that_waits_after_a_refusal() {
     )
     .await
     .unwrap();
+}
+
+#[tokio::test]
+async fn the_deadline_of_the_process_ends_a_run_that_waits_after_a_refusal() {
+    let owner = Scripted::new([Some(Observation::Refused)]);
+    let (flow, caller, run, _dir) = started(owner.clone(), false).await;
+    let mut at = 1;
+    stopped(&flow, &caller, run, &mut at, "not-sent").await;
+    expire(&flow, run).await;
     ended(&flow, &caller, run, &mut at).await;
     assert_eq!(owner.modes(), [Mode::Dispatch]);
     assert_eq!(disposition(&flow, run).await, "suppressed");
@@ -584,4 +589,339 @@ async fn only_an_answer_without_a_receipt_permits_the_same_letter_again() {
         [Mode::Dispatch, Mode::Lookup, Mode::Lookup, Mode::Dispatch]
     );
     assert_eq!(disposition(&flow, run).await, "committed");
+}
+
+#[tokio::test]
+async fn an_order_during_an_ordinary_retry_does_not_stop_it() {
+    let owner = Scripted::new([
+        Some(Observation::Unknown),
+        Some(Observation::NoReceipt),
+        accepted(),
+    ]);
+    let (flow, caller, run, _dir) = started(owner.clone(), false).await;
+    let mut at = 1;
+    for calls in 1..=2 {
+        called(&flow, run, &mut at, &owner, calls).await;
+        command(&flow, &caller, run, Action::Reconcile).await;
+    }
+    ended(&flow, &caller, run, &mut at).await;
+    assert_eq!(
+        owner.modes(),
+        [Mode::Dispatch, Mode::Lookup, Mode::Dispatch]
+    );
+    assert_eq!(attempts(&flow, run).await, 2);
+    assert_eq!(disposition(&flow, run).await, "committed");
+}
+
+async fn offer(flow: &Flow, run: Uuid) -> Option<SendAgain> {
+    let viewer = Principal {
+        subject: "synthetic-supervisor".into(),
+        role: "operator".into(),
+        permissions: vec![Permission::ReadAll],
+    };
+    let status = flow.status(&viewer, run).await.unwrap();
+    let mut details = status.occurrences.unwrap().details.into_values();
+    details.next().unwrap().send_again
+}
+
+/// A message that may have arrived, that has no attempt left, and that its
+/// owner does not know. `then` follows the first ordered check.
+async fn unknown_to_its_owner(
+    then: impl IntoIterator<Item = Option<Observation>>,
+) -> (Arc<Scripted>, Flow, Principal, Uuid, i64, tempfile::TempDir) {
+    let known = [Observation::Unknown, Observation::NoReceipt];
+    let owner = Scripted::new(known.into_iter().map(Some).chain(then));
+    let (flow, caller, run, dir) = limited(owner.clone(), false, 1).await;
+    let mut at = 1;
+    called(&flow, run, &mut at, &owner, 1).await;
+    assert!(offer(&flow, run).await.is_none());
+    // Nobody can order a send before the owner was asked.
+    let early = order(&flow, &caller, run, Action::Reconcile, true).await;
+    assert!(matches!(early, Err(Error::Conflict)));
+    command(&flow, &caller, run, Action::Reconcile).await;
+    stopped(&flow, &caller, run, &mut at, "unknown").await;
+    assert_eq!(owner.modes(), [Mode::Dispatch, Mode::Lookup]);
+    let offer = offer(&flow, run).await.unwrap();
+    assert_eq!(offer.risk, SendRisk::MayHaveArrived);
+    assert_eq!(offer.connection, "office");
+    assert!(offer.first_sent_at.is_some());
+    (owner, flow, caller, run, at, dir)
+}
+
+#[tokio::test]
+async fn a_message_that_may_have_arrived_goes_again_only_after_a_person_said_so() {
+    let (owner, flow, caller, run, mut at, _dir) = unknown_to_its_owner([
+        Some(Observation::NoReceipt),
+        Some(Observation::NoReceipt),
+        accepted(),
+    ])
+    .await;
+    command(&flow, &caller, run, Action::Reconcile).await;
+    stopped(&flow, &caller, run, &mut at, "unknown").await;
+    assert_eq!(owner.modes(), [Mode::Dispatch, Mode::Lookup, Mode::Lookup]);
+    order(&flow, &caller, run, Action::Reconcile, true)
+        .await
+        .unwrap();
+    ended(&flow, &caller, run, &mut at).await;
+    // The owner is asked once more, and then gets exactly one request.
+    assert_eq!(owner.modes()[3..], [Mode::Lookup, Mode::Dispatch]);
+    assert_eq!(disposition(&flow, run).await, "committed");
+    let db = flow.db.protected_session().await.unwrap();
+    let entries = db
+        .query(
+            "SELECT s.detail,s.actor_key=c.actor_key FROM flow_audit_intents s
+             JOIN flow_audit_intents c ON c.run_id=s.run_id AND c.action='reconcile'
+                AND c.detail->'sendAgain'='true'
+             WHERE s.run_id=$1 AND s.action='send-again'",
+            &[&run],
+        )
+        .await
+        .unwrap();
+    assert_eq!(entries.len(), 1);
+    assert!(entries[0].get::<_, bool>(1));
+    let detail: Value = entries[0].get(0);
+    assert_eq!(detail["order"], 1);
+    assert_eq!(detail["ownerAnswer"], "no-receipt");
+}
+
+#[tokio::test]
+async fn an_order_to_send_again_ends_with_the_answer_of_an_owner_that_knows_the_message() {
+    let (owner, flow, caller, run, mut at, _dir) = unknown_to_its_owner([accepted()]).await;
+    order(&flow, &caller, run, Action::Reconcile, true)
+        .await
+        .unwrap();
+    ended(&flow, &caller, run, &mut at).await;
+    assert_eq!(owner.modes(), [Mode::Dispatch, Mode::Lookup, Mode::Lookup]);
+    assert_eq!(disposition(&flow, run).await, "committed");
+}
+
+#[tokio::test]
+async fn an_order_to_send_again_is_not_kept_for_an_owner_that_gives_no_answer() {
+    let (owner, flow, caller, run, mut at, _dir) =
+        unknown_to_its_owner([Some(Observation::Unknown), Some(Observation::NoReceipt)]).await;
+    order(&flow, &caller, run, Action::Reconcile, true)
+        .await
+        .unwrap();
+    stopped(&flow, &caller, run, &mut at, "owner-unavailable").await;
+    assert!(offer(&flow, run).await.is_none());
+    let repeated = order(&flow, &caller, run, Action::Reconcile, true).await;
+    assert!(matches!(repeated, Err(Error::Conflict)));
+    command(&flow, &caller, run, Action::Reconcile).await;
+    stopped(&flow, &caller, run, &mut at, "unknown").await;
+    assert_eq!(
+        owner.modes()[1..],
+        [Mode::Lookup, Mode::Lookup, Mode::Lookup]
+    );
+}
+
+#[tokio::test]
+async fn a_cancel_after_the_order_to_send_again_wins() {
+    let (owner, flow, caller, run, mut at, _dir) = unknown_to_its_owner([prevented()]).await;
+    order(&flow, &caller, run, Action::Reconcile, true)
+        .await
+        .unwrap();
+    command(&flow, &caller, run, Action::Cancel).await;
+    let status = flow.status(&caller, run).await.unwrap();
+    assert_eq!(status.stopping.as_deref(), Some("cancel"));
+    ended(&flow, &caller, run, &mut at).await;
+    assert_eq!(owner.modes(), [Mode::Dispatch, Mode::Lookup, Mode::Close]);
+    assert_eq!(disposition(&flow, run).await, "prevented");
+}
+
+#[tokio::test]
+async fn nothing_is_sent_again_after_the_deadline_of_the_run() {
+    let (owner, flow, caller, run, mut at, _dir) = unknown_to_its_owner([prevented()]).await;
+    expire(&flow, run).await;
+    order(&flow, &caller, run, Action::Reconcile, true)
+        .await
+        .unwrap();
+    ended(&flow, &caller, run, &mut at).await;
+    assert_eq!(owner.modes(), [Mode::Dispatch, Mode::Lookup, Mode::Close]);
+    assert_eq!(disposition(&flow, run).await, "prevented");
+}
+
+#[tokio::test]
+async fn the_status_warns_when_the_owner_may_have_forgotten_the_key() {
+    let (owner, flow, caller, run, mut at, _dir) =
+        unknown_to_its_owner([Some(Observation::NoReceipt)]).await;
+    // The contract states five minutes for the receipt.
+    pass(&flow, run, 1).await;
+    let risk = offer(&flow, run).await.unwrap().risk;
+    assert_eq!(risk, SendRisk::KeyMayBeForgotten);
+    command(&flow, &caller, run, Action::Reconcile).await;
+    assert!(!matches!(work(&flow, run, &mut at).await, Turn::Done(_)));
+    assert_eq!(owner.modes(), [Mode::Dispatch, Mode::Lookup, Mode::Lookup]);
+}
+
+#[tokio::test]
+async fn a_message_that_was_only_refused_goes_again_without_a_statement() {
+    let owner = Scripted::new([
+        Some(Observation::Busy {
+            retry_after_seconds: None,
+        }),
+        Some(Observation::Refused),
+        Some(Observation::NoReceipt),
+        accepted(),
+    ]);
+    let (flow, caller, run, _dir) = limited(owner.clone(), false, 1).await;
+    let mut at = 1;
+    stopped(&flow, &caller, run, &mut at, "not-sent").await;
+    assert_eq!(offer(&flow, run).await.unwrap().risk, SendRisk::None);
+    command(&flow, &caller, run, Action::Reconcile).await;
+    ended(&flow, &caller, run, &mut at).await;
+    assert_eq!(
+        owner.modes(),
+        [Mode::Dispatch, Mode::Dispatch, Mode::Lookup, Mode::Dispatch]
+    );
+    assert_eq!(disposition(&flow, run).await, "committed");
+}
+
+#[tokio::test]
+async fn a_denied_answer_is_no_proof_that_nothing_arrived() {
+    let owner = Scripted::new([Some(Observation::Denied), Some(Observation::NoReceipt)]);
+    let (flow, caller, run, _dir) = started(owner.clone(), false).await;
+    let mut at = 1;
+    stopped(&flow, &caller, run, &mut at, "authority-denied").await;
+    command(&flow, &caller, run, Action::Reconcile).await;
+    stopped(&flow, &caller, run, &mut at, "unknown").await;
+    assert_eq!(owner.modes(), [Mode::Dispatch, Mode::Lookup]);
+}
+
+#[tokio::test]
+async fn a_later_try_that_never_left_does_not_hide_the_first_one() {
+    let owner = Scripted::new([
+        Some(Observation::Unknown),
+        Some(Observation::NoReceipt),
+        Some(Observation::NotDispatched),
+        prevented(),
+    ]);
+    let (flow, caller, run, _dir) = started(owner.clone(), false).await;
+    let mut at = 1;
+    called(&flow, run, &mut at, &owner, 3).await;
+    command(&flow, &caller, run, Action::Cancel).await;
+    ended(&flow, &caller, run, &mut at).await;
+    assert_eq!(owner.modes().last(), Some(&Mode::Close));
+    assert_eq!(disposition(&flow, run).await, "prevented");
+}
+
+#[tokio::test]
+async fn the_owner_is_asked_again_after_a_later_try_that_it_did_not_take() {
+    // The first request can arrive while a later one is refused a connection
+    // or told to wait.
+    for later in [
+        Observation::NotDispatched,
+        Observation::Busy {
+            retry_after_seconds: None,
+        },
+    ] {
+        let owner = Scripted::new([
+            Some(Observation::Unknown),
+            Some(Observation::NoReceipt),
+            Some(later),
+            accepted(),
+        ]);
+        let (flow, caller, run, _dir) = started(owner.clone(), false).await;
+        let mut at = 1;
+        ended(&flow, &caller, run, &mut at).await;
+        assert_eq!(
+            owner.modes(),
+            [Mode::Dispatch, Mode::Lookup, Mode::Dispatch, Mode::Lookup]
+        );
+        assert_eq!(disposition(&flow, run).await, "committed");
+    }
+}
+
+#[tokio::test]
+async fn only_a_dispatch_that_took_nothing_gives_its_attempt_back() {
+    let now = Utc::now();
+    let evidence = || json!({"id":"message"});
+    let answers = [
+        (Some(Observation::NotDispatched), 0),
+        (Some(Observation::Refused), 0),
+        (
+            Some(Observation::Busy {
+                retry_after_seconds: Some(3600),
+            }),
+            0,
+        ),
+        // The answer was lost or cannot be read.
+        (None, 1),
+        (Some(Observation::Unknown), 1),
+        (Some(Observation::Invalid), 1),
+        (Some(Observation::Denied), 1),
+        (Some(Observation::ConditionRefused), 1),
+        (Some(Observation::ReturnUnavailable), 1),
+        (Some(Observation::NoReceipt), 1),
+        (Some(Observation::UploadRequired), 1),
+        (Some(Observation::Pending), 1),
+        (accepted(), 1),
+        (
+            Some(Observation::Confirmed {
+                output: json!({"status":"delivered"}),
+                evidence: evidence(),
+                completed_at: None,
+            }),
+            1,
+        ),
+        (
+            Some(Observation::DeliveredAccessInactive {
+                evidence: evidence(),
+            }),
+            1,
+        ),
+        (
+            Some(Observation::Expired {
+                evidence: evidence(),
+                expired_at: now,
+            }),
+            1,
+        ),
+        (
+            Some(Observation::Closed {
+                evidence: evidence(),
+            }),
+            1,
+        ),
+    ];
+    for (row, (answer, counted)) in answers.into_iter().enumerate() {
+        if let Some(answer) = &answer {
+            assert_eq!(answer.took_nothing(), counted == 0, "row {row}");
+        }
+        let owner = Scripted::new([answer]);
+        let (flow, _caller, run, _dir) = started(owner.clone(), false).await;
+        called(&flow, run, &mut 1, &owner, 1).await;
+        assert_eq!(attempts(&flow, run).await, counted, "row {row}");
+    }
+}
+
+#[tokio::test]
+async fn a_document_is_made_again_without_a_statement() {
+    // Whatever answered these requests, a second document changes nothing
+    // outside Flow.
+    for first in [
+        Observation::Refused,
+        Observation::Denied,
+        Observation::Unknown,
+    ] {
+        let refused = matches!(first, Observation::Refused);
+        let owner = Scripted::new([
+            Some(first),
+            Some(Observation::NoReceipt),
+            Some(Observation::Confirmed {
+                output: json!({"status":"rendered","content":"fixture:letter-1"}),
+                evidence: json!({"kept":true}),
+                completed_at: None,
+            }),
+        ]);
+        let (flow, caller, run, _dir) = limited(owner.clone(), true, 1).await;
+        let mut at = 1;
+        called(&flow, run, &mut at, &owner, 1).await;
+        command(&flow, &caller, run, Action::Reconcile).await;
+        called(&flow, run, &mut at, &owner, 3).await;
+        assert_eq!(
+            owner.modes(),
+            [Mode::Dispatch, Mode::Lookup, Mode::Dispatch],
+            "refused {refused}"
+        );
+    }
 }

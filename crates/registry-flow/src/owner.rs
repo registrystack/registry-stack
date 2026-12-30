@@ -107,9 +107,10 @@ pub enum Observation {
     /// dispatch costs no attempt, and the next one follows after a pause that
     /// grows with the absence. The recovery time has not begun.
     NotDispatched,
-    /// The receiver, or something in front of it, asked to wait. The dispatch
-    /// costs no attempt and the same request follows under the same key. It
-    /// is no proof that nothing was taken, so stopping asks the owner.
+    /// The owner itself asked to wait and took nothing of this dispatch. It
+    /// costs no attempt and the same request follows under the same key.
+    /// Stopping still asks the owner. The same answer from something in front
+    /// of the owner is `Unknown`.
     Busy {
         retry_after_seconds: Option<u64>,
     },
@@ -131,6 +132,31 @@ pub enum Observation {
     Unknown,
     Denied,
     Invalid,
+}
+
+impl Observation {
+    /// Whether the dispatch that got this answer reached nobody or was refused
+    /// before the owner took anything. Only then is its attempt given back,
+    /// and a request without a counted attempt can go again without asking the
+    /// owner. Every answer that leaves a doubt keeps the attempt.
+    pub(crate) fn took_nothing(&self) -> bool {
+        match self {
+            Self::NotDispatched | Self::Busy { .. } | Self::Refused => true,
+            Self::Accepted(_)
+            | Self::Confirmed { .. }
+            | Self::DeliveredAccessInactive { .. }
+            | Self::Expired { .. }
+            | Self::Closed { .. }
+            | Self::Pending
+            | Self::ReturnUnavailable
+            | Self::NoReceipt
+            | Self::ConditionRefused
+            | Self::UploadRequired
+            | Self::Unknown
+            | Self::Denied
+            | Self::Invalid => false,
+        }
+    }
 }
 
 pub(crate) const INACTIVE_DELIVERY: &str = "delivered-access-inactive";

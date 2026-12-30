@@ -450,6 +450,7 @@ async fn cancellation_of_an_interrupted_generation_cannot_leave_an_inert_wait() 
         action: Action::Cancel,
         reason_code: "incident".into(),
         report: None,
+        send_again: false,
     };
     let stopped = flow.command(&caller, run, &cancel).await.unwrap();
     assert_eq!(stopped.state, "blocked");
@@ -598,6 +599,7 @@ async fn stopping_between_business_end_and_finalize_cannot_mix_dispositions() {
         action: Action::Cancel,
         reason_code: "requested".into(),
         report: None,
+        send_again: false,
     };
     let response = flow.command(&caller, run, &stop).await;
     assert!(matches!(response, Ok(_) | Err(Error::Conflict)));
@@ -1264,6 +1266,7 @@ async fn legacy_reconcile_requires_the_current_command_receipt_and_runs_once() {
         action: Action::Reconcile,
         reason_code: "incident".into(),
         report: None,
+        send_again: false,
     };
     let receipt = flow.command(&caller, run, &command).await.unwrap();
     // The prior writer stored a run-level acknowledgement and no per-effect mark.
@@ -1456,6 +1459,7 @@ async fn overlapping_commands_do_not_resurrect_a_consumed_recheck() {
         action: Action::Reconcile,
         reason_code: "incident".into(),
         report: None,
+        send_again: false,
     };
     let receipt = flow.command(&caller, run, &again).await.unwrap();
     owner.refuse_reply.store(true, Ordering::SeqCst);

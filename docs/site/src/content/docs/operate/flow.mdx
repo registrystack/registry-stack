@@ -304,6 +304,14 @@ If you lost the command reply, repeat the original command with the same ID and 
 After the recovery window closes, Flow can still accept a verified result for the original request.
 Do not submit a second renewal.
 
+If the owner answers that it does not know the request, the status shows `sendAgain` with a risk.
+With the risk `none`, nothing arrived, and `reconcile` sends the same request again.
+With any other risk, look in the records of the owner first. Then add `"sendAgain": true` to the `reconcile` command.
+Flow asks the owner once more and sends the request under its first key only if the owner still does not know it.
+If the owner was restored from a backup, this can cause a second message or a second change.
+
+{/* Evidence: crates/registry-flow/src/model.rs SendAgain SendRisk, crates/registry-flow/src/worker/execution.rs mark_rechecks nothing_taken remembered, crates/registry-flow/src/occurrence_tests/delivery.rs a_message_that_may_have_arrived_goes_again_only_after_a_person_said_so */}
+
 A run that stops with `not-sent` made no document and sent no message, because the owner refused the first request.
 Correct the cause, for example a withdrawn template, and reconcile, or cancel the run.
 With `unknown`, nobody knows yet whether the message left. Reconcile first.

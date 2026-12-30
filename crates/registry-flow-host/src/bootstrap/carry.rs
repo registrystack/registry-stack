@@ -449,6 +449,7 @@ async fn request_withdrawal(api: &Api, user: &Principal, run: uuid::Uuid) {
                 expected_revision: api.flow.status(user, run).await.unwrap().revision,
                 reason_code: "requested".into(),
                 report: None,
+                send_again: false,
             },
         )
         .await

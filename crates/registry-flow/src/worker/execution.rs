@@ -530,9 +530,37 @@ fn a_busy_receiver_gets_at_least_the_wait_it_asked_for() {
 }
 
 /// Whether every earlier request of this operation was refused or never left.
-/// Each of them gave its attempt back, and only those did.
-fn nothing_taken(earlier_attempts: i16) -> bool {
-    earlier_attempts == 0
+/// Each of them gave its attempt back, and only those did. An order to send
+/// again gives the attempts back too, so it leaves its number behind.
+fn nothing_taken(state: &Execution, key: &str, earlier_attempts: i16) -> bool {
+    earlier_attempts == 0 && state.resends.get(key).is_none_or(|r| r.orders == 0)
+}
+
+/// Whether the answer of the owner that it does not know a key can still say
+/// something. A partner outside the products promises to keep a key only for
+/// the time of its receipts.
+pub(crate) fn remembered(
+    activity: registry_flow_core::Activity,
+    first_sent: DateTime<Utc>,
+    receipt_seconds: i64,
+    now: DateTime<Utc>,
+) -> bool {
+    !matches!(
+        activity,
+        registry_flow_core::Activity::CallExternal | registry_flow_core::Activity::HttpRequest
+    ) || now < first_sent + chrono::Duration::seconds(receipt_seconds)
+}
+
+#[test]
+fn a_partner_outside_the_products_keeps_a_key_for_the_time_of_its_receipts() {
+    use registry_flow_core::Activity::{CallExternal, HttpRequest, SendMessage};
+    let first = Utc::now();
+    let after = |seconds| first + chrono::Duration::seconds(seconds);
+    for partner in [CallExternal, HttpRequest] {
+        assert!(remembered(partner, first, 300, after(299)));
+        assert!(!remembered(partner, first, 300, after(300)));
+    }
+    assert!(remembered(SendMessage, first, 300, after(300)));
 }
 
 fn clear_access_hold(state: &mut Execution, key: &str) -> bool {
@@ -573,9 +601,11 @@ pub(crate) async fn mark_rechecks(
     plan: &dyn Plan,
     stopping: bool,
     interrupted: bool,
+    send_again: Option<&str>,
 ) -> Result<Execution> {
     let mut state = load(tx, run).await?;
     let mut keys = Vec::new();
+    let mut sending = false;
     let rows = tx.query(
         "SELECT *, recovery_until<=clock_timestamp() AS expired FROM flow_effects e
          WHERE run_id=$1 AND occurrence_id IS NOT NULL AND disposition IS NULL
@@ -604,6 +634,45 @@ pub(crate) async fn mark_rechecks(
         {
             continue; // An ordinary accepted task keeps its appointment.
         }
+        // What is on its way already goes on. The order asks at once where the
+        // answer decides about the next try, and changes nothing otherwise.
+        let phase = e.get::<_, &str>("phase");
+        if handed
+            && !(lease || expired || stopping || interrupted && reserved)
+            && e.get::<_, Option<DateTime<Utc>>>("next_check").is_some()
+            && reason.is_none_or(|r| r == "unknown")
+            && state
+                .holds
+                .get(key)
+                .is_none_or(|h| h.iter().all(|r| r == "unknown"))
+        {
+            if matches!(phase, "retryable" | "unsent") {
+                continue;
+            }
+            if phase == "unknown"
+                && e.get::<_, &str>("kind") != "read"
+                && op.recovery.protection == registry_flow_core::Protection::BusinessKey
+                && i64::from(e.get::<_, i16>("attempts"))
+                    < i64::from(op.recovery.maximum_attempts.get())
+            {
+                tx.execute(
+                    "UPDATE flow_effects SET next_check=clock_timestamp()
+                    WHERE run_id=$1 AND step=$2",
+                    &[&run, key],
+                )
+                .await?;
+                continue;
+            }
+        }
+        // A request that nobody ever got has only run out of time.
+        let reason = if !handed && reason == Some("recovery-expired") {
+            if let Some(reasons) = state.holds.get_mut(key) {
+                reasons.remove("recovery-expired");
+            }
+            Some("not-sent")
+        } else {
+            reason
+        };
         let recoverable = |r: &str| {
             access_hold(r)
                 || handed
@@ -670,7 +739,18 @@ pub(crate) async fn mark_rechecks(
                 .or_default()
                 .insert(reason.into());
         }
+        if let Some(resend) = state.resends.get_mut(key) {
+            // The new check has its own answer, whatever an earlier one said.
+            let offered = std::mem::take(&mut resend.absent);
+            resend.by = send_again.filter(|_| offered).map(str::to_owned);
+            sending |= resend.by.is_some();
+        }
+        sending |= nothing_taken(&state, key, e.get("attempts"));
         keys.push(request.step);
+    }
+    // Nobody can order a send before the owner said that it knows nothing.
+    if send_again.is_some() && !sending {
+        return Err(Error::Conflict);
     }
     if !keys.is_empty() {
         save(tx, run, &state).await?;
@@ -895,6 +975,7 @@ impl Flow {
                     stop.is_some(),
                     ticket.generation > 1
                         && row.get::<_, Option<DateTime<Utc>>>("started_at").is_none(),
+                    None,
                 )
                 .await?;
             }
@@ -1298,7 +1379,7 @@ impl Flow {
             .is_none();
         // The owner has nothing of the call, or the call only asks. An absent
         // owner uses up no time of it.
-        let open = never_handed || nothing_taken(attempts);
+        let open = never_handed || nothing_taken(&state, &key, attempts);
         let patient =
             mode == Mode::Dispatch && operation.wait.is_none() && (open || plain_read(operation));
         if let Err(e) = access {
@@ -1637,6 +1718,23 @@ impl Flow {
             _ => observation,
         };
         let recheck = marked(&e);
+        // An answer that was on its way before the order says nothing about it.
+        if recheck
+            && recheck_epoch(&e).is_none()
+            && !stopping
+            && saved_acceptance.is_none()
+            && a.mode == Mode::Lookup
+            && a.binding.kind != Kind::Read
+            && matches!(observation, Observation::NoReceipt | Observation::Unknown)
+        {
+            tx.execute(
+                "UPDATE flow_effects SET leased_until=NULL,next_check=clock_timestamp()
+                WHERE run_id=$1 AND step=$2",
+                &[&run, key],
+            )
+            .await?;
+            return acknowledge(tx, ticket, &row).await;
+        }
         let current_ticket = fence(&row, ticket).is_none();
         let check_reply = matches!(a.mode, Mode::Lookup | Mode::Close) || restored_first_dispatch;
         // A matching positive observation can arrive before the identical
@@ -1716,6 +1814,13 @@ impl Flow {
         let absent_since;
         let mut reason = None;
         let mut terminal = None;
+        if a.mode == Mode::Dispatch && acceptance.is_none() && observation.took_nothing() {
+            tx.execute(
+                "UPDATE flow_effects SET attempts=attempts-1 WHERE run_id=$1 AND step=$2",
+                &[&run, key],
+            )
+            .await?;
+        }
         match observation {
             Observation::Accepted(value) => {
                 if a.binding.kind == Kind::Read || !a.accepts(&value, now) {
@@ -1796,7 +1901,9 @@ impl Flow {
                     // This reply accounts only for this attempt. Older sends
                     // that the owner may have taken still require an
                     // authorized original-key observation.
-                    if !(a.first || refused && nothing_taken(a.attempts - 1)) {
+                    if !(a.first
+                        || refused && nothing_taken(&load(&tx, run).await?, key, a.attempts - 1))
+                    {
                         return hold(tx, ticket, key, "unknown").await;
                     }
                 }
@@ -1821,28 +1928,23 @@ impl Flow {
                     ));
                 } else if unavailable {
                     let reason = if refused {
-                        // Like a request that never left, it costs no attempt.
-                        tx.execute(
-                            "UPDATE flow_effects SET attempts=attempts-1 WHERE run_id=$1 AND step=$2",
-                            &[&run, key],
-                        )
-                        .await?;
                         "not-sent"
                     } else {
                         "return-proof-unavailable"
                     };
                     return hold(tx, ticket, key, reason).await;
                 } else {
-                    tx.execute(
-                        "UPDATE flow_effects SET attempts=attempts-1 WHERE run_id=$1 AND step=$2",
-                        &[&run, key],
-                    )
-                    .await?;
-                    // An earlier request may still have left. Stopping asks
-                    // its owner instead of counting this one.
-                    phase = if stopping { "unknown" } else { "unsent" };
-                    if a.first && !proposal_wait {
-                        cutoff = timestamp(load(&tx, run).await?.deadline)?;
+                    // An earlier request may have arrived since its owner last
+                    // answered. The owner is asked instead of counting this one.
+                    let state = load(&tx, run).await?;
+                    let untouched = a.first || nothing_taken(&state, key, a.attempts - 1);
+                    phase = if stopping || !untouched && a.binding.kind != Kind::Read {
+                        "unknown"
+                    } else {
+                        "unsent"
+                    };
+                    if untouched && !proposal_wait {
+                        cutoff = timestamp(state.deadline)?;
                     }
                     (absent_since, delay) =
                         repeat(&e, "owner-unavailable", now, a.binding.retry_delay_seconds);
@@ -1854,12 +1956,13 @@ impl Flow {
             } if acceptance.is_none() && a.mode == Mode::Dispatch => {
                 // No attempt is spent, but the first handover stays on record.
                 // Stopping asks the owner.
-                tx.execute(
-                    "UPDATE flow_effects SET attempts=attempts-1 WHERE run_id=$1 AND step=$2",
-                    &[&run, key],
-                )
-                .await?;
-                phase = if stopping { "unknown" } else { "unsent" };
+                let state = load(&tx, run).await?;
+                let untouched = nothing_taken(&state, key, a.attempts - 1);
+                phase = if stopping || !untouched {
+                    "unknown"
+                } else {
+                    "unsent"
+                };
                 let wait;
                 (absent_since, wait) = repeat(&e, "owner-busy", now, a.binding.retry_delay_seconds);
                 reason = Some(absent_since.as_str());
@@ -1870,8 +1973,8 @@ impl Flow {
                 // The time that the owner asked for is not taken from the
                 // recovery time of an earlier request.
                 if !proposal_wait {
-                    let end = timestamp(load(&tx, run).await?.deadline)?;
-                    cutoff = if nothing_taken(a.attempts - 1) {
+                    let end = timestamp(state.deadline)?;
+                    cutoff = if untouched {
                         end
                     } else {
                         let kept = e
@@ -1918,7 +2021,50 @@ impl Flow {
                 if absent && (a.mode != Mode::Lookup || acceptance.is_some()) {
                     return hold(tx, ticket, key, "invalid-evidence").await;
                 }
-                if recheck && a.mode != Mode::Dispatch && a.binding.kind != Kind::Read {
+                let mut again = false;
+                if recheck && absent && a.binding.kind != Kind::Read && !stopping {
+                    let mut state = load(&tx, run).await?;
+                    // A document that is made twice has no second effect.
+                    let taken = operation.activity != registry_flow_core::Activity::RenderDocument
+                        && !nothing_taken(&state, key, a.attempts);
+                    let first_sent = e.get::<_, Option<DateTime<Utc>>>("first_handed_at");
+                    let resend = state.resends.entry(key.clone()).or_default();
+                    let by = resend.by.take();
+                    let known = first_sent.is_none_or(|first| {
+                        remembered(operation.activity, first, a.binding.receipt_seconds, now)
+                    });
+                    let possible = operation.recovery.protection
+                        != registry_flow_core::Protection::None
+                        && now.timestamp_millis() < state.deadline;
+                    again = possible && (!taken || known && by.is_some());
+                    resend.absent = possible && known && !again;
+                    if again {
+                        // The same request goes again under the same key, with
+                        // the attempts and the time that were approved.
+                        state.holds.remove(key);
+                        resend.orders += u32::from(taken);
+                        audit(
+                            &tx,
+                            run,
+                            "send-again",
+                            by.as_deref().unwrap_or("worker"),
+                            json!({"key":key,"order":resend.orders,"mayHaveArrived":taken,
+                                "ownerAnswer":"no-receipt"}),
+                        )
+                        .await?;
+                        tx.execute(
+                            "UPDATE flow_effects SET attempts=0 WHERE run_id=$1 AND step=$2",
+                            &[&run, key],
+                        )
+                        .await?;
+                        phase = if taken { "retryable" } else { "unsent" };
+                        reason = taken.then_some("unknown");
+                        cutoff = now + chrono::Duration::seconds(a.binding.recovery_seconds);
+                        delay = chrono::Duration::zero();
+                    }
+                    save(&tx, run, &state).await?;
+                }
+                if recheck && !again && a.mode != Mode::Dispatch && a.binding.kind != Kind::Read {
                     let reason = if now >= cutoff {
                         "recovery-expired"
                     } else if absent {
@@ -1930,7 +2076,7 @@ impl Flow {
                     };
                     return hold(tx, ticket, key, reason).await;
                 }
-                if acceptance.is_none() {
+                if acceptance.is_none() && !again {
                     let retry = !stopping
                         && (a.binding.kind == Kind::Read
                             || absent && a.binding.business_uniqueness)
@@ -2087,6 +2233,10 @@ async fn hold(
 ) -> Result<Turn> {
     let run = ticket.run;
     let mut state = load(&tx, run).await?;
+    // An order that ends in a hold sends nothing later.
+    if let Some(resend) = state.resends.get_mut(key) {
+        resend.by = None;
+    }
     state
         .holds
         .entry(key.into())
