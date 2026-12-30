@@ -122,7 +122,10 @@ impl<'a> Handoff<'a> {
 
     /// The caller has already checked that this fixed budget fits the
     /// installed receipt retention and late-arrival protection. It cannot
-    /// change or restart the recovery clock after a crash.
+    /// change or restart the recovery clock after a crash. The clock starts at
+    /// the first request that may have left. The worker keeps that time on the
+    /// effect, and clears it again when a request certainly never left. An
+    /// effect without an occurrence lacks that time, so its first try counts.
     pub async fn attempt(
         &self,
         key: &str,
@@ -150,8 +153,13 @@ impl<'a> Handoff<'a> {
             false
         };
         let row=self.db.query_opt(
-            "SELECT binding,first_at,budget_ms,clock_timestamp(),receipt IS NOT DISTINCT FROM 'null'::jsonb
-             FROM flow_delivery_attempts WHERE operation_key=$1",
+            "SELECT a.binding,coalesce(e.first_handed_at,a.first_at),a.budget_ms,clock_timestamp(),
+                    a.receipt IS NOT DISTINCT FROM 'null'::jsonb
+             FROM flow_delivery_attempts a
+             LEFT JOIN flow_delivery_children c ON c.child_key=a.operation_key
+             LEFT JOIN flow_effects e ON e.operation_key=c.parent_key
+                 AND e.occurrence_id IS NOT NULL
+             WHERE a.operation_key=$1",
             &[&key]).await.map_err(unavailable)?.ok_or(Failure::Unknown)?;
         if row.get::<_, String>(0) != binding || row.get::<_, i64>(2) != ms {
             return Err(Failure::Binding);
