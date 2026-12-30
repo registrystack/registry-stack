@@ -56,9 +56,9 @@ documentsctl --version
 
 Check that both versions match your chosen release before provisioning.
 
-Each release from v0.57.0 also publishes `ghcr.io/registrystack/documents:<tag>` (`linux/amd64`,
-UID/GID 65532, port 8116, default command
-`documents --runtime-config /etc/registry-documents/runtime.yaml serve`). Deploy by digest, mount
+On Linux amd64, [verify the shared images](../#choose-a-serving-image) from v0.63.0.
+Use `documents --runtime-config /etc/registry-documents/runtime.yaml serve` with the runtime image and `documentsctl` with the tools image.
+Deploy by digest, mount
 the package, runtime file, and secrets read-only, give the audit path writable storage, and let
 your platform probe `/health` and `/ready` (the image carries no shell or HTTP client). For
 single-server K3s, release tags carry a reference Helm chart, `deploy/helm/registry-stack`, in the

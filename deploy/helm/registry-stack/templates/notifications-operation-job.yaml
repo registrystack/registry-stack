@@ -80,11 +80,7 @@ spec:
               mountPath: /work/secrets
       containers:
         - name: notificationsctl
-          image: {{ include "registry-stack.image" .Values.notifications.image | quote }}
-          imagePullPolicy: {{ .Values.notifications.image.pullPolicy }}
-          command:
-            - /usr/local/bin/notificationsctl
-          args:
+          {{- include "registry-stack.operationCommand" (dict "values" .Values "product" "notifications" "tool" "notificationsctl") | nindent 10 }}
             - {{ .Values.notifications.operation.kind }}
             - --runtime-config
             - /etc/registry-notifications/runtime.yaml

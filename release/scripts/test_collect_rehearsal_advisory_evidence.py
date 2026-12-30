@@ -52,6 +52,7 @@ class FakeCommands:
         ),
     ):
         self.calls: list[tuple[list[str], dict]] = []
+        self.service_commands: dict[str, tuple[str, ...]] = {}
         self.operator_tools = operator_tools or {}
         self.omit_operator_tool = omit_operator_tool
         self.relative_entrypoint = relative_entrypoint
@@ -94,6 +95,7 @@ class FakeCommands:
             if self.omit_executable:
                 return
             executables = [name]
+            executables.extend(self.service_commands.get(name, ()))
             if name in self.operator_tools and not self.omit_operator_tool:
                 executables.append(self.operator_tools[name])
             for executable in executables:
@@ -289,6 +291,11 @@ class CollectRehearsalAdvisoryEvidenceTest(TestCase):
         with self.assertRaises(MODULE.EvidenceError):
             MODULE.parse_roster("evidence relay\n")
 
+    def test_renamed_products_are_never_standalone_rehearsal_images(self) -> None:
+        for name in ("booking", "notifications", "registry-document-generation"):
+            with self.subTest(name=name), self.assertRaises(MODULE.EvidenceError):
+                MODULE.parse_roster(name)
+
     def test_v0_39_roster_excludes_relay(self) -> None:
         result = subprocess.run(
             [
@@ -365,11 +372,9 @@ class CollectRehearsalAdvisoryEvidenceTest(TestCase):
                 tools
                 | {"coordinator": "coordinatorctl", "documents": "documentsctl"},
             ),
-            (
-                "1.0.0",
-                {"breg": "bregctl", "casework": "caseworkctl", "booking": "bookingctl",
-                 "notifications": "notificationsctl", "documents": "documentsctl"},
-            ),
+            ("0.62.0", tools | {"coordinator": "coordinatorctl", "documents": "documentsctl"}),
+            ("0.63.0", {}),
+            ("1.0.0", {}),
         ):
             with self.subTest(version=version):
                 results = [
@@ -408,7 +413,11 @@ class CollectRehearsalAdvisoryEvidenceTest(TestCase):
             held = release_candidate._candidate_image_names("0.61.0")
         self.assertNotIn("registry-compact", held)
         self.assertEqual(held, set(MODULE.parse_roster("\n".join(held))))
-        historical = {"coordinator", "messaging", "scheduling", "registry-render", "breg-mcp", "breg-review"}
+        historical = {
+            "breg", "casework", "coordinator", "discovery", "documents",
+            "evidence", "messaging", "scheduling", "registry-render",
+            "breg-mcp", "breg-review", "evidence-oid4vci", "evidence-oid4vp",
+        }
         self.assertEqual(MODULE.IMAGE_NAMES - historical, set(MODULE.parse_roster(current)))
 
     def test_each_operator_tool_gets_its_own_exposure_report(self) -> None:
@@ -512,6 +521,86 @@ class CollectRehearsalAdvisoryEvidenceTest(TestCase):
         python.parent.mkdir(parents=True)
         python.write_text("fixture", encoding="utf-8")
         return fake, args, digest, sums
+
+    def standard_service_fixture(self, root: Path) -> tuple[FakeCommands, argparse.Namespace]:
+        fake, args, _, sums = self.service_runtime_fixture(root)
+        fake.version = args.version = "0.63.0"
+        fake.roster = tuple(sorted(release_candidate._candidate_image_names(fake.version)))
+        fake.service_commands = MODULE.release_roster.SERVICE_COMMANDS.copy()
+        tools = sums.parent / "registry-service-tools"
+        tools.write_bytes(b"staged tools")
+        tools.chmod(0o755)
+        with sums.open("a") as stream:
+            stream.write(f"{hashlib.sha256(tools.read_bytes()).hexdigest()}  {tools.name}\n")
+        return fake, args
+
+    def test_standard_images_verify_and_report_every_command(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            fake, args = self.standard_service_fixture(root)
+            with (
+                mock.patch.object(MODULE, "ROOT", root),
+                mock.patch.object(MODULE, "run_command", side_effect=fake),
+            ):
+                MODULE.collect(args)
+            verified = [
+                cmd for cmd, _ in fake.calls if "verify-service-runtime-image.py" in cmd[1]
+            ]
+            self.assertEqual(
+                [cmd[cmd.index("--name") + 1] for cmd in verified],
+                ["registry-service-runtime", "registry-service-tools"],
+            )
+            runtime, tools = verified
+            self.assertIn("--ready", runtime)
+            self.assertEqual(runtime[runtime.index("--rstack") + 1], str(root / "dist/bin/rstack-v0.63.0-linux-amd64"))
+            self.assertIn("--postgres-bin-dir", runtime)
+            self.assertNotIn("--ready", tools)
+            for command in verified:
+                self.assertIn("--smoke", command)
+                self.assertEqual(command[command.index("--version") + 1], "0.63.0")
+                self.assertEqual(command[command.index("--checksums") + 1], str(root / "dist/image-bin/SHA256SUMS"))
+            expected = {f"{name}.json" for name in fake.roster}
+            for image, commands in fake.service_commands.items():
+                for command in commands:
+                    report = f"{image}.{command}.json"
+                    expected.add(report)
+                    contents = json.loads((args.output / "exposure" / report).read_text())
+                    self.assertEqual(contents["image"], image)
+                    self.assertEqual(contents["executable"], f"/usr/local/bin/{command}")
+            self.assertEqual(expected, {p.name for p in (args.output / "exposure").iterdir()})
+
+    def test_standard_images_refuse_an_incomplete_or_mixed_roster_before_building(self) -> None:
+        for change in ("missing tools", "individual image"):
+            with self.subTest(change=change), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                fake, args = self.standard_service_fixture(root)
+                if change == "missing tools":
+                    fake.roster = tuple(n for n in fake.roster if n != "registry-service-tools")
+                else:
+                    fake.roster += ("discovery",)
+                with (
+                    mock.patch.object(MODULE, "ROOT", root),
+                    mock.patch.object(MODULE, "run_command", side_effect=fake),
+                    self.assertRaisesRegex(MODULE.EvidenceError, "roster"),
+                ):
+                    MODULE.collect(args)
+                self.assertFalse(args.output.exists())
+
+    def test_missing_shared_tool_never_seals_collection(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            fake, args = self.standard_service_fixture(root)
+            name = "registry-service-tools"
+            fake.service_commands[name] = tuple(
+                cmd for cmd in fake.service_commands[name] if cmd != "discoveryctl"
+            )
+            with (
+                mock.patch.object(MODULE, "ROOT", root),
+                mock.patch.object(MODULE, "run_command", side_effect=fake),
+                self.assertRaisesRegex(MODULE.EvidenceError, f"{name} command discoveryctl failed"),
+            ):
+                MODULE.collect(args)
+            self.assertFalse((args.output / "collection.json").exists())
 
     def test_service_runtime_proves_signed_response_from_verified_local_image(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:

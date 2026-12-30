@@ -28,7 +28,7 @@ import release_roster  # noqa: E402
 
 
 ROOT = Path(__file__).resolve().parents[2]
-IMAGE_NAMES = frozenset(
+HISTORICAL_IMAGES = frozenset(
     {
         "breg",
         "breg-mcp",
@@ -40,17 +40,18 @@ IMAGE_NAMES = frozenset(
         "evidence",
         "evidence-oid4vci",
         "evidence-oid4vp",
-        "functions-host",
         "messaging",
-        "registry-compact",
         "registry-render",
-        "booking",
-        "notifications",
-        "registry-document-generation",
+        "scheduling",
+    }
+)
+IMAGE_NAMES = HISTORICAL_IMAGES | frozenset(
+    {
+        "functions-host",
+        "registry-compact",
         "registry-service-runtime",
         "registry-service-tools",
         "registry-session",
-        "scheduling",
     }
 )
 # The operator tool each stateful product image may carry beside its runtime.
@@ -58,8 +59,6 @@ OPERATOR_TOOLS = {
     "breg": "bregctl",
     "casework": "caseworkctl",
     "scheduling": "schedulingctl",
-    "booking": "bookingctl",
-    "notifications": "notificationsctl",
     "messaging": "messagingctl",
     "coordinator": "coordinatorctl",
     "documents": "documentsctl",
@@ -508,6 +507,12 @@ def collect(args: argparse.Namespace) -> None:
         ]
     )
     names = parse_roster(roster_result.stdout)
+    standard = release_roster.standard_service_images(release_roster.parse_version(args.version))
+    if standard and (
+        HISTORICAL_IMAGES.intersection(names)
+        or not release_roster.SERVICE_COMMANDS.keys() <= set(names)
+    ):
+        raise EvidenceError("release image roster must use both shared images without individual products")
     operator_tools_result = run_command(
         [
             sys.executable,
@@ -598,6 +603,12 @@ def collect(args: argparse.Namespace) -> None:
                     ]
                 )
                 if name in release_roster.SERVICE_COMMANDS:
+                    probe = []
+                    if name == release_roster.SERVICE_RUNTIME and standard:
+                        probe = [
+                            "--ready", "--rstack", str(ROOT / f"dist/bin/rstack-v{args.version}-linux-amd64"),
+                            "--postgres-bin-dir", "/usr/lib/postgresql/17/bin",
+                        ]
                     verification = run_command(
                         [
                             sys.executable,
@@ -614,7 +625,7 @@ def collect(args: argparse.Namespace) -> None:
                             args.version,
                             "--binary-sha256",
                             staged_binary_sha256(name),
-                            "--smoke",
+                            "--smoke", *probe,
                         ],
                         check=False,
                     )
@@ -728,7 +739,7 @@ def collect(args: argparse.Namespace) -> None:
                 # Every additional executable needs an exposure report. The
                 # selector alone tells us nothing about its child processes.
                 tools = [operator_tools[name]] if name in operator_tools else []
-                if release_roster.standard_service_images(release_roster.parse_version(args.version)):
+                if standard:
                     tools.extend(release_roster.SERVICE_COMMANDS.get(name, ()))
                 for tool in tools:
                     write_exposure_report(

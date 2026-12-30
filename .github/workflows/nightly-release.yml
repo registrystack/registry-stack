@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       arm64_images:
-        description: Also build native Linux arm64 image layouts, retained for inspection and not published. Builds only when no nightly has published this commit yet, and only from the canonical repository's protected main.
+        description: Build unpublished Linux arm64 layouts when the roster has individual images, no nightly has published this commit yet and the source is protected main.
         type: boolean
         required: false
         default: false
@@ -42,6 +42,7 @@ jobs:
       version: ${{ steps.plan.outputs.version }}
       tag: ${{ steps.plan.outputs.tag }}
       image_names: ${{ steps.plan.outputs.image_names }}
+      arm64_images: ${{ steps.plan.outputs.arm64_images }}
       skip: ${{ steps.plan.outputs.skip }}
     steps:
       - name: Checkout exact workflow source
@@ -229,7 +230,7 @@ jobs:
   arm64-images:
     name: Build native Linux arm64 nightly image layouts
     needs: [select, arm64]
-    if: needs.select.outputs.skip != 'true' && inputs.arm64_images
+    if: needs.select.outputs.skip != 'true' && inputs.arm64_images && needs.select.outputs.arm64_images == 'true'
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 90
     steps:

@@ -109,7 +109,11 @@ Experimental `POST /v1/public-check` is unauthenticated and exists only when dec
 
 ## The OpenID4VP verifier front end
 
-`evidence-oid4vp` (`ghcr.io/registrystack/evidence-oid4vp`, nonroot UID/GID `65532`, plain HTTP port `8095` behind TLS ingress) runs beside Evidence for `acquisition.holderPresented` sources:
+From v0.63.0, run [`evidence-oid4vp`](../../configure/evidence-oid4vp/#check-serve-and-operate) and [`evidence-oid4vci`](../../configure/evidence-oid4vci/#serve) in separate containers using the verified `registry-service-runtime` digest.
+Keep each service's network rules, signing material and writable audit mount separate.
+Only mount the secrets each process needs.
+
+The verifier listens on plain HTTP port 8095 behind TLS ingress and runs beside Evidence for `acquisition.holderPresented` sources:
 
 - **In-memory only, zero signing/verification authority**: holds sessions, ephemeral encryption keys, and presentations in bounded memory (`sessions.maximumHeldPresentationBytes`), erasing presentations on first Evidence read or `resultTtlSeconds` expiry (lost on restart). Never opens/verifies SD-JWT VCs or signs assertions, so a compromised verifier cannot make Evidence accept a forged credential.
 - **Route exposure separation**: expose only wallet-facing paths on public HTTPS (`GET /v1/requests/*`, `POST /v1/responses/*`, optional `/.well-known/did.json` and `/v1/jwks`). Restrict service routes (`POST /v1/sessions`, `GET /v1/sessions/{sessionReference}` for applicant tokens, `POST /v1/presentations/read` for Evidence only) and probes (`/health`, `/ready`, private `/metrics`) to private networks.

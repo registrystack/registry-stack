@@ -63,6 +63,9 @@ def rosters(
     if match is None:
         raise ShardError("version must be canonical semantic version text")
     parsed = tuple(int(part) for part in match.groups())
+    standard = release_roster.standard_service_images(parsed)
+    if standard and exclude_discovery:
+        raise ShardError("The standard images require Discovery and discoveryctl from this build.")
     tag = nightly_tag or f"v{version}"
     core: list[str] = []
     image_bins: list[tuple[str, str]] = []
@@ -71,7 +74,10 @@ def rosters(
         core.append(discovery)
         image_bins.append(("discovery", discovery))
     if release_roster.discoveryctl_in_release(parsed) and not exclude_discovery:
-        core.append(f"discoveryctl-{tag}-linux-amd64")
+        discoveryctl = f"discoveryctl-{tag}-linux-amd64"
+        core.append(discoveryctl)
+        if standard:
+            image_bins.append(("discoveryctl", discoveryctl))
     breg: list[str] = []
     if parsed >= (0, 26, 0):
         breg = [f"breg-{tag}-linux-amd64", f"bregctl-{tag}-linux-amd64"]
@@ -136,7 +142,7 @@ def rosters(
         )
     if parsed >= MINT_RETIREMENT_VERSION:
         common.remove(f"mint-{tag}-linux-amd64")
-    if nightly_tag is None and release_roster.evidence_oid4vp_in_release(parsed):
+    if standard or (nightly_tag is None and release_roster.evidence_oid4vp_in_release(parsed)):
         common.append(f"evidence-oid4vp-{tag}-linux-amd64")
     if release_roster.render_in_release(parsed):
         common.append(f"{generation}-{tag}-linux-amd64")
@@ -166,7 +172,7 @@ def rosters(
                 f"documentsctl-{tag}-linux-amd64",
             ]
         )
-    if release_roster.standard_service_images(parsed):
+    if standard:
         for binary in release_roster.FLOW_BINARIES:
             asset = f"{binary}-{tag}-linux-amd64"
             common.append(asset)
@@ -188,7 +194,7 @@ def rosters(
         image_bins.append(
             ("evidence-oid4vci", f"evidence-oid4vci-{tag}-linux-amd64")
         )
-    if nightly_tag is None and release_roster.evidence_oid4vp_in_release(parsed):
+    if standard or (nightly_tag is None and release_roster.evidence_oid4vp_in_release(parsed)):
         image_bins.append(
             ("evidence-oid4vp", f"evidence-oid4vp-{tag}-linux-amd64")
         )
@@ -211,7 +217,6 @@ def rosters(
     if nightly_tag is None and release_roster.documents_image_in_release(parsed):
         for binary in ("documents", "documentsctl"):
             image_bins.append((binary, f"{binary}-{tag}-linux-amd64"))
-    standard = release_roster.standard_service_images(parsed)
     if standard:
         image_bins.append(("evidencectl", f"evidencectl-{tag}-linux-amd64"))
         if nightly_tag:
@@ -441,12 +446,14 @@ def merge(
         or release_roster.scheduling_binary_in_release(release_roster.parse_version(version))
     )
     final_bin_roster.extend(shard_rosters[notifications])
-    # The core shard carries the service runtime only to build its image.
-    image_only = dict(image_roster).get("registry-service-runtime")
+    # The selector and the nightly OID4VP verifier travel in the core shard
+    # exclusively for the shared image.
+    image_only = {asset for name, asset in image_roster
+                  if name == "registry-service-runtime" or (nightly_tag and name == "evidence-oid4vp")}
     final_bin_roster.extend(
         asset
         for asset in shard_rosters["core"]
-        if asset not in discovery_assets and asset != image_only
+        if asset not in discovery_assets and asset not in image_only
     )
 
     output.parent.mkdir(parents=True, exist_ok=True)

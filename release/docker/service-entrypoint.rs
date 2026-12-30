@@ -17,6 +17,12 @@ const PRODUCTS: &[&str] = &[
     "flow-host",
     "notifications",
     "booking",
+    "discovery",
+    "registry-document-generation",
+    "registry-mcp",
+    "confirmation",
+    "evidence-oid4vci",
+    "evidence-oid4vp",
 ];
 const TOOLS: &[&str] = &[
     "bregctl",
@@ -29,6 +35,8 @@ const TOOLS: &[&str] = &[
     "flow",
     "flow-host",
     "flow-runtime",
+    "discoveryctl",
+    "registry-document-generation",
 ];
 
 fn main() -> ExitCode {

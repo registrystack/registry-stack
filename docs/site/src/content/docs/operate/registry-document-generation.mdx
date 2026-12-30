@@ -53,8 +53,9 @@ Record the `--version` output (`registry-document-generation <version> (typst 0.
 carries it, and a PDF's byte provenance is this binary plus the package digest. When building from
 source, always pass `--locked` to preserve the byte contract.
 
-Releases also publish `ghcr.io/registrystack/registry-document-generation:<tag>` (Distroless UID 65532, runs
-`registry-document-generation serve --runtime-config /etc/registry-document-generation/runtime.yaml`). Deploy by verified
+From v0.63.0, pass `registry-document-generation serve --runtime-config /etc/registry-document-generation/runtime.yaml`
+to the [shared runtime image](../#choose-a-serving-image). Use `registry-document-generation` in the tools image for offline work.
+Deploy by verified
 digest, mount the runtime file and package read-only, own the audit directory as UID 65532 mode
 `0700`, and bind `listener.bind` to the container's private address (`0.0.0.0` is refused).
 

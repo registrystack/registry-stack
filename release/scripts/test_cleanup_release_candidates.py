@@ -439,6 +439,14 @@ class CleanupReleaseCandidatesTest(unittest.TestCase):
         with self.assertRaisesRegex(self.module.CleanupError, "public package"):
             self.module.assert_candidate_package("registry-service-runtime")
 
+    def test_shared_tools_candidate_only_joins_cleanup(self) -> None:
+        self.module.assert_candidate_package("registry-service-tools-candidate")
+        with self.assertRaisesRegex(self.module.CleanupError, "public package"):
+            self.module.assert_candidate_package("registry-service-tools")
+        for product in ("booking", "notifications", "registry-document-generation"):
+            self.assertNotIn(f"{product}-candidate", self.module.CANDIDATE_PACKAGES)
+            self.assertIn(product, self.module.PUBLIC_PACKAGES)
+
     def test_compact_cleanup_selects_only_the_candidate_package(self) -> None:
         self.assertIn("registry-compact", self.module.PUBLIC_PACKAGES)
         self.module.assert_candidate_package("registry-compact-candidate")

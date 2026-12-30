@@ -92,11 +92,7 @@ spec:
               mountPath: /work/secrets
       containers:
         - name: bregctl
-          image: {{ include "registry-stack.image" .Values.breg.image | quote }}
-          imagePullPolicy: {{ .Values.breg.image.pullPolicy }}
-          command:
-            - /usr/local/bin/bregctl
-          args:
+          {{- include "registry-stack.operationCommand" (dict "values" .Values "product" "breg" "tool" "bregctl") | nindent 10 }}
             - --format
             - json
           {{- if eq .Values.breg.operation.kind "verify" }}

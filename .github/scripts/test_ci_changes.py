@@ -6242,6 +6242,7 @@ on:
 
     def test_chart_changes_run_the_cluster_one_host(self) -> None:
         for path in (
+            "release/docker/service-entrypoint.rs",
             "deploy/helm/registry-stack/templates/session-deployment.yaml",
             "deploy/helm/registry-stack/tests/cluster/run-one-host.sh",
             "deploy/helm_service_bundle.py",
@@ -9335,7 +9336,7 @@ class PinnedYamlTestStepTest(unittest.TestCase):
 
     # Another pinned package may come first.
     PINNED = re.compile(
-        r"uv run --no-project (--with [\w-]+==[\w.]+ )*"
+        r"uv run --no-project (--with '?[\w-]+(\[\w+\])?==[\w.]+'? )*"
         + re.escape("--with PyYAML==6.0.2 python")
     )
     SETUP_UV = "astral-sh/setup-uv@"
@@ -9580,6 +9581,7 @@ class SharedBinariesTest(unittest.TestCase):
         )
         self.assertIn(f"for binary in {' '.join(CI_BINARIES)}; do", build)
         self.assertIn('install -s -m 0755 "target/ci/${binary}" "${RUNNER_TEMP}/ci-binaries/${binary}"', build)
+        self.assertIn('release/docker/service-entrypoint.rs -o "${RUNNER_TEMP}/ci-binaries/service-entrypoint"', build)
         self.assertIn('tar -C "${RUNNER_TEMP}/ci-binaries" -cf "${RUNNER_TEMP}/ci-binaries.tar" .', build)
         upload = steps["Upload the shared CI-profile binaries"]
         self.assertEqual(

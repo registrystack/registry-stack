@@ -53,9 +53,22 @@ class NightlyTest(unittest.TestCase):
         tag = f"v0.63.0-nightly.20261228.{SHA}"
         old = nightly.frozen_roster(nightly.V2_10_ROSTER_PROFILE, tag)
         self.assertEqual(old, nightly.validate_v2_roster(old, tag))
+        renamed = nightly.frozen_roster(nightly.V2_11_ROSTER_PROFILE, tag)
+        self.assertEqual(renamed, nightly.validate_v2_roster(renamed, tag))
+        self.assertEqual(
+            nightly.historical_image_names("0.63.0"),
+            sorted([*renamed["images"], "relay"]),
+        )
         current = nightly.current_roster("0.63.0", tag)
         self.assertEqual(current["images"], nightly.image_names("0.63.0"))
-        self.assertEqual(current["profile"], "registry-stack.nightly-roster.v2.14")
+        self.assertEqual(current["profile"], "registry-stack.nightly-roster.v2.16")
+        self.assertEqual(current["images"], [
+            "registry-service-runtime", "registry-service-tools",
+        ])
+        for binary in ("registry-mcp", "confirmation", "evidence-oid4vci"):
+            self.assertIn(f"{binary}-{tag}-linux-amd64", current["payloads"])
+        self.assertNotIn(f"evidence-oid4vp-{tag}-linux-amd64", current["payloads"])
+        self.assertEqual(current, nightly.validate_v2_roster(current, tag))
         inventory = release_candidate._release_payload_inventory("0.63.0", nightly=True)
         self.assertEqual(current["payloads"], sorted(
             name.replace("v0.63.0", tag) for name, kind in inventory.items()
@@ -64,9 +77,9 @@ class NightlyTest(unittest.TestCase):
         for legacy, name in (("scheduling", "booking"), ("messaging", "notifications"),
                              ("registry-render", "registry-document-generation")):
             for key in ("images", "installers"):
-                self.assertIn(name, current[key])
+                self.assertIn(name, renamed[key])
                 self.assertIn(legacy, old[key])
-                self.assertNotIn(legacy, current[key])
+                self.assertNotIn(legacy, renamed[key])
                 self.assertNotIn(name, old[key])
             self.assertIn(f"{name}-install.sh", inventory)
             self.assertNotIn(f"{legacy}-install.sh", inventory)
@@ -87,10 +100,17 @@ class NightlyTest(unittest.TestCase):
             self.assertFalse(any(item.startswith(f"{legacy}-") for item in current["payloads"]))
         with self.assertRaises(nightly.NightlyError):
             nightly.validate_v2_roster({**old, "images": current["images"]}, tag)
+        with self.assertRaises(nightly.NightlyError):
+            nightly.validate_v2_roster({**current, "images": renamed["images"]}, tag)
 
     def test_standard_roster_is_not_valid_on_an_earlier_base(self):
-        tag = f"v0.63.0-nightly.20261228.{SHA}"
-        for profile in (nightly.V2_12_ROSTER_PROFILE, nightly.V2_13_ROSTER_PROFILE, nightly.V2_15_ROSTER_PROFILE):
+        for profile, version in (
+            (nightly.V2_12_ROSTER_PROFILE, "0.63.0"),
+            (nightly.V2_13_ROSTER_PROFILE, "0.63.0"),
+            (nightly.V2_15_ROSTER_PROFILE, "0.63.0"),
+            ("registry-stack.nightly-roster.v2.16", "0.62.99"),
+        ):
+            tag = f"v{version}-nightly.20261228.{SHA}"
             future = nightly.frozen_roster(profile, tag)
             with self.subTest(profile=profile), self.assertRaisesRegex(nightly.NightlyError, "predates"):
                 nightly.validate_v2_roster(future, tag)
@@ -548,8 +568,22 @@ class NightlyTest(unittest.TestCase):
             ),
             contextlib.redirect_stdout(output := io.StringIO()),
         ):
+            self.assertEqual(
+                f"discoveryctl 1.7.2-nightly.20261002.{SHA}",
+                nightly.expected_version_line("discoveryctl", nightly_version),
+            )
             self.assertEqual(0, nightly.main())
         self.assertEqual(f"1.7.2-nightly.20261002.{SHA}", output.getvalue().strip())
+
+    def test_version_line_includes_typst_only_for_document_generation(self):
+        pin = additional_installers.typst_pin()
+        for version in ("0.63.0", TAG[1:]):
+            for name in ("registry-render", "registry-document-generation"):
+                self.assertEqual(
+                    nightly.expected_version_line(name, version),
+                    f"{name} {version} (typst {pin})",
+                )
+            self.assertEqual(nightly.expected_version_line("breg", version), f"breg {version}")
 
     def test_language_server_reports_the_base_version_in_a_nightly(self):
         nightly_version = f"0.46.1-nightly.20261112.{SHA}"
@@ -684,26 +718,30 @@ class NightlyTest(unittest.TestCase):
                     released, f"documents-{tag}-linux-amd64" in roster["payloads"]
                 )
                 if released:
-                    profile = nightly.V2_8_ROSTER_PROFILE if base == "0.57.0" else nightly.V2_15_ROSTER_PROFILE
+                    profile = nightly.V2_8_ROSTER_PROFILE if base == "0.57.0" else nightly.V2_16_ROSTER_PROFILE
                     self.assertEqual(profile, roster["profile"])
 
     def test_flow_nightly_assembly_keeps_the_previous_profile_verifiable(self):
-        base = "0.64.0"
+        previous_tag = f"v0.64.0-nightly.20261229.{SHA}"
+        for profile in (nightly.V2_12_ROSTER_PROFILE, nightly.V2_13_ROSTER_PROFILE, nightly.V2_15_ROSTER_PROFILE):
+            previous = nightly.frozen_roster(profile, previous_tag)
+            self.assertEqual(previous, nightly.validate_v2_roster(previous, previous_tag))
+            self.assertIn("booking", previous["images"])
+        base = "0.63.0"
         tag = f"v{base}-nightly.20261229.{SHA}"
-        earlier = nightly.frozen_roster(nightly.V2_12_ROSTER_PROFILE, tag)
+        earlier = nightly.frozen_roster(nightly.V2_11_ROSTER_PROFILE, tag)
         self.assertEqual(earlier, nightly.validate_v2_roster(earlier, tag))
         self.assertFalse(any(name.startswith("flow-") for name in earlier["payloads"]))
         flow = nightly.frozen_roster(nightly.V2_13_ROSTER_PROFILE, tag)
-        self.assertEqual(flow, nightly.validate_v2_roster(flow, tag))
-        self.assertEqual(flow["images"], earlier["images"])
         self.assertEqual(flow["installers"], earlier["installers"])
         self.assertEqual([p for p in flow["payloads"] if not p.startswith("flow-")], earlier["payloads"])
         roster = nightly.current_roster(base, tag)
-        self.assertEqual(roster["profile"], "registry-stack.nightly-roster.v2.15")
-        flow_payloads = [p for p in flow["payloads"] if p.startswith("flow-")]
-        self.assertTrue(flow_payloads)
-        self.assertEqual(flow_payloads, [p for p in roster["payloads"] if p.startswith("flow-")])
-        self.assertEqual(set(flow["images"]) - {"breg-mcp", "breg-review"}, set(roster["images"]))
+        self.assertEqual(roster["profile"], "registry-stack.nightly-roster.v2.16")
+        self.assertEqual(roster["images"], nightly.image_names(base))
+        # Flow and the renamed services keep the assets that v2.15 records.
+        renamed = nightly.frozen_roster(nightly.V2_15_ROSTER_PROFILE, tag)
+        self.assertEqual(roster["installers"], renamed["installers"])
+        self.assertEqual(roster["payloads"], renamed["payloads"])
         self.plan.write_text(json.dumps(self.record | {
             "tag": tag, "base_version": base, "version": tag[1:], "roster": roster,
         }))
@@ -1395,21 +1433,25 @@ class NightlyTest(unittest.TestCase):
                 ):
                     nightly.plan(self.plan)
                     self.assertIn("skip=true", output.read_text().splitlines())
+                    self.assertIn("arm64_images=false", output.read_text().splitlines())
                     self.assertTrue(json.loads(self.plan.read_text())["skip"])
                     lookup.assert_not_called()
                     self.assertEqual(api.call_count, 1)
 
     def test_held_nightly_cannot_be_promoted_directly(self):
         renamed = "booking, notifications, registry-document-generation"
-        for version, held in (
-            ("0.63.0", renamed),
-            ("0.64.0", renamed + ", registry-service-runtime, registry-service-tools"),
+        shared = "registry-service-runtime, registry-service-tools"
+        for version, profile, held in (
+            ("0.63.0", nightly.V2_11_ROSTER_PROFILE, renamed),
+            ("0.64.0", nightly.V2_13_ROSTER_PROFILE, renamed + ", " + shared),
+            ("0.63.0", nightly.V2_16_ROSTER_PROFILE, shared),
+            ("0.64.0", nightly.V2_16_ROSTER_PROFILE, shared),
         ):
             tag = f"v{version}-nightly.20261229.{SHA}"
-            record = self.manifest_for_roster(nightly.current_roster(version, tag), tag)
+            record = self.manifest_for_roster(nightly.frozen_roster(profile, tag), tag)
             (self.root / "nightly.json").write_text(json.dumps(record))
             with (
-                self.subTest(version=version),
+                self.subTest(version=version, profile=profile),
                 patch.dict(os.environ, {"GITHUB_SHA": SHA, "GITHUB_REF": "refs/heads/main"}),
                 patch.object(nightly, "run", return_value=SHA),
                 patch.object(nightly, "require_file_closure", return_value={}),
@@ -1444,6 +1486,7 @@ class NightlyTest(unittest.TestCase):
             lookup.assert_not_called()
             self.assertEqual(api.call_count, 1)
         self.assertTrue(json.loads(self.plan.read_text())["skip"])
+        self.assertIn("arm64_images=true", Path(environment["GITHUB_OUTPUT"]).read_text().splitlines())
 
     def test_plan_advances_from_a_frozen_v1_head_with_relay(self):
         (self.root / "Cargo.toml").write_text(

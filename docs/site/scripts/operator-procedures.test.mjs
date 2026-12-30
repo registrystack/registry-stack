@@ -79,7 +79,26 @@ test('a single product can check and generate with the same saved identity facts
   assert.equal(generate[0].match(/--facts /gu).length, 1);
 });
 
-test('operators can verify the optional serving image and return to native images', () => {
+test('the supporting services use private mounts and the native server arguments', () => {
+  for (const [server, directory] of [
+    ['registry-mcp', 'registry-mcp'],
+    ['confirmation', 'confirmation'],
+    ['evidence-oid4vci', 'registry-evidence-oid4vci'],
+    ['evidence-oid4vp', 'registry-evidence-oid4vp'],
+  ]) {
+    const wallet = server.startsWith('evidence-');
+    const page = guide('../configure/' + (wallet ? server : 'citizen-chat-assistant'));
+    const command = wallet
+      ? `${server} serve --runtime-config /etc/${directory}/runtime.yaml`
+      : `${server} --runtime-config /etc/${directory}/runtime.yaml serve`;
+    for (const required of ['registry-service-runtime', command, `/var/lib/${directory}`, '65532', '0700']) {
+      assert.ok(page.includes(required), `${server} needs ${required}`);
+    }
+    assert.ok(!page.includes(`ghcr.io/registrystack/${server}`));
+  }
+});
+
+test('operators can verify both shared images and isolate each server', () => {
   const page = guide('index');
   const section = page.split(/^## /mu).find((part) => part.includes('registry-service-runtime'));
   assert.ok(section, 'missing serving image choice');
@@ -87,7 +106,9 @@ test('operators can verify the optional serving image and return to native image
   assert.match(section, /VERIFY\.md#verify-release-identity-and-image-bindings/u);
   assert.match(section, /#one-serving-image-with-separate-processes/u);
   assert.match(section, /#generate-and-review-a-helm-service-bundle/u);
-  assert.match(section, /without `--service-runtime-image`/u);
+  assert.match(section, /--service-runtime-image.*--service-tools-image/u);
+  assert.match(section, /one .* per container/u);
+  assert.doesNotMatch(section, /without `--service-runtime-image`/u);
   for (const product of ['breg', 'casework']) {
     assert.match(guide(product), /\.\.\/#choose-a-serving-image/u);
   }

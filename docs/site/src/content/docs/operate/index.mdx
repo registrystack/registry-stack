@@ -16,51 +16,40 @@ whether it can take traffic and what they can restore.
 
 ## Choose a serving image
 
-Use available product images until the verified release includes both service images.
-Registry Flow has no separate image.
-For the planned v0.64.0 images, [deploy a reviewed Flow package](./flow/#deploy-a-reviewed-package) with `flow-host`.
+The v0.63.0 candidate uses two Linux amd64 images for a [fresh installation](advanced/upgrade-and-retire/).
+There is no supported upgrade from v0.62.
 
-{/* Evidence: release/SERVICE-RUNTIME.md Deploy Flow and release/scripts/rstack_components.py build_component_manifest */}
+1. [Authenticate the release](https://github.com/registrystack/registry-stack/blob/main/release/VERIFY.md) and [verify both image bindings](https://github.com/registrystack/registry-stack/blob/main/release/VERIFY.md#verify-release-identity-and-image-bindings).
+   Stop if verification fails or the expected image is missing.
+   Pin each repository from `final_ref` with its recorded digest as `repository@sha256:…`.
+2. Run one server per container using `registry-service-runtime`.
+   Pass the product name followed by its native arguments, for example `casework --runtime-config /etc/registry-casework/runtime.yaml serve`.
+   Give each process its own runtime file, secrets, database role, audit storage and network rules.
+   The selector does not restrict which credentials a process can read.
+3. Use `registry-service-tools` from the same manifest for operator jobs.
+   Pass the command before its arguments, for example `caseworkctl --help`.
+   Mount migration credentials only for the job that needs them.
+   Check readiness and audit delivery privately before opening traffic.
 
-The [standard image procedure](https://github.com/registrystack/registry-stack/blob/main/release/SERVICE-RUNTIME.md#run-separate-containers)
-uses one serving digest for the Base Registry Engine (BReg), Casework, the Document Store, Evidence, Flow, Notifications and Booking.
-Pin `registry-service-tools` from the same manifest for operator jobs.
-If you need one server, [build a single-product image without Rust](https://github.com/registrystack/registry-stack/blob/main/release/SERVICE-RUNTIME.md#build-one-product-without-rust).
+The [standard image procedure](https://github.com/registrystack/registry-stack/blob/main/release/SERVICE-RUNTIME.md#run-separate-containers) covers separate containers.
+Keep the [Evidence signer](../security/evidence/) on Vault or OpenBao Transit and its proxy in the Evidence Pod.
+Functions still need a separate Node.js 24 host behind Session.
+If you only need one server, [build a single-product image without Rust](https://github.com/registrystack/registry-stack/blob/main/release/SERVICE-RUNTIME.md#build-one-product-without-rust).
 Verify and keep its new digest separately.
 
-### Use the optional four-product image through v0.63
-
-The v0.63 candidate shares one serving image across BReg, Casework, Notifications and Evidence.
-On v0.61 and v0.62, select `messaging` in place of `notifications`.
-A fix for one product can then require a rollout to every product using that image.
-
-1. [Authenticate the release](https://github.com/registrystack/registry-stack/blob/main/release/VERIFY.md) and [verify image bindings](https://github.com/registrystack/registry-stack/blob/main/release/VERIFY.md#verify-release-identity-and-image-bindings).
-   Use native images for earlier releases and nightlies.
-   From v0.61.0, look for [`registry-service-runtime` in the numbered release](https://github.com/registrystack/registry-stack/blob/main/release/SERVICE-RUNTIME.md#use-a-numbered-release).
-   Stop if verification fails or the expected image is missing.
-   Pin the repository from `final_ref` with the recorded digest as `repository@sha256:…`.
-2. Retain both image sets and the reviewed settings for the same release.
-   Database backups exclude images. The shared image has no administration or migration tools.
-3. The shared image accepts only production posture.
-   Run one product per container, for example with arguments `casework --runtime-config /etc/registry-casework/runtime.yaml`.
-   Use an absolute path. Keep separate runtime files, credentials, database roles, network policies, resource limits and audit storage.
-   Anyone able to select another server in this image could use any credentials you mounted.
-   This image has no compact mode, and the chart still runs one Pod per product.
-4. Keep the [Evidence signer](../security/evidence/) on Vault or OpenBao Transit and its proxy in the Evidence Pod.
-   Remove tracing directives from [`EVIDENCE_LOG`](../reference/environment-variables/#runtime-and-cli-variables) before switching.
-   Functions still need a separate Node.js 24 host behind Session.
+The Registry Flow preview includes the checker `flow`, the connected host `flow-host` and the standalone host `flow-runtime`.
+[Deploy a reviewed Flow package](./flow/#deploy-a-reviewed-package) with `flow-host` for connected procedures.
+Flow has no separate image and cannot resume Coordinator cases.
 
 The reference Helm chart is unsupported and ships only as source.
-Use the matching source and pass the verified digest reference with `--service-runtime-image`.
+Use the matching source and pass both digest references with `--service-runtime-image` and `--service-tools-image`.
 
 - For an API-only service, [render the workloads and review their commands](https://github.com/registrystack/registry-stack/blob/main/deploy/helm/registry-stack/README.md#one-serving-image-with-separate-processes).
-- For a BReg application with a UI and optional Functions, [generate and review a service bundle](https://github.com/registrystack/registry-stack/blob/main/deploy/README.md#generate-and-review-a-helm-service-bundle).
+- For a Base Registry Engine (BReg) application with a UI and optional Functions, [generate and review a service bundle](https://github.com/registrystack/registry-stack/blob/main/deploy/README.md#generate-and-review-a-helm-service-bundle).
   This route excludes Notifications.
 
-Before switching, stop admission, drain work and wait for the old Pods to terminate.
-Check readiness and audit delivery privately before reopening.
-To return to native images, repeat the procedure with the same `service.yaml` and release, regenerating values or the bundle without `--service-runtime-image`.
-Check that the same products and endpoints remain enabled. Keep current state.
+A fix for one server can require you to redeploy every workload using its image.
+Keep both images and their reviewed settings for recovery. Database backups exclude images.
 [Reverting a release](advanced/upgrade-and-retire/#roll-back) has separate constraints.
 
 To serve several products from a single process on one host, use a different program, `registry-compact`.
@@ -68,8 +57,9 @@ Numbered releases include it from v0.61.0, for Linux amd64 only.
 It has no Helm chart, and the products give up their isolation from each other.
 [Decide whether that suits your service](one-process/).
 
-{/* Evidence: crates/registry-service-runtime/src/main.rs, USAGE;
-    crates/registry-service-runtime/tests/cli.rs;
+{/* Evidence: release/docker/service-entrypoint.rs;
+    release/scripts/rstack_components.py build_component_manifest;
+    release/SERVICE-RUNTIME.md;
     release/VERIFY.md, Verify release identity and image bindings;
     release/scripts/release_roster.py, SERVICE_COMMANDS;
     release/scripts/build-single-product-image.py, build;

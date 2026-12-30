@@ -118,7 +118,7 @@ class SupportingReleaseImageTests(unittest.TestCase):
         self.assertFalse((ROOT / "release/docker/Dockerfile.coordinator").exists())
         self.assertFalse((ROOT / "release/security/coordinator-advisory-baseline.json").exists())
 
-    def test_shared_publication_surfaces_admit_every_supporting_image(self) -> None:
+    def test_local_image_recipes_and_publication_rosters(self) -> None:
         builder = (ROOT / "release/scripts/build-release-image.sh").read_text(
             encoding="utf-8"
         )
@@ -139,13 +139,15 @@ class SupportingReleaseImageTests(unittest.TestCase):
         for name in SUPPORTING_IMAGES:
             with self.subTest(name=name):
                 self.assertIn(name, supported)
-                self.assertIn(f'"{name}"', collector)
                 self.assertIn(name, smoke.split("images=(", 1)[1].split(")", 1)[0])
                 self.assertIn(f'"{name}",', cleanup)
                 if name in {"notifications", "registry-document-generation"}:
+                    self.assertNotIn(f'"{name}"', collector)
                     self.assertNotIn(f'"{name}-candidate",', cleanup)
-                elif name != "registry-session":
-                    self.assertIn(f'"{name}-candidate",', cleanup)
+                else:
+                    self.assertIn(f'"{name}"', collector)
+                    if name != "registry-session":
+                        self.assertIn(f'"{name}-candidate",', cleanup)
 
 
 if __name__ == "__main__":

@@ -89,11 +89,7 @@ spec:
                 - name: secret-private
                   mountPath: /work/secrets
             - name: status-extract
-              image: {{ include "registry-stack.image" .Values.breg.image | quote }}
-              imagePullPolicy: {{ .Values.breg.image.pullPolicy }}
-              command:
-                - /usr/local/bin/bregctl
-              args:
+              {{- include "registry-stack.operationCommand" (dict "values" .Values "product" "breg" "tool" "bregctl") | nindent 14 }}
                 - data
                 - status-extract
                 - --package
@@ -154,11 +150,7 @@ spec:
                   mountPath: {{ $extract }}
           containers:
             - name: reconcile
-              image: {{ include "registry-stack.image" .Values.evidence.image | quote }}
-              imagePullPolicy: {{ .Values.evidence.image.pullPolicy }}
-              command:
-                - /usr/local/bin/evidence
-              args:
+              {{- include "registry-stack.operationCommand" (dict "values" .Values "product" "evidence" "tool" "evidence") | nindent 14 }}
                 - credential-status
                 - reconcile
                 - --runtime-config

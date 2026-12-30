@@ -180,7 +180,7 @@ def manifest(version: str, release_id: str, source_ref: str, status: str) -> dic
         inventory += ("coordinator", "coordinatorctl")
     if REGISTRY_RELEASE.release_roster.adapter_in_release(version_tuple):
         inventory += ("adapter", "adapterctl")
-    if version_tuple >= (0, 64, 0):
+    if version_tuple >= (0, 63, 0):
         inventory += ("flow", "flow-host", "flow-runtime")
     if REGISTRY_RELEASE.release_roster.documents_in_release(version_tuple):
         inventory += ("documents", "documentsctl")
@@ -965,12 +965,12 @@ class RegistryReleasePlanTest(unittest.TestCase):
         self.assertEqual(without_generated.stdout, with_generated.stdout)
 
     def test_flow_manifest_inventory_rejects_missing_and_premature_assets(self):
-        for version in ("0.63.99", "0.64.0"):
+        for version in ("0.62.99", "0.63.0"):
             artifacts = manifest(version, "beta-fixture", f"v{version}", "candidate")["artifacts"]
             self.assertEqual([], REGISTRY_RELEASE.artifact_inventory_errors(version, artifacts))
             for name in ("flow", "flow-host", "flow-runtime"):
                 changed = dict(artifacts)
-                if version == "0.64.0":
+                if version == "0.63.0":
                     del changed[name]
                 else:
                     changed[name] = version

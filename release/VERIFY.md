@@ -128,9 +128,9 @@ executable and `THIRD_PARTY_NOTICES`. Archives for commands linked to
 AWS-LC-FIPS contain one or more shared libraries. Starting with v0.44.0,
 `rstack` and `discovery` use plain two-file archives. `discoveryctl` requires
 its FIPS libraries. `registry-language-server` uses a two-file archive through
-v0.62 and requires its FIPS library from v0.63. From the planned v0.64.0
-release, `flow` uses a plain two-file archive. Both `flow-host` and
-`flow-runtime` require the FIPS libraries.
+v0.62 and requires its FIPS library from v0.63. From v0.63.0, `flow` uses a
+plain two-file archive. Both `flow-host` and `flow-runtime` require the FIPS
+libraries.
 Linux assets and releases through v0.32.0 retain their existing formats.
 
 After authenticating `SHA256SUMS` and checking every payload, run this Bash
@@ -235,7 +235,7 @@ jq -e --arg tag "${tag}" '
   ($tag | capture("^v(?<major>[0-9]+)\\.(?<minor>[0-9]+)\\.(?<patch>[0-9]+)$") |
     {major: (.major | tonumber), minor: (.minor | tonumber), patch: (.patch | tonumber)}) as $version |
   (if ($version.major > 0 or $version.minor >= 63)
-   then ["booking", "breg", "casework", "discovery", "evidence", "evidence-oid4vci", "notifications", "registry-document-generation"]
+   then []
    elif $version.minor >= 39
    then ["breg", "breg-mcp", "breg-review", "casework", "discovery", "evidence", "evidence-oid4vci", "messaging", "registry-render", "scheduling"]
    elif $version.minor >= 38
@@ -255,15 +255,17 @@ jq -e --arg tag "${tag}" '
    else [] end) as $host_images |
   (if ([$version.major, $version.minor, $version.patch] >= [0, 56, 1])
    then ["functions-host"] else [] end) as $functions_host |
-  (if ([$version.major, $version.minor, $version.patch] >= [0, 56, 1])
+  (if ([$version.major, $version.minor, $version.patch] >= [0, 56, 1] and
+       $version.major == 0 and $version.minor < 63)
    then ["evidence-oid4vp"] else [] end) as $oid4vp_image |
-  (if ([$version.major, $version.minor, $version.patch] >= [0, 57, 0])
+  (if ([$version.major, $version.minor, $version.patch] >= [0, 57, 0] and
+       $version.major == 0 and $version.minor < 63)
    then ["documents"] else [] end) as $documents_image |
   (if ([$version.major, $version.minor, $version.patch] >= [0, 61, 0])
    then ["registry-service-runtime"] else [] end) as $service_runtime |
   (if ([$version.major, $version.minor, $version.patch] >= [0, 61, 0])
    then ["registry-compact"] else [] end) as $compact |
-  (if ([$version.major, $version.minor, $version.patch] >= [0, 64, 0])
+  (if ([$version.major, $version.minor, $version.patch] >= [0, 63, 0])
    then ["registry-service-tools"] else [] end) as $service_tools |
   (($roster + $host_images + $functions_host + $oid4vp_image + $documents_image + $service_runtime + $service_tools + $compact - $carried) | sort) as $image_names |
   ((.schema_version == "registry-stack.release-candidate.v2" and
@@ -323,13 +325,16 @@ and Python client namespace also joins in `v0.44.0`, under
 `v0.52.0` under `COORDINATOR_FIRST_RELEASE`. From `v0.63.0`,
 `COORDINATOR_RETIREMENT_RELEASE` excludes its binaries, installer, component,
 client namespaces, image and image evidence. Earlier releases keep their
-original inventory. From `v0.63.0`, verify the image and evidence names
-`booking`, `notifications` and `registry-document-generation`. Earlier releases
-retain `scheduling`, `messaging` and `registry-render`. From `v0.63.0`, the
-citizen services ship as the binaries `registry-mcp` and `confirmation` and
-have no image or image evidence of their own. Earlier releases keep `breg-mcp`
-and `breg-review`. Never edit a signed
+original inventory. From `v0.63.0`, require exactly five Stack images and
+their evidence. These are `registry-service-runtime`, `registry-service-tools`,
+`registry-session`, `functions-host` and `registry-compact`. Check the
+[shared commands](SERVICE-RUNTIME.md#coverage-and-exceptions) against the
+matching native programs. The shared services no longer have individual
+image digests. From `v0.63.0`, the citizen services are `registry-mcp` and
+`confirmation`, as binaries and as commands in `registry-service-runtime`.
+Earlier releases keep `breg-mcp` and `breg-review`. Never edit a signed
 manifest or checksum list to translate a name.
+
 Registry Adapter binaries join in `v0.46.0`, as set by
 `ADAPTER_FIRST_RELEASE`. Its image is authored and remains held while
 `ADAPTER_IMAGE_FIRST_RELEASE` is unset.
@@ -361,10 +366,9 @@ retain their original roster.
 
 From `v0.61.0`, `SERVICE_RUNTIME_IMAGE_FIRST_RELEASE` selects the Linux amd64
 `registry-service-runtime` image for numbered releases. Deploying it is
-optional through v0.63.x. Starting with the planned v0.64.0 transition,
+optional through v0.62.x. Starting with v0.63.0,
 verify both the standard runtime and `registry-service-tools`. Each needs
-its own digest and SPDX, Syft and Grype reports. Native images and tools
-remain available. Neither selector has a separate download. Nightlies
+its own digest and SPDX, Syft and Grype reports. Native downloads remain available. Neither selector has a separate download. Nightlies
 use their own versioned roster in [NIGHTLY.md](NIGHTLY.md).
 
 From `v0.61.0`, `COMPACT_FIRST_RELEASE` selects the Linux amd64
@@ -379,7 +383,7 @@ as their candidate bindings:
 ```sh
 while IFS=$'\t' read -r name digest final_ref; do
   case "${name}" in
-    booking|notifications|registry-document-generation|breg|breg-mcp|breg-review|casework|coordinator|discovery|documents|evidence|evidence-oid4vci|evidence-oid4vp|functions-host|messaging|mint|registry-compact|registry-render|registry-service-runtime|registry-service-tools|registry-session|relay|scheduling) ;;
+    breg|breg-mcp|breg-review|casework|coordinator|discovery|documents|evidence|evidence-oid4vci|evidence-oid4vp|functions-host|messaging|mint|registry-compact|registry-render|registry-service-runtime|registry-service-tools|registry-session|relay|scheduling) ;;
     *) echo "unexpected release image: ${name}" >&2; exit 1 ;;
   esac
   resolved_digest="$(crane digest "${final_ref}")"
@@ -422,10 +426,10 @@ reports and Grype reports for `evidence`, `mint`, and `relay`, joined by
 `v0.30.0`, with `scheduling` from `v0.33.0`. Reports for `breg-mcp`,
 `breg-review`, `messaging`, `registry-render`, and `evidence-oid4vci` join from
 `v0.38.0`, and `evidence-oid4vp` and `functions-host` join from `v0.56.1`. Reports for `documents` join
-from `v0.57.0`. The `breg-mcp` and `breg-review` reports end with `v0.62.0`.
-From `v0.61.0`, expect the SPDX, Syft and Grype reports for
-`registry-service-runtime` and `registry-compact` too. The planned v0.64.0
-roster also requires all three reports for `registry-service-tools`.
+from `v0.57.0`. From `v0.61.0`, expect the SPDX, Syft and Grype reports for
+`registry-service-runtime` and `registry-compact` too. From v0.63.0,
+verify all three reports for each of the five images above. Reports for the
+individual product images end with v0.62.x.
 Coordinator reports apply from
 `v0.52.0` until retirement in `v0.63.0`. Mint reports are excluded from `v0.31.0` onward; `v0.19.x` and
 `v0.20.x` archives contain those reports for `relay`
@@ -477,7 +481,7 @@ released; build it from the release source.
 From `v0.57.0`, the Document Store runtime `documents` and operator tool
 `documentsctl` join that payload on all three platforms with their installer
 pair, under `DOCUMENTS_FIRST_RELEASE`. Earlier releases require a source build.
-The planned v0.64.0 roster adds `flow`, `flow-host` and `flow-runtime` on all
+The v0.63.0 roster adds `flow`, `flow-host` and `flow-runtime` on all
 three platforms. Verify all three downloads for your platform and check
 each `--version` against the release. The `flow` component of `rstack`
 groups these commands. On Linux amd64 the [shared images](SERVICE-RUNTIME.md)

@@ -37,6 +37,7 @@ CANDIDATE_PACKAGES = (
     "registry-compact-candidate",
     "registry-render-candidate",
     "registry-service-runtime-candidate",
+    "registry-service-tools-candidate",
     "registry-session-candidate",
     # Retain cleanup access for private historical versions until their
     # lifecycle is closed explicitly. This does not make Relay releasable.

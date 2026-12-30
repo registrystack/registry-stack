@@ -36,8 +36,7 @@ recipient delivery or legal service.
 ## Install the binaries
 
 Choose a release that lists `notifications` and `notificationsctl` for Linux amd64, Linux arm64, and
-macOS arm64, plus `ghcr.io/registrystack/notifications:<tag>` (`linux/amd64`, UID/GID 65532, runs
-`notifications --runtime-config /etc/registry-notifications/runtime.yaml serve`).
+macOS arm64.
 Choose a [numbered release](https://github.com/registrystack/registry-stack/releases/latest) and [verify its signature and files](https://github.com/registrystack/registry-stack/blob/main/release/VERIFY.md) before installing.
 Run these commands in the verified directory.
 
@@ -50,6 +49,8 @@ notificationsctl --version
 
 Check that both versions match your chosen release.
 
+From v0.63.0, pass `notifications --runtime-config /etc/registry-notifications/runtime.yaml serve` to the [shared runtime image](../#choose-a-serving-image).
+Use `notificationsctl` with the matching tools image.
 Deploy the container image by digest, mounting package, runtime file, and secrets read-only and
 the audit path writable.
 
@@ -173,8 +174,7 @@ secretProviders:
   files `root:65532` mode `0440`, single link, `read_only: true`, `create_host_path: false`) via
   `NOTIFICATIONS_SECRET_ROOT`. To rotate credentials, stage a complete new directory keeping
   `notifications-audit-key` unchanged, inspect with `stat -c '%F %u:%g %a %h %n'`, preflight with
-  `docker compose run --rm --no-deps --pull never -T --entrypoint /usr/local/bin/notificationsctl
-  notifications check --production --runtime-config /etc/registry-notifications/runtime.yaml`, update
+  `notificationsctl check --production --runtime-config /etc/registry-notifications/runtime.yaml` in a separate tools container with the new directory mounted read-only, update
   `NOTIFICATIONS_SECRET_ROOT`, recreate with `docker compose up -d --no-deps --no-build --pull never
   --force-recreate notifications`, verify `/health`, `/ready`, and affected sends/callbacks before
   revoking old credentials, and roll back to the prior directory if checks fail.

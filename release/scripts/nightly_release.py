@@ -21,6 +21,7 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
+import additional_installers  # noqa: E402
 import release_candidate  # noqa: E402
 import release_roster  # noqa: E402
 
@@ -247,6 +248,12 @@ V2_14_PAYLOAD_TEMPLATES, V2_15_PAYLOAD_TEMPLATES = (
     ))
     for templates in (V2_11_PAYLOAD_TEMPLATES, V2_13_PAYLOAD_TEMPLATES)
 )
+# v2.16 follows v2.15 and publishes only the two shared images.
+V2_16_ROSTER_PROFILE = "registry-stack.nightly-roster.v2.16"
+V2_16_IMAGES = (
+    "registry-service-runtime",
+    "registry-service-tools",
+)
 V2_ROSTER_PROFILES = {
     V2_ROSTER_PROFILE: (V2_IMAGES, V2_INSTALLERS, V2_PAYLOAD_TEMPLATES),
     V2_1_ROSTER_PROFILE: (V2_1_IMAGES, V2_INSTALLERS, V2_1_PAYLOAD_TEMPLATES),
@@ -264,6 +271,7 @@ V2_ROSTER_PROFILES = {
     V2_13_ROSTER_PROFILE: (V2_12_IMAGES, V2_11_INSTALLERS, V2_13_PAYLOAD_TEMPLATES),
     V2_14_ROSTER_PROFILE: (V2_14_IMAGES, V2_14_INSTALLERS, V2_14_PAYLOAD_TEMPLATES),
     V2_15_ROSTER_PROFILE: (V2_15_IMAGES, V2_14_INSTALLERS, V2_15_PAYLOAD_TEMPLATES),
+    V2_16_ROSTER_PROFILE: (V2_16_IMAGES, V2_14_INSTALLERS, V2_15_PAYLOAD_TEMPLATES),
 }
 INSTALLERS["booking"] = ("registry-booking", "BOOKING", ("bookingctl", "booking"))
 INSTALLERS.update(release_roster.PREVIOUS_INSTALLERS)
@@ -363,6 +371,16 @@ def expected_binary_version(
     return f"{package_version}{suffix}"
 
 
+def expected_version_line(binary: str, version: str) -> str:
+    """Return the complete --version line for a numbered or nightly executable."""
+    if "-nightly." in version:
+        version = expected_binary_version(binary, version)
+    expected = f"{binary} {version}"
+    if binary in {"registry-render", "registry-document-generation"}:
+        expected += f" (typst {additional_installers.typst_pin()})"
+    return expected
+
+
 def digest(path: Path) -> str:
     with path.open("rb") as handle:
         return hashlib.file_digest(handle, "sha256").hexdigest()
@@ -443,8 +461,9 @@ def image_names(version: str) -> list[str]:
 def historical_image_names(version: str) -> list[str]:
     """Return the v1 base-version roster, including pre-retirement Relay."""
 
-    names = set(image_names(version)) - set(release_roster.SERVICE_COMMANDS)
     parsed = tuple(int(part) for part in version.split("."))
+    # The v1 reader retains the individual images after the numbered switch.
+    names = set(V2_11_IMAGES if parsed >= release_roster.PRODUCT_NAMES_FIRST_RELEASE else image_names(version))
     if parsed >= release_candidate.RELAY_V2_RELEASE_MINIMUM_VERSION:
         names.add("relay")
     return sorted(names)
@@ -466,7 +485,7 @@ def current_roster(version: str, tag: str) -> dict:
         raise NightlyError("nightly roster version does not match its tag")
     parsed = tuple(int(part) for part in version.split("."))
     if release_roster.standard_service_images(parsed):
-        return frozen_roster(V2_15_ROSTER_PROFILE, tag)
+        return frozen_roster(V2_16_ROSTER_PROFILE, tag)
     if parsed >= release_roster.PRODUCT_NAMES_FIRST_RELEASE:
         return frozen_roster(V2_14_ROSTER_PROFILE, tag)
     if parsed >= release_roster.COORDINATOR_RETIREMENT_RELEASE:
@@ -513,9 +532,12 @@ def validate_v2_roster(value: object, tag: str) -> dict:
         ):
             raise NightlyError(f"invalid nightly roster {field}")
     base, _ = identity(tag)
-    if value["profile"] in (V2_12_ROSTER_PROFILE, V2_13_ROSTER_PROFILE, V2_15_ROSTER_PROFILE) and not release_roster.standard_service_images(
-        release_roster.parse_version(base)
-    ):
+    parsed = release_roster.parse_version(base)
+    # The earlier profiles with both shared and individual images were scoped
+    # to 0.64 and later. Only v2.16 brings the shared images to 0.63.
+    if value["profile"] in (V2_12_ROSTER_PROFILE, V2_13_ROSTER_PROFILE, V2_15_ROSTER_PROFILE) and parsed < (0, 64, 0):
+        raise NightlyError("nightly base predates the combined image roster")
+    if value["profile"] == V2_16_ROSTER_PROFILE and not release_roster.standard_service_images(parsed):
         raise NightlyError("nightly base predates the standard service images")
     expected = frozen_roster(value["profile"], tag)
     if value != expected:
@@ -566,6 +588,9 @@ def plan(output: Path) -> None:
     identity(tag)
     previous, channel_head = channel_metadata()
     roster = current_roster(version, tag)
+    if roster["images"] != image_names(version):
+        raise NightlyError("nightly build images differ from the frozen source roster")
+    arm64_images = bool(set(roster["images"]) - release_roster.SERVICE_COMMANDS.keys())
     held = HELD_NIGHTLY_IMAGES.intersection(roster["images"])
     if held:
         print(f"::notice::Nightly publication held for {', '.join(sorted(held))}")
@@ -609,7 +634,7 @@ def plan(output: Path) -> None:
         plan_record["channel_head"] = original["channel_head"]
     # Require all release image destinations to be pre-provisioned. Actions
     # must not accidentally create public staging packages or private outputs.
-    for name in [] if skip else image_names(version):
+    for name in [] if skip else roster["images"]:
         for package, visibility in ((name, "public"), (f"{name}-candidate", "private")):
             metadata = api(f"orgs/registrystack/packages/container/{package}")
             if (
@@ -622,7 +647,8 @@ def plan(output: Path) -> None:
         for key in ("tag", "version", "base_version", "source_sha"):
             handle.write(f"{key}={plan_record[key]}\n")
         handle.write(
-            f"skip={str(skip).lower()}\nimage_names={' '.join(image_names(version))}\n"
+            f"skip={str(skip).lower()}\nimage_names={' '.join(roster['images'])}\n"
+            f"arm64_images={str(arm64_images).lower()}\n"
         )
 
 
@@ -885,15 +911,7 @@ def smoke(directory: Path) -> None:
         if not name.endswith(f"-{manifest['tag']}-linux-amd64"):
             continue
         binary = name.removesuffix(f"-{manifest['tag']}-linux-amd64")
-        expected = f"{binary} {expected_binary_version(binary, manifest['version'])}"
-        if binary in {"registry-render", "registry-document-generation"}:
-            source = (ROOT / "crates/registry-document-generation/src/lib.rs").read_text()
-            match = re.search(
-                r'^pub const TYPST_PIN: &str = "([^" ]+)";$', source, re.MULTILINE
-            )
-            if match is None:
-                raise NightlyError("Registry Document Generation's Typst version pin is missing")
-            expected += f" (typst {match[1]})"
+        expected = expected_version_line(binary, manifest["version"])
         if run(str((directory / name).resolve()), "--version") != expected:
             raise NightlyError(f"nightly {binary} reports another build identity")
     installers = (
@@ -916,21 +934,7 @@ def smoke(directory: Path) -> None:
             for binary in binaries + (
                 ("scheduling",) if product == "scheduling" else ()
             ):
-                expected = (
-                    f"{binary} "
-                    f"{expected_binary_version(binary, manifest['version'])}"
-                )
-                if binary in {"registry-render", "registry-document-generation"}:
-                    pin = re.search(
-                        r'^pub const TYPST_PIN: &str = "([^" ]+)";$',
-                        (ROOT / "crates/registry-document-generation/src/lib.rs").read_text(),
-                        re.MULTILINE,
-                    )
-                    if pin is None:
-                        raise NightlyError(
-                            "Registry Document Generation's Typst version pin is missing"
-                        )
-                    expected += f" (typst {pin[1]})"
+                expected = expected_version_line(binary, manifest["version"])
                 if run(str(destination / binary), "--version") != expected:
                     raise NightlyError(f"installed {binary} reports another version")
 

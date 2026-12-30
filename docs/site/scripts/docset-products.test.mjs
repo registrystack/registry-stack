@@ -62,7 +62,7 @@ test('the latest docset publishes Registry Notifications and the BReg citizen se
   assert.throws(() => selectedDocset(manifest, { DOCS_DOCSET: 'missing' }), /"missing" not found/);
 });
 
-test('the development docset replaces Coordinator with source-only Flow', () => {
+test('the development docset replaces Coordinator with the Flow preview', () => {
   const manifest = parse(readFileSync(resolve(siteRoot, 'src/data/docsets.yaml'), 'utf8'));
   const latest = selectedDocset(manifest, {});
   assert.deepEqual(latest.products['registry-flow'], { version: UNRELEASED_PRODUCT_VERSION, ref: 'HEAD' });
@@ -618,7 +618,7 @@ for (const page of ['index.mdx', 'reference/index.mdx', 'reference/client-api.md
   });
 }
 
-// Shared pages only link to Flow where the source preview is available.
+// Shared pages only link to Flow where the preview is available.
 for (const page of ['index.mdx', 'reference/index.mdx', 'reference/configuration-files.mdx']) {
   test(page + ' links to Flow only in the matching docset', () => {
     const source = readFileSync(resolve(docsRoot, page), 'utf8');

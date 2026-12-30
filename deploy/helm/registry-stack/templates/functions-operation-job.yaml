@@ -99,10 +99,7 @@ spec:
               mountPath: /work
       containers:
         - name: {{ $productName }}ctl
-          image: {{ include "registry-stack.image" $product.image | quote }}
-          imagePullPolicy: {{ $product.image.pullPolicy }}
-          command: ["/usr/local/bin/{{ $productName }}ctl"]
-          args:
+          {{- include "registry-stack.operationCommand" (dict "values" .Values "product" $productName "tool" (printf "%sctl" $productName)) | nindent 10 }}
             - rstack-dev
             - hosted-service-provision
             - --manifest

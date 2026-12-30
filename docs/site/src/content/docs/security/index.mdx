@@ -98,15 +98,11 @@ Static and read-only surfaces grant no runtime authority: Registry Manifest publ
 
 ### Using one image for several products
 
-The reference Helm chart uses separate product images by default.
-To share a serving image, [verify the release and pin `registry-service-runtime` by digest](../operate/#choose-a-serving-image).
-You can also verify a local build under your own policy.
-The optional four-product image in the v0.63 candidate runs BReg, Casework, Evidence and Notifications.
-For v0.61 and v0.62, use the earlier selector `messaging` in place of `notifications`.
-The planned v0.64.0 standard image adds the Document Store, Flow and Booking.
-Use the matching tools image only for administration and migrations.
-Keep its elevated credentials out of the serving containers.
-Each container runs one selected server in its own process.
+For a fresh v0.63.0 installation, [verify both images and pin their digests](../operate/#choose-a-serving-image).
+Use `registry-service-runtime` for one server per container and `registry-service-tools` for operator jobs.
+Keep migration credentials out of serving containers.
+The experimental `registry-mcp` gateway, Registry Confirmation and the Evidence wallet services also share the runtime image.
+Give each its own secrets and network rules.
 
 The product name selects the server, but the container can still read any credentials you mount in it.
 Give each workload its own identity, runtime file, credentials, storage, network policy and resource limits.
@@ -116,11 +112,8 @@ A change to a shared dependency can affect every server in the image.
 When you rebuild the image, check every workload that uses it before rolling out the new digest.
 Keep the previous image and matching configuration available for rollback.
 
-{/* Evidence: crates/registry-service-runtime/Cargo.toml, crates/registry-service-runtime/src/main.rs, Product and serve,
-    crates/registry-service-runtime/tests/cli.rs, only_one_explicit_product_and_one_absolute_runtime_file,
-    deploy/helm/registry-stack/tests/test_chart_contract.py, test_common_runtime_changes_only_product_image_and_arguments,
-    test_database_secrets_stay_separate_with_or_without_a_common_image, test_operations_use_native_images,
-    test_function_deployment_is_separate_and_checks_the_same_declaration, test_evidence_runs_the_transit_proxy_with_scoped_inputs,
+{/* Evidence: release/docker/service-entrypoint.rs,
+    deploy/helm/registry-stack/tests/test_chart_contract.py,
     release/scripts/release_roster.py, SERVICE_COMMANDS,
     release/SERVICE-RUNTIME.md. */}
 

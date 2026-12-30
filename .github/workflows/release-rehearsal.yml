@@ -441,7 +441,7 @@ jobs:
           standard_service_images="$(python3 release/scripts/release_roster.py \
             standard-service-images "${REHEARSAL_VERSION}")"
           if [[ "${standard_service_images}" == true ]]; then
-            for binary in registry-service-tools bregctl caseworkctl documentsctl evidencectl notificationsctl bookingctl evidence flow flow-host flow-runtime; do
+            for binary in registry-service-tools discoveryctl bregctl caseworkctl documentsctl evidencectl notificationsctl bookingctl evidence flow flow-host flow-runtime; do
               test "$("dist/image-bin/$binary" --version)" = "$binary $REHEARSAL_VERSION"
             done
           fi
@@ -682,7 +682,9 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          release/scripts/collect-rehearsal-advisory-evidence.py \
+          bash .github/scripts/install-apt-packages.sh --postgresql postgresql-17 postgresql-17-postgis-3 openssl poppler-utils
+          uv run --no-project --python 3.12 --with PyYAML==6.0.2 --with 'PyJWT[crypto]==2.15.1' --with 'psycopg[binary]==3.3.11' python -B \
+            release/scripts/collect-rehearsal-advisory-evidence.py \
             --version "${REHEARSAL_VERSION}" \
             --source "${REHEARSAL_SOURCE}" \
             --revision "${REHEARSAL_REVISION}" \

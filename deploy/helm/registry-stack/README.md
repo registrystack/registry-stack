@@ -109,7 +109,8 @@ by `.github/scripts/ci_changes.py` and do not run on every repository change.
 ### Disposable cluster smoke (`chart-cluster` job)
 
 - **When it runs:** full CI sweeps and pull requests matching `deploy/helm/**`,
-  `deploy/helm_service_bundle.py`, `deploy/one_host_config.py`,
+  `release/docker/service-entrypoint.rs`, `deploy/helm_service_bundle.py`,
+  `deploy/one_host_config.py`,
   `deploy/stack_operator.py`, `deploy/state_bundle.py`,
   `deploy/bin/install-helm.sh`, `deploy/examples/business-registration/**`,
   `clients/typescript/*.ts`, `clients/typescript/tsconfig*.json`,
@@ -122,10 +123,13 @@ by `.github/scripts/ci_changes.py` and do not run on every repository change.
 - **Environment:** GitHub Actions `ubuntu-24.04` (Linux amd64) running
   `tests/cluster/run-one-host.sh` on a disposable single-node K3s cluster in
   `k3d` with Traefik disabled (`--disable=traefik@server:0`) and `--no-lb`.
-  It packages CI-profile binaries built from the same commit (`rstack`,
-  `registry-session`, `breg`, `bregctl`, `casework`, and `caseworkctl`) into
-  local images in a throwaway `k3d` registry, together with a freshly built
-  `functions-host` image. ThunderID and PostgreSQL run outside the cluster in
+  The `ci-binaries` artifact supplies `rstack`, the release selector
+  (`service-entrypoint`) and the CI-profile product binaries. The run builds
+  two reduced Ubuntu images using that selector. The runtime image carries
+  `breg` and `casework`. The tools image carries `bregctl` and `caseworkctl`.
+  It pushes both and the separate `registry-session` and `functions-host`
+  builds to a throwaway `k3d` registry. The `reducedCiImages` receipt records
+  both digests and the Job check. ThunderID and PostgreSQL run outside the cluster in
   Docker Compose containers joined to the `k3d` node networks. Gateway traffic
   enters through `kubectl port-forward`, not Traefik Ingress.
 - **Components and scenarios:**
@@ -140,6 +144,11 @@ by `.github/scripts/ci_changes.py` and do not run on every repository change.
     business-registration page and function host, Squid egress proxy, and two
     mapped connection relays through `stack_operator.py install`, runs
     `status`, `stop`, and reopens with `install`.
+  - Checks the image digest and full argument list on the BReg and Casework
+    Deployments and six completed Jobs. They run BReg `plan`, initial
+    `apply`, `status` and `doctor`, Casework `plan`, and Functions database
+    provisioning. This covers dispatch through the selector. The release
+    image base and full binary inventory require separate verification.
   - Runs the Compose signed-out smoke script and a Chromium browser journey
     (`tests/cluster/browser.mjs`) that signs in through Session, verifies
     static asset digests, registers and reads back a synthetic business,
@@ -248,13 +257,15 @@ into the Helm release namespace and never hard-codes one.
 
 Every image is `repository@sha256:<digest>`. Tags are not accepted. Supply:
 
-- `breg.image.repository` and `breg.image.digest` from the Registry Stack
-  release manifest.
-- `casework.image.repository` and `casework.image.digest` from that manifest.
-- `notifications.image.repository` and `.digest` from that manifest.
-- `documents.image.repository` and `.digest` from that manifest (Document
-  Store images start with v0.57.0).
-- `evidence.image.repository` and `evidence.image.digest` from that manifest.
+- For v0.63.0 and later, set `serviceRuntime.repository` and `.digest` from
+  `registry-service-runtime`, and `serviceTools.repository` and `.digest`
+  from `registry-service-tools` in the same authenticated release manifest.
+  Supply both pins together. Leave `products` and `declarationDigest` to the
+  [service generators](#one-serving-image-with-separate-processes).
+- For earlier releases or local individual builds, omit both shared images
+  and supply `image.repository` and `image.digest` under each enabled
+  product (`breg`, `casework`, `notifications`, `documents`, `evidence`, `evidenceOid4vp`).
+  In both modes, set the pull policy under each product's `image.pullPolicy`.
 - `evidence.transitProxy.image.repository` and `.digest` for the reviewed
   workload-local Vault/OpenBao proxy image.
 - `appKit.image.repository` and `appKit.image.digest` for the compatible,
@@ -292,28 +303,28 @@ which the rule also accepts.
 
 ### One serving image with separate processes
 
-You can use one serving image digest for BReg, Casework,
-Notifications and Evidence. Each runs in its own Deployment. This changes how
-many serving images you maintain. The number of Pods, database roles,
-listeners and audit destinations stays the same. A fix to one product can
-require rebuilding and rolling out the shared image to every product.
-Keep the native images for administration, migrations, activation and rollback.
+From v0.63.0, BReg, Casework, Notifications, Document Store, Evidence
+and its optional OpenID4VP verifier use one serving image digest. Each product runs in its own Deployment
+with a separate database role, listener and audit destination. A fix to
+one product can require rolling out the shared image to every product.
+Operation Jobs, including Functions provisioning, and both steps of the
+credential status CronJob use the matching tools image.
+
 [Verify the release](../../../release/VERIFY.md#verify-release-identity-and-image-bindings)
-and look for `registry-service-runtime` in its authenticated manifest.
+and check both image bindings in its authenticated manifest.
 Use [the repository from `final_ref` and the recorded digest](../../../release/SERVICE-RUNTIME.md#use-a-numbered-release).
-Keep native images on earlier releases and nightlies. Stop if an expected
-image is missing. For a [source build](../../../release/SERVICE-RUNTIME.md#build-locally),
-verify the build and its exact digest under your own deployment policy.
+Stop if either image is missing. For a [source build](../../../release/SERVICE-RUNTIME.md#build-locally),
+verify both digests under your own deployment policy.
 
 With a UI or Functions, use the
 [reviewed service bundle](../../README.md#generate-and-review-a-helm-service-bundle)
-and its `--service-runtime-image` option. Its supported workload combinations
+and its `--service-runtime-image` and `--service-tools-image` options. Its supported workload combinations
 still apply. The [Casework Compose example](../../examples/business-registration/README.md#run-with-a-local-service-runtime-image)
 exercises the same separation with BReg and Casework.
 
 For an API-only service, use Python 3, Helm 4 and a copy of `rstack`
 built from the same source as the runtime. No Node installation is needed. Set
-`runtime_image` to the verified `registry/repository@sha256:…` reference.
+`runtime_image` and `tools_image` to the verified `registry/repository@sha256:…` references.
 To try BReg alone, run this from the source root with a fresh output
 directory. The [example values](examples/breg-service-values.yaml) leave
 `serve: false`, so the staged render contains no Kubernetes objects. The last command
@@ -328,7 +339,8 @@ printf 'Review files in %s\n' "$out"
 cp "$chart/examples/breg-service-values.yaml" "$out/deployment-values.yaml"
 python3 -B deploy/helm_runtime_values.py \
   --service "$project/service.yaml" \
-  --service-runtime-image "$runtime_image" > "$out/serving-images.json"
+  --service-runtime-image "$runtime_image" \
+  --service-tools-image "$tools_image" > "$out/serving-images.json"
 helm template directory "$chart" --namespace directory \
   --values "$out/deployment-values.yaml" --values "$out/serving-images.json" \
   > "$out/staged.yaml"
@@ -337,9 +349,8 @@ helm template directory "$chart" --namespace directory \
   --set breg.serve=true > "$out/workloads.yaml"
 ```
 
-Do not install the example as supplied. Replace both `registry.invalid`
-references and their digests with the verified staging and native BReg
-images. Replace the package digest and every `example-` name with the
+Do not install the example as supplied. Pin the verified staging image.
+Remove the example's individual `breg.image` pin when using the shared pair. Replace the package digest and every `example-` name with the
 [prepared BReg inputs](#breg-input-contract). Allow only approved callers
 and dependencies, including PostgreSQL, in the network policy. Keep
 credentials in separate Secrets. Complete the BReg operations before
@@ -358,7 +369,9 @@ to add Notifications, declare `products.notifications.path` and its roles in
 with `notifications.serve: false`. Regenerate the selection. It enables both
 products for you. Preview with both serving flags set to true.
 
-The chart rejects missing or extra enabled runtime products. Removing a
+The chart checks enabled BReg, Casework, Notifications and Evidence workloads
+against the generated selection. Configure Document Store and the OpenID4VP verifier independently in
+the base values. The verifier uses only the runtime image. Removing a
 product from `service.yaml` does not stop a running workload. Drain it
 first. Review its retained work and storage, clear any operation settings
 and set `notifications.serve: false`. If your base values also enable
@@ -368,14 +381,13 @@ the same two values files for an installation. The API-only helper
 refuses applications that need the Session or Functions checks.
 
 Check that each product receives only its own runtime file and credentials.
-Keep the Transit proxy in the Evidence Pod. A common executable contains
-all five servers, so access to another product's credentials would defeat
-this isolation. Keep separate network policies, storage and database roles.
-The executable accepts one product and an absolute runtime path. It refuses
-development mode and grouped execution. Its exit status is 2 for invalid
-usage or posture and 1 for startup failures, including unavailable Evidence
-dependencies. Use the selected product's diagnostic and readiness probe
-to investigate a failed start.
+Keep the Transit proxy in the Evidence Pod. Each image contains multiple
+executables. Anyone who can replace a selector could use all credentials
+mounted in that Pod. Keep separate network policies, storage and database
+roles. Inspect each container's first argument for the product or tool
+name, followed by its native arguments. Review production posture and
+the absolute runtime path for every server. Use the selected product's
+diagnostic and readiness probe to investigate a failed start.
 
 For Functions, keep the Node 24 host separate behind the Session gateway.
 The host checks the bundle, manifest and deployment declaration digests.
@@ -392,11 +404,14 @@ keys in memory and mounts them read-only for Node. The host process can
 read the union of the application's keys. Use separate deployments for
 handlers with different trust boundaries.
 
-Before switching images, retain the reviewed native values and stop
+Before switching images, retain both verified pins and the reviewed values and stop
 admission. Drain work and confirm the old Pods have terminated. Check the
 replacement privately on the same endpoints and stores before reopening.
-To return to native images, regenerate the bundle or API-only values from
-the same `service.yaml` without `--service-runtime-image`. For the API-only
+To revert an image change, restore both reviewed pins together. Check
+[state compatibility](../../OPERATIONS.md) before changing releases.
+For an earlier release or a source build with individual images, supply
+each product's verified image and regenerate from the same `service.yaml`
+without either shared image option. For the API-only
 example, replace the generated values file in the render. Dropping it
 entirely can disable products that only this file enables.
 
@@ -648,9 +663,10 @@ For an external provider, enforce the equivalent inbound controls there.
 
 Set `evidence.credentialStatus.reconcile.schedule` to render a CronJob that
 reconciles one requirement's credential status entries with BReg. Its
-`status-extract` init container runs `bregctl data status-extract` in the BReg
-image with a private-key JWT, and its `reconcile` container runs
-`evidence credential-status reconcile` on the result. The extract is as
+`status-extract` init container runs `bregctl data status-extract` with
+a private-key JWT, and its `reconcile` container runs
+`evidence credential-status reconcile` on the result. From v0.63.0,
+both use `registry-service-tools`. The extract is as
 sensitive as the register, so it stays in a memory-backed volume and the
 reconcile command removes it when a run ends. Scheduled runs never overlap and are not
 retried, and a run that hangs ends after an hour. Exit 4 is a guard stop that
@@ -680,8 +696,9 @@ claim must be mountable by the job while Evidence serves.
 
 ## Evidence OpenID4VP verifier contract
 
-`evidenceOid4vp` deploys the optional `evidence-oid4vp` verifier front end
-(`ghcr.io/registrystack/evidence-oid4vp`) beside Registry Evidence. It is off
+`evidenceOid4vp` deploys the optional verifier beside Registry Evidence.
+From v0.63.0, its own Pod runs `evidence-oid4vp serve` in the shared runtime
+image with separate credentials and network policy. It is off
 by default (`evidenceOid4vp.enabled: false`, `evidenceOid4vp.serve: false`).
 Presentation sessions and held responses live in memory only and one process
 owns the audit file, so the Deployment runs one replica with `Recreate`.
@@ -780,9 +797,8 @@ Notifications's `dependencyEgress` admits PostgreSQL, the issuer and the mail re
 
 The Document Store holds document bytes in custody for an owning system and
 releases an exact, verified version to the recipient a document grant names.
-It is in Beta. Pin its release image by digest from the release manifest:
-`documents` is the entrypoint and `documentsctl` sits beside it in
-`/usr/local/bin`, as `notificationsctl` does in the Notifications image. It serves one
+It is in Beta. From v0.63.0, the runtime image selects `documents`
+and the tools image selects `documentsctl`. It serves one
 replica and has its own database roles. The inputs follow the Notifications
 contract:
 
@@ -1484,9 +1500,10 @@ on the reference server. Verify that the URL targets exactly
 `functions.provided.host` and `port`. Helm cannot inspect it and a DNS
 egress rule cannot enforce a single server name.
 
-The Job uses the first enabled image in order of BReg, Casework,
-Notifications and Document Store. Pin that image to v0.60.0 or
-later for the hosted provisioning command. If none is enabled, use the
+The Job uses the first enabled product's CLI in order of BReg, Casework,
+Notifications and Document Store. It uses `registry-service-tools` from
+v0.63.0. Earlier individual images need v0.60.0 or later for the hosted
+provisioning command. If none is enabled, use the
 workstation procedure. The Job connects directly with verified TLS and
 denies ingress. Its init container stages the manifest ConfigMap, admin
 URL, optional CA and only the provided credentials in memory, mode `0400`.
@@ -1568,7 +1585,7 @@ helm template operation ./deploy/helm/registry-stack \
 
 The selected template emits the Job and its deny-ingress, bounded-egress
 NetworkPolicy. It has no Helm hook annotation. Every command uses the matching
-image's `/usr/local/bin/bregctl --format json` and the staged runtime file.
+tools image's `bregctl --format json` and the staged runtime file.
 Both resources carry and select the unique
 `registrystack.org/operation-id: <breg.operation.name>` label, so a retained
 policy for another operation name does not admit this Job's egress.
@@ -1645,8 +1662,8 @@ helm template casework-operation ./deploy/helm/registry-stack \
   --show-only templates/casework-operation-job.yaml
 ```
 
-Every command uses `/usr/local/bin/caseworkctl --format json` from the pinned
-Casework image and `/etc/registry-casework/runtime.yaml`:
+Every command uses `caseworkctl --format json` from the pinned
+tools image and `/etc/registry-casework/runtime.yaml`:
 
 | `casework.operation.kind` | Command behaviour |
 | --- | --- |
@@ -1731,9 +1748,9 @@ sudo k3s kubectl -n directory delete job,networkpolicy \
 The Casework operations have no status kind, and the chart exposes no BReg
 metrics port.
 
-The v0.46.0 `evidence` binary has no `authority check` subcommand, and the
-released Evidence image contains no `evidencectl`, so the chart does not invent
-either operation. The check Job deliberately omits
+Use the tools image's `evidence` selector for these Jobs. The chart keeps
+the v0.46.0 operation set, which excludes `authority check` and the
+authoring CLI `evidencectl`. The check Job deliberately omits
 `--require-runtime-dependencies` and `--require-audit-under`. A production
 dependency check needs the long-running workload-local Transit proxy. That
 proxy would prevent a standard Job sidecar from completing on every Kubernetes

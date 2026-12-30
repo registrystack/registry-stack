@@ -1,0 +1,18 @@
+# Standalone deployments supply just the two pins, without a service plan.
+serviceRuntime:
+  repository: registry.example/service-runtime
+  digest: sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+serviceTools:
+  repository: registry.example/service-tools
+  digest: sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd
+# Clear the legacy image pins from the base fixtures.
+breg:
+  image: { repository: "", digest: "" }
+casework:
+  image: { repository: "", digest: "" }
+notifications:
+  image: { repository: "", digest: "" }
+documents:
+  image: { repository: "", digest: "" }
+evidence:
+  image: { repository: "", digest: "" }

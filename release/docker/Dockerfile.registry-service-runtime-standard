@@ -48,5 +48,11 @@ COPY --chmod=0755 dist/image-bin/evidence /usr/local/bin/evidence
 COPY --chmod=0755 dist/image-bin/flow-host /usr/local/bin/flow-host
 COPY --chmod=0755 dist/image-bin/notifications /usr/local/bin/notifications
 COPY --chmod=0755 dist/image-bin/booking /usr/local/bin/booking
+COPY --chmod=0755 dist/image-bin/discovery /usr/local/bin/discovery
+COPY --chmod=0755 dist/image-bin/registry-document-generation /usr/local/bin/registry-document-generation
+COPY --chmod=0755 dist/image-bin/registry-mcp /usr/local/bin/registry-mcp
+COPY --chmod=0755 dist/image-bin/confirmation /usr/local/bin/confirmation
+COPY --chmod=0755 dist/image-bin/evidence-oid4vci /usr/local/bin/evidence-oid4vci
+COPY --chmod=0755 dist/image-bin/evidence-oid4vp /usr/local/bin/evidence-oid4vp
 
 ENTRYPOINT ["/usr/local/bin/registry-service-runtime"]

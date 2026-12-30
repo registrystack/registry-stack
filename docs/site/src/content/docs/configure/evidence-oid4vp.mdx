@@ -24,7 +24,9 @@ The verifier manages the wallet exchange and holds the encrypted response in mem
 It never opens credentials, verifies SD-JWTs, checks key binding, or signs Evidence assertions, so a compromised verifier cannot make Evidence accept a forged presentation ([how Evidence works](../../explanation/how-evidence-works/)).
 
 :::note
-From v0.56.1, `evidence-oid4vp` ships as a release binary (Linux amd64, Linux arm64, macOS arm64), container image (`ghcr.io/registrystack/evidence-oid4vp`), and opt-in reference Helm workload (`evidenceOid4vp.enabled: false`).
+From v0.56.1, numbered releases include `evidence-oid4vp` for Linux amd64, Linux arm64 and macOS arm64.
+From v0.63.0, use the [shared runtime image](../../operate/#choose-a-serving-image) for containers.
+In the reference Helm chart, the workload is optional (`evidenceOid4vp.enabled: false`).
 Its CLI reference page stays unpublished until human review (use `evidence-oid4vp --help`).
 :::
 
@@ -163,6 +165,16 @@ On mismatch, the verifier withholds `PresentedFacts`, the pack route receives `{
     crates/registry-platform-config/src/service_compiler.rs, ProductKind. */}
 
 ## Check, serve, and operate
+
+For v0.63.0 containers, pass `evidence-oid4vp serve --runtime-config /etc/registry-evidence-oid4vp/runtime.yaml` to `registry-service-runtime`.
+Run it in a separate container with its own secrets and network rules.
+Mount the runtime file and `/run/secrets/evidence-oid4vp` read-only.
+Use a private writable volume at `/var/lib/registry-evidence-oid4vp` for audit and set it as the working directory.
+Give it to UID 65532 with mode `0700`. Keep port 8095 behind the TLS proxy.
+
+{/* Evidence: release/scripts/release_roster.py SERVICE_PRODUCTS, release/docker/Dockerfile.evidence-oid4vp. */}
+
+For native binaries, check the runtime file before serving.
 
 ```sh
 evidence-oid4vp check --runtime-config runtime.yaml

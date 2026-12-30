@@ -457,12 +457,12 @@ class CandidateWorkflowStructureTest(unittest.TestCase):
         for version in ("0.38.0", "1.0.0"):
             with self.subTest(version=version):
                 self.assertEqual(
-                    (module._candidate_image_names("0.37.0") - ({"relay", "scheduling"} if version == "1.0.0" else set()))
-                    | ({"registry-document-generation", "booking", "notifications"} if version == "1.0.0"
-                       else {"registry-render", "messaging"})
-                    | {"evidence-oid4vci"}
-                    | (set() if version == "1.0.0" else {"breg-mcp", "breg-review"})
-                    | ({"evidence-oid4vp", "registry-session", "functions-host", "documents", "registry-compact", "registry-service-runtime", "registry-service-tools"} if version == "1.0.0" else set()),
+                    (module._candidate_image_names("0.37.0")
+                     | {"registry-render", "messaging", "evidence-oid4vci", "breg-mcp", "breg-review"})
+                    if version == "0.38.0" else {
+                        "registry-session", "functions-host", "registry-compact",
+                        "registry-service-runtime", "registry-service-tools",
+                    },
                     module._candidate_image_names(version),
                 )
         # Coordinator joins a release only from the one release_roster names.
@@ -658,6 +658,10 @@ class CandidateWorkflowStructureTest(unittest.TestCase):
             document, "build-canonical", "Build private candidate image layouts once"
         )
         self.assertIn("dist/image-bin/SHA256SUMS", build)
+        self.assertIn('--ready --rstack "dist/bin/rstack-${{ needs.validate.outputs.tag }}-linux-amd64"', build)
+        self.assertIn('--postgres-bin-dir /usr/lib/postgresql/17/bin', build)
+        self.assertIn('"${probe[@]}"', build)
+
         guard, verify = build.split("release/scripts/verify-service-runtime-image.py", 1)
         self.assertIn(
             'if [[ "${name}" == registry-service-runtime || "${name}" == registry-service-tools || "${name}" == registry-compact ]]',
@@ -3947,11 +3951,11 @@ class SupportingWorkflowStructureTest(unittest.TestCase):
         cases["v0.60.99"] = list(cases["v0.57.0"])
         cases["v0.61.0"] = sorted([*cases["v0.60.99"], "registry-compact", "registry-service-runtime"])
         cases["v0.62.0"] = list(cases["v0.61.0"])
-        cases["v0.63.0"] = sorted(
-            (set(cases["v0.62.0"]) - {"coordinator", "scheduling", "messaging", "registry-render", "breg-mcp", "breg-review"})
-            | {"booking", "notifications", "registry-document-generation"}
-        )
-        cases["v0.64.0"] = sorted([*cases["v0.63.0"], "registry-service-tools"])
+        cases["v0.63.0"] = sorted([
+            "registry-session", "functions-host", "registry-compact",
+            "registry-service-runtime", "registry-service-tools",
+        ])
+        cases["v0.64.0"] = list(cases["v0.63.0"])
         cases["v1.0.0"] = list(cases["v0.64.0"])
         manifests = {}
         for tag, image_names in cases.items():

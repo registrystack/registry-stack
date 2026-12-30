@@ -18,7 +18,7 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "release/scripts/verify-service-runtime-image.py"
 NAME = "registry-service-runtime"
-VERSION = "0.63.0"
+VERSION = "0.62.0"  # Four-product launcher fixture.
 REVISION = "a" * 40
 
 
@@ -26,9 +26,10 @@ sys.path.insert(0, str(SCRIPT.parent))
 
 
 class StandardServiceTests(unittest.TestCase):
-    def test_release_cutover_preserves_every_native_asset_and_prior_image(self):
+    def test_release_cutover_preserves_native_assets_and_replaces_product_images(self):
         import release_candidate as candidate
         import nightly_release as nightly
+        from release_roster import SERVICE_COMMANDS
 
         merge = import_module("merge-release-binary-shards")
         old = {
@@ -37,15 +38,13 @@ class StandardServiceTests(unittest.TestCase):
             "messaging", "registry-compact", "registry-render", "registry-service-runtime",
             "registry-session", "scheduling",
         }
-        prior = (old - {"messaging", "scheduling", "registry-render", "breg-mcp", "breg-review"}) | {
-            "notifications", "booking", "registry-document-generation",
-        }
         pair = {NAME, "registry-service-tools"}
-        self.assertEqual(candidate._candidate_image_names("0.62.0"), old | {"coordinator"})
-        self.assertEqual(candidate._candidate_image_names("0.63.99"), prior)
-        self.assertEqual(candidate._candidate_image_names("0.64.0"), prior | pair)
-        self.assertEqual(candidate._security_evidence_required_files(prior | pair)
-                         - candidate._security_evidence_required_files(prior), {
+        standard = pair | {"registry-session", "registry-compact", "functions-host"}
+        self.assertEqual(candidate._candidate_image_names("0.62.99"), old | {"coordinator"})
+        for version in ("0.63.0", "0.64.0"):
+            self.assertEqual(candidate._candidate_image_names(version), standard)
+        self.assertEqual(candidate._security_evidence_required_files(standard)
+                         - candidate._security_evidence_required_files(old), {
             "image-sbom/registry-service-tools.spdx.json", "syft/registry-service-tools.syft.json",
             "grype/registry-service-tools.grype.json",
         })
@@ -58,20 +57,18 @@ class StandardServiceTests(unittest.TestCase):
             def assets(version):
                 return {name.replace(version, "VERSION"): kind for name, kind in
                         candidate._release_payload_inventory(version, nightly=channel).items()}
-            previous = assets("0.63.99")
-            self.assertTrue(flow_assets.keys().isdisjoint(previous))
-            self.assertEqual(previous | flow_assets, assets("0.64.0"))
-            tag = f"v0.64.0-nightly.20261229.{REVISION}" if channel else None
-            shards, images = merge.rosters("0.64.0", tag, exclude_discovery=True)
-            products = {"breg", "casework", "documents", "evidence", "notifications", "booking"}
-            commands = products | {name + "ctl" for name in products}
-            commands.update(("flow", "flow-host", "flow-runtime"))
+            self.assertTrue(flow_assets.keys().isdisjoint(assets("0.62.99")))
+            self.assertTrue(flow_assets.items() <= assets("0.63.0").items())
+            self.assertEqual(assets("0.63.0"), assets("0.64.0"))
+            tag = f"v0.63.0-nightly.20261229.{REVISION}" if channel else None
+            shards, images = merge.rosters("0.63.0", tag)
+            # Every selector needs a binary that the release build stages.
+            commands = set().union(*SERVICE_COMMANDS.values())
             for command in commands | pair:
                 asset = dict(images)[command]
                 self.assertEqual(1, sum(group.count(asset) for group in shards.values()))
-            self.assertNotIn("discovery", dict(images))
-            for binary in ("flow", "flow-host", "flow-runtime"):
-                self.assertEqual(dict(images)[binary], f"{binary}-{tag or 'v0.64.0'}-linux-amd64")
+            for binary in commands:
+                self.assertEqual(dict(images)[binary], f"{binary}-{tag or 'v0.63.0'}-linux-amd64")
         for version in ("0.63.0", "0.64.0"):
             tag = f"v{version}-nightly.20261229.{REVISION}"
             roster = nightly.current_roster(version, tag)
@@ -81,19 +78,14 @@ class StandardServiceTests(unittest.TestCase):
                 stem, separator, rest = asset.partition(f"-{tag}")
                 return renamed.get(stem, stem) + separator + rest
             expected = {rename(name) for name in frozen["payloads"]}
-            if version == "0.64.0":
-                expected.update(name.replace("vVERSION", tag) for name in flow_assets)
-                broken = dict(
-                    roster, payloads=sorted(expected - {f"flow-host-{tag}-linux-amd64"})
-                )
-                with self.assertRaisesRegex(nightly.NightlyError, "frozen profile"):
-                    nightly.validate_v2_roster(broken, tag)
+            expected.update(name.replace("vVERSION", tag) for name in flow_assets)
+            broken = dict(roster, payloads=sorted(expected - {f"flow-host-{tag}-linux-amd64"}))
+            with self.assertRaisesRegex(nightly.NightlyError, "frozen profile"):
+                nightly.validate_v2_roster(broken, tag)
             self.assertEqual(roster["payloads"], sorted(expected))
             self.assertEqual(roster["installers"], sorted(map(rename, frozen["installers"])))
-            self.assertEqual(set(roster["images"]), set(nightly.V2_11_IMAGES) - renamed.keys() |
-                             (pair if version == "0.64.0" else set()))
-            profile = "v2.15" if version == "0.64.0" else "v2.14"
-            self.assertEqual(roster["profile"], "registry-stack.nightly-roster." + profile)
+            self.assertEqual(set(roster["images"]), pair)
+            self.assertEqual(roster["profile"], "registry-stack.nightly-roster.v2.16")
             self.assertEqual(roster, nightly.validate_v2_roster(roster, tag))
             self.assertEqual(roster["images"], nightly.image_names(version))
             self.assertTrue(pair.isdisjoint(nightly.historical_image_names(version)))
@@ -112,15 +104,18 @@ class StandardServiceTests(unittest.TestCase):
 
         self.assertEqual(
             SERVICE_COMMANDS[NAME],
-            ("breg", "casework", "documents", "evidence", "flow-host", "notifications", "booking"),
+            ("breg", "casework", "documents", "evidence", "flow-host", "notifications", "booking",
+             "discovery", "registry-document-generation", "registry-mcp", "confirmation",
+             "evidence-oid4vci", "evidence-oid4vp"),
         )
         self.assertEqual(
             SERVICE_COMMANDS["registry-service-tools"],
             ("bregctl", "caseworkctl", "documentsctl", "evidencectl", "notificationsctl",
-             "bookingctl", "evidence", "flow", "flow-host", "flow-runtime"),
+             "bookingctl", "evidence", "flow", "flow-host", "flow-runtime", "discoveryctl",
+             "registry-document-generation"),
         )
 
-    def standard_layout(self, name=NAME, version="0.64.0"):
+    def standard_layout(self, name=NAME, version="0.63.0"):
         # Extend the real OCI fixture with the recipe's final per-command COPY layers.
         from release_roster import SERVICE_COMMANDS
 
@@ -164,10 +159,10 @@ class StandardServiceTests(unittest.TestCase):
     def test_standard_images_require_all_staged_hashes_before_execution(self):
         for name in (NAME, "registry-service-tools"):
             image = self.standard_layout(name)
-            options = ("--version", "0.64.0", "--checksums", str(image.sums))
+            options = ("--version", "0.63.0", "--checksums", str(image.sums))
             result = image.verify(*options)
             self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertIn("require the merged", image.verify("--version", "0.64.0").stderr)
+            self.assertIn("require the merged", image.verify("--version", "0.63.0").stderr)
             original = image.sums.read_text()
             image.sums.write_text(original + original)
             self.assertIn("duplicate", image.verify(*options).stderr)
@@ -176,9 +171,45 @@ class StandardServiceTests(unittest.TestCase):
             image.sums.write_text(original.splitlines(keepends=True)[0])
             self.assertNotEqual(image.verify(*options).returncode, 0)
 
+    def test_readiness_uses_only_the_verified_standard_runtime(self):
+        image = self.standard_layout()
+        verify = import_module("verify-service-runtime-image")
+        command = [str(SCRIPT), "--layout", str(image.root), "--metadata", str(image.metadata),
+                   "--version", "0.63.0", "--revision", REVISION, "--checksums", str(image.sums),
+                   "--binary-sha256", hashlib.sha256(b"candidate").hexdigest(), "--smoke", "--ready",
+                   "--rstack", "bin/rstack", "--postgres-bin-dir", "pg/bin"]
+        with (mock.patch.object(sys, "argv", command),
+              mock.patch.object(verify, "smoke", return_value=image.application_id),
+              mock.patch.object(import_module("build-single-product-image"), "build"),
+              mock.patch.object(subprocess, "run") as run):
+            with mock.patch.object(sys, "stdout", io.StringIO()) as output:
+                self.assertEqual(0, verify.main())
+                self.assertIn(image.application_id, output.getvalue())
+            run.assert_called_once_with([
+                sys.executable, str(SCRIPT.with_name("smoke-service-runtime.py")),
+                "--image", image.application_id, "--bin-dir", str(image.sums.parent),
+                "--rstack", "bin/rstack", "--postgres-bin-dir", "pg/bin",
+            ], check=True)
+            run.reset_mock()
+            image.sums.write_text(image.sums.read_text().replace("  casework\n", "  other\n"))
+            with mock.patch.object(sys, "stderr", io.StringIO()) as errors:
+                self.assertEqual(1, verify.main())
+                self.assertIn("casework", errors.getvalue())
+            run.assert_not_called()
+
+    def test_readiness_rejects_unverified_roles_and_missing_inputs(self):
+        options = ("--ready", "--rstack", "bin/rstack", "--postgres-bin-dir", "pg/bin")
+        image = self.standard_layout()
+        for flags in (options, ("--smoke", "--ready"), ("--smoke", "--ready", "--rstack", "rstack")):
+            result = image.verify("--version", "0.63.0", *flags)
+            self.assertIn("--ready requires", result.stderr)
+        for role, version in ((NAME, "0.62.0"), ("registry-service-tools", "0.63.0")):
+            result = self.standard_layout(role, version).verify("--version", version, "--smoke", *options)
+            self.assertIn("--ready requires", result.stderr)
+
     def test_derivation_rejects_a_release_that_predates_the_standard_runtime(self):
         single = import_module("build-single-product-image")
-        image = self.standard_layout(version="0.63.0")
+        image = self.standard_layout(version="0.62.99")
         with self.assertRaisesRegex(ValueError, "predates"):
             single.build(image.root, image.application_id, "booking", image.root / "early", run=False)
 
@@ -234,15 +265,18 @@ class StandardServiceTests(unittest.TestCase):
         for name in (NAME, SERVICE_TOOLS):
             image = self.standard_layout(name)
             image.sums.write_text(image.sums.read_text().replace("  flow-host\n", "  other\n"))
-            result = image.verify("--version", "0.64.0", "--checksums", str(image.sums))
+            result = image.verify("--version", "0.63.0", "--checksums", str(image.sums))
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("flow-host", result.stderr)
 
-    def test_flow_smoke_distinguishes_serving_from_operator_commands(self):
+    def test_native_service_smoke_distinguishes_serving_from_operator_commands(self):
+        from additional_installers import typst_pin
+        import nightly_release
         from release_roster import SERVICE_COMMANDS, SERVICE_TOOLS
 
         verify = import_module("verify-service-runtime-image")
-        for name in (NAME, SERVICE_TOOLS, "flow-host"):
+        generation = "registry-document-generation"
+        for name in (NAME, SERVICE_TOOLS, "flow-host", "discovery", generation):
             image = self.standard_layout(SERVICE_TOOLS if name == SERVICE_TOOLS else NAME)
             commands = SERVICE_COMMANDS.get(name, ())
             observed = []
@@ -255,26 +289,59 @@ class StandardServiceTests(unittest.TestCase):
                 if commands and (not args or args[0] not in commands) and args != ["--version"]:
                     return subprocess.CompletedProcess(argv, 2, "", "Choices: " + ", ".join(commands))
                 if args[-1:] == ["--version"]:
-                    return subprocess.CompletedProcess(argv, 0, f"{args[0] if len(args) > 1 else name} 0.64.0\n", "")
+                    binary = args[0] if len(args) > 1 else name
+                    identity = (nightly_release.expected_binary_version(binary, version)
+                                if "-nightly." in version else version)
+                    suffix = f" (typst {typst_pin()})" if binary == generation else ""
+                    return subprocess.CompletedProcess(argv, 0, f"{binary} {identity}{suffix}\n", "")
+                if args[-3:] == ["serve", "--runtime-config", "/missing.yaml"] and (
+                    name == generation or args[0] == generation
+                ):
+                    return subprocess.CompletedProcess(argv, 20, "", f"{generation}: runtime-invalid: missing")
+                if args[-1:] == ["__worker"]:
+                    return subprocess.CompletedProcess(argv, 11, "", f"{generation} worker: cannot read request")
                 if args[-2:] == ["migrate", "--help"]:
                     return subprocess.CompletedProcess(argv, 0, "Usage: migrate", "")
                 if args == ["flow"]:
                     return subprocess.CompletedProcess(argv, 2, "", "Usage: flow")
                 return subprocess.CompletedProcess(argv, 1, "", "missing file")
 
-            with mock.patch.object(subprocess, "run", docker):
-                verify.smoke(name, image.blobs / image.application_id[7:], "manifest",
-                             image.blobs / image.image_id[7:], [], "0.64.0", commands)
+            for version in ("0.63.0", f"0.64.0-nightly.20261229.{REVISION}"):
+                with mock.patch.object(subprocess, "run", docker):
+                    verify.smoke(name, image.blobs / image.application_id[7:], "manifest",
+                                 image.blobs / image.image_id[7:], [], version, commands)
             if name == SERVICE_TOOLS:
                 for command in ("flow-host", "flow-runtime"):
                     self.assertIn([command, "migrate", "--help"], observed)
-            else:
+            if name in (NAME, "discovery"):
+                prefix = ["discovery"] if name == NAME else []
+                self.assertIn(prefix + ["--runtime-config", "/missing.yaml"], observed)
+            if name in (NAME, generation):
+                prefix = [generation] if name == NAME else []
+                self.assertIn(prefix + ["serve", "--runtime-config", "/missing.yaml"], observed)
+                self.assertIn(prefix + ["__worker"], observed)
+            if name in (NAME, "flow-host"):
                 prefix = ["flow-host"] if name == NAME else []
                 self.assertIn(prefix + ["--installation", "/missing.yaml", "--runtime",
                                         "/missing.yaml", "serve"], observed)
                 if name == NAME:
+                    for service in ("registry-mcp", "confirmation"):
+                        self.assertIn([service, "--runtime-config", "/missing.yaml", "serve"], observed)
+                    for service in ("evidence-oid4vci", "evidence-oid4vp"):
+                        self.assertIn([service, "serve", "--runtime-config", "/missing.yaml"], observed)
                     self.assertIn(["flow"], observed)
                     self.assertIn(["flow-runtime"], observed)
+
+    def test_new_serving_products_derive_their_native_entrypoint(self):
+        single = import_module("build-single-product-image")
+        image = self.standard_layout()
+        for product in ("discovery", "registry-document-generation"):
+            target = image.root / product
+            single.build(image.root, image.application_id, product, target, run=False)
+            context = single.layouts.manifest_context(target)
+            config = json.loads(single.layouts.verified_digest_blob(target, context["config_digest"]).read_text())
+            self.assertEqual(config["config"]["Entrypoint"], [f"/usr/local/bin/{product}"])
+            self.assertEqual(len(context["ordered_layer_digests"]), 3)
 
     def test_single_product_rejects_mutable_and_foreign_references(self):
         for image in (f"ghcr.io/registrystack/{NAME}:latest",
@@ -324,7 +391,7 @@ class ServingImageGuideTests(unittest.TestCase):
         command = next(line for line in guide.splitlines() if line.startswith("| Flow ("))
         self.assertIn("flow-host --posture production --installation", command)
         self.assertIn("--runtime /run/flow/runtime.yaml serve", command)
-        notes = (ROOT / "release/notes/v0.64.0.md").read_text()
+        notes = (ROOT / "release/notes/v0.63.0.md").read_text()
         self.assertIn("rstack install flow", notes)
         self.assertNotIn("Flow stays development-only", notes)
 
@@ -518,7 +585,7 @@ class ServiceRuntimeImageTests(unittest.TestCase):
             "cmd = args[args.index(wanted)+1:]\n"
             "if cmd == ['--version']:\n"
             f"    print('{self.name} {VERSION}')\n"
-            "elif cmd and cmd[0] in ['breg','casework','notifications','evidence']:\n"
+            "elif cmd and cmd[0] in ['breg','casework','messaging','evidence']:\n"
             "    print(cmd[0], file=sys.stderr)\n"
             "    sys.exit(1)\n"
             "elif cmd == ['/missing/service.yaml']:\n"

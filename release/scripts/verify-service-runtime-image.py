@@ -15,6 +15,7 @@ import sys
 import tarfile
 import tempfile
 
+from nightly_release import expected_version_line
 import release_roster
 
 layouts = import_module("compare-release-image-layouts")
@@ -191,7 +192,7 @@ def smoke(name, application, media_type, config, layers, version, commands=()) -
         )
 
     result = run("--version")
-    if result.returncode != 0 or result.stdout != f"{name} {version}\n":
+    if result.returncode != 0 or result.stdout != expected_version_line(name, version) + "\n":
         raise ValueError(f"{name} failed version smoke")
     if commands:
         wrong_role = (("flow",), ("flow-runtime",)) if name == SERVICE_RUNTIME else (("breg",),)
@@ -201,21 +202,28 @@ def smoke(name, application, media_type, config, layers, version, commands=()) -
                 raise ValueError(f"{name} did not report its command list for {args}")
         for command in commands:
             result = run(command, "--version")
-            if result.returncode != 0 or result.stdout != f"{command} {version}\n":
+            if result.returncode != 0 or result.stdout != expected_version_line(command, version) + "\n":
                 raise ValueError(f"{name} failed version smoke for {command}")
     if (name == SERVICE_RUNTIME and commands) or name in release_roster.SERVICE_PRODUCTS:
         for product in commands or [name]:
             args = ["--runtime-config", "/missing.yaml"]
             if product == "flow-host":
                 args = ["--installation", "/missing.yaml", "--runtime", "/missing.yaml", "serve"]
-            elif product == "evidence":
+            elif product in ("evidence", "evidence-oid4vci", "evidence-oid4vp", "registry-document-generation"):
                 args.insert(0, "serve")
-            elif product != "breg":
+            elif product not in ("breg", "discovery"):
                 args.append("serve")
-            if commands:
-                args.insert(0, product)
-            result = run(*args)
-            if result.returncode not in (1, 2) or not result.stderr or "Usage:" in result.stderr:
+            prefix = [product] if commands else []
+            result = run(*prefix, *args)
+            if product == "registry-document-generation":
+                if result.returncode != 20 or "runtime-invalid" not in result.stderr:
+                    raise ValueError(f"{product} failed native missing-config smoke")
+                # The native server re-execs itself as __worker. Without stdin,
+                # the worker must reject the missing frame, not reach the CLI.
+                result = run(*prefix, "__worker")
+                if result.returncode != 11 or "worker: cannot read request" not in result.stderr:
+                    raise ValueError(f"{product} failed native worker smoke")
+            elif result.returncode not in (1, 2) or not result.stderr or "Usage:" in result.stderr:
                 raise ValueError(f"{product} failed native missing-config smoke")
         return image_id
     if name == SERVICE_TOOLS:
@@ -250,6 +258,11 @@ def smoke(name, application, media_type, config, layers, version, commands=()) -
 
 
 def verify(args):
+    if args.ready and not (
+        args.smoke and args.rstack and args.postgres_bin_dir and args.name == SERVICE_RUNTIME
+        and release_roster.standard_service_images(release_roster.parse_version(args.version.split("-")[0]))
+    ):
+        raise ValueError("--ready requires the standard runtime, --smoke, --rstack and --postgres-bin-dir")
     state = f"/var/lib/{args.name}"
     if not re.fullmatch(r"[0-9a-f]{64}", args.binary_sha256):
         raise ValueError("expected one staged executable SHA-256")
@@ -300,7 +313,7 @@ def verify(args):
         raise ValueError("standard service images require Linux amd64")
     verify_files(args.name, layers, {args.name: args.binary_sha256, **commands})
     if args.smoke:
-        smoke(
+        loaded = smoke(
             args.name,
             layouts.digest_blob(args.layout, context["application_manifest_digest"]),
             context["topology"]["application_descriptor"]["media_type"],
@@ -309,6 +322,12 @@ def verify(args):
             args.version,
             commands,
         )
+        if args.ready:
+            subprocess.run([
+                sys.executable, str(Path(__file__).with_name("smoke-service-runtime.py")),
+                "--image", loaded, "--bin-dir", str(args.checksums.parent),
+                "--rstack", str(args.rstack), "--postgres-bin-dir", str(args.postgres_bin_dir),
+            ], check=True)
         if commands and args.name == SERVICE_RUNTIME:
             # Exercise the operator recipe against these exact bytes before promotion.
             single = import_module("build-single-product-image")
@@ -337,6 +356,9 @@ def main():
     parser.add_argument(
         "--smoke", action="store_true", help="load and run the verified local image"
     )
+    parser.add_argument("--ready", action="store_true", help="start, probe and stop the verified runtime")
+    parser.add_argument("--rstack", type=Path, help="staged Linux amd64 rstack for --ready")
+    parser.add_argument("--postgres-bin-dir", type=Path, help="PostgreSQL server tools for --ready")
     try:
         verify(parser.parse_args())
     except (

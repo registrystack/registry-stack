@@ -116,30 +116,30 @@ if "$candidate"; then
     sha=$(jq -er --arg name "$name" '.assets[$name].sha256 | select(test("^[a-f0-9]{64}$"))' "$binding")
     printf '%s  %s\n' "$sha" "$REFERENCE_ARTIFACTS/$name" | sha256sum --check --strict --quiet
   done
-  image_names=(breg registry-session)
-  if [[ "$profile" == casework ]]; then image_names+=(casework); fi
-  for name in "${image_names[@]}"; do
+  # Inputs come from the sealed candidate. Products share bytes, never mounts.
+  for name in registry-session registry-service-runtime registry-service-tools; do
     ref=$(jq -er --arg name "$name" '.images[$name]' "$binding")
-    verified_images[$name]=$(image_id "$name" "$ref") ||
+    id=$(image_id "$name" "$ref") ||
       refuse "The local $name image differs from the candidate digest, platform, or OCI provenance."
     case "$name" in
-      breg) export CANDIDATE_BREG_IMAGE="$ref" ;;
-      registry-session) export CANDIDATE_SESSION_IMAGE="$ref" ;;
-      casework) export CANDIDATE_CASEWORK_IMAGE="$ref" ;;
+      registry-session)
+        export CANDIDATE_SESSION_IMAGE="$ref"
+        verified_images["registry-session"]=$id
+        ;;
+      registry-service-runtime)
+        runtime=$ref
+        runtime_id=$id
+        export CANDIDATE_BREG_IMAGE=$runtime
+        verified_images[breg]=$runtime_id
+        ;;
+      registry-service-tools) export CANDIDATE_TOOLS_IMAGE="$ref" ;;
     esac
   done
-  if [[ "$profile" == casework ]] && jq -e '.images | has("registry-service-tools")' "$binding" >/dev/null; then
+  image_names=(breg registry-session)
+  if [[ "$profile" == casework ]]; then
     standard=true
-    native_casework=$CANDIDATE_CASEWORK_IMAGE
-    native_casework_id=${verified_images[casework]}
-    runtime=$(jq -er '.images["registry-service-runtime"]' "$binding")
-    tools=$(jq -er '.images["registry-service-tools"]' "$binding")
-    runtime_id=$(image_id registry-service-runtime "$runtime") ||
-      refuse 'The serving image differs from the sealed candidate.'
-    image_id registry-service-tools "$tools" >/dev/null ||
-      refuse 'The tools image differs from the sealed candidate.'
-    export CANDIDATE_BREG_IMAGE=$runtime CANDIDATE_CASEWORK_IMAGE=$runtime CANDIDATE_TOOLS_IMAGE=$tools
-    verified_images[breg]=$runtime_id
+    image_names+=(casework)
+    export CANDIDATE_CASEWORK_IMAGE=$runtime
     verified_images[casework]=$runtime_id
   fi
   REFERENCE_SESSION_DIGEST=${CANDIDATE_SESSION_IMAGE##*@}
@@ -969,15 +969,18 @@ jq -ces 'select(length == 1) | .[0] | select(type == "object" and .doors == "pro
   {registrationReplay,codeOnlyRollout,functionTimeouts,hostFailure,journalRecovery}' "$scratch/door-proof.json" >&2 2>/dev/null ||
   refuse 'Expected one successful call pass door proof.'
 if "$standard"; then
-  phase 'return only Casework to its native image from this candidate'
+  phase 'return only Casework to the verified digest of this release'
   before_peers=$(started "${peers[@]}")
-  export CANDIDATE_CASEWORK_IMAGE=$native_casework
+  previous=$("${compose[@]}" ps --status running -q casework)
+  [[ -n "$previous" ]] || refuse 'Missing Casework before rollback.'
+  export CANDIDATE_CASEWORK_IMAGE=$runtime
   "${compose[@]}" up -d --no-deps --force-recreate --no-build --pull never casework
   wait_for_serving || refuse 'Casework did not become ready after rollback.'
   rolled_back=$("${compose[@]}" ps --status running -q casework)
   after_peers=$(started "${peers[@]}")
-  [[ "$(docker inspect --format '{{.Image}}' "$rolled_back")" == "$native_casework_id" &&
-     "$before_peers" == "$after_peers" ]] || refuse 'Expected only Casework to roll back.'
+  [[ -n "$rolled_back" && "$rolled_back" != "$previous" &&
+    "$(docker inspect --format '{{.Image}}' "$rolled_back")" == "$runtime_id" &&
+    "$before_peers" == "$after_peers" ]] || refuse 'Expected only Casework to roll back.'
 fi
 if [[ "$profile" == casework ]]; then
   phase 'follow one call across the Session, BReg and Casework logs'
@@ -998,7 +1001,7 @@ if "$candidate"; then
   jq --argjson standard "$standard" --arg digest "$digest" --arg schema_receipt "$schema_receipt" --arg gateway "$gateway" \
     --arg bundle "$REGISTRY_FUNCTIONS_BUNDLE_SHA256" --slurpfile browser "$scratch/browser-receipt.json" '
     . + (if $standard then {service_images:{tools_applied:true, casework_restarted:true,
-         casework_native_rollback:true, peers_unchanged:true}} else {} end)
+         casework_digest_restored:true, peers_unchanged:true}} else {} end)
       + {package_digest:$digest, schema_test_receipt_sha256:$schema_receipt,
          gateway_sha256:$gateway, preview_bundle_sha256:$bundle, browser:$browser[0]}' \
     "$binding" >"$proof_path"

@@ -226,58 +226,31 @@ workloads and verify their readiness before reopening callers. `upgrade`
 stops Session and the page and function host before BReg and starts them
 after the products are ready, so they can stay on in the target values.
 
-A successor package's plan and apply Jobs run the target BReg image with the
-active release's runtime file. Crossing the move to stable format
-identifiers, the target BReg refuses the active `v1alpha1` runtime, so upgrade
-in two passes. First run `upgrade` with the target image and a `v1` runtime
-that keeps the active package and its digest, after the checks in
-[Move to stable format identifiers](../docs/site/src/content/docs/operate/advanced/upgrade-and-retire.mdx#move-to-stable-format-identifiers).
-That pass activates nothing. Then upgrade to the successor package with the
-steps below.
+A successor package's plan and apply Jobs run `bregctl` from the target
+tools image with the active release's runtime file. Check the runtime
+file with that CLI first. Use the
+[verified image bindings](../release/SERVICE-RUNTIME.md#use-a-numbered-release)
+from one authenticated manifest for `runtime_image` and `tools_image`.
+Keep the earlier release's instructions for individual images.
 
-An upgrade from v0.62.0 or earlier to v0.63.0 or later needs one more input.
-The target BReg requires `listener.tlsTermination`, and the active runtime file
-lacks it. The v0.62.0 Pods refuse that member, so do not change their ConfigMap.
-Run the commands of step 1 up to the last `mv`. Before `prepare_local.py`, run
-this block in the same shell. It adds the members to the successor's runtime
-file, writes the active runtime file with the same members to a ConfigMap of its
-own, and names that ConfigMap for the plan and apply Jobs:
-
-```bash
-sed -i '/^listener:$/a\  tlsTermination: operator-controlled-upstream\n  networkExposure: container-private' "$NEW/runtime.yaml"
-sed "s/$NEW_DIGEST/$OLD_DIGEST/" "$NEW/runtime.yaml" > "$NEW/active-runtime.yaml"
-kubectl create configmap directory-runtime-v1-target --from-file=runtime.yaml="$NEW/active-runtime.yaml" \
-  --dry-run=client -o json | jq '.immutable = true' |
-  KUBECONFIG=/etc/rancher/k3s/k3s.yaml kubectl --context default --namespace directory create -f -
-jq '.breg.operation.activeRuntimeConfig = {configMapName: "directory-runtime-v1-target"}' \
-  "$NEW/values.json" > "$NEW/values.json.new"
-mv "$NEW/values.json.new" "$NEW/values.json"
-```
-
-Keep `breg.operation.activeRuntimeConfig` in the values after the upgrade. `install`,
-which starts the registry again after a backup, refuses values that differ from
-the recorded ones. In step 1 of the next upgrade, remove it from the
-successor's `values.json` with `jq 'del(.breg.operation.activeRuntimeConfig)'`.
-After that upgrade, delete the ConfigMap.
-
-1. Retain the previous chart, exact image digests, package claim, config and Secrets. Stage the successor package in a new read-only claim, with versioned runtime inputs that name the successor digest. On the reference single server, copy the private input directory to `/srv/registry-directory/successor` and replace its package. Set the successor digest in `runtime.yaml` and `values.json`, and the target release's BReg image digest in `values.json`. Give the runtime ConfigMap and package claim new versioned names. Then run `prepare_local.py` with the copy. Run the block as root. `NEW_BUILD` holds the successor package, with its `package-digest` and [`policy-roles.json`](README.md#prepare-and-start-breg) files, after you check it with `sha256sum -c`. `TARGET_MANIFEST` is the target release's `registry-stack-<tag>-release-manifest.json` release asset, verified as [`release/VERIFY.md`](../release/VERIFY.md) describes. Its `breg` image entry gives the digest.
+1. Retain the previous chart, exact image digests, package claim, config and Secrets. Stage the successor package in a new read-only claim, with versioned runtime inputs that name the successor digest. On the reference single server, copy the private input directory to `/srv/registry-directory/successor` and replace its package. Set the successor digest in `runtime.yaml` and `values.json`, and the target release's runtime and tools pins in `values.json`. Give the runtime ConfigMap and package claim new versioned names. Then run `prepare_local.py` with the copy. Run the block as root. `NEW_BUILD` holds the successor package, with its `package-digest` and [`policy-roles.json`](README.md#prepare-and-start-breg) files, after you check it with `sha256sum -c`.
 
    ```bash
    IN=/srv/registry-directory/inputs
    NEW=/srv/registry-directory/successor
    NEW_BUILD=/srv/registry-directory/build-2
-   TARGET_MANIFEST=/srv/registry-directory/registry-stack-v0.53.0-release-manifest.json
    umask 077
    install -d -m 0700 "$NEW"
    cp -a "$IN/." "$NEW/"
    OLD_DIGEST=$(cat "$IN/package-digest")
    NEW_DIGEST=$(cat "$NEW_BUILD/package-digest")
-   NEW_BREG_IMAGE=$(jq -er '[.images[], .distribution_components[]?.images[]]
-     | map(select(.name == "breg"))[0].digest | select(test("^sha256:[0-9a-f]{64}$"))' "$TARGET_MANIFEST")
    rm -r "$NEW/package" "$NEW/package-digest"
    cp -a "$NEW_BUILD/package" "$NEW_BUILD/package-digest" "$NEW_BUILD/policy-roles.json" "$NEW/"
    sed -i "s/$OLD_DIGEST/$NEW_DIGEST/" "$NEW/runtime.yaml" "$NEW/values.json"
-   jq --arg image "$NEW_BREG_IMAGE" '.breg.image.digest = $image
+   jq --arg runtime "$runtime_image" --arg tools "$tools_image" '
+     def pin: split("@") | {repository: .[0], digest: .[1]};
+     .serviceRuntime += ($runtime | pin)
+     | .serviceTools = ($tools | pin)
      | .breg.runtimeConfig.configMapName = "directory-runtime-v2" | .breg.package.existingClaim = "directory-package-v2"' \
      "$NEW/values.json" > "$NEW/values.json.new"
    mv "$NEW/values.json.new" "$NEW/values.json"
@@ -485,7 +458,7 @@ serves. The first start is always this command, never `install` or `upgrade`.
 The chart has no operation Job for some commands in these steps, for example
 `bregctl history erase` and `notificationsctl messages park-restored`. Run each one
 as a one-time Job. The function below renders the chart's `status` Job from your
-values and replaces its command. The Job therefore has the product's image,
+values and replaces the status arguments. The Job keeps the tools image,
 runtime file, Secrets, audit volume and network policy, and the label that
 [PostgreSQL admits](README.md#enable-other-components). For BReg it also mounts
 the Secret `directory-one-time`, if you created it, for a file that a command
@@ -603,8 +576,8 @@ has them.
      Preview it with
      `one_time_job breg purge-001 external-projection purge --projection '<id>'`,
      then run it with a new name and `--apply`.
-   - **Notifications.** Mark the waiting messages. The Notifications image in your values
-     must be v0.63.0 or later for this command:
+   - **Notifications.** Mark the waiting messages. The tools image in your values
+     must include `notificationsctl` from v0.63.0 or later for this command:
 
      `one_time_job notifications park-001 messages park-restored --accepted-before "$(date -u +%Y-%m-%dT%H:%M:%SZ)"`
 

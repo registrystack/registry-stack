@@ -80,9 +80,7 @@ bregctl --version
 ```
 
 The installer checks `SHA256SUMS`. Confirm that both versions match your chosen release.
-Each release also publishes `ghcr.io/registrystack/breg:<tag>` (`linux/amd64`): pin the digest
-from `registry-stack-<tag>-release-manifest.json` (see
-[Serve the container image](#serve-the-container-image)). Use one release version across test,
+For Linux amd64, [verify and pin both image digests](#serve-the-container-image). Use one release version across test,
 package, activation, and serving.
 
 {/* Evidence: crates/registry-breg/install.sh; release/docker/Dockerfile.breg;
@@ -665,12 +663,10 @@ active registry or changing timer state.
 
 ## Serve the container image
 
-These commands use the native BReg image.
-Keep it for `bregctl` even if you [choose a different serving image](../#choose-a-serving-image).
-
-`ghcr.io/registrystack/breg:<tag>` runs `breg --runtime-config /etc/breg/runtime.yaml` as UID
-65532 on port 8080, includes matching `/usr/local/bin/bregctl`, and carries no shell or health
-check. Write a container `runtime.yaml` updating `listener.bind` (`0.0.0.0:8080`) with
+[Verify both images](../#choose-a-serving-image) for v0.63.0.
+Set `BREG_IMAGE` to the digest reference for `registry-service-runtime` and `TOOLS_IMAGE` to the one for `registry-service-tools`.
+The server runs as UID 65532 on port 8080.
+Write a container `runtime.yaml` updating `listener.bind` (`0.0.0.0:8080`) with
 `tlsTermination: operator-controlled-upstream` and `networkExposure: container-private`,
 `secretProviders.file.root` (`/etc/breg/secrets`), `package.root` (`/var/lib/breg/package`), and
 database hostnames.
@@ -697,28 +693,27 @@ docker run --restart on-failure \
   -v /var/lib/breg/build-1/package:/var/lib/breg/package:ro \
   -v /srv/registry/container/secrets:/etc/breg/secrets:ro \
   -v /var/log/breg:/var/log/breg:rw \
-  "$BREG_IMAGE"
+  "$BREG_IMAGE" breg --runtime-config /etc/breg/runtime.yaml
 ```
 
-Run `bregctl verify` and `bregctl doctor` from the image before relying on `/ready`.
+Run `bregctl verify` and `bregctl doctor` from the tools image before relying on `/ready`.
 
-{/* Evidence: release/docker/Dockerfile.breg; crates/registry-breg/src/runtime_config.rs;
+{/* Evidence: release/docker/Dockerfile.registry-service-runtime-standard; release/scripts/release_roster.py SERVICE_COMMANDS; crates/registry-breg/src/runtime_config.rs;
     crates/registry-platform-config/src/secrets.rs; crates/registry-platform-config/src/loader.rs;
     crates/registry-platform-audit/src/writer.rs. */}
 
 ### Activate from the image
 
-Run `plan`, `apply`, and `status` from the same image by overriding the entrypoint and mounting a
+Run `plan`, `apply`, and `status` from the tools image. Mount a
 separate migration-secrets directory (never mount migration secrets into the serving container):
 
 ```sh
 docker run --rm \
-  --entrypoint /usr/local/bin/bregctl \
   -v /srv/registry/container/runtime.yaml:/etc/breg/runtime.yaml:ro \
   -v /var/lib/breg/build-1/package:/var/lib/breg/package:ro \
   -v /srv/registry/container/migration-secrets:/etc/breg/secrets:ro \
   -v /var/log/breg:/var/log/breg:rw \
-  "$BREG_IMAGE" \
+  "$TOOLS_IMAGE" bregctl \
   plan --runtime-config /etc/breg/runtime.yaml --package /var/lib/breg/package
 ```
 

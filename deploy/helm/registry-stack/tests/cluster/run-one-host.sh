@@ -20,7 +20,7 @@ phase() {
   printf 'Chart cluster phase: %s\n' "$1" >&2
 }
 
-artifacts=${1:?Pass the absolute directory holding rstack, registry-session, breg, bregctl, casework and caseworkctl}
+artifacts=${1:?Pass the absolute directory holding service-entrypoint, rstack, registry-session, breg, bregctl, casework and caseworkctl}
 playwright=${2:?Pass the absolute Playwright module path}
 yaml=${3:?Pass the absolute YAML module path}
 receipt=${4:?Pass a new absolute path for the receipt}
@@ -32,7 +32,7 @@ receipt=${4:?Pass a new absolute path for the receipt}
 for tool in docker kubectl jq yq openssl curl sha256sum diff; do
   command -v "$tool" >/dev/null || refuse "Install $tool."
 done
-for bin in rstack registry-session breg bregctl casework caseworkctl; do
+for bin in service-entrypoint rstack registry-session breg bregctl casework caseworkctl; do
   [[ -x "$artifacts/$bin" ]] || refuse "Missing executable $bin."
 done
 sudo -n true || refuse 'Run with passwordless sudo for disposable input ownership.'
@@ -140,11 +140,13 @@ chmod 0755 "$k3d"
 phase 'start the image builds'
 # The images need only the executables and the recipe, so they build beside the
 # issuer and database set-up. The image phase waits for them.
-# The first name is the entrypoint. Any others sit beside it in /usr/local/bin,
-# as bregctl does in the released BReg image for the chart's operation Jobs.
-native_image() {
-  local name=$1 context="$scratch/image-$1" binary
+# Use the release selector with only the CI binaries this preview runs.
+# The cluster receipt identifies these reduced Ubuntu builds separately.
+ci_image() {
+  local name=$1 context="$scratch/image-$1" entrypoint=$2 binary
+  shift 2
   install -d "$context"
+  install -m 0755 "$artifacts/$entrypoint" "$context/$name"
   for binary in "$@"; do
     install -m 0755 "$artifacts/$binary" "$context/$binary"
   done
@@ -154,11 +156,11 @@ COPY . /usr/local/bin/
 ENTRYPOINT ["/usr/local/bin/$name"]
 EOF
 }
-built_images+=("one-host-"{breg,registry-session,casework,host}"-$suffix")
+built_images+=("one-host-"{registry-service-runtime,registry-service-tools,registry-session,host}"-$suffix")
 (
-  native_image breg bregctl
-  native_image registry-session
-  native_image casework caseworkctl
+  ci_image registry-service-runtime service-entrypoint breg casework
+  ci_image registry-service-tools service-entrypoint bregctl caseworkctl
+  ci_image registry-session registry-session
   docker build --quiet --build-arg FUNCTIONS_HOST_VERSION=0.57.0 \
     --tag "one-host-host-$suffix" "$recipe" >/dev/null
   docker pull --quiet "$k3s_image"
@@ -406,11 +408,13 @@ docker run --rm --network none --read-only --cap-drop ALL \
 host_digest=$(docker run --rm --network none --user "$REFERENCE_UID:$REFERENCE_GID" --mount "type=bind,source=$REGISTRY_FUNCTIONS_BUNDLE,target=/run/bundle,readonly" \
   "one-host-host-$suffix" --digest /run/bundle)
 [[ "$host_digest" == "$REGISTRY_FUNCTIONS_BUNDLE_SHA256" ]] || refuse 'The host bundle digest differs from the preview export.'
-breg_digest=$(push breg "one-host-breg-$suffix")
-casework_image_digest=$(push casework "one-host-casework-$suffix")
+runtime_digest=$(push registry-service-runtime "one-host-registry-service-runtime-$suffix")
+tools_digest=$(push registry-service-tools "one-host-registry-service-tools-$suffix")
+runtime_image="k3d-$registry:$registry_port/one-host/registry-service-runtime@$runtime_digest"
+tools_image="k3d-$registry:$registry_port/one-host/registry-service-tools@$tools_digest"
 session_digest=$(push session "one-host-registry-session-$suffix")
 host_image_digest=$(push host "one-host-host-$suffix")
-built_images+=("127.0.0.1:$registry_port/one-host/"{breg,session,casework,host}:ci)
+built_images+=("127.0.0.1:$registry_port/one-host/"{registry-service-runtime,registry-service-tools,session,host}:ci)
 
 phase 'create the cluster on the issuer and database networks'
 "$k3d" cluster create "$cluster" --image "$k3s_image" --network "${project}_ingress" --no-lb \
@@ -448,8 +452,8 @@ jq -n \
   --arg busybox "$busybox_repository" --arg busybox_digest "$busybox_digest" \
   --arg envoy "$envoy_repository" --arg envoy_digest "$envoy_digest" \
   --arg registry "k3d-$registry:$registry_port/one-host" \
-  --arg breg_digest "$breg_digest" --arg session_digest "$session_digest" --arg host_digest "$host_image_digest" \
-  --arg casework_image_digest "$casework_image_digest" --arg casework_digest "$casework_digest" \
+  --arg session_digest "$session_digest" --arg host_digest "$host_image_digest" \
+  --arg casework_digest "$casework_digest" \
   --arg package_digest "$package_digest" \
   --arg edge "$edge_ip" --arg postgres "$postgres_ip" --arg release "$release" '
   def issuer: {ip: $edge, hostnames: ["identity.reference.test"]};
@@ -463,7 +467,6 @@ jq -n \
     envoy: {image: {repository: $envoy, digest: $envoy_digest}},
     breg: {
       enabled: true, serve: true,
-      image: {repository: ($registry + "/breg"), digest: $breg_digest},
       runtimeConfig: {configMapName: "breg-runtime"},
       runtimeSecrets: {secretName: "breg-runtime-inputs"},
       migrationSecrets: {secretName: "breg-migration-inputs"},
@@ -476,7 +479,6 @@ jq -n \
     },
     casework: {
       enabled: true, serve: true,
-      image: {repository: ($registry + "/casework"), digest: $casework_image_digest},
       runtimeConfig: {configMapName: "casework-runtime"},
       runtimeSecrets: {secretName: "casework-runtime-inputs"},
       migrationSecrets: {secretName: "casework-migration-inputs"},
@@ -526,6 +528,7 @@ jq -n \
 generate_helm_bundle() {
   python3 -B "$repo/deploy/helm_service_bundle.py" \
     --service "$preview/service.yaml" --values "$bundle_values" \
+    --service-runtime-image "$runtime_image" --service-tools-image "$tools_image" \
     --session-runtime "$REFERENCE_CONFIG/session.yaml" --identity-receipt "$generated/identity-receipt.json" \
     --preview-bundle "$REGISTRY_FUNCTIONS_BUNDLE" --preview-report "$scratch/export.json" \
     --namespace "$namespace" --release "$release" --database-id "$1" \
@@ -730,9 +733,23 @@ provision_journal() {
 }
 provision_journal provision-001 created "$helm_bundle/values.json"
 
+phase 'check the active Casework package with the shared tools image'
+"$helm" template operation "$helm_bundle/chart" --namespace "$namespace" --values "$helm_bundle/values.json" \
+  --set breg.serve=false,casework.serve=false,session.serve=false,application.serve=false \
+  --set casework.operation.enabled=true,casework.operation.kind=plan,casework.operation.name=check \
+  --show-only templates/casework-operation-job.yaml |
+  kubectl -n "$namespace" apply -f -
+kubectl -n "$namespace" wait --for=condition=complete --timeout=180s job/operation-registry-stack-casework-check
+
 phase 'install with the operator'
 operator=("${operator_cli[@]}" --bundle "$helm_bundle" --bundle-manifest-sha256 "$helm_bundle_sha256")
 "${operator[@]}" install --operator-reference chart-cluster-run
+
+phase 'verify the selected commands on the installed Deployments and completed Jobs'
+kubectl -n "$namespace" get deployments,jobs -o json |
+  jq -e --arg runtime "$runtime_image" --arg tools "$tools_image" --arg package "$package_digest" \
+    -f "$here/check-service-jobs.jq" >/dev/null ||
+  refuse 'The CI workloads did not run the expected shared image digests and command arguments.'
 
 phase 'status, stop and reopen with the operator'
 "${operator[@]}" status
@@ -1033,8 +1050,10 @@ check_serving_logs
 phase 'write the receipt'
 gateway_sha256=$(sha256sum "$scratch/generated-envoy.json" | cut -d' ' -f1)
 jq --arg bundle "$REGISTRY_FUNCTIONS_BUNDLE_SHA256" --arg package "$package_digest" --arg gateway "$gateway_sha256" \
+  --arg runtime "$runtime_digest" --arg tools "$tools_digest" \
   --arg k3s "$k3s_image" --arg helm "$helm_bundle_sha256" '{
     cluster: {k3s: $k3s},
+    reducedCiImages: {runtime: $runtime, tools: $tools, completedJobsVerified: true},
     helmBundleManifestSha256: $helm,
     sessionRuntimeFromCompose: true,
     databaseIdentityGuardProven: true,

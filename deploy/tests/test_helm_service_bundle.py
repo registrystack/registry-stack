@@ -21,6 +21,8 @@ SERVICE = "register-business"
 PACKAGE = "sha256:" + "a" * 64
 RUNTIME = "registry.example:5000/registry-service-runtime@sha256:" + "b" * 64
 
+TOOLS = "registry.example:5000/registry-service-tools@sha256:" + "d" * 64
+
 FAKE_TOOL = textwrap.dedent("""\
     #!/usr/bin/env python3
     import json, os, pathlib, sys
@@ -155,7 +157,7 @@ class HelmServiceBundleTest(unittest.TestCase):
             "functionAccess": {SERVICE: {"asCaller": ["businesses"], "secrets": [], "connections": []}},
         }), encoding="utf-8")
 
-    def generate(self, *, refuse=None, image=None):
+    def generate(self, *, refuse=None, image=None, tools=TOOLS):
         self.values_file.write_text(json.dumps(self.values), encoding="utf-8")
         env = {**os.environ, "HELM_BUNDLE_TEST_LOG": str(self.log),
                "HELM_BUNDLE_TEST_PLAN": str(self.plan), "FAKE_SESSION_LOG": str(self.scratch / "session-log")}
@@ -172,12 +174,14 @@ class HelmServiceBundleTest(unittest.TestCase):
             "--session-bin", str(self.scratch / "registry-session"), "--helm-bin", str(self.scratch / "helm"),
             "--yq-bin", str(self.scratch / "yq"),
             *(["--service-runtime-image", image] if image is not None else []),
+            *(["--service-tools-image", tools] if image is not None and tools is not None else []),
         ], env=env, capture_output=True, text=True, check=False)
 
     def test_service_runtime_pins_the_compiled_inventory_and_bundle(self):
         result = self.generate(image=RUNTIME)
         self.assertEqual(result.returncode, 0, result.stderr)
         values = json.loads((self.output / "values.json").read_text())
+        self.assertEqual(values["serviceTools"], {"repository": TOOLS.split("@")[0], "digest": TOOLS.split("@")[1]})
         self.assertEqual(values["serviceRuntime"], {
             "products": ["breg", "casework"], "declarationDigest": self.declaration_digest,
             "repository": RUNTIME.split("@")[0], "digest": RUNTIME.split("@")[1],
@@ -192,6 +196,11 @@ class HelmServiceBundleTest(unittest.TestCase):
                       RUNTIME.split("@")[0] + "@sha256:" + "0" * 64, "https://" + RUNTIME):
             with self.subTest(image=image):
                 self.assert_rejected("digest-pinned", image=image)
+        self.assert_rejected("--service-tools-image", image=RUNTIME, tools=None)
+        self.assert_rejected("digest-pinned", image=RUNTIME, tools="repo/tools:latest")
+        self.values["serviceTools"] = {"repository": "override"}
+        self.assert_rejected("Remove serviceTools", image=RUNTIME)
+        del self.values["serviceTools"]
         self.values["serviceRuntime"] = {"products": ["breg"]}
         self.assert_rejected("Remove serviceRuntime")
         self.assert_rejected("Remove serviceRuntime", image=RUNTIME)
@@ -319,7 +328,7 @@ class HelmServiceBundleTest(unittest.TestCase):
             return subprocess.run([
                 sys.executable, "-B", str(DEPLOY / "helm_runtime_values.py"),
                 "--service", str(self.service),
-                *(["--service-runtime-image", image] if image is not None else []),
+                *(["--service-runtime-image", image, "--service-tools-image", TOOLS] if image is not None else []),
                 "--rstack-bin", str(self.scratch / "rstack"),
             ], env={**os.environ, "HELM_BUNDLE_TEST_LOG": str(self.log), "HELM_BUNDLE_TEST_PLAN": str(self.plan)},
                capture_output=True, text=True, check=False)
@@ -342,7 +351,8 @@ class HelmServiceBundleTest(unittest.TestCase):
             else:
                 self.assertEqual(result.returncode, 0, result.stderr)
                 values = json.loads(result.stdout)
-                self.assertEqual(sorted(values), sorted([*products, "serviceRuntime"]))
+                self.assertEqual(sorted(values), sorted([*products, "serviceRuntime", "serviceTools"]))
+                self.assertEqual(values.pop("serviceTools"), {"repository": TOOLS.split("@")[0], "digest": TOOLS.split("@")[1]})
                 self.assertEqual(values["serviceRuntime"]["products"], sorted(products))
                 for name in products:
                     self.assertEqual(values[name], {"enabled": True})

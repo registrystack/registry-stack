@@ -51,12 +51,17 @@ test('managed installations can verify the handoff without a separate flow execu
   assert.ok(handoff.includes('rstack flow verify "$D/package" --digest "$APPROVED"'));
 });
 
-test('operators can find the planned Flow component and shared image from both entry points', async () => {
+test('operators can find the v0.63 Flow preview and both hosts', async () => {
   const launcher = await readFile(new URL('../../../crates/registry-rstack/README.md', import.meta.url), 'utf8');
   const overview = await readFile(new URL('../operate/index.mdx', page), 'utf8');
   assert.ok(launcher.includes('rstack install flow'));
   assert.ok(overview.includes('./flow/#deploy-a-reviewed-package'));
-  for (const guide of [launcher, overview]) assert.ok(guide.includes('v0.64.0'));
+  for (const guide of [launcher, overview, await readFile(page, 'utf8')]) {
+    assert.match(guide, /v0\.63\.0/);
+    assert.match(guide, /preview/i);
+    assert.match(guide, /flow-host/);
+    assert.match(guide, /flow-runtime/);
+  }
 });
 
 test('operators can take a checked package to a separate host without reusing the demo ledger', async () => {

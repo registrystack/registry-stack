@@ -25,7 +25,9 @@ release candidates that ship `registry-session` run against in the
 
 Use the Registry Stack chart on Ubuntu 24.04 or 26.04 amd64 with K3s. On an existing Kubernetes cluster, give it the same inputs. The chart runs Base Registry Engine (BReg), Casework, Evidence, a prebuilt App Kit host, and Registry Session with its gateway in front of one service project's page and function host. Each component is opt-in. Use the same Stack release for the products, tools and clients in one installation.
 
-The chart's `appVersion` gives the reference product image and tool versions. Read it with `helm show chart deploy/helm/registry-stack | yq -r '.appVersion'` from the repository root. Authenticate that release's manifest using the [release verification procedure](../release/VERIFY.md), then use the product image digests it lists. The local BReg values include the reference release's BReg digest. Use this checkout for the chart, preparation scripts, and reference host image build. Full deployment with a release's published images and tools on the chart is not tested in CI. See [Tested scope](helm/registry-stack/README.md#tested-scope). For a source build, use the tools and product images from the same commit, push each image to a registry your cluster can pull from, and set its repository and digest in the values. Record the chart revision and the image digests with the installation.
+Use v0.63.0 for fresh installations only. Keep earlier installations on their matching chart and recovery procedures.
+
+The chart's `appVersion` gives the reference product image and tool versions. Read it with `helm show chart deploy/helm/registry-stack | yq -r '.appVersion'` from the repository root. Authenticate that release's manifest using the [release verification procedure](../release/VERIFY.md), then use the product image digests it lists. The local BReg values include the reference release's BReg digest. For v0.63.0 and later, replace it with [the two verified service image pins](helm/registry-stack/README.md#images-and-workload-security). Use this checkout for the chart, preparation scripts, and reference host image build. Full deployment with a release's published images and tools on the chart is not tested in CI. See [Tested scope](helm/registry-stack/README.md#tested-scope). For a source build, use the tools and product images from the same commit, push each image to a registry your cluster can pull from, and set its repository and digest in the values. Record the chart revision and the image digests with the installation.
 
 The deployment commands use Python 3.11 or newer. Both Ubuntu releases provide a suitable Python version. The chart and scripts are tested with Helm 4 only. The install section installs a pinned Helm 4 binary.
 
@@ -39,18 +41,19 @@ The single-server preparation stores retained application volumes below `/var/li
 
 | Component | Deployment input |
 | --- | --- |
-| BReg | Published Stack OCI image, sealed BReg package, runtime config and audit claim |
-| Casework | Same-release image, sealed package, separate PostgreSQL database and audited producer and reviewer identities |
-| Evidence | Same-release image, sealed bundle, retained authority and audit, and an institution-operated Vault Transit signer reached through the chart's Transit proxy. Evidence in this chart cannot serve without it. |
+| BReg | Shared runtime and tools images, sealed BReg package, runtime config and audit claim |
+| Casework | Same shared images, sealed package, separate PostgreSQL database and audited producer and reviewer identities |
+| Evidence | Same shared images, sealed bundle, retained authority and audit, and an institution-operated Vault Transit signer reached through the chart's Transit proxy. Evidence in this chart cannot serve without it. |
+| Evidence OpenID4VP verifier | Shared runtime image, separate credentials, audit volume and network policy |
 | App Kit | Partner-built OCI image with matching Stack client, host config, PostgreSQL state and its OIDC client |
 | Session and gateway | Session image from the same commit or release, a pinned Envoy image, and a runtime file and gateway generated from the [Compose reference host](examples/business-registration/README.md) source with `one_host_config.py` |
 | Page and function host | Partner-built OCI image of the reference host and a frozen preview bundle claim |
-| Notifications | A same-release image, a sealed package, a PostgreSQL database, machine clients and the institution's mail relay |
-| Document Store | Same-release image (v0.57.0 and later), sealed package, its own PostgreSQL database and machine clients, the institution's content verifier, and optional S3-compatible storage |
+| Notifications | Same shared images, a sealed package, a PostgreSQL database, machine clients and the institution's mail relay |
+| Document Store | Same shared images, sealed package, its own PostgreSQL database and machine clients, the institution's content verifier, and optional S3-compatible storage |
 | Optional object storage | Operator-owned S3-compatible service. See the [SeaweedFS profile](examples/seaweedfs/README.md). |
 | Extension endpoints | Partner-built OCI images. Bind their names and paths in the chart's `extensions` values and deploy them as a [separate release of the same chart](examples/intake-status/README.md). |
 
-Booking, Discovery, Document Generation and Evidence OID4VCI images have their own release contracts. They have no modules in this chart. Check the selected release manifest for Adapter binaries or images and any other additional services.
+Booking, Discovery, Document Generation and Flow also use the shared images from v0.63.0. The experimental `registry-mcp` and `confirmation` services and the Evidence OID4VCI service use the shared runtime image. Run each in a separate container with its own secrets and network rules. None of these services has a module in this chart. Check the selected release manifest for Adapter binaries or images and any other additional services.
 
 ## Install one Ubuntu server
 
@@ -194,7 +197,7 @@ rm breg-inputs.tar
 sudo sh -c 'cd /srv/registry-directory/inputs/package && sha256sum -c --quiet SHA256SUMS'
 ```
 
-Copy [the example values](examples/local-breg/values.json) into that directory as `values.json`. Set the hostname, package digest, versioned input names and namespace selectors for your installation. For the BReg image, use the matching release's digest, or set `repository` and `digest` to the registry you pushed your build to and its digest. `prepare_local.py` uses this layout.
+Copy [the example values](examples/local-breg/values.json) into that directory as `values.json`. Set the hostname, package digest, versioned input names and namespace selectors for your installation. From v0.63.0, remove `breg.image` from the example and supply `serviceRuntime` and `serviceTools` with the verified `repository` and `digest` of each image. For earlier individual images, pin `breg.image` to the matching release or your own verified build. `prepare_local.py` uses this layout.
 
 | Path inside the private input directory | Contents |
 | --- | --- |
@@ -757,6 +760,7 @@ generating the Helm bundle.
 
 ```bash
 python3 -B deploy/helm_service_bundle.py \
+  --service-runtime-image "$runtime_image" --service-tools-image "$tools_image" \
   --service "$PREVIEW/service.yaml" \
   --values ./deployment-values.json \
   --session-runtime ./session.yaml \
@@ -766,11 +770,11 @@ python3 -B deploy/helm_service_bundle.py \
   --output ./helm-bundle
 ```
 
-The default uses each product's own image. To evaluate the
-[common serving image](helm/registry-stack/README.md#one-serving-image-with-separate-processes),
-add `--service-runtime-image "$runtime_image"` to this command. Use a verified
-repository and digest from the same [authenticated release](../release/VERIFY.md#verify-release-identity-and-image-bindings)
-or your approved source build. Leave `serviceRuntime` out
+From v0.63.0, set `runtime_image` and `tools_image` to the verified
+`repository@sha256:…` references from the same
+[authenticated release](../release/VERIFY.md#verify-release-identity-and-image-bindings)
+or approved source build. Omit both options only for earlier releases or
+local builds with individual images. Leave `serviceRuntime` and `serviceTools` out
 of the settings. The compiler selects the products from `service.yaml`.
 With either image choice, the bundle generator compares exported Function
 grants and effective limits with the service plan and access report. The

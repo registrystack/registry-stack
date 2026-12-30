@@ -71,7 +71,7 @@ output.chmod(0o755)
         return result, output
 
     def test_every_binary_is_built_separately_and_smoked(self):
-        for version in ("0.44.0", "0.46.0", "0.63.0"):
+        for version in ("0.44.0", "0.46.0", "0.62.0"):
             with self.subTest(version=version), tempfile.TemporaryDirectory() as temporary:
                 root = Path(temporary)
                 builds = release_roster.additional_platform_builds(
@@ -98,11 +98,11 @@ output.chmod(0o755)
     def test_flow_arm_builds_use_their_own_locked_workspace(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
-            result, output = self.run_builder(root, "0.64.0")
+            result, output = self.run_builder(root, "0.63.0")
             self.assertEqual(0, result.returncode, result.stderr)
             calls = [json.loads(line) for line in (root / "calls.jsonl").read_text().splitlines()]
             for binary in ("flow", "flow-host", "flow-runtime"):
-                self.assertTrue((output / f"{binary}-v0.64.0-linux-arm64").is_file())
+                self.assertTrue((output / f"{binary}-v0.63.0-linux-arm64").is_file())
                 call, = [args for args in calls if args[args.index("--bin") + 1] == binary]
                 self.assertIn("--locked", call)
                 if binary == "flow":

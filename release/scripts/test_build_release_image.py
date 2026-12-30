@@ -269,10 +269,15 @@ class BuildReleaseImageTest(unittest.TestCase):
         self.assertNotEqual(0, self.run_script(name, **overrides, RELEASE_IMAGE_PLATFORM="linux/arm64").returncode)
         tool = binary.with_name("registry-service-tools")
         shutil.copy2(binary, tool)
-        for version in ("0.63.99", "0.63.0-nightly.20261229." + "a" * 40):
+        for version in ("0.62.99", "0.62.0-nightly.20261229." + "a" * 40):
             early = self.run_script(tool.name, version=version, **overrides)
             self.assertEqual(2, early.returncode)
             self.assertIn("predates the standard roster", early.stderr)
+        for version in ("0.63.0", "0.63.0-nightly.20261229." + "a" * 40):
+            for image, recipe in ((name, name + "-standard"), (tool.name, tool.name)):
+                selected = self.run_script(image, version=version, **overrides)
+                self.assertEqual(0, selected.returncode, selected.stderr)
+                self.assertIn(f"--file {ROOT}/release/docker/Dockerfile.{recipe} ", self.build_calls()[-1])
         result = self.run_script(tool.name, **overrides)
         self.assertEqual(0, result.returncode, result.stderr)
         self.assertEqual(self.expected_build_call(tool.name, "linux/amd64"), self.build_calls()[-1])

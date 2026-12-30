@@ -30,8 +30,9 @@ using a second shell at the checkout root.
 ## Install the binaries
 
 Releases from v0.44.0 publish `discovery` and `discoveryctl` for Linux amd64, Linux arm64, and
-macOS arm64, plus `ghcr.io/registrystack/discovery:<tag>` (`linux/amd64`, nonroot, reads
-`/etc/registry-discovery/runtime.yaml` read-only and writes nothing, deploy by manifest digest).
+macOS arm64.
+From v0.63.0, pass `discovery --runtime-config /etc/registry-discovery/runtime.yaml` to the [shared Linux amd64 runtime image](../../operate/#choose-a-serving-image).
+Mount the runtime file read-only. Use `discoveryctl` with the matching tools image.
 Verify your chosen [numbered release](https://github.com/registrystack/registry-stack/releases/latest)
 tag via [Verify a release](https://github.com/registrystack/registry-stack/blob/main/release/VERIFY.md)
 and install into `~/.local/bin` (`DISCOVERY_INSTALL_DIR` overrides):

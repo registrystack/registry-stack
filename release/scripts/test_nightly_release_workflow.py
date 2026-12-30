@@ -219,6 +219,8 @@ class NightlyWorkflowTest(unittest.TestCase):
         job = self.jobs["arm64-images"]
         self.assertEqual("ubuntu-24.04-arm", job["runs-on"])
         self.assertIn("inputs.arm64_images", job["if"])
+        self.assertIn("needs.select.outputs.arm64_images == 'true'", job["if"])
+        self.assertEqual(self.jobs["select"]["outputs"]["arm64_images"], "${{ steps.plan.outputs.arm64_images }}")
         self.assertIn("needs.select.outputs.skip != 'true'", job["if"])
         self.assertEqual({"select", "arm64"}, set(job["needs"]))
         self.assertNotIn("permissions", job)

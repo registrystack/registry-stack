@@ -25,6 +25,9 @@ scope is undecided. Its current formats, HTTP API and clients are experimental.
 Check the [API stability promise](../docs/site/src/content/docs/reference/api-stability.mdx)
 and use the release roster for each Beta. Keep Discovery on the Stack train
 through 1.0. The independent-unit machinery below is for a later pilot.
+No image rule has been agreed for a separate Discovery release. A Stack
+build that reuses an older Discovery release would lack the executable for
+the shared runtime and the matching `discoveryctl` for the tools image.
 
 When that pilot is activated, the same candidate and publication transaction
 with `--unit discovery` can publish Discovery separately. Discovery and
@@ -158,11 +161,11 @@ and [Node release schedule](https://github.com/nodejs/Release/blob/main/schedule
 
 ### Onboard a new release image
 
-The v0.63.0 candidate uses `booking`, `notifications` and
-`registry-document-generation`. The previous names stay on historical
-assets and in the cleanup policy for existing packages. Review each new
-identity and its advisory evidence independently. Do not transfer a previous
-baseline or enable cleanup for an absent candidate package.
+From v0.63.0 the Stack candidate uses two shared images plus
+`registry-session`, `functions-host` and `registry-compact`. Keep historical
+identities in cleanup until their lifecycle ends. Booking, Notifications and
+Document Generation use the shared images. Do not onboard them individually.
+Each image needs its own advisory review.
 
 Complete new-image onboarding outside the release clock, in this order:
 
@@ -180,9 +183,9 @@ Complete new-image onboarding outside the release clock, in this order:
    token on the command line:
 
 ```sh
-package="${PACKAGE:?set PACKAGE to evidence, discovery, breg, casework, booking, notifications, registry-document-generation, evidence-oid4vci, evidence-oid4vp, registry-session, functions-host, documents, registry-service-runtime, registry-service-tools, or registry-compact}"
-case "${package}" in
-  evidence|discovery|breg|casework|booking|notifications|registry-document-generation|evidence-oid4vci|evidence-oid4vp|registry-session|functions-host|documents|registry-service-runtime|registry-service-tools|registry-compact) ;;
+package="${PACKAGE:?set PACKAGE to a release image name}"
+case "$package" in
+  registry-session|functions-host|registry-service-runtime|registry-service-tools|registry-compact) ;;
   *) echo "unsupported release image package: ${package}" >&2; exit 1 ;;
 esac
 
@@ -207,8 +210,9 @@ printf '%s' "${GHCR_BOOTSTRAP_TOKEN:?set a classic PAT with write:packages}" \
 ```
 
    In the organization package settings, change only the final `${package}`
-   identity to public. Keep `${package}-candidate` private. Grant both package
-   identities `registrystack/registry-stack` Actions access with Write.
+   identity to public. Keep `${package}-candidate` private. Grant `registrystack/registry-stack`
+   Actions **Write** on the final package and **Admin** on the private
+   candidate so the cleanup workflow can delete expired versions.
 4. As soon as the bootstrap has created the private candidate package, add
    `<name>-candidate` to `CANDIDATE_PACKAGES` in
    `release/scripts/cleanup-release-candidates.py`, with its matching test.
@@ -278,7 +282,7 @@ All five new images need the onboarding steps above before the first candidate:
 provision the public and private package identities, add the private candidate
 names to cleanup only after bootstrap, and commit separately reviewed advisory
 baselines.
-Until then, the image-onboarding check refuses a `v0.38.0` or later candidate.
+Until then, the image-onboarding check refuses a candidate that includes those images.
 Render's template package and runtime configuration are external deployment
 inputs; the image installs no template package or host fonts.
 Release inventories through `v0.37.0` remain unchanged. After selecting the
@@ -336,7 +340,11 @@ provide a visibility change. Remove the candidate bootstrap version only after
 the first real candidate tag exists. Scheduled cleanup preserves versions tagged
 `bootstrap`; the operator removes that marker version after onboarding.
 
-Selecting `v0.30.0` or later includes Casework in both checks. The commands do
+The individual product packages below apply only to releases through v0.62.x.
+For v0.63.0 and later, use the [shared images](#common-serving-image) for
+these products.
+
+Selecting `v0.30.0` through `v0.62.x` includes Casework in both checks. The commands do
 not establish that `casework` or `casework-candidate` has already been
 provisioned. Complete the onboarding steps above, add `casework-candidate` to
 the cleanup allowlist only after its private package exists, and merge its
@@ -346,8 +354,7 @@ Selecting `v0.33.0` or later also includes Scheduling in both checks. The
 release source deny-lists the public `scheduling` package and includes the
 bootstrapped private `scheduling-candidate` package in scheduled cleanup.
 Verify both identities have the visibility and Actions access documented above,
-and require a reviewed Scheduling advisory baseline before requesting a
-`v0.33.0` or later candidate.
+and require a reviewed Scheduling advisory baseline for candidates that include that image.
 
 The two Base Registry Engine supporting services, the citizen MCP gateway
 `breg-mcp` and the citizen review page `breg-review`, join from `v0.38.0`.
@@ -355,14 +362,14 @@ The two Base Registry Engine supporting services, the citizen MCP gateway
 single place that decides the first release that ships them, and every release
 script and workflow reads it. From that release both checks include both
 services. From `v0.63.0`, `PRODUCT_NAMES` in the same file names the binaries
-`registry-mcp` and `confirmation`, and neither has an image of its own. The
-rest of this section on images applies to `v0.38.0` through `v0.62.0`. The release
-source deny-lists the public `breg-mcp` and `breg-review` packages and
+`registry-mcp` and `confirmation`, and `registry-service-runtime` carries both.
+The rest of this section on images applies to `v0.38.0` through `v0.62.0`. The
+release source deny-lists the public `breg-mcp` and `breg-review` packages and
 includes the bootstrapped private `breg-mcp-candidate` and
 `breg-review-candidate` packages in scheduled cleanup. Verify all four
 identities have the visibility and Actions access documented above, and
 require a reviewed advisory baseline for each image before requesting a
-candidate at or after that release.
+candidate with those individual images.
 
 Both service images run as the Distroless `nonroot` user (UID and GID 65532)
 and start `serve` with the runtime configuration at
@@ -388,7 +395,7 @@ public `messaging` package and includes the bootstrapped private
 `messaging-candidate` package in scheduled cleanup. Verify both identities
 have the visibility and Actions access documented above, and require the
 reviewed `release/security/messaging-advisory-baseline.json` before requesting
-a candidate at or after that release.
+a candidate with those individual images.
 
 The daily cleanup tolerates one delete failure: GitHub's 400 stating that
 publicly visible package versions with more than 5000 downloads cannot be
@@ -439,27 +446,18 @@ and nightlies never carry it.
 
 ### Common serving image
 
-The numbered roster selects `registry-service-runtime` from `v0.61.0` under
-`SERVICE_RUNTIME_IMAGE_FIRST_RELEASE`. Follow the [image onboarding procedure](#onboard-a-new-release-image)
-for this package and its private candidate before preparing that release.
-Keep native images and tools in the release. Nightlies retain their own roster.
+The optional launcher in v0.61 and v0.62 remains part of those releases.
+From v0.63.0, `STANDARD_SERVICE_IMAGES_FIRST_RELEASE` selects
+`registry-service-runtime` and `registry-service-tools` for Linux amd64.
+The [service table](SERVICE-RUNTIME.md#coverage-and-exceptions) lists their
+commands. The two selectors have no standalone downloads. The native
+programs retain their own versions and checksums.
 
-Through v0.63 the Linux amd64 build compiles this executable in isolation. The canonical
-build stages it in `dist/image-bin` for the OCI layout only. Verify the
-layout against that executable's checksum before discarding the staging
-directory. Keep the manifest digest with the candidate evidence.
-Use the [serving checks](SERVICE-RUNTIME.md#check-serving-and-rollback)
-on that image and retain the matching native images for rollback.
-
-For the planned v0.64.0 transition, `STANDARD_SERVICE_IMAGES_FIRST_RELEASE`
-selects a native executable per product and adds `registry-service-tools`.
-Keep the numbered and [nightly](NIGHTLY.md) boundaries in sync. Complete
-[onboarding](#onboard-a-new-release-image) before preparing that version.
-The tools package is denylisted for public cleanup. The private candidate
-must stay off the cleanup allowlist until bootstrapped. Update that list,
-its tests and the gate inventory together after provisioning. Obtain new
-v4 reviews for **both** digests. The historical runtime review covers a
-different executable. Do not copy it or waive a missing review.
+Keep the numbered and [nightly](NIGHTLY.md) rosters versioned separately.
+Protect both public identities from cleanup. Only their private candidates
+belong in the cleanup list, tests and gate inventory. Obtain fresh v4
+reviews for **both** digests. The historical runtime review covers a different
+executable. Do not copy it or waive a missing review.
 
 The same boundary adds `flow`, `flow-host` and `flow-runtime` to the manifest
 and native downloads on Linux amd64, Linux arm64 and macOS arm64. Use the
@@ -1704,8 +1702,8 @@ workflow then:
   `v0.24.0`, Base Registry Engine joins at `v0.26.0`, and Casework joins at
   `v0.30.0`. Mint is excluded from `v0.31.0` onward. Scheduling joins at
   `v0.33.0`; `breg-mcp`, `breg-review`, Messaging, Registry Render, and the
-  Evidence OID4VCI image join at `v0.38.0`. The images of `breg-mcp` and
-  `breg-review` are excluded from `v0.63.0` onward.
+  Evidence OID4VCI image join at `v0.38.0`. From `v0.63.0` only the shared
+  runtime, shared tools, Session, Functions host and Compact have images.
 - Builds the exact locked release documentation archive once, in parallel with
   binary and client builds, and includes it in the candidate payload closure.
 - Publishes images only to private candidate packages.
@@ -1735,9 +1733,8 @@ workflow then:
 - Attests the manifest and bundle after re-verifying their bytes.
 - For Stack candidates that ship the Session image, runs the
   business-registration Compose host in separate BReg and Casework jobs with
-  read-only permissions. Both use the same candidate attempt's attested BReg
-  and Session image digests, and the Casework profile also uses its Casework
-  image digest. The candidate Session CLI generates and checks the gateway.
+  read-only permissions. Both use the same candidate attempt's attested runtime,
+  tools and Session image digests from v0.63.0. The candidate Session CLI generates and checks the gateway.
   The browser build uses the sealed web client tarball and BReg serves the
   package sealed from a separate production-posture schema test. The Casework
   browser checks that the same reviewer reads both products with one Session
@@ -1790,13 +1787,13 @@ checks the reviewed read through Session without a browser.
 
 #### Check the standard image receipt
 
-For the planned v0.64.0 pair use `PROFILE=casework` in the replay above.
-Require the two service images, native BReg and Casework rollback images and
-Session from the same authenticated attempt. Use only fresh disposable
-databases and synthetic users. The driver verifies the exact image IDs,
-applies the packages with the tools image and checks readiness. It restarts
-Casework alone and then restores its native image from that attempt. The
-peer containers must retain their original start times.
+For the v0.63.0 pair use `PROFILE=casework` in the replay above.
+Require both service images and Session from the same authenticated attempt.
+Use only fresh disposable databases and synthetic users. The driver verifies
+the exact image IDs, applies the packages with the tools image and checks
+readiness. It restarts Casework alone and recreates it with the verified
+runtime digest and existing data. Casework must have a different container ID.
+Peer containers must keep their IDs and start times.
 
 Run this check with the verified stage and the new receipt. Stop if either
 image is missing, the binding differs or any lifecycle step failed.
@@ -1807,11 +1804,11 @@ jq -se --slurpfile inputs "$STAGE/inputs.json" '
   (.[0] as $proof | $inputs[0] as $binding |
    $binding.profile == "casework" and
    ($binding.images | has("registry-service-runtime") and has("registry-service-tools")
-     and has("casework") and has("breg") and has("registry-session")) and
+     and has("registry-session") and length == 3) and
    all($binding | keys[]; $proof[.] == $binding[.]) and
    $proof.service_images == {
      tools_applied: true, casework_restarted: true,
-     casework_native_rollback: true, peers_unchanged: true
+     casework_digest_restored: true, peers_unchanged: true
    })
 ' "$RECEIPT"
 ```
@@ -1830,7 +1827,7 @@ evidence with the scanner versions pinned in the candidate workflow:
 ```sh
 run_id=<failed-run-id>
 run_attempt=<failed-run-attempt>
-name=evidence # or discovery, breg, casework, booking, notifications, registry-document-generation, evidence-oid4vci, or evidence-oid4vp
+name=registry-service-runtime # select an image from this candidate
 candidate_tag="ghcr.io/registrystack/${name}-candidate:candidate-${run_id}-${run_attempt}"
 digest="$(crane digest "${candidate_tag}")"
 candidate_ref="ghcr.io/registrystack/${name}-candidate@${digest}"
@@ -2140,7 +2137,7 @@ the workspace version in its `workspace-versions`, `client-package-versions`,
 `excluded-fuzz-locks`, and `openapi-versions` checks: path dependencies and
 `Cargo.lock`, the native client packages and generated loaders, the lockfiles
 in `FUZZ_LOCK_RELEASE_SURFACE_PATHS`, and the committed OpenAPI documents.
-From the planned v0.64.0 transition, update the package versions in
+From v0.63.0, update the package versions in
 `crates/registry-flow/Cargo.toml` and `crates/registry-flow-host/Cargo.toml`
 and refresh `crates/registry-flow/Cargo.lock` with the same path versions.
 The Rust tests also hold two committed report examples to a development build's
