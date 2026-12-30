@@ -71,21 +71,43 @@
   options need a `routePrefix` for each. `rstack dev` still starts one Casework
   project and names the projects when a service has several. An earlier
   `rstack` cannot read a file that uses this form.
-- A service with several BReg or Evidence projects names each one by its ID in
-  `roles.<role>.accessProfiles`. Before, the access report and
-  `rstack service check` read the profiles under `breg` or `evidence`, while
-  `rstack dev` read those under the project ID, so the report could name other
-  profiles than the function got. A role that says only `breg` or `evidence`
-  is now refused with `rstack.service.role-project` when the service has
-  several projects of that product. To correct a role, repeat its profiles
-  under the ID of each project it needs. A Flow project that uses such a role
-  takes the project ID as its provider alias. A service with one project of a
-  product keeps the product name. `rstack service check` now refuses the
-  project ID there, as `rstack dev check` does.
-- A project ID in `service.yaml` can no longer be the name of another product,
-  for example a Flow project called `breg`. `rstack service check` refuses it
-  with `rstack.service.product-id`. Rename the project, and also the member of
-  `audiences` in `dev.yaml` that uses its ID.
+- BREAKING: `accessProfiles` in `service.yaml` has one key for each project.
+  A service with several BReg or Evidence projects uses each project ID. Before,
+  the access report and `rstack service check` read the profiles under `breg` or
+  `evidence`, while `rstack dev` read those under the project ID, so the report
+  could name other profiles than the function got. You notice this if:
+  - a service has several BReg or Evidence projects, and a role says only `breg`
+    or `evidence`. It is refused with `rstack.service.role-project`.
+  - a role names the only project of a product by its ID. `rstack service check`
+    now refuses it with `identity.deployment.unknown-product`, as
+    `rstack dev check` does.
+  - a project has the name of another product as its ID, for example an Evidence
+    project called `breg`. It is refused with `rstack.service.product-id`.
+
+  Migration: with several projects, replace the product name with the ID of each
+  project the role needs. This includes the project that was there first:
+
+  ```yaml
+  # Before
+  products: {breg: {projects: {births: {path: births}, land: {path: land}}}}
+  roles: {clerk: {actorKind: human, accessProfiles: {breg: [staff]}}}
+  ```
+
+  ```yaml
+  # After
+  products: {breg: {projects: {births: {path: births}, land: {path: land}}}}
+  roles: {clerk: {actorKind: human, accessProfiles: {births: [staff], land: [staff]}}}
+  ```
+
+  With one project, write the product name in place of its ID, for example `breg`
+  in place of `births`. Rename a project that has the name of another product,
+  also under `audiences` in `dev.yaml` and in `asCaller` and `asService`. A Flow
+  project that uses a role for one of several projects takes the project ID as
+  its provider alias. In a hosted deployment, use the same names under
+  `audiences` in the deployment file.
+
+  Confirm: `rstack service check service.yaml` passes, and
+  `rstack service access-report service.yaml` lists the profiles you expect.
 - `rstack service plan` reports every pair of a reviewed BReg Action and a
   Casework policy. Before, a second pair was refused with
   `rstack.service.review-ambiguous`. A service with one pair keeps

@@ -7,8 +7,8 @@ use std::{
 };
 
 use registry_platform_yaml::{
-    escape_pointer_segment, ApiVersion, Document, EnvelopeRule, Expect, FormatSpec, LocalId,
-    NodeValue, Reader, RemovedKey, Report, Severity,
+    escape_pointer_segment, ApiVersion, Diagnostic, Document, EnvelopeRule, Expect, FormatSpec,
+    LocalId, NodeValue, Reader, RemovedKey, Report, Severity,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -150,13 +150,15 @@ impl RoleDocument {
         Ok(Self { roles, document })
     }
 
-    /// The product whose only project a role names by its ID `key`. A role
-    /// names that project by its product.
-    pub(crate) fn product_of_only_project(&self, key: &str) -> Option<&'static str> {
+    /// The product, and its label, whose only project a role names by its ID
+    /// `key`. A role names that project by its product.
+    pub(crate) fn product_of_only_project(
+        &self,
+        key: &str,
+    ) -> Option<(&'static str, &'static str)> {
         ROLE_PROJECTS
             .into_iter()
-            .map(|(kind, _)| kind)
-            .find(|kind| *kind != key && project_ids(&self.document, kind) == [key])
+            .find(|(kind, _)| *kind != key && project_ids(&self.document, kind) == [key])
     }
 
     /// Validate every product reference and check profiles wherever facts are supplied.
@@ -216,34 +218,37 @@ impl RoleDocument {
         let mut findings = Vec::new();
         for (role_id, role) in &self.roles {
             for (product, profiles) in &role.access_profiles {
-                let named_by_product = self
-                    .product_of_only_project(product)
-                    .map(|kind| format!("Write {kind}. A role names a project by its ID only when the service has several of that product."));
+                let named_by_product = self.product_of_only_project(product).map(|(kind, label)| {
+                    (
+                        format!("Role {role_id} uses the project ID {product}, and {product} is the only {label} project of this service."),
+                        format!("In service.yaml, under accessProfiles of role {role_id}, replace {product} with {kind}. A role uses project IDs only when the service has several projects of a product."),
+                    )
+                });
                 let Some((code, message, action)) =
                     profiles
                         .iter()
-                        .find_map(|profile| match has_profile(product, profile) {
-                            None if named_by_product.is_some() => Some((
+                        .find_map(|profile| match (has_profile(product, profile), &named_by_product) {
+                            (None, Some((message, action))) => Some((
                                 "identity.deployment.unknown-product",
-                                "The role uses a project ID, and the service has only one project of that product.",
-                                named_by_product.as_deref().unwrap_or_default(),
+                                message.as_str(),
+                                action.as_str(),
                             )),
-                            None if has_product_facts(product) => Some((
+                            (None, _) if has_product_facts(product) => Some((
                                 "identity.deployment.unknown-product",
                                 "The role names a product with several instances.",
                                 "Use the instance name declared under audiences in the deployment file.",
                             )),
-                            None if assigned.contains(role_id.as_str()) => Some((
+                            (None, _) if assigned.contains(role_id.as_str()) => Some((
                                 "identity.deployment.unknown-product",
                                 "The role names a product with no identity facts.",
                                 missing_facts_action,
                             )),
-                            None if !known_role_product(product) => Some((
+                            (None, _) if !known_role_product(product) => Some((
                                 "identity.deployment.unknown-product",
                                 "The role names an unknown product.",
                                 unknown_product_action,
                             )),
-                            Some(false) => Some((
+                            (Some(false), _) => Some((
                                 "identity.deployment.unknown-profile",
                                 "The product declares no identity facts for this access profile.",
                                 "Use a profile declared in the product's identity facts.",
@@ -356,23 +361,41 @@ pub fn roles_from_document(document: &Document) -> Result<ServiceRoles, Report> 
                 "Use local identifiers for products and profiles.",
             ));
         }
-        for (kind, label) in ROLE_PROJECTS {
-            let projects = project_ids(document, kind);
-            if projects.len() > 1
-                && !projects.contains(&kind)
-                && role.access_profiles.contains_key(kind)
-            {
-                return Err(document.report_with([document.diagnostic_at_key(
+    }
+    let unnamed = unnamed_projects(document, &roles);
+    if unnamed.is_empty() {
+        Ok(roles)
+    } else {
+        Err(document.report_with(unnamed))
+    }
+}
+
+/// Every role that says only a product name while the service has several
+/// projects of that product.
+fn unnamed_projects(document: &Document, roles: &ServiceRoles) -> Vec<Diagnostic> {
+    let mut findings = Vec::new();
+    for (kind, label) in ROLE_PROJECTS {
+        let projects = project_ids(document, kind);
+        if projects.len() < 2 || projects.contains(&kind) {
+            continue;
+        }
+        let ids = projects.join(", ");
+        for (id, role) in roles {
+            if role.access_profiles.contains_key(kind) {
+                findings.push(document.diagnostic_at_key(
                     Severity::Error,
                     "rstack.service.role-project",
-                    &format!("{field}/accessProfiles/{kind}"),
-                    &format!("This service has several {label} projects, and the role does not say which one it means."),
-                    &format!("Use the ID of the project under products.{kind}.projects."),
-                )]));
+                    &format!(
+                        "/roles/{}/accessProfiles/{kind}",
+                        escape_pointer_segment(id)
+                    ),
+                    &format!("Role {id} uses the key {kind}, and this service has several {label} projects: {ids}. The key does not say which one the role means."),
+                    &format!("In service.yaml, under accessProfiles of role {id}, replace {kind} with the ID of each project the role needs: {ids}. This includes the project that {kind} meant when it was the only one."),
+                ));
             }
         }
     }
-    Ok(roles)
+    findings
 }
 
 /// The products whose projects a role names: by the product name for the only
