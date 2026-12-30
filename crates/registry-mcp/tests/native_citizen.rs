@@ -11,7 +11,7 @@ mod citizen_project;
 mod gateway;
 #[path = "../../registry-breg-mcp/tests/support/mock_registry.rs"]
 mod mock_registry;
-#[path = "../../registry-breg-review/tests/support/mod.rs"]
+#[path = "../../registry-confirmation/tests/support/mod.rs"]
 mod review_support;
 
 mod support {
@@ -237,7 +237,7 @@ fn correction() -> Value {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "requires built matching breg, bregctl and breg-review plus owned PostgreSQL"]
+#[ignore = "requires built matching breg, bregctl and confirmation plus owned PostgreSQL"]
 async fn native_citizen_gateway_and_review_share_engine_owned_authority() {
     use gateway::{call, connect, structured};
     use review_support::{browser, cookie_pair, page, sign_in_to};
@@ -339,9 +339,9 @@ async fn native_citizen_gateway_and_review_share_engine_owned_authority() {
     )
     .await;
     let review_config = root.as_path().join("review.yaml");
-    std::fs::write(&review_config,format!("apiVersion: id.registrystack.org/formats/breg/review-runtime/v1alpha1\nkind: BRegReviewRuntimeConfig\nlistener:\n  bind: {review_address}\n  tlsTermination: loopback-plaintext\npublicOrigin: {review_origin}\nsecretProviders:\n  file:\n    root: {}\nsignIn:\n  issuer: {}\n  clientId: citizen-review-page\n  clientKeyRef: secret:file/review-key\n  scopes: [{SCOPE}]\nregistry:\n  baseUrl: {}\n  resource: {AUDIENCE}\n  action: correct-address\n  targetInput: address\n  accessProfile: citizen-review\naudit:\n  hashKeyRef: secret:file/audit-key\n  path: {}\n  retentionDays: 90\n",secrets.display(),issuer.issuer(),service.base_url,root.as_path().join("review-audit/events.jsonl").display())).unwrap();
-    let review_binary = std::env::var_os("BREG_REVIEW_NATIVE_BIN")
-        .expect("BREG_REVIEW_NATIVE_BIN names matching built breg-review");
+    std::fs::write(&review_config,format!("apiVersion: id.registrystack.org/formats/confirmation/runtime/v1alpha1\nkind: ConfirmationRuntimeConfig\nlistener:\n  bind: {review_address}\n  tlsTermination: loopback-plaintext\npublicOrigin: {review_origin}\nsecretProviders:\n  file:\n    root: {}\nsignIn:\n  issuer: {}\n  clientId: citizen-review-page\n  clientKeyRef: secret:file/review-key\n  scopes: [{SCOPE}]\nregistry:\n  baseUrl: {}\n  resource: {AUDIENCE}\n  action: correct-address\n  targetInput: address\n  accessProfile: citizen-review\naudit:\n  hashKeyRef: secret:file/audit-key\n  path: {}\n  retentionDays: 90\n",secrets.display(),issuer.issuer(),service.base_url,root.as_path().join("review-audit/events.jsonl").display())).unwrap();
+    let review_binary = std::env::var_os("CONFIRMATION_NATIVE_BIN")
+        .expect("CONFIRMATION_NATIVE_BIN names matching built confirmation");
     let review_process =
         Process::start(Path::new(&review_binary), &review_config, review_port).await;
     let http = registry_platform_httputil::reqwest_client();
@@ -465,7 +465,7 @@ async fn native_citizen_gateway_and_review_share_engine_owned_authority() {
     }
     let human = browser();
     let signed = sign_in_to(&human, &review_origin, A, &proposal).await;
-    let cookie = cookie_pair(&signed.set_cookie("breg-review-session").unwrap());
+    let cookie = cookie_pair(&signed.set_cookie("confirmation-session").unwrap());
     let view = page(
         human
             .get(&review_url)
@@ -574,7 +574,7 @@ async fn native_citizen_gateway_and_review_share_engine_owned_authority() {
     // its newer terminal state. The human read above owns that assertion.
     assert_eq!(structured(&retried)["application"]["status"], "draft");
     let b_signin = sign_in_to(&human, &review_origin, B, &proposal).await;
-    let b_cookie = cookie_pair(&b_signin.set_cookie("breg-review-session").unwrap());
+    let b_cookie = cookie_pair(&b_signin.set_cookie("confirmation-session").unwrap());
     let hidden = page(
         human
             .get(format!("{review_origin}/proposals/{proposal}"))

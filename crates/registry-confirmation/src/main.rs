@@ -3,15 +3,15 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use registry_breg_review::check::{self, CheckRequest, OutputFormat};
-use registry_breg_review::{command, router_with_posture, serve, RuntimeConfig};
+use registry_confirmation::check::{self, CheckRequest, OutputFormat};
+use registry_confirmation::{command, router_with_posture, serve, RuntimeConfig};
 use registry_platform_audit::AUDIT_WRITER_LOG_TARGET;
 use registry_platform_config::logging::{self, POSTURE_LOG_TARGET};
 use tracing_subscriber::filter::{LevelFilter, Targets};
 use tracing_subscriber::fmt::writer::MakeWriterExt;
 use tracing_subscriber::prelude::*;
 
-const LOG_VARIABLE: &str = "BREG_REVIEW_LOG";
+const LOG_VARIABLE: &str = "CONFIRMATION_LOG";
 
 #[tokio::main]
 async fn main() -> ExitCode {
@@ -32,8 +32,8 @@ async fn main() -> ExitCode {
             println!(
                 "{}",
                 serde_json::json!({
-                    "apiVersion": "id.registrystack.org/formats/breg/review-ctl-report/v1alpha1",
-                    "kind": "BRegReviewCtlReport",
+                    "apiVersion": "id.registrystack.org/formats/confirmation/ctl-report/v1alpha1",
+                    "kind": "ConfirmationCtlReport",
                     "version": env!("CARGO_PKG_VERSION"),
                     "command": "check",
                     "status": "usage-error",
@@ -94,7 +94,7 @@ async fn main() -> ExitCode {
     let environment_level = match logging::environment_log_level(LOG_VARIABLE) {
         Ok(level) => level,
         Err(error) => {
-            eprintln!("breg-review: {error}");
+            eprintln!("confirmation: {error}");
             return ExitCode::from(2);
         }
     };
@@ -104,7 +104,7 @@ async fn main() -> ExitCode {
     let loaded = match RuntimeConfig::load_with_posture(path, declared) {
         Ok(config) => config,
         Err(error) => {
-            eprintln!("breg-review: {error}");
+            eprintln!("confirmation: {error}");
             return ExitCode::FAILURE;
         }
     };
@@ -114,7 +114,7 @@ async fn main() -> ExitCode {
     });
     // The posture is declared at any level of the page's own.
     let targets = Targets::from_iter(logging::operational_targets(
-        &["breg_review", "registry_breg_review"],
+        &["confirmation", "registry_confirmation"],
         level,
     ))
     .with_target(POSTURE_LOG_TARGET, LevelFilter::INFO);
@@ -140,7 +140,7 @@ async fn main() -> ExitCode {
     match run_serve(loaded).await {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("breg-review: {error}");
+            eprintln!("confirmation: {error}");
             ExitCode::FAILURE
         }
     }

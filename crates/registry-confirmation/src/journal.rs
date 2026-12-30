@@ -10,9 +10,9 @@ use registry_platform_httpsec::{TraceContext, TraceId};
 use serde_json::{json, Value};
 use uuid::Uuid;
 
-const AUDIT_SCHEMA: &str = "registry-breg-review-audit/v1";
-const PRINCIPAL_CLASS: &str = "breg-review-principal-v1";
-const CLIENT_CLASS: &str = "breg-review-client-v1";
+const AUDIT_SCHEMA: &str = "registry-confirmation-audit/v1";
+const PRINCIPAL_CLASS: &str = "confirmation-principal-v1";
+const CLIENT_CLASS: &str = "confirmation-client-v1";
 
 /// Extract one validated inbound W3C Trace Context v0 `traceId` without
 /// generating a fallback trace. The identifier is request-local correlation
@@ -176,7 +176,7 @@ fn record(
     trace_id: Option<&TraceId>,
 ) -> Value {
     let mut record = json!({
-        "event": "breg-review",
+        "event": "confirmation",
         "action": action.as_str(),
         "clientPseudonym": client,
     });

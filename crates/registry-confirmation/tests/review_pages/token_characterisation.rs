@@ -31,7 +31,7 @@ struct PostureOutcomes {
 struct Row {
     fixture: String,
     callback: Callback,
-    #[serde(rename = "breg-review")]
+    #[serde(rename = "confirmation")]
     review: PostureOutcomes,
 }
 
@@ -103,8 +103,8 @@ async fn review_callback_matches_the_browser_token_corpus() {
             let context = format!("{posture:?} / {} / {:?}", row.fixture, row.callback);
             assert_eq!(provider.token_calls(), 1, "{context}");
             let session_cookie_name = match posture {
-                Posture::Production => "__Host-breg-review-session",
-                Posture::Development => "breg-review-session",
+                Posture::Production => "__Host-confirmation-session",
+                Posture::Development => "confirmation-session",
             };
             let cookie = response.set_cookie(session_cookie_name);
             let audit = std::fs::read_to_string(&page.audit_path).unwrap();
@@ -136,7 +136,7 @@ async fn review_callback_matches_the_browser_token_corpus() {
             }
         }
         assert!(signed_in > 0 && refused > 0);
-        println!("breg-review callback {posture:?}: {signed_in} signed in, {refused} refused");
+        println!("confirmation callback {posture:?}: {signed_in} signed in, {refused} refused");
     }
 }
 
