@@ -5421,11 +5421,11 @@
           ]
         },
         {
-          "name": "review",
-          "invocation": "bregctl review",
-          "about": "Operate the optional citizen review page",
+          "name": "confirmation",
+          "invocation": "bregctl confirmation",
+          "about": "Operate the optional Registry Confirmation page, where a person checks and submits a draft",
           "long_about": null,
-          "usage": "bregctl review [OPTIONS] <COMMAND>",
+          "usage": "bregctl confirmation [OPTIONS] <COMMAND>",
           "arguments": [],
           "options": [
             {
@@ -5457,10 +5457,10 @@
           "subcommands": [
             {
               "name": "check",
-              "invocation": "bregctl review check",
+              "invocation": "bregctl confirmation check",
               "about": "Check the runtime file offline, reading no secret and opening no socket",
               "long_about": null,
-              "usage": "bregctl review check [OPTIONS] --runtime-config <ABSOLUTE_FILE>",
+              "usage": "bregctl confirmation check [OPTIONS] --runtime-config <ABSOLUTE_FILE>",
               "arguments": [],
               "options": [
                 {
@@ -5529,10 +5529,10 @@
             },
             {
               "name": "serve",
-              "invocation": "bregctl review serve",
+              "invocation": "bregctl confirmation serve",
               "about": "Serve until terminated",
               "long_about": null,
-              "usage": "bregctl review serve [OPTIONS] --runtime-config <ABSOLUTE_FILE>",
+              "usage": "bregctl confirmation serve [OPTIONS] --runtime-config <ABSOLUTE_FILE>",
               "arguments": [],
               "options": [
                 {
@@ -32190,24 +32190,6 @@
                       "environment": null
                     },
                     {
-                      "display": "--breg-mcp-runtime-config <FILE>",
-                      "description": "Base Registry Engine MCP runtime configuration file",
-                      "always_required": false,
-                      "repeatable": false,
-                      "default_values": [],
-                      "possible_values": [],
-                      "environment": null
-                    },
-                    {
-                      "display": "--breg-mcp-issuer <ID>",
-                      "description": "Base Registry Engine MCP issuer entry id, overriding --issuer",
-                      "always_required": false,
-                      "repeatable": false,
-                      "default_values": [],
-                      "possible_values": [],
-                      "environment": null
-                    },
-                    {
                       "display": "--mcp-runtime-config <FILE>",
                       "description": "Registry MCP runtime configuration file",
                       "always_required": false,
@@ -32465,13 +32447,6 @@
                       "when": "--oid4vp-evidence-issuer <ID>",
                       "arguments": [
                         "--oid4vp-evidence-runtime-config <FILE>"
-                      ]
-                    },
-                    {
-                      "kind": "requires-all",
-                      "when": "--breg-mcp-issuer <ID>",
-                      "arguments": [
-                        "--breg-mcp-runtime-config <FILE>"
                       ]
                     },
                     {
