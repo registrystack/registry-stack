@@ -956,6 +956,7 @@ served. `/healthz` is unaffected.
 | `platform.session-runtime.function-module-unknown` | An `asCaller` entry names a module that `modules` does not declare. |
 | `platform.session-runtime.function-module-without-product` | An `asCaller` entry names a module without a `product`. |
 | `platform.session-runtime.function-product-not-callable` | A non-public function's `asCaller` or `asService.products` names a module whose `product` is not callable from a service function (such as `evidence-oid4vp`). Remove it from the function, or reach that module from a page instead. |
+| `platform.session-runtime.module-takes-no-person` | A module with `product: flow` admits a sign-in kind, or leaves `signIns` out, which admits every kind. Flow takes no token of a person. Set `signIns: []`. |
 | `platform.session-runtime.function-as-caller-product` | An `asCaller` entry names a module with `product: flow`. Flow takes no token of a person. Name the module in `asService.products`. |
 | `platform.session-runtime.function-module-not-admitted` | An `asCaller` entry names a module that admits none of the function's `callers.page.signIns` kinds, so the function could never reach the product. Name another module, or add a caller kind to the module's `signIns`. |
 | `platform.session-runtime.function-product-repeated` | A function names the same `product` twice in `asCaller`. Name it once. |

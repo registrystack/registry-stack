@@ -643,12 +643,11 @@ fn one_function(
             ));
             continue;
         };
-        let kind = product.callable_product_kind();
-        if !function.is_public() && kind.is_none() {
+        if !function.is_public() && product.callable_product_kind().is_none() {
             findings.push(function_product_not_callable(&pointer, product));
             continue;
         }
-        if kind.is_some_and(|kind| !kind.takes_person_token()) {
+        if !product.takes_person_token() {
             findings.push(Finding::new(
                 "platform.session-runtime.function-as-caller-product",
                 &pointer,
@@ -1450,20 +1449,23 @@ pub(crate) mod tests {
             assert!(!loaded.audience_set(kind).contains(&"urn:example:flow"));
         }
 
-        // Flow takes no token of a person, whoever its module admits.
-        for signed_in in [
-            runtime.clone(),
-            runtime.replace("signIns: []", "signIns: [citizen]"),
-        ] {
-            found(
-                &signed_in.replace(
-                    "{product: documents, module: documents}]",
-                    "{product: documents, module: documents}, {product: flow, module: flow}]",
-                ),
-                &code("function-as-caller-product"),
-                "/functions/entries/renew/asCaller/2/module",
+        // Flow takes no token of a person, so its module admits nobody and no
+        // function reaches it for its caller.
+        for admitted in ["", "    signIns: [citizen]\n"] {
+            refused(
+                &runtime.replace("    signIns: []\n", admitted),
+                &code("module-takes-no-person"),
+                "/modules/3/signIns",
             );
         }
+        found(
+            &runtime.replace(
+                "{product: documents, module: documents}]",
+                "{product: documents, module: documents}, {product: flow, module: flow}]",
+            ),
+            &code("function-as-caller-product"),
+            "/functions/entries/renew/asCaller/2/module",
+        );
     }
 
     pub(crate) fn development_service_keys() -> String {
@@ -2825,9 +2827,12 @@ roles:
                 "breg" | "documents" => "person".to_owned(),
                 _ => format!("urn:example:{name}"),
             };
-            let module_yaml = format!(
-                "  - id: {module_id}\n    product: {name}\n    prefix: /api/test-{name}/\n    audience: {audience}\n    signIns: [citizen]\n"
-            );
+            let module_yaml = |sign_ins: &str| {
+                format!("  - id: {module_id}\n    product: {name}\n    prefix: /api/test-{name}/\n    audience: {audience}\n    signIns: [{sign_ins}]\n")
+            };
+            // Flow admits no person, so only a function's service role reaches it.
+            let for_service = module_yaml(if name == "flow" { "" } else { "citizen" });
+            let module_yaml = module_yaml("citizen");
             let caller_doc = with_function()
                 .replace("functions:\n", &format!("{module_yaml}functions:\n"))
                 .replace(
@@ -2835,7 +2840,7 @@ roles:
                     &format!("[{{product: {alias}, module: {module_id}}}]"),
                 );
             let service_doc = with_service_scope_map(&format!("{{{alias}: [scope:read]}}"))
-                .replace("functions:\n", &format!("{module_yaml}functions:\n"))
+                .replace("functions:\n", &format!("{for_service}functions:\n"))
                 .replace(
                     "products: [{product: permits, module: breg}]",
                     &format!("products: [{{product: {alias}, module: {module_id}}}]"),
@@ -2847,7 +2852,7 @@ roles:
                     assert!(load(&caller_doc).is_ok());
                     session_as_caller.insert(name);
                 } else {
-                    refused(
+                    found(
                         &caller_doc,
                         &code("function-as-caller-product"),
                         "/functions/entries/renew/asCaller/0/module",

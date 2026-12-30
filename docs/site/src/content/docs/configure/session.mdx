@@ -113,7 +113,8 @@ Key configuration rules:
   only, other products need a dedicated audience URI, moving a module to its own audience adds one
   browser hop for native sign-in or one exchange for external sign-in). Set `signIns: []` on a
   service-only module reached only via `asService`. An empty list excludes every signed-in person,
-  both directly and through an `asCaller` function. Pages choose one mode (`signIn: <kind>` or
+  both directly and through an `asCaller` function. Another module with the same audience, or the
+  `sourceReads` of a Casework module that names this audience, still gives its own people that token. Pages choose one mode (`signIn: <kind>` or
   `public: true` for unsigned `GET`/`HEAD`).
 - To keep a module's calls behind a function, limit the function to the operations and fields the
   page needs, list the module in its `asCaller`, then set `directBrowserAccess: false` on the module.
@@ -530,7 +531,7 @@ The function calls Flow with its service role, and Session signs the person into
    ```
 
 2. In the Session runtime file, add the module.
-   `signIns: []` closes it to every person, so only a function with this role reaches Flow:
+   Session requires `signIns: []` here. Flow takes no token of a person, so only a function with this role reaches it:
 
    ```yaml
    modules:
@@ -547,8 +548,26 @@ The function calls Flow with its service role, and Session signs the person into
    A module audience is an absolute URI.
    Write the same text as `authentication.audience` in Flow's runtime file.
 
-3. In the `functions` block that Session reads, name the same product and module in the function's `asService.products`.
-   Set the scope that Flow expects from this client under `requiredScopes` of the role's service identity.
+3. In the `functions` block that Session reads, name the same product and module, and the scope that Flow expects from this client.
+   Session signs the person with the key under `callContext.signingKeyRef`, so set that key too:
+
+   ```yaml
+   functions:
+     serviceIdentities:
+       - role: start-renewal
+         clientId: permits-start-renewal
+         signingKeyRef: secret:file/start-renewal-key
+         requiredScopes: {flow: [flow:start]}
+     entries:
+       renew:
+         prefix: /api/functions/renew
+         asService:
+           role: start-renewal
+           products: [{product: flow, module: flow}]
+         callers: {page: {signIns: [citizen]}}
+   callContext:
+     signingKeyRef: secret:file/call-context-key
+   ```
 
 A public function cannot list Flow, because its visitor has no name to give.
 No function can list Flow under `asCaller`, because Flow takes no token of a person.
