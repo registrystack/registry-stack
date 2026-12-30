@@ -92,6 +92,16 @@ impl BearerToken {
         Some(domain_separated_sha256(CALLER_DIGEST_DOMAIN, &named))
     }
 
+    /// The `iss` of the credential, or `None` when it is no JWT that names one.
+    ///
+    /// The token is not verified, so this grants nothing. It only tells which
+    /// issuer the client presented itself with.
+    #[must_use]
+    pub fn unverified_issuer(&self) -> Option<String> {
+        let claims = unverified_jwt_claims(&self.0)?;
+        Some(claims.get("iss")?.as_str()?.to_owned())
+    }
+
     /// The credential text for provider internals and same-crate tests only.
     pub(crate) fn expose(&self) -> &str {
         &self.0
@@ -324,6 +334,23 @@ mod tests {
         }
         let opaque = BearerToken::new("header-safe-token").expect("a header-safe token");
         assert_eq!(opaque.caller_digest(), None);
+        assert_eq!(opaque.unverified_issuer(), None);
+    }
+
+    #[test]
+    fn a_credential_names_the_issuer_in_its_iss_claim() {
+        let issuer = |claims: serde_json::Value| {
+            let payload = URL_SAFE_NO_PAD.encode(claims.to_string());
+            BearerToken::new(format!("e30.{payload}.c2ln"))
+                .expect("a header-safe token")
+                .unverified_issuer()
+        };
+        assert_eq!(
+            issuer(serde_json::json!({"iss": "https://id.example"})).as_deref(),
+            Some("https://id.example")
+        );
+        assert_eq!(issuer(serde_json::json!({"sub": "c"})), None);
+        assert_eq!(issuer(serde_json::json!({"iss": 7})), None);
     }
 
     #[test]
