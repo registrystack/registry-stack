@@ -2574,6 +2574,8 @@ class RegistryReleaseTest(TestCase):
                 required_job = jobs[required_job_id]
                 self.assertEqual(context_name, required_job["name"])
                 expected_needs = {"changes", check_job_id}
+                if check_job_id == "release-tool":
+                    expected_needs.add("release-tool-native")
                 if check_job_id == "docs":
                     expected_needs.add("docs-archives")
                 self.assertEqual(expected_needs, set(required_job["needs"]))
@@ -2594,8 +2596,45 @@ class RegistryReleaseTest(TestCase):
                 )
                 self.assertIn(
                     "success:true:success|success:false:skipped",
-                    step["run"],
+                    step["run"].replace(" ", ""),
                 )
+
+    def test_release_tooling_requires_both_suites_when_selected(self) -> None:
+        jobs = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())["jobs"]
+        for module in ("zig_glibc_compiler", "release_native_platform"):
+            command = f"python3 -m unittest release/scripts/test_{module}.py"
+            self.assertEqual(
+                ["release-tool-native"],
+                [
+                    name
+                    for name, job in jobs.items()
+                    for step in job.get("steps", [])
+                    if step.get("run") == command and "if" not in step
+                ],
+            )
+        gate = jobs["release-tool-required"]["steps"][0]
+        self.assertEqual(
+            "${{ needs.release-tool-native.result }}", gate["env"]["NATIVE_RESULT"]
+        )
+        for required, expected in (("true", "success"), ("false", "skipped")):
+            for first in ("success", "failure", "cancelled", "skipped"):
+                for second in ("success", "failure", "cancelled", "skipped"):
+                    with self.subTest(required=required, first=first, second=second):
+                        result = subprocess.run(
+                            ["bash", "-c", gate["run"]],
+                            capture_output=True,
+                            text=True,
+                            env=dict(
+                                os.environ,
+                                CHANGES_RESULT="success",
+                                REQUIRED=required,
+                                RESULT=first,
+                                NATIVE_RESULT=second,
+                            ),
+                        )
+                        self.assertEqual(
+                            result.returncode == 0, first == second == expected, result.stderr
+                        )
 
     def test_retirement_recognizes_the_last_manifest_and_refuses_stale_artifacts(self) -> None:
         module = load_registry_release()
