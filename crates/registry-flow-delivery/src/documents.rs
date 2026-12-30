@@ -11,7 +11,7 @@ use registry_document_generation_client::DocumentGenerationClient;
 use registry_documents_client::{
     ActorKind, CustodianRef, DocumentGrantView, DocumentLabel, DocumentStatus, DocumentView,
     DocumentsClient, DocumentsClientError, GrantState, GranteeRef, IssueGrantRequest, PageRequest,
-    PolicyBinding, Receipt, ReservationView, ReserveDocumentRequest, MAXIMUM_PAGE_SIZE,
+    PolicyBinding, Receipt, ReservationView, ReserveDocumentRequest, Settlement, MAXIMUM_PAGE_SIZE,
 };
 use registry_platform_httputil::client::BearerToken;
 use registry_platform_yaml::{Digest, ExternalId, LocalId};
@@ -391,6 +391,8 @@ pub enum Status {
     AwaitingContent,
     Pending,
     Rejected,
+    /// The custodian removed the document. It never becomes ready again.
+    Removed,
     Ready(Ready),
 }
 
@@ -462,7 +464,6 @@ pub struct Grant {
 impl Grant {
     pub fn valid_binding(&self) -> bool {
         self.covers(&self.ready)
-            && self.receipt.grantee.kind == ActorKind::Human
             && self.receipt.state == GrantState::Active
             && self.receipt.revoked_at.is_none()
     }
@@ -655,14 +656,7 @@ impl Store {
         })
     }
 
-    /// Issue only during an authorized dispatch. An uncertain reply
-    /// must first be reconciled with the read-only receipt operation.
-    pub async fn reserve(
-        &self,
-        request: &Reservation,
-        token: &BearerToken,
-        window: RecoveryWindow,
-    ) -> Result<Reserved, Failure> {
+    fn check_reservation(&self, request: &Reservation) -> Result<(), Failure> {
         if request.binding
             != digest(&(
                 &request.key,
@@ -674,6 +668,18 @@ impl Store {
         {
             return Err(Failure::Binding);
         }
+        Ok(())
+    }
+
+    /// Issue only during an authorized dispatch. An uncertain reply
+    /// must first be reconciled with the read-only receipt operation.
+    pub async fn reserve(
+        &self,
+        request: &Reservation,
+        token: &BearerToken,
+        window: RecoveryWindow,
+    ) -> Result<Reserved, Failure> {
+        self.check_reservation(request)?;
         window.check(Utc::now())?;
         let receipt = self
             .client
@@ -689,17 +695,7 @@ impl Store {
         request: &Reservation,
         token: &BearerToken,
     ) -> Result<Option<Reserved>, Failure> {
-        if request.binding
-            != digest(&(
-                &request.key,
-                &request.upload_key,
-                &request.content,
-                &request.request,
-                self.binding()?,
-            ))?
-        {
-            return Err(Failure::Binding);
-        }
+        self.check_reservation(request)?;
         match self
             .client
             .reservation_receipt(token, request.key(), &request.request)
@@ -709,6 +705,27 @@ impl Store {
         {
             Receipt::Absent => Ok(None),
             Receipt::Found(receipt) => self.reservation(request, receipt).map(Some),
+        }
+    }
+
+    /// `None` is final: the owner closed the key, and a delayed request can
+    /// reserve nothing. An owner that no longer keeps the answer reports
+    /// `Expired`. That key did reserve something, so it never means closed.
+    pub(crate) async fn settle_reservation(
+        &self,
+        request: &Reservation,
+        token: &BearerToken,
+    ) -> Result<Option<Reserved>, Failure> {
+        self.check_reservation(request)?;
+        match self
+            .client
+            .settle_reservation(token, request.key(), &request.request)
+            .await
+            .map_err(failure)?
+            .value
+        {
+            Settlement::Closed => Ok(None),
+            Settlement::Found(receipt) => self.reservation(request, receipt).map(Some),
         }
     }
 
@@ -819,6 +836,7 @@ impl Store {
             DocumentStatus::AwaitingContent => Ok(Status::AwaitingContent),
             DocumentStatus::Pending => Ok(Status::Pending),
             DocumentStatus::Rejected => Ok(Status::Rejected),
+            DocumentStatus::ErasurePending | DocumentStatus::Erased => Ok(Status::Removed),
             DocumentStatus::Ready if doc.version.finalized_at.is_some() => {
                 Ok(Status::Ready(Ready {
                     subject: reserved.content.subject.clone(),
@@ -850,7 +868,11 @@ impl Store {
         }
         self.prepare_release(
             effect,
-            approval.application.target.selected()?.grantee.clone(),
+            GranteeRef {
+                issuer: None,
+                subject: approval.application.target.selected()?.grantee.clone(),
+                kind: ActorKind::Human,
+            },
             ready,
         )
     }
@@ -865,6 +887,40 @@ impl Store {
         subject: &str,
         existing: Option<&Ready>,
     ) -> Result<Ready, Failure> {
+        let (ready, releasable) = self
+            .version(token, document, version, subject, existing)
+            .await?;
+        if !releasable {
+            return Err(Failure::Denied);
+        }
+        Ok(ready)
+    }
+
+    /// The same version, also if it can no longer be released. Only a cancel
+    /// may use it: closing the key of an access must not depend on a document
+    /// that was removed since.
+    pub async fn known(
+        &self,
+        token: &BearerToken,
+        document: &str,
+        version: &str,
+        subject: &str,
+        existing: Option<&Ready>,
+    ) -> Result<Ready, Failure> {
+        Ok(self
+            .version(token, document, version, subject, existing)
+            .await?
+            .0)
+    }
+
+    async fn version(
+        &self,
+        token: &BearerToken,
+        document: &str,
+        version: &str,
+        subject: &str,
+        existing: Option<&Ready>,
+    ) -> Result<(Ready, bool), Failure> {
         if !self.independent || !valid_id(document) || !valid_id(version) || self.expiry_hours == 0
         {
             return Err(Failure::Binding);
@@ -882,11 +938,11 @@ impl Store {
             || doc.custodian.subject != self.custodian
             || doc.party.is_some()
             || doc.version.length == 0
-            || doc.version.status != DocumentStatus::Ready
-            || doc.version.finalized_at.is_none()
         {
             return Err(Failure::Denied);
         }
+        let releasable =
+            doc.version.status == DocumentStatus::Ready && doc.version.finalized_at.is_some();
         let ready = Ready {
             subject: subject.into(),
             store: self.binding()?,
@@ -909,15 +965,15 @@ impl Store {
             {
                 return Err(Failure::Binding);
             }
-            return Ok(prior.clone());
+            return Ok((prior.clone(), releasable));
         }
-        Ok(ready)
+        Ok((ready, releasable))
     }
 
     pub fn prepare_release(
         &self,
         effect: Effect<'_>,
-        recipient: ExternalId,
+        reader: GranteeRef,
         ready: &Ready,
     ) -> Result<AccessRequest, Failure> {
         if effect.destination != self.destination.as_str()
@@ -928,11 +984,7 @@ impl Store {
         }
         let request = IssueGrantRequest {
             version_id: ready.version.clone(),
-            grantee: GranteeRef {
-                issuer: None,
-                subject: recipient,
-                kind: ActorKind::Human,
-            },
+            grantee: reader,
             expiry_hours: Some(self.expiry_hours),
         };
         let key = effect.key("grant")?;
@@ -974,11 +1026,7 @@ impl Store {
         request: &AccessRequest,
         token: &BearerToken,
     ) -> Result<Option<Grant>, Failure> {
-        if request.ready.store != self.binding()?
-            || request.request.expiry_hours != Some(self.expiry_hours)
-        {
-            return Err(Failure::Binding);
-        }
+        self.check_issuance(request)?;
         match self
             .client
             .grant_receipt(
@@ -993,6 +1041,44 @@ impl Store {
         {
             Receipt::Absent => Ok(None),
             Receipt::Found(receipt) => self.issued(request, receipt).map(Some),
+        }
+    }
+
+    fn check_issuance(&self, request: &AccessRequest) -> Result<(), Failure> {
+        if request.ready.store != self.binding()?
+            || request.request.expiry_hours != Some(self.expiry_hours)
+        {
+            return Err(Failure::Binding);
+        }
+        Ok(())
+    }
+
+    /// `None` is final, as for a reservation. Settling revokes nothing.
+    pub(crate) async fn settle_grant(
+        &self,
+        request: &AccessRequest,
+        token: &BearerToken,
+    ) -> Result<Option<Grant>, Failure> {
+        self.check_issuance(request)?;
+        match self
+            .client
+            .settle_grant(
+                token,
+                request.key(),
+                request.ready.document(),
+                &request.request,
+            )
+            .await
+            .map_err(failure)?
+            .value
+        {
+            Settlement::Closed => Ok(None),
+            Settlement::Found(mut receipt) => {
+                // Record the access as it was given, also if it has ended since.
+                receipt.state = GrantState::Active;
+                receipt.revoked_at = None;
+                self.issued(request, receipt).map(Some)
+            }
         }
     }
 

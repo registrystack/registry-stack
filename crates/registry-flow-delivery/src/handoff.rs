@@ -37,6 +37,8 @@ pub struct Handoff<'a> {
 enum Transfer {
     Operation(Mode),
     ResumeUpload,
+    /// A cancel. It starts nothing, but finishes what was reserved.
+    Close,
 }
 
 fn unavailable(_: tokio_postgres::Error) -> Failure {
@@ -409,6 +411,24 @@ impl<'a> Handoff<'a> {
         Ok(())
     }
 
+    /// Settle the key of a cancelled store step. `None` means that nothing is
+    /// stored under it now or later. A document that was already reserved gets
+    /// its file first, so no empty reservation stays behind.
+    pub async fn close_archive(
+        &self,
+        source_key: &str,
+        request: &Reservation,
+        store: &Store,
+        token: &BearerToken,
+        budget: TimeDelta,
+    ) -> Result<Option<Status>, Failure> {
+        if !store.independent {
+            return Err(Failure::Binding);
+        }
+        self.transfer(source_key, request, store, token, Transfer::Close, budget)
+            .await
+    }
+
     async fn transfer(
         &self,
         source_key: &str,
@@ -420,6 +440,7 @@ impl<'a> Handoff<'a> {
     ) -> Result<Option<Status>, Failure> {
         let first = mode == Transfer::Operation(Mode::First);
         let lookup = mode == Transfer::Operation(Mode::Lookup);
+        let close = mode == Transfer::Close;
         let key = request.key();
         let binding = &custody_binding(request.digest(), token)?;
         let upload_binding = digest(&(binding, request.upload_key()))?;
@@ -433,11 +454,15 @@ impl<'a> Handoff<'a> {
         if saved.is_none() && !first {
             // Do not trust an earlier absence when a delayed write could
             // have committed since the worker authorized its protected retry.
-            saved = store.reservation_receipt(request, token).await?;
+            saved = if close {
+                store.settle_reservation(request, token).await?
+            } else {
+                store.reservation_receipt(request, token).await?
+            };
             if let Some(reserved) = &saved {
                 self.save(key, binding, reserved, !store.independent)
                     .await?;
-            } else if lookup {
+            } else if lookup || close {
                 return Ok(None);
             }
         }
@@ -482,7 +507,12 @@ impl<'a> Handoff<'a> {
         if reserved.content != request.content {
             return Err(Failure::Binding);
         }
-        let state = store.observe(&reserved, token).await?;
+        let state = match store.observe(&reserved, token).await {
+            // The upload lapsed, so nothing was stored under this key and
+            // nothing can be.
+            Err(Failure::Expired) if close => return Ok(None),
+            observed => observed?,
+        };
         let state = if matches!(state, Status::AwaitingContent) {
             if lookup {
                 // A failed or delayed previous upload is never permission
@@ -503,9 +533,17 @@ impl<'a> Handoff<'a> {
                 }
                 return Ok(Some(state));
             }
-            let content = self.load_staged(source_key, &request.content).await?;
-            self.attempt(request.upload_key(), &upload_binding, Mode::Lookup, budget)
-                .await?;
+            let content = match self.load_staged(source_key, &request.content).await {
+                // Without the bytes the reservation can only lapse.
+                Err(Failure::Expired) if close => return Err(Failure::Unknown),
+                staged => staged?,
+            };
+            // The owner's own deadline ends the upload of a reservation. The
+            // recovery window protects new requests, and a cancel makes none.
+            if !close {
+                self.attempt(request.upload_key(), &upload_binding, Mode::Lookup, budget)
+                    .await?;
+            }
             if !store.independent {
                 // Both the original dispatcher and a resumed worker must
                 // win this same claim. A crash after it permits lookup only.
@@ -587,6 +625,33 @@ impl<'a> Handoff<'a> {
             return Err(Failure::InvalidEvidence);
         }
         store.check_access(&grant, token).await?;
+        Ok(Some(grant))
+    }
+
+    /// Settle the key of a cancelled access step. `None` means that the key
+    /// gives no access now or later. Access that was already given stays given
+    /// and is reported, also if it has ended since.
+    pub async fn close_release(
+        &self,
+        request: &AccessRequest,
+        store: &Store,
+        token: &BearerToken,
+    ) -> Result<Option<Grant>, Failure> {
+        let key = request.key();
+        let binding = &custody_binding(request.digest(), token)?;
+        let grant = match self.receipt::<Grant>(key, binding).await? {
+            Some(grant) => grant,
+            None => {
+                let Some(grant) = store.settle_grant(request, token).await? else {
+                    return Ok(None);
+                };
+                self.record(key, binding, &grant).await?;
+                grant
+            }
+        };
+        if !request.accepts(&grant) {
+            return Err(Failure::InvalidEvidence);
+        }
         Ok(Some(grant))
     }
 }

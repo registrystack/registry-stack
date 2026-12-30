@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 use super::*;
+use registry_documents_client::{ActorKind, GranteeRef};
 use registry_flow_delivery::{
     documents::Status,
     notices::{Notice, Progress},
@@ -253,10 +254,12 @@ impl Delivery {
         let close = mode == Mode::Close
             && matches!(
                 self.task,
-                Task::Message {
-                    notice: Some(_),
-                    ..
-                }
+                Task::Store { .. }
+                    | Task::Grant { .. }
+                    | Task::Message {
+                        notice: Some(_),
+                        ..
+                    }
             );
         require(
             r.protected.get("prepared").is_some()
@@ -372,17 +375,37 @@ impl Delivery {
                 let request = store
                     .prepare_document(effect, &content, label)
                     .map_err(failure)?;
-                let mode = dispatch_mode(
-                    &journal,
-                    &trace.key,
-                    &[request.key(), request.upload_key()],
-                    exchange,
-                )
-                .await?;
-                let status = journal
-                    .archive(&key, &request, store, &bearer, mode, budget)
-                    .await
-                    .map_err(failure)?;
+                let children = [request.key(), request.upload_key()];
+                let closed = |removed: bool| {
+                    Ok(Observation::Closed {
+                        evidence: json!({"prevented":true, "key":trace.key,
+                            "reservationKey":request.key(), "requestDigest":request.digest(),
+                            "removed":removed}),
+                    })
+                };
+                let status = if close {
+                    // A worker that died before its first request has not
+                    // registered the keys that are closed here.
+                    journal
+                        .attach(&trace.key, &children)
+                        .await
+                        .map_err(failure)?;
+                    match journal
+                        .close_archive(&key, &request, store, &bearer, budget)
+                        .await
+                        .map_err(failure)?
+                    {
+                        None => return closed(false),
+                        Some(Status::Removed) => return closed(true),
+                        status => status,
+                    }
+                } else {
+                    let mode = dispatch_mode(&journal, &trace.key, &children, exchange).await?;
+                    journal
+                        .archive(&key, &request, store, &bearer, mode, budget)
+                        .await
+                        .map_err(failure)?
+                };
                 if matches!(status, Some(Status::Ready(_))) && !reuse_after_ready
                     || matches!(status, Some(Status::Rejected)) && !reuse_after_rejection
                 {
@@ -427,20 +450,51 @@ impl Delivery {
                 {
                     return Err(Error::Denied);
                 }
-                let ready = store
-                    .ready(&bearer, doc, version, &trace.scope, prior.as_ref())
-                    .await
-                    .map_err(failure)?;
+                let ready = if close {
+                    store
+                        .known(&bearer, doc, version, &trace.scope, prior.as_ref())
+                        .await
+                } else {
+                    store
+                        .ready(&bearer, doc, version, &trace.scope, prior.as_ref())
+                        .await
+                }
+                .map_err(failure)?;
+                let reader = GranteeRef {
+                    issuer: None,
+                    subject: row.recipient,
+                    kind: ActorKind::Human,
+                };
                 let request = store
-                    .prepare_release(effect, row.recipient, &ready)
+                    .prepare_release(effect, reader, &ready)
                     .map_err(failure)?;
-                let mode = dispatch_mode(&journal, &trace.key, &[request.key()], exchange).await?;
-                let Some(grant) = journal
-                    .release(&request, store, &bearer, mode, budget)
-                    .await
-                    .map_err(failure)?
-                else {
-                    return Ok(Observation::NoReceipt);
+                let grant = if close {
+                    journal
+                        .attach(&trace.key, &[request.key()])
+                        .await
+                        .map_err(failure)?;
+                    let Some(grant) = journal
+                        .close_release(&request, store, &bearer)
+                        .await
+                        .map_err(failure)?
+                    else {
+                        return Ok(Observation::Closed {
+                            evidence: json!({"prevented":true, "key":trace.key,
+                                "grantKey":request.key(), "requestDigest":request.digest()}),
+                        });
+                    };
+                    grant
+                } else {
+                    let mode =
+                        dispatch_mode(&journal, &trace.key, &[request.key()], exchange).await?;
+                    let Some(grant) = journal
+                        .release(&request, store, &bearer, mode, budget)
+                        .await
+                        .map_err(failure)?
+                    else {
+                        return Ok(Observation::NoReceipt);
+                    };
+                    grant
                 };
                 let output = json!({"status":"active","grant":grant.id(),"expiry":grant.expires_at().map_err(failure)?});
                 trace.confirm(

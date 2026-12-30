@@ -1,0 +1,291 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! A cancel while the answer of Document Store is missing. Every case loses
+//! the answer between the owner's commit and Flow's journal.
+use super::*;
+use registry_documents_client::{ActorKind, ExternalId, GranteeRef};
+use registry_flow_delivery::documents::{
+    AccessRequest, ContentRef, Grant, Ready, Reservation, Store,
+};
+use registry_platform_config::sha256_uri;
+use registry_platform_httputil::client::BearerToken;
+
+const PDF: &[u8] = b"%PDF-1.7\n% a synthetic certificate\n%%EOF\n";
+
+struct Case<'a> {
+    db: &'a tokio_postgres::Client,
+    docs: &'a Deployment,
+    journal: Handoff<'a>,
+    storing: Store,
+    granting: Store,
+    token: BearerToken,
+    budget: TimeDelta,
+}
+
+impl Case<'_> {
+    /// Stage the bytes of one run and prepare its reservation.
+    async fn staged(&self, run: &'static str) -> (String, Reservation) {
+        let source = effect(run, "file", "documents.municipal")
+            .key("file")
+            .unwrap();
+        let content = ContentRef::file(
+            &sha256_uri(run.as_bytes()),
+            &source,
+            &sha256_uri(PDF),
+            PDF.len() as u64,
+            "application/pdf",
+        )
+        .unwrap();
+        self.journal
+            .stage_file(&source, &content, PDF.to_vec())
+            .await
+            .unwrap();
+        let request = self
+            .storing
+            .prepare_document(effect(run, "store", "documents.municipal"), &content, None)
+            .unwrap();
+        (source, request)
+    }
+
+    fn access(&self, run: &'static str, ready: &Ready) -> AccessRequest {
+        let reader = GranteeRef {
+            issuer: None,
+            subject: ExternalId::new("reader").unwrap(),
+            kind: ActorKind::Human,
+        };
+        self.granting
+            .prepare_release(effect(run, "grant", "documents.municipal"), reader, ready)
+            .unwrap()
+    }
+
+    async fn store(
+        &self,
+        (source, request): &(String, Reservation),
+        mode: Mode,
+    ) -> Result<Option<Status>, Failure> {
+        self.journal
+            .archive(
+                source,
+                request,
+                &self.storing,
+                &self.token,
+                mode,
+                self.budget,
+            )
+            .await
+    }
+
+    async fn close_store(
+        &self,
+        (source, request): &(String, Reservation),
+    ) -> Result<Option<Status>, Failure> {
+        self.journal
+            .close_archive(source, request, &self.storing, &self.token, self.budget)
+            .await
+    }
+
+    async fn give(&self, request: &AccessRequest) -> Result<Option<Grant>, Failure> {
+        self.journal
+            .release(
+                request,
+                &self.granting,
+                &self.token,
+                Mode::First,
+                self.budget,
+            )
+            .await
+    }
+
+    async fn close_access(&self, request: &AccessRequest) -> Result<Option<Grant>, Failure> {
+        self.journal
+            .close_release(request, &self.granting, &self.token)
+            .await
+    }
+
+    /// Dispatch, but let Flow fail before it can write down the answer.
+    async fn lose<T>(&self, call: impl std::future::Future<Output = Result<T, Failure>>) {
+        self.db
+            .batch_execute(
+                "ALTER TABLE flow_delivery_attempts ADD CONSTRAINT dropped_reply
+                 CHECK (receipt IS NULL) NOT VALID",
+            )
+            .await
+            .unwrap();
+        assert!(matches!(call.await, Err(Failure::Unavailable)));
+        self.db
+            .batch_execute("ALTER TABLE flow_delivery_attempts DROP CONSTRAINT dropped_reply")
+            .await
+            .unwrap();
+    }
+}
+
+pub(super) async fn check_cancelled_steps() {
+    let issuer = Issuer::new();
+    let verifier = support::Verifier::start().await;
+    verifier.approve(&sha256_uri(PDF));
+    let docs = Deployment::verified_documents(&issuer, &verifier).await;
+    let (db, schema) = support::flow_database().await;
+    let store = |hours| {
+        Store::independent(
+            docs.documents_client(),
+            "documents.municipal",
+            "city-office",
+            docs.policy(),
+            hours,
+        )
+        .unwrap()
+    };
+    let case = Case {
+        db: &db,
+        docs: &docs,
+        journal: Handoff::new(&db),
+        storing: store(None),
+        granting: store(Some(48)),
+        token: issuer.store(),
+        budget: TimeDelta::hours(1),
+    };
+    let ready = cancelled_store(&case).await;
+    cancelled_access(&case, &ready).await;
+
+    db.batch_execute(&format!("DROP SCHEMA {schema} CASCADE"))
+        .await
+        .unwrap();
+    docs.finish().await;
+}
+
+async fn cancelled_store(case: &Case<'_>) -> Ready {
+    // The request never left. The closed key refuses a worker that is late.
+    let late = case.staged("late").await;
+    for _ in 0..2 {
+        assert!(matches!(case.close_store(&late).await, Ok(None)));
+    }
+    assert!(matches!(
+        case.store(&late, Mode::First).await,
+        Err(Failure::Expired)
+    ));
+    assert_eq!(case.docs.count("documents_documents").await, 0);
+
+    // The owner reserved and the answer was lost. The cancel finds the
+    // reservation and finishes its upload.
+    let lost = case.staged("lost").await;
+    case.lose(case.store(&lost, Mode::First)).await;
+    assert_eq!(case.docs.count("documents_contents").await, 0);
+    let settled = tokio::time::timeout(Duration::from_secs(30), async {
+        loop {
+            match case.close_store(&lost).await.unwrap() {
+                Some(Status::Pending) => sleep(Duration::from_millis(100)).await,
+                other => break other,
+            }
+        }
+    })
+    .await
+    .unwrap();
+    let Some(Status::Ready(ready)) = settled else {
+        panic!("the cancelled step reports its document")
+    };
+    assert_eq!(case.docs.count("documents_documents").await, 1);
+    assert_eq!(case.docs.count("documents_contents").await, 1);
+
+    // The upload of a lost reservation lapsed before the cancel.
+    let lapsed = case.staged("lapsed").await;
+    case.lose(case.store(&lapsed, Mode::First)).await;
+    case.docs
+        .set(
+            "UPDATE documents_versions SET upload_expires_at = reserved_at + interval '1 second'
+             WHERE upload_state = 'reserved'",
+        )
+        .await;
+    sleep(Duration::from_millis(1100)).await;
+    assert!(matches!(case.close_store(&lapsed).await, Ok(None)));
+    assert_eq!(case.docs.count("documents_contents").await, 1);
+
+    // The owner made something and no longer keeps the answer. That is never
+    // the same as a closed key.
+    let forgotten = case.staged("forgotten").await;
+    case.lose(case.store(&forgotten, Mode::First)).await;
+    forget_answers(case).await;
+    assert!(matches!(
+        case.close_store(&forgotten).await,
+        Err(Failure::Expired)
+    ));
+    ready
+}
+
+async fn cancelled_access(case: &Case<'_>, ready: &Ready) {
+    let late = case.access("late", ready);
+    for _ in 0..2 {
+        assert!(matches!(case.close_access(&late).await, Ok(None)));
+    }
+    assert!(matches!(case.give(&late).await, Err(Failure::Expired)));
+    assert_eq!(case.docs.count("documents_grants").await, 0);
+
+    let lost = case.access("lost", ready);
+    case.lose(case.give(&lost)).await;
+    let given = case
+        .close_access(&lost)
+        .await
+        .unwrap()
+        .expect("the lost access");
+    assert_eq!(given.recipient(), "reader");
+    assert_eq!(case.docs.count("documents_grants").await, 1);
+
+    // Access that ended before the cancel was still given.
+    let ended = case.access("ended", ready);
+    case.lose(case.give(&ended)).await;
+    case.docs
+        .set(
+            "UPDATE documents_grants SET issued_at = issued_at - interval '3 days',
+             expires_at = expires_at - interval '3 days'",
+        )
+        .await;
+    assert!(matches!(case.close_access(&ended).await, Ok(Some(_))));
+
+    let forgotten = case.access("forgotten", ready);
+    case.lose(case.give(&forgotten)).await;
+    forget_answers(case).await;
+    assert!(matches!(
+        case.close_access(&forgotten).await,
+        Err(Failure::Expired)
+    ));
+
+    // The custodian removed the document. No new access is possible, but a
+    // cancel can still name it to close a key.
+    case.docs
+        .documents_client()
+        .request_erasure(&case.token, ready.document())
+        .await
+        .unwrap();
+    // The answer of its store step may be lost too. The cancel says that the
+    // document was removed, not that there never was one.
+    let lost = case.staged("lost").await;
+    assert!(matches!(
+        case.close_store(&lost).await,
+        Ok(Some(Status::Removed))
+    ));
+    let subject = sha256_uri(b"lost");
+    let (document, version) = (ready.document(), ready.version());
+    assert!(matches!(
+        case.granting
+            .ready(&case.token, document, version, &subject, None)
+            .await,
+        Err(Failure::Denied)
+    ));
+    let known = case
+        .granting
+        .known(&case.token, document, version, &subject, None)
+        .await
+        .unwrap();
+    assert!(known == *ready);
+    let removed = case.access("removed", &known);
+    assert!(matches!(case.close_access(&removed).await, Ok(None)));
+}
+
+/// End the period in which the owner keeps its answers.
+async fn forget_answers(case: &Case<'_>) {
+    case.docs
+        .set(
+            "UPDATE documents_idempotency SET created_at = created_at - interval '1 year',
+             expires_at = created_at - interval '1 day'",
+        )
+        .await;
+}
