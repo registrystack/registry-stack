@@ -6635,7 +6635,7 @@
       "description": "Base Registry Engine portable Action contract export schema, reproduced from the canonical compiled project.",
       "source": {
         "path": "crates/registry-breg/src/artifacts.rs",
-        "sha256": "497a7841d240a18454a67c032ff57c3a7245043f8702bc5906da26c3798510c8"
+        "sha256": "deb937a16fb4d313a79d37703663d2755573a347afcebff90838d048f7205a0a"
       },
       "artifact": {
         "path": "products/breg/generated/facility/generated/action-contracts.schema.json",
@@ -6653,11 +6653,11 @@
       "description": "Base Registry Engine bregctl explain output JSON Schemas, written by hand and held to bregctl's output by its contract test.",
       "source": {
         "path": "products/breg/contracts/explain/ActionsExplanation.schema.json",
-        "sha256": "7d03d4cc44a72eba9475f22f4a93eba8e94396a61d749d25538603c8b198a983"
+        "sha256": "c0a104c7bfd37702fba5a96267cf5a9d805a439d3667cea84f5d9f5067b88292"
       },
       "artifact": {
         "path": "products/breg/contracts/explain/ActionsExplanation.schema.json",
-        "sha256": "7d03d4cc44a72eba9475f22f4a93eba8e94396a61d749d25538603c8b198a983",
+        "sha256": "c0a104c7bfd37702fba5a96267cf5a9d805a439d3667cea84f5d9f5067b88292",
         "mediaType": "application/schema+json"
       }
     },
@@ -6693,7 +6693,7 @@
       },
       "artifact": {
         "path": "products/breg/generated/tools/ctl-report.v1alpha1.schema.json",
-        "sha256": "6513298c7020104c036804abd150c61f28d18b7b38113a489b84f67335dc40ef",
+        "sha256": "8d6b00102e92f98bcb633661964cf863fabb431eead19ca259a25aefa9dac434",
         "mediaType": "application/schema+json"
       }
     },
@@ -6833,11 +6833,11 @@
       "description": "Base Registry Engine bregctl explain output JSON Schemas, written by hand and held to bregctl's output by its contract test.",
       "source": {
         "path": "products/breg/contracts/explain/ModelExplanation.schema.json",
-        "sha256": "24b82de551ef8018b420e1725997dfb7282d7e66a0ce9d11ed95fbce35a3e4ad"
+        "sha256": "4acb3f35b4ce0a6d912793b3a3d46ad22a1d660c438a22edb511e1e5c20da2fc"
       },
       "artifact": {
         "path": "products/breg/contracts/explain/ModelExplanation.schema.json",
-        "sha256": "24b82de551ef8018b420e1725997dfb7282d7e66a0ce9d11ed95fbce35a3e4ad",
+        "sha256": "4acb3f35b4ce0a6d912793b3a3d46ad22a1d660c438a22edb511e1e5c20da2fc",
         "mediaType": "application/schema+json"
       }
     },
@@ -6905,11 +6905,11 @@
       "description": "Base Registry Engine bregctl explain output JSON Schemas, written by hand and held to bregctl's output by its contract test.",
       "source": {
         "path": "products/breg/contracts/explain/ProposalsExplanation.schema.json",
-        "sha256": "093e4dce02f993cf711201b2492344430f5b8dff7cb5abf4a9950d9231667cae"
+        "sha256": "ac50998ac37c8ddd43e3992af3abc9389f768ee5624d746eea0234bf90f744e8"
       },
       "artifact": {
         "path": "products/breg/contracts/explain/ProposalsExplanation.schema.json",
-        "sha256": "093e4dce02f993cf711201b2492344430f5b8dff7cb5abf4a9950d9231667cae",
+        "sha256": "ac50998ac37c8ddd43e3992af3abc9389f768ee5624d746eea0234bf90f744e8",
         "mediaType": "application/schema+json"
       }
     },
@@ -7071,7 +7071,7 @@
       },
       "artifact": {
         "path": "products/casework/contracts/cli/report.schema.json",
-        "sha256": "36fa4558615ea3ae1d6e65ceb255abb96a21f077be9c179eda3345b1c2f101c3",
+        "sha256": "c52a29bc0d89461501b002d6ff70e7490698c6a43a69ab44f996b62561bfddab",
         "mediaType": "application/schema+json"
       }
     },
@@ -7661,7 +7661,7 @@
       "description": "Namespace for Registry Flow JSON Schemas.",
       "source": {
         "path": "crates/registry-flow-core/src/schema.rs",
-        "sha256": "e34058762a28b08533f1d716a514c1dc8bf8b50008b24823926741901a557d57"
+        "sha256": "41b4e6bdc58d7dcb0ad48fed40beab42c98a9724e22682d152a1363c357486ab"
       }
     },
     {
@@ -7674,7 +7674,7 @@
       "description": "Registry Flow authoring and checker report JSON Schema.",
       "source": {
         "path": "crates/registry-flow-core/src/schema.rs",
-        "sha256": "e34058762a28b08533f1d716a514c1dc8bf8b50008b24823926741901a557d57"
+        "sha256": "41b4e6bdc58d7dcb0ad48fed40beab42c98a9724e22682d152a1363c357486ab"
       },
       "artifact": {
         "path": "products/flow/generated/authoring/example.schema.json",
@@ -7692,7 +7692,7 @@
       "description": "Registry Flow authoring and checker report JSON Schema.",
       "source": {
         "path": "crates/registry-flow-core/src/schema.rs",
-        "sha256": "e34058762a28b08533f1d716a514c1dc8bf8b50008b24823926741901a557d57"
+        "sha256": "41b4e6bdc58d7dcb0ad48fed40beab42c98a9724e22682d152a1363c357486ab"
       },
       "artifact": {
         "path": "products/flow/generated/authoring/example.v1alpha2.schema.json",
@@ -7746,11 +7746,11 @@
       "description": "Registry Flow authoring and checker report JSON Schema.",
       "source": {
         "path": "crates/registry-flow-core/src/schema.rs",
-        "sha256": "e34058762a28b08533f1d716a514c1dc8bf8b50008b24823926741901a557d57"
+        "sha256": "41b4e6bdc58d7dcb0ad48fed40beab42c98a9724e22682d152a1363c357486ab"
       },
       "artifact": {
         "path": "products/flow/generated/authoring/mapping.schema.json",
-        "sha256": "92cc8df828290185779e3fa4b32cb278b18a0d2d35491521a89d239312e8cede",
+        "sha256": "851f8059877c78c8301d6bc2a8da62493283d7fbdc285a3ccf12c86fe1d0fd34",
         "mediaType": "application/schema+json"
       }
     },
@@ -7764,11 +7764,11 @@
       "description": "Registry Flow authoring and checker report JSON Schema.",
       "source": {
         "path": "crates/registry-flow-core/src/schema.rs",
-        "sha256": "e34058762a28b08533f1d716a514c1dc8bf8b50008b24823926741901a557d57"
+        "sha256": "41b4e6bdc58d7dcb0ad48fed40beab42c98a9724e22682d152a1363c357486ab"
       },
       "artifact": {
         "path": "products/flow/generated/authoring/mapping.v1alpha2.schema.json",
-        "sha256": "3e052f732b111672396a19a0b70736c243d9401d0f076e1d9fbec56c562fff8a",
+        "sha256": "417e295938120093e28951da39d04b3f5b3e7c233c510732d89644a47166e0d2",
         "mediaType": "application/schema+json"
       }
     },
@@ -7782,7 +7782,7 @@
       "description": "Registry Flow authoring and checker report JSON Schema.",
       "source": {
         "path": "crates/registry-flow-core/src/schema.rs",
-        "sha256": "e34058762a28b08533f1d716a514c1dc8bf8b50008b24823926741901a557d57"
+        "sha256": "41b4e6bdc58d7dcb0ad48fed40beab42c98a9724e22682d152a1363c357486ab"
       },
       "artifact": {
         "path": "products/flow/generated/authoring/project.schema.json",
@@ -7800,11 +7800,11 @@
       "description": "Registry Flow authoring and checker report JSON Schema.",
       "source": {
         "path": "crates/registry-flow-core/src/schema.rs",
-        "sha256": "e34058762a28b08533f1d716a514c1dc8bf8b50008b24823926741901a557d57"
+        "sha256": "41b4e6bdc58d7dcb0ad48fed40beab42c98a9724e22682d152a1363c357486ab"
       },
       "artifact": {
         "path": "products/flow/generated/authoring/project.v1alpha2.schema.json",
-        "sha256": "5cec8b168e1d3cf537bc6a7ec2928c9e4a41c3c4b9fb31f67128f6603b60d977",
+        "sha256": "9ec5b62f14a193d310b5e2ba80bf467edbefd4f0773b12ac62d9930092b8d252",
         "mediaType": "application/schema+json"
       }
     },
@@ -7818,11 +7818,11 @@
       "description": "Registry Flow authoring and checker report JSON Schema.",
       "source": {
         "path": "crates/registry-flow-core/src/schema.rs",
-        "sha256": "e34058762a28b08533f1d716a514c1dc8bf8b50008b24823926741901a557d57"
+        "sha256": "41b4e6bdc58d7dcb0ad48fed40beab42c98a9724e22682d152a1363c357486ab"
       },
       "artifact": {
         "path": "products/flow/generated/authoring/provider.schema.json",
-        "sha256": "0853411a9521ab82f5ab394753a2d58312df025481de5b4d751cd5cb6e6abc66",
+        "sha256": "8a58b72f8ee753c4d140a0e0c03fca4e219d0223ee3e072a23d1ebb134d59663",
         "mediaType": "application/schema+json"
       }
     },
@@ -7836,11 +7836,11 @@
       "description": "Registry Flow authoring and checker report JSON Schema.",
       "source": {
         "path": "crates/registry-flow-core/src/schema.rs",
-        "sha256": "e34058762a28b08533f1d716a514c1dc8bf8b50008b24823926741901a557d57"
+        "sha256": "41b4e6bdc58d7dcb0ad48fed40beab42c98a9724e22682d152a1363c357486ab"
       },
       "artifact": {
         "path": "products/flow/generated/authoring/provider.v1alpha2.schema.json",
-        "sha256": "e7efea8ea130d29eea74db08618dc37a1b5eeafd68f4cb4c0a2739d58441bddd",
+        "sha256": "a21a1f7d659ef63097c6eded71bc5b1c73b2f72c9a641da2feeb0667434fc31b",
         "mediaType": "application/schema+json"
       }
     },
@@ -7854,11 +7854,11 @@
       "description": "Registry Flow authoring and checker report JSON Schema.",
       "source": {
         "path": "crates/registry-flow-core/src/schema.rs",
-        "sha256": "e34058762a28b08533f1d716a514c1dc8bf8b50008b24823926741901a557d57"
+        "sha256": "41b4e6bdc58d7dcb0ad48fed40beab42c98a9724e22682d152a1363c357486ab"
       },
       "artifact": {
         "path": "products/flow/generated/authoring/report.schema.json",
-        "sha256": "19a483508bccda79329500a35878b3df6e87d253a8714e831ea7dd5fb8def51e",
+        "sha256": "f57c164883174e610d7d1b3778b7bfbf5b43ea5faf23ca89515ddd75eaeda631",
         "mediaType": "application/schema+json"
       }
     },
@@ -7872,11 +7872,11 @@
       "description": "Registry Flow authoring and checker report JSON Schema.",
       "source": {
         "path": "crates/registry-flow-core/src/schema.rs",
-        "sha256": "e34058762a28b08533f1d716a514c1dc8bf8b50008b24823926741901a557d57"
+        "sha256": "41b4e6bdc58d7dcb0ad48fed40beab42c98a9724e22682d152a1363c357486ab"
       },
       "artifact": {
         "path": "products/flow/generated/authoring/report.v1alpha2.schema.json",
-        "sha256": "0ae09500e839f4112f24b966bae3b8f0105a481ca618994ea0a1da17ed30a25b",
+        "sha256": "c97e469a69be98d407c4981f10266e8237fc4ff4c436db26f36e4114ca2fc1d8",
         "mediaType": "application/schema+json"
       }
     },
@@ -8074,7 +8074,7 @@
       },
       "artifact": {
         "path": "crates/registry-cli-api/schema/connection-check-report.schema.json",
-        "sha256": "5e84b9e793b4ab0b0e233e4d4addda16328d3979e46ab44f8c7a20be134f0d43",
+        "sha256": "b753a308b95667561f6f0dc66bfb217d7c37e3569bb45ead0fff6d80a7b56831",
         "mediaType": "application/schema+json"
       }
     },
@@ -8110,7 +8110,7 @@
       },
       "artifact": {
         "path": "crates/registry-platform-provision/schema/provision-report.schema.json",
-        "sha256": "52c6652071a799fad67f7a8d1e4fa9de92a6d2a6efd4ad11806024742428729a",
+        "sha256": "38bbabfd5dd0dfe353026b349b677819c952565f0a796d444641d2bd1f6ed781",
         "mediaType": "application/schema+json"
       }
     },
@@ -8128,7 +8128,7 @@
       },
       "artifact": {
         "path": "crates/registry-platform-provision/schema/function-provision-report.schema.json",
-        "sha256": "9a655dcf03dcaf4091e088c40c21ed11cd2183c2cf957a160c24a139fd2c9ffe",
+        "sha256": "570040ff361f00eb3fcebf829d917ce774efbfce481c601664fa5978161a28ca",
         "mediaType": "application/schema+json"
       }
     },
@@ -8146,7 +8146,7 @@
       },
       "artifact": {
         "path": "products/platform/generated/connections/connections-check-report.schema.json",
-        "sha256": "6805a87703c709c87685e799ea7207899732ff456290e657dc7c31a4ff0d43bc",
+        "sha256": "bcfa98ec13a60138071a60382bf40b0a17bb80c55c8306220f90a5263c63f5f0",
         "mediaType": "application/schema+json"
       }
     },
@@ -8250,7 +8250,7 @@
       "description": "rstack error report JSON Schema.",
       "source": {
         "path": "crates/registry-rstack/src/cli.rs",
-        "sha256": "3cb7183081214837127c1d1bc48b54531c9253a929d90d45ea363a2dc0d1156f"
+        "sha256": "411ac94bea464ce254e6dcaba49c5e00861b45ea56a3a8f3ad19b91912bb75ca"
       },
       "artifact": {
         "path": "products/platform/schemas/rstack-dev-error.v1.schema.json",
@@ -8362,7 +8362,7 @@
       },
       "artifact": {
         "path": "products/platform/generated/dev/dev.v1alpha1.schema.json",
-        "sha256": "ef3d3b83f4ebf0b3058d60f503dd74ad2ec75fbb61f8bde4c613f7b8e56674f8",
+        "sha256": "a1d07edb1d936d4b5ca0df7a065647395fbabbbf6ef73e15afd2462c3942f708",
         "mediaType": "application/schema+json"
       }
     },
@@ -8416,7 +8416,7 @@
       },
       "artifact": {
         "path": "products/platform/generated/dev/service.v1alpha1.schema.json",
-        "sha256": "e7224b21a5ff836a77c255cef28bdc20325ae65c28a9d8c5469efb5557522067",
+        "sha256": "8e66d6c7001b7df8a2fa0a127e12534ba5de3fa0018ed6b005362d995ef754ca",
         "mediaType": "application/schema+json"
       }
     },
