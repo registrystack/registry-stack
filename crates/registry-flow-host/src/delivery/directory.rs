@@ -85,7 +85,41 @@ pub(super) fn select(
         .ok_or(Error::Denied)
 }
 
+/// The one check of an address: a single email address or an E.164 number.
+pub(super) fn address(text: &str) -> Option<Recipient> {
+    let recipient = if text.contains('@') {
+        Recipient::Email(text.into())
+    } else {
+        Recipient::Phone(text.into())
+    };
+    recipient.is_well_formed().then_some(recipient)
+}
+
+pub(super) fn carries(channel: Transport, recipient: &Recipient) -> bool {
+    match recipient {
+        Recipient::Email(_) => matches!(channel, Transport::Smtp | Transport::Email),
+        Recipient::Phone(_) => matches!(channel, Transport::Sms | Transport::SmsReports),
+    }
+}
+
 impl Directory {
+    /// The address of an office that the operator listed by name.
+    pub(super) fn office(
+        &self,
+        resolver: &SecretResolver,
+        name: &str,
+        channel: Transport,
+    ) -> Result<Recipient> {
+        let entries: BTreeMap<LocalId, String> = serde_json::from_value(self.read(resolver)?)?;
+        let (_, text) = entries
+            .iter()
+            .find(|(entry, _)| entry.as_str() == name)
+            .ok_or(Error::Denied)?;
+        address(text)
+            .filter(|found| carries(channel, found))
+            .ok_or(Error::Invalid)
+    }
+
     fn read(&self, resolver: &SecretResolver) -> Result<Value> {
         let raw = resolver
             .resolve_binary_reference(&self.entries_ref)
@@ -119,16 +153,7 @@ impl Directory {
                 return Err(Error::Incompatible);
             }
             if let Some(channel) = channel {
-                require(matches!(
-                    (&row.address, channel),
-                    (
-                        Some(Recipient::Email(_)),
-                        Transport::Smtp | Transport::Email
-                    ) | (
-                        Some(Recipient::Phone(_)),
-                        Transport::Sms | Transport::SmsReports
-                    )
-                ))?;
+                require(row.address.as_ref().is_some_and(|to| carries(channel, to)))?;
             }
         }
         if !matched {

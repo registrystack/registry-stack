@@ -171,9 +171,32 @@ fn activity(kind: Activity) -> &'static str {
     }
 }
 
-/// How a delivery step recovers, including every value that its author left
-/// out.
-fn delivery(op: &crate::Operation) -> Option<String> {
+/// Where a message gets its address, so that an operator can see who may
+/// receive it. The address itself is never printed.
+fn destination(
+    op: &crate::Operation,
+    process: &crate::Process,
+    step: &crate::Step,
+) -> Option<String> {
+    if op.activity != Activity::SendMessage {
+        return None;
+    }
+    Some(match step.inputs.get("to")? {
+        crate::Mapping::From(path) => {
+            let (id, field) = path.split_once('.')?;
+            let from = process.source_step(id).map_or(id, crate::recovery::called);
+            format!("The message goes to \"{field}\" of \"{from}\". ")
+        }
+        crate::Mapping::Value(to) if crate::recovery::names_an_office(to) => {
+            format!("The message goes to the office \"{to}\" of the operator's list. ")
+        }
+        crate::Mapping::Value(_) => "The message goes to one fixed address. ".into(),
+    })
+}
+
+/// How a delivery step recovers, including every value that its author
+/// left out.
+fn delivery(op: &crate::Operation, process: &crate::Process, step: &crate::Step) -> Option<String> {
     let kept = match op.activity {
         Activity::RenderDocument => {
             "Flow holds the first PDF it receives until the last step that stores it has finished, or until the run ends. Without such a step it deletes the PDF at once. Document Generation keeps no copy.".into()
@@ -191,10 +214,11 @@ fn delivery(op: &crate::Operation) -> Option<String> {
         ),
         _ => return None,
     };
+    let sent = destination(op, process, step).unwrap_or_default();
     let recovery = &op.recovery;
     let tries = recovery.maximum_attempts.get();
     Some(format!(
-        "Flow tries up to {tries} {}, {} apart, for at most {}. A receipt counts for {}. {kept}",
+        "{sent}Flow tries up to {tries} {}, {} apart, for at most {}. A receipt counts for {}. {kept}",
         if tries == 1 { "time" } else { "times" },
         elapsed(u64::from(recovery.retry_delay_seconds.get())),
         elapsed(u64::from(recovery.window_seconds.get())),
@@ -351,7 +375,7 @@ impl Plan {
                         activity(op.activity)
                     ));
                     if self.composition.is_some() {
-                        lines.extend(delivery(op).map(|line| format!("At {at}, {line}")));
+                        lines.extend(delivery(op, body, s).map(|line| format!("At {at}, {line}")));
                     }
                     if let Some(timer) = body.timers.get(&s.id) {
                         lines.push(format!(
@@ -393,7 +417,7 @@ impl Plan {
         }
     }
 
-    pub(crate) fn reachable<'a>(&'a self, root: &'a str) -> BTreeSet<&'a str> {
+    fn reachable<'a>(&'a self, root: &'a str) -> BTreeSet<&'a str> {
         let mut ids = BTreeSet::new();
         let mut stack = vec![root];
         while let Some(id) = stack.pop() {

@@ -253,9 +253,15 @@ key, and only an answer that there is no receipt permits the same request
 again. `flow summary` prints every value that was filled in. Write `recovery`
 only to choose other numbers. `render-document` never has a `settlement`,
 because a repeated render leaves nothing behind at another service.
-`notify-a-system` is refused in this format for now. So is each of these four
-activities in a flow that only a schedule starts: the host acts for a caller or
-an event.
+`notify-a-system` is refused in this format for now. So is a step that stores a
+document or gives access to it in a flow that only a schedule starts: the host
+does that for a caller or an event.
+
+A clear refusal of the first request stops the run with the reason `not-sent`.
+To give a document or a message a path instead, add only the status to the contract:
+`"outputs": {"status": {"type": "code", "basis": "confirmed", "codes": ["accepted", "refused"]}}`,
+with `rendered` and `failed` for a document. The product fills in the rest. An
+unclear answer never takes this path.
 
 A successful offline simulation does not establish
 an installed handler. Check the operator's target before using those steps.
@@ -351,9 +357,34 @@ applies the current policy to every new grant and issuance receipt lookup.
 
 ### Send a message
 
-For `send-message` choose `sender`, `template`, `version`, `locale`,
-`selector` and `evidence`. In format v1alpha2 a left-out `evidence` means
-`accepted`. Supply the application and approved template
+In format v1alpha2 choose `sender`, `template`, `version` and `locale`. A
+left-out `evidence` means `accepted`. Give the address as the input `to`:
+
+- Take it from any earlier value of the flow, for example from a form or a
+  record. Declare it as
+  `{"type": "string", "maximumLength": 254, "optional": true, "basis": "confirmed"}`.
+- Or write it in the step. Declare it with `"constant": true` and without an origin.
+  Besides an email address or a telephone number like `+15555550100`, a step can
+  write the name of an office. The operator keeps a protected file with the
+  address of each name, `{"licensing-office": "office@example.test"}`, and pins it as the
+  `directory` of the message.
+
+An address that is missing, or that is none for this channel, gives the status
+`no-recipient`. Nothing is sent then. The `message` exists only in the other outcomes.
+The run keeps the address with the values of the step, for as long as it keeps
+those. Every repeat uses the same address. It never appears in the
+status of a run, in the results of the step or in the audit. The review says
+where each message takes its address from.
+
+All other inputs of the step are values for the template. They can be fixed,
+perhaps missing, lists, or texts that a person wrote.
+
+In this format a notice about a stored document is an ordinary message after the
+step that gives the access. It has no `access` clause.
+
+A message of format v1alpha1, and the SMS of a formal return in v1alpha2 with
+one attempt and delivery reports, select `sender`, `template`, `version`,
+`locale`, `selector` and `evidence`. Supply the application and approved template
 fields. A protected directory resolves the address. It binds the
 recipient to the authenticated caller or event scope. A document notice
 also requires the exact document and grant roles, custodian, policy and
