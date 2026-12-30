@@ -473,6 +473,30 @@ processes:
         assert!(require_dependencies(&plan, &other, now).is_err());
     }
 
+    /// A second worker or a corrected clock may read a finding slightly before
+    /// the recorded moment. The end of the finding does not move.
+    #[test]
+    fn a_finding_recorded_slightly_ahead_keeps_its_exact_end() {
+        let (plan, selected, now) = after_wait(None, true);
+        for seconds in [2, 3, 60] {
+            let earlier = now - TimeDelta::seconds(seconds);
+            assert_eq!(require_dependencies(&plan, &selected, earlier), Ok(()));
+        }
+        let ((), log) = crate::clock::tests::logged(|| {
+            let earlier = now - TimeDelta::seconds(90);
+            let refused = require_dependencies(&plan, &selected, earlier);
+            assert_eq!(refused, Err(Error::Unavailable));
+        });
+        assert!(
+            log.contains(crate::clock::tests::NAMES_THE_CLOCK) && log.contains("verifier.check"),
+            "{log}"
+        );
+        assert_eq!(
+            require_dependencies(&plan, &selected, now + TimeDelta::seconds(1)),
+            Err(Error::Invalid)
+        );
+    }
+
     #[test]
     fn a_mapped_answer_alone_cannot_replace_the_checked_role() {
         let (plan, selected, now) = after_wait(None, false);
