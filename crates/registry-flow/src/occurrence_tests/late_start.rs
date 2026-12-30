@@ -139,13 +139,20 @@ async fn a_read_without_an_answer_is_tried_again_after_a_long_pause() {
 async fn waiting_runs_go_on_when_the_worker_was_away_longer_than_permitted() {
     let owner = Scripted::new([accepted(), Some(Observation::Pending), known()]);
     let (flow, caller, run, _dir) = question(owner.clone(), Kind::Review, 3600).await;
+    let db = flow.db.protected_session().await.unwrap();
+    // The engine creates the timer shortly after the run has recorded its wait.
+    let timer = "SELECT 1 FROM registry_flow_engine.orchestrator_queue
+        WHERE instance_id=$1::uuid::text AND visible_at>clock_timestamp()+interval '1 minute'";
     let waits = async |engine: &Engine, asked: usize| {
         let began = Instant::now();
         loop {
             assert_eq!(engine.sweep().await.unwrap().interrupted, 0);
             let status = flow.status(&caller, run).await.unwrap();
             assert_ne!(status.state, "blocked", "{status:?}");
-            if status.state == "waiting" && owner.modes().len() == asked {
+            if status.state == "waiting"
+                && owner.modes().len() == asked
+                && db.query_opt(timer, &[&run]).await.unwrap().is_some()
+            {
                 return;
             }
             assert!(began.elapsed() < StdDuration::from_secs(30), "{status:?}");
@@ -158,7 +165,6 @@ async fn waiting_runs_go_on_when_the_worker_was_away_longer_than_permitted() {
     engine.stop().await.unwrap();
     pause(&flow, run).await;
     // The timer of the engine is not due, so a hint takes its place.
-    let db = flow.db.protected_session().await.unwrap();
     let due = "UPDATE registry_flow_engine.orchestrator_queue SET visible_at=clock_timestamp()";
     assert_eq!(db.execute(due, &[]).await.unwrap(), 1);
     let engine = start().await.unwrap();
