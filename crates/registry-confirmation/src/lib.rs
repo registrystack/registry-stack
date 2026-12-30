@@ -809,7 +809,7 @@ async fn prepare_app(
         // The value is not in the file: the issuer's discovery document
         // publishes it, so the setting points at the issuer the file names.
         static HTTP_AUTHORIZATION_ENDPOINT: DevelopmentSetting = DevelopmentSetting {
-            code: "breg.posture.review-http-authorization-endpoint",
+            code: "confirmation.posture.http-authorization-endpoint",
             key: "issuer",
             summary: "The authorization endpoint discovered from signIn.issuer is plain http",
             production:

@@ -135,11 +135,13 @@ fn an_unassigned_role_requires_a_known_product_or_supplied_facts() {
         )
     };
     let assigned = BTreeSet::new();
-    let known = authored("notifications");
-    decode_role_document("service.yaml", known.as_bytes())
-        .unwrap()
-        .validate_references(&assigned, |_, _| None)
-        .unwrap();
+    for product in ["notifications", "mcp"] {
+        let known = authored(product);
+        decode_role_document("service.yaml", known.as_bytes())
+            .unwrap()
+            .validate_references(&assigned, |_, _| None)
+            .unwrap();
+    }
 
     let external = authored("external-registry");
     let document = decode_role_document("service.yaml", external.as_bytes()).unwrap();

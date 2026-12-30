@@ -74,13 +74,6 @@ const SERVICES: &[Service] = &[
         stop: |_| Ok(Some(REQUESTS + MARGIN)),
     },
     Service {
-        name: "breg-mcp",
-        arguments: SERVE,
-        listeners: &["/listener/bind"],
-        log: Some("BREG_MCP_LOG"),
-        stop: |_| Ok(Some(REQUESTS)),
-    },
-    Service {
         name: "registry-mcp",
         arguments: SERVE,
         listeners: &["/listener/bind"],
@@ -88,10 +81,10 @@ const SERVICES: &[Service] = &[
         stop: |_| Ok(Some(REQUESTS)),
     },
     Service {
-        name: "breg-review",
+        name: "confirmation",
         arguments: &["--runtime-config", RUNTIME, "serve"],
         listeners: &["/listener/bind"],
-        log: Some("BREG_REVIEW_LOG"),
+        log: Some("CONFIRMATION_LOG"),
         stop: |_| Ok(Some(REQUESTS)),
     },
     Service {
@@ -533,14 +526,14 @@ mod tests {
     #[test]
     fn a_runtime_file_the_host_cannot_place_is_refused() {
         for (name, text, reason) in [
-            ("breg-mcp", "audit: {}\n", "has no /listener/bind"),
+            ("registry-mcp", "audit: {}\n", "has no /listener/bind"),
             (
-                "breg-mcp",
+                "registry-mcp",
                 "listener:\n  bind: ${BIND}\n",
                 "literal address at /listener/bind",
             ),
             (
-                "breg-mcp",
+                "registry-mcp",
                 "listener:\n  bind: 127.0.0.1:1\naudit:\n  destination: stdout\n",
                 "audit to a file",
             ),
@@ -571,7 +564,7 @@ mod tests {
     #[test]
     fn a_service_is_not_started_from_a_thread_that_may_end_before_the_host() {
         let posture = registry_platform_config::declared(Some("development")).unwrap();
-        let checked = runtime("breg-mcp", "listener:\n  bind: 127.0.0.1:1\n").unwrap();
+        let checked = runtime("confirmation", "listener:\n  bind: 127.0.0.1:1\n").unwrap();
         let refusal = std::thread::Builder::new()
             .name("tokio-runtime-worker".to_owned())
             .spawn(move || launch(&checked, posture).err())

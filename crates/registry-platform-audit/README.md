@@ -240,16 +240,16 @@ of the change:
     every target at `info` by default and show the reports. Registry Document Generation
     defaults to `registry_document_generation=info` and shows them only when `RUST_LOG`
     admits the target. The Base Registry Engine, Registry Casework, Registry
-    Notifications, `breg-mcp`, and `breg-review` admit only their own targets and
+    Notifications, `registry-mcp`, and `confirmation` admit only their own targets and
     have no setting that admits another, so their operators see the refusals
     and the failed readiness, never these reports.
-  - The Base Registry Engine, Registry Casework, `breg-mcp`, and
-    `breg-review` write their operational log to standard output, the stream
+  - The Base Registry Engine, Registry Casework, `registry-mcp`, and
+    `confirmation` write their operational log to standard output, the stream
     a `stdout` audit destination writes. While that stream holds an audit
     line, a log record written by any thread waits for it, with no deadline.
     The Base Registry Engine logs one `info` record for every request and
     every probe before the response leaves, at its default level, and
-    `breg-mcp` and `breg-review` log an `error` record for each refused
+    `registry-mcp` and `confirmation` log an `error` record for each refused
     audit entry before they answer, so in those three a request the writer
     refused can hang instead of being answered. Registry Casework logs no
     record on that path and blocks wherever it does log, such as a

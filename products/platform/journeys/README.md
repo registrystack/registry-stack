@@ -35,7 +35,7 @@ read the runtime files that `rstack dev` generates.
 
 | File | Holds |
 |---|---|
-| `products.yaml` | The product column: the fifteen runtimes that load a runtime file, with their crate, binary, tool, and whether they use PostgreSQL or verify tokens. Nine are primary and six are supporting. A supporting runtime starts beside its parent, so a journey records it as unreached. |
+| `products.yaml` | The product column: the fourteen runtimes that load a runtime file, with their crate, binary, tool, and whether they use PostgreSQL or verify tokens. Nine are primary and five are supporting. A supporting runtime starts beside its parent, so a journey records it as unreached. |
 | `first-hour-pass-rule.yaml` | Six hard conditions, ten counter definitions and per-path reference values, and the reader-time model. |
 | `concepts.yaml` | The closed list of concepts that counter 6 counts. |
 | `expected-failures.yaml` | The ratchet table for Keycloak (`own-provider`), `rstack-dev`, and `promote`. Every cell (a journey and a product) is listed once, as an expected failure, as unreached, or as a pass. |

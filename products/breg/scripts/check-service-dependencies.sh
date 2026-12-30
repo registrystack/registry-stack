@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# The citizen services beside the Base Registry Engine, the review page and the
-# MCP gateway, reach a registry only over its public HTTP contract through
-# `registry-breg-client`. Neither may link the registry runtime crate,
+# The citizen services beside the Base Registry Engine, Registry Confirmation and
+# the MCP gateway with its BReg binding, reach a registry only over its public HTTP contract through
+# `registry-breg-client`. None may link the registry runtime crate,
 # `registry-breg`, into the binary it ships: a service that did could call the
 # engine's internals and step around the authorization a registry enforces on
 # every request. Native protocol tests use HTTP substitutes and also have no
@@ -12,7 +12,7 @@ set -euo pipefail
 
 CDPATH=''
 repository_root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../../.." && pwd)
-services=(registry-breg-review registry-breg-mcp)
+services=(registry-confirmation registry-mcp registry-breg-mcp)
 runtime=registry-breg
 
 workspace=$(mktemp -d)
@@ -112,4 +112,4 @@ if [[ "$status" -ne 0 ]]; then
   exit "$status"
 fi
 
-printf '\nNeither service links the registry runtime.\n'
+printf '\nNo service links the registry runtime.\n'

@@ -77,7 +77,7 @@ pub(crate) struct ProductSpec {
 }
 
 /// The products that admit OIDC tokens, in the order their facts are merged.
-pub(crate) const PRODUCTS: [ProductSpec; 13] = [
+pub(crate) const PRODUCTS: [ProductSpec; 12] = [
     ProductSpec {
         name: "breg",
         binary: "bregctl",
@@ -200,21 +200,10 @@ pub(crate) const PRODUCTS: [ProductSpec; 13] = [
         substitutes_environment: true,
     },
     ProductSpec {
-        name: "breg-mcp",
-        binary: "breg-mcp",
-        variable: "RSTACK_BREG_MCP_BIN",
-        install_component: Some("breg"),
-        role: None,
-        config_flag: "--runtime-config",
-        takes_project: false,
-        takes_production: false,
-        substitutes_environment: true,
-    },
-    ProductSpec {
         name: "mcp",
         binary: "registry-mcp",
         variable: "RSTACK_MCP_BIN",
-        install_component: None,
+        install_component: Some("breg"),
         role: None,
         config_flag: "--runtime-config",
         takes_project: false,

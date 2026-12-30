@@ -40,7 +40,7 @@ limits:
   maximumRequestBytes: 65536
 bindings:
   - name: citizen-registry
-    tools: [get_my_details]
+    tools: [describe_service, get_my_details, start_application, update_application, prepare_review, get_application_status, list_applications]
     provider:
       type: breg
       registry:
@@ -55,7 +55,7 @@ bindings:
         assertionAudience: https://login.example.invalid
       service:
         name: Citizen details
-        description: Read the citizen's own registry details.
+        description: Read and correct the details the registry holds for you.
         disclosure: The assistant sees only values the registry authorizes for this citizen.
         details:
           recordType: person

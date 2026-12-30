@@ -104,6 +104,22 @@
 - `rstack dev check` says when a run with Booking has nothing that issues a task
   grant, so it can show free times but cannot book. The JSON report has
   `bookingTaskGrants: none-issued`.
+- BREAKING: `registry-mcp` replaces `breg-mcp` and is now part of numbered
+  releases. It stays experimental. It serves the same seven citizen tools
+  through a binding of type `breg`. Start `registry-mcp` where you started
+  `breg-mcp`, and change any client rule that matches the server name.
+
+  It refuses a `BRegMcpRuntimeConfig` file and lists the changes. Write
+  `apiVersion: id.registrystack.org/formats/platform/mcp-runtime/v1alpha1` and
+  `kind: PlatformMcpRuntimeConfig`, and add a `name`. Move `registry`,
+  `exchange` and `service` under `provider` of one entry of `bindings`, with
+  `type: breg`, and give that entry a `name` and its `tools`. Rename
+  `rateLimits.perCitizen` to `rateLimits.perPrincipal`. Set `logLevel` in the
+  file, because `BREG_MCP_LOG` is not read.
+
+  Audit entries use the schema `registry-mcp.tool-call/v1`, the event
+  `mcp.tool_call` and new pseudonyms, so do not match people across the change.
+
 - BREAKING: Use `booking`, `document-generation` and `notifications` for
   components, Session products and local IDs. In `service.yaml` and
   `dev.yaml`, replace the fixed fields `products.scheduling`,
