@@ -32,7 +32,8 @@ use crate::hooks::{DocumentEvent, GrantChange};
 
 /// The columns [`Grant::from_row`] reads, by name.
 const GRANT_COLUMNS: &str = "grant_record.grant_id, grant_record.document_id,
-    grant_record.version_id, grant_record.grantee_subject, grant_record.grantee_kind,
+    grant_record.version_id, grant_record.grantee_issuer, grant_record.grantee_subject,
+    grant_record.grantee_kind,
     grant_record.issued_at,
     grant_record.expires_at, grant_record.revoked_at,
     grant_record.expires_at <= now() AS lapsed";
@@ -42,6 +43,7 @@ struct Grant {
     id: Uuid,
     document_id: Uuid,
     version_id: Uuid,
+    grantee_issuer: String,
     grantee: String,
     grantee_kind: ActorKind,
     issued_at: DateTime<Utc>,
@@ -62,6 +64,7 @@ impl Grant {
             id: get(row, "grant_id")?,
             document_id: get(row, "document_id")?,
             version_id: get(row, "version_id")?,
+            grantee_issuer: get(row, "grantee_issuer")?,
             grantee: get(row, "grantee_subject")?,
             grantee_kind: ActorKind::from_str_exact(&get::<String>(row, "grantee_kind")?)
                 .ok_or("an unknown grantee kind")?,
@@ -90,6 +93,10 @@ impl Grant {
             document_id: self.document_id.to_string(),
             version_id: self.version_id.to_string(),
             grantee: GranteeRef {
+                issuer: Some(
+                    ExternalId::new(self.grantee_issuer.clone())
+                        .map_err(|error| error.to_string())?,
+                ),
                 subject: ExternalId::new(self.grantee.clone())
                     .map_err(|error| error.to_string())?,
                 kind: self.grantee_kind,
@@ -335,7 +342,11 @@ impl DocumentService {
                             &grant_id,
                             &document_id,
                             &version_id,
-                            &caller.issuer,
+                            &request
+                                .grantee
+                                .issuer
+                                .as_ref()
+                                .map_or(caller.issuer.as_str(), ExternalId::as_str),
                             &request.grantee.subject.as_str(),
                             &request.grantee.kind.as_str(),
                             &caller.issuer,

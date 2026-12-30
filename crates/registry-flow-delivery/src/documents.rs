@@ -431,7 +431,15 @@ pub struct AccessRequest {
 }
 impl AccessRequest {
     pub(crate) fn accepts(&self, grant: &Grant) -> bool {
-        grant.covers(&self.ready) && grant.receipt.grantee == self.request.grantee
+        grant.covers(&self.ready) && self.names(&grant.receipt.grantee)
+    }
+    /// An answer always gives the issuer. A request that left it out asked for
+    /// the custodian's own, which the owner decides.
+    fn names(&self, answered: &GranteeRef) -> bool {
+        let asked = &self.request.grantee;
+        asked.subject == answered.subject
+            && asked.kind == answered.kind
+            && (asked.issuer.is_none() || asked.issuer == answered.issuer)
     }
     pub fn key(&self) -> &str {
         &self.key
@@ -921,6 +929,7 @@ impl Store {
         let request = IssueGrantRequest {
             version_id: ready.version.clone(),
             grantee: GranteeRef {
+                issuer: None,
                 subject: recipient,
                 kind: ActorKind::Human,
             },
@@ -995,7 +1004,7 @@ impl Store {
         if !valid_id(&receipt.id)
             || receipt.document_id != request.ready.document
             || receipt.version_id != request.ready.version
-            || receipt.grantee != request.request.grantee
+            || !request.names(&receipt.grantee)
             || receipt.state != GrantState::Active
             || receipt.revoked_at.is_some()
             || instant(&receipt.expires_at)? - instant(&receipt.issued_at)?
