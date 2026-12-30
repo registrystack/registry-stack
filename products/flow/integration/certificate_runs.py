@@ -12,7 +12,7 @@ from reviews import staff_queue
 from services import exchange
 from verifier import REJECT
 
-PACKAGE = "sha256:b418135ab5814aca362f69c2e52687fde0929d554f0c40154eca703a10eb81a3"
+PACKAGE = "sha256:b243046084e4fd549939270cfa8d58a5fd4db9dc5ebfeb00816ca99dee7ed3e1"
 EXPORTS = {
     "casework.municipal": "d3beae4803dc43db617cadef3ce2805d4a99e6f82931d8606169265d065cda8d",
     "documents.municipal": "6adf910be4204892412c87ea0ec1ed69977150f079446571aa37b0a2aff6bde6",

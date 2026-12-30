@@ -333,17 +333,19 @@ pub fn place_custody(
     let own = subject == caller.subject;
     let elsewhere = ask.sign_in_issuer.filter(|issuer| *issuer != caller.issuer);
     match (caller.kind, own, policy.custodian) {
-        (ActorKind::Human, true, _) => {
-            if ask.sign_in_issuer.is_some() && elsewhere != caller.other_sign_in_issuer() {
-                return Err(ProblemCode::CustodyNotPermitted);
-            }
+        (ActorKind::Human, true, _)
+            if ask.sign_in_issuer.is_some() && elsewhere != caller.other_sign_in_issuer() =>
+        {
+            return Err(ProblemCode::CustodyNotPermitted)
         }
-        (ActorKind::Service, false, CustodianRule::Person) => {
-            if ask.sign_in_issuer.is_none() && ask.sign_in_issuer_required {
-                return Err(ProblemCode::RequestUnprocessable);
-            }
+        (ActorKind::Service, false, CustodianRule::Person)
+            if ask.sign_in_issuer.is_none() && ask.sign_in_issuer_required =>
+        {
+            return Err(ProblemCode::RequestUnprocessable)
         }
-        (ActorKind::Service, ..) if ask.sign_in_issuer.is_some() => {
+        (ActorKind::Service, true, _) | (ActorKind::Service, false, CustodianRule::Institution)
+            if ask.sign_in_issuer.is_some() =>
+        {
             return Err(ProblemCode::RequestUnprocessable)
         }
         _ => {}

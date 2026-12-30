@@ -197,14 +197,35 @@ async fn an_uploaded_document_is_released_only_after_it_is_verified() {
     );
 }
 
-/// The reader as the recipient of a grant, in a store that verifies call
-/// contexts.
-fn reader_signed_in_here() -> serde_json::Value {
+/// A grant for a reader in a store that verifies call contexts.
+fn signed_in_grant(version: &str, reader: support::Principal) -> serde_json::Value {
     json!({
-        "signInIssuer": support::TEST_ISSUER,
-        "subject": READER.subject,
-        "kind": READER.kind,
+        "versionId": version,
+        "grantee": {
+            "signInIssuer": support::TEST_ISSUER,
+            "subject": reader.subject,
+            "kind": reader.kind,
+        },
     })
+}
+
+async fn grant_to_reader(
+    api: &Api,
+    caller: support::Principal,
+    document: &str,
+    version: &str,
+    reader: support::Principal,
+) -> String {
+    grant_id(
+        &api.send_json(
+            caller,
+            Method::POST,
+            &format!("/v1/documents/{document}/grants"),
+            Some(&Uuid::new_v4().to_string()),
+            &signed_in_grant(version, reader),
+        )
+        .await,
+    )
 }
 
 fn call_context(caller: support::Principal, operation: &str) -> CallContextSigningInput {
@@ -250,7 +271,7 @@ async fn party_header_requires_context_on_document_reads_and_is_unsupported_on_g
     let path = format!("/v1/documents/{document}");
     let download = format!("{path}/versions/{version}/content");
     let grants = format!("{path}/grants");
-    let access = json!({"versionId": version, "grantee": reader_signed_in_here()});
+    let access = signed_in_grant(&version, READER);
     let grant = grant_id(
         &api.send_json(CITIZEN, Method::POST, &grants, Some("give"), &access)
             .await,
@@ -474,7 +495,7 @@ async fn document_writes_record_call_context_on_request_phase_only() {
 
     let issue = post(
         &format!("/v1/documents/{document}/grants"),
-        json!({"versionId": version, "grantee": reader_signed_in_here()}),
+        signed_in_grant(&version, READER),
     );
     let issued = send(CITIZEN, "grant-issue", issue).await;
     assert_eq!(issued.status, 201);
@@ -2130,13 +2151,7 @@ async fn ready_for_party_under(
     party: &str,
     content: &[u8],
 ) -> (String, String) {
-    let mut body = signed_in_here(reservation_body(
-        policy,
-        CITIZEN.subject,
-        &sha256(content),
-        content.len() as u64,
-        PDF,
-    ));
+    let mut body = reservation_under(policy, CITIZEN.subject, content);
     body["party"] = json!(party);
     let reserved = api
         .reserve_body(APP, &Uuid::new_v4().to_string(), &body)
@@ -2374,10 +2389,7 @@ async fn representative_cannot_reserve_upload_grant_revoke_or_erase() {
     let content = pdf(512, 53);
     let (document, version) = ready_for_party(&prepared, &api, PARTY, &content).await;
     // The same person has custody and a live upload in their personal capacity.
-    let grant = grant_id(
-        &api.grant(CITIZEN, &document, &version, READER.subject, None)
-            .await,
-    );
+    let grant = grant_to_reader(&api, CITIZEN, &document, &version, READER).await;
     let body = reservation_body("named-share", CITIZEN.subject, &sha256(&content), 512, PDF);
     let (_, _, upload) = reservation(&api.reserve_body(CITIZEN, "personal", &body).await);
     let request = party_requests(&signer, CITIZEN, REGISTER).await;
@@ -2461,16 +2473,14 @@ async fn party_request_never_serves_the_persons_own_documents() {
         &content,
     )
     .await;
-    grant_id(
-        &api.grant(
-            OTHER_CITIZEN,
-            &shared,
-            &shared_version,
-            CITIZEN.subject,
-            None,
-        )
-        .await,
-    );
+    grant_to_reader(
+        &api,
+        OTHER_CITIZEN,
+        &shared,
+        &shared_version,
+        CITIZEN_AS_READER,
+    )
+    .await;
     assert_eq!(
         api.download(CITIZEN_AS_READER, &shared, &shared_version)
             .await
@@ -3279,10 +3289,7 @@ async fn a_party_stays_bound_to_its_register_and_private_to_the_reserving_servic
     let held = api.get(CITIZEN, "/v1/documents").await;
     assert_eq!(held.json()["items"][0]["id"], document);
     assert!(held.json()["items"][0].get("party").is_none());
-    grant_id(
-        &api.grant(CITIZEN, &document, &version, READER.subject, None)
-            .await,
-    );
+    grant_to_reader(&api, CITIZEN, &document, &version, READER).await;
     let shared = api.read(READER, &document).await;
     assert_eq!(shared.status, 200);
     assert!(shared.json().get("party").is_none());
@@ -3459,6 +3466,15 @@ async fn access_deployment() -> Deployment {
     deployment
 }
 
+fn reservation_under(policy: &str, named: &str, content: &[u8]) -> serde_json::Value {
+    let body = reservation_body(policy, named, &sha256(content), content.len() as u64, PDF);
+    if policy == "institutional-custody" {
+        body
+    } else {
+        signed_in_here(body)
+    }
+}
+
 /// Reserve `content` as the owning system under `policy` for `named`,
 /// upload it, and let the verifier approve it.
 async fn ready_under(
@@ -3468,10 +3484,7 @@ async fn ready_under(
     named: &str,
     content: &[u8],
 ) -> (String, String) {
-    let mut body = reservation_body(policy, named, &sha256(content), content.len() as u64, PDF);
-    if policy != "institutional-custody" {
-        body = signed_in_here(body);
-    }
+    let body = reservation_under(policy, named, content);
     let key = Uuid::new_v4().to_string();
     let reserved = api.reserve_body(APP, &key, &body).await;
     let (document, version, path) = reservation(&reserved);

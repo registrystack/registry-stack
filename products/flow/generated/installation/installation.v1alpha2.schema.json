@@ -1718,6 +1718,17 @@
         },
         "recipient": {
           "$ref": "#/$defs/ExternalId"
+        },
+        "recipientSignInIssuer": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Url"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Where the recipient signs in. A Document Store that verifies call\ncontexts gives no access without it."
         }
       },
       "required": [

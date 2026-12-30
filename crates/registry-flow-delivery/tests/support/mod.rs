@@ -428,8 +428,7 @@ impl Deployment {
             },
         };
         let context = session.0.sign(&input, bearer, 60).await.unwrap();
-        registry_platform_crypto::tls::install_default_provider().unwrap();
-        let answer = reqwest::Client::new()
+        let answer = registry_platform_httputil::reqwest_client()
             .get(format!(
                 "{}/v1/documents/{document}/versions/{version}/content",
                 self.port.origin().trim_end_matches('/')

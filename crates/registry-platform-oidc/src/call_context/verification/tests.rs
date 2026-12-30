@@ -534,7 +534,7 @@ fn a_direct_page_call_without_a_party_is_refused_by_every_verifier_that_did_not_
 fn accepting_a_direct_page_call_without_a_party_relaxes_no_other_rule() {
     let key = generate_es256_key("ctx-k1");
     let verifier = build_verifier(&[&key]).accept_direct_page_without_party();
-    let verify = |mutate: fn(&mut CallContextClaims)| {
+    let verify = |mutate: ClaimsMutator| {
         let mut claims = direct_page_claims();
         mutate(&mut claims);
         verifier
@@ -548,7 +548,7 @@ fn accepting_a_direct_page_call_without_a_party_relaxes_no_other_rule() {
     };
     let invalid = CallContextVerificationError::InvalidClaims;
     assert_eq!(verify(|_| ()), Ok(()));
-    let cases: [(fn(&mut CallContextClaims), CallContextVerificationError); 5] = [
+    let cases: [(ClaimsMutator, CallContextVerificationError); 5] = [
         (
             |claims| claims.tctx.service_role = Some("document-reader".to_owned()),
             invalid(CallContextValidationError::DisallowedClaim(
