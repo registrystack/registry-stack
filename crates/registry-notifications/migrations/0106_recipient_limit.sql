@@ -3,7 +3,7 @@
 -- The messages each address was sent lately, one row for each accepted
 -- message, for an access profile's `maximumMessagesPerRecipientPerDay`. A row
 -- names no address, message or profile. The reference is an HMAC of the access
--- profile and the address under `audit.hashKeyRef`, which the database does
+-- profile, the template id and the address under `audit.hashKeyRef`, which the database does
 -- not hold, so a reader of this table cannot test guesses about an address.
 -- Retention deletes a row once it is a day old.
 

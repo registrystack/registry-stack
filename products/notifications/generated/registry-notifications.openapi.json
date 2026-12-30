@@ -427,10 +427,10 @@
             "additionalProperties": false,
             "properties": {
               "email": {
-                "description": "One address, local@domain, of visible ASCII, so its bound counts bytes and characters alike.",
+                "description": "One address, local@domain, of visible ASCII without a quote or backslash, so its bound counts bytes and characters alike.",
                 "maxLength": 254,
                 "minLength": 3,
-                "pattern": "^[\\x21-\\x7e]+$",
+                "pattern": "^[\\x21\\x23-\\x5b\\x5d-\\x7e]+$",
                 "type": "string"
               }
             },

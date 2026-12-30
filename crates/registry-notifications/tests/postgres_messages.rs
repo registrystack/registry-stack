@@ -44,9 +44,9 @@ use registry_platform_testing::{
 };
 use serde_json::{json, Value};
 use support::{
-    email_submission, operator_token, rotated_test_audit, sender_token, sender_token_for,
-    sms_submission, submit_to, test_audit, token, Harness, RefusingAuditSink, NAME,
-    OTHER_SENDER_PRINCIPAL, RECIPIENT, SENDER_PRINCIPAL,
+    copy_tree, email_submission, operator_token, rotated_test_audit, sender_token,
+    sender_token_for, sms_submission, submit_to, test_audit, token, Harness, RefusingAuditSink,
+    NAME, OTHER_SENDER_PRINCIPAL, RECIPIENT, SENDER_PRINCIPAL,
 };
 use tower::ServiceExt as _;
 use uuid::Uuid;
@@ -1835,6 +1835,127 @@ async fn a_fixed_address_is_outside_the_limit_for_one_address() {
         .collect();
     fixed.sort_unstable();
     assert_eq!(fixed, [false, true, true, true]);
+}
+
+/// The starter with a second email template, a second version of the first
+/// one, and a caller that may send direct content.
+fn with_more_content(package: &std::path::Path) {
+    let templates = package.join("templates");
+    let reminder = templates.join("appointment-reminder/1");
+    copy_tree(&reminder, &templates.join("appointment-reminder/2"));
+    copy_tree(&reminder, &templates.join("decision/1"));
+    let manifest = package.join("notifications.yaml");
+    let mut text = std::fs::read_to_string(&manifest).unwrap();
+    for (from, to) in [
+        (
+            "  - id: appointment-reminder-sms\n",
+            "  - id: appointment-reminder\n    version: \"2\"\n  - id: decision\n    version: \"1\"\n  - id: appointment-reminder-sms\n",
+        ),
+        (
+            "    templates: [appointment-reminder, appointment-reminder-sms]\n",
+            "    templates: [appointment-reminder, appointment-reminder-sms, decision]\n    allowDirectContent: true\n",
+        ),
+    ] {
+        assert_eq!(text.matches(from).count(), 1, "the starter moved: {from}");
+        text = text.replace(from, to);
+    }
+    std::fs::write(&manifest, text).unwrap();
+}
+
+fn with_template(id: &str, version: &str) -> Value {
+    let mut body = email_to("reader@example.test");
+    body["template"] = json!({"id": id, "version": version});
+    body
+}
+
+#[tokio::test]
+async fn a_hundred_receipts_do_not_hold_up_a_decision() {
+    let harness = Harness::start_with(Value::Null, with_more_content).await;
+    let sender = sender_token();
+    let receipt = with_template("appointment-reminder", "1");
+    for number in 0..100 {
+        let (status, answer) = harness
+            .submit(&sender, &format!("receipt-{number}"), &receipt)
+            .await;
+        assert_eq!(status, StatusCode::ACCEPTED, "{answer}");
+    }
+    assert_problem(
+        &harness.submit(&sender, "receipt-100", &receipt).await,
+        StatusCode::TOO_MANY_REQUESTS,
+        "recipient-quota.exceeded",
+    );
+    let (status, answer) = harness
+        .submit(&sender, "decision", &with_template("decision", "1"))
+        .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{answer}");
+}
+
+#[tokio::test]
+async fn versions_of_a_template_share_a_count_and_so_does_direct_content() {
+    let harness = Harness::start_with(Value::Null, |package: &std::path::Path| {
+        with_recipient_limit(1)(package);
+        with_more_content(package);
+    })
+    .await;
+    let sender = sender_token();
+    let direct = |text: &str| {
+        json!({"senderProfile": "transactional", "to": {"email": "reader@example.test"},
+            "content": {"subject": "Your visit", "text": text}})
+    };
+    for (key, body) in [
+        ("first", with_template("appointment-reminder", "1")),
+        ("direct", direct("Come on Monday.")),
+    ] {
+        let (status, answer) = harness.submit(&sender, key, &body).await;
+        assert_eq!(status, StatusCode::ACCEPTED, "{answer}");
+    }
+    for (key, body) in [
+        ("next-version", with_template("appointment-reminder", "2")),
+        ("other-text", direct("Come on Tuesday.")),
+    ] {
+        assert_problem(
+            &harness.submit(&sender, key, &body).await,
+            StatusCode::TOO_MANY_REQUESTS,
+            "recipient-quota.exceeded",
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_limit_lowered_below_what_was_sent_waits_for_the_newest_that_counts() {
+    let harness = Harness::start_with(Value::Null, with_recipient_limit(3)).await;
+    let sender = sender_token();
+    let body = email_to("reader@example.test");
+    // Sent three, two and one hours ago.
+    for key in ["first", "second", "third"] {
+        let (status, answer) = harness.submit(&sender, key, &body).await;
+        assert_eq!(status, StatusCode::ACCEPTED, "{answer}");
+        harness
+            .execute(
+                "UPDATE messaging_recipient_counts SET accepted_at = accepted_at - interval '1 hour'",
+                &[],
+            )
+            .await;
+    }
+    let lowered = harness.package.access_profiles().iter().cloned();
+    let lowered = lowered
+        .map(|mut profile| {
+            profile.maximum_messages_per_recipient_per_day = 1;
+            profile
+        })
+        .collect();
+    let app = harness
+        .app_with_access_profiles(AccessProfiles::new(lowered).unwrap())
+        .await;
+    let (status, headers, problem) = submit_to(app, &sender, "fourth", &body).await;
+    assert_problem(
+        &(status, problem),
+        StatusCode::TOO_MANY_REQUESTS,
+        "recipient-quota.exceeded",
+    );
+    // With one place, only the message of an hour ago has to leave the day.
+    let retry_after: u64 = headers["retry-after"].to_str().unwrap().parse().unwrap();
+    assert!((82_700..=82_800).contains(&retry_after), "{retry_after}");
 }
 
 #[tokio::test]

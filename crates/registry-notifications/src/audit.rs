@@ -168,17 +168,22 @@ impl NotificationsAudit {
     }
 
     /// The name under which the store counts the messages of one access
-    /// profile to one address. It is keyed, so a reader of the store cannot
-    /// test guesses about the address, and it matches neither the reference
-    /// in the audit journal nor the one of another profile.
+    /// profile to one address with one template, whatever its version.
+    /// Messages without a template share a name. It is keyed, so a reader of
+    /// the store cannot test guesses about the address, and it matches neither
+    /// the reference in the audit journal nor the one of another profile.
     pub fn recipient_limit_reference(
         &self,
         access_profile: &str,
+        template: Option<&str>,
         recipient: &Recipient,
     ) -> Result<String, AuditReferenceHashError> {
+        // No id contains a colon, so two scopes never look alike.
+        let channel = recipient.channel().as_str();
+        let template = template.unwrap_or_default();
         self.keys.audit_reference_hash(
             RECIPIENT_LIMIT_CLASS,
-            &format!("{access_profile}:{}", recipient.channel().as_str()),
+            &format!("{access_profile}:{channel}:{template}"),
             &normalized(recipient),
         )
     }
