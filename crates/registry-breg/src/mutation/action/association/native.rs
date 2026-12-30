@@ -315,34 +315,35 @@ impl<'a> Call<'a> {
         Ok(kind)
     }
 
-    async fn publish(&self, pool: &RuntimePool, a: &Attempt, entry: &AuditEntry) -> Result<()> {
+    async fn recover(&self, pool: &RuntimePool, a: &Attempt) -> Result<Option<recovery::Accepted>> {
+        let mut client = pool.get_for_test().await.unwrap();
+        let tx = self.transaction(&mut client).await;
+        a.recover_publication(
+            tx,
+            &a.matched,
+            &self.binding,
+            &self.owner.audit,
+            registry_platform_config::Posture::Production,
+        )
+        .await
+    }
+
+    async fn publish(
+        &self,
+        pool: &RuntimePool,
+        a: &Attempt,
+        accepted: &recovery::Accepted,
+    ) -> Result<()> {
         let mut client = pool.get_for_test().await.unwrap();
         let mut tx = self.transaction(&mut client).await;
         a.lock(&mut tx, &a.matched, &self.binding)
             .await?
-            .record_publication(entry)
+            .record_publication(accepted)
             .await?;
         tx.commit()
             .await
             .map_err(|_may_quote_database_detail| MutationError::CommitUnresolved)
     }
-}
-
-fn terminal(db: &harness::TestDatabase, outcome: &str) -> AuditEntry {
-    let record = db
-        .audit_records()
-        .into_iter()
-        .find(|entry| {
-            entry["phase"] == "terminal"
-                && entry["actionId"] == "attach"
-                && entry["outcome"] == outcome
-        })
-        .unwrap();
-    AuditEntry::response(
-        crate::audit::AUDIT_SCHEMA,
-        record["requestId"].as_str().unwrap().to_owned(),
-        record,
-    )
 }
 
 fn body(answer: &MutationOutcome) -> Value {
@@ -352,11 +353,12 @@ fn body(answer: &MutationOutcome) -> Value {
 pub(super) async fn run(
     db: &harness::TestDatabase,
     registry: &CompiledRegistry,
-    owner: &MutationTransaction,
+    open: impl AsyncFn() -> MutationTransaction,
 ) {
+    let owner = open().await;
     let pool = db.runtime_config.build_pool().unwrap();
     let start = Call::new(
-        owner,
+        &owner,
         registry,
         "start",
         "first",
@@ -370,9 +372,19 @@ pub(super) async fn run(
             .unwrap(),
     )
     .unwrap();
-    stopped_first(db, registry, owner, parent).await;
+    drop(pool);
+    let cancelled = stopped_first(db, registry, owner, parent, &open).await;
+    let owner = open().await;
+    let pool = db.runtime_config.build_pool().unwrap();
     let values = json!({"parent":parent,"zone":"here","local":intent().scope});
-    let attach = Call::new(owner, registry, "attach", "second", values, Some(1));
+    let attach = Call::new(
+        &owner,
+        registry,
+        "attach",
+        "second",
+        values.clone(),
+        Some(1),
+    );
     let a = attach.selection(parent, intent(), id(10), 1);
     let current = |presented: &Match| {
         if *presented == a.matched {
@@ -433,9 +445,17 @@ pub(super) async fn run(
     assert_eq!(record["results"]["updated"]["recordId"], parent.to_string());
     assert_eq!(record["results"]["updated"]["revision"], 2);
     assert_eq!(record["results"]["created"]["revision"], 1);
+    // Lose both the process-local owner and its pool after the effect
+    // committed, before recording any publication.
     drop(pool);
+    drop(owner);
+    let owner = open().await;
     let pool = db.runtime_config.build_pool().unwrap();
+    let attach = Call::new(&owner, registry, "attach", "second", values, Some(1));
     let a = attach.selection(parent, intent(), id(10), 1);
+    let accepted = attach.recover(&pool, &a).await.unwrap().unwrap();
+    assert!(attach.publish(&pool, &a, &cancelled).await.is_err());
+    assert_eq!(owner.audit.writer().durable_writes(), 0);
     let replay = attach.stop(&pool, &a).await.unwrap();
     assert!(replay.replayed());
     assert_eq!(body(&replay), record);
@@ -443,13 +463,13 @@ pub(super) async fn run(
         attach.resolve(&pool, &a, Some(&replay)).await.unwrap(),
         Resolution::Unknown
     );
-    let accepted = terminal(db, "committed");
-    assert!(attach
-        .publish(&pool, &a, &terminal(db, "returned"))
-        .await
-        .is_err());
-    attach.publish(&pool, &a, &accepted).await.unwrap();
-    attach.publish(&pool, &a, &accepted).await.unwrap();
+    let (one, another) = tokio::join!(
+        attach.publish(&pool, &a, &accepted),
+        attach.publish(&pool, &a, &accepted),
+    );
+    one.unwrap();
+    another.unwrap();
+    assert!(attach.recover(&pool, &a).await.unwrap().is_none());
     assert_eq!(
         attach.resolve(&pool, &a, None).await.unwrap(),
         Resolution::Unknown
@@ -458,7 +478,7 @@ pub(super) async fn run(
     assert!(matches!(linked, Resolution::Linked(_)));
 
     let finish = Call::new(
-        owner,
+        &owner,
         registry,
         "finish",
         "last",
@@ -534,9 +554,10 @@ async fn compete(
 async fn stopped_first(
     db: &harness::TestDatabase,
     registry: &CompiledRegistry,
-    owner: &MutationTransaction,
+    owner: MutationTransaction,
     parent: Uuid,
-) {
+    open: &impl AsyncFn() -> MutationTransaction,
+) -> recovery::Accepted {
     let pool = db.runtime_config.build_pool().unwrap();
     let original = Intent {
         attempt: id(31),
@@ -547,7 +568,7 @@ async fn stopped_first(
     };
     let request = json!({"parent":parent,"zone":"here","local":original.scope});
     let call = Call::new(
-        owner,
+        &owner,
         registry,
         "attach",
         "cancel",
@@ -567,7 +588,7 @@ async fn stopped_first(
     let settlement = settled.unwrap();
     assert!(!settlement.replayed());
     assert_eq!(body(&settlement), json!({"settlement":"prevented"}));
-    let next = Call::new(owner, registry, "attach", "next", request.clone(), Some(1));
+    let next = Call::new(&owner, registry, "attach", "next", request.clone(), Some(1));
     let replacement = Intent {
         attempt: id(36),
         selection: id(37),
@@ -583,9 +604,24 @@ async fn stopped_first(
         next.prepare(&pool, &b).await,
         Err(MutationError::Conflict)
     ));
-    let accepted = terminal(db, "returned");
-    call.publish(&pool, &a, &accepted).await.unwrap();
+    drop(pool);
+    drop(owner);
+    let owner = open().await;
     let restart = db.runtime_config.build_pool().unwrap();
+    let call = Call::new(
+        &owner,
+        registry,
+        "attach",
+        "cancel",
+        request.clone(),
+        Some(1),
+    );
+    let a = call.selection(parent, original, id(35), 1);
+    let next = Call::new(&owner, registry, "attach", "next", request.clone(), Some(1));
+    let b = next.selection(parent, replacement, id(35), 1);
+    let accepted = call.recover(&restart, &a).await.unwrap().unwrap();
+    call.publish(&restart, &a, &accepted).await.unwrap();
+    assert_eq!(owner.audit.writer().durable_writes(), 0);
     assert_eq!(
         call.resolve(&restart, &a, None).await.unwrap(),
         Resolution::Stopped(Reason::Cancelled)
@@ -605,7 +641,7 @@ async fn stopped_first(
         id(40),
         1,
     );
-    let other = Call::new(owner, registry, "attach", "other", request, Some(1));
+    let other = Call::new(&owner, registry, "attach", "other", request, Some(1));
     let old_generation = other.selection(
         parent,
         Intent {
@@ -622,4 +658,5 @@ async fn stopped_first(
         next.resolve(&restart, &b, None).await.unwrap(),
         Resolution::Pending
     );
+    accepted
 }

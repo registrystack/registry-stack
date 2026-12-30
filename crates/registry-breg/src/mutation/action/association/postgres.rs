@@ -138,14 +138,27 @@ async fn owner_install_competing_native_terminals_restart_and_separate_closure()
     .await
     .is_err());
     let key = RegistryLockKey::derive("association-test").unwrap();
-    let owner = MutationTransaction::new(
-        key,
-        Duration::from_secs(30),
-        expected.clone(),
-        "local",
-        db.audit(owner_audit_profile()),
-    );
-    native::run(&db, &registry, &owner).await;
+    use registry_platform_audit::{AuditDestination, AuditWriter, FileDestination};
+    let directory = tempfile::tempdir().unwrap();
+    let destination =
+        AuditDestination::File(FileDestination::new(directory.path().join("owner.jsonl")).unwrap());
+    let profile = owner_audit_profile();
+    let open = async || {
+        let writer = AuditWriter::open(
+            destination.clone(),
+            registry_platform_config::Posture::Production,
+        )
+        .await
+        .unwrap();
+        MutationTransaction::new(
+            key,
+            Duration::from_secs(30),
+            expected.clone(),
+            "local",
+            RegistryAudit::new(profile.clone(), writer),
+        )
+    };
+    native::run(&db, &registry, open).await;
     // The old reader requires a non-null HTTP status. An attempted return
     // to that shape must fail while any private witness remains.
     let transaction = migration.transaction().await.unwrap();

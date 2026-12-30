@@ -446,6 +446,13 @@ fn bookkeeping_futures_fit_the_native_action_worker() {
         |tx: GuardedTransaction<'_>, a: &Attempt, binding: &ResolvedIdempotencyBinding| {
             worker(a.prepare(tx, &a.matched, binding, || Err(MutationError::Unavailable)));
         };
+    let _recover = |tx: GuardedTransaction<'_>,
+                    a: &Attempt,
+                    binding: &ResolvedIdempotencyBinding,
+                    audit: &RegistryAudit,
+                    posture: registry_platform_config::Posture| {
+        worker(a.recover_publication(tx, &a.matched, binding, audit, posture));
+    };
     let _check = |tx: &mut GuardedTransaction<'_>,
                   a: &Attempt,
                   held: &HeldResponse,
@@ -454,6 +461,7 @@ fn bookkeeping_futures_fit_the_native_action_worker() {
                   profile: &AuditProfile,
                   binding: &ResolvedIdempotencyBinding,
                   settlement: store::Settlement<'_>,
+                  accepted: &recovery::Accepted,
                   replay: &MutationOutcome| {
         worker(a.lock(tx, &a.matched, binding));
         worker(async {
@@ -476,7 +484,7 @@ fn bookkeeping_futures_fit_the_native_action_worker() {
         worker(async {
             a.lock(tx, &a.matched, binding)
                 .await?
-                .record_publication(entry)
+                .record_publication(accepted)
                 .await
         });
     };
@@ -634,4 +642,119 @@ fn association_requires_the_complete_named_disclosure_at_each_check() {
             })
             .is_err());
     }
+}
+
+#[tokio::test]
+async fn only_a_retained_exact_pair_can_recover_publication() {
+    use registry_platform_audit::{
+        AuditDestination, AuditSegments, AuditWriter, FileDestination, MIN_AUDIT_ROTATE_BYTES,
+    };
+    use registry_platform_config::Posture;
+    let a = initial();
+    let request_id = id(64).to_string();
+    let mut request = json!({
+        "phase":"attempt", "method":"POST", "operationId":"attach", "traceId":"trace",
+        "requestId":request_id, "actionId":"attach", "activationId":"current",
+        "selectedAccessProfile":"operator", "purposePresent":false, "principalReference":"principal"
+    });
+    let mut terminal = request.clone();
+    terminal["phase"] = json!("terminal");
+    terminal["outcome"] = json!("returned");
+    terminal["resultCount"] = json!(0);
+    let begin = |record| AuditEntry::request(crate::audit::AUDIT_SCHEMA, &request_id, record);
+    let end = |record| AuditEntry::response(crate::audit::AUDIT_SCHEMA, &request_id, record);
+    let first = begin(request.clone());
+    let last = end(terminal.clone());
+    let fact = a.stop_fact(Reason::Cancelled, &last).unwrap();
+    let owner = |writer| {
+        RegistryAudit::new(
+            AuditProfile::production_from_secret_bytes(vec![7; 32].into()).unwrap(),
+            writer,
+        )
+    };
+    let posture = Posture::Production;
+    let memory = owner(AuditWriter::from_line_sink(
+        Box::new(std::io::sink()),
+        posture,
+    ));
+    memory.writer().append(first.clone()).await.unwrap();
+    memory.writer().append(last.clone()).await.unwrap();
+    assert!(recovery::accepted(&a, fact.clone(), &memory, posture)
+        .await
+        .is_err());
+    request["selectedAccessProfile"] = json!("another");
+    terminal["resultCount"] = json!(1);
+    for entries in [
+        vec![],
+        vec![first.clone()],
+        vec![last.clone()],
+        vec![last.clone(), first.clone()],
+        vec![first.clone(), first.clone(), last.clone()],
+        vec![first.clone(), last.clone(), last.clone()],
+        vec![first.clone(), end(terminal)],
+        vec![begin(request), last.clone()],
+    ] {
+        let directory = tempfile::tempdir().unwrap();
+        let file =
+            AuditDestination::File(FileDestination::new(directory.path().join("stream")).unwrap());
+        let writer = AuditWriter::open(file.clone(), posture).await.unwrap();
+        for entry in entries {
+            writer.append(entry).await.unwrap();
+        }
+        drop(writer);
+        let journal = owner(AuditWriter::open(file, posture).await.unwrap());
+        assert!(recovery::accepted(&a, fact.clone(), &journal, posture)
+            .await
+            .is_err());
+    }
+
+    // Put the two halves in different segments with a real writer rotation.
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("stream");
+    let file = AuditDestination::File(
+        FileDestination::new(path.clone())
+            .unwrap()
+            .with_rotate_bytes(MIN_AUDIT_ROTATE_BYTES)
+            .unwrap(),
+    );
+    let journal = owner(AuditWriter::open(file.clone(), posture).await.unwrap());
+    journal.writer().append(first).await.unwrap();
+    for n in [65, 66] {
+        journal
+            .writer()
+            .append(AuditEntry::request(
+                "fixture",
+                id(n).to_string(),
+                json!({"padding":"x".repeat(530_000)}),
+            ))
+            .await
+            .unwrap();
+    }
+    journal.writer().append(last).await.unwrap();
+    assert!(recovery::accepted(&a, fact.clone(), &journal, posture)
+        .await
+        .is_err());
+    drop(journal);
+    assert_eq!(AuditSegments::new(&path).sealed(2).unwrap().len(), 1);
+    let journal = owner(AuditWriter::open(file, posture).await.unwrap());
+    assert!(
+        recovery::accepted(&a, fact.clone(), &journal, Posture::Development)
+            .await
+            .is_err()
+    );
+    let accepted = recovery::accepted(&a, fact.clone(), &journal, posture)
+        .await
+        .unwrap();
+    let marker = accepted.marker(&fact).unwrap();
+    let mut changed = fact.clone();
+    changed.binding.push('x');
+    assert!(accepted.marker(&changed).is_err());
+    assert_eq!(
+        a.restore(&[a.start(true), fact, marker.clone()])
+            .unwrap()
+            .visible(None)
+            .unwrap(),
+        Resolution::Stopped(Reason::Cancelled)
+    );
+    assert_eq!(journal.writer().durable_writes(), 0);
 }
