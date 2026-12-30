@@ -500,7 +500,7 @@ impl ProjectFacts {
 fn decode<T: serde::de::DeserializeOwned>(
     report: Result<Value, ReviewToolFailure>,
 ) -> Result<T, ReviewToolFailure> {
-    serde_json::from_value(report?).map_err(|_| ReviewToolFailure::Failed)
+    serde_json::from_value(report?).map_err(|_may_quote_input| ReviewToolFailure::Failed)
 }
 
 fn ids(named: Vec<Named>) -> BTreeSet<String> {
