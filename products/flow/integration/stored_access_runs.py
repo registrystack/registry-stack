@@ -451,7 +451,7 @@ def journeys(runs, store, state, people, letter):
 
     unknown = runs.start("case-elsewhere", ELSEWHERE)
     stopped = wait_for(lambda: (now := runs.host.status(unknown))["reason"] and now, 90)
-    assert stopped["reason"] == "not-sent", stopped["reason"]
+    assert stopped["reason"] == "recipient-issuer-unknown", stopped["reason"]
     assert runs.access(unknown) == {}
     with ledger(service, store) as db:
         count = db.execute("SELECT count(*) FROM documents_grants WHERE grantee_issuer = %s",

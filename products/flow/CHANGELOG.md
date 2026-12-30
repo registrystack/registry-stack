@@ -33,9 +33,17 @@
   Store that cannot close a key, so install the one of the same release.
 - After an upload whose content is still being checked, Flow asks again a few
   seconds later. Before, the run stopped with `invalid-evidence`.
-- The status of a v2 run names the document, the grant and its end for each
-  access that the run gave. Only a caller with `read-all` sees it. A cancel does
-  not take an access back.
+- If Document Store accepts no sign-in from the issuer of the recipient, the run
+  stops with the reason `recipient-issuer-unknown`. The document is already
+  stored then.
+- The status of a v2 run names each document that the run stored, and the
+  document, the grant and its end for each access that it gave. Only a caller
+  with `read-all` sees them. A cancel removes no document and takes no access
+  back.
+- A v2 run whose document notice arrived after the access had ended stops with
+  the reason `delivered-access-inactive`. The delivery stays as proof and a
+  cancel ends the run. Before, it stopped with `invalid-evidence`, nothing
+  could end it, and its content was never erased.
 - A document and a message of format v1alpha2 need no `recovery` and no `outputs`.
   Flow tries up to 10 times, 2 minutes apart, within one hour, and prints the
   values in the review. After a lost answer it asks with the first key. Only an

@@ -418,6 +418,110 @@ async fn called(flow: &Flow, run: Uuid, at: &mut i64, owner: &Scripted, calls: u
     }
 }
 
+/// The report arrives when the person can no longer open the document.
+fn access_ended() -> Option<Observation> {
+    Some(Observation::DeliveredAccessInactive {
+        evidence: json!({"trace":{"step":"send"},"receipt":{"status":"delivered",
+            "receipt":"private-receipt"},"grant":"fixture:grant-1"}),
+    })
+}
+
+/// What an operator sees of the run.
+async fn inspected(flow: &Flow, caller: &Principal, run: Uuid) -> Status {
+    let mut viewer = caller.clone();
+    viewer.permissions = vec![Permission::ReadAll];
+    flow.status(&viewer, run).await.unwrap()
+}
+
+/// The cancelled run keeps the delivery as its proof, until its content is
+/// erased like that of any other run.
+async fn proven_then_erased(flow: &Flow, caller: &Principal, run: Uuid) {
+    assert_eq!(disposition(flow, run).await, "closed");
+    let status = inspected(flow, caller, run).await;
+    assert_eq!(status.state, "cancelled");
+    assert_eq!(status.reason.as_deref(), Some("delivered-access-inactive"));
+    assert_eq!(status.outcome.as_deref(), Some("cancelled"));
+    let db = flow.db.protected_session().await.unwrap();
+    let evidence = || async {
+        db.query_one("SELECT evidence FROM flow_effects WHERE run_id=$1", &[&run])
+            .await
+            .unwrap()
+            .get::<_, Value>(0)
+    };
+    let kept = evidence().await;
+    assert_eq!(kept["condition"], "delivered-access-inactive");
+    assert_eq!(kept["receipt"]["receipt"]["receipt"], "private-receipt");
+    // Move the end of this disposable run past its retention.
+    db.execute(
+        "UPDATE flow_runs SET admitted_at=clock_timestamp()-interval '3 hours',
+         checked_at=clock_timestamp()-interval '2 hours',
+         ended_at=clock_timestamp()-interval '2 hours' WHERE run_id=$1",
+        &[&run],
+    )
+    .await
+    .unwrap();
+    flow.db.expire_payloads().await.unwrap();
+    let left: String = db
+        .query_one(
+            "SELECT row_to_json(r)::text||row_to_json(e)::text FROM flow_runs r
+             JOIN flow_effects e USING(run_id)
+             WHERE run_id=$1 AND r.payload_erased_at IS NOT NULL",
+            &[&run],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert!(
+        !left.contains("private-receipt") && !left.contains("fixture:application-1"),
+        "{left}"
+    );
+    assert!(evidence().await["digest"].is_string());
+}
+
+#[tokio::test]
+async fn a_message_that_arrived_after_its_access_ended_waits_for_a_cancel() {
+    let owner = Scripted::new([access_ended()]);
+    let (flow, caller, run, _dir) = started(owner.clone(), false).await;
+    let mut at = 1;
+    assert!(!matches!(work(&flow, run, &mut at).await, Turn::Done(_)));
+    let status = inspected(&flow, &caller, run).await;
+    assert_eq!(status.state, "blocked");
+    assert_eq!(status.reason.as_deref(), Some("delivered-access-inactive"));
+    assert_eq!(
+        status.next_action.as_deref(),
+        Some("operator-review-access")
+    );
+    assert!(flow.db.inspect().await.unwrap().blocked.is_empty());
+    // There is nothing left to ask or to send.
+    let again = Command {
+        action: Action::Reconcile,
+        command_id: Uuid::new_v4(),
+        expected_revision: status.revision,
+        reason_code: "requested".into(),
+        report: None,
+    };
+    assert!(matches!(
+        flow.command(&caller, run, &again).await,
+        Err(Error::Conflict)
+    ));
+    command(&flow, &caller, run, Action::Cancel).await;
+    ended(&flow, &caller, run, &mut at).await;
+    assert_eq!(owner.modes(), [Mode::Dispatch]);
+    proven_then_erased(&flow, &caller, run).await;
+}
+
+#[tokio::test]
+async fn a_cancel_that_learns_of_a_delivery_after_the_access_ended_ends_the_run() {
+    let owner = Scripted::new([Some(Observation::Unknown), access_ended()]);
+    let (flow, caller, run, _dir) = started(owner.clone(), false).await;
+    let mut at = 1;
+    called(&flow, run, &mut at, &owner, 1).await;
+    command(&flow, &caller, run, Action::Cancel).await;
+    ended(&flow, &caller, run, &mut at).await;
+    assert_eq!(owner.modes(), [Mode::Dispatch, Mode::Close]);
+    proven_then_erased(&flow, &caller, run).await;
+}
+
 async fn outcome(flow: &Flow, caller: &Principal, run: Uuid) -> String {
     flow.status(caller, run).await.unwrap().state
 }

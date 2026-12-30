@@ -436,6 +436,14 @@ async fn historical_acceptance(
             };
             receipt
         }
+        Observation::DeliveredAccessInactive { evidence } => {
+            let message = &evidence["receipt"]["receipt"]["receipt"]["id"];
+            let output = json!({"status":"delivered","message":message});
+            let Some(receipt) = reported_acceptance(evidence, &output) else {
+                return Ok(None);
+            };
+            receipt
+        }
         _ => return Ok(None),
     };
     let trace = &value.binding["trace"];
@@ -466,11 +474,68 @@ async fn historical_acceptance(
     Ok(expired.then_some(value))
 }
 
+/// Whether this proof is of a message that arrived after its access had ended.
+fn access_ended(proof: &Value) -> bool {
+    proof["condition"] == INACTIVE_DELIVERY
+}
+
+/// Whether both proofs carry one report of a delivery. The access can end
+/// between two checks of it, so one of them can say so and the other not.
+fn same_delivery(stored: &Value, evidence: &Value) -> bool {
+    let known = if access_ended(stored) {
+        &stored["receipt"]["receipt"]
+    } else {
+        &stored["receipt"]
+    };
+    !known.is_null() && *known == evidence["receipt"]
+}
+
+#[test]
+fn an_access_that_ended_does_not_contradict_the_delivery() {
+    let with = json!({"trace":1,"receipt":{"status":"delivered"}});
+    let without = json!({"trace":1,"receipt":{"status":"delivered"},"grant":"one"});
+    let kept = inactive_receipt(without.clone()).unwrap();
+    assert!(same_delivery(&with, &without));
+    assert!(same_delivery(&kept, &with));
+    assert!(same_delivery(&kept, &without));
+    let other = json!({"trace":1,"receipt":{"status":"failed"}});
+    assert!(!same_delivery(&kept, &other));
+    // A key that its owner closed carries no report.
+    assert!(!same_delivery(&json!({"prevented":true}), &without));
+    assert!(!same_delivery(&json!({"prevented":true}), &json!({})));
+}
+
+/// The hold that a run shows. A reconcile can resolve every hold except an
+/// access that ended, and that reason refuses the command. So it comes last.
+fn shown<'a>(mut holds: impl Iterator<Item = &'a str>) -> Option<&'a str> {
+    let first = holds.next()?;
+    if first != INACTIVE_DELIVERY {
+        return Some(first);
+    }
+    Some(holds.find(|r| *r != INACTIVE_DELIVERY).unwrap_or(first))
+}
+
+#[test]
+fn a_hold_that_a_reconcile_resolves_is_shown_first() {
+    assert_eq!(shown([].into_iter()), None);
+    assert_eq!(shown(["a", "b"].into_iter()), Some("a"));
+    assert_eq!(shown([INACTIVE_DELIVERY, "b"].into_iter()), Some("b"));
+    let ended = [INACTIVE_DELIVERY, INACTIVE_DELIVERY];
+    assert_eq!(shown(ended.into_iter()), Some(INACTIVE_DELIVERY));
+}
+
 /// What an authorized recheck decides anew: the access, or a first request
 /// that its owner refused and that nobody has.
 fn access_hold(reason: &str) -> bool {
-    matches!(reason, "authority-denied" | "not-sent") || absence(reason)
+    reason == "authority-denied" || refused(reason) || absence(reason)
 }
+
+/// The owner refused the first request, so nobody has it.
+fn refused(reason: &str) -> bool {
+    matches!(reason, "not-sent" | RECIPIENT_ISSUER_UNKNOWN)
+}
+
+const RECIPIENT_ISSUER_UNKNOWN: &str = "recipient-issuer-unknown";
 
 // Neither reason follows from an answer. Nothing was sent, and the check may
 // be repeated without an operator while the operation has time left.
@@ -706,7 +771,7 @@ pub(crate) async fn mark_rechecks(
         // A manual write that may have left has no owner observation.
         if !handed || plain_read(op) {
             let spent = i64::from(e.get::<_, i16>("attempts"));
-            let kept = reason.is_some_and(|r| r == "not-sent" || absence(r));
+            let kept = reason.is_some_and(|r| refused(r) || absence(r));
             if stopping
                 || expired && !kept
                 || spent >= i64::from(op.recovery.maximum_attempts.get())
@@ -1194,7 +1259,12 @@ impl Flow {
                     state.progress.output,
                 )
             };
-            return finalize(tx, ticket, stop, outcome, output, None).await;
+            let reason = effects
+                .iter()
+                .filter_map(|effect| effect.get::<_, Option<Value>>("evidence"))
+                .any(|proof| access_ended(&proof))
+                .then_some(INACTIVE_DELIVERY);
+            return finalize(tx, ticket, stop, outcome, output, reason).await;
         }
         if let Some((_, effect, mode)) = selected {
             if finalizing {
@@ -1204,13 +1274,14 @@ impl Flow {
         }
         // An uncertain write can fence sends while its lookup is already
         // scheduled. A run deadline alone does not schedule a parked effect.
-        let held = state
-            .holds
-            .iter()
-            .filter(|(key, _)| !scheduled.contains(key.as_str()))
-            .flat_map(|(_, reasons)| reasons)
-            .next()
-            .map(String::as_str);
+        let held = shown(
+            state
+                .holds
+                .iter()
+                .filter(|(key, _)| !scheduled.contains(key.as_str()))
+                .flat_map(|(_, reasons)| reasons)
+                .map(String::as_str),
+        );
         let blocked = held.is_some() || next.is_none();
         let reason = held.or_else(|| {
             effects
@@ -1656,6 +1727,18 @@ impl Flow {
             // A read explicitly abandoned by Stop has no business result.
             // Every other late terminal answer must agree with the exact
             // disposition and evidence already verified for this occurrence.
+            let stored = e.get::<_, Option<Value>>("evidence").unwrap_or_default();
+            let report = match &observation {
+                Observation::DeliveredAccessInactive { evidence } => Some(evidence),
+                Observation::Confirmed { evidence, .. } if access_ended(&stored) => Some(evidence),
+                _ => None,
+            };
+            if let Some(evidence) = report {
+                if !same_delivery(&stored, evidence) {
+                    conflict(&tx, run, key, &json!({"evidence":evidence})).await?;
+                }
+                return acknowledge(tx, ticket, &row).await;
+            }
             let late = match &observation {
                 Observation::Confirmed {
                     output, evidence, ..
@@ -1708,6 +1791,7 @@ impl Flow {
                 observation,
                 Observation::Accepted(_)
                     | Observation::Confirmed { .. }
+                    | Observation::DeliveredAccessInactive { .. }
                     | Observation::Closed { .. }
                     | Observation::Expired { .. }
             )
@@ -1780,6 +1864,7 @@ impl Flow {
                         observation,
                         Observation::Accepted(_)
                             | Observation::Confirmed { .. }
+                            | Observation::DeliveredAccessInactive { .. }
                             | Observation::Pending
                             | Observation::Closed { .. }
                     )
@@ -1865,6 +1950,22 @@ impl Flow {
                 }
                 terminal = Some(("confirmed", "committed", evidence, output));
             }
+            Observation::DeliveredAccessInactive { evidence } => {
+                let proof = inactive_receipt(evidence)
+                    .filter(|_receipt| a.binding.kind == Kind::Notification);
+                let Some(proof) = proof else {
+                    return hold(tx, ticket, key, "invalid-evidence").await;
+                };
+                // The message arrived, so nobody is asked or sent anything
+                // again. The person cannot open what it announces, so the run
+                // goes no further. Only a stop ends it.
+                let mut state = load(&tx, run).await?;
+                state
+                    .holds
+                    .insert(key.clone(), BTreeSet::from([INACTIVE_DELIVERY.into()]));
+                save(&tx, run, &state).await?;
+                terminal = Some(("closed", "closed", proof, json!({})));
+            }
             Observation::Expired {
                 evidence,
                 expired_at,
@@ -1895,10 +1996,14 @@ impl Flow {
                 };
                 terminal = Some(("closed", disposition, evidence, json!({})));
             }
-            Observation::NotDispatched | Observation::ReturnUnavailable | Observation::Refused
+            Observation::NotDispatched
+            | Observation::ReturnUnavailable
+            | Observation::Refused
+            | Observation::RecipientIssuerUnknown
                 if acceptance.is_none() && a.mode == Mode::Dispatch =>
             {
-                let refused = matches!(observation, Observation::Refused);
+                let recipient = matches!(observation, Observation::RecipientIssuerUnknown);
+                let refused = recipient || matches!(observation, Observation::Refused);
                 let unavailable = refused || matches!(observation, Observation::ReturnUnavailable);
                 if unavailable {
                     if !refused
@@ -1936,7 +2041,11 @@ impl Flow {
                     ));
                 } else if unavailable {
                     let reason = if refused {
-                        "not-sent"
+                        if recipient {
+                            RECIPIENT_ISSUER_UNKNOWN
+                        } else {
+                            "not-sent"
+                        }
                     } else {
                         "return-proof-unavailable"
                     };
@@ -2129,7 +2238,19 @@ impl Flow {
                 delay = delay.min(chrono::Duration::seconds(5));
             }
             Observation::Denied => return hold(tx, ticket, key, "authority-denied").await,
-            _ => return hold(tx, ticket, key, "invalid-evidence").await,
+            // The answers of the arms above that did not fit this request, and
+            // those that no request here can get. Name each: an answer without
+            // a way to end the run must not pass unseen.
+            Observation::Expired { .. }
+            | Observation::Closed { .. }
+            | Observation::Pending
+            | Observation::NotDispatched
+            | Observation::Busy { .. }
+            | Observation::ReturnUnavailable
+            | Observation::Refused
+            | Observation::RecipientIssuerUnknown
+            | Observation::UploadRequired
+            | Observation::Invalid => return hold(tx, ticket, key, "invalid-evidence").await,
         }
 
         if let Some((phase, disposition, evidence, output)) = terminal {
@@ -2177,6 +2298,8 @@ impl Flow {
                 run,
                 if disposition == "not-checked" {
                     "read-exhausted"
+                } else if access_ended(&evidence) {
+                    INACTIVE_DELIVERY
                 } else {
                     "owner-confirmed"
                 },

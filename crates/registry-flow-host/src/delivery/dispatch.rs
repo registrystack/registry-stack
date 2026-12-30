@@ -554,7 +554,7 @@ impl Delivery {
                         Err(Failure::NotSent) => return Ok(Observation::NotDispatched),
                         // The Document Store accepts no sign-in from the issuer
                         // of this person. It gave no access.
-                        Err(Failure::Refused) => return Ok(Observation::Refused),
+                        Err(Failure::Refused) => return Ok(Observation::RecipientIssuerUnknown),
                         grant => grant.map_err(failure)?,
                     };
                     let Some(grant) = grant else {

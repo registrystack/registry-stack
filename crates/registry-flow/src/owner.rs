@@ -123,6 +123,9 @@ pub enum Observation {
     /// The owner refused this request itself, before it took anything. It
     /// speaks for this dispatch alone: an earlier one may have been taken.
     Refused,
+    /// Like `Refused`, because the owner accepts no sign-in from the issuer
+    /// of the person that the request names.
+    RecipientIssuerUnknown,
     /// The owner rejected a guarded write on this dispatch. This is
     /// neither a receipt nor proof that a previous send did not commit.
     ConditionRefused,
@@ -141,7 +144,10 @@ impl Observation {
     /// owner. Every answer that leaves a doubt keeps the attempt.
     pub(crate) fn took_nothing(&self) -> bool {
         match self {
-            Self::NotDispatched | Self::Busy { .. } | Self::Refused => true,
+            Self::NotDispatched
+            | Self::Busy { .. }
+            | Self::Refused
+            | Self::RecipientIssuerUnknown => true,
             Self::Accepted(_)
             | Self::Confirmed { .. }
             | Self::DeliveredAccessInactive { .. }
