@@ -1015,6 +1015,51 @@ fn handler_accepts_supported_scalars_and_rejects_oversized_timestamp_input() {
     }
 }
 
+/// Actions that share a script may each take their own branch of it, so a field
+/// is undeclared only when no Action that runs the script declares it.
+#[test]
+fn a_shared_script_writes_a_field_when_any_action_that_runs_it_declares_it() {
+    let script = r#"fn handle(ctx) {
+        if "family-name" in ctx.inputs {
+            return #{effects:[#{id:"person",set:#{name:ctx.inputs["family-name"],friend:#{fromInput:"person"}}}]};
+        }
+        #{effects:[#{id:"person",set:#{name:ctx.inputs["given-name"]}}]}
+    }"#;
+    let mut source = project();
+    let mut narrow = source["actions"]["register-person"].clone();
+    narrow["plan"]["inputs"] = json!(["given-name", "person"]);
+    narrow["plan"]["writes"][0]["fields"] = json!(["name"]);
+    source["actions"]["register-name"] = narrow.clone();
+    let permission = &mut source["accessProfiles"]["registrar"]["permissions"]["actions"];
+    let mut second = permission[0].clone();
+    second["action"] = json!("register-name");
+    permission.as_array_mut().unwrap().push(second);
+    // Another Action Plan may name the same script.
+    let mut separate = source.clone();
+    separate["actionPlans"]["register-name-plan"] =
+        separate["actionPlans"]["register-person-plan"].clone();
+    separate["actions"]["register-name"]["plan"]["actionPlan"] = json!("register-name-plan");
+    for shared in [&source, &separate] {
+        compile(shared.clone(), script).expect("each Action takes its own branch");
+    }
+
+    source["actions"]["register-person"]["plan"]["writes"] = narrow["plan"]["writes"].clone();
+    let failure = compile(source, script).unwrap_err();
+    let refused = failure
+        .diagnostics()
+        .iter()
+        .filter(|diagnostic| diagnostic.severity == registry_breg::DiagnosticSeverity::Error)
+        .map(|diagnostic| (diagnostic.code.as_str(), diagnostic.path.as_str()))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        refused,
+        [(
+            "breg.action.plan-literal-field-undeclared",
+            "actionPlans[id=register-person-plan].source"
+        )]
+    );
+}
+
 #[test]
 fn handler_cannot_write_an_existing_field_outside_its_narrower_slot() {
     let mut source = project();
