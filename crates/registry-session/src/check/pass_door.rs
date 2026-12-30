@@ -448,12 +448,13 @@ fn swap_signing_input(
 }
 
 /// What Flow reads beside the shared context: an identifier fresh for each
-/// context, so one context starts one case, and whether the person signed in at
-/// an external identity provider, whose name for the person no product token
-/// carries. Other products get neither.
+/// context, so one context starts one case, whether the person signed in at an
+/// external identity provider, and the issuer of their product tokens, which is
+/// `issuer` after such a sign-in. Other products get none of them.
 fn swap_details(
     product: Option<ModuleProduct>,
     live: Option<&View>,
+    issuer: &str,
 ) -> Result<CallContextDetails, SwapRefusal> {
     if !matches!(product, Some(ModuleProduct::Flow)) {
         return Ok(CallContextDetails::default());
@@ -465,6 +466,13 @@ fn swap_details(
     Ok(CallContextDetails {
         context_id: Some(context_id),
         sign_in_external: live.map(|live| live.external),
+        product_issuer: live.map(|live| {
+            if live.external {
+                issuer.to_owned()
+            } else {
+                live.issuer.clone()
+            }
+        }),
     })
 }
 
@@ -915,7 +923,7 @@ impl<G: Grants> Checker<G> {
             }
         };
         let input = swap_signing_input(handoff, function, person_identity, acting_for)?;
-        let details = swap_details(product, live)?;
+        let details = swap_details(product, live, self.inner.config.issuer.id.as_str())?;
         let clock = self.inner.store.clock();
         let wall_now = clock.wall_now();
         let mono_now = clock.now();
@@ -5963,10 +5971,16 @@ mod tests {
 
             let flow = target.product == "flow";
             assert_eq!(verified.context_id.is_some(), flow, "{label}: jti");
+            let named = verified.person().expect("person");
             assert_eq!(
-                verified.person().expect("person").sign_in_external,
+                named.sign_in_external,
                 flow.then_some(false),
                 "{label}: signInExternal"
+            );
+            assert_eq!(
+                named.product_issuer.as_ref(),
+                flow.then_some(&named.sign_in_issuer),
+                "{label}: productIssuer"
             );
 
             let expected_choice = expected.map(|(choice, _)| choice);
@@ -6497,14 +6511,22 @@ mod tests {
 
         let mut live = fx.harness.view(&fx.cookie).expect("live session");
         live.external = true;
+        live.issuer = "https://provider.example".to_owned();
         let details = |product, live| {
-            swap_details(product, live).unwrap_or_else(|_| panic!("details for a swap"))
+            swap_details(product, live, "https://products.example")
+                .unwrap_or_else(|_| panic!("details for a swap"))
         };
         let external = details(Some(ModuleProduct::Flow), Some(&live));
         assert_eq!(external.sign_in_external, Some(true));
+        // The provider's name is signed as such, never as the products' own.
+        assert_eq!(
+            external.product_issuer.as_deref(),
+            Some("https://products.example")
+        );
         // A caller without a sign-in still gets an identifier.
         let service = details(Some(ModuleProduct::Flow), None);
         assert!(service.context_id.is_some() && service.sign_in_external.is_none());
+        assert!(service.product_issuer.is_none());
         assert_eq!(
             details(Some(ModuleProduct::Breg), Some(&live)),
             CallContextDetails::default()
