@@ -16,7 +16,8 @@ const ATTEMPTS: u32 = 10;
 const DELAY_SECONDS: u32 = 120;
 const WINDOW_SECONDS: u32 = 3_600;
 const RECEIPT_SECONDS: u32 = 86_400;
-const MAXIMUM_VALUES: usize = 64;
+/// A form gives at most 128 values too.
+pub const MAXIMUM_VALUES: usize = 128;
 
 /// The name on the canvas, or the identifier of a step without one.
 pub fn called(step: &Step) -> &str {
@@ -63,6 +64,9 @@ impl Recovery {
     }
 }
 
+/// The address was missing, or it was not one for this channel.
+pub const NO_RECIPIENT: &str = "no-recipient";
+
 fn result(kind: Type, publish: bool) -> Field {
     Field {
         kind,
@@ -79,9 +83,33 @@ fn codes(names: &[&str]) -> Field {
     }
 }
 
-/// The complete results of a document or a message with these settings.
-fn results(op: &Operation) -> Option<(Index<Field>, &'static [&'static str])> {
-    let (statuses, fields): (&[&str], Vec<(&str, Field)>) = match op.activity {
+/// The operator's list names the recipient by a selector. Only the one-attempt
+/// SMS profile works like that. Every other message takes the address from its
+/// input `to`.
+pub fn from_the_list(op: &Operation) -> bool {
+    op.activity == Activity::SendMessage && op.settings.contains_key("selector")
+}
+
+/// The outcome that a contract can add, so that the process gets a path for a
+/// request that its owner refused. Without it the run stops there.
+pub fn refusal(op: &Operation) -> Option<&'static str> {
+    let code = match op.activity {
+        Activity::RenderDocument => "failed",
+        Activity::SendMessage if !from_the_list(op) => "refused",
+        _ => return None,
+    };
+    let status = op.outputs.get("status")?;
+    status
+        .codes
+        .iter()
+        .any(|c| c.as_str() == code)
+        .then_some(code)
+}
+
+/// The complete results of a document or a message with these settings, and
+/// the outcomes in which it exists.
+fn results(op: &Operation) -> Option<(Index<Field>, Vec<&'static str>)> {
+    let (made, fields): (&[&str], Vec<(&str, Field)>) = match op.activity {
         Activity::RenderDocument => (
             &["rendered"],
             vec![
@@ -115,8 +143,27 @@ fn results(op: &Operation) -> Option<(Index<Field>, &'static [&'static str])> {
         ),
         _ => return None,
     };
-    let mut all: Index<Field> = fields.into_iter().map(|(k, v)| (k.into(), v)).collect();
-    all.insert("status".into(), codes(statuses));
+    let mut statuses = made.to_vec();
+    if op.activity == Activity::SendMessage && !from_the_list(op) {
+        statuses.push(NO_RECIPIENT);
+    }
+    statuses.extend(refusal(op));
+    let on = if statuses.len() == made.len() {
+        Default::default()
+    } else {
+        codes(made).codes
+    };
+    let mut all: Index<Field> = fields
+        .into_iter()
+        .map(|(name, field)| {
+            let field = Field {
+                on: on.clone(),
+                ..field
+            };
+            (name.into(), field)
+        })
+        .collect();
+    all.insert("status".into(), codes(&statuses));
     Some((all, statuses))
 }
 
@@ -133,11 +180,12 @@ pub(crate) fn fill(op: &mut Operation) {
         op.settings
             .entry("evidence".into())
             .or_insert_with(|| "accepted".into());
-        if op.recovery.left_out && !formal_return(op) {
+        if op.recovery.left_out && !from_the_list(op) {
             op.recovery.settlement = Some(Settlement::ByKey);
         }
     }
-    if op.outputs.is_empty() {
+    // A contract that only adds the outcome of a refusal gets the rest filled in.
+    if op.outputs.is_empty() || op.outputs.len() == 1 && refusal(op).is_some() {
         if let Some((outputs, _)) = results(op) {
             op.outputs = outputs;
         }
@@ -166,24 +214,11 @@ pub(crate) fn fill_step(step: &mut Step, contracts: &Index<FlowProvider>) {
     }
 }
 
-/// The words of a returned decision go to the applicant under the one-attempt
-/// SMS profile only. No default may stand for it.
-fn formal_return(op: &Operation) -> bool {
-    op.purpose.as_str() == "correction" || op.origins.values().any(|o| o.field == "publicReason")
-}
-
 /// The rules of format v1alpha2 for how a delivery step may be recovered.
 pub(crate) fn settlement_issue(op: &Operation, name: &str) -> Option<Issue> {
     let recovery = &op.recovery;
     match op.activity {
         Activity::RenderDocument => {
-            if op.settings.contains_key("template") {
-                return issue(
-                    "/settings/template",
-                    format!("\"{name}\" still has the setting template."),
-                    "Remove template here and in the process. documentType already names it.",
-                );
-            }
             (recovery.settlement.is_some() || recovery.method != Method::Lookup).then_some(())?;
             issue(
                 "/recovery",
@@ -191,10 +226,10 @@ pub(crate) fn settlement_issue(op: &Operation, name: &str) -> Option<Issue> {
                 "Leave out recovery.",
             )
         }
-        Activity::SendMessage if recovery.left_out && recovery.settlement.is_none() => issue(
-            "/recovery",
-            format!("\"{name}\" sends the words of a returned decision, and it does not say how."),
-            "Send them by SMS with delivery reports and write recovery as one attempt.",
+        Activity::SendMessage if from_the_list(op) && !one_attempt(op) => issue(
+            "/settings/selector",
+            format!("\"{name}\" still has the setting selector."),
+            "Remove selector here and in the process. Add the value to, the address of the recipient.",
         ),
         Activity::SendMessage => {
             (recovery.settlement != Some(Settlement::ByKey) || recovery.method != Method::Lookup)
@@ -241,7 +276,7 @@ pub fn delivery_issue(op: &Operation, name: &str) -> Option<Issue> {
         _ => return None,
     };
     setting_issue(op, name)
-        .or_else(|| result_issue(op, name, statuses))
+        .or_else(|| result_issue(op, name, &statuses))
         .or_else(|| value_issue(op, name))
 }
 
@@ -250,10 +285,9 @@ fn setting_issue(op: &Operation, name: &str) -> Option<Issue> {
     let needed: &[&str] = if letter {
         &["documentType", "version", "locale"]
     } else {
-        &[
-            "sender", "template", "version", "locale", "selector", "evidence",
-        ]
+        &["sender", "template", "version", "locale", "evidence"]
     };
+    let optional = if letter { "template" } else { "selector" };
     if let Some(key) = needed
         .iter()
         .find(|key| op.settings.get(**key).is_none_or(String::is_empty))
@@ -267,7 +301,7 @@ fn setting_issue(op: &Operation, name: &str) -> Option<Issue> {
     if let Some(key) = op
         .settings
         .keys()
-        .find(|key| !needed.contains(&key.as_str()) && !(letter && key.as_str() == "template"))
+        .find(|key| !needed.contains(&key.as_str()) && key.as_str() != optional)
     {
         return issue(
             &format!("/settings/{key}"),
@@ -310,24 +344,17 @@ fn result_issue(op: &Operation, name: &str, statuses: &[&str]) -> Option<Issue> 
         .flat_map(|f| f.codes.iter())
         .find(|code| !statuses.contains(&code.as_str()))
     {
-        let (what, remedy) = match (thing, code.as_str()) {
-            ("document", "failed") => (
-                "a path for a failed document. A document is made, or the run waits for the operator".into(),
-                "Remove that path.",
-            ),
-            ("message", "failed" | "rejected") => (
-                "a path for a refused message. Notifications takes the message, or the run waits for the operator".into(),
-                "Remove that path.",
-            ),
-            _ => (
-                format!("the outcome {code}, which a {thing} never has"),
-                "Remove that outcome and its path.",
-            ),
-        };
         return issue(
             "/outputs/status/codes",
-            format!("\"{name}\" has {what}."),
-            format!("{remedy} Then leave out outputs."),
+            format!("\"{name}\" has the outcome {code}, which a {thing} never has."),
+            format!(
+                "Remove that outcome and its path. A {thing} can have {}.",
+                if thing == "document" {
+                    "rendered and failed"
+                } else {
+                    "accepted, or with reports delivered, failed, delivery-expired and cancelled, and also no-recipient and refused"
+                }
+            ),
         );
     }
     let (expected, _) = results(op)?;
@@ -338,7 +365,8 @@ fn result_issue(op: &Operation, name: &str, statuses: &[&str]) -> Option<Issue> 
                     && f.basis == Basis::Confirmed
                     && !f.optional
                     && !f.constant
-                    && f.on.is_empty()
+                    && f.on.len() == wanted.on.len()
+                    && wanted.on.iter().all(|code| f.on.contains(code))
                     && f.codes.len() == wanted.codes.len()
                     && wanted.codes.iter().all(|code| f.codes.contains(code))
             })
@@ -347,155 +375,54 @@ fn result_issue(op: &Operation, name: &str, statuses: &[&str]) -> Option<Issue> 
         return issue(
             "/outputs",
             format!("\"{name}\" lists other results than a {thing} has."),
-            "Leave out outputs. The product fills them in.",
+            "Leave out outputs. The product fills them in. Write only the status to add the outcome of a refusal.",
         );
     }
     None
 }
 
-const FIXED_TEXT: &str =
-    "Write fixed words into the template, or take the value from a step or the start.";
-
 fn value_issue(op: &Operation, name: &str) -> Option<Issue> {
     let (reserved, kind, what) = if op.activity == Activity::RenderDocument {
         ("issuedAt", Type::Instant, "the time of issue")
-    } else {
+    } else if from_the_list(op) {
         ("application", Type::Reference, "the reference of the case")
+    } else {
+        ("to", Type::String, "the address of the recipient")
     };
     if op.inputs.get(reserved).is_none_or(|f| f.kind != kind) {
         return issue(
             "/inputs",
             format!("\"{name}\" does not get {what}."),
-            format!("Add the value {reserved} and take it from the start or from a step."),
+            format!("Add the value {reserved} and take it from the start, from a step, or write a fixed one."),
+        );
+    }
+    if reserved != "to" && op.inputs[reserved].optional {
+        return issue(
+            &format!("/inputs/{reserved}"),
+            format!("\"{name}\" cannot work without {what}."),
+            format!("Take {reserved} from something that always gives it."),
         );
     }
     let values = op.inputs.len() - 1;
-    if !(1..=MAXIMUM_VALUES).contains(&values) {
+    if values > MAXIMUM_VALUES {
         return issue(
             "/inputs",
             format!("\"{name}\" gives the template {values} values."),
-            format!("Give it between 1 and {MAXIMUM_VALUES} values beside {reserved}."),
+            format!("Give it at most {MAXIMUM_VALUES} values beside {reserved}."),
         );
-    }
-    for (key, field) in &op.inputs {
-        let at = format!("/inputs/{key}");
-        if field.constant {
-            return issue(
-                &at,
-                format!("\"{name}\" has a fixed text for {key}."),
-                FIXED_TEXT,
-            );
-        }
-        if field.optional {
-            return issue(
-                &at,
-                format!("\"{name}\" can be reached without {key}."),
-                format!("Take {key} from a step that always gives it."),
-            );
-        }
-        if field.basis == Basis::Proposed {
-            return issue(
-                &at,
-                format!("\"{name}\" sends {key}, which nobody has confirmed."),
-                format!("Let an office or a register confirm {key} first."),
-            );
-        }
-        if !op.origins.contains_key(key) {
-            return issue(
-                &at,
-                format!("\"{name}\" does not say where {key} comes from."),
-                format!("Add the origin of {key}."),
-            );
-        }
-        if field.kind == Type::Collection && op.activity == Activity::SendMessage {
-            return issue(
-                &at,
-                format!("\"{name}\" sends the list {key}."),
-                "Put a list into a document. A message takes single values.",
-            );
-        }
     }
     None
 }
 
-/// The one-attempt SMS profile for the public words of a returned decision.
-/// The host also proves that the recipient is the applicant.
-fn is_correction(op: &Operation) -> bool {
-    op.purpose.as_str() == "correction"
-        && op.recovery.settlement == Some(Settlement::ByKey)
-        && op.recovery.method == Method::Lookup
-        && op.recovery.protection == Protection::None
+/// The one-attempt SMS profile. The host also checks what it may say, and that
+/// the entry of the operator's list is the right one.
+fn one_attempt(op: &Operation) -> bool {
+    op.recovery.protection == Protection::None
         && op.recovery.maximum_attempts.get() == 1
         && op
             .settings
             .get("evidence")
             .is_some_and(|s| s == "delivered")
-}
-
-fn can_return(plan: &Plan, step: &Step) -> bool {
-    plan.operation(step).is_some_and(|op| {
-        op.activity == Activity::RequestDecision
-            && op
-                .outputs
-                .get("status")
-                .is_some_and(|f| f.codes.iter().any(|c| c.as_str() == "changes-requested"))
-    })
-}
-
-/// Whether the words of a returned decision can reach this step, directly or
-/// through any table, filter or aggregate. An owner's own answer ends the
-/// search, because that owner released it. An unclear source counts as one.
-pub fn carries_returned_decision(plan: &Plan, process: &Process, step: &Step) -> bool {
-    let mut pending = vec![step];
-    let mut seen = BTreeSet::new();
-    let mut hidden = false;
-    while let Some(consumer) = pending.pop() {
-        // A repeated step takes its rows from another one.
-        hidden |= consumer.control.is_some();
-        for source in consumer.inputs.values().filter_map(Mapping::source) {
-            let Some(producer) = source
-                .split_once('.')
-                .and_then(|(name, _)| process.source_step(name))
-            else {
-                return true;
-            };
-            if can_return(plan, producer) {
-                return true;
-            }
-            // A called procedure hides its sources behind its start and its result.
-            hidden |= matches!(producer.kind, Kind::Callable | Kind::Call);
-            if !matches!(producer.kind, Kind::Service | Kind::User) && seen.insert(&producer.id) {
-                pending.push(producer);
-            }
-        }
-    }
-    hidden
-        && plan
-            .processes
-            .values()
-            .flat_map(|p| p.steps.values())
-            .any(|step| can_return(plan, step))
-}
-
-/// A fixed text in the process. The contract alone cannot show it, and the
-/// analysis of the flow would only report a missing source.
-pub(crate) fn fixed_value_issue(plan: &Plan, step: &Step) -> Option<Issue> {
-    let op = plan.operation(step)?;
-    if !matches!(
-        op.activity,
-        Activity::RenderDocument | Activity::SendMessage
-    ) {
-        return None;
-    }
-    let (key, _) = step
-        .inputs
-        .iter()
-        .find(|(_, mapping)| matches!(mapping, Mapping::Value(_)))?;
-    issue(
-        "",
-        format!("\"{}\" has a fixed text for {key}.", called(step)),
-        FIXED_TEXT,
-    )
 }
 
 /// The rules that need the whole flow. The check and the host both ask them
@@ -511,15 +438,6 @@ pub fn step_issue(plan: &Plan, process: &Process, step: &Step) -> Option<Issue> 
         return None;
     }
     let name = called(step);
-    if let Some((key, _)) = step.inputs.iter().find(|(_, mapping)| {
-        !matches!(mapping, Mapping::From(path) if process.direct_source(path).is_some())
-    }) {
-        return issue(
-            "",
-            format!("\"{name}\" does not take {key} from a step or from the start."),
-            format!("Take {key} from the step that gives it."),
-        );
-    }
     if process.timers.contains_key(&step.id) {
         return issue(
             "",
@@ -527,31 +445,6 @@ pub fn step_issue(plan: &Plan, process: &Process, step: &Step) -> Option<Issue> 
                 "\"{name}\" has a timer. A document or a message cannot be taken back after a while."
             ),
             "Remove the timer. A deadline for the whole run stays possible.",
-        );
-    }
-    let by_the_clock = |id: &String| {
-        plan.schedule(id).is_some() && plan.reachable(id).contains(process.id.as_str())
-    };
-    if plan.processes.keys().any(by_the_clock) {
-        let what = if op.activity == Activity::RenderDocument {
-            "makes a document"
-        } else {
-            "sends a message"
-        };
-        return issue(
-            "",
-            format!("\"{name}\" {what} in a flow that the clock starts. That works only for a caller or an event."),
-            "Start the flow by a request or an event.",
-        );
-    }
-    if op.activity == Activity::SendMessage
-        && !is_correction(op)
-        && carries_returned_decision(plan, process, step)
-    {
-        return issue(
-            "",
-            format!("\"{name}\" can carry the words of a returned decision to someone who is not the applicant."),
-            "Send them only by the SMS step for corrections, directly after the decision.",
         );
     }
     None
@@ -573,10 +466,10 @@ pub fn same_recovery(a: &Operation, b: &Operation) -> bool {
 /// The template fields of a step whose operator left out `data`: the step and
 /// the template use the same names.
 pub fn same_names(op: &Operation) -> impl Iterator<Item = &String> {
-    let reserved = if op.activity == Activity::RenderDocument {
-        "issuedAt"
-    } else {
-        "application"
+    let reserved = match op.activity {
+        Activity::RenderDocument => "issuedAt",
+        _ if from_the_list(op) => "application",
+        _ => "to",
     };
     op.inputs.keys().filter(move |key| *key != reserved)
 }

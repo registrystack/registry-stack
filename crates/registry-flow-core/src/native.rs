@@ -1107,13 +1107,6 @@ pub(crate) fn load_analyzed(
             .at(&script.file)]);
         }
         crate::imports::resolve(&mut plan, &files, &mut consumed, &mut used, depth, budget)?;
-        for p in plan.processes.values() {
-            for step in p.steps.values() {
-                if let Some(found) = recovery::fixed_value_issue(&plan, step) {
-                    return Err(vec![step_problem(&files, p, step, &found)]);
-                }
-            }
-        }
         plan.prepare_composition(query).map_err(|d| {
             let source = files.get(&d.file).and_then(|b| std::str::from_utf8(b).ok());
             let file = d.file.clone();

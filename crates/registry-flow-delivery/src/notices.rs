@@ -134,12 +134,7 @@ impl Template {
             _ => return Err(Failure::Binding),
         }
         let object = data.as_object().ok_or(Failure::Binding)?;
-        if object.is_empty()
-            || object.len() > 64
-            || !object
-                .values()
-                .all(|v| matches!(v, Value::String(_) | Value::Bool(_) | Value::Number(_)))
-        {
+        if object.len() > 128 || object.values().any(|v| v.is_null() || v.is_object()) {
             return Err(Failure::Binding);
         }
         self.project(effect, contact, subject, grant, data)
