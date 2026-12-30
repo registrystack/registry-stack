@@ -6,8 +6,8 @@ workflow verifies those attestations, then keyless-signs one
 `SHA256SUMS` file covering every public payload, including the release
 manifest, consolidated SPDX SBOM, and security-evidence archive, and publishes
 SLSA build provenance for that checksum file. Before promoting any image, it
-checks the signature, provenance and complete draft inventory. Stack releases
-also require the [installer checks](OPERATIONS.md#the-check-of-the-previous-rstack-fails).
+checks the signature, provenance and complete draft inventory. Registry Stack
+v0.63.0 supports new installations only.
 
 This page is the full audit. To install or update `rstack`, the five steps in
 [Check a release](https://docs.registrystack.org/dev/operate/advanced/check-a-release/)
