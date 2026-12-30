@@ -1980,6 +1980,28 @@ fn a_lookup_whose_row_boundary_completes_the_unique_key_is_no_finding() {
         json!({"field": "district", "claim": "districts", "operator": "in"}),
     );
     assert_eq!(findings(&value), 1, "the caller may hold several districts");
+
+    // The constraint compares only the Records the grant shows.
+    value["recordTypes"]["entry"]["constraints"] = json!([
+        {"type": "unique", "fields": ["code"], "when": {"field": "district", "equals": "north"}}
+    ]);
+    for (boundary, expected) in [
+        (
+            json!({"field": "district", "value": "north", "operator": "equals"}),
+            0,
+        ),
+        (
+            json!({"field": "district", "value": "south", "operator": "equals"}),
+            1,
+        ),
+        (
+            json!({"field": "district", "claim": "district", "operator": "equals"}),
+            1,
+        ),
+    ] {
+        bounded_by(&mut value, boundary.clone());
+        assert_eq!(findings(&value), expected, "{boundary}");
+    }
 }
 
 /// The runtime reads each claim as one kind of value and refuses to start when
