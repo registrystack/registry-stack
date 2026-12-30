@@ -61,38 +61,39 @@ Only a [schema test](#run-a-schema-test) sends requests.
 
 ### Replace the sample journeys
 
-`init` writes sample requests for the Record types of its template. When you write your own, replace these samples first:
+`init` writes requests for the template's Record types. When you define your own Record types, replace these samples first.
 
-- `tests/journeys.yaml`: `bregctl check` refuses a step that names a Record type, Action or field your project does not declare.
-- `examples/scenarios.json` and the files in `examples/inputs/`: replace them, or delete the `examples` folder if you do not use it.
-- `dev-journeys.yaml`: write requests for your own Record types and Actions, with the [paths and bodies of BReg requests](../run-a-project-with-rstack-dev/#requests-to-breg).
+- In `tests/journeys.yaml`, `bregctl check` refuses any step that names an undeclared Record type, Action or field.
+- Replace `examples/scenarios.json` and the files in `examples/inputs/`, or delete the `examples` folder if you do not use it.
+- In `dev-journeys.yaml`, use [BReg request paths and bodies](../run-a-project-with-rstack-dev/#requests-to-breg) for your Record types and Actions.
 
 {/* Evidence: crates/registry-breg/src/fixtures.rs, breg.journeys.record-type-unknown; crates/registry-bregctl/src/examples.rs. */}
 
 ### Choose the refusal to expect
 
+`bregctl check` refuses a step if its access profile does not permit the request.
+Keep the person's profile and try a Record or value from another district, or invoke an Action at the wrong time.
+To test a profile the person does not hold, [use `dev-journeys.yaml`](../run-a-project-with-rstack-dev/#authored-journey-file) and expect `403` for `?accessProfile=ID`.
+
 | What the request does | Status and problem code |
 | --- | --- |
-| Reads a Record outside the row boundaries of the profile, or one that does not exist | `404 resource.not-found` |
-| Creates a Record outside the row boundaries, or moves a visible Record out of them | `403 write.outside-boundary` |
-| Invokes an Action when a field has another value than its commit guard needs | `412 action.guard-failed` if the profile can read what the guard and the row boundaries test, otherwise `412 precondition.failed` |
-| Changes a Record that is hidden or has a newer revision, or names a Record in an Action input that the profile cannot reach | `412 precondition.failed`. A read or a `target-conditions` request for a hidden Record answers `404` |
-| Creates or changes a Record directly, with a reference to a Record the profile cannot reach | `409 mutation.conflict` |
-| Creates or changes a Record directly where `mutationPolicy` requires a Proposal | `409 mutation.proposal-required` |
-| Submits a Proposal that would move a Record out of the row boundaries of the profile | `412 precondition.failed` |
-| Repeats a value that must be unique | `409 mutation.conflict` |
-| Leaves out a required field, or sends a value of the wrong type or length, a code outside the vocabulary, or an Action input that breaks its own `pattern` | `400 request.invalid` |
-| Breaks another rule of a stored field, such as its `pattern`, `requiredWhen`, `allowedWhen` or an `int-range` constraint | `422 field.rule-failed` |
-| Meets a refusal that the Action's own script declares | `422 action.refused`, with your code in `refusalCode` |
-| Sends a body member the Action does not declare | `400 request.invalid` |
+| Reads a Record outside the profile's row boundaries or one that does not exist | `404 resource.not-found` |
+| Requests `target-conditions` for a hidden Record | `404` |
+| Creates a Record outside the row boundaries or moves a visible Record outside them | `403 write.outside-boundary` |
 | Names an access profile the person does not hold | `403 profile.not-authorized` |
+| Invokes an Action with a field value that fails its commit guard | `412 action.guard-failed` if the profile can read everything the guard and row boundaries test, otherwise `412 precondition.failed` |
+| Changes a hidden Record or one with a newer revision | `412 precondition.failed` |
+| Names a Record the profile cannot reach in an Action input | `412 precondition.failed` |
+| Submits a Proposal that would move a Record outside the profile's row boundaries | `412 precondition.failed` |
+| Creates or changes a Record directly with a reference to a Record the profile cannot reach | `409 mutation.conflict` |
+| Creates or changes a Record directly where `mutationPolicy` requires a Proposal | `409 mutation.proposal-required` |
+| Repeats a value that must be unique | `409 mutation.conflict` |
+| Omits a required field, sends the wrong type or length or uses a code outside the vocabulary | `400 request.invalid` |
+| Breaks an Action input's `pattern` or sends a body member the Action does not declare | `400 request.invalid` |
+| Breaks another stored field rule, such as `pattern`, `requiredWhen`, `allowedWhen` or `int-range` | `422 field.rule-failed` |
+| Triggers a refusal in the Action's script | `422 action.refused` with your code in `refusalCode` |
 
-Write the rule that a Record must still be open as a commit guard. It then answers `412`, not `409`.
-[Boundary refusals on writes](../../reference/breg-api/#authentication-and-profile-selection) covers the remaining cases.
-
-`bregctl check` refuses a step whose access profile has no permission for the request.
-To test a refusal, keep the person's own profile and change what they ask for: a Record or a value of another district, or an Action at the wrong moment.
-To show that a person cannot use a profile at all, put the request in `dev-journeys.yaml` with [`?accessProfile=ID`](../run-a-project-with-rstack-dev/#authored-journey-file) and expect `403`.
+If a Record must still be open, use a commit guard. Expect `412` instead of `409`. See [boundary refusals on writes](../../reference/breg-api/#authentication-and-profile-selection) for other cases.
 
 {/* Evidence: crates/registry-breg/src/problem.rs, ProblemCode::status(); crates/registry-breg/src/fixtures.rs, breg.journeys.access-profile-not-granted; crates/registry-breg/src/api/actions.rs, parse_action_envelope();
     crates/registry-breg/tests/postgres_mutation.rs, real_postgres_row_boundary_write_refusals_are_safe_audited_and_atomic; crates/registry-breg/tests/postgres_immediate_actions.rs, an_action_create_outside_the_boundary_is_refused_before_targets_and_guards; crates/registry-breg/tests/postgres_event_record_examples.rs, replay_and_source_event_uniqueness;

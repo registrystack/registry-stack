@@ -166,11 +166,9 @@ Check `rstack breg --version` before starting the project.
 
 ## Run several products together
 
-The products of one service share one `service.yaml` and one `dev.yaml`.
-Each `init` command writes such a pair for its own product alone, so keep one pair and delete the other.
-
-This example joins a BReg register and the letters of [Document Generation](../../start/registry-document-generation/), which needs v0.63.0 or later.
-In an empty directory, create both projects, move the three service files of the register up, and delete those of the letters.
+To run BReg with [Registry Document Generation](../../start/registry-document-generation/), you need v0.63.0 or later.
+Each `init` writes its own `service.yaml` and `dev.yaml`. The two products share one copy of each file.
+Start in an empty directory. These commands keep the register's files and startup journeys and delete the copies in `letters`.
 
 ```sh test-skip="requires the BReg and Document Generation components"
 rstack install breg document-generation
@@ -180,10 +178,11 @@ mv registry/service.yaml registry/dev.yaml registry/dev-journeys.yaml .
 rm letters/service.yaml letters/dev.yaml letters/dev-journeys.yaml
 ```
 
-Each product keeps the file with its own rules: `registry/registry.yaml` for the register and `letters/document-generation.yaml` for the letters.
+Keep the register's rules in `registry/registry.yaml` and the rules for letters in `letters/document-generation.yaml`.
 
-In `service.yaml`, change the path of the register from `.` to `registry` and add the letters.
-Keep the role that is there, and add one for the software that prints letters.
+1. In `service.yaml`, change the BReg path from `.` to `registry`.
+2. Add `letters` under `products` as `documentGeneration`. Use `document-generation` everywhere else.
+3. Add the `letter-printer` role for the software that prints letters. Keep the existing role.
 
 ```yaml title="service.yaml"
 products:
@@ -200,8 +199,7 @@ roles:
       document-generation: [render]
 ```
 
-The product is `documentGeneration` under `products`, and `document-generation` everywhere else.
-In `dev.yaml`, add an audience and a test identity for the letters. Keep those that are there.
+In `dev.yaml`, keep the existing entries. Add the Document Generation audience and the `letter-printer` test identity.
 
 ```yaml title="dev.yaml"
 audiences:
@@ -213,7 +211,7 @@ people:
     roles: [letter-printer]
 ```
 
-At the end of `dev-journeys.yaml`, add a request to the second product.
+Append a journey to `dev-journeys.yaml` to list the document types as `letter-printer`.
 
 ```yaml title="dev-journeys.yaml"
   - id: list-letters
@@ -227,22 +225,21 @@ At the end of `dev-journeys.yaml`, add a request to the second product.
           status: 200
 ```
 
-Check both products together, then start them.
+Check the plan before starting both products.
 
 ```sh test-skip="requires the installed components and a running Docker daemon"
 rstack dev check .
 rstack dev start .
 ```
 
-The report says `ready`, shows one address for each product and lists each journey as `passed`.
-The two products exchange nothing by themselves: your software reads the Record and sends its data to Document Generation.
-Some products need more than these steps. For Casework, the `issuer` under `trustedProducers` in [`casework.yaml`](../casework/) must be the `issuer` in `dev.yaml`. Evidence needs `issuer: run` and [two more keys in `dev.yaml`](#evidence-on-its-own), with file paths that start from the folder of `dev.yaml`.
+Look for `ready`, an address for each product and `passed` for each journey.
+The products do not exchange data automatically. To print a letter, your software reads the Record and sends its data to Document Generation.
 
-In Registry Booking, a person with a read profile sees the free times, but each booking needs a [task grant](../../reference/booking-task-grants/).
-A run issues none itself. Set `externalBooking.taskGrant` to bind it to a task authority you run, together with [an issuer you run](#use-an-issuer-you-run).
+- **Registry Booking** lets people with a read profile see available times. Each booking needs a [task grant](../../reference/booking-task-grants/). `rstack dev` does not issue them. Set `externalBooking.taskGrant` to connect your task authority and use [your own issuer](#use-an-issuer-you-run).
+- **Evidence** needs `issuer: run` and [two more keys in `dev.yaml`](#evidence-on-its-own). Write file paths relative to the directory containing `dev.yaml`.
+- **Casework** requires the `issuer` under `trustedProducers` in [`casework.yaml`](../casework/) to match the `issuer` in `dev.yaml`.
 
-To see BReg with Casework, use the licensing project in a [Registry Stack checkout](https://github.com/registrystack/registry-stack/tree/main/products/platform/examples/licensing).
-Copy it to a new directory, run `rstack install casework`, and use the same two commands there.
+To try BReg with Casework, copy the [licensing project](https://github.com/registrystack/registry-stack/tree/main/products/platform/examples/licensing) from a Registry Stack checkout to a new directory. Run `rstack install casework`. Repeat the check and start commands above in that directory.
 The startup journey creates an application in BReg and approves it in Casework.
 Use the run ID from the start report in `rstack dev token <run-id> --as reviewer`.
 For a Casework request, pass the private file path after `casework headers` to curl with `--header "@<path>"`.
@@ -395,21 +392,22 @@ Reference captures in later steps of the same journey with `{{name}}`, the effec
 
 #### Requests to BReg
 
-`rstack dev check` does not compare a path or body with your BReg project.
-Take the route from the Record type, and write fields and inputs by their `apiName`.
+Use the Record type's route for `ROUTE` and `apiName` for fields and inputs. `rstack dev check` does not compare the path or body with your BReg project.
 
 | Request | `method` and `path` | `body` |
 | --- | --- | --- |
 | Create a Record | `POST /v1/records/ROUTE` | `data` with the fields |
 | Read a Record | `GET /v1/records/ROUTE/{{capture}}` | none |
-| Invoke an immediate Action | `POST /v1/actions/ACTION` | `input` with the inputs |
-| Get the condition of a Record that an immediate Action changes | `POST /v1/actions/ACTION/target-conditions` | `input` with only the Record inputs, for example `contactId` |
-| Start a Proposal | `POST /v1/actions/ACTION/proposals` | `input` with the inputs |
-| Submit a Proposal | `POST /v1/proposals/{{capture}}/submit` with the ETag of the draft in `If-Match` | `{}` |
+| Invoke an immediate Action | `POST /v1/actions/ACTION` | Action inputs under `input` |
+| Get a target Record's condition before an immediate Action | `POST /v1/actions/ACTION/target-conditions` | `input` with only Record inputs, such as `contactId` |
+| Start a Proposal | `POST /v1/actions/ACTION/proposals` | `input` alone |
+| Submit a Proposal | `POST /v1/proposals/{{capture}}/submit` | `{}` |
 
-Each `POST` except `target-conditions` needs its own `Idempotency-Key` header.
-For an input `contactId`, capture `/preconditions/contactId/ifMatch` and send it back in the same place, in `preconditions` beside `input`. An Action with [`concurrency: current-revision`](../breg-actions/#immediate-actions) needs none.
-Send `attachments` only to an immediate Action that declares them. BReg otherwise answers `400 request.invalid`, even for an empty `attachments: {}`. A Proposal starts with `input` alone and takes its files [after the start](../breg-proposals/). [Choose the refusal to expect](../breg-journeys/#choose-the-refusal-to-expect) lists the answers to refused requests.
+Each `POST` except `target-conditions` needs its own `Idempotency-Key` header. To submit a Proposal, send the draft's ETag in `If-Match`.
+For `contactId`, capture `/preconditions/contactId/ifMatch` from `target-conditions`. Send it back at the same path, with `preconditions` beside `input`. An Action with [`concurrency: current-revision`](../breg-actions/#immediate-actions) needs no preconditions.
+
+Send `attachments` only to an immediate Action that declares them. Otherwise BReg returns `400 request.invalid`, even for `attachments: {}`.
+[Add files to a Proposal](../breg-proposals/) after you start it. For refused requests, [choose the expected status and problem code](../breg-journeys/#choose-the-refusal-to-expect).
 
 A step can also show that a person is refused. Name an access profile they do not hold with `?accessProfile=ID` and expect `403`.
 `rstack dev check` lists the access profiles, Actions, unique constraints and review stages for which no journey step expects a refusal. A rule missing from that list is not proven tested.

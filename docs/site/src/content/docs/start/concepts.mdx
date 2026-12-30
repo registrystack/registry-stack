@@ -48,19 +48,17 @@ It neither moves money nor grants callers authority to assert financial facts.
 
 ## How products compose
 
-Start with what the office needs, and choose the product that does each part.
-List these products and the roles of your people in one `service.yaml`.
-Then write the file of each product: a rule belongs in the file of the product that enforces it.
+List products and roles in one `service.yaml`. Put each rule in the file of the product that enforces it.
 
-| Rule | File |
+| What you decide | File |
 | --- | --- |
-| Which products belong to the service, and what each role may use | `service.yaml` |
-| What a record holds, who can read or change it, and which changes need approval | `registry.yaml` (BReg) |
-| Who reviews a request and which answers they can give | `casework.yaml` |
+| Which products belong to the service and what each role can use | `service.yaml` |
+| What a Record holds, who can read or change it and which changes need approval | `registry.yaml` (BReg) |
+| Who reviews requests and how they can respond | `casework.yaml` |
 | What people can book, where and when | `booking.yaml` |
 | What a letter says and which data it needs | `document-generation.yaml` |
 
-To see two products in one service, [join a register and its letters](../../configure/run-a-project-with-rstack-dev/#run-several-products-together).
+For example, [run BReg and Document Generation together](../../configure/run-a-project-with-rstack-dev/#run-several-products-together).
 
 Products compose only over their public HTTP APIs, and no product inherits another product's authority.
 Evidence reads a BReg route under its own credentials.
