@@ -160,6 +160,27 @@
   `partial` and a reason. A selection can hold at most 8,192 files and 16 MiB, and each
   project at most 1,024 documents. A deeply nested Flow process no longer
   stops the language server.
+- `registry-language-server` also answers questions without an editor session.
+  Each mode prints one JSON answer and ends. All but the first two read one
+  JSON request from standard input:
+  - `--authoring-capabilities` lists the operations, formats and limits.
+  - `--authoring-schemas` prints the bundled schemas for offline use.
+  - `--authoring-query [ENTRY]` answers about the saved files below the
+    working directory. The entry is `registry.yaml` when you name none.
+  - `--authoring-snapshot` answers about the files in the request, and reads
+    nothing from disk.
+  - `--authoring-prepare` gives a trusted host what it needs to generate the
+    typed client of a service.
+  - `--authoring-review` compares the access before and after a change.
+
+  An answer that does not cover everything has the status `partial` and names
+  the reason. For example, a review says so when a register changed in a way
+  that the comparison of record access does not read. The process opens no
+  network connection, runs no Function or script and does not approve a change.
+  See the [README](../../crates/registry-language-server/README.md).
+- The macOS archive of `registry-language-server` also contains the AWS-LC FIPS
+  library, because the program links the BReg compiler. Keep the files of the
+  archive together. A copy of the program alone does not start.
 - `rstack dev` runs a service that also names Flow projects. It starts the
   other products and leaves Flow out. `rstack dev start` runs `flow check` on
   each Flow project, and the start report and `rstack dev status` show the
