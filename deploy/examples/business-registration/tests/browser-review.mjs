@@ -1,6 +1,24 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 
+// Playwright's page timeout doesn't cover evaluate() or response.finished().
+// Bound each operation on its own so a late result cannot resume the journey.
+export async function reviewStep(label, pending) {
+  let timer
+  const deadline = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new DOMException('Timed out during ' + label + '.', 'TimeoutError')), 15_000)
+  })
+  try {
+    return await Promise.race([pending, deadline])
+  } catch (error) {
+    // Only static phase names are safe here. Never print the request or error.
+    console.error('Reference review stopped during ' + label + '.')
+    throw error
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
 // Follow the installed starter's authored decision on the single seeded task.
 // The browser receives no producer credential. Neither write is retried.
 export async function reviewSeededTask(send, { task, submission, decision, reviewer, accepted }, decide = send) {
@@ -25,7 +43,9 @@ export async function reviewSeededTask(send, { task, submission, decision, revie
   assert.ok(Number.isSafeInteger(task.revision) && task.revision > 0)
   assert.equal(decision.type, 'answer')
   assert.ok(typeof decision.outcome === 'string' && decision.outcome.length > 0)
-  const claim = await send(path + '/claim' + staff, { method: 'POST', headers: headers(task.revision) })
+  const claim = await reviewStep('task claim', send(path + '/claim' + staff, {
+    method: 'POST', headers: headers(task.revision),
+  }))
   assert.equal(claim.status, 200)
   exactTask(claim.body)
   assert.equal(claim.body.queue, task.queue)
@@ -33,7 +53,7 @@ export async function reviewSeededTask(send, { task, submission, decision, revie
   assert.equal(claim.body.heldByCaller, true)
   assert.deepEqual(claim.body.state, { held: { holder: reviewer } })
 
-  const context = await send(path + '/context' + staff)
+  const context = await reviewStep('context read', send(path + '/context' + staff))
   assert.equal(context.status, 200)
   exactTask(context.body)
   assert.deepEqual(context.body.context, submission.context)
@@ -50,7 +70,8 @@ export async function reviewSeededTask(send, { task, submission, decision, revie
   assert.equal(answer.status, 204)
 
   // Rediscover the work as the reviewer, without navigating by a cached task ID.
-  const own = await send('review-tasks/own-decisions?queue=' + encodeURIComponent(task.queue) + '&accessProfile=staff')
+  const own = await reviewStep('own decisions read',
+    send('review-tasks/own-decisions?queue=' + encodeURIComponent(task.queue) + '&accessProfile=staff'))
   assert.equal(own.status, 200)
   assert.equal(own.body.status, 'complete')
   assert.equal(own.body.nextCursor ?? null, null)
@@ -62,7 +83,7 @@ export async function reviewSeededTask(send, { task, submission, decision, revie
   assert.equal(item.requesterReference, submission.requesterReference)
   assert.ok(item.decisionReceipt)
 
-  const settled = await send('review-tasks/' + encodeURIComponent(item.taskId) + staff)
+  const settled = await reviewStep('retained task read', send('review-tasks/' + encodeURIComponent(item.taskId) + staff))
   assert.equal(settled.status, 200)
   exactTask(settled.body)
   assert.equal(settled.body.queue, task.queue)
@@ -92,21 +113,34 @@ export async function reviewAfterReload({ page, origin, sessionIdentity }, send,
   }
   const decide = async (path, options) => {
     const route = '/casework/v1/' + path
-    const [reply] = await Promise.all([
-      page.waitForResponse(r => r.url() === origin + route && r.request().method() === 'POST'),
-      page.evaluate(({ route, options }) => {
-        void fetch(route, { ...options, cache: 'no-store', headers: { 'Registry-Client': 'page', ...options.headers } })
-      }, { route, options }),
-    ])
-    const request = reply.request()
-    assert.ok(request.headers()['idempotency-key'] === options.headers['Idempotency-Key'])
-    assert.ok(request.headers()['if-match'] === options.headers['If-Match'])
-    assert.ok(request.postData() === options.body)
-    assert.equal(reply.status(), 204)
-    assert.equal(await reply.finished(), null)
-    assert.equal((await page.reload()).status(), 200)
+    const matches = request => request.url() === origin + route && request.method() === 'POST'
+    const failed = Promise.withResolvers()
+    const onFailure = request => {
+      if (matches(request)) failed.reject(new Error('Decision request failed.'))
+    }
+    // A request can fail after the headers and never signal completion.
+    page.on('requestfailed', onFailure)
+    let reply
+    try {
+      const responses = Promise.all([
+        page.waitForResponse(r => r.url() === origin + route && matches(r.request())),
+        page.evaluate(({ route, options }) => {
+          void fetch(route, { ...options, cache: 'no-store', headers: { 'Registry-Client': 'page', ...options.headers } })
+        }, { route, options }),
+      ])
+      reply = (await reviewStep('decision dispatch', Promise.race([responses, failed.promise])))[0]
+      const request = reply.request()
+      assert.ok(request.headers()['idempotency-key'] === options.headers['Idempotency-Key'])
+      assert.ok(request.headers()['if-match'] === options.headers['If-Match'])
+      assert.ok(request.postData() === options.body)
+      assert.equal(reply.status(), 204)
+      assert.equal(await reviewStep('decision completion', Promise.race([reply.finished(), failed.promise])), null)
+    } finally {
+      page.off('requestfailed', onFailure)
+    }
+    assert.equal((await reviewStep('reviewer reload', page.reload())).status(), 200)
     assert.equal(page.url(), origin + '/apply/')
-    const { signIn, claims } = await sessionIdentity(page)
+    const { signIn, claims } = await reviewStep('reviewer sign-in read', sessionIdentity(page))
     assert.equal(signIn, 'registrar')
     assert.ok(claims?.sub === input.reviewer.subject)
     return { status: reply.status() }
