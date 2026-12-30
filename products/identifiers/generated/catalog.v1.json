@@ -7071,7 +7071,7 @@
       },
       "artifact": {
         "path": "products/casework/contracts/cli/report.schema.json",
-        "sha256": "c52a29bc0d89461501b002d6ff70e7490698c6a43a69ab44f996b62561bfddab",
+        "sha256": "799a8d5f8b87c3bbcb770ff4c547c38397ee4616ef215118b0169adf1fb1c90e",
         "mediaType": "application/schema+json"
       }
     },
