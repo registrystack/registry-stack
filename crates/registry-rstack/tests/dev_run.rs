@@ -7234,24 +7234,30 @@ fn dev_check_names_a_reviewed_action_that_no_office_of_the_service_decides() {
         "/bindings/caseworkContextProviders/labels",
         null(),
     );
-    let checked = rstack_dev(&state, true)
-        .args(["check", utf8(&project)])
-        .env("RSTACK_CASEWORKCTL_BIN", host("caseworkctl"))
-        .output()
-        .unwrap();
-    assert!(checked.status.success(), "{checked:?}");
-    let report: serde_json::Value = serde_json::from_slice(&checked.stdout).unwrap();
-    let found = report["diagnostics"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|item| item["code"] == "rstack.service.review-policy-elsewhere")
-        .collect::<Vec<_>>();
-    assert_eq!(found.len(), 1, "{report}");
-    let message = found[0]["message"].as_str().unwrap();
+    let found = || {
+        let checked = rstack_dev(&state, true)
+            .args(["check", utf8(&project), "--deny-warnings"])
+            .env("RSTACK_CASEWORKCTL_BIN", host("caseworkctl"))
+            .output()
+            .unwrap();
+        assert!(checked.status.success(), "{checked:?}");
+        let report: serde_json::Value = serde_json::from_slice(&checked.stdout).unwrap();
+        report["diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|item| item["code"] == "rstack.service.review-policy-elsewhere")
+            .map(|item| {
+                assert_eq!(item["advisory"], true, "{report}");
+                item["message"].as_str().unwrap().to_owned()
+            })
+            .collect::<Vec<_>>()
+    };
+    let messages = found();
+    assert_eq!(messages.len(), 1, "{messages:?}");
     assert!(
-        message.contains("label-review") && message.contains("correct-label"),
-        "{message}"
+        messages[0].contains("label-review") && messages[0].contains("correct-label"),
+        "{messages:?}"
     );
 }
 

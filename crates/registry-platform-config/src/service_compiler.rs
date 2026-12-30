@@ -2445,7 +2445,8 @@ fn decode_service(
 /// The one product inventory of a development directory: the `products` of
 /// its `dev.yaml`, or else those of a sibling `service.yaml`. Returns the
 /// document that declares the inventory and its entries.
-fn development_inventory(
+/// The products a development run starts and the document that declares them.
+pub fn development_inventory(
     root: &Path,
     settings: &Document,
 ) -> Result<(Document, Vec<Product>), Report> {

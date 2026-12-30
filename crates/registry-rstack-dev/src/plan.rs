@@ -9,16 +9,16 @@ use registry_platform_config::service_authoring::{
     ReviewToolFailure, ReviewToolOutput,
 };
 use registry_platform_config::service_compiler::{
-    self as service, access_report::AccessReport, development_plan_with_review, DevelopmentFlows,
-    DevelopmentSources,
+    self as service, access_report::AccessReport, development_inventory,
+    development_plan_with_review, DevelopmentFlows, DevelopmentSources,
 };
 use registry_platform_config::service_projects::{
-    check_unstarted_flows, test_flows, OwnerReports, UnstartedFlow,
+    check_unstarted_flows, test_flows, UnstartedFlow,
 };
 use registry_platform_httputil::{valid_resource_uri, valid_scope_token};
 use registry_platform_yaml::{
-    escape_pointer_segment, ApiVersion, BoundedU32, Diagnostic, Document, EnvelopeRule, Expect,
-    FormatSpec, Identified, LocalId, Reader, Refusal, RemovedKey, Report, ScalarHook, ScalarSite,
+    escape_pointer_segment, ApiVersion, BoundedU32, Document, EnvelopeRule, Expect, FormatSpec,
+    Identified, LocalId, Reader, Refusal, RemovedKey, Report, ScalarHook, ScalarSite,
     SecretProvider, SecretReference, Severity, UniqueIdList, UniqueList,
 };
 #[cfg(feature = "schema")]
@@ -27,7 +27,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 use std::{
-    cell::RefCell,
     collections::{BTreeMap, BTreeSet},
     ffi::OsStr,
     fs,
@@ -1425,8 +1424,6 @@ struct AuthoredPlan<Person = TestPerson> {
     sources: Option<DevelopmentSources>,
     /// The Flow projects the inventory names, which the run does not start.
     flows: Option<DevelopmentFlows>,
-    /// Reviewed Actions that no Casework project of the service decides.
-    review_warnings: Vec<Diagnostic>,
 }
 
 pub(super) struct MandateCheck {
@@ -1587,7 +1584,6 @@ fn read_plan(
         document,
         sources,
         flows,
-        review_warnings,
     } = authored;
     let resolved = super::roles::resolve(
         root,
@@ -1614,7 +1610,6 @@ fn read_plan(
             document,
             sources,
             flows,
-            review_warnings,
         },
         AuthoredDigests {
             dev,
@@ -1643,17 +1638,13 @@ fn decode_authored_plan(
             remedy: WRITE_THE_VALUE,
         })
         .read(&bytes, &Expect::one(&FORMAT))?;
-    let review_warnings = RefCell::default();
     let projection = development_plan_with_review(
         root,
         &document,
         Some(&|service, products| {
-            let reports =
-                OwnerReports::new(|product, args| run_owner_tool(product, args, terminate));
-            let run = |product: &str, args: &[&OsStr]| reports.report(product, args);
-            let wirings = inspect_review(service, products, run)?;
-            review_warnings.replace(review_policies_elsewhere(service, products, &run)?);
-            Ok(wirings)
+            inspect_review(service, products, |product, args| {
+                run_owner_tool(product, args, terminate)
+            })
         }),
     )
     .map_err(owner_tool_error)?;
@@ -1744,7 +1735,6 @@ fn decode_authored_plan(
             document,
             sources: Some(projection.sources),
             flows: Some(projection.flows),
-            review_warnings: review_warnings.into_inner(),
         },
         digest,
     ))
@@ -1979,7 +1969,11 @@ pub(crate) fn check(root: &Path, terminate: &AtomicBool) -> Result<(Report, Chec
     let rules_without_refusal_step =
         refusal_steps::unrefused(&decoded.value, &journeys.journeys, &inspection.rules)?;
     let mut report = decoded.document.warnings();
-    report.extend(Report::new(decoded.review_warnings));
+    report.extend(reviews_decided_elsewhere(
+        root,
+        &decoded.document,
+        terminate,
+    )?);
     let access_report = if let Some(preview) = preview {
         let mut service_report = Report::new(preview.warnings);
         service_report.set_files_checked(1);
@@ -2009,6 +2003,24 @@ pub(crate) fn check(root: &Path, terminate: &AtomicBool) -> Result<(Report, Chec
             unstarted_flows,
         },
     ))
+}
+
+/// Name the reviewed Actions that no Casework project of `service.yaml` decides.
+fn reviews_decided_elsewhere(
+    root: &Path,
+    settings: &Document,
+    terminate: &AtomicBool,
+) -> Result<Report> {
+    // Products that dev.yaml declares itself belong to no service.
+    if settings.span_of("/products").is_some() {
+        return Ok(Report::default());
+    }
+    let (service, products) = development_inventory(root, settings)?;
+    let findings = review_policies_elsewhere(&service, &products, &|product, args| {
+        run_owner_tool(product, args, terminate)
+    })
+    .map_err(owner_tool_error)?;
+    Ok(Report::new(findings))
 }
 
 fn checked_development_access(
@@ -3565,7 +3577,6 @@ mod tests {
             document: decoded.document,
             sources: None,
             flows: None,
-            review_warnings: Vec::new(),
         })
     }
 
@@ -3699,7 +3710,6 @@ mod tests {
             .unwrap(),
             sources: None,
             flows: None,
-            review_warnings: Vec::new(),
         };
         let service_file = root.join("service.yaml");
         for (function, warning_path) in [
@@ -6583,7 +6593,6 @@ preview: {{actor: operator, page: /, breg: {{get: [/v1/records]}}}}
             value: plan,
             sources: None,
             flows: None,
-            review_warnings: Vec::new(),
         };
         let mut preview = crate::preview::BuildPlan::serving(&[], &[]);
         assert!(check_preview_session(&decoded, Some(&preview), None)
