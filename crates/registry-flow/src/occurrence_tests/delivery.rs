@@ -277,12 +277,7 @@ async fn stopped_after(first: Observation, calls: &[Mode], end: &str) {
 
 #[tokio::test]
 async fn a_stopped_message_that_never_left_is_never_sent() {
-    stopped_after(
-        Observation::NotDispatched,
-        &[Mode::Dispatch],
-        "suppressed",
-    )
-    .await;
+    stopped_after(Observation::NotDispatched, &[Mode::Dispatch], "suppressed").await;
 }
 
 #[tokio::test]
