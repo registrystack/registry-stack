@@ -100,7 +100,7 @@ fn selection(n: Node<'_, '_>) -> Checked<Transform> {
     let kind = n.tag_name().name();
     shape(
         n,
-        &["name", "items", "field", "value", "equalsInput"],
+        &["name", "items", "field", "value", "equalsInput", "publish"],
         if kind == "filter" { &["keep"] } else { &[] },
     )?;
     let list = name(n, "items")?.into();
@@ -121,7 +121,13 @@ fn selection(n: Node<'_, '_>) -> Checked<Transform> {
             }
             Transform::Filter(list, predicate(n)?, keep)
         }
-        "count" if n.attributes().len() == 2 => Transform::Count(list, None),
+        "count"
+            if ["field", "value", "equalsInput"]
+                .iter()
+                .all(|key| !n.has_attribute(*key)) =>
+        {
+            Transform::Count(list, None)
+        }
         "count" => Transform::Count(list, Some(predicate(n)?)),
         _ => return Err(reject(n)),
     })
@@ -173,7 +179,16 @@ fn prepare(node: Node<'_, '_>, step: &mut Step, v2: bool) -> Checked<Local> {
                 Transform::Project(name(n, "from")?.into())
             }
             "flatten" if v2 => flatten(n)?,
-            _ => selection(n)?,
+            _ => {
+                match n.attribute("publish") {
+                    None => {}
+                    Some("true") if v2 && kind != "filter" => {
+                        step.published.insert(key.into());
+                    }
+                    _ => return Err(reject(n)),
+                }
+                selection(n)?
+            }
         };
         if ops.insert(key.into(), op).is_some() {
             return Err(reject(n));
@@ -255,6 +270,9 @@ pub(crate) fn parse(ext: Node<'_, '_>, step: &mut Step, v2: bool) -> Checked<()>
         } else if c.tag_name().name() == "project" {
             shape(c, &["name", "from"], &[])?;
             projections.insert(id, name(c, "from")?.into());
+        } else if c.has_attribute("publish") {
+            // This result is one field of a row, and an end returns no list.
+            return Err(reject(c));
         } else {
             calculations.insert(id, selection(c)?);
         }
@@ -529,11 +547,35 @@ pub(crate) fn check(
                     &at,
                 )?
             }
-            _ => op.infer_selection(&inputs).ok_or_else(|| bad(&at))?,
+            _ => {
+                let mut field = op.infer_selection(&inputs).ok_or_else(|| bad(&at))?;
+                field.publish = step.published.contains(key);
+                field
+            }
         };
         outputs.insert(key.clone(), field);
     }
     Ok(outputs)
+}
+
+/// The mapped values that one result of a local step or decision rests on.
+pub(crate) fn rests_on<'a>(step: &'a Step, output: &str) -> Vec<&'a str> {
+    let Some(Local::Prepare(ops)) = &step.local else {
+        return step.inputs.values().filter_map(Mapping::source).collect();
+    };
+    let Some(op) = ops.get(output) else {
+        return Vec::new();
+    };
+    let (first, compared) = match op {
+        Transform::Project(name) => (name, None),
+        Transform::Flatten(f) => (&f.items, None),
+        Transform::Count(list, by) => (list, by.as_ref()),
+        Transform::Any(list, by) | Transform::Filter(list, by, _) => (list, Some(by)),
+    };
+    std::iter::once(first.as_str())
+        .chain(compared.and_then(|by| by.equals.source()))
+        .filter_map(|name| step.inputs.get(name)?.source())
+        .collect()
 }
 
 /// Full ordered keys for private scope state only, keyed by qualified output.

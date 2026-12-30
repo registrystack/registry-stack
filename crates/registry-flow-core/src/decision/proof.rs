@@ -10,17 +10,17 @@ impl Table {
     pub(super) fn projection(&self, rules: &mut [Rule]) -> Checked<Fields> {
         let mut fields = Fields::new();
         for col in &self.outputs {
-            let field = if col.kind == Type::Integer {
+            let mut field = if col.kind == Type::Integer {
                 self.integer_output(&col.name, rules)
             } else {
                 Field {
                     kind: col.kind,
                     codes: UniqueList::new(col.codes.clone()).expect("checked codes"),
                     basis: Basis::Derived,
-                    publish: self.scalar(),
                     ..Default::default()
                 }
             };
+            field.publish = col.publish || self.scalar();
             fields.insert(col.name.clone(), field);
         }
         if self.policy != Policy::RuleOrder {
@@ -246,9 +246,15 @@ impl Decision {
         // Proposed presence, absence and row selection influence the whole
         // tuple, including list cardinality and aggregate results.
         if fields.values().any(|f| f.basis == Basis::Proposed) {
-            for f in result.values_mut() {
+            for (name, f) in &mut result {
                 f.basis = Basis::Proposed;
-                f.publish = false;
+                // Only the author can let a result go out that rests on a
+                // value nobody confirmed. The default is for the others.
+                f.publish = self
+                    .table
+                    .outputs
+                    .iter()
+                    .any(|c| c.publish && c.name == *name);
                 if let Some(items) = &mut f.items {
                     for item in items.values_mut() {
                         item.basis = Basis::Proposed;

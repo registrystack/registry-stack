@@ -46,7 +46,7 @@ fn check_lookup(items: &[Status], paged: bool) -> Result<()> {
         || items.iter().any(|s| {
             s.status_link != STATUS.replace("{run}", &s.run.to_string())
                 || s.occurrences.is_some()
-                || (paged && s.output.is_some())
+                || (paged && (s.output.is_some() || s.proposed.is_some()))
         })
         || items
             .windows(2)

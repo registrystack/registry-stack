@@ -127,6 +127,8 @@ For tools that consume `flow inspect --format json`, read `control.type`
 The runtime history API still uses `offsetSeconds`. In a decision review,
 `table.xmlId` and the `xmlId` of each input and output column retain the XML
 spelling. The decision and rule IDs still use `id`. Keep the DMN source unchanged.
+An output column has `publish: true` when its author marked it with
+`flow:publish="true"`.
 
 | DMN hit policy | DMN aggregation | Report policy |
 |---|---|---|

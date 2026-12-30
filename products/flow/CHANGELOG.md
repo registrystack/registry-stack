@@ -22,6 +22,16 @@
   the register's contract again.
 - `flow check` accepts a reference with a stated type for an input that states
   none. It names the missing type when only the input states one.
+- A process can return a decision that rests on a proposed value, such as an
+  answer in a form. The author marks the result: `flow:publish="true"` on the
+  column of a decision table, `publish: true` on an output of a script, or
+  `publish="true"` on a `flow:count` or `flow:any`. Without the mark nothing
+  more goes out than before. `flow review` names the fields that each returned
+  result rests on.
+- The status of a run carries `proposed` beside `output`: the names of the
+  returned fields that rest on a value nobody confirmed. Migration 12 adds the
+  column that keeps them. Run `registry-flow migrate` before you start this
+  version.
 - A register action can change a record that an earlier register action of the
   run created or changed, without a `read-record` step in between. The host
   refused such a process before, at installation.

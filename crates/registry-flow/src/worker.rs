@@ -127,12 +127,18 @@ async fn block(
     commit(tx, ticket, Turn::Blocked).await
 }
 
+/// What a run leaves for its caller.
+struct Ending {
+    outcome: String,
+    output: Value,
+    proposed: Vec<String>,
+}
+
 async fn finalize(
     tx: deadpool_postgres::Transaction<'_>,
     ticket: Ticket,
     stopping: Option<String>,
-    outcome: String,
-    output: Value,
+    ending: Ending,
     mut terminal_reason: Option<&str>,
 ) -> Result<Turn> {
     for effect in tx
@@ -161,9 +167,9 @@ async fn finalize(
     } else {
         "completed"
     };
-    tx.execute("UPDATE flow_runs SET revision=revision+1,state=$2,outcome=$3,output=$4,reason=$6,
+    tx.execute("UPDATE flow_runs SET revision=revision+1,state=$2,outcome=$3,output=$4,proposed=$7,reason=$6,
         terminal_receipt=$5,ended_at=clock_timestamp(),check_expected_at=NULL,wait_revision=NULL,due_at=NULL
-        WHERE run_id=$1 AND ended_at IS NULL",&[&ticket.run,&state,&outcome,&output,&receipt,&terminal_reason]).await?;
+        WHERE run_id=$1 AND ended_at IS NULL",&[&ticket.run,&state,&ending.outcome,&ending.output,&receipt,&terminal_reason,&ending.proposed]).await?;
     if let Some(reason) = stopping {
         tx.execute(
             "INSERT INTO flow_notices (run_id,reason) VALUES ($1,$2)",
@@ -415,8 +421,11 @@ impl Flow {
                 tx,
                 ticket,
                 stopping,
-                end.to_owned(),
-                json!({}),
+                Ending {
+                    outcome: end.to_owned(),
+                    output: json!({}),
+                    proposed: Vec::new(),
+                },
                 terminal_reason,
             )
             .await;
@@ -424,11 +433,20 @@ impl Flow {
         let trigger: String = row.get("trigger_id");
         let call = match plan.advance(&trigger, &input, &replies) {
             Ok(Advance::Call(c)) => c,
-            Ok(Advance::End { outcome, output }) if pending.is_none() => {
+            Ok(Advance::End {
+                outcome,
+                output,
+                proposed,
+            }) if pending.is_none() => {
                 if !finalizing {
                     return commit(tx, ticket, Turn::Finalize).await;
                 }
-                return finalize(tx, ticket, None, outcome, output, None).await;
+                let ending = Ending {
+                    outcome,
+                    output,
+                    proposed,
+                };
+                return finalize(tx, ticket, None, ending, None).await;
             }
             _ => return block(tx, ticket, "unverified-result").await,
         };

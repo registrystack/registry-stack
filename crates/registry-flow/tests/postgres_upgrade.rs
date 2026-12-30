@@ -511,6 +511,7 @@ async fn selected_interpreter(root: &Path, db: &Database, user: &Principal) {
     for (id, version) in [(queued, "1.0.0"), (run, "2.0.0")] {
         let result = wait(&flow, &engine, user, id, "completed").await;
         assert_eq!(result.output, Some(json!({"band":"higher"})));
+        assert_eq!(result.proposed, Some(vec![]));
         assert_eq!(
         c.query_one(
             "SELECT orchestration_version FROM registry_flow_engine.instances WHERE instance_id=$1",
@@ -521,6 +522,18 @@ async fn selected_interpreter(root: &Path, db: &Database, user: &Principal) {
         .get::<_, String>(0),
         version
     );
+    }
+    // The names go only to a caller who may read the result.
+    c.execute(
+        "UPDATE flow_runs SET proposed=ARRAY['band'] WHERE run_id=$1",
+        &[&run],
+    )
+    .await
+    .unwrap();
+    let mut other = user.clone();
+    other.permissions.retain(|p| *p != Permission::ReadResult);
+    for (caller, names) in [(user, Some(vec!["band".to_owned()])), (&other, None)] {
+        assert_eq!(flow.status(caller, run).await.unwrap().proposed, names);
     }
     engine.stop().await.unwrap();
 }

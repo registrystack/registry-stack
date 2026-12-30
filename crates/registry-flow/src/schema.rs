@@ -120,6 +120,7 @@ fn openapi() -> serde_json::Result<Value> {
         .as_object_mut()
         .expect("status fields");
     fields.remove("output");
+    fields.remove("proposed");
     fields.remove("occurrences");
     items["LookupSummary"] = summary;
     items["LookupPage"]["properties"]["items"] = json!({"type":"array","maxItems":crate::schedule::PAGE,

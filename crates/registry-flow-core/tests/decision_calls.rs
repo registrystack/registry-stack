@@ -465,3 +465,107 @@ fn original_scalar_unique_keeps_single_rule_and_public_output() {
         assert!(json!(after).get("matchedRules").is_none());
     }
 }
+
+/// One decision over a form answer and, on request, a register value.
+fn answered(mark: &str, unmarked: bool) -> Index<Vec<u8>> {
+    let table = include_str!("../../../products/flow/examples/quote/decisions/fee_band.dmn")
+        .replace("fee_band", "classify")
+        .replace(
+            r#"namespace="urn:example:fees""#,
+            r#"namespace="urn:example:fees" xmlns:flow="urn:registry:flow:1""#,
+        )
+        .replace(r#"name="band""#, &format!(r#"name="band"{mark}"#));
+    let basis = if unmarked { "confirmed" } else { "proposed" };
+    let field = json!({"type":"integer","minimum":0,"maximum":99,"basis":basis,"optional":true});
+    let mut files = single(&table, field);
+    change(
+        &mut files,
+        ROOT,
+        r#"<endEvent id="done"/>"#,
+        r#"<endEvent id="done"><extensionElements><flow:output name="fee" from="fee.band"/></extensionElements></endEvent>"#,
+    );
+    files
+}
+
+#[test]
+fn a_marked_decision_over_a_form_answer_is_returned_as_proposed() {
+    const MARK: &str = r#" flow:publish="true""#;
+    let project = load_sources(answered(MARK, false)).unwrap();
+    assert_eq!(
+        project.plan.processes["quote"].steps["done"].proposed,
+        ["fee"]
+    );
+    let band = &project.objects()["quote.fee"]["decisionReview"]["outputs"]["band"];
+    assert_eq!(band["basis"], "proposed");
+    assert_eq!(band["publish"], true);
+    let review = registry_flow_core::owner_review::proposal(&project, None)
+        .unwrap()
+        .text();
+    assert!(review.contains("fee rests on start.level."), "{review}");
+    assert!(
+        review.contains("The result says that fee is proposed, not confirmed."),
+        "{review}"
+    );
+
+    // The author did not mark this one.
+    let found = load_sources(answered("", false)).unwrap_err();
+    assert_eq!(found[0].code, "flow.mapping.invalid");
+    // A one-code table over confirmed values needs no mark.
+    let project = load_sources(answered("", true)).unwrap();
+    assert!(project.plan.processes["quote"].steps["done"]
+        .proposed
+        .is_empty());
+    for wrong in [r#" flow:publish="false""#, r#" flow:publish="yes""#] {
+        let found = load_sources(answered(wrong, false)).unwrap_err();
+        assert_eq!(found[0].code, "flow.decision.publish");
+    }
+    assert!(load_sources(answered(r#" publish="true""#, false)).is_err());
+}
+
+/// One code for each value of the income. The code gives the income away.
+const MIXED: &str = r#"<definitions xmlns="https://www.omg.org/spec/DMN/20191111/MODEL/"
+    xmlns:flow="urn:registry:flow:1" namespace="urn:example:fees">
+  <decision id="classify"><decisionTable id="fees" hitPolicy="UNIQUE">
+    <input id="in_level"><inputExpression typeRef="boolean"><text>level</text></inputExpression></input>
+    <input id="in_income"><inputExpression typeRef="boolean"><text>income</text></inputExpression></input>
+    <output id="out_points" name="points" typeRef="string"><outputValues><text>"a","b"</text></outputValues></output>
+    <rule id="low"><inputEntry><text>-</text></inputEntry><inputEntry><text>true</text></inputEntry>
+      <outputEntry><text>"a"</text></outputEntry></rule>
+    <rule id="high"><inputEntry><text>-</text></inputEntry><inputEntry><text>false</text></inputEntry>
+      <outputEntry><text>"b"</text></outputEntry></rule>
+  </decisionTable></decision></definitions>"#;
+
+#[test]
+fn a_register_value_beside_a_form_answer_does_not_go_out_without_a_mark() {
+    let files = |table: &str| {
+        let mut files = single(table, json!({"type":"boolean","basis":"proposed"}));
+        let mut provider: Value = serde_json::from_slice(&files[PROVIDER]).unwrap();
+        provider["requests"]["submit"]["fields"]["income"] =
+            json!({"type":"boolean","basis":"confirmed"});
+        files.insert(PROVIDER.into(), serde_json::to_vec(&provider).unwrap());
+        change(
+            &mut files,
+            ROOT,
+            r#"<flow:input name="level" from="start.level"/>"#,
+            r#"<flow:input name="level" from="start.level"/><flow:input name="income" from="start.income"/>"#,
+        );
+        change(
+            &mut files,
+            ROOT,
+            r#"<endEvent id="done"/>"#,
+            r#"<endEvent id="done"><extensionElements><flow:output name="points" from="fee.points"/></extensionElements></endEvent>"#,
+        );
+        files
+    };
+    let found = load_sources(files(MIXED)).unwrap_err();
+    assert_eq!(found[0].code, "flow.mapping.invalid", "{found:?}");
+    let marked = MIXED.replace(r#"name="points""#, r#"name="points" flow:publish="true""#);
+    let project = load_sources(files(&marked)).unwrap();
+    let review = registry_flow_core::owner_review::proposal(&project, None)
+        .unwrap()
+        .text();
+    assert!(
+        review.contains("points rests on start.income, start.level."),
+        "{review}"
+    );
+}

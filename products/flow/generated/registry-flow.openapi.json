@@ -924,6 +924,16 @@
             ]
           },
           "output": true,
+          "proposed": {
+            "description": "Names of the fields in `output` that rest on a value nobody confirmed,\nsuch as an answer in a form. Never read them as facts. The list comes\nwith every `output` and is empty when all of it is confirmed or\ncalculated from confirmed values. If it is missing, the run ended\nbefore Flow kept this and the output can hold such values.",
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
           "reason": {
             "type": [
               "string",

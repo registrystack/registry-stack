@@ -891,7 +891,7 @@ fn select(inspect: bool) -> String {
     CASE WHEN r.reason='rechecking' THEN 'reconciling' ELSE r.reason END AS reason,
     r.outcome,r.last_step,r.admitted_at,
     r.checked_at,r.check_expected_at,r.due_at,r.terminal_receipt,r.source_key,r.generation,r.interrupted,
-    r.stopping,p.version,p.closed,r.output,r.interpreter_version,
+    r.stopping,p.version,p.closed,r.output,r.proposed,r.interpreter_version,
     ({}) AS upgrade_hold,
     (SELECT max(confirmed_at) FROM flow_effects e WHERE e.run_id=r.run_id) AS last_confirmed_at,
     (SELECT CASE WHEN r.interpreter_version='{INTERPRETER_VERSION_V2}'
@@ -906,7 +906,8 @@ fn select(inspect: bool) -> String {
 fn visible_status(row: &Row, caller: &Principal) -> Status {
     let mut result = status(row);
     if caller.require(Permission::ReadResult).is_ok() {
-        result.output = row.get("output")
+        result.output = row.get("output");
+        result.proposed = row.get("proposed");
     }
     disclose(result, caller)
 }
@@ -951,6 +952,7 @@ fn status(row: &Row) -> Status {
         run: row.get("run_id"),
         status_link: format!("/v1/runs/{}", row.get::<_, Uuid>("run_id")),
         output: None,
+        proposed: None,
         occurrences: None,
         waiting_for: match state.as_str() {
             "waiting" if timer => Some("timer".into()),

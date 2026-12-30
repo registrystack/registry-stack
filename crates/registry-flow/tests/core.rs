@@ -44,8 +44,13 @@ fn quote_uses_the_approved_native_plan_and_role() {
         .advance("quote", &json!({"level":3}), &BTreeMap::new())
         .unwrap()
     {
-        Advance::End { outcome, output } => {
+        Advance::End {
+            outcome,
+            output,
+            proposed,
+        } => {
             assert_eq!(outcome, "quoted");
+            assert!(proposed.is_empty());
             assert_eq!(output, json!({"band":"higher"}));
         }
         _ => panic!("quote should not dispatch"),

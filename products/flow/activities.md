@@ -365,8 +365,19 @@ declaration safe.
   empty result. Every successful iteration has one successor after all
   rows finish. The worker cannot publish an earlier prefix after a
   later item fails.
+- In a v1alpha2 project an end can return a result that a step calculates.
+  Mark each one: `flow:publish="true"` on the `output` column of a decision
+  table, with `xmlns:flow="urn:registry:flow:1"` on `definitions`,
+  `publish: true` on an output of a script, and `publish="true"` on a
+  `flow:count` or `flow:any` in `flow:prepare`. Other DMN tools ignore the
+  attribute. An end cannot return a list. A `UNIQUE` table with one code
+  column needs no mark when all its inputs are confirmed or calculated from
+  confirmed values. Such a code can tell the caller the value behind it.
+  `flow review` names what each returned field rests on.
 - A `businessRuleTask` evaluates the selected decision table once.
-  Map confirmed fields of the required types. A missing optional input
+  Map fields of the required types. In a v1alpha2 project they can be
+  proposed, and the result is then proposed too. In v1alpha1 they must be
+  confirmed. A missing optional input
   is distinct from zero or false. Cover every allowed case exactly once.
   Review the rule selected and keep its identity on replay. A local
   classification supplies advice. It cannot confer approval.
@@ -412,7 +423,10 @@ when the worker wakes late.
 
 A terminal event publishes only the declared fields permitted on its
 route. Use a result credential to retrieve them. A status credential
-cannot reveal them. On restart compare both the original admission and
+cannot reveal them. Beside `output`, `proposed` names the returned fields
+that rest on a value nobody confirmed, such as an answer in a form. Do not
+read them as facts. The list is empty when there is none. It is missing on
+a run that ended before Flow kept it. On restart compare both the original admission and
 the terminal receipt. If a binding, authorization or witness cannot be
 reproduced, preserve the unresolved work and investigate against the
 original installation.

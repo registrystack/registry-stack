@@ -172,12 +172,26 @@ fn column(n: Node<'_, '_>, input: bool, v2: bool) -> Checked<Column> {
     } else if !input && children(n).next().is_some() {
         return Err(reject(n));
     }
+    let publish = match n.attribute((EXT, "publish")) {
+        None => false,
+        Some("true") if v2 => true,
+        _ => {
+            return Err(issue(
+                v2,
+                n,
+                "decision.publish",
+                "Expected flow:publish with the value true.",
+                "Write flow:publish=\"true\" to let an end return this result, or remove it.",
+            ))
+        }
+    };
     Ok(Column {
         id: native_id(n, v2)?,
         name: name.into(),
         kind,
         label: label.into(),
         codes,
+        publish,
     })
 }
 
@@ -342,6 +356,15 @@ fn read_table(file: &str, text: &str, v2: bool) -> Checked<Decision> {
             "decision.aggregate",
             "COUNT and SUM require exactly one integer output.",
             "Declare one named integer output and give every row one integer literal.",
+        ));
+    }
+    if layout.policy == Policy::RuleOrder && layout.outputs.iter().any(|c| c.publish) {
+        return Err(issue(
+            v2,
+            table,
+            "decision.publish",
+            "RULE ORDER gives a list, and an end cannot return a list.",
+            "Remove flow:publish from the columns.",
         ));
     }
     let mut rules = rows

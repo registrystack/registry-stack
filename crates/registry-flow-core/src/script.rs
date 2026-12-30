@@ -172,7 +172,7 @@ impl std::fmt::Debug for Compiled {
 
 fn valid_contract(fields: &Fields, output: bool, proposed: bool) -> bool {
     let valid = |f: &Field| {
-        !f.publish
+        (!f.publish || output && f.kind != Type::Collection)
             && f.on.is_empty()
             && f.basis != Basis::Unclassified
             && (!f.constant || !output && f.basis != Basis::Confirmed)
@@ -186,7 +186,9 @@ fn valid_contract(fields: &Fields, output: bool, proposed: bool) -> bool {
             fields::field_name(name)
                 && f.well_formed()
                 && valid(f)
-                && f.items.as_ref().is_none_or(|row| row.values().all(valid))
+                && f.items
+                    .as_ref()
+                    .is_none_or(|row| row.values().all(|f| valid(f) && !f.publish))
         })
 }
 

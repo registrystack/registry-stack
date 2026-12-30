@@ -504,6 +504,9 @@ impl Plan for InstalledPlan {
                 }))
             }
             (None, Some(outcome)) => Ok(Advance::End {
+                proposed: self.checked.processes[trigger].steps[&outcome]
+                    .proposed
+                    .clone(),
                 outcome,
                 output: progress.output,
             }),

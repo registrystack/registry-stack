@@ -14,7 +14,7 @@ use time::{format_description::well_known::Rfc3339, OffsetDateTime};
 mod presentation;
 
 const BPMN: &str = "http://www.omg.org/spec/BPMN/20100524/MODEL";
-const EXT: &str = "urn:registry:flow:1";
+pub(crate) const EXT: &str = "urn:registry:flow:1";
 const LANGUAGE: &str = "urn:registry:flow:condition:1";
 const XSI: &str = "http://www.w3.org/2001/XMLSchema-instance";
 const DI: &str = "http://www.omg.org/spec/BPMN/20100524/DI";
@@ -195,6 +195,10 @@ fn check_shape(
                 "conditionExpression" | "timeDuration" | "timeDate"
             )
         {
+            continue;
+        }
+        // Other DMN tools keep and ignore an attribute of another namespace.
+        if a.namespace() == Some(EXT) && a.name() == "publish" && n.has_tag_name((DMN, "output")) {
             continue;
         }
         if a.namespace().is_some() || !attrs.contains(&a.name()) {
@@ -963,6 +967,8 @@ fn read_process(text: &str, decl: &ProcessFile, profile: Profile) -> Checked<Pro
             local: None,
             local_outputs: Index::new(),
             decision_inputs: Index::new(),
+            published: BTreeSet::new(),
+            proposed: Vec::new(),
             exit_codes: Index::new(),
         };
         if kind == Kind::Wait {

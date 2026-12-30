@@ -93,7 +93,7 @@ This exception applies only to notifications.
 
 Use `call lookup` with the exact source, object type and reference on standard
 input. `read-own` lists the caller's runs. `read-all` lists all matching runs.
-Results also require `read-result`. The usual response is a complete JSON
+Results also require `read-result`. With each `output`, `proposed` names the fields that rest on a value nobody confirmed. The usual response is a complete JSON
 array up to 64 visible runs and 1,048,576 bytes, including any results.
 
 For longer histories, or after HTTP 422 with `flow.lookup.page-required`

@@ -228,7 +228,7 @@ fn lookup_offers_complete_arrays_or_bounded_pages_of_status_links() {
     assert_eq!(schemas["LookupResult"]["maxItems"], 64);
     assert_eq!(schemas["LookupPage"]["properties"]["items"]["maxItems"], 64);
     assert!(schemas["LookupPage"]["properties"]["nextCursor"]["maxLength"].is_number());
-    for field in ["output", "occurrences"] {
+    for field in ["output", "proposed", "occurrences"] {
         assert!(schemas["LookupSummary"]["properties"].get(field).is_none());
     }
     assert!(schemas["LookupSummary"]["properties"]["statusLink"].is_object());

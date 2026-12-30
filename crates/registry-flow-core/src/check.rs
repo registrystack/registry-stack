@@ -1168,6 +1168,7 @@ impl Plan {
                 return Err(graph(&id));
             }
             let mut hidden = None;
+            let mut proposed = Vec::new();
             let mut evidence = Vec::new();
             let mut roles = Index::new();
             let mut decision_inputs = Fields::new();
@@ -1223,12 +1224,13 @@ impl Plan {
                         }
                     }
                     for (name, map) in &step.inputs {
-                        if map
+                        let field = map
                             .source()
                             .and_then(|k| available(&state, k))
-                            .is_none_or(|f| !f.publish || f.optional)
-                        {
-                            return Err(invalid(&format!("{id}.{name}")));
+                            .filter(|f| f.publish && !f.optional)
+                            .ok_or_else(|| invalid(&format!("{id}.{name}")))?;
+                        if field.basis == Basis::Proposed {
+                            proposed.push(name.clone());
                         }
                     }
                     self.check_end(p, step, &state)?
@@ -1340,6 +1342,7 @@ impl Plan {
             step.roles = roles;
             step.item_identity = item_identity;
             step.local_outputs = local_outputs;
+            step.proposed = proposed;
             if self.composition.is_some() || decision_inputs.values().any(|f| f.step.is_some()) {
                 step.decision_inputs = decision_inputs;
             }

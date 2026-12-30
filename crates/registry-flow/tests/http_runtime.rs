@@ -445,7 +445,8 @@ async fn run_quote(versioned: bool, migration: Option<&str>, restore: Option<&st
         .send()
         .await
         .unwrap();
-    assert!(concealed.json::<Status>().await.unwrap().output.is_none());
+    let concealed = concealed.json::<Status>().await.unwrap();
+    assert!(concealed.output.is_none() && concealed.proposed.is_none());
     let now = Instant::now();
     loop {
         let response = client
@@ -459,6 +460,7 @@ async fn run_quote(versioned: bool, migration: Option<&str>, restore: Option<&st
         if status.state == "completed" {
             assert_eq!(status.outcome.as_deref(), Some("quoted"));
             assert_eq!(status.output, Some(json!({"band":"higher"})));
+            assert_eq!(status.proposed, Some(vec![]));
             assert!(status.receipt.is_some());
             let token =
                 registry_platform_httputil::client::BearerToken::new(access(&key, "read result"))

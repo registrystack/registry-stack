@@ -910,9 +910,9 @@ impl Flow {
             if !finalizing {
                 return commit(tx, ticket, Turn::Finalize).await;
             }
-            let (outcome, output) = if state.stopping {
-                (
-                    if effects.iter().any(|effect| {
+            let ending = if state.stopping {
+                Ending {
+                    outcome: if effects.iter().any(|effect| {
                         effect.get::<_, Option<&str>>("disposition") == Some("unverified")
                     }) {
                         "closed-unverified"
@@ -922,15 +922,23 @@ impl Flow {
                         "cancelled"
                     }
                     .into(),
-                    json!({}),
-                )
+                    output: json!({}),
+                    proposed: Vec::new(),
+                }
             } else {
-                (
-                    state.progress.end.ok_or(Error::Invalid)?,
-                    state.progress.output,
-                )
+                let outcome = state.progress.end.ok_or(Error::Invalid)?;
+                let end = compiled
+                    .processes
+                    .get(&state.root)
+                    .and_then(|p| p.steps.get(&outcome))
+                    .ok_or(Error::Invalid)?;
+                Ending {
+                    proposed: end.proposed.clone(),
+                    outcome,
+                    output: state.progress.output,
+                }
             };
-            return finalize(tx, ticket, stop, outcome, output, None).await;
+            return finalize(tx, ticket, stop, ending, None).await;
         }
         if let Some((_, effect, mode)) = selected {
             if finalizing {

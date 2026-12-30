@@ -516,17 +516,61 @@ fn route(p: &Process, s: &Step, edge: &str) -> String {
     format!("From {}, {condition}go to {}.", s.id, r.target)
 }
 
+/// Name what the author does not see at the end itself: the answers, records
+/// and start fields behind a value that a table or calculation gives.
+fn behind<'a>(p: &Process, returned: impl IntoIterator<Item = (&'a String, &'a str)>) -> String {
+    let mut text = String::new();
+    for (name, path) in returned {
+        let mut found = BTreeSet::new();
+        let mut seen = BTreeSet::new();
+        let mut todo = vec![path];
+        while let Some(path) = todo.pop() {
+            let Some((id, output)) = path.split_once('.') else {
+                continue;
+            };
+            let Some(step) = p.source_step(id).filter(|_| seen.insert(path)) else {
+                continue;
+            };
+            match step.kind {
+                Kind::Local | Kind::Decide => todo.extend(crate::local::rests_on(step, output)),
+                Kind::Call => {
+                    found.insert(format!("{path} of procedure {}", step.reference));
+                }
+                _ => {
+                    found.insert(path.to_owned());
+                }
+            }
+        }
+        let direct = p.direct_source(path).unwrap_or(path);
+        if !found.iter().eq([direct]) {
+            text.push_str(&format!(" {name} rests on {}.", list(found)));
+        }
+    }
+    text
+}
+
 fn ending(plan: &Plan, p: &Process, step: &Step) -> String {
     let Some(c) = plan.callable(&p.id) else {
-        return if step.inputs.is_empty() {
-            format!("End {} publishes no fields.", step.id)
-        } else {
-            format!(
-                "End {} publishes {} to an authorized result reader.",
-                step.id,
-                mappings(plan, p, step)
-            )
-        };
+        if step.inputs.is_empty() {
+            return format!("End {} publishes no fields.", step.id);
+        }
+        let mut text = format!(
+            "End {} publishes {} to an authorized result reader.",
+            step.id,
+            mappings(plan, p, step)
+        );
+        let sources = step
+            .inputs
+            .iter()
+            .filter_map(|(name, m)| Some((name, m.source()?)));
+        text.push_str(&behind(p, sources));
+        if !step.proposed.is_empty() {
+            text.push_str(&format!(
+                " The result says that {} is proposed, not confirmed.",
+                list(&step.proposed)
+            ));
+        }
+        return text;
     };
     let result = c
         .returns
@@ -547,8 +591,15 @@ fn ending(plan: &Plan, p: &Process, step: &Step) -> String {
             .map(|(role, src)| format!("{role} from {}", src.step)),
     );
     format!(
-        "Return {} to the caller with fields {returned}. Private evidence roles — {private}.",
-        step.id
+        "Return {} to the caller with fields {returned}. Private evidence roles — {private}.{}",
+        step.id,
+        behind(
+            p,
+            result
+                .fields
+                .iter()
+                .map(|(name, field)| (name, field.from.as_str()))
+        )
     )
 }
 

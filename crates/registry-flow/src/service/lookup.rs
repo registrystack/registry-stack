@@ -139,12 +139,13 @@ impl Flow {
             if minimum > 0 {
                 let outputs = tx
                     .query(
-                        "SELECT output FROM flow_runs WHERE run_id=ANY($1) ORDER BY admitted_at,run_id",
+                        "SELECT output,proposed FROM flow_runs WHERE run_id=ANY($1) ORDER BY admitted_at,run_id",
                         &[&ids],
                     )
                     .await?;
                 for (item, row) in items.iter_mut().zip(outputs) {
                     item.output = row.get("output");
+                    item.proposed = row.get("proposed");
                 }
             }
         }

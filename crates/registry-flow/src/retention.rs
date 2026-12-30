@@ -81,7 +81,7 @@ impl Database {
             }
             tx.execute(
                 "UPDATE flow_runs SET payload_erased_at=clock_timestamp(),input='{}',producer=NULL,
-                reference_key=NULL,output=NULL WHERE run_id=$1",
+                reference_key=NULL,output=NULL,proposed=NULL WHERE run_id=$1",
                 &[&run],
             )
             .await?;

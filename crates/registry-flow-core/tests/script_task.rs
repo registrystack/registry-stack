@@ -146,13 +146,47 @@ fn explicit_proposed_input_is_never_upgraded_to_derived_or_confirmed() {
 }
 
 #[test]
+fn an_end_returns_a_marked_result_of_a_calculation_with_its_basis() {
+    let ending = r#"<endEvent id="done"><extensionElements><flow:output name="days" from="record.days"/></extensionElements></endEvent>"#;
+    for (basis, proposed) in [("confirmed", vec![]), ("proposed", vec!["days"])] {
+        let mut files = project().sources().clone();
+        let mut provider: Value = serde_json::from_slice(&files[CONTRACT]).unwrap();
+        provider["requests"]["report"]["fields"]["excused"]["basis"] = json!(basis);
+        files.insert(CONTRACT.into(), serde_json::to_vec(&provider).unwrap());
+        replace(
+            &mut files,
+            ROOT,
+            "excused: {type: integer, minimum: 0, maximum: 31, basis: confirmed}",
+            &format!("excused: {{type: integer, minimum: 0, maximum: 31, basis: {basis}}}"),
+        );
+        replace(&mut files, XML, r#"<endEvent id="done"/>"#, ending);
+        assert_eq!(
+            load_sources(files.clone()).unwrap_err()[0].code,
+            "flow.mapping.invalid"
+        );
+        replace(
+            &mut files,
+            ROOT,
+            "maximum: 31}",
+            "maximum: 31, publish: true}",
+        );
+        let plan = load_sources(files).unwrap().plan;
+        assert_eq!(plan.processes["account"].steps["done"].proposed, proposed);
+    }
+}
+
+#[test]
 fn incompatible_mappings_inline_or_mutable_code_and_injected_claims_are_refused() {
     let fixture = project();
     for (file, old, new) in [
         (ROOT, "v1alpha2", "v1alpha1"),
         (ROOT, "runtime: rhai", "runtime: js"),
         (ROOT, "scripts/credit_days.rhai", "../credit_days.rhai"),
-        (ROOT, "maximum: 31}", "maximum: 31, publish: true}"),
+        (
+            ROOT,
+            "maximum: 31, basis: confirmed",
+            "maximum: 31, publish: true, basis: confirmed",
+        ),
         (ROOT, "maximum: 31}", "maximum: 31, basis: confirmed}"),
         (
             ROOT,

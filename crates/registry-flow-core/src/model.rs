@@ -607,6 +607,12 @@ pub struct Step {
     /// table may have different domains at a procedure and a per-item use.
     #[serde(skip)]
     pub(crate) decision_inputs: Fields,
+    /// Results of a local step that its author lets an end return.
+    #[serde(skip)]
+    pub(crate) published: std::collections::BTreeSet<String>,
+    /// Fields that this end returns and that rest on a value nobody confirmed.
+    #[serde(skip)]
+    pub proposed: Vec<String>,
     /// Producer occurrences computed by the checker, never provided as call data.
     #[serde(skip)]
     pub roles: Index<String>,

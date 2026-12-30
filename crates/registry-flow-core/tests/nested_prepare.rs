@@ -114,6 +114,79 @@ fn counts_worst_case_work_preserves_resource_and_proposed_ancestry() {
 }
 
 #[test]
+fn a_marked_count_or_test_of_rows_can_be_returned() {
+    let marked = |mark: &str| {
+        let mut files = fixture();
+        replace(
+            &mut files,
+            XML,
+            r#"<flow:input name="rows" from="prep.exitRows"/>"#,
+            &format!(
+                r#"<flow:input name="rows" from="prep.exitRows"/>
+          <flow:count name="reachable" items="rows"{mark}/>
+          <flow:any name="blocked" items="rows" field="accessible" value="false"{mark}/>"#
+            ),
+        );
+        replace(
+            &mut files,
+            XML,
+            r#"<endEvent id="done"/>"#,
+            r#"<endEvent id="done"><extensionElements>
+          <flow:output name="reachable" from="selected.reachable"/>
+          <flow:output name="blocked" from="selected.blocked"/>
+        </extensionElements></endEvent>"#,
+        );
+        files
+    };
+    let found = load_sources(marked("")).unwrap_err();
+    assert_eq!(found[0].code, "flow.mapping.invalid");
+    let mut files = marked(r#" publish="true""#);
+    let project = load_sources(files.clone()).unwrap();
+    let end = |plan: &Plan| plan.processes["inspect"].steps["done"].proposed.clone();
+    assert!(end(&project.plan).is_empty());
+    let result = project
+        .plan
+        .advance("inspect", &input(), &Index::new())
+        .unwrap();
+    assert_eq!(result.output, json!({"reachable":3,"blocked":true}));
+    let review = registry_flow_core::owner_review::proposal(&project, None)
+        .unwrap()
+        .text();
+    assert!(
+        review.contains("blocked rests on start.buildings."),
+        "{review}"
+    );
+    replace(
+        &mut files,
+        PROVIDER,
+        r#""type": "collection", "basis": "confirmed""#,
+        r#""type": "collection", "basis": "proposed""#,
+    );
+    assert_eq!(
+        end(&load_sources(files).unwrap().plan),
+        ["blocked", "reachable"]
+    );
+    // A field of a row, and a list, cannot be returned.
+    for (old, new) in [
+        (
+            r#"name="total" items="exits""#,
+            r#"name="total" items="exits" publish="true""#,
+        ),
+        (
+            r#"name="open" items="rows""#,
+            r#"name="open" publish="true" items="rows""#,
+        ),
+    ] {
+        let mut files = fixture();
+        replace(&mut files, XML, old, new);
+        assert_eq!(
+            load_sources(files).unwrap_err()[0].code,
+            "flow.xml.unsupported"
+        );
+    }
+}
+
+#[test]
 fn missing_null_unknown_duplicate_and_excess_rows_are_never_empty_groups() {
     let p = plan();
     for bad in [

@@ -48,6 +48,9 @@ struct Column {
     kind: Type,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     codes: Vec<LocalId>,
+    /// The author lets an end return this result.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    publish: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -73,6 +76,11 @@ impl Table {
             && self.outputs.len() == 1
             && self.outputs[0].kind == Type::Code
     }
+
+    // Everything about such a table is in the decision that holds it.
+    fn plain(&self) -> bool {
+        self.scalar() && !self.outputs[0].publish
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -86,7 +94,7 @@ pub struct Decision {
     pub output: String,
     pub codes: Vec<String>,
     pub rules: Vec<Rule>,
-    #[serde(skip_serializing_if = "Table::scalar")]
+    #[serde(skip_serializing_if = "Table::plain")]
     #[cfg_attr(feature = "schema", schemars(skip))]
     table: Table,
     #[serde(skip)]

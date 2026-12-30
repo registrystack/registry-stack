@@ -501,6 +501,10 @@
         "name": {
           "type": "string"
         },
+        "publish": {
+          "description": "The author lets an end return this result.",
+          "type": "boolean"
+        },
         "type": {
           "$ref": "#/$defs/Type"
         },

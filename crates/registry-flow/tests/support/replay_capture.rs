@@ -283,7 +283,9 @@ fn notification(
             Advance::Call(call) => {
                 json!({"step":call.step,"operation":call.operation,"call":call.call,"deadline":call.deadline_seconds})
             }
-            Advance::End { outcome, output } => json!({"outcome":outcome,"output":output}),
+            Advance::End {
+                outcome, output, ..
+            } => json!({"outcome":outcome,"output":output}),
         }
     } else if complete {
         record.result.clone()

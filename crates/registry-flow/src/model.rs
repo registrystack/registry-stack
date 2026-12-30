@@ -245,7 +245,12 @@ pub struct Call {
 
 pub enum Advance {
     Call(Call),
-    End { outcome: String, output: Value },
+    End {
+        outcome: String,
+        output: Value,
+        /// Names in `output` whose value nobody confirmed.
+        proposed: Vec<String>,
+    },
 }
 
 /// The checked core is the only implementation of routing and type checking.
@@ -338,6 +343,13 @@ pub struct Status {
     pub status_link: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub output: Option<Value>,
+    /// Names of the fields in `output` that rest on a value nobody confirmed,
+    /// such as an answer in a form. Never read them as facts. The list comes
+    /// with every `output` and is empty when all of it is confirmed or
+    /// calculated from confirmed values. If it is missing, the run ended
+    /// before Flow kept this and the output can hold such values.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proposed: Option<Vec<String>>,
     /// External work for a v2 run. Only single-run inspection with read-all
     /// includes this projection. An occurrence never grants result access.
     #[serde(default, skip_serializing_if = "Option::is_none")]
