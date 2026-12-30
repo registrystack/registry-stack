@@ -59,8 +59,9 @@
   the Flow host is now accepted. A later date leaves the call unclear instead
   of ending the run. Flow asks again, never repeats a write because of it, and
   names the clock and the operation in its log. An expiry still ends at its
-  exact time, and a date ahead does not make an answer usable for longer. If
-  the dates of an Evidence answer do not fit each other or the approved
+  exact time, and a date ahead does not make an answer usable for longer. The
+  same rule holds when a later request uses a saved Evidence answer. If the
+  dates of an Evidence answer do not fit each other or the approved
   lifetime, the log says so.
 - An open run carried over an upgrade now reaches external services and direct
   HTTP partners under the rules of the active installation: allowed networks,

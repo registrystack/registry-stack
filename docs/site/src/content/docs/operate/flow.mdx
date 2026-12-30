@@ -178,6 +178,7 @@ Pin both image digests from the same release. If you use `caBundleRef`, give eac
    The listener serves plain HTTP behind that proxy. Do not publish its port directly.
 4. Keep the clocks of the Flow host and of the services it calls synchronised to within 60 seconds.
    If a reply comes from a clock further ahead, Flow asks again and its log names the clock.
+   A clock that runs behind shortens the validity of each reply by the same time, so a reply with a short validity can arrive expired.
 
 If the procedure uses `notify-a-system`, its receiver needs a numeric loopback address.
 In a container, the receiver must share the worker's network namespace.

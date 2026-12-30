@@ -413,10 +413,10 @@ fn fresh(prior: &Value, filing_digest: &str, now: DateTime<Utc>, times: &Value) 
         || proof["filingDigest"] != filing_digest
         || proof["resultDigest"] != result_digest(out, proof)?
         || Digest::new(filing_digest).is_err()
-        || verified > now
         || now >= until
     {
         return Err(Error::Invalid);
     }
-    Ok(())
+    let operation = prior["operation"].as_str().unwrap_or_default();
+    crate::clock::check_moment(operation, verified, now)
 }

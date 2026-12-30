@@ -776,14 +776,16 @@ impl Owner for Dispatch {
                     else {
                         return Observation::Denied;
                     };
-                    if crate::evidence::require_dependencies(
+                    match crate::evidence::require_dependencies(
                         bound.plan.checked(),
                         &selected,
                         chrono::Utc::now(),
-                    )
-                    .is_err()
-                    {
-                        return Observation::Invalid;
+                    ) {
+                        Ok(()) => {}
+                        // The clock of this host is behind the finding. Nothing
+                        // was sent, so the next try may follow.
+                        Err(Error::Unavailable) => return Observation::NotDispatched,
+                        Err(_unusable_finding) => return Observation::Invalid,
                     }
                 }
                 let observed = owner.observe(&selected, mode, accepted);
