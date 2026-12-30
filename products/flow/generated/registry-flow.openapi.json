@@ -36,6 +36,14 @@
         "title": "Admission",
         "type": "object"
       },
+      "AnnouncedAccess": {
+        "description": "`ended`: the access had ended when Flow asked. The message arrived before or\nafter that, or was never sent. `not-confirmed`: the message arrived, and\nDocument Store did not say whether the access was active.",
+        "enum": [
+          "ended",
+          "not-confirmed"
+        ],
+        "type": "string"
+      },
       "Capabilities": {
         "properties": {
           "bindingRevision": {
@@ -599,6 +607,17 @@
               }
             ],
             "description": "The access to a document that this step gave. A cancel or the end of\nthe run does not take it back."
+          },
+          "announcedAccess": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AnnouncedAccess"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What became of the access that this message announced. Absent when it was\nactive."
           },
           "cutoff": {
             "description": "End of the current recovery window, or of the run for a request that has\nnot left. Only the owner can prove expiry.",

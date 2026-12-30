@@ -592,6 +592,29 @@ fn an_sms_follows_the_same_rule_as_an_email() {
     }
 }
 
+/// Nobody gets a link that no longer opens. The flow learns it as an outcome of
+/// its own, and that one names no message.
+#[test]
+fn a_notice_about_a_document_can_end_without_a_message() {
+    let mut notice = email();
+    notice["settings"]["evidence"] = json!("delivered");
+    notice["inputs"]["document"] = json!({"type":"reference","basis":"confirmed"});
+    notice["origins"]["document"] = start("document");
+    let told = ["delivered", "failed", "delivery-expired", "cancelled"];
+    let op = decoded("notifications.mobile", &notice);
+    let outcomes = op.outputs["status"].codes.iter().map(|c| c.as_str());
+    assert!(outcomes.eq(told.into_iter().chain(["access-ended"])));
+    let with_message = op.outputs["message"].on.iter().map(|c| c.as_str());
+    assert!(with_message.eq(told));
+    // An author who lists the outcomes cannot leave this one out.
+    notice["outputs"] = json!({"status":{"type":"code","codes":told,"basis":"confirmed"},
+        "message":{"type":"reference","basis":"confirmed","publish":true}});
+    let form = json!({"application":{"type":"reference","basis":"confirmed"},"notice":text(),
+        "document":{"type":"reference","basis":"confirmed"}});
+    let said = project("notifications.mobile", &notice, &form, EMAIL_CALL, DONE).join("\n");
+    assert!(said.contains("access-ended"), "{said}");
+}
+
 fn one_attempt() -> Value {
     json!({"method":"lookup","settlement":"by-key","protection":"none","maximumAttempts":1,
         "retryDelaySeconds":1,"windowSeconds":600,"evidenceSeconds":86400})

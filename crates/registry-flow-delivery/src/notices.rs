@@ -10,9 +10,10 @@
 //! that phone. Always recheck access independently of the SMS report.
 use chrono::{DateTime, Utc};
 use registry_notifications_client::{
-    BearerToken, Channel, MessageDispatch, MessageLinks, MessageReceipt, MessageReport,
-    MessageSettlement, MessageStatus, NotificationsClient, NotificationsClientConfig,
-    NotificationsClientError, ProblemCode, SubmitMessageRequest, TemplateReference, TransportKind,
+    AttemptOutcome, BearerToken, Channel, MessageDispatch, MessageLinks, MessageReceipt,
+    MessageReport, MessageSettlement, MessageStatus, NotificationsClient,
+    NotificationsClientConfig, NotificationsClientError, ProblemCode, SubmitMessageRequest,
+    TemplateReference, TransportKind,
 };
 use registry_platform_yaml::{ExternalId, LocalId};
 use serde::{Deserialize, Serialize};
@@ -315,6 +316,12 @@ pub struct Observation {
     pub accepted_at: DateTime<Utc>,
     pub expires_at: DateTime<Utc>,
     pub reported_at: Option<DateTime<Utc>>,
+    /// When Notifications began to hand the message to the provider, by its
+    /// own clock. Never compare it with the end of the access.
+    pub sent_at: Option<DateTime<Utc>>,
+    /// When the access ended, by the clock of Document Store. Set together with
+    /// `Progress::InactiveGrant`.
+    pub access_ended_at: Option<DateTime<Utc>>,
 }
 
 pub struct Sender {
@@ -383,12 +390,30 @@ impl Sender {
             .client
             .settle_message(token, notice.key(), notice.request())
             .await
-            .map_err(failure)?;
+            .map_err(|error| match submission_failure(error) {
+                // The owner asked to wait, so the key is still open.
+                busy @ Failure::Busy(_) => busy,
+                Failure::Refused | Failure::NotSent => Failure::Unavailable,
+                other => other,
+            })?;
         match answer.value {
             MessageSettlement::Accepted { receipt, .. } => {
                 Self::accepted(notice, receipt).map(Some)
             }
             MessageSettlement::Prevented { .. } => Ok(None),
+        }
+    }
+
+    /// Ask Notifications to give up a message that it has not sent yet. A
+    /// message that is on its way already goes on. Only `observe` says which.
+    pub async fn withdraw(&self, accepted: &Accepted, token: &BearerToken) -> Result<(), Failure> {
+        match self.client.cancel(token, accepted.id()).await {
+            Ok(_withdrawn) => Ok(()),
+            Err(NotificationsClientError::Problem {
+                code: ProblemCode::MessageDispatchStarted | ProblemCode::MessageTerminal,
+                ..
+            }) => Ok(()),
+            Err(error) => Err(failure(error)),
         }
     }
 
@@ -424,7 +449,18 @@ impl Sender {
         let accepted_at = instant(&view.accepted_at)?;
         let expires_at = instant(&view.expires_at)?;
         let reported_at = view.reported_at.as_deref().map(instant).transpose()?;
-        let observed = |progress| Observation {
+        let sent_at = view
+            .attempts
+            .iter()
+            .rfind(|attempt| {
+                matches!(
+                    attempt.outcome,
+                    AttemptOutcome::Accepted | AttemptOutcome::MaybeSent
+                )
+            })
+            .map(|attempt| instant(&attempt.started_at))
+            .transpose()?;
+        let observed = |progress, access_ended_at| Observation {
             status: view.status,
             dispatch: view.dispatch,
             report: view.report,
@@ -432,6 +468,8 @@ impl Sender {
             accepted_at,
             expires_at,
             reported_at,
+            sent_at,
+            access_ended_at,
         };
         if view.id != accepted.id()
             || accepted_at >= expires_at
@@ -471,14 +509,16 @@ impl Sender {
             if expires_at > grant.expires_at()? {
                 return Err(Failure::InvalidEvidence);
             }
-            let (store, authority) = access.ok_or(Failure::Denied)?;
-            match store.check_access(grant, authority).await {
-                Ok(()) => (),
-                Err(Failure::InactiveGrant) => return Ok(observed(Progress::InactiveGrant)),
-                Err(_access_unconfirmed) => return Ok(observed(Progress::Unresolved)),
+            let Some((store, authority)) = access else {
+                return Ok(observed(Progress::Unresolved, None));
+            };
+            match store.access_end(grant, authority).await {
+                Ok(None) => (),
+                Ok(end) => return Ok(observed(Progress::InactiveGrant, end)),
+                Err(_access_unconfirmed) => return Ok(observed(Progress::Unresolved, None)),
             }
         }
-        Ok(observed(progress))
+        Ok(observed(progress, None))
     }
 }
 

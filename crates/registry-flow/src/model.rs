@@ -425,10 +425,25 @@ pub struct OccurrenceStatus {
     /// the run does not take it back.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub access: Option<GivenAccess>,
+    /// What became of the access that this message announced. Absent when it was
+    /// active.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub announced_access: Option<AnnouncedAccess>,
     /// End of the current recovery window, or of the run for a request that has
     /// not left. Only the owner can prove expiry.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cutoff: Option<DateTime<Utc>>,
+}
+
+/// `ended`: the access had ended when Flow asked. The message arrived before or
+/// after that, or was never sent. `not-confirmed`: the message arrived, and
+/// Document Store did not say whether the access was active.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum AnnouncedAccess {
+    Ended,
+    NotConfirmed,
 }
 
 /// The ids of Document Store. They name no person.

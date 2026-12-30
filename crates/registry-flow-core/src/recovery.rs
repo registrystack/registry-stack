@@ -79,7 +79,28 @@ fn codes(names: &[&str]) -> Field {
     }
 }
 
-/// The complete results of a delivery step with these settings.
+/// The result of a document notice that nobody got, because the access had ended.
+const ACCESS_ENDED: &str = "access-ended";
+
+/// Whether this message tells a person that they can open a document. Its
+/// report must arrive, so that the access can be checked again.
+fn announces_document(op: &Operation) -> bool {
+    op.activity == Activity::SendMessage
+        && op
+            .settings
+            .get("evidence")
+            .is_some_and(|e| e == "delivered")
+        && op.inputs.contains_key("document")
+}
+
+fn has_outcome(op: &Operation, code: &str) -> bool {
+    op.outputs
+        .get("status")
+        .is_some_and(|status| status.codes.iter().any(|c| c.as_str() == code))
+}
+
+/// The complete results of a delivery step with these settings. A contract of
+/// format v1alpha1 has no result for an access that ended.
 fn results(op: &Operation) -> Option<(Index<Field>, &'static [&'static str])> {
     let (statuses, fields): (&[&str], Vec<(&str, Field)>) = match op.activity {
         Activity::RenderDocument => (
@@ -105,6 +126,26 @@ fn results(op: &Operation) -> Option<(Index<Field>, &'static [&'static str])> {
                 ("mediaType", codes(&["pdf"])),
             ],
         ),
+        Activity::SendMessage
+            if announces_document(op)
+                && (op.outputs.is_empty() || has_outcome(op, ACCESS_ENDED)) =>
+        {
+            let told = ["delivered", "failed", "delivery-expired", "cancelled"];
+            let message = Field {
+                on: serde_json::from_value(serde_json::json!(told)).expect("distinct local codes"),
+                ..result(Type::Reference, true)
+            };
+            (
+                &[
+                    "delivered",
+                    "failed",
+                    "delivery-expired",
+                    "cancelled",
+                    ACCESS_ENDED,
+                ],
+                vec![("message", message)],
+            )
+        }
         Activity::SendMessage => (
             match op.settings.get("evidence").map(String::as_str) {
                 None | Some("accepted") => &["accepted"],
@@ -218,6 +259,11 @@ pub(crate) fn settlement_issue(op: &Operation, name: &str) -> Option<Issue> {
                 "Leave out recovery.",
             )
         }
+        Activity::SendMessage if announces_document(op) && !has_outcome(op, ACCESS_ENDED) => issue(
+            "/outputs/status/codes",
+            format!("\"{name}\" announces a document and has no path for an access that ended before the message was sent."),
+            "Leave out outputs. The product fills them in. Then draw a path for access-ended.",
+        ),
         Activity::SendMessage if recovery.left_out && recovery.settlement.is_none() => issue(
             "/recovery",
             format!("\"{name}\" sends the words of a returned decision, and it does not say how."),

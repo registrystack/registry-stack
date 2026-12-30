@@ -138,6 +138,10 @@ pub enum Observation {
 
 pub(crate) const INACTIVE_DELIVERY: &str = "delivered-access-inactive";
 
+/// Where the evidence of a document notice says what became of the access that it
+/// announced. Absent when the access was active.
+pub(crate) const ANNOUNCED_ACCESS: &str = "announcedAccess";
+
 pub(crate) fn inactive_receipt(evidence: Value) -> Option<Value> {
     if evidence.as_object()?.is_empty() {
         return None;

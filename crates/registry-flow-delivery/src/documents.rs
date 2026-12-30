@@ -521,7 +521,8 @@ impl Grant {
 
     /// Compare the complete original issuance before interpreting a change
     /// of state. Only the document owner can confirm expiry or revocation.
-    fn check_view(&self, view: &DocumentGrantView) -> Result<(), Failure> {
+    /// The answer is when the access ended, if it did.
+    fn check_view(&self, view: &DocumentGrantView) -> Result<Option<DateTime<Utc>>, Failure> {
         let mut expected = self.receipt.clone();
         if expected.state != GrantState::Active || expected.revoked_at.is_some() {
             return Err(Failure::InvalidEvidence);
@@ -535,15 +536,15 @@ impl Grant {
             return Err(Failure::InvalidEvidence);
         }
         match (view.state, view.revoked_at.as_deref()) {
-            (GrantState::Expired, None) => Err(Failure::InactiveGrant),
+            (GrantState::Expired, None) => instant(&view.expires_at).map(Some),
             (GrantState::Revoked, Some(at)) if instant(at)? >= instant(&view.issued_at)? => {
-                Err(Failure::InactiveGrant)
+                instant(at).map(Some)
             }
             (GrantState::Active, None) if self.expires_at()? <= Utc::now() => {
                 // Clock disagreement cannot authorise a send or prove expiry.
                 Err(Failure::Unknown)
             }
-            (GrantState::Active, None) => Ok(()),
+            (GrantState::Active, None) => Ok(None),
             _ => Err(Failure::InvalidEvidence),
         }
     }
@@ -746,7 +747,7 @@ impl Store {
             .client
             .settle_reservation(token, request.key(), &request.request)
             .await
-            .map_err(failure)?
+            .map_err(closing_failure)?
             .value
         {
             Settlement::Closed => Ok(None),
@@ -1096,7 +1097,7 @@ impl Store {
                 &request.request,
             )
             .await
-            .map_err(failure)?
+            .map_err(closing_failure)?
             .value
         {
             Settlement::Closed => Ok(None),
@@ -1137,10 +1138,23 @@ impl Store {
         })
     }
 
-    /// Check the current document and grant. An old issuance receipt does
-    /// not establish continuing access. Only the exact grant can prove
-    /// revocation, including when erasure has suspended release.
+    /// Refuse an access that has ended.
     pub async fn check_access(&self, grant: &Grant, token: &BearerToken) -> Result<(), Failure> {
+        match self.access_end(grant, token).await? {
+            None => Ok(()),
+            Some(_) => Err(Failure::InactiveGrant),
+        }
+    }
+
+    /// Check the current document and grant, and say when the access ended if
+    /// it did. An old issuance receipt does not establish continuing access.
+    /// Only the exact grant can prove revocation, including when erasure has
+    /// suspended release.
+    pub(crate) async fn access_end(
+        &self,
+        grant: &Grant,
+        token: &BearerToken,
+    ) -> Result<Option<DateTime<Utc>>, Failure> {
         if grant.ready.store != self.binding()? {
             return Err(Failure::Binding);
         }
@@ -1177,11 +1191,13 @@ impl Store {
                 .map_err(failure)?
                 .value;
             if let Some(view) = grants.items.iter().find(|g| g.id == grant.receipt.id) {
-                grant.check_view(view)?;
+                if let Some(end) = grant.check_view(view)? {
+                    return Ok(Some(end));
+                }
                 return if doc.version.status == DocumentStatus::Ready
                     && doc.version.finalized_at.is_some()
                 {
-                    Ok(())
+                    Ok(None)
                 } else {
                     Err(Failure::Unknown)
                 };
@@ -1216,6 +1232,18 @@ fn write_failure(error: DocumentsClientError) -> Failure {
     }
 }
 
+/// The request that closes a key. The store counts the closed keys of a caller
+/// over one minute. Its refusal leaves the key open and says nothing about it.
+fn closing_failure(error: DocumentsClientError) -> Failure {
+    match error {
+        DocumentsClientError::Problem {
+            code: ProblemCode::IdempotencyClosingLimitExceeded,
+            ..
+        } => Failure::Busy(Some(60)),
+        error => failure(error),
+    }
+}
+
 /// A read that failed before the first write of a dispatch. This dispatch
 /// changed nothing, whatever became of the read.
 pub(crate) fn unwritten(error: Failure) -> Failure {
@@ -1245,5 +1273,5 @@ fn a_key_that_the_store_leaves_open_for_now_is_neither_closed_nor_refused() {
         current_generation: None,
         trace_id: None,
     };
-    assert_eq!(failure(limited), Failure::Unavailable);
+    assert_eq!(closing_failure(limited), Failure::Busy(Some(60)));
 }

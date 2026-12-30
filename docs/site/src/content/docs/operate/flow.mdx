@@ -353,9 +353,19 @@ The deadline for sending a message can pass before the delivery report arrives.
 Keep checking the original message with Notifications.
 
 - `delivery-unknown` means the delivery still needs confirmation. Keep the original connection available for a late receipt, even after cancellation.
-- `delivered-access-inactive` means the notice arrived but access ended. This also happens if you take an access back before the delivery report arrives. Ask the document owner to check the original grant. The receipt cannot show whether the recipient opened the document. A reconcile is refused, because there is nothing left to ask. Cancel the run when the matter is settled. The cancelled run keeps the delivery and this reason.
+- `delivered-access-inactive` means the notice arrived but access ended. This also happens if you take an access back before the delivery report arrives. Only a procedure of format v1alpha1 stops with this reason. Ask the document owner to check the original grant. The receipt cannot show whether the recipient opened the document. A reconcile is refused, because there is nothing left to ask. Cancel the run when the matter is settled. The cancelled run keeps the delivery and this reason.
+
+A procedure of format v1alpha2 goes on after a delivered notice, whatever became of the access.
+The person got the message, and holding the case would give nobody the document.
+The entry of that step in `flow status` has `announcedAccess`:
+
+- `ended` means the access had ended when Flow asked. If the outcome of the step is `access-ended`, nobody got the message, and the procedure goes on where its author drew that outcome.
+- `not-confirmed` means the notice arrived and Registry Documents did not answer whether the access was active.
+
+If the person still needs the document, somebody who [may give access in Registry Documents](../documents/#choose-who-may-grant) gives it again, or the case is started anew.
+Let the author choose an access that lasts longer than a message may wait to be sent, which can be a day.
 
 Before replacing an installation, [check the plan for open runs](https://github.com/registrystack/registry-stack/blob/main/crates/registry-flow/README.md#upgrading-an-installation).
 If the new host cannot use the original permissions and connections, pause new submissions and finish that work on the running version.
 
-{/* Evidence: products/flow/README.md Operate a development host and crates/registry-flow/README.md Call the service and Delivery after document access ended; crates/registry-flow/src/occurrence_tests/delivery.rs a_message_that_arrived_after_its_access_ended_waits_for_a_cancel */}
+{/* Evidence: products/flow/README.md Operate a development host and crates/registry-flow/README.md Call the service and Delivery after document access ended; crates/registry-flow/src/occurrence_tests/delivery.rs a_message_that_arrived_after_its_access_ended_goes_on_to_the_end, a_message_whose_access_nobody_could_check_goes_on_to_the_end and a_message_whose_access_ended_before_it_left_has_its_own_outcome */}

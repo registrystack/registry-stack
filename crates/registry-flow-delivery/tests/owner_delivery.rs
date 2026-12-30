@@ -674,6 +674,12 @@ async fn exercise_approval(revoke_pending: bool) {
             Progress::Confirmed
         }
     );
+    assert_eq!(observed.access_ended_at.is_some(), revoke_pending);
+    assert!(observed
+        .sent_at
+        .is_some_and(|at| at >= pending.accepted_at && at <= observed.reported_at.unwrap()));
+    // A message that has left cannot be taken back, and that is no error.
+    sender.withdraw(&ack, &issuer.notices()).await.unwrap();
     assert_eq!(notifications.count("messaging_messages").await, 2);
     assert_eq!(notifications.count("messaging_attempts").await, 2);
     assert_eq!(notifications.count("messaging_receipts").await, 2);
@@ -701,6 +707,31 @@ async fn exercise_approval(revoke_pending: bool) {
             .await,
         Err(Failure::InactiveGrant)
     ));
+    // A notice that never left, for an access that has ended: its key is closed,
+    // so no later try can send it either.
+    let late = ready_template
+        .ready(
+            effect("b", "send-late", "messaging.counter"),
+            &approval,
+            &grant,
+        )
+        .unwrap();
+    assert!(matches!(
+        sender
+            .exchange(
+                &late,
+                &issuer.notices(),
+                Mode::First,
+                Some((&store, &issuer.store()))
+            )
+            .await,
+        Err(Failure::InactiveGrant)
+    ));
+    assert!(sender
+        .settle(&late, &issuer.notices())
+        .await
+        .unwrap()
+        .is_none());
     assert_eq!(gateway.len(), 2);
     assert!(client
         .download_content(

@@ -6,8 +6,9 @@ use crate::{
     decode,
     http::{COMMAND, LOOKUP, START, STATUS, WAKE},
     Admission, Command, Error, LookupOptions, LookupPage, Reference, Result, Status,
-    MAX_JSON_BYTES, MAX_LOOKUP_CURSOR,
+    MAX_LOOKUP_CURSOR,
 };
+use registry_platform_canonical_json::parse_json_strict;
 use registry_platform_httpsec::{
     is_valid_idempotency_key, response_trace_id, single_header, ProblemDocument,
     ProblemDocumentError,
@@ -28,6 +29,10 @@ use serde::{de::DeserializeOwned, Deserialize};
 use serde_json::Value;
 use url::Url;
 use uuid::Uuid;
+
+/// The status of a run with the most requests that a flow can make, where each
+/// of them gave an access, and the result of that run.
+const MAX_REPLY_BYTES: u64 = 4_194_304;
 
 pub struct FlowClient {
     base: ServiceBaseUrl,
@@ -169,11 +174,11 @@ impl FlowClient {
         if mime != "application/json" {
             return Err(Error::Unavailable);
         }
-        let bytes = read_bounded(response, MAX_JSON_BYTES as u64)
+        let bytes = read_bounded(response, MAX_REPLY_BYTES)
             .await
             .map_err(unreadable_response)?;
-        serde_json::from_value(decode(&bytes).map_err(|_malformed_peer_json| Error::Unavailable)?)
-            .map_err(|_may_quote_peer_data| Error::Unavailable)
+        let reply = parse_json_strict(&bytes).map_err(|_malformed_peer_json| Error::Unavailable)?;
+        serde_json::from_value(reply).map_err(|_may_quote_peer_data| Error::Unavailable)
     }
 
     pub async fn start(
@@ -338,4 +343,39 @@ impl FlowClient {
         }
         Ok(status)
     }
+}
+
+#[test]
+fn the_status_of_the_largest_run_fits_in_one_reply() {
+    use crate::{
+        AnnouncedAccess, GivenAccess, OccurrenceDisposition, OccurrenceState, OccurrenceStatus,
+        OccurrenceSummary,
+    };
+    let limit = registry_flow_core::Bounds::LIMITS.requests;
+    let id = Uuid::max().to_string();
+    let entry = OccurrenceStatus {
+        step: Some("a".repeat(64)),
+        state: OccurrenceState::Confirmed,
+        disposition: Some(OccurrenceDisposition::Committed),
+        next_action: None,
+        document: None,
+        access: Some(GivenAccess {
+            document: id.clone(),
+            grant: id,
+            expiry: "2036-12-27T22:52:00.123456Z".into(),
+        }),
+        announced_access: Some(AnnouncedAccess::NotConfirmed),
+        cutoff: None,
+    };
+    let summary = OccurrenceSummary {
+        by_state: Default::default(),
+        by_disposition: Default::default(),
+        details: (0..limit)
+            .map(|key| (format!("hmac-sha256:{key:064x}"), entry.clone()))
+            .collect(),
+        unanswered: Default::default(),
+    };
+    let bytes = serde_json::to_vec(&summary).unwrap().len() as u64;
+    // A result of its own size limit still fits beside it.
+    assert!(bytes + crate::MAX_JSON_BYTES as u64 <= MAX_REPLY_BYTES);
 }

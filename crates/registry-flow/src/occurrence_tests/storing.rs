@@ -233,7 +233,50 @@ async fn a_cancel_while_a_document_is_checked_can_find_that_nothing_is_kept() {
 /// nothing about the key, so Flow asks again and never counts it as closed.
 #[tokio::test]
 async fn a_cancel_that_the_store_cannot_take_yet_asks_again_later() {
-    cancelled_after(Observation::Unknown, prevented(), "prevented").await;
+    let busy = Observation::Busy {
+        retry_after_seconds: Some(1),
+    };
+    cancelled_after(busy, prevented(), "prevented").await;
+}
+
+/// After a long outage many cancelled runs come back at once, all of them past
+/// their recovery time. One order is enough for each. The store takes them one
+/// minute after the other.
+#[tokio::test]
+async fn a_cancel_past_its_recovery_time_waits_for_the_store_and_ends_by_itself() {
+    let owner = Scripted::new([
+        Some(Observation::Pending),
+        Some(Observation::Busy {
+            retry_after_seconds: Some(2),
+        }),
+        prevented(),
+    ]);
+    let (flow, caller, run, _dir) = started(owner.clone()).await;
+    let mut at = 1;
+    while owner.modes().is_empty() {
+        assert!(at < 10);
+        step(&flow, run, at, false).await;
+        at += 1;
+    }
+    let db = flow.db.protected_session().await.unwrap();
+    db.execute(
+        "UPDATE flow_effects SET recovery_until=clock_timestamp(),next_check=clock_timestamp()
+        WHERE run_id=$1",
+        &[&run],
+    )
+    .await
+    .unwrap();
+    assert!(!matches!(work(&flow, run, &mut at).await, Turn::Done(_)));
+    let status = flow.status(&caller, run).await.unwrap();
+    assert_eq!(status.reason.as_deref(), Some("recovery-expired"));
+    command(&flow, &caller, run, Action::Cancel).await;
+    command(&flow, &caller, run, Action::Reconcile).await;
+    let asked = std::time::Instant::now();
+    assert!(matches!(work(&flow, run, &mut at).await, Turn::Done(_)));
+    assert!(asked.elapsed() >= std::time::Duration::from_millis(1900));
+    assert_eq!(owner.modes(), [Mode::Dispatch, Mode::Close, Mode::Close]);
+    assert_eq!(disposition(&flow, run).await, "prevented");
+    assert_eq!(flow.status(&caller, run).await.unwrap().state, "cancelled");
 }
 
 /// A cancel takes no access back, so it must name what stands.

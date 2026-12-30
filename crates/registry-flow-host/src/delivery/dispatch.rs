@@ -26,6 +26,15 @@ struct Trace {
 struct Proof<T> {
     trace: Trace,
     receipt: T,
+    /// What became of the access that a document notice announced, unless it
+    /// was still active. The times are for the record. They come from two
+    /// services, so nothing compares them.
+    #[serde(
+        rename = "announcedAccess",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    announced_access: Option<Value>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -67,11 +76,21 @@ impl Trace {
     }
 
     fn confirm<T: Serialize>(self, receipt: T, output: Value) -> Result<Observation> {
+        self.confirm_notice(receipt, output, None)
+    }
+
+    fn confirm_notice<T: Serialize>(
+        self,
+        receipt: T,
+        output: Value,
+        announced_access: Option<Value>,
+    ) -> Result<Observation> {
         Ok(Observation::Confirmed {
             output,
             evidence: serde_json::to_value(Proof {
                 trace: self,
                 receipt,
+                announced_access,
             })?,
             completed_at: None,
         })
@@ -428,11 +447,15 @@ impl Delivery {
                     match journal
                         .close_archive(&key, &request, store, &bearer, budget)
                         .await
-                        .map_err(failure)?
                     {
-                        None => return closed(false),
-                        Some(Status::Removed) => return closed(true),
-                        status => status,
+                        Err(Failure::Busy(retry_after_seconds)) => {
+                            return Ok(Observation::Busy {
+                                retry_after_seconds,
+                            })
+                        }
+                        Ok(None) => return closed(false),
+                        Ok(Some(Status::Removed)) => return closed(true),
+                        status => status.map_err(failure)?,
                     }
                 } else {
                     let mode = dispatch_mode(&journal, &trace.key, &children, exchange).await?;
@@ -525,10 +548,14 @@ impl Delivery {
                     .prepare_release(effect, reader, &ready)
                     .map_err(failure)?;
                 let grant = if close {
-                    let grant = store
-                        .settle_grant(&request, &bearer)
-                        .await
-                        .map_err(failure)?;
+                    let grant = match store.settle_grant(&request, &bearer).await {
+                        Err(Failure::Busy(retry_after_seconds)) => {
+                            return Ok(Observation::Busy {
+                                retry_after_seconds,
+                            })
+                        }
+                        grant => grant.map_err(failure)?,
+                    };
                     match grant {
                         Some(grant) if grant.state() == GrantState::Active => grant,
                         // Access that ended is never given again. Name it, so
@@ -595,6 +622,8 @@ impl Delivery {
                 let reader = if let Some(a) = access {
                     match token(&a.connection.token).await {
                         Err(Error::Unavailable) if first => return Ok(Observation::NotDispatched),
+                        // What became of the message counts without the access.
+                        Err(Error::Unavailable) if self.v2 => None,
                         reader => Some(reader?),
                     }
                 } else {
@@ -654,15 +683,42 @@ impl Delivery {
                     let receipt = if close {
                         require(accepted.is_none_or(|a| a.binding["trace"] == json!(trace)))?;
                         // Settle the original key. A missing lookup cannot prove prevention.
-                        let Some(receipt) =
-                            sender.settle(&notice, &bearer).await.map_err(failure)?
-                        else {
+                        let settled = match sender.settle(&notice, &bearer).await {
+                            Err(Failure::Busy(retry_after_seconds)) => {
+                                return Ok(Observation::Busy {
+                                    retry_after_seconds,
+                                })
+                            }
+                            settled => settled.map_err(failure)?,
+                        };
+                        let Some(receipt) = settled else {
                             return trace.prevented(&notice, accepted, None);
                         };
                         require(accepted.is_none_or(|a| a.binding["receipt"] == json!(receipt)))?;
                         receipt
                     } else {
-                        match sender.exchange(&notice, &bearer, exchange, check).await {
+                        let answer = match sender.exchange(&notice, &bearer, exchange, check).await
+                        {
+                            // Nobody gets a link that no longer opens. An earlier
+                            // try may have left, so its key is closed first.
+                            Err(Failure::InactiveGrant) if self.v2 => {
+                                match sender.settle(&notice, &bearer).await {
+                                    Ok(Some(receipt)) => Ok(receipt),
+                                    Ok(None) => {
+                                        let receipt = json!({"prevented":true,
+                                            "messageKey":notice.key(),"requestDigest":notice.digest()});
+                                        return trace.confirm_notice(
+                                            receipt,
+                                            json!({"status":"access-ended"}),
+                                            announced(&notice, None)?,
+                                        );
+                                    }
+                                    Err(error) => Err(error),
+                                }
+                            }
+                            answer => answer,
+                        };
+                        match answer {
                             Ok(receipt) => receipt,
                             Err(Failure::NoReceipt) if accepted.is_none() => {
                                 return Ok(Observation::NoReceipt)
@@ -693,10 +749,22 @@ impl Delivery {
                 }
                 let binding = json!({"trace":trace,"receipt":receipt});
                 require(accepted.is_none_or(|a| a.binding == binding))?;
-                let view = sender
+                let mut view = sender
                     .observe(&notice, &receipt, &bearer, check)
                     .await
                     .map_err(failure)?;
+                // Nobody needs a link that no longer opens. When Notifications
+                // does not take this back now, the next check asks it again.
+                if self.v2
+                    && view.progress == Progress::InactiveGrant
+                    && view.status == MessageStatus::Queued
+                    && sender.withdraw(&receipt, &bearer).await.is_ok()
+                {
+                    view = sender
+                        .observe(&notice, &receipt, &bearer, check)
+                        .await
+                        .map_err(failure)?;
+                }
                 let ack = Acceptance {
                     binding,
                     created_at: view.accepted_at,
@@ -709,6 +777,11 @@ impl Delivery {
                 let status = match view.status {
                     MessageStatus::Failed => "failed",
                     MessageStatus::Expired => "delivery-expired",
+                    MessageStatus::Cancelled
+                        if self.v2 && view.progress == Progress::InactiveGrant =>
+                    {
+                        "access-ended"
+                    }
                     MessageStatus::Cancelled => "cancelled",
                     MessageStatus::Delivered => "delivered",
                     MessageStatus::Unknown => return Ok(Observation::Unknown),
@@ -726,6 +799,19 @@ impl Delivery {
                     .record(&trace.key, &trace.request, &report)
                     .await
                     .map_err(failure)?;
+                if self.v2 {
+                    let output = if status == "access-ended" {
+                        json!({"status":status})
+                    } else {
+                        json!({"status":status,"message":receipt.id()})
+                    };
+                    let access = if matches!(status, "access-ended" | "delivered") {
+                        announced(&notice, Some(&view))?
+                    } else {
+                        None
+                    };
+                    return trace.confirm_notice(report, output, access);
+                }
                 if view.status == MessageStatus::Delivered {
                     match view.progress {
                         Progress::Confirmed => (),
@@ -741,6 +827,28 @@ impl Delivery {
             }
         }
     }
+}
+
+/// The access that this message announces, when it had ended or could not be
+/// checked. Without a view the message never left.
+fn announced(
+    notice: &Notice<'_>,
+    view: Option<&registry_flow_delivery::notices::Observation>,
+) -> Result<Option<Value>> {
+    let state = match view.map(|view| view.progress) {
+        None | Some(Progress::InactiveGrant) => "ended",
+        Some(Progress::Unresolved) => "not-confirmed",
+        Some(_) => return Ok(None),
+    };
+    let grant = notice.grant_id().ok_or(Error::Invalid)?;
+    let mut access = json!({"state":state,"grant":grant});
+    if let Some(ended) = view.and_then(|view| view.access_ended_at) {
+        access["endedAt"] = json!(ended);
+    }
+    if let Some(sent) = view.and_then(|view| view.sent_at) {
+        access["sentAt"] = json!(sent);
+    }
+    Ok(Some(access))
 }
 
 /// The person who applied, as the verified sign-in that started the run names

@@ -134,7 +134,9 @@ A cancelled run sends nothing more. A document that it stored stays, and the
 entry of that step has its id as `document`. An access that it already gave stays. The
 entry of that step then has `access` with the ids of `document` and `grant` and
 the `expiry`. [Take it back](https://docs.registrystack.org/dev/operate/flow/#take-an-access-back)
-if the person should no longer open the document. If a document is reserved and its file has
+if the person should no longer open the document. An entry with `announcedAccess`
+belongs to a message about a document whose access had `ended`, or was
+`not-confirmed` by Document Store, when Flow asked. If a document is reserved and its file has
 not arrived, the run waits until the upload deadline of Registry Documents and
 five more minutes have passed. If that is later than the step's recovery time,
 order another check then.

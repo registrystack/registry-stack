@@ -197,6 +197,7 @@ fn the_largest_pending_summary_fits_the_existing_machine_client() {
                         next_action: Some(OccurrenceAction::AwaitDispatch),
                         document: None,
                         access: None,
+                        announced_access: None,
                         cutoff: Some("2036-12-27T22:52:00.123456Z".parse().unwrap()),
                     },
                 )

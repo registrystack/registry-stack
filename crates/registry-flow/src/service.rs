@@ -454,6 +454,7 @@ impl Flow {
                 next_action,
                 document: effect.document.filter(|_| stores),
                 access: effect.access.filter(|_| gives_access),
+                announced_access: effect.announced_access,
                 cutoff: effect.disposition.is_none().then_some(effect.cutoff),
             };
             *summary.by_state.entry(entry.state).or_default() += 1;
@@ -890,6 +891,7 @@ struct EffectView {
     unanswered: Option<i64>,
     document: Option<String>,
     access: Option<GivenAccess>,
+    announced_access: Option<AnnouncedAccess>,
     cutoff: chrono::DateTime<chrono::Utc>,
 }
 
@@ -935,7 +937,8 @@ fn select(inspect: bool) -> String {
     // lists, command receipts and ordinary caller responses compact. Never
     // project input, item path, evidence, operation key or owner acceptance.
     // The ids of a stored document and of a given access are shown, because
-    // both outlive the run.
+    // both outlive the run. So is what became of an access that a message
+    // announced, but not the rest of that proof.
     let effects = if inspect {
         ",(SELECT coalesce(jsonb_agg(jsonb_build_object(
             'key',e.step,'state',e.phase,'disposition',e.disposition,
@@ -955,6 +958,8 @@ fn select(inspect: bool) -> String {
                 AND e.request #>> '{call,values,document}' IS NOT NULL THEN jsonb_build_object(
                 'document',e.request #>> '{call,values,document}',
                 'grant',e.output ->> 'grant','expiry',e.output ->> 'expiry') END,
+            'announced_access',CASE WHEN e.kind='notification'
+                THEN e.evidence #>> '{announcedAccess,state}' END,
             'cutoff',e.recovery_until)), '[]'::jsonb)
             FROM flow_effects e WHERE e.run_id=r.run_id AND e.occurrence_id IS NOT NULL) AS effects"
     } else {

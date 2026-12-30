@@ -40,10 +40,20 @@
   document, the grant and its end for each access that it gave. Only a caller
   with `read-all` sees them. A cancel removes no document and takes no access
   back.
-- A v2 run whose document notice arrived after the access had ended stops with
-  the reason `delivered-access-inactive`. The delivery stays as proof and a
-  cancel ends the run. Before, it stopped with `invalid-evidence`, nothing
-  could end it, and its content was never erased.
+- A v2 run whose document notice arrived after the access had ended goes on. The
+  delivery stays as proof, and the status of the step shows `announcedAccess`:
+  `ended`, or `not-confirmed` when Document Store gave no answer. Before, the run
+  stopped with `invalid-evidence`, nothing could end it, and its content was
+  never erased.
+- A document notice of format v1alpha2 has a fifth outcome, `access-ended`: the
+  access had ended before the message left, so nobody got it. Draw a path for it.
+  A contract that lists its outcomes without this one is refused. Before, the
+  run stopped with `authority-denied`.
+- When Document Store closes no further key for now, a cancelled run waits and
+  asks again by itself, also after its recovery time. Before, an operator had to
+  reconcile it again.
+- `flow status` reads the status of a run with thousands of steps. Before, it
+  reported `flow.runtime.unavailable` when the answer was larger than 1 MiB.
 - A document and a message of format v1alpha2 need no `recovery` and no `outputs`.
   Flow tries up to 10 times, 2 minutes apart, within one hour, and prints the
   values in the review. After a lost answer it asks with the first key. Only an

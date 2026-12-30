@@ -11,6 +11,15 @@ fn prevented() -> Option<Observation> {
     })
 }
 
+/// What the step of the run sends.
+#[derive(Clone, Copy, PartialEq)]
+enum Sends {
+    Letter,
+    Message,
+    /// A message that a stored document can be opened.
+    Notice,
+}
+
 async fn started(owner: Arc<Scripted>, letter: bool) -> (Flow, Principal, Uuid, tempfile::TempDir) {
     limited(owner, letter, 3).await
 }
@@ -20,18 +29,38 @@ async fn limited(
     letter: bool,
     attempts: i16,
 ) -> (Flow, Principal, Uuid, tempfile::TempDir) {
+    let sends = if letter {
+        Sends::Letter
+    } else {
+        Sends::Message
+    };
+    sending(owner, sends, attempts).await
+}
+
+async fn sending(
+    owner: Arc<Scripted>,
+    sends: Sends,
+    attempts: i16,
+) -> (Flow, Principal, Uuid, tempfile::TempDir) {
+    let letter = sends == Sends::Letter;
     let mut files = recovery::project(false);
     let mut source: Value = serde_json::from_slice(&files[recovery::PROVIDER]).unwrap();
-    let (reserved, kind) = if letter {
-        ("issuedAt", "instant")
-    } else {
-        ("application", "reference")
+    let reserved: &[(&str, &str, &str)] = match sends {
+        Sends::Letter => &[("issuedAt", "instant", "2027-01-03T08:00:00Z")],
+        Sends::Message => &[("application", "reference", "fixture:application-1")],
+        Sends::Notice => &[
+            ("application", "reference", "fixture:application-1"),
+            ("document", "reference", "fixture:document-1"),
+        ],
     };
-    let field = json!({"type":kind,"basis":"confirmed"});
-    source["requests"]["submit"]["fields"][reserved] = field.clone();
+    for (name, kind, _) in reserved {
+        let field = json!({"type":kind,"basis":"confirmed"});
+        source["requests"]["submit"]["fields"][name] = field.clone();
+        let op = &mut source["operations"]["check"][0];
+        op["inputs"][name] = field;
+        op["origins"][name] = json!({"start":true,"group":"filing","field":name});
+    }
     let op = &mut source["operations"]["check"][0];
-    op["inputs"][reserved] = field;
-    op["origins"][reserved] = json!({"start":true,"group":"filing","field":reserved});
     let object = op.as_object_mut().unwrap();
     object.remove("outputs");
     let settings = if letter {
@@ -39,8 +68,13 @@ async fn limited(
         json!({"documentType":"letter","version":"1","locale":"en"})
     } else {
         object["activity"] = json!("send-message");
+        let evidence = if sends == Sends::Notice {
+            "delivered"
+        } else {
+            "accepted"
+        };
         json!({"sender":"office","template":"ready","version":"1","locale":"en",
-            "selector":"licensing-office","evidence":"accepted"})
+            "selector":"licensing-office","evidence":evidence})
     };
     let mut recovery = json!({"method":"lookup","protection":"business-key","maximumAttempts":attempts,
         "retryDelaySeconds":1,"windowSeconds":60,"evidenceSeconds":300});
@@ -59,14 +93,16 @@ async fn limited(
         .iter()
         .map(|(k, v)| format!(" {k}=\"{}\"", v.as_str().unwrap()))
         .collect();
+    let values: String = reserved
+        .iter()
+        .map(|(name, ..)| format!(r#"<flow:input name="{name}" from="start.{name}"/>"#))
+        .collect();
     let xml = files.get_mut("processes/accept.bpmn").unwrap();
     *xml = std::str::from_utf8(xml)
         .unwrap()
         .replace(
             r#"ref="office.check">"#,
-            &format!(
-                r#"ref="office.check"{written}><flow:input name="{reserved}" from="start.{reserved}"/>"#
-            ),
+            &format!(r#"ref="office.check"{written}>{values}"#),
         )
         .into_bytes();
     let (flow, caller, dir) = worker_fixture(
@@ -93,19 +129,12 @@ async fn limited(
         },
     )
     .await;
-    let value = if letter {
-        json!("2027-01-03T08:00:00Z")
-    } else {
-        json!("fixture:application-1")
-    };
+    let mut input = json!({"finding":"blocked"});
+    for (name, _, value) in reserved {
+        input[name] = json!(value);
+    }
     let run = flow
-        .admit(
-            &caller,
-            "accept",
-            "delivery",
-            json!({"finding":"blocked",reserved:value}),
-            None,
-        )
+        .admit(&caller, "accept", "delivery", input, None)
         .await
         .unwrap()
         .run;
@@ -137,13 +166,8 @@ async fn a_first_refusal_was_not_sent_and_cancelling_asks_nobody() {
     assert_eq!(disposition(&flow, run).await, "suppressed");
 }
 
-#[tokio::test]
-async fn the_deadline_of_the_process_ends_a_run_that_waits_after_a_refusal() {
-    let owner = Scripted::new([Some(Observation::Refused)]);
-    let (flow, caller, run, _dir) = started(owner.clone(), false).await;
-    let mut at = 1;
-    stopped(&flow, &caller, run, &mut at, "not-sent").await;
-    // Move the deadline of this disposable run into the past.
+/// Move the deadline of this disposable run into the past.
+async fn past_deadline(flow: &Flow, run: Uuid) {
     let db = flow.db.protected_session().await.unwrap();
     let stored: Value = db
         .query_one("SELECT state FROM flow_execution WHERE run_id=$1", &[&run])
@@ -160,6 +184,15 @@ async fn the_deadline_of_the_process_ends_a_run_that_waits_after_a_refusal() {
     )
     .await
     .unwrap();
+}
+
+#[tokio::test]
+async fn the_deadline_of_the_process_ends_a_run_that_waits_after_a_refusal() {
+    let owner = Scripted::new([Some(Observation::Refused)]);
+    let (flow, caller, run, _dir) = started(owner.clone(), false).await;
+    let mut at = 1;
+    stopped(&flow, &caller, run, &mut at, "not-sent").await;
+    past_deadline(&flow, run).await;
     ended(&flow, &caller, run, &mut at).await;
     assert_eq!(owner.modes(), [Mode::Dispatch]);
     assert_eq!(disposition(&flow, run).await, "suppressed");
@@ -283,29 +316,32 @@ async fn called(flow: &Flow, run: Uuid, at: &mut i64, owner: &Scripted, calls: u
     }
 }
 
-/// The report arrives when the person can no longer open the document.
-fn access_ended() -> Option<Observation> {
-    Some(Observation::DeliveredAccessInactive {
+/// The report of a delivery, and what became of the access that it announced.
+fn delivered(access: &str) -> Option<Observation> {
+    Some(Observation::Confirmed {
+        output: json!({"status":"delivered","message":"fixture:message-1"}),
         evidence: json!({"trace":{"step":"send"},"receipt":{"status":"delivered",
-            "receipt":"private-receipt"},"grant":"fixture:grant-1"}),
+            "receipt":"private-receipt"},"announcedAccess":{"state":access,"grant":"fixture:grant-1"}}),
+        completed_at: None,
     })
 }
 
-/// What an operator sees of the run.
-async fn inspected(flow: &Flow, caller: &Principal, run: Uuid) -> Status {
+/// What an operator sees of the announced access. The caller does not see it.
+async fn announced(flow: &Flow, caller: &Principal, run: Uuid) -> Value {
+    let own = json!(flow.status(caller, run).await.unwrap());
+    assert!(!own.to_string().contains("announcedAccess"));
     let mut viewer = caller.clone();
     viewer.permissions = vec![Permission::ReadAll];
-    flow.status(&viewer, run).await.unwrap()
+    let status = json!(flow.status(&viewer, run).await.unwrap());
+    let details = status["occurrences"]["details"].as_object().unwrap();
+    assert_eq!(details.len(), 1);
+    details.values().next().unwrap()["announcedAccess"].clone()
 }
 
-/// The cancelled run keeps the delivery as its proof, until its content is
-/// erased like that of any other run.
-async fn proven_then_erased(flow: &Flow, caller: &Principal, run: Uuid) {
-    assert_eq!(disposition(flow, run).await, "closed");
-    let status = inspected(flow, caller, run).await;
-    assert_eq!(status.state, "cancelled");
-    assert_eq!(status.reason.as_deref(), Some("delivered-access-inactive"));
-    assert_eq!(status.outcome.as_deref(), Some("cancelled"));
+/// The run keeps the delivery as its proof, until its content is erased like
+/// that of any other run.
+async fn proven_then_erased(flow: &Flow, run: Uuid) {
+    assert_eq!(disposition(flow, run).await, "committed");
     let db = flow.db.protected_session().await.unwrap();
     let evidence = || async {
         db.query_one("SELECT evidence FROM flow_effects WHERE run_id=$1", &[&run])
@@ -314,8 +350,8 @@ async fn proven_then_erased(flow: &Flow, caller: &Principal, run: Uuid) {
             .get::<_, Value>(0)
     };
     let kept = evidence().await;
-    assert_eq!(kept["condition"], "delivered-access-inactive");
-    assert_eq!(kept["receipt"]["receipt"]["receipt"], "private-receipt");
+    assert_eq!(kept["announcedAccess"]["grant"], "fixture:grant-1");
+    assert_eq!(kept["receipt"]["receipt"], "private-receipt");
     // Move the end of this disposable run past its retention.
     db.execute(
         "UPDATE flow_runs SET admitted_at=clock_timestamp()-interval '3 hours',
@@ -343,48 +379,73 @@ async fn proven_then_erased(flow: &Flow, caller: &Principal, run: Uuid) {
     assert!(evidence().await["digest"].is_string());
 }
 
-#[tokio::test]
-async fn a_message_that_arrived_after_its_access_ended_waits_for_a_cancel() {
-    let owner = Scripted::new([access_ended()]);
-    let (flow, caller, run, _dir) = started(owner.clone(), false).await;
+/// The person got the message. Whether they still can open the document is a
+/// fact for the record, and holds nothing.
+async fn arrived(access: &str) {
+    let owner = Scripted::new([delivered(access)]);
+    let (flow, caller, run, _dir) = sending(owner.clone(), Sends::Notice, 3).await;
     let mut at = 1;
-    assert!(!matches!(work(&flow, run, &mut at).await, Turn::Done(_)));
-    let status = inspected(&flow, &caller, run).await;
-    assert_eq!(status.state, "blocked");
-    assert_eq!(status.reason.as_deref(), Some("delivered-access-inactive"));
-    assert_eq!(
-        status.next_action.as_deref(),
-        Some("operator-review-access")
-    );
-    assert!(flow.db.inspect().await.unwrap().blocked.is_empty());
-    // There is nothing left to ask or to send.
-    let again = Command {
-        action: Action::Reconcile,
-        command_id: Uuid::new_v4(),
-        expected_revision: status.revision,
-        reason_code: "requested".into(),
-        report: None,
-    };
-    assert!(matches!(
-        flow.command(&caller, run, &again).await,
-        Err(Error::Conflict)
-    ));
-    command(&flow, &caller, run, Action::Cancel).await;
     ended(&flow, &caller, run, &mut at).await;
     assert_eq!(owner.modes(), [Mode::Dispatch]);
-    proven_then_erased(&flow, &caller, run).await;
+    assert_eq!(outcome(&flow, &caller, run).await, "completed");
+    assert_eq!(announced(&flow, &caller, run).await, access);
+    proven_then_erased(&flow, run).await;
 }
 
 #[tokio::test]
+async fn a_message_that_arrived_after_its_access_ended_goes_on_to_the_end() {
+    arrived("ended").await;
+}
+
+#[tokio::test]
+async fn a_message_whose_access_nobody_could_check_goes_on_to_the_end() {
+    arrived("not-confirmed").await;
+}
+
+#[tokio::test]
+async fn a_message_whose_access_ended_before_it_left_has_its_own_outcome() {
+    let owner = Scripted::new([Some(Observation::Confirmed {
+        output: json!({"status":"access-ended"}),
+        evidence: json!({"trace":{"step":"send"},"receipt":{"prevented":true},
+            "announcedAccess":{"state":"ended","grant":"fixture:grant-1"}}),
+        completed_at: None,
+    })]);
+    let (flow, caller, run, _dir) = sending(owner.clone(), Sends::Notice, 3).await;
+    let mut at = 1;
+    ended(&flow, &caller, run, &mut at).await;
+    assert_eq!(owner.modes(), [Mode::Dispatch]);
+    assert_eq!(outcome(&flow, &caller, run).await, "completed");
+    assert_eq!(announced(&flow, &caller, run).await, "ended");
+}
+
+/// The message had an unclear answer. After the cancel, its owner says that it
+/// was delivered.
+#[tokio::test]
 async fn a_cancel_that_learns_of_a_delivery_after_the_access_ended_ends_the_run() {
-    let owner = Scripted::new([Some(Observation::Unknown), access_ended()]);
-    let (flow, caller, run, _dir) = started(owner.clone(), false).await;
+    let owner = Scripted::new([Some(Observation::Unknown), delivered("ended")]);
+    let (flow, caller, run, _dir) = sending(owner.clone(), Sends::Notice, 3).await;
     let mut at = 1;
     called(&flow, run, &mut at, &owner, 1).await;
     command(&flow, &caller, run, Action::Cancel).await;
     ended(&flow, &caller, run, &mut at).await;
     assert_eq!(owner.modes(), [Mode::Dispatch, Mode::Close]);
-    proven_then_erased(&flow, &caller, run).await;
+    assert_eq!(outcome(&flow, &caller, run).await, "cancelled");
+    assert_eq!(announced(&flow, &caller, run).await, "ended");
+    proven_then_erased(&flow, run).await;
+}
+
+/// The same when nobody cancels and the time of the process is over.
+#[tokio::test]
+async fn a_deadline_that_learns_of_a_delivery_after_the_access_ended_ends_the_run() {
+    let owner = Scripted::new([Some(Observation::Unknown), delivered("ended")]);
+    let (flow, caller, run, _dir) = sending(owner.clone(), Sends::Notice, 3).await;
+    let mut at = 1;
+    called(&flow, run, &mut at, &owner, 1).await;
+    past_deadline(&flow, run).await;
+    ended(&flow, &caller, run, &mut at).await;
+    assert_eq!(owner.modes(), [Mode::Dispatch, Mode::Close]);
+    assert_eq!(announced(&flow, &caller, run).await, "ended");
+    proven_then_erased(&flow, run).await;
 }
 
 async fn outcome(flow: &Flow, caller: &Principal, run: Uuid) -> String {

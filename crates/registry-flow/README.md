@@ -157,9 +157,15 @@ disappear. If visibility changes, start again with an empty page object.
 
 ### Delivery after document access ended
 
-A verified delivery can arrive after the document grant has expired or been revoked. With `read-all`, the CLI and HTTP status show `delivered-access-inactive` and `operator-review-access`. The message reached its destination. The receipt gives no evidence that anyone opened the document. The run stays blocked until it is cancelled or, in format v1alpha2, its deadline ends it. Check the original grant with the document owner and arrange any remedy through a separate authorised decision. Reconciliation cannot restore access or resend the notice. An authorised cancellation preserves the delivery fact. A receipt found after cancellation leaves the cancellation in place.
+A verified delivery can arrive after the document grant has expired or been revoked. With `read-all`, the CLI and HTTP status show `delivered-access-inactive` and `operator-review-access`. The message reached its destination. The receipt gives no evidence that anyone opened the document. A run of format v1alpha1 stays blocked until it is cancelled. Check the original grant with the document owner and arrange any remedy through a separate authorised decision. Reconciliation cannot restore access or resend the notice. An authorised cancellation preserves the delivery fact. A receipt found after cancellation leaves the cancellation in place.
 
 The adapter returns `Observation::DeliveredAccessInactive` only after checking terminal delivery for the original notification and inactive access for its exact grant. Keep the non-empty receipt in protected evidence. A failed access check alone still reports a denial.
+
+A run of format v1alpha2 goes on instead. The delivery is proven, the access is a later fact of another service, and a hold would give nobody the document. A later step that needs the access says so itself.
+
+- The step is `delivered`. Its evidence has `announcedAccess` with the state `ended` or `not-confirmed`, the grant, and the end of the access and the time of sending where the owners gave them. These times come from two clocks, so nothing compares them. With `read-all`, the status of the step shows the state.
+- `not-confirmed` stands for a Document Store that did not say whether the access was active.
+- If the access ended before the message left, Flow closes the key of the message at Notifications, or cancels the message that still waits there. The step then has the outcome `access-ended` and names no message. The flow draws what follows, for example a step that gives access again and a second message.
 
 ## Prepare a production database
 
@@ -281,8 +287,13 @@ somebody may be waiting for it, so decide soon.
 |---|---|---|
 | `not-sent` | The owner refused the first request. Nothing was sent. | Correct the cause, for example a withdrawn template, and reconcile. Or cancel, which asks nobody. |
 | `recipient-issuer-unknown` | Document Store accepts no sign-in from the issuer of this person. Nobody got the access. The document is already stored. | Add the issuer to the runtime configuration of Document Store, and reconcile. Or cancel, and remove the document there. |
-| `delivered-access-inactive` | The notice arrived after the access had ended. | [Check the grant](#delivery-after-document-access-ended), then cancel. |
+| `delivered-access-inactive` | The notice arrived after the access had ended. Format v1alpha1 only. | [Check the grant](#delivery-after-document-access-ended), then cancel. |
 | `unknown`, `recovery-expired`, `attempt-budget` | It is not known whether the message left. | Reconcile. Flow asks the owner with the first key. To give the message up, cancel and reconcile: Flow closes the key, or learns that the message was taken. |
+
+An owner may close only so many keys in a minute, Document Store 100 for each
+caller. After a long outage many cancelled runs can ask at once. Order each
+reconcile once. Flow waits as long as the owner asks and goes on by itself, also
+after the recovery time.
 
 Only exported audit intents are eligible for expiry. Configure the audit destination and backup system to retain their files for the approved periods. They are outside the database sweep.
 

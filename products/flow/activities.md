@@ -344,10 +344,19 @@ message reference. Reporting routes distinguish `delivered`, `failed`,
 `delivery-expired` and `cancelled`. An unknown submission is unresolved.
 Look up the original message before taking any further action. A missing
 report is never a successful delivery or an office deadline. When proof
-of delivery arrives after access has ended, retain the delivery fact and
-block normal success. The [issuance example](integration/issuance.md)
+of delivery arrives after access has ended, format v1alpha1 retains the
+delivery fact and blocks normal success. The [issuance example](integration/issuance.md)
 checks two documents with distinct custody policies and readers, and
 sends only the applicant's notice.
+
+In format v1alpha2 a document notice that was delivered is `delivered`, and the
+flow goes on. The status shows the operator that the access had ended, or that
+nobody could tell. A notice in this format has a fifth outcome,
+`access-ended`: the access had ended before the message left, so nobody got a
+link that no longer opens. This outcome has no `message`. Draw a path for it,
+for example one that gives access again and sends another message, or one that
+goes to an office. Choose an `expiryHours` that is longer than a message may wait
+to be sent, which can be a day.
 
 ## Prepare data, iterate and apply a rule
 
