@@ -732,8 +732,7 @@ impl Owner for Delivery {
         mode: Mode,
         accepted: Option<&Acceptance>,
     ) -> Observation {
-        self.attempt(r, mode, accepted)
-            .await
-            .unwrap_or_else(crate::failed_attempt)
+        let answer = self.attempt(r, mode, accepted).await;
+        crate::known_to_format(self.v2, answer.unwrap_or_else(crate::failed_attempt))
     }
 }

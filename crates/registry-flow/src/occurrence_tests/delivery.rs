@@ -138,6 +138,34 @@ async fn a_first_refusal_was_not_sent_and_cancelling_asks_nobody() {
 }
 
 #[tokio::test]
+async fn the_deadline_of_the_process_ends_a_run_that_waits_after_a_refusal() {
+    let owner = Scripted::new([Some(Observation::Refused)]);
+    let (flow, caller, run, _dir) = started(owner.clone(), false).await;
+    let mut at = 1;
+    stopped(&flow, &caller, run, &mut at, "not-sent").await;
+    // Move the deadline of this disposable run into the past.
+    let db = flow.db.protected_session().await.unwrap();
+    let stored: Value = db
+        .query_one("SELECT state FROM flow_execution WHERE run_id=$1", &[&run])
+        .await
+        .unwrap()
+        .get(0);
+    let mut state: registry_flow_core::Execution = serde_json::from_value(stored).unwrap();
+    state.deadline = state.logical_time;
+    let deadline = chrono::DateTime::from_timestamp_millis(state.deadline).unwrap();
+    let stored = json!(state);
+    db.execute(
+        "UPDATE flow_execution SET state=$2,state_digest=$3,deadline=$4 WHERE run_id=$1",
+        &[&run, &stored, &digest(&stored).unwrap(), &deadline],
+    )
+    .await
+    .unwrap();
+    ended(&flow, &caller, run, &mut at).await;
+    assert_eq!(owner.modes(), [Mode::Dispatch]);
+    assert_eq!(disposition(&flow, run).await, "suppressed");
+}
+
+#[tokio::test]
 async fn a_refused_first_try_can_be_sent_after_its_cause_was_corrected() {
     let owner = Scripted::new([
         Some(Observation::Refused),
@@ -219,6 +247,99 @@ async fn cancelling_after_a_busy_receiver_closes_the_key() {
     assert_eq!(disposition(&flow, run).await, "prevented");
 }
 
+/// One step at a time, until the owner has seen this many calls.
+async fn called(flow: &Flow, run: Uuid, at: &mut i64, owner: &Scripted, calls: usize) {
+    while owner.modes().len() < calls {
+        assert!(*at < 10);
+        step(flow, run, *at, false).await;
+        *at += 1;
+    }
+}
+
+async fn outcome(flow: &Flow, caller: &Principal, run: Uuid) -> String {
+    flow.status(caller, run).await.unwrap().state
+}
+
+/// The receiver is back after the stop. The scripted owner fails the test at
+/// any call beyond these.
+async fn stopped_after(first: Observation, calls: &[Mode], end: &str) {
+    let owner = Scripted::new([Some(first), prevented()]);
+    let (flow, caller, run, _dir) = started(owner.clone(), false).await;
+    let mut at = 1;
+    called(&flow, run, &mut at, &owner, 1).await;
+    command(&flow, &caller, run, Action::Cancel).await;
+    command(&flow, &caller, run, Action::Reconcile).await;
+    ended(&flow, &caller, run, &mut at).await;
+    assert_eq!(owner.modes(), calls);
+    assert_eq!(disposition(&flow, run).await, end);
+    assert_eq!(outcome(&flow, &caller, run).await, "cancelled");
+}
+
+#[tokio::test]
+async fn a_stopped_message_that_never_left_is_never_sent() {
+    stopped_after(
+        Observation::NotDispatched,
+        &[Mode::Dispatch],
+        "suppressed",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn a_stopped_message_to_a_busy_receiver_is_never_sent_again() {
+    let busy = Observation::Busy {
+        retry_after_seconds: None,
+    };
+    stopped_after(busy, &[Mode::Dispatch, Mode::Close], "prevented").await;
+}
+
+#[tokio::test]
+async fn a_stop_records_a_message_that_was_accepted_before_it() {
+    let owner = Scripted::new([
+        Some(Observation::Unknown),
+        Some(Observation::Confirmed {
+            output: json!({"status":"accepted","message":"fixture:message-1"}),
+            evidence: json!({"kept":true}),
+            completed_at: None,
+        }),
+    ]);
+    let (flow, caller, run, _dir) = started(owner.clone(), false).await;
+    let mut at = 1;
+    called(&flow, run, &mut at, &owner, 1).await;
+    command(&flow, &caller, run, Action::Cancel).await;
+    ended(&flow, &caller, run, &mut at).await;
+    assert_eq!(owner.modes(), [Mode::Dispatch, Mode::Close]);
+    assert_eq!(disposition(&flow, run).await, "committed");
+    assert_eq!(outcome(&flow, &caller, run).await, "cancelled");
+}
+
+#[tokio::test]
+async fn a_message_that_nobody_took_can_be_stopped_after_its_recovery_time() {
+    let owner = Scripted::new([
+        Some(Observation::Busy {
+            retry_after_seconds: Some(20),
+        }),
+        prevented(),
+    ]);
+    let (flow, caller, run, _dir) = started(owner.clone(), false).await;
+    let mut at = 1;
+    called(&flow, run, &mut at, &owner, 1).await;
+    let db = flow.db.protected_session().await.unwrap();
+    db.execute(
+        "UPDATE flow_effects SET recovery_until=clock_timestamp(),next_check=clock_timestamp()
+        WHERE run_id=$1",
+        &[&run],
+    )
+    .await
+    .unwrap();
+    stopped(&flow, &caller, run, &mut at, "recovery-expired").await;
+    command(&flow, &caller, run, Action::Cancel).await;
+    command(&flow, &caller, run, Action::Reconcile).await;
+    ended(&flow, &caller, run, &mut at).await;
+    assert_eq!(owner.modes(), [Mode::Dispatch, Mode::Close]);
+    assert_eq!(disposition(&flow, run).await, "prevented");
+}
+
 #[tokio::test]
 async fn a_later_refusal_leaves_the_first_try_open_and_cancelling_closes_the_key() {
     let owner = Scripted::new([
@@ -231,6 +352,8 @@ async fn a_later_refusal_leaves_the_first_try_open_and_cancelling_closes_the_key
     let mut at = 1;
     stopped(&flow, &caller, run, &mut at, "unknown").await;
     command(&flow, &caller, run, Action::Cancel).await;
+    // Held work asks its owner only when an operator orders the check.
+    command(&flow, &caller, run, Action::Reconcile).await;
     ended(&flow, &caller, run, &mut at).await;
     assert_eq!(
         owner.modes(),
@@ -265,6 +388,8 @@ async fn a_try_that_a_dead_worker_handed_over_stays_the_first_one() {
     at += 1;
     stopped(&flow, &caller, run, &mut at, "unknown").await;
     command(&flow, &caller, run, Action::Cancel).await;
+    // Held work asks its owner only when an operator orders the check.
+    command(&flow, &caller, run, Action::Reconcile).await;
     ended(&flow, &caller, run, &mut at).await;
     assert_eq!(owner.modes().last(), Some(&Mode::Close));
 }
