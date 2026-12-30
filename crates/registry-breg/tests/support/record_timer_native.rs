@@ -4109,24 +4109,12 @@ impl NativeTimerHarness {
             .map_err(|_| "native timer secret directory could not be created".to_owned())?;
         set_private_directory_permissions(&replica_root);
         set_private_directory_permissions(&secrets);
-        let suffix = self
-            .database()
-            .runtime_role
-            .as_str()
-            .strip_prefix("breg_runtime_")
-            .ok_or_else(|| "native timer runtime role has an unexpected shape".to_owned())?;
-        let database_name = format!("breg_test_{suffix}");
-        let password = format!("rs{suffix}password");
         let runtime_url = role_database_url(
-            self.database().runtime_role.as_str(),
-            &password,
-            &database_name,
+            &self.database().runtime_raw_config(),
             &format!("breg-timer-{launch_id}"),
         )?;
         let migration_url = role_database_url(
-            self.database().migration_role.as_str(),
-            &password,
-            &database_name,
+            &self.database().migration_raw_config(),
             &format!("breg-timer-migration-{launch_id}"),
         )?;
         write_private(&secrets.join("database-url"), runtime_url.as_bytes())?;
@@ -4240,21 +4228,16 @@ operationalTimeouts:
     }
 
     /// Values no process log may contain: the synthetic bearer token, the
-    /// record-value canaries, and the synthetic database password.
+    /// record-value canaries, and both synthetic database passwords.
     fn forbidden_log_values(&self) -> Result<Vec<String>, String> {
-        let suffix = self
-            .database()
-            .runtime_role
-            .as_str()
-            .strip_prefix("breg_runtime_")
-            .ok_or_else(|| "native timer runtime role has an unexpected shape".to_owned())?;
         Ok(vec![
             self.token.clone(),
             "native future activation canary".to_owned(),
             "unrelated edit after native timer completion".to_owned(),
             "unrelated write completed during timer contention".to_owned(),
             "timer-first stale writer canary".to_owned(),
-            format!("rs{suffix}password"),
+            role_password(&self.database().runtime_raw_config())?.to_owned(),
+            role_password(&self.database().migration_raw_config())?.to_owned(),
         ])
     }
 
@@ -5040,12 +5023,24 @@ fn signed_token() -> String {
     )
 }
 
+fn role_password(config: &tokio_postgres::Config) -> Result<&str, String> {
+    config
+        .get_password()
+        .and_then(|value| std::str::from_utf8(value).ok())
+        .ok_or_else(|| "native timer fixture credential is unavailable".to_owned())
+}
+
 fn role_database_url(
-    role: &str,
-    password: &str,
-    database: &str,
+    config: &tokio_postgres::Config,
     application_name: &str,
 ) -> Result<String, String> {
+    let role = config
+        .get_user()
+        .ok_or_else(|| "native timer role is unnamed".to_owned())?;
+    let database = config
+        .get_dbname()
+        .ok_or_else(|| "native timer database is unnamed".to_owned())?;
+    let password = role_password(config)?;
     let mut url = Url::parse(
         &std::env::var("BREG_TEST_DATABASE_URL")
             .map_err(|_| "BREG_TEST_DATABASE_URL is required for native timer tests".to_owned())?,

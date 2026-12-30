@@ -10,6 +10,7 @@ use registry_platform_audit::AuditProfile;
 use serde_json::Value;
 use tokio::task::JoinHandle;
 use tokio_postgres::{Client, Config, NoTls};
+use zeroize::Zeroizing;
 
 /// Long enough that a busy machine never fails a request here. A test about a
 /// connection the pool cannot give states its own bound.
@@ -29,8 +30,10 @@ pub struct TestDatabase {
     pub intruder_role: SqlIdentifier,
     database: SqlIdentifier,
     migration_raw: Config,
+    runtime_raw: Config,
     audit: AuditCapture,
     activation_audit: AuditCapture,
+    activation_profile: AuditProfile,
 }
 
 impl TestDatabase {
@@ -86,21 +89,33 @@ impl TestDatabase {
             .expect("generated runtime role identifier is valid");
         let intruder_role = SqlIdentifier::parse(&format!("breg_intruder_{suffix}"))
             .expect("generated intruder role identifier is valid");
-        let password = format!("rs{suffix}password");
+        let fresh_secret = || {
+            registry_platform_crypto::random_base64url(32)
+                .expect("generate independent fixture material")
+        };
+        let migration_password = Zeroizing::new(fresh_secret());
+        let runtime_password = Zeroizing::new(fresh_secret());
+        let activation_profile =
+            AuditProfile::production_from_secret_bytes(Zeroizing::new(fresh_secret().into_bytes()))
+                .expect("the fixture activation audit profile is keyed");
 
         let (root, root_task) = connect(admin_root.clone()).await;
-        root.batch_execute(&format!(
-            "CREATE ROLE \"{}\" LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS PASSWORD '{}';\n\
-             CREATE ROLE \"{}\" LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS PASSWORD '{}';\n\
+        let create_roles = Zeroizing::new(format!(
+            "{};\n{};\n\
              CREATE ROLE \"{}\" NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS;",
-            migration_role.as_str(),
-            password,
-            runtime_role.as_str(),
-            password,
+            migration_role
+                .login_sql_for_test(migration_password.as_bytes())
+                .as_str(),
+            runtime_role
+                .login_sql_for_test(runtime_password.as_bytes())
+                .as_str(),
             intruder_role.as_str(),
-        ))
-        .await
-        .expect("test administrator can create isolated roles");
+        ));
+        assert!(
+            root.batch_execute(&create_roles).await.is_ok(),
+            "test administrator can create isolated roles"
+        );
+        drop(create_roles);
         root.batch_execute(&format!(
             "CREATE DATABASE \"{}\"{database_options};",
             database.as_str()
@@ -131,13 +146,14 @@ impl TestDatabase {
 
         let bounds = PoolBounds::new(pool_size, checkout_wait, POOL_TIMEOUT, POOL_TIMEOUT)
             .expect("test pool bounds are valid");
-        let migration_raw = role_config(&admin_root, &database, &migration_role, &password);
+        let migration_raw =
+            role_config(&admin_root, &database, &migration_role, &migration_password);
         let migration_config = ConnectionConfig::from_test_config(migration_raw.clone(), bounds)
             .expect("migration test configuration is valid");
-        let runtime_raw = role_config(&admin_root, &database, &runtime_role, &password);
+        let runtime_raw = role_config(&admin_root, &database, &runtime_role, &runtime_password);
         let runtime_config = ConnectionConfig::from_test_config(runtime_raw.clone(), bounds)
             .expect("runtime test configuration is valid");
-        let tls_runtime_config = ConnectionConfig::require_tls_config(runtime_raw, bounds)
+        let tls_runtime_config = ConnectionConfig::require_tls_config(runtime_raw.clone(), bounds)
             .expect("TLS runtime test configuration is valid");
         Self {
             admin_root,
@@ -151,16 +167,16 @@ impl TestDatabase {
             intruder_role,
             database,
             migration_raw,
+            runtime_raw,
             audit: AuditCapture::default(),
             activation_audit: AuditCapture::default(),
+            activation_profile,
         }
     }
 
     #[allow(dead_code)] // The operator startup target opens its connection from the runtime file.
     pub fn runtime_raw_config(&self) -> Config {
-        let mut runtime = self.migration_raw.clone();
-        runtime.user(self.runtime_role.as_str());
-        runtime
+        self.runtime_raw.clone()
     }
 
     /// An audit handle whose entries land in this database's capture. Every
@@ -176,10 +192,7 @@ impl TestDatabase {
     /// reads a service's journal reads no activation entry.
     #[allow(dead_code)] // Not every integration target applies a package.
     pub fn activation_audit(&self) -> RegistryAudit {
-        self.activation_audit.audit(
-            AuditProfile::production_from_secret_bytes(vec![7; 32].into())
-                .expect("the activation audit key is valid"),
-        )
+        self.activation_audit.audit(self.activation_profile.clone())
     }
 
     /// The capture behind [`Self::activation_audit`], for failure injection.
@@ -297,9 +310,13 @@ impl TestDatabase {
             .collect()
     }
 
+    pub fn migration_raw_config(&self) -> Config {
+        self.migration_raw.clone()
+    }
+
     #[allow(dead_code)] // Not every integration target needs a migration-role session.
     pub async fn connect_migration(&self) -> (Client, JoinHandle<()>) {
-        connect(self.migration_raw.clone()).await
+        connect(self.migration_raw_config()).await
     }
 
     #[allow(dead_code)]

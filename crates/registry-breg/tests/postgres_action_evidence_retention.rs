@@ -1604,7 +1604,10 @@ async fn preview_enforces_identity_role_catalog_and_readiness_protections() {
     original.cleanup().await;
 }
 
-fn role_database_url(role: &str, password: &str, database: &str) -> String {
+fn role_database_url(config: tokio_postgres::Config, database: &str) -> String {
+    let role = config.get_user().expect("test role is named");
+    let password = std::str::from_utf8(config.get_password().expect("role has password"))
+        .expect("role password is UTF-8");
     let base = std::env::var("BREG_TEST_DATABASE_URL").expect("BREG_TEST_DATABASE_URL is set");
     let mut url = url::Url::parse(&base).expect("BREG_TEST_DATABASE_URL parses");
     url.set_username(role).expect("role username sets");
@@ -1724,12 +1727,6 @@ async fn preview_from_runtime_config_enforces_package_pin_and_never_creates_comp
         .await
         .unwrap();
 
-    let suffix = database
-        .migration_role
-        .as_str()
-        .strip_prefix("breg_migration_")
-        .expect("test migration role carries harness suffix");
-    let password = format!("rs{suffix}password");
     let database_name: String = database
         .admin
         .query_one("SELECT current_database()", &[])
@@ -1746,11 +1743,11 @@ async fn preview_from_runtime_config_enforces_package_pin_and_never_creates_comp
     }
     write_private_file(
         &secrets_dir.join("database-url"),
-        role_database_url(database.runtime_role.as_str(), &password, &database_name).as_bytes(),
+        role_database_url(database.runtime_raw_config(), &database_name).as_bytes(),
     );
     write_private_file(
         &secrets_dir.join("migration-database-url"),
-        role_database_url(database.migration_role.as_str(), &password, &database_name).as_bytes(),
+        role_database_url(database.migration_raw_config(), &database_name).as_bytes(),
     );
     write_private_file(&secrets_dir.join("audit-key"), &[0x5e; 32]);
     write_private_file(&secrets_dir.join("cursor-key"), &[0x43; 32]);

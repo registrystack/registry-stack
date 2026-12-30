@@ -47,6 +47,20 @@ impl SqlIdentifier {
     pub(crate) fn quoted(&self) -> QuotedIdentifier<'_> {
         QuotedIdentifier(self)
     }
+
+    /// Build a disposable test login with the same restrictions as the BReg
+    /// fixture. Only the SCRAM verifier belongs in the administrator's SQL.
+    #[cfg(feature = "postgres-test")]
+    #[doc(hidden)]
+    pub fn login_sql_for_test(&self, password: &[u8]) -> zeroize::Zeroizing<String> {
+        let verifier =
+            zeroize::Zeroizing::new(postgres_protocol::password::scram_sha_256(password));
+        zeroize::Zeroizing::new(format!(
+            "CREATE ROLE {} LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS PASSWORD '{}'",
+            self.quoted(),
+            verifier.as_str(),
+        ))
+    }
 }
 
 pub(crate) struct QuotedIdentifier<'a>(&'a SqlIdentifier);

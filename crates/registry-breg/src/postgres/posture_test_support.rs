@@ -51,3 +51,61 @@ pub(crate) async fn record_posture(database: &TestDatabase, posture: Option<&str
         .await
         .unwrap();
 }
+
+#[test]
+fn fixture_login_uses_a_scram_verifier_and_keeps_role_restrictions() {
+    let role = super::SqlIdentifier::parse("fixture_login").unwrap();
+    let secret = zeroize::Zeroizing::new(registry_platform_crypto::random_base64url(32).unwrap());
+    let sql = role.login_sql_for_test(secret.as_bytes());
+    assert!(!sql.contains(secret.as_str()));
+    assert!(sql.starts_with(
+        "CREATE ROLE \"fixture_login\" LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS PASSWORD 'SCRAM-SHA-256$"
+    ));
+}
+
+#[tokio::test]
+async fn fixture_logins_are_independent_and_keep_their_assigned_roles() {
+    let db = TestDatabase::create(1).await;
+    let runtime = db.runtime_raw_config();
+    let migration = db.migration_raw_config();
+    assert!(runtime.get_user() == Some(db.runtime_role.as_str()));
+    assert!(migration.get_user() == Some(db.migration_role.as_str()));
+    assert!(runtime.get_dbname() == migration.get_dbname());
+    let independent = runtime
+        .get_password()
+        .is_some_and(|value| !value.is_empty())
+        && migration
+            .get_password()
+            .is_some_and(|value| !value.is_empty())
+        && runtime.get_password() != migration.get_password();
+    for config in [&runtime, &migration] {
+        let (client, connection) = config.connect(tokio_postgres::NoTls).await.unwrap();
+        let task = tokio::spawn(connection);
+        let row = client
+            .query_one("SELECT current_user::text, current_database()", &[])
+            .await
+            .unwrap();
+        assert!(row.get::<_, &str>(0) == config.get_user().unwrap());
+        assert!(row.get::<_, &str>(1) == config.get_dbname().unwrap());
+        drop(client);
+        task.abort();
+    }
+    db.cleanup().await;
+    assert!(independent);
+}
+
+#[tokio::test]
+async fn activation_audit_is_stable_within_one_fixture_only() {
+    let mut references = Vec::new();
+    for _ in 0..2 {
+        let db = TestDatabase::create(1).await;
+        let first = db.activation_audit();
+        let reopened = db.activation_audit();
+        db.cleanup().await;
+        assert!(crate::audit::profile_is_keyed(first.profile()));
+        let reference = first.profile().key_hasher().hash("fixture");
+        assert!(reference == reopened.profile().key_hasher().hash("fixture"));
+        references.push(reference);
+    }
+    assert!(references[0] != references[1]);
+}
