@@ -84,7 +84,9 @@ Give each result its own path:
   record, and an office can receive it.
 - `none`: no record that this service may read matches. The register can
   hold one that it hides from this service. It does not say so, and neither
-  does Flow. Do not tell a person that no such record exists.
+  does Flow. Do not tell a person that no such record exists. If the process
+  then files a record, only a unique rule in the register itself keeps a
+  second one out.
 - `several`: more than one record matches. The run keeps nothing of them.
   Ask for another value or send the case to an office.
 
@@ -106,8 +108,8 @@ step stops, and the run says why.
 
 The answer holds for one moment. A repeat of the step after a stop returns
 the kept answer. While the register is away, the step asks again within its
-limits, as every read does. An action that changes the found record is
-refused when the record has changed since the search.
+limits, as every read does. A later action changes the found record only if
+nobody changed it since the search.
 
 The operator selects `lookup` in the installation and names the record type,
 the route, the dataset, the compared fields, the outputs for the ID and the
@@ -117,6 +119,10 @@ the returned fields as readable fields, and pages of at least two records.
 If a later step changes the found record, the profile also needs `get`,
 because the action reads the record again by its ID. `flow export` notes
 this need. The host names the grants when the register refuses them.
+
+The value travels to the register in the address of the request, under
+`$filter`. A proxy between Flow and the register can write addresses to its
+access log. Turn that off, or treat the log as personal data.
 
 ### Wait for a reviewed change
 
@@ -230,8 +236,8 @@ updates both balances in one BReg action. A stale second condition prevents
 both changes. Do not rely on transactionality across separate actions.
 
 `exclusiveKey` names the input that identifies the case. Flow reserves its
-value for the first run, and no other run can use the same action with that
-value. Leave `exclusiveKey` out when a later run may change the register for
+value for the first step that uses it, and no other step can use the same
+action with that value, in another run or in the same one. Leave `exclusiveKey` out when a later run may change the register for
 the same case again, such as a second report about one well. Each step still
 sends its request under its own key, so a repeat after a lost reply changes the
 register once. The contract keeps `protection: business-key`. An action that
@@ -253,9 +259,11 @@ each code in the process:
   register, such as a stale revision or a failed condition. A value that
   must be unique but is already registered, and a referenced record that
   does not exist, also give `conflict`. So does a business key that another
-  run holds. Flow then sends nothing to the register. The other run can still
-  be waiting, or its change can have been refused. A message on this
-  path that somebody else changed the record can be wrong.
+  step holds, in another run or in the same one. Flow then sends nothing to
+  the register. The other step can still be waiting, its change can have been
+  refused, or its run can be cancelled before it sends. Then nobody made the
+  change. Tell the person to ask the office or to file again, and not that
+  somebody else changed the record.
 
 `flow check` warns for each of the two codes that a register action can report
 and that has no path. Such a run stops and a person has to end it. Keep the
@@ -265,6 +273,10 @@ Flow reads a record again before it sends the change. If somebody else changed
 the record since the run read it, Flow sends nothing and takes the `conflict`
 path. The business key is then free for another filing. Without that path the
 run stops with `condition-refused`.
+
+Two runs can each hold a key that the other one needs next. With a `conflict`
+path both take it. Without one both stop, and a person has to cancel one of
+them. A cancelled run frees only a key whose request was never sent.
 
 A `conflict` path can tell the person who files that such a record exists.
 Say only what that person may know. A refused filing also uses up its

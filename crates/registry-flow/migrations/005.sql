@@ -3,7 +3,8 @@
 -- transport failure. Revalidate it by lookup under the original binding.
 UPDATE flow_effects SET phase='unknown' WHERE phase='retryable';
 
--- Preserve deduplication after payload erasure. No business data is retained.
+-- Preserve deduplication after payload erasure. The row keeps
+-- an unkeyed hash of the business key, so a short key can be guessed from it.
 CREATE TABLE flow_business_identities (
     provider text NOT NULL,
     action text NOT NULL,

@@ -293,7 +293,7 @@ impl Operation {
     }
 
     /// Whether the process has a path for a register action that conflicts
-    /// with what is already there. A business key that another run holds takes
+    /// with what is already there. A business key that another step holds takes
     /// this path too, so the key is not reserved ahead of its own step.
     pub fn routes_conflict(&self) -> bool {
         self.activity == Activity::RunRegistryAction

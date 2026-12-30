@@ -88,6 +88,24 @@ Use the [permit simulation](../../start/flow/) to try both decisions offline.
 
 {/* Evidence: crates/registry-flow-core/src/package.rs Project::files approved_digest, crates/registry-flow-host/src/installation.rs validate_plan, crates/registry-flow-host/src/installation/target.rs ServiceRoles, crates/registry-flow/src/runtime.rs secret_providers, crates/registry-flow/src/service.rs visible_status ReadResult */}
 
+## What a search in the register discloses
+
+A process can look for one record by a value that a person typed.
+The search uses the access profile of its own step, not the rights of that person.
+It returns one of three results:
+
+- `one`: exactly one record matches. The run receives the record's ID, its revision and the fields that the contract selects.
+- `none`: this service may read no record that matches. The register can still hold one that it hides.
+- `several`: more than one record matches. The run receives no ID, no number of matches and no value.
+
+A process with different ends for these results lets a person test values and learn which ones exist.
+Flow sets no limit on such attempts, so limit them where people file, or give `none` and `several` the same answer.
+A found record does not show that the value belongs to the person who typed it.
+Compare another fact, or let an office decide, before the process shows or changes anything.
+The value travels in the address of the request to the register, where a proxy can log it.
+
+{/* Evidence: crates/registry-flow-host/src/register/lookup.rs answer without_record, crates/registry-flow-core/src/owner_review.rs finds_one, products/flow/activities.md Find one record */}
+
 ## If the register refuses the change
 
 A refusal normally stops the run, and an operator looks at it.
@@ -109,8 +127,12 @@ If the process has a path for `conflict`, that later filing takes it and nothing
 If somebody else changed the record after the run read it, Flow sends nothing, takes the same path and frees the key.
 If the key holds only values that the person typed, one refused filing can block somebody else, so add a value that is new for each filing.
 
-A `conflict` can also mean that a unique value is already registered, that a referenced record does not exist, or that another run holds the business key.
+A `conflict` can also mean that a unique value is already registered, that a referenced record does not exist, or that another step holds the business key, in another run or in the same one.
 A process that shows this path can therefore tell the person that such a record exists.
+
+A business key is optional.
+Without `exclusiveKey`, a second filing for the same case can change the register again.
+A repeat of one step after a lost reply still changes it only once.
 
 {/* Evidence: crates/registry-flow-host/src/register/action.rs mapped settle_action_receipt, crates/registry-flow-host/src/register/refusal.rs Refusal::candidate SendError::from_client, crates/registry-flow-host/src/register/refusal_tests.rs an_unclear_settlement_is_never_a_refusal, crates/registry-flow-core/src/model.rs immediate_result_issue, crates/registry-flow/src/occurrence_tests/exclusive.rs a_held_business_key_takes_the_drawn_path_and_sends_nothing a_record_that_changed_before_the_send_takes_the_drawn_path */}
 

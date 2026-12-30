@@ -44,8 +44,9 @@
   returned fields that rest on a value nobody confirmed. Migration 13 adds the
   column that keeps them. Run `registry-flow migrate` before you start this
   version.
-- A second run whose business key another run holds takes the `conflict` path of
-  the process, if the action declares `conflict`. Nothing is sent to the
+- A step whose business key another step holds, in another run or in the same
+  one, takes the `conflict` path of the process, if the action declares
+  `conflict`. Nothing is sent to the
   register. The run stopped for an operator before. Without the path it still
   stops with `duplicate-business-key`.
 - `flow check` warns when a register action can be refused or meet a conflict and

@@ -255,10 +255,14 @@ Keep checking the original message with Notifications.
 A changed label or an added optional field in the register does not stop a flow.
 If a field that a step uses has another type, or its action has another definition, the step stops and the next start of the host names it.
 Export the contract again and have it approved.
+If the register lets Flow's access profile see fewer records than before, a search answers `none` for a record that exists, and the flow may file it again.
+Where a second record must not arise, a unique rule in the register itself must refuse it.
 
 {/* Evidence: crates/registry-flow-host/src/register.rs metadata check_grants, crates/registry-flow-host/src/register/lookup_tests.rs an_edit_that_the_step_does_not_use_changes_nothing a_used_field_with_another_type_stops_the_step_and_is_named, crates/registry-flow-host/src/register/refusal_tests.rs a_changed_action_stops_the_step_and_names_what_changed */}
 
 Before replacing an installation, [check the plan for open runs](https://github.com/registrystack/registry-stack/blob/main/crates/registry-flow/README.md#upgrading-an-installation).
+Give `plan`, `apply` and `serve` the runtime and installation files of every version that an open run began with, not only those of the last version.
+An open run that needs a missing version stops the installation.
 If the new host cannot use the original permissions and connections, pause new submissions and finish that work on the running version.
 
 {/* Evidence: products/flow/README.md Operate a development host and crates/registry-flow/README.md Call the service and Delivery after document access ended */}

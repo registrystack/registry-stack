@@ -125,6 +125,8 @@ Use the status link from the admission receipt to inspect one run. For a
 v2 run, a caller with `read-all` also receives `occurrences`. The
 `byState` counts include every reserved request once, even after retries.
 The `byDisposition` counts cover requests with a recorded disposition.
+`committed` means that the step has its result. A register action that took
+its `conflict` path without sending anything counts there too.
 An empty map means no matching work. A mixed wait reports `owner` at
 run level. A wait solely for human tasks reports `office`.
 
