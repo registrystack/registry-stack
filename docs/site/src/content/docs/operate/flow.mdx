@@ -180,11 +180,11 @@ Pin both image digests from the same release. If you use `caBundleRef`, give eac
    If a reply comes from a clock further ahead, Flow asks again and its log names the clock.
    A clock that runs behind shortens the validity of each reply by the same time, so a reply with a short validity can arrive expired.
 5. To stop trusting an Evidence signing key, add its ID to `revokedKeyIds` in the installation file.
+   Check the ID first, because a run held for a refused answer can only be cancelled.
    Removing the key from the key set only affects new runs, because an earlier run keeps the key set it started with.
    Keep the ID listed as long as runs from an installation with that key are open.
    If you listed a key by mistake, activate an installation without it. New runs trust the key again at once.
    Earlier runs refuse it until every run from the installation that listed it has ended and you no longer pass that installation with `--prior-installation`.
-   A run that Flow already holds because of a refused answer stays held.
 
 If the procedure uses `notify-a-system`, its receiver needs a numeric loopback address.
 In a container, the receiver must share the worker's network namespace.
