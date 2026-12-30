@@ -7,7 +7,7 @@
 //! two owners state about each other. It never repeats an owner's findings.
 
 use crate::service_authoring::{
-    owner_report, review_policies_elsewhere, ReviewToolFailure, ReviewToolOutput,
+    check_reviews, owner_report, review_policies_elsewhere, ReviewToolFailure, ReviewToolOutput,
 };
 use crate::service_compiler::{role_key, shell_word, DevelopmentFlows, Product};
 use crate::service_roles::RoleDocument;
@@ -112,12 +112,22 @@ pub struct ProjectChecks {
     pub profiles_not_stated: BTreeSet<String>,
 }
 
+/// Whether the caller inspected the review connections of the service itself,
+/// as planning does. Their contracts are then not generated a second time.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ReviewInspection {
+    Needed,
+    Done,
+}
+
 /// Run the offline check of every project the service names, then compare the
-/// access profiles of its roles, the contracts of its Flow projects and the
-/// values they send to templates with what the owning projects declare.
+/// access profiles of its roles, its review connections, the contracts of its
+/// Flow projects and the values they send to templates with what the owning
+/// projects declare.
 pub fn check_projects(
     service: &Document,
     products: &[Product],
+    reviews: ReviewInspection,
     run: &(impl Fn(&str, &[&OsStr]) -> ToolResult + Sync),
 ) -> Result<ProjectChecks, Report> {
     let roles = service
@@ -206,7 +216,13 @@ pub fn check_projects(
         .zip(&checks)
         .all(|(product, check)| check.is_ok() || !matches!(product.product, "breg" | "casework"))
     {
-        findings.extend(review_policies_elsewhere(service, products, run)?);
+        let policies = review_policies_elsewhere(service, products, run)?;
+        // The other findings name a project that could not be explained.
+        let explained = policies.iter().all(Diagnostic::is_advisory);
+        findings.extend(policies);
+        if explained && reviews == ReviewInspection::Needed {
+            findings.extend(check_reviews(service, products, run)?);
+        }
     }
     templates::compare(service, products, &checks, &contracts, run, &mut findings)?;
     for (flow, contracts) in contracts {

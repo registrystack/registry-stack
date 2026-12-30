@@ -196,6 +196,7 @@ For Casework, use `products.casework.path` for one project, or `products.casewor
 `rstack service check` and `rstack service plan` read every Casework project. `rstack dev` starts one, and names the projects when it refuses a service that has several.
 
 An office outside the service can decide the reviews of a BReg Action. The checks then give the warning `rstack.service.review-policy-elsewhere`, also when the service has no Casework project. `--deny-warnings` does not fail on it. If the office is part of the service, correct the policy ID or declare the policy in its Casework project.
+When an office of the service does decide them, `rstack service check` and `rstack service plan` compare the version, digest and source that the Action selects, and the review context that the policy pins. After a change of the Action, `rstack.service.review-contract` says that the pins are outdated. Run `caseworkctl provider refresh` to renew them.
 For other products, use a single `products.<kind>.path`.
 For example, the licensing project sets `products.breg.projects.breg.path` to `registry` and `products.casework.path` to `casework`.
 A project ID cannot be the name of another product.

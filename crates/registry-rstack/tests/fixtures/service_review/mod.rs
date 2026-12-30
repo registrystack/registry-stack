@@ -39,6 +39,7 @@ if [[ "$1" == rstack-dev ]]; then
     fi
     exec "$RSTACK_TEST_BREGCTL_HOST" "$@"
 fi
+printf '%s\n' "$3" >>"$0-calls"
 case "$3" in
     check) cat -- "$(dirname -- "$0")/bregctl-check.json" ;;
     explain) cat -- "$5/explanation.json" ;;
