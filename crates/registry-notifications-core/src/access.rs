@@ -143,6 +143,18 @@ pub struct AccessProfile {
         schemars(range(min = 1, max = MAXIMUM_MESSAGES_PER_DAY))
     )]
     pub maximum_messages_per_day: Option<u32>,
+    /// The most messages the profile may submit to one address in any 24
+    /// hours, all its templates together. An address that the caller marks
+    /// as fixed is not counted.
+    #[serde(
+        default = "default_messages_per_recipient",
+        deserialize_with = "crate::typed::bounded_u32::<_, 1, MAXIMUM_MESSAGES_PER_DAY>"
+    )]
+    #[cfg_attr(
+        feature = "schema",
+        schemars(range(min = 1, max = MAXIMUM_MESSAGES_PER_DAY))
+    )]
+    pub maximum_messages_per_recipient_per_day: u32,
 }
 
 impl Identified for AccessProfile {
@@ -174,6 +186,13 @@ pub const MAXIMUM_BURST: u32 = 10_000;
 
 /// The most messages per day one profile may declare.
 pub const MAXIMUM_MESSAGES_PER_DAY: u32 = 10_000_000;
+
+/// The messages per day to one address when the profile states no number.
+pub const DEFAULT_MESSAGES_PER_RECIPIENT_PER_DAY: u32 = 100;
+
+const fn default_messages_per_recipient() -> u32 {
+    DEFAULT_MESSAGES_PER_RECIPIENT_PER_DAY
+}
 
 const SCOPES_EXPECTED: &str = "unrestricted, or a list of at least one scope";
 const SCOPES_ACTION: &str =
@@ -503,6 +522,7 @@ fn check_profile(profile: &AccessProfile) -> Result<(), AccessProfileError> {
     if profile.requests_per_minute == 0
         || profile.burst == 0
         || profile.maximum_messages_per_day == Some(0)
+        || profile.maximum_messages_per_recipient_per_day == 0
     {
         return Err(AccessProfileError::ZeroLimit(id()));
     }
@@ -664,6 +684,7 @@ mod tests {
             requests_per_minute: 60,
             burst: 10,
             maximum_messages_per_day: None,
+            maximum_messages_per_recipient_per_day: DEFAULT_MESSAGES_PER_RECIPIENT_PER_DAY,
         }
     }
 
@@ -939,6 +960,13 @@ mod tests {
                 },
                 AccessProfileError::ZeroLimit("p".to_owned()),
             ),
+            (
+                AccessProfile {
+                    maximum_messages_per_recipient_per_day: 0,
+                    ..sender("p", "c")
+                },
+                AccessProfileError::ZeroLimit("p".to_owned()),
+            ),
         ];
         for (profile, expected) in cases {
             assert_eq!(AccessProfiles::new(vec![profile]), Err(expected));
@@ -1067,6 +1095,11 @@ mod tests {
             ("burst", json!(MAXIMUM_BURST + 1)),
             ("maximumMessagesPerDay", json!(0)),
             ("maximumMessagesPerDay", json!(MAXIMUM_MESSAGES_PER_DAY + 1)),
+            ("maximumMessagesPerRecipientPerDay", json!(0)),
+            (
+                "maximumMessagesPerRecipientPerDay",
+                json!(MAXIMUM_MESSAGES_PER_DAY + 1),
+            ),
         ] {
             let refused = read(document(json!({member: value.clone()}))).unwrap_err();
             assert!(
@@ -1076,6 +1109,10 @@ mod tests {
         }
         let parsed = read(document(json!({"maximumMessagesPerDay": 100}))).unwrap();
         assert_eq!(parsed.maximum_messages_per_day, Some(100));
+        // A profile that states no number still has a limit for each address.
+        assert_eq!(parsed.maximum_messages_per_recipient_per_day, 100);
+        let parsed = read(document(json!({"maximumMessagesPerRecipientPerDay": 3}))).unwrap();
+        assert_eq!(parsed.maximum_messages_per_recipient_per_day, 3);
     }
 
     fn caller(profile: AccessProfile) -> Caller {

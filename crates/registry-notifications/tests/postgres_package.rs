@@ -583,7 +583,7 @@ async fn apply_refuses_a_newer_schema_before_activation_and_audits_the_refusal()
         .iter()
         .map(|row| row.get(0))
         .collect();
-    assert_eq!(versions, [100, 101, 102, 103, 104, 105, 199]);
+    assert_eq!(versions, [100, 101, 102, 103, 104, 105, 106, 199]);
 
     let operator_audit = match config
         .audit
@@ -942,7 +942,7 @@ async fn split_role_activation_binds_identity_and_withholds_both_ledgers() {
     .expect("one transactional split-role activation");
     assert_eq!(
         applied.schema_versions_applied,
-        [100, 101, 102, 103, 104, 105]
+        [100, 101, 102, 103, 104, 105, 106]
     );
     assert!(applied.recorded);
     assert_eq!(applied.activation.database_id, "notifications-test");

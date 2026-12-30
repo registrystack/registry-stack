@@ -409,7 +409,7 @@ serves:
 | `notifications_authentication_refusals_total` | `reason` (`refused`, `claims`, `profile`, `unavailable`) | Unresolved bearer refusals |
 | `notifications_provider_attempts_total` | `outcome` (`accepted`, `transient`, `permanent`, `maybe-sent`) | Provider send outcomes |
 | `notifications_provider_callbacks_total` | `outcome` (`unverified`, `unreadable`, `ignored`, `applied`, `unchanged`, `unmatched`, `ambiguous`, `unavailable`) | Provider callback outcomes (watch `unverified` for secret/URL mismatch) |
-| `notifications_limit_refusals_total` | `limit` (`rate`, `daily`, `pacing`, `callback`) | Rate, daily, pacing, and callback limit refusals |
+| `notifications_limit_refusals_total` | `limit` (`rate`, `daily`, `recipient`, `pacing`, `callback`) | Rate, daily, per-address, pacing, and callback limit refusals |
 | `notifications_request_refusals_total` | `check` (45 closed checks, initialised at zero) | Refused requests (also logged up to 5/min per check without caller values) |
 | `notifications_retention_runs_total` | `outcome` (`erased`, `idle`, `failed`) | In-process retention sweeps |
 | `notifications_metrics_sample_failures_total` | `sample: dispatch-queue` | Failed DB scrapes |

@@ -361,6 +361,7 @@ test('a reused idempotency key is the mapped problem with its pinned detail', as
 for (const [code, title, retryAfter, seconds] of [
   ['rate-limit.exceeded', 'Request rate exceeded', '2', 2],
   ['quota.exceeded', 'Daily limit reached', '3600', 3600],
+  ['recipient-quota.exceeded', 'Daily limit for this address reached', '3600', 3600],
 ]) {
   test(`a submission refused with ${code} is the mapped limit with its wait`, async (context) => {
     const { baseUrl } = await serve(context, () => ({

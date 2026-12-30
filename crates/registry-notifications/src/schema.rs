@@ -514,6 +514,16 @@ pub fn openapi_documents() -> Result<BTreeMap<&'static str, String>, serde_json:
                                  {MAXIMUM_CORRELATION_ID_BYTES} UTF-8 bytes, not characters, \
                                  and refuses control characters."
                             )
+                        },
+                        "fixedRecipient": {
+                            "type": "boolean",
+                            "default": false,
+                            "description": "Whether `to` is written into the caller's own \
+                                            configuration, such as the mailbox of an office. The \
+                                            limit for one address, \
+                                            `maximumMessagesPerRecipientPerDay`, does not count \
+                                            such a message. Leave it out for an address that \
+                                            comes from a person, a form or a case."
                         }
                     }
                 },
@@ -1327,7 +1337,8 @@ mod tests {
             "content": {"subject": "s", "text": "t"},
             "notBefore": "2026-10-01T00:00:00Z",
             "expiresAt": "2026-10-02T00:00:00Z",
-            "correlationId": "c"
+            "correlationId": "c",
+            "fixedRecipient": true
         }))
         .unwrap();
         assert_eq!(

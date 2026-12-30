@@ -212,6 +212,54 @@ async fn a_payload_is_erased_payload_days_after_a_terminal_state_and_never_while
 }
 
 #[tokio::test]
+async fn the_count_for_an_address_goes_once_it_is_a_day_old() {
+    let harness = Harness::start().await;
+    for _ in 0..4 {
+        harness.accepted(&email_submission()).await;
+    }
+    harness
+        .execute(
+            "UPDATE messaging_recipient_counts AS count \
+                SET accepted_at = now() - aged.age \
+               FROM (SELECT ctid, (ARRAY[interval '30 days', interval '25 hours', \
+                                         interval '23 hours', interval '0'])[ \
+                              row_number() OVER (ORDER BY accepted_at)] AS age \
+                       FROM messaging_recipient_counts) AS aged \
+              WHERE count.ctid = aged.ctid",
+            &[],
+        )
+        .await;
+    let left = "SELECT count(*) FROM messaging_recipient_counts";
+    let sweep = |apply: bool| {
+        erase_expired(
+            &harness.store,
+            Some(&harness.audit),
+            harness.config.retention,
+            None,
+            apply,
+            RetentionActor::Runtime,
+        )
+    };
+    sweep(false).await.unwrap();
+    assert_eq!(harness.count(left).await, 4, "a plan deletes nothing");
+    let report = sweep(true).await.unwrap();
+    assert_eq!(
+        (report.payloads, report.records, report.submission_receipts),
+        (0, 0, 0)
+    );
+    assert_eq!(harness.count(left).await, 2);
+    assert_eq!(
+        harness
+            .count(
+                "SELECT count(*) FROM messaging_recipient_counts \
+                  WHERE accepted_at <= now() - interval '1 day'"
+            )
+            .await,
+        0
+    );
+}
+
+#[tokio::test]
 async fn a_requeue_committed_while_retention_waits_keeps_the_payload() {
     let harness = Harness::start().await;
     let id = harness.accepted(&email_submission()).await;
