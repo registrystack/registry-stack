@@ -30154,7 +30154,7 @@
               "invocation": "registry-document-generation generate templates",
               "about": "Write the version, the locales and the data schema of each document type, so that another tool can compare them with what it sends",
               "long_about": "Write the version, the locales and the data schema of each document type, so that another tool can compare them with what it sends. Reads an authored bundle or a package. The output file must not exist.",
-              "usage": "registry-document-generation generate templates --output <FILE> <BUNDLE>",
+              "usage": "registry-document-generation generate templates [OPTIONS] --output <FILE> <BUNDLE>",
               "arguments": [
                 {
                   "display": "<BUNDLE>",
@@ -30174,6 +30174,20 @@
                   "repeatable": false,
                   "default_values": [],
                   "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--format <FORMAT>",
+                  "description": "Emit the selected command's report in this format",
+                  "always_required": false,
+                  "repeatable": false,
+                  "default_values": [
+                    "human"
+                  ],
+                  "possible_values": [
+                    "human",
+                    "json"
+                  ],
                   "environment": null
                 },
                 {
@@ -33297,7 +33311,7 @@
               "name": "check",
               "invocation": "rstack service check",
               "about": "Check an authored service declaration and the projects it names offline",
-              "long_about": "Check an authored service declaration and the projects it names offline. The owning tool of each project runs its own check. A tool that is not installed is a warning. The check also compares the access profiles of the roles, and the pinned contracts of Flow projects, with the projects.",
+              "long_about": "Check an authored service declaration and the projects it names offline. The owning tool of each project runs its own check. A tool that is not installed is a warning. The check also compares the access profiles of the roles, and the pinned contracts of Flow projects, with the projects. The values of document and message steps are compared with the templates of the service's own projects.",
               "usage": "rstack service check [OPTIONS] <FILE>",
               "arguments": [
                 {

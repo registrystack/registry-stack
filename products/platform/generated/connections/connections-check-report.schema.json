@@ -30,6 +30,10 @@
             "null"
           ]
         },
+        "advisory": {
+          "description": "A correct project can keep this warning, so `--deny-warnings` does not\nfail on it. The check itself says so, never a project file.",
+          "type": "boolean"
+        },
         "artifact": {
           "description": "The document's `kind`, or the expected kind when the document's own is\nabsent or wrong and the reader expected exactly one.",
           "type": [
