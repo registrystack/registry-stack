@@ -1,6 +1,5 @@
 {
-  "apiVersion": "id.registrystack.org/formats/flow/provider/v1alpha1",
-  "capabilityVersion": 2,
+  "apiVersion": "id.registrystack.org/formats/flow/provider/v1alpha2",
   "events": {},
   "kind": "FlowProvider",
   "operations": {
@@ -218,10 +217,12 @@
         "recipient": "licensing",
         "recovery": {
           "evidenceSeconds": 86400,
-          "maximumAttempts": 1,
+          "maximumAttempts": 3,
           "method": "lookup",
-          "protection": "none",
+          "protection": "business-key",
+          "reconciliationIntervalSeconds": 30,
           "retryDelaySeconds": 5,
+          "settlement": "by-key",
           "windowSeconds": 3600
         },
         "requires": [
