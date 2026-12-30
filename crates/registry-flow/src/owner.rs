@@ -113,6 +113,9 @@ pub enum Observation {
     /// An authenticated lookup for the exact saved request and key found
     /// no receipt. A delayed original may still be in flight.
     NoReceipt,
+    /// The owner refused this request itself, before it took anything. It
+    /// speaks for this dispatch alone: an earlier one may have been taken.
+    Refused,
     /// The owner rejected a guarded write on this dispatch. This is
     /// neither a receipt nor proof that a previous send did not commit.
     ConditionRefused,

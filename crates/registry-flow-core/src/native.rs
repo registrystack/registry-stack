@@ -3,7 +3,8 @@ use crate::{
     check::check_provider,
     decision,
     fields::{local, qualified, RequestSchema},
-    problem, xml, Diagnostic, Errors, FlowExample, FlowProject, FlowProvider, Index, Kind, Plan,
+    problem, recovery, xml, Diagnostic, Errors, FlowExample, FlowProject, FlowProvider, Index,
+    Kind, Plan,
 };
 use registry_platform_canonical_json::{parse_json_strict_within, ParseLimits};
 use registry_platform_config::{read_project_check_acceptances, sha256_uri, AuthoredExpressions};
@@ -331,6 +332,12 @@ pub(crate) fn recovery_issue(
             "Remove settlement and reconciliationIntervalSeconds or use the v1alpha2 format.",
         ));
     }
+    if op.activity == crate::Activity::RenderDocument {
+        return Some((
+            present?,
+            "Leave out recovery. Flow keeps the document itself.",
+        ));
+    }
     if op.direct_http().is_some() || op.activity == crate::Activity::HttpRequest {
         // The mapping checks the effect, proof and recovery method together.
         return None;
@@ -389,6 +396,29 @@ pub(crate) fn recovery_issue(
     None
 }
 
+/// Fill in what the author left out. Only a document and a message of the
+/// v1alpha2 format have defaults.
+pub(crate) fn recovery_contract(
+    op: &mut crate::Operation,
+    name: &str,
+    v2: bool,
+) -> Option<recovery::Issue> {
+    let delivery = matches!(
+        op.activity,
+        crate::Activity::RenderDocument | crate::Activity::SendMessage
+    );
+    if v2 && delivery {
+        recovery::fill(op);
+        return None;
+    }
+    op.recovery.left_out.then(|| recovery::Issue {
+        at: "/recovery".into(),
+        message: format!("\"{name}\" does not say how a lost answer is recovered."),
+        fix: "Write recovery. Only a rendered document or a message of format v1alpha2 may leave it out."
+            .into(),
+    })
+}
+
 fn validate_provider(
     name: &str,
     mut export: FlowProvider,
@@ -398,8 +428,24 @@ fn validate_provider(
     if export.provider != provider || export.version.is_empty() {
         return Err(vec![file_error(name)]);
     }
-    for (operation, variants) in &export.operations {
-        for op in variants {
+    for (operation, variants) in &mut export.operations {
+        for op in variants.iter_mut() {
+            let found = recovery_contract(op, operation, v2).or_else(|| {
+                v2.then(|| {
+                    recovery::settlement_issue(op, operation)
+                        .or_else(|| recovery::delivery_issue(op, operation))
+                })
+                .flatten()
+            });
+            if let Some(found) = found {
+                return Err(vec![problem(
+                    "operation.delivery",
+                    operation,
+                    &found.message,
+                    &found.fix,
+                )
+                .at(name)]);
+            }
             if op.activity == crate::Activity::HttpRequest && op.http.is_some() {
                 return Err(vec![problem("http.author", operation,
                     "This provider includes the project request mapping.",
@@ -670,6 +716,65 @@ pub(crate) fn manifest(
     }
     Ok((decoded, composition))
 }
+fn step_problem(
+    files: &Index<Vec<u8>>,
+    process: &crate::Process,
+    step: &crate::Step,
+    found: &recovery::Issue,
+) -> Diagnostic {
+    let file = &process.definition.file;
+    let finding = problem("operation.delivery", &step.id, &found.message, &found.fix).at(file);
+    match text(files, file) {
+        Ok(source) => xml::locate(finding, source),
+        // An imported procedure keeps its source in its package.
+        Err(_) => finding,
+    }
+}
+
+/// A refused contract names its operation. Its author knows the step, so say
+/// the name that stands on the canvas.
+fn name_steps(
+    mut errors: Errors,
+    files: &Index<Vec<u8>>,
+    processes: &std::collections::BTreeMap<registry_platform_yaml::LocalId, crate::ProcessFile>,
+    alias: &str,
+    v2: bool,
+) -> Errors {
+    let steps: Vec<_> = processes
+        .values()
+        .filter_map(|decl| {
+            let source = text(files, &decl.file).ok()?;
+            if v2 {
+                xml::process_v2(source, decl, false)
+                    .or_else(|_not_an_entry| xml::process_v2(source, decl, true))
+                    .ok()
+            } else {
+                xml::process(source, decl).ok()
+            }
+        })
+        .flat_map(|p| p.steps.into_values())
+        .collect();
+    for error in &mut errors {
+        let mut parts = error.finding.path.split('/').skip(1);
+        let first = parts.next().unwrap_or_default();
+        let operation = if first == "operations" {
+            parts.next().unwrap_or_default()
+        } else {
+            first
+        };
+        let reference = format!("{alias}.{operation}");
+        let Some(step) = steps.iter().find(|s| s.reference == reference) else {
+            continue;
+        };
+        let quoted = format!("\"{operation}\"");
+        let label = format!("\"{}\"", recovery::called(step));
+        error.finding.message = match error.finding.message.strip_prefix(&quoted) {
+            Some(rest) => format!("{label}{rest}"),
+            None => format!("{label}: {}", error.finding.message),
+        };
+    }
+    errors
+}
 pub(crate) fn load_analyzed(
     files: Index<Vec<u8>>,
     depth: usize,
@@ -740,7 +845,8 @@ pub(crate) fn load_analyzed(
             return Err(fail());
         }
         let bytes = files.get(&name).ok_or_else(|| unavailable(&name))?;
-        let mut contract = provider_contract(&name, bytes, &provider, v2)?;
+        let mut contract = provider_contract(&name, bytes, &provider, v2)
+            .map_err(|errors| name_steps(errors, &files, &manifest.processes, &alias, v2))?;
         if let Err(d) = check_provider(&contract, v2) {
             let mut errors = Vec::new();
             if d.code == "flow.provider.field" {
@@ -958,6 +1064,9 @@ pub(crate) fn load_analyzed(
                 diagnostics.push(xml::locate(extra.at(&decl.file), source));
             }
         }
+        for step in p.steps.values_mut() {
+            recovery::fill_step(step, &plan.contracts);
+        }
         plan.processes.insert(p.id.clone(), p);
     }
     if !diagnostics.is_empty() {
@@ -998,6 +1107,13 @@ pub(crate) fn load_analyzed(
             .at(&script.file)]);
         }
         crate::imports::resolve(&mut plan, &files, &mut consumed, &mut used, depth, budget)?;
+        for p in plan.processes.values() {
+            for step in p.steps.values() {
+                if let Some(found) = recovery::fixed_value_issue(&plan, step) {
+                    return Err(vec![step_problem(&files, p, step, &found)]);
+                }
+            }
+        }
         plan.prepare_composition(query).map_err(|d| {
             let source = files.get(&d.file).and_then(|b| std::str::from_utf8(b).ok());
             let file = d.file.clone();
@@ -1009,6 +1125,31 @@ pub(crate) fn load_analyzed(
                 })
                 .collect::<Errors>()
         })?;
+    }
+    for (alias, contract) in plan.contracts.iter().filter(|_| v2) {
+        for (operation, variants) in &contract.operations {
+            if variants
+                .iter()
+                .skip(1)
+                .any(|op| !recovery::same_recovery(op, &variants[0]))
+            {
+                let path = format!("contracts/providers/{}.json", contract.provider);
+                return Err(vec![problem(
+                    "operation.recovery",
+                    operation,
+                    &format!("The contracts of {alias}.{operation} have different retries."),
+                    "Give them the same recovery, or an operation name of their own.",
+                )
+                .at(&path)]);
+            }
+        }
+    }
+    for p in plan.processes.values() {
+        for step in p.steps.values() {
+            if let Some(found) = recovery::step_issue(&plan, p, step) {
+                return Err(vec![step_problem(&files, p, step, &found)]);
+            }
+        }
     }
     if let Some(d) = plan.decisions.values().find(|d| !used.contains(&d.id)) {
         let finding = problem(

@@ -2,6 +2,28 @@
 
 ## Unreleased
 
+- BREAKING: `flow check` refuses a document or message of format v1alpha2 that
+  the host cannot install, and names the step and the remedy. This covers other
+  settings, results or outcomes than the closed ones, fixed or optional values,
+  a timer on the step, a flow that only a schedule starts, and words of a returned decision that could reach
+  somebody else. The setting `template` of `render-document` is gone, because
+  `documentType` already names it. `store-document`, `grant-document-access` and
+  `notify-a-system` are refused in this format for now. The host refused all of
+  these before, at installation and without a reason.
+- A document and a message of format v1alpha2 need no `recovery` and no `outputs`.
+  Flow tries up to 10 times, 2 minutes apart, within one hour, and prints the
+  values in the review. After a lost answer it asks with the first key. Only an
+  answer without a receipt permits the same request again. Cancelling closes
+  the key, so a late request cannot arrive.
+- The host installs an email that Notifications can settle by its key, and a
+  rendered document. `data` in the installation can be left out when the step and the
+  template use the same names.
+- `flow-host` says why it refuses an installation: which step or setting, what
+  does not fit and what to do. `flow.deployment.incompatible` alone said none
+  of this.
+- A run stops with the reason `not-sent` when the owner refused the first
+  request before it took anything. Cancelling it asks nobody. A refusal of a
+  later try stays `unknown`, because the first one may have arrived.
 - BREAKING: For the delivery and issuance journeys, supply
   `registry-document-generation`, `notifications` and `notificationsctl`
   from the same release as Flow. Use `RSTACK_DOCUMENT_GENERATION_BIN`,

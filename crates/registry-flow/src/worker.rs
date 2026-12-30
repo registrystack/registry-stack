@@ -905,7 +905,7 @@ impl Flow {
                         .map_err(|_invalid_retry_schedule| Error::Invalid)?;
                 }
             }
-            Observation::Unknown | Observation::NoReceipt => {
+            Observation::Unknown | Observation::NoReceipt | Observation::Refused => {
                 let absent = matches!(observation, Observation::NoReceipt);
                 if absent && (a.mode != Mode::Lookup || a.acceptance.is_some()) {
                     return block(tx, ticket, "invalid-evidence").await;

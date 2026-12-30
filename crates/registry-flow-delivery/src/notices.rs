@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! A notice submits once. Reconciliation recovers a missing receipt for the
-//! same request, then observes the owner's message by ID. An unresolved
-//! receipt cannot trigger a transport retry or a second submission.
+//! A notice keeps one key. Reconciliation recovers a missing receipt for the
+//! same request, then observes the owner's message by ID. Only the owner's own
+//! answer that it holds no receipt permits the same request again under the
+//! same key. A timeout or an unclear answer never does.
 //!
 //! A grant applies only to its original recipient and content version.
 //! Approval of a selector does not confer access on another reader sharing
@@ -11,7 +12,7 @@ use chrono::{DateTime, Utc};
 use registry_notifications_client::{
     BearerToken, Channel, MessageDispatch, MessageLinks, MessageReceipt, MessageReport,
     MessageSettlement, MessageStatus, NotificationsClient, NotificationsClientConfig,
-    NotificationsClientError, ProblemCode, SubmitMessageRequest, TemplateReference,
+    NotificationsClientError, ProblemCode, SubmitMessageRequest, TemplateReference, TransportKind,
 };
 use registry_platform_yaml::{ExternalId, LocalId};
 use serde::{Deserialize, Serialize};
@@ -344,23 +345,31 @@ impl Sender {
             return Err(Failure::Binding);
         }
         let answer = match mode {
-            Mode::First => {
+            // The owner takes one request per key: it answers a repeat with
+            // the first receipt, and refuses an expired, changed or closed key.
+            Mode::First | Mode::Repeat => {
                 if let Some(grant) = notice.grant {
                     let (store, authority) = access.ok_or(Failure::Denied)?;
-                    store.check_access(grant, authority).await?;
+                    store
+                        .check_access(grant, authority)
+                        .await
+                        .map_err(|error| match error {
+                            Failure::Unavailable | Failure::Unknown => Failure::NotSent,
+                            error => error,
+                        })?;
                 }
                 self.client
                     .submit(token, notice.key(), notice.request())
                     .await
+                    .map_err(submission_failure)
             }
-            Mode::Lookup => {
-                self.client
-                    .message_receipt(token, notice.key(), notice.request())
-                    .await
-            }
-            Mode::Repeat => return Err(Failure::UnsafeRepeat),
+            Mode::Lookup => self
+                .client
+                .message_receipt(token, notice.key(), notice.request())
+                .await
+                .map_err(lookup_failure),
         };
-        Self::accepted(notice, answer.map_err(failure)?.value)
+        Self::accepted(notice, answer?.value)
     }
 
     /// Close the original sender's exact key without sending or cancelling.
@@ -476,6 +485,35 @@ impl Sender {
     }
 }
 
+/// The owner prepares a submission before it stores anything, so a typed
+/// refusal of the request itself took nothing. A limit asks to wait before the
+/// request is read, and a refused connection carried none. An answer without a
+/// typed code can come from something in between.
+fn submission_failure(error: NotificationsClientError) -> Failure {
+    match error {
+        NotificationsClientError::Problem {
+            status: 400 | 404 | 405 | 413 | 415 | 422,
+            ..
+        } => Failure::Refused,
+        NotificationsClientError::Problem { status: 429, .. }
+        | NotificationsClientError::Transport {
+            kind: TransportKind::Connect,
+        } => Failure::NotSent,
+        _ => failure(error),
+    }
+}
+
+fn lookup_failure(error: NotificationsClientError) -> Failure {
+    match error {
+        NotificationsClientError::Problem {
+            status: 409,
+            code: ProblemCode::ReceiptUnresolved,
+            ..
+        } => Failure::NoReceipt,
+        _ => failure(error),
+    }
+}
+
 fn failure(error: NotificationsClientError) -> Failure {
     match error {
         NotificationsClientError::Problem {
@@ -495,6 +533,31 @@ fn failure(error: NotificationsClientError) -> Failure {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_same_request_goes_again_only_after_no_receipt() {
+        let answer = |status, code| NotificationsClientError::Problem {
+            status,
+            code,
+            trace_id: None,
+            retry_after_seconds: None,
+        };
+        let limit = answer(429, ProblemCode::RateLimitExceeded);
+        assert_eq!(submission_failure(limit), Failure::NotSent);
+        let closed_port = NotificationsClientError::Transport {
+            kind: TransportKind::Connect,
+        };
+        assert_eq!(submission_failure(closed_port), Failure::NotSent);
+        let lost = NotificationsClientError::Transport {
+            kind: TransportKind::Timeout,
+        };
+        assert_eq!(submission_failure(lost), Failure::Unknown);
+        let refused = answer(422, ProblemCode::ReceiptUnresolved);
+        assert_eq!(submission_failure(refused), Failure::Refused);
+        // The lookup after either of them is what permits the same request.
+        let absent = answer(409, ProblemCode::ReceiptUnresolved);
+        assert_eq!(lookup_failure(absent), Failure::NoReceipt);
+    }
 
     #[test]
     fn saved_receipt_matches_the_exact_recipient_and_queued_message() {

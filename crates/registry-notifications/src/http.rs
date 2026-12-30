@@ -280,7 +280,7 @@ pub const OPERATIONS: &[Operation] = &[
         method: "post",
         path: MESSAGE_SETTLEMENT_PATH,
         operation_id: "settleMessage",
-        summary: "Return the original acceptance or permanently prevent a future submission under this sender's key. Requires the same authorized request. Never submits, dispatches or cancels a message. An unresolved answer proves neither outcome.",
+        summary: "Return the original acceptance or permanently prevent a future submission under this sender's key. Requires the same request, also after its template or sender profile was withdrawn. Never submits, dispatches or cancels a message. An unresolved answer proves neither outcome.",
         authenticated: true,
         success_status: 200,
         idempotency_key: true,
@@ -293,19 +293,12 @@ pub const OPERATIONS: &[Operation] = &[
             ProblemCode::ActingForUnsupported,
             ProblemCode::OperationNotAuthorized,
             ProblemCode::ProfileNotAuthorized,
-            ProblemCode::TemplateNotFound,
             ProblemCode::RequestMethodNotAllowed,
             ProblemCode::IdempotencyKeyInvalid,
             ProblemCode::ReceiptUnresolved,
             ProblemCode::RequestBodyTooLarge,
             ProblemCode::RequestUnsupportedMediaType,
             ProblemCode::RequestUnprocessable,
-            ProblemCode::ContentInvalid,
-            ProblemCode::ContentTooLarge,
-            ProblemCode::ContentTooManySegments,
-            ProblemCode::TemplateDataInvalid,
-            ProblemCode::TemplateLocaleUnavailable,
-            ProblemCode::TemplateRenderRefused,
             ProblemCode::RateLimitExceeded,
             ProblemCode::ServiceUnavailable,
         ],
@@ -782,7 +775,7 @@ async fn settle_message(
             .await
             .map_err(|error| error.code())?;
         message_service(&state)?
-            .settle_message(&state.package, &caller, &key, &body)
+            .settle_message(&caller, &key, &body)
             .await
             .map_err(Into::into)
     }

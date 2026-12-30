@@ -1,0 +1,270 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Say on the operator's command line which step does not fit, why, and what
+//! to do. Only checked names and the shared rules speak here, never an
+//! address, a token, a digest or a value.
+use super::Site;
+use crate::installation::Provider;
+use registry_flow::Error;
+use registry_flow_core::{recovery, Activity, FlowProvider, Kind, Plan, Process, Settings, Step};
+use registry_platform_yaml::Diagnostic;
+use std::collections::BTreeSet;
+
+fn step_path(step: &Step) -> String {
+    match step.reference.split_once('.') {
+        Some((alias, name)) => format!("/providers/{alias}/operations/{name}"),
+        None => "/providers".into(),
+    }
+}
+
+impl Site {
+    /// Keep the first reason. What fails after it only follows from it.
+    fn refuse(&self, error: Error, path: String, message: &str, fix: &str) -> Error {
+        if error == Error::Unavailable {
+            // Something could not be reached, so nothing is known to be wrong.
+            return error;
+        }
+        let mut problem = Diagnostic::error(error.to_string(), path, message, fix);
+        problem.artifact = Some(self.envelope.kind.to_owned());
+        // A later refusal of the same command finds the first one here.
+        let _first_reason_stays = self.refusal.set(problem);
+        error
+    }
+
+    pub(super) fn refuse_contract(
+        &self,
+        alias: &str,
+        provider: &Provider,
+        bytes: &[u8],
+        error: Error,
+    ) -> Error {
+        let path = format!("/providers/{alias}");
+        if registry_platform_config::sha256_uri(bytes) != provider.expected_digest.as_str() {
+            return self.refuse(
+                error,
+                format!("{path}/expectedDigest"),
+                &format!("The contract of {alias} is not the file that was approved."),
+                "Review the file, then write its digest into expectedDigest.",
+            );
+        }
+        let found = registry_flow_core::verify_provider(
+            bytes,
+            provider.provider.as_str(),
+            provider.expected_digest.as_str(),
+        )
+        .err()
+        .into_iter()
+        .flatten()
+        .find(|d| d.finding.code.starts_with("flow.operation."));
+        match found {
+            Some(d) => self.refuse(error, path, &d.finding.message, &d.finding.suggested_action),
+            None => self.refuse(
+                error,
+                path,
+                &format!("The contract of {alias} cannot be used."),
+                "Run flow check on the project it belongs to, then export the package again.",
+            ),
+        }
+    }
+
+    pub(super) fn refuse_format(&self, alias: &str, error: Error) -> Error {
+        self.refuse(
+            error,
+            "/capabilityVersion".into(),
+            &format!("The contract of {alias} has another format than this installation."),
+            "Use capabilityVersion 2 with v1alpha2 contracts, and one format for all of them.",
+        )
+    }
+
+    pub(super) fn refuse_operation(
+        &self,
+        alias: &str,
+        name: &str,
+        provider: &Provider,
+        export: &FlowProvider,
+        error: Error,
+    ) -> Error {
+        let path = format!("/providers/{alias}/operations/{name}");
+        let grant = provider
+            .operations
+            .iter()
+            .find(|(id, _)| id.as_str() == name);
+        let variants = grant.and_then(|(_, grant)| grant.variants.as_deref());
+        let Some(contract) = export.operations.get(name) else {
+            return self.refuse(
+                error,
+                path,
+                &format!("The contract of {alias} has no operation {name}."),
+                "Remove the operation from the installation, or approve a contract that has it.",
+            );
+        };
+        for op in contract {
+            if let Some(found) = recovery::delivery_issue(op, name) {
+                return self.refuse(error, path, &found.message, &found.fix);
+            }
+            if variants.is_some_and(|v| !v.iter().any(|v| v.settings == op.settings)) {
+                return self.refuse(
+                    error,
+                    format!("{path}/variants"),
+                    &format!("No variant has the settings of \"{name}\"."),
+                    "Copy the settings of the contract into the variant, evidence included.",
+                );
+            }
+        }
+        self.refuse(
+            error,
+            path,
+            &format!("The installation of \"{name}\" does not fit its contract."),
+            "Compare its variants, token and time limit with the recovery and the results in the contract.",
+        )
+    }
+
+    /// The package and the installation as a whole, before any step.
+    pub(super) fn refuse_deployment(&self, plan: &Plan, error: Error) -> Error {
+        for (alias, contract) in &plan.contracts {
+            let Ok(provider) = self.provider(alias) else {
+                return self.refuse(
+                    error,
+                    "/providers".into(),
+                    &format!("The package uses the connection {alias}, and the installation does not have it."),
+                    "Add it under providers.",
+                );
+            };
+            if contract.provider != provider.provider.as_str() {
+                return self.refuse(
+                    error,
+                    format!("/providers/{alias}/provider"),
+                    &format!("The connection {alias} belongs to another provider in the package."),
+                    "Write the provider that flow.yaml names for this connection.",
+                );
+            }
+        }
+        for alias in self.config.providers.keys() {
+            if !plan.contracts.contains_key(alias.as_str()) {
+                return self.refuse(
+                    error,
+                    format!("/providers/{alias}"),
+                    &format!("The installation has the connection {alias}, and the package does not use it."),
+                    "Remove it from providers.",
+                );
+            }
+        }
+        if plan.processes.values().filter_map(|p| p.work).any(|cost| {
+            self.config
+                .work_limits
+                .as_ref()
+                .is_none_or(|limits| !cost.within(limits.budget()))
+        }) {
+            return self.refuse(
+                error,
+                "/workLimits".into(),
+                "The package needs more work than this installation allows.",
+                "Raise workLimits to the numbers in the review of the package.",
+            );
+        }
+        for process in plan.processes.values() {
+            for step in process
+                .steps
+                .values()
+                .filter(|s| matches!(s.kind, Kind::User | Kind::Service))
+            {
+                let installed = plan.operation(step).is_some_and(|op| {
+                    self.grant(&step.reference)
+                        .is_ok_and(|grant| grant.variants.is_none() || grant.selection(op).is_ok())
+                });
+                if !installed {
+                    return self.refuse(
+                        error,
+                        step_path(step),
+                        &format!(
+                            "No operation is installed for the step \"{}\".",
+                            recovery::called(step)
+                        ),
+                        "Add the operation with a variant that has the settings of the step.",
+                    );
+                }
+            }
+        }
+        self.refuse(
+            error,
+            String::new(),
+            "The installation does not fit the package.",
+            "Write a snapshot with flow-host catalogue --for-check and run flow check with --target. That names each difference.",
+        )
+    }
+
+    /// A variant that no step selects would be a grant without a use.
+    pub(super) fn refuse_unused(&self, used: &BTreeSet<(&String, &Settings)>) -> Error {
+        for (alias, provider) in &self.config.providers {
+            for (name, grant) in &provider.operations {
+                let reference = format!("{alias}.{name}");
+                let unused = grant
+                    .variants
+                    .iter()
+                    .flatten()
+                    .any(|v| !used.contains(&(&reference, &v.settings)));
+                if unused {
+                    return self.refuse(
+                        Error::Incompatible,
+                        format!("/providers/{alias}/operations/{name}/variants"),
+                        &format!("A variant of {reference} has settings that no step uses."),
+                        "Remove the variant, or give it the settings of a step.",
+                    );
+                }
+            }
+        }
+        Error::Incompatible
+    }
+
+    pub(super) fn refuse_step(
+        &self,
+        plan: &Plan,
+        process: &Process,
+        step: &Step,
+        error: Error,
+    ) -> Error {
+        let path = step_path(step);
+        let found = recovery::step_issue(plan, process, step).or_else(|| {
+            plan.operation(step)
+                .and_then(|op| recovery::delivery_issue(op, recovery::called(step)))
+        });
+        let config = plan.operation(step).and_then(|op| {
+            let variant = self.grant(&step.reference).ok()?.selection(op).ok()?;
+            Some((op, variant.delivery.as_ref()))
+        });
+        let label = recovery::called(step);
+        match (found, config) {
+            (Some(found), _) => self.refuse(error, path, &found.message, &found.fix),
+            (None, Some((op, None)))
+                if matches!(op.activity, Activity::RenderDocument | Activity::SendMessage) =>
+            {
+                self.refuse(
+                    error,
+                    path,
+                    &format!("\"{label}\" makes a document or sends a message, and its variant does not say how."),
+                    "Add delivery to the variant.",
+                )
+            }
+            (None, Some((op, Some(delivery)))) if delivery.lacks_reports(op) => self.refuse(
+                error,
+                path,
+                &format!("\"{label}\" waits for a delivery report, and this transport gives none."),
+                "Use the transport sms-reports, or evidence accepted in the step.",
+            ),
+            (None, Some((op, Some(delivery)))) if !delivery.fills_every_value(op) => self.refuse(
+                error,
+                path,
+                &format!("The template of \"{label}\" does not get the values of the step."),
+                &format!(
+                    "Leave out data if the names are the same. Otherwise map each of: {}.",
+                    recovery::same_names(op).cloned().collect::<Vec<_>>().join(", ")
+                ),
+            ),
+            _ => self.refuse(
+                error,
+                path,
+                &format!("The installation does not fit the step \"{}\".", recovery::called(step)),
+                "Compare its variant with the step: settings, mapped fields, roles and approved package.",
+            ),
+        }
+    }
+}

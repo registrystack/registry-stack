@@ -17,6 +17,17 @@ access became inactive. A recoverable interruption or denial preserves the
 exact staging needed for authorized reconciliation. Replaying a cleared render
 returns its original reference and cannot restore its bytes.
 
+## Recover a letter or an email
+
+After a lost answer Flow looks for the first request. A letter is found in this
+journal. An email is found in Notifications, by its key. Only an answer that no
+receipt exists permits the same request again, inside the original window. A
+timeout, a server error or an unclear answer never does. If two workers receive
+a PDF, the first one kept is the letter.
+
+Cancelling settles the key for ever. For an email Notifications closes it. For a
+letter the journal gets a closed row, and a slow worker can then keep no letter.
+
 ## Recover a reservation
 
 A missing local receipt leads to a read of the owner's record for the original

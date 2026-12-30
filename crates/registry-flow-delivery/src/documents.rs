@@ -211,6 +211,9 @@ impl Render<'_> {
             .map_err(|e| match e.status {
                 Some(401 | 403) => Failure::Denied,
                 _ if e.kind == "protocol" => Failure::InvalidEvidence,
+                // The same request would be refused again. The code shows that
+                // Document Generation itself answered.
+                Some(400 | 404 | 405 | 413 | 415 | 422) if e.code.is_some() => Failure::Refused,
                 _ => Failure::Unavailable,
             })?;
         if !document.warnings.is_empty() {

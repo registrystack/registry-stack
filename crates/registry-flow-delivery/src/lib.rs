@@ -80,6 +80,14 @@ pub enum Failure {
     Denied,
     #[error("the owner has not confirmed the outcome")]
     Unknown,
+    #[error("the owner holds no receipt for this key")]
+    NoReceipt,
+    /// Speaks for this request alone. An earlier one may have been taken.
+    #[error("the owner refused the request before it took anything")]
+    Refused,
+    /// Speaks for this request alone, like `Refused`.
+    #[error("the request never reached the owner")]
+    NotSent,
     #[error("the receiver does not protect a repeated submission")]
     UnsafeRepeat,
     #[error("the recovery window has ended")]

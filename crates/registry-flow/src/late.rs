@@ -130,7 +130,10 @@ impl Lookup {
             Observation::DeliveredAccessInactive { evidence } => Some(Receipt::Inactive(
                 inactive_receipt(evidence).ok_or(Error::Incompatible)?,
             )),
-            Observation::Unknown | Observation::Pending | Observation::NoReceipt => None,
+            Observation::Unknown
+            | Observation::Pending
+            | Observation::NoReceipt
+            | Observation::Refused => None,
             Observation::Denied => return Err(Error::Denied),
             _ => return Err(Error::Incompatible),
         };

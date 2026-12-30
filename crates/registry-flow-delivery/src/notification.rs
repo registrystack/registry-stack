@@ -324,7 +324,13 @@ impl Connection {
             .header(header::AUTHORIZATION, bearer.authorization_header_value())
             .send()
             .await
-            .map_err(|_may_quote_lookup_url| Failure::Unknown)?;
+            .map_err(|may_quote_url| {
+                if mode != Mode::Lookup && may_quote_url.is_connect() {
+                    Failure::NotSent
+                } else {
+                    Failure::Unknown
+                }
+            })?;
         let absent = mode == Mode::Lookup && response.status() == StatusCode::NOT_FOUND;
         match response.status() {
             StatusCode::OK => (),
@@ -332,6 +338,7 @@ impl Connection {
             StatusCode::FORBIDDEN | StatusCode::UNAUTHORIZED => return Err(Failure::Denied),
             StatusCode::GONE => return Err(Failure::Expired),
             StatusCode::CONFLICT => return Err(Failure::Binding),
+            StatusCode::TOO_MANY_REQUESTS if mode != Mode::Lookup => return Err(Failure::NotSent),
             _ => return Err(Failure::Unknown),
         }
         if response

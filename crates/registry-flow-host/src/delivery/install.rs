@@ -1,8 +1,66 @@
 // SPDX-License-Identifier: Apache-2.0
 use super::*;
+use registry_flow_core::recovery::{
+    carries_returned_decision, delivery_issue, same_names, step_issue,
+};
 
 fn exact<K: Ord + AsRef<str>, V>(map: &BTreeMap<K, V>, expected: &[&str]) -> Result<()> {
     require(map.len() == expected.len() && map.keys().all(|name| expected.contains(&name.as_ref())))
+}
+
+/// The rules that the check has already explained to the author. The host
+/// asks them again about the package that it received.
+fn fits(config: &Config, ctx: &Context<'_>) -> bool {
+    check_operation(config, ctx.operation).is_ok()
+        && step_issue(ctx.plan, ctx.process, ctx.step).is_none()
+}
+
+/// What an installation can say about a document or a message without a plan,
+/// an owner or its protected list.
+pub(crate) fn check_operation(config: &Config, op: &Operation) -> Result<()> {
+    let (data, reserved) = match config {
+        Config::Render { data, .. } if op.activity == Activity::RenderDocument => {
+            (data, ("issuedAt", Type::Instant))
+        }
+        Config::Message { data, .. } if op.activity == Activity::SendMessage => {
+            (data, ("application", Type::Reference))
+        }
+        _ => return Err(Error::Incompatible),
+    };
+    require(delivery_issue(op, op.purpose.as_str()).is_none())?;
+    inputs(op, &[reserved], Some(&named(op, data)?))
+}
+
+impl Config {
+    /// Notifications reports a delivery on one transport only.
+    pub(crate) fn lacks_reports(&self, op: &Operation) -> bool {
+        matches!(self, Self::Message { transport, .. } if !matches!(transport, Channel::SmsReports))
+            && op
+                .settings
+                .get("evidence")
+                .is_some_and(|e| e == "delivered")
+    }
+
+    pub(crate) fn fills_every_value(&self, op: &Operation) -> bool {
+        let (Self::Render { data, .. } | Self::Message { data, .. }) = self else {
+            return true;
+        };
+        let given: BTreeSet<_> = data.values().map(ExternalId::as_str).collect();
+        data.is_empty() || same_names(op).map(String::as_str).eq(given)
+    }
+}
+
+/// Without `data`, the step and the template use the same names.
+pub(super) fn named(op: &Operation, data: &Projection) -> Result<Projection> {
+    if !data.is_empty() {
+        return Ok(data.clone());
+    }
+    same_names(op)
+        .map(|name| {
+            let name = ExternalId::new(name).map_err(|_invalid_template_field| Error::Invalid)?;
+            Ok((name.clone(), name))
+        })
+        .collect()
 }
 
 fn outputs(op: &Operation, fields: &[(&str, Type)], statuses: &[&str]) -> Result<()> {
@@ -263,30 +321,11 @@ impl Config {
                 package_digest,
                 data,
             } => {
-                require(op.activity == Activity::RenderDocument)?;
-                exact(settings, &["documentType", "template", "version", "locale"])?;
-                outputs(
-                    op,
-                    &[
-                        ("content", Reference),
-                        ("digest", Type::String),
-                        ("length", Type::Integer),
-                        ("mediaType", Type::Code),
-                    ],
-                    &["rendered"],
-                )?;
-                require(
-                    op.outputs["mediaType"].codes.len() == 1
-                        && op.outputs["mediaType"].codes[0].as_str() == "pdf",
-                )?;
-                inputs(op, &[("issuedAt", Instant)], Some(data))?;
+                require(fits(self, ctx))?;
+                let data = &named(op, data)?;
                 let version = settings["version"]
                     .parse::<u32>()
                     .map_err(|_invalid_template_version| Error::Invalid)?;
-                require(
-                    version.to_string() == settings["version"]
-                        && settings["template"] == settings["documentType"],
-                )?;
                 let template = DocumentTemplate::new(
                     &settings["documentType"],
                     version,
@@ -422,30 +461,30 @@ impl Config {
                 data,
                 access,
             } => {
-                require(op.activity == Activity::SendMessage && !ctx.binding.business_uniqueness)?;
-                exact(
-                    settings,
-                    &[
-                        "sender", "template", "version", "locale", "evidence", "selector",
-                    ],
-                )?;
-                let (evidence, statuses): (Evidence, &[&str]) = match settings["evidence"].as_str()
-                {
-                    "accepted" => (Evidence::Accepted, &["accepted"]),
-                    "delivered" => (
-                        Evidence::Delivered,
-                        &["delivered", "failed", "delivery-expired", "cancelled"],
-                    ),
+                // Only a key that Notifications can close may be repeated.
+                let settles = op.recovery.settlement.is_some();
+                require((settles || !ctx.binding.business_uniqueness) && fits(self, ctx))?;
+                let evidence = match settings["evidence"].as_str() {
+                    "accepted" => Evidence::Accepted,
+                    "delivered" => Evidence::Delivered,
                     _ => return Err(Error::Incompatible),
                 };
-                outputs(op, &[("message", Reference)], statuses)?;
-                inputs(op, &[("application", Reference)], Some(data))?;
-                let notice = if op.recovery.settlement.is_some() {
-                    check_message(self, op)?;
+                let data = &named(op, data)?;
+                let notice = if check_message(self, op).is_ok() {
                     Some(Box::new(returns::Notice::new(ctx)?))
                 } else {
                     None
                 };
+                // The words of the office reach only the proven applicant,
+                // whatever stands between the decision and this message.
+                if ctx.plan.composition.is_some()
+                    && carries_returned_decision(ctx.plan, ctx.process, ctx.step)
+                {
+                    require(matches!(
+                        notice.as_deref(),
+                        Some(returns::Notice::Correction(_))
+                    ))?;
+                }
                 // Omitting the access clause cannot turn an archive notice into
                 // an independent message or expose another stored version.
                 for field in data.values() {
@@ -464,18 +503,6 @@ impl Config {
                                 require(access.is_some() && field.as_str() == "document")?
                             }
                             Activity::GrantDocumentAccess => return Err(Error::Denied),
-                            Activity::RequestDecision
-                                if ctx.plan.composition.is_some()
-                                    && operation.outputs["status"]
-                                        .codes
-                                        .iter()
-                                        .any(|c| c.as_str() == "changes-requested") =>
-                            {
-                                require(matches!(
-                                    notice.as_deref(),
-                                    Some(returns::Notice::Correction(_))
-                                ))?
-                            }
                             _ => (),
                         }
                     }
@@ -550,6 +577,7 @@ impl Config {
                     data: data.clone(),
                     access: check,
                     notice,
+                    settles,
                     evidence,
                 })
             }
