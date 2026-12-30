@@ -10,6 +10,7 @@ import { test } from 'node:test'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { BrowserAuthorizationError, BrowserAuthorizationEvidence, browserAuthorizationReceiptRows, browserStages, logoutCheckpoints, readBrowserAuthorizationRecords, withIssuerLogoutCallback } from './browser-authorization.mjs'
 import { browserEvidenceHeader, createBrowserHeaderRecorder, startBrowserEdge } from './browser-edge.mjs'
+import { checkReviewResult, reviewSeededTask } from './browser-review.mjs'
 import { registerBusiness } from './browser-registration.mjs'
 import { assertReceipt } from './receipt.mjs'
 
@@ -80,6 +81,8 @@ const casework = {
   sameReviewerSubject: true,
   businessRead: 200,
   caseworkRead: 200,
+  producerRead: 200,
+  review: { claim: 200, context: 200, decision: 204, task: 200, ownDecisions: 200, sameReceipt: true },
   reviewerAdminRefusal: { status: 403, code: 'profile.not-authorized' },
   citizenCaseworkRefusal: { status: 403, code: 'profile.not-authorized' },
   noBrowserAuthorizationHeader: true,
@@ -161,6 +164,107 @@ test('the receipt command checks files when invoked through a symlink', () => {
   }
 })
 
+const submission = {
+  policy: { id: 'check' }, requesterReference: 'r',
+  subject: { source: 'source', type: 'request', id: 's', version: '1', digest: 'sha256:' + 'a'.repeat(64) },
+  context: { mode: 'submitted', snapshot: { field: 'value' } },
+}
+const decision = { type: 'answer', outcome: 'returned' }
+const policy = { id: 'check', version: '2', digest: 'sha256:' + 'b'.repeat(64) }
+const accepted = { requestId: 'q', policy, subject: submission.subject, submissionDigest: 'sha256:' + 'e'.repeat(64) }
+const receipt = { policy, decision: decision.type, outcome: decision.outcome, decidedAt: '2026-01-01T00:00:00Z' }
+const task = { taskId: 't', requestId: 'q', queue: 'checks', state: 'open', heldByCaller: false, revision: 3,
+  requesterReference: submission.requesterReference, subject: submission.subject }
+const reviewer = { issuer: 'issuer', subject: 'worker' }
+const held = { ...task, state: { held: { holder: reviewer } },
+  heldByCaller: true, revision: 4 }
+
+function reviewScript() {
+  const replies = structuredClone([
+    { status: 200, body: held },
+    { status: 200, body: { taskId: task.taskId, requestId: task.requestId, subject: task.subject,
+      requesterReference: task.requesterReference, context: submission.context, policy,
+      policyClosure: { identity: policy, purpose: decision.type, outcomes: [{ id: decision.outcome }] } } },
+    { status: 204, body: null },
+    { status: 200, body: { ...task, revision: 5, state: 'decided', decidedByCaller: true, decisionReceipt: receipt } },
+    { status: 200, body: { status: 'complete', items: [{ taskId: 't', requestId: 'q',
+      queue: task.queue, requesterReference: task.requesterReference, decisionReceipt: { ...receipt } }] } },
+  ])
+  const calls = []
+  return { replies, calls, run: () => reviewSeededTask(async (path, options) => {
+    const reply = replies[calls.length]
+    calls.push({ path, ...options })
+    if (reply instanceof Error) throw reply
+    return reply
+  }, { task, submission, decision, reviewer, accepted }) }
+}
+
+test('the reviewer claims once and sends the authored answer under the held revision, then reads both receipts', async () => {
+  const { calls, run } = reviewScript()
+  assert.deepEqual(await run(), {
+    claim: 200, context: 200, decision: 204, task: 200, ownDecisions: 200, sameReceipt: true,
+  })
+  assert.deepEqual(calls.map(call => [call.method ?? 'GET', call.path]), [
+    ['POST', 'review-tasks/t/claim?accessProfile=staff'],
+    ['GET', 'review-tasks/t/context?accessProfile=staff'],
+    ['POST', 'review-tasks/t/decisions?accessProfile=staff'],
+    ['GET', 'review-tasks/t?accessProfile=staff'],
+    ['GET', 'review-tasks/own-decisions?queue=checks&accessProfile=staff'],
+  ])
+  assert.equal(calls[0].headers['If-Match'], '"3"')
+  assert.equal(calls[2].headers['If-Match'], '"4"')
+  assert.equal(calls[0].body, undefined)
+  assert.deepEqual(JSON.parse(calls[2].body), { decision })
+  const keys = calls.filter(c => c.method === 'POST').map(c => c.headers['Idempotency-Key'])
+  assert.ok(keys.every(key => typeof key === 'string' && key.length > 0))
+  assert.notEqual(keys[0], keys[1])
+})
+
+test('an incomplete claim or a mismatched protected context stops before decision', async () => {
+  for (const [step, patch] of [
+    [0, { requestId: 'other' }], [0, { heldByCaller: false }], [0, { revision: 3 }],
+    [0, { state: { held: { holder: { ...reviewer, subject: 'other' } } } }],
+    [1, { taskId: 'other' }], [1, { subject: { ...submission.subject, version: '2' } }],
+    [1, { context: { mode: 'submitted', snapshot: {} } }], [1, { policy: { ...policy, version: '3' } }],
+    [1, { policyClosure: { identity: policy, purpose: 'answer', outcomes: [] } }],
+  ]) {
+    const { replies, calls, run } = reviewScript()
+    Object.assign(replies[step].body, patch)
+    await assert.rejects(run)
+    assert.equal(calls.length, step + 1)
+  }
+})
+
+test('an uncertain decision or inconsistent retained evidence never causes another write or a passing receipt', async () => {
+  for (const change of [
+    r => { r[2] = new Error('answer lost') },
+    r => { r[2].status = 409 },
+    r => { r[3].body.decidedByCaller = false },
+    r => { r[3].body.decisionReceipt.outcome = 'different' },
+    r => { r[4].body.status = 'budget-exhausted' },
+    r => { r[4].body.nextCursor = 'incomplete' },
+    r => { r[4].body.items[0].requestId = 'different' },
+    r => { r[4].body.items[0].decisionReceipt.decidedAt = '2026-01-02T00:00:00Z' },
+    r => { r[4].body.items.push(r[4].body.items[0]) },
+  ]) {
+    const { replies, calls, run } = reviewScript()
+    change(replies)
+    await assert.rejects(run)
+    assert.equal(calls.filter(c => c.method === 'POST').length, 2)
+  }
+})
+
+test('the producer must see the exact answered request and submission under the accepted policy', () => {
+  const result = { ...accepted, resultId: '36fb840d-dc01-47ef-ab4a-c83f5db87341',
+    status: 'answered', outcome: decision.outcome }
+  checkReviewResult(accepted, result, decision)
+  for (const patch of [
+    { requestId: 'other' }, { resultId: undefined }, { status: 'expired' }, { outcome: 'other' },
+    { subject: { ...submission.subject, version: '2' } }, { submissionDigest: 'sha256:' + 'c'.repeat(64) },
+    { policy: { ...policy, digest: 'sha256:' + 'd'.repeat(64) } },
+  ]) assert.throws(() => checkReviewResult(accepted, { ...result, ...patch }, decision))
+})
+
 test('Casework receipt pins both positive reads and product refusals', () => {
   assertReceipt('casework', casework)
   for (const [key, value] of Object.entries({
@@ -169,11 +273,24 @@ test('Casework receipt pins both positive reads and product refusals', () => {
     sameReviewerSubject: false,
     businessRead: 401,
     caseworkRead: 401,
+    producerRead: 202,
     reviewerAdminRefusal: { status: 403, code: 'session.forbidden' },
     citizenCaseworkRefusal: { status: 403, code: 'session.forbidden' },
     noBrowserAuthorizationHeader: false,
   })) {
     assert.throws(() => assertReceipt('casework', { ...casework, [key]: value }), key)
+  }
+})
+
+test('Casework receipt requires a claimed, checked and decided task and the same retained receipt', () => {
+  assertReceipt('casework', casework)
+  assert.throws(() => assertReceipt('casework', { ...casework, review: undefined }))
+  for (const [key, value] of Object.entries({
+    claim: 409, context: 403, decision: 200, task: 404, ownDecisions: 503, sameReceipt: 1, taskId: 'extra',
+  })) {
+    assert.throws(() => assertReceipt('casework', {
+      ...casework, review: { ...casework.review, [key]: value },
+    }), key)
   }
 })
 

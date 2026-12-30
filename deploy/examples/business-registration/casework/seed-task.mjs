@@ -5,7 +5,8 @@ import { isAbsolute } from 'node:path'
 const issuer = 'https://identity.reference.test:9443'
 const client = 'casework-fixture-requester'
 const audience = 'urn:example:standalone-decision'
-const casework = 'http://127.0.0.1:8500/v1/review-requests?accessProfile=requester'
+const requests = 'http://127.0.0.1:8500/v1/review-requests'
+const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/iu
 
 // Keep this submission aligned with standalone-decision/dev-journeys.yaml.
 const reference = 'synthetic-batch-0042'
@@ -33,7 +34,9 @@ let stage = 'load the synthetic producer JWK'
 let status
 try {
   const [path, ...extra] = process.argv.slice(2)
-  if (!path || !isAbsolute(path) || extra.length > 0) throw new Error()
+  if (!path || !isAbsolute(path)) throw new Error()
+  const readResult = extra.length === 2 && extra[0] === 'read-result' && uuid.test(extra[1])
+  if (extra.length && !readResult) throw new Error()
   const jwk = JSON.parse(await readFile(path, 'utf8'))
   if (jwk.kty !== 'EC' || jwk.crv !== 'P-256' || (jwk.alg ?? 'ES256') !== 'ES256'
     || typeof jwk.kid !== 'string' || !jwk.kid) throw new Error()
@@ -66,26 +69,27 @@ try {
   const token = await tokenResponse.json()
   if (token.token_type !== 'Bearer' || typeof token.access_token !== 'string' || !token.access_token) throw new Error()
 
-  stage = 'submit the synthetic Casework review request'
+  stage = readResult ? 'read the synthetic Casework result' : 'submit the synthetic Casework review request'
   status = undefined
-  const response = await fetch(casework, {
-    method: 'POST',
+  const target = readResult ? requests + '/' + extra[1] + '/result' : requests
+  const response = await fetch(target + '?accessProfile=requester', {
+    method: readResult ? 'GET' : 'POST',
     headers: {
       Authorization: 'Bearer ' + token.access_token,
-      'Content-Type': 'application/json',
-      'Idempotency-Key': 'request-a-decision',
+      ...(readResult ? {} : { 'Content-Type': 'application/json', 'Idempotency-Key': 'request-a-decision' }),
     },
-    body: JSON.stringify(submission),
+    body: readResult ? undefined : JSON.stringify(submission),
     redirect: 'error',
     signal: AbortSignal.timeout(10_000),
   })
   status = response.status
-  if (status !== 201) throw new Error()
-  const { requestId } = await response.json()
-  if (typeof requestId !== 'string' || !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(requestId)) {
-    throw new Error()
-  }
-  console.log(JSON.stringify({ requestId }))
+  if (status !== (readResult ? 200 : 201)) throw new Error()
+  const { requestId, policy, subject, submissionDigest, resultId, status: state, outcome } = await response.json()
+  if (typeof requestId !== 'string' || !uuid.test(requestId)) throw new Error()
+  const binding = { requestId, policy, subject, submissionDigest }
+  console.log(JSON.stringify(readResult
+    ? { status, result: { ...binding, resultId, status: state, outcome } }
+    : binding))
 } catch {
   console.error('Could not ' + stage + (status === undefined ? '.' : ' (HTTP ' + status + ').'))
   process.exitCode = 1
