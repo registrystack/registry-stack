@@ -999,7 +999,7 @@ pub(crate) fn load_analyzed(
         let mut p = match parsed {
             Ok(p) => p,
             Err(error) => {
-                let mut d = error.at(&decl.file);
+                let mut d = xml::locate(error.at(&decl.file), source);
                 d.examples = affected();
                 diagnostics.push(d);
                 continue;

@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 use crate::{
     fields::{field_name, local, qualified},
-    problem, Checked, Condition, Index, Kind, Mapping, Process, ProcessFile, Route, Step, Timer,
+    problem,
+    recovery::called,
+    words, Checked, Condition, Index, Kind, Mapping, Process, ProcessFile, Route, Step, Timer,
     Wait,
 };
 use registry_platform_yaml::{lookalike_local_id_pairs, DisplayText};
@@ -27,19 +29,8 @@ enum Profile {
     Procedure,
 }
 
-pub(crate) fn parse(text: &str) -> Checked<Document<'_>> {
-    let bad = || {
-        problem(
-            "xml.invalid",
-            "",
-            "Cannot read this bounded XML document.",
-            "Use UTF-8 XML without DTDs or processing instructions, with at most 16,384 nodes and depth 32.",
-        )
-    };
-    if text.len() > 1_048_576 || text.contains("<!DOCTYPE") {
-        return Err(bad());
-    }
-    let doc = Document::parse_with_options(
+fn document(text: &str) -> Result<Document<'_>, roxmltree::Error> {
+    Document::parse_with_options(
         text,
         ParsingOptions {
             allow_dtd: false,
@@ -47,57 +38,138 @@ pub(crate) fn parse(text: &str) -> Checked<Document<'_>> {
             entity_resolver: None,
         },
     )
-    .map_err(|e| bad().position(e.pos()))?;
+}
+
+pub(crate) fn parse(text: &str) -> Checked<Document<'_>> {
+    let bad = || {
+        problem(
+            "xml.invalid",
+            "",
+            "Flow cannot read this file, because it is no plain XML file or is too large.",
+            "Use UTF-8 XML without DTDs or processing instructions, with at most 1 MiB, 16,384 nodes and depth 32.",
+        )
+    };
+    if text.len() > 1_048_576 || text.contains("<!DOCTYPE") {
+        return Err(bad());
+    }
+    let doc = document(text).map_err(|e| match e {
+        roxmltree::Error::NodesLimitReached | roxmltree::Error::DtdDetected => {
+            bad().position(e.pos())
+        }
+        _ => problem(
+            "xml.invalid",
+            "",
+            "The XML is broken here.",
+            "Correct the file at this place, or save it again with the tool that made it.",
+        )
+        .position(e.pos()),
+    })?;
     let mut ids = BTreeSet::new();
     for n in doc.descendants() {
         if n.is_pi() || n.ancestors().nth(33).is_some() {
             return Err(bad().position(doc.text_pos_at(n.range().start)));
         }
         if let Some(id) = n.attribute("id") {
-            if id.is_empty() || id.len() > 128 || !ids.insert(id) {
-                return Err(reject(n));
+            if id.is_empty() || id.len() > 128 {
+                return Err(refuse(
+                    n,
+                    "An ID needs 1 to 128 characters.",
+                    "Give this element another ID.",
+                ));
+            }
+            if !ids.insert(id) {
+                return Err(refuse(
+                    n,
+                    "Another element of this file has the same ID.",
+                    "Give this element an ID of its own.",
+                ));
             }
         }
         if n.attribute("name")
             .is_some_and(|s| s.len() > 512 || DisplayText::new(s).is_err())
         {
-            return Err(reject(n));
+            return Err(refuse(
+                n,
+                "The title is too long or has characters that cannot be shown.",
+                "Write a title of one line with at most 512 bytes.",
+            ));
         }
     }
-    if !lookalike_local_id_pairs(ids.iter().copied().filter(|s| local(s))).is_empty() {
-        return Err(bad());
+    let names: Vec<_> = ids.iter().copied().filter(|s| local(s)).collect();
+    if let Some((first, other)) = lookalike_local_id_pairs(names.iter().copied()).first() {
+        return Err(problem(
+            "xml.invalid",
+            "",
+            &format!(
+                "The IDs {} differ only by _ and -.",
+                words::listed([names[*first], names[*other]])
+            ),
+            "Rename one of them.",
+        ));
     }
     Ok(doc)
 }
 
 pub(crate) fn reject(n: Node<'_, '_>) -> crate::Diagnostic {
+    refuse(
+        n,
+        &format!("Flow cannot use \"{}\" as it is written here.", tag(n)),
+        "Compare it with the examples of Flow and correct or remove it.",
+    )
+}
+
+fn tag<'a>(n: Node<'a, '_>) -> &'a str {
+    n.tag_name().name()
+}
+
+pub(crate) fn refuse(n: Node<'_, '_>, message: &str, fix: &str) -> crate::Diagnostic {
     let id = n
         .ancestors()
         .filter_map(|a| a.attribute("id"))
         .find(|s| local(s))
         .unwrap_or_default();
-    problem(
-        "xml.unsupported",
-        id,
-        "Unsupported element, attribute, duplicate identifier or broken XML reference.",
-        "Use the Flow XML profile and keep unsupported source read-only.",
-    )
-    .position(n.document().text_pos_at(n.range().start))
+    problem("xml.unsupported", id, message, fix).position(n.document().text_pos_at(n.range().start))
 }
 
-// Only re-open a verified document on an error path. Attaching coordinates
-// to authoring diagnostics must never change execution or package identity.
+/// How a person knows an element: by its title, or by its ID without one.
+/// A path has no title to go by, so the steps at its two ends name it.
+fn place(n: Node<'_, '_>, id: &str) -> String {
+    let title = |id: &str| {
+        let name = n
+            .document()
+            .descendants()
+            .find(|n| n.attribute("id") == Some(id))
+            .and_then(|n| n.attribute("name"))
+            .filter(|name| !name.is_empty());
+        format!("\"{}\"", name.unwrap_or(id))
+    };
+    match (n.attribute("sourceRef"), n.attribute("targetRef")) {
+        (Some(from), Some(to)) => format!("the path from {} to {}", title(from), title(to)),
+        _ => title(id),
+    }
+}
+
+// Only re-open a verified document on an error path. Attaching a title and
+// coordinates to authoring diagnostics must never change execution or package
+// identity. Every finding about a step passes here once.
 pub(crate) fn locate(mut d: crate::Diagnostic, text: &str) -> crate::Diagnostic {
-    if d.object_id.is_empty() || d.source.as_ref().is_some_and(|s| s.line.is_some()) {
+    if d.object_id.is_empty() {
         return d;
     }
-    let Ok(doc) = parse(text) else { return d };
+    let Ok(doc) = document(text) else { return d };
     let Some(node) = doc
         .descendants()
         .find(|n| n.attribute("id") == Some(&d.object_id))
     else {
         return d;
     };
+    let place = place(node, &d.object_id);
+    if !d.message.contains(&place) {
+        d.finding.message = format!("At {place}: {}", d.message);
+    }
+    if d.source.as_ref().is_some_and(|s| s.line.is_some()) {
+        return d;
+    }
     let input = |node: Node<'_, '_>, field: &str| {
         node.descendants()
             .find(|n| n.tag_name().namespace() == Some(EXT) && n.attribute("name") == Some(field))
@@ -137,24 +209,42 @@ pub(crate) fn children<'a, 'b>(n: Node<'a, 'b>) -> impl Iterator<Item = Node<'a,
 }
 
 pub(crate) fn attr<'a, 'b>(n: Node<'a, 'b>, key: &str) -> Checked<&'a str> {
-    n.attribute(key)
-        .filter(|v| !v.is_empty())
-        .ok_or_else(|| reject(n))
+    n.attribute(key).filter(|v| !v.is_empty()).ok_or_else(|| {
+        refuse(
+            n,
+            &format!("\"{}\" does not say its \"{key}\".", tag(n)),
+            &format!("Add {key} with a value."),
+        )
+    })
 }
 pub(crate) fn id(n: Node<'_, '_>) -> Checked<String> {
     attr(n, "id").and_then(|v| {
         if local(v) {
             Ok(v.to_owned())
         } else {
-            Err(reject(n))
+            Err(refuse(
+                n,
+                &format!("Flow cannot use the ID of this \"{}\".", tag(n)),
+                "Begin the ID with a lowercase letter. Use up to 64 lowercase letters, digits, _ and -.",
+            ))
         }
     })
 }
 pub(crate) fn one<'a, 'b>(n: Node<'a, 'b>, name: &str) -> Checked<Node<'a, 'b>> {
     let mut iter = children(n).filter(|c| c.tag_name().name() == name);
-    let node = iter.next().ok_or_else(|| reject(n))?;
+    let node = iter.next().ok_or_else(|| {
+        refuse(
+            n,
+            &format!("\"{}\" has no \"{name}\" inside it.", tag(n)),
+            &format!("Add one {name}."),
+        )
+    })?;
     if iter.next().is_some() {
-        return Err(reject(n));
+        return Err(refuse(
+            n,
+            &format!("\"{}\" has more than one \"{name}\".", tag(n)),
+            &format!("Keep one {name}."),
+        ));
     }
     Ok(node)
 }
@@ -188,12 +278,27 @@ fn check_shape(
             continue;
         }
         if a.namespace().is_some() || !attrs.contains(&a.name()) {
-            return Err(reject(n));
+            return Err(refuse(
+                n,
+                &format!(
+                    "Flow knows no attribute \"{}\" of \"{}\".",
+                    a.name(),
+                    tag(n)
+                ),
+                &remedy(attrs),
+            ));
         }
     }
     for c in n.children() {
         if c.is_text() && !c.text().unwrap_or("").trim().is_empty() && !allowed.contains(&"#text") {
-            return Err(reject(n));
+            return Err(refuse(
+                n,
+                &format!(
+                    "There is a text inside \"{}\", and Flow does not read one there.",
+                    tag(n)
+                ),
+                "Remove the text, or move it into the title or the documentation.",
+            ));
         }
         if !c.is_element() {
             continue;
@@ -208,21 +313,55 @@ fn check_shape(
             n.tag_name().namespace()
         };
         let layout = n.has_tag_name((BPMN, "definitions")) && c.has_tag_name((DI, "BPMNDiagram"));
-        if !layout && (c.tag_name().namespace() != ns || !allowed.contains(&c.tag_name().name())) {
-            return Err(reject(c));
+        if !layout && !allowed.contains(&tag(c)) {
+            return Err(refuse(
+                c,
+                &format!(
+                    "Flow does not support \"{}\" inside \"{}\".",
+                    tag(c),
+                    tag(n)
+                ),
+                &remedy(allowed),
+            ));
+        }
+        if !layout && c.tag_name().namespace() != ns {
+            return Err(refuse(
+                c,
+                &format!("\"{}\" has the wrong XML namespace.", tag(c)),
+                &format!(
+                    "Give it the prefix of the namespace {}.",
+                    ns.unwrap_or_default()
+                ),
+            ));
         }
     }
     Ok(())
 }
 
+fn remedy(known: &[&str]) -> String {
+    let known: Vec<_> = known.iter().filter(|name| **name != "#text").collect();
+    if known.is_empty() {
+        "Remove it.".into()
+    } else {
+        format!("Remove it, or use one of: {}.", words::listed(known))
+    }
+}
+
 pub(crate) fn content<'a, 'b>(n: Node<'a, 'b>) -> Checked<&'a str> {
+    let missing = || {
+        refuse(
+            n,
+            &format!("\"{}\" needs one text and nothing else.", tag(n)),
+            "Write the text between its tags.",
+        )
+    };
     if children(n).next().is_some() || n.children().filter(Node::is_text).count() != 1 {
-        return Err(reject(n));
+        return Err(missing());
     }
     n.text()
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .ok_or_else(|| reject(n))
+        .ok_or_else(missing)
 }
 
 fn formal_expression(c: Node<'_, '_>) -> bool {
@@ -314,27 +453,39 @@ fn wait(n: Node<'_, '_>, step: &str, profile: Profile) -> Checked<Wait> {
         Err(problem(
             "wait.instant",
             step,
-            "The timer date must be an instant or an instant field.",
-            "Use an RFC 3339 timestamp with an offset or a single step.field path.",
+            "This wait does not say a time that Flow can use.",
+            "Write a date and a time with an offset, for example 2031-05-01T09:00:00Z, or a value such as start.day.",
         )
         .position(value.document().text_pos_at(value.range().start)))
     }
 }
 
 fn gateway_kind(n: Node<'_, '_>, step: &Step) -> Checked<Kind> {
+    let refused = |message: &str, fix: &str| {
+        problem("gateway.direction", &step.id, message, fix)
+            .position(n.document().text_pos_at(n.range().start))
+    };
     let invalid = || {
-        problem(
-            "gateway.direction",
-            &step.id,
-            "The gateway direction is ambiguous or conflicts with its sequence flows.",
-            "Use one input and multiple outputs for a split, or the reverse for a merge. Correct or omit gatewayDirection.",
+        refused(
+            "The attribute gatewayDirection does not fit the paths of this gateway.",
+            "Remove gatewayDirection. The paths already say what the gateway does.",
         )
-        .position(n.document().text_pos_at(n.range().start))
     };
     let (kind, direction) = match (step.incoming.len(), step.outgoing.len()) {
         (1, 2..) => (Kind::Split, "Diverging"),
         (2.., 1) if step.default.is_none() => (Kind::Merge, "Converging"),
-        _ => return Err(invalid()),
+        (2.., 1) => {
+            return Err(refused(
+                "This gateway only brings paths together, so it has no default path.",
+                "Remove its default.",
+            ))
+        }
+        (into, out) => {
+            return Err(refused(
+                &format!("This gateway has {into} paths in and {out} paths out."),
+                "Lead one path in and several out, or several in and one out. Use two gateways for both.",
+            ))
+        }
     };
     match n.attribute("gatewayDirection") {
         None | Some("Unspecified") => Ok(kind),
@@ -465,10 +616,39 @@ pub(crate) fn mapping(n: Node<'_, '_>, step: &mut Step) -> Checked<()> {
     let map = match (n.attribute("from"), n.attribute("value")) {
         (Some(from), None) if field_path(from) => Mapping::From(from.into()),
         (None, Some(value)) if value.len() <= 4096 => Mapping::Value(value.into()),
-        _ => return Err(reject(n)),
+        (Some(_), None) => return Err(refuse(
+            n,
+            "The attribute \"from\" names no value of a step.",
+            "Write the ID of the step, a dot and the name of the value, for example start.name.",
+        )),
+        (None, Some(_)) => {
+            return Err(refuse(
+                n,
+                "The fixed value is longer than 4096 bytes.",
+                "Shorten it.",
+            ))
+        }
+        _ => {
+            return Err(refuse(
+                n,
+                "This value needs either \"from\" or \"value\".",
+                "Use from for a value of a step, or value for a fixed value.",
+            ))
+        }
     };
-    if !field_name(name) || step.inputs.insert(name.into(), map).is_some() {
-        return Err(reject(n));
+    if !field_name(name) {
+        return Err(refuse(
+            n,
+            "Flow cannot use the name of this value.",
+            "Begin the name with a lowercase letter. Use up to 64 letters, digits, _ and -.",
+        ));
+    }
+    if step.inputs.insert(name.into(), map).is_some() {
+        return Err(refuse(
+            n,
+            &format!("The step gives \"{name}\" two values."),
+            "Keep one of them.",
+        ));
     }
     Ok(())
 }
@@ -580,6 +760,29 @@ fn call_controls(n: Node<'_, '_>, step: &mut Step) -> Checked<()> {
 }
 
 fn extension(n: Node<'_, '_>, step: &mut Step, profile: Profile) -> Checked<()> {
+    if !children(n).any(|c| tag(c) == "extensionElements") {
+        let (message, element) = match step.kind {
+            Kind::Event => ("Nothing says which event starts this flow.", "flow:event"),
+            Kind::Request => (
+                "Nothing says which request starts this flow.",
+                "flow:request",
+            ),
+            Kind::Decide => ("Nothing says which table this step uses.", "flow:decision"),
+            Kind::Local if tag(n) == "scriptTask" => {
+                ("Nothing says which script this step runs.", "flow:script")
+            }
+            Kind::Local => (
+                "Nothing says which values this step prepares.",
+                "flow:prepare",
+            ),
+            _ => ("Nothing says what this step does.", "flow:call"),
+        };
+        return Err(refuse(
+            n,
+            message,
+            &format!("Add {element} inside its extensionElements."),
+        ));
+    }
     let ext = one(n, "extensionElements")?;
     if profile == Profile::Entry
         && step.kind == Kind::Request
@@ -648,12 +851,24 @@ fn extension(n: Node<'_, '_>, step: &mut Step, profile: Profile) -> Checked<()> 
     } else {
         qualified(name)
     }) {
-        return Err(reject(op));
+        return Err(refuse(
+            op,
+            "The attribute \"ref\" names nothing that Flow can find.",
+            if step.kind == Kind::Decide {
+                "Write the ID of a decision table of this project."
+            } else {
+                "Write the connection, a dot and the name, for example register.read."
+            },
+        ));
     }
     step.reference = name.into();
     for a in op.attributes().filter(|a| a.name() != "ref") {
         if !crate::fields::selection(a.value()) {
-            return Err(reject(op));
+            return Err(refuse(
+                op,
+                &format!("Flow cannot use the value of \"{}\".", a.name()),
+                "Use 1 to 64 letters, digits, _, - and dots.",
+            ));
         }
         step.settings.insert(a.name().into(), a.value().into());
     }
@@ -771,20 +986,31 @@ fn read_process(text: &str, decl: &ProcessFile, profile: Profile) -> Checked<Pro
         "endEvent",
         "sequenceFlow",
     ];
+    let later = [
+        "scriptTask",
+        "callActivity",
+        "parallelGateway",
+        "intermediateCatchEvent",
+        "laneSet",
+        "textAnnotation",
+        "association",
+    ];
     if profile != Profile::Legacy {
-        elements.extend([
-            "scriptTask",
-            "callActivity",
-            "parallelGateway",
-            "intermediateCatchEvent",
-            "laneSet",
-            "textAnnotation",
-            "association",
-        ]);
+        elements.extend(later);
+    } else if let Some(n) = children(body).find(|n| later.contains(&tag(*n))) {
+        return Err(refuse(
+            n,
+            &format!("A project of format v1alpha1 has no \"{}\".", tag(n)),
+            "Remove it, or use the project format v1alpha2.",
+        ));
     }
     profile.shape(body, &["id", "name", "isExecutable"], &elements)?;
     if attr(body, "isExecutable")? != "true" {
-        return Err(reject(body));
+        return Err(refuse(
+            body,
+            "This process is not marked as one that runs.",
+            "Write isExecutable=\"true\".",
+        ));
     }
     let mut p = Process {
         work: None,
@@ -809,7 +1035,11 @@ fn read_process(text: &str, decl: &ProcessFile, profile: Profile) -> Checked<Pro
             }
             "startEvent" => {
                 if !p.start.is_empty() {
-                    return Err(reject(n));
+                    return Err(refuse(
+                        n,
+                        "This flow already has a start, and it can have only one.",
+                        "Remove one of the starts, or make a process of its own for it.",
+                    ));
                 }
                 p.start = id(n)?;
                 if profile == Profile::Procedure {
@@ -838,7 +1068,11 @@ fn read_process(text: &str, decl: &ProcessFile, profile: Profile) -> Checked<Pro
                     &["extensionElements", "incoming", "outgoing"],
                 )?;
                 if attr(n, "scriptFormat")? != "rhai" {
-                    return Err(reject(n));
+                    return Err(refuse(
+                        n,
+                        "Flow does not run scripts in this language.",
+                        "Write the script in Rhai and use scriptFormat=\"rhai\".",
+                    ));
                 }
                 Kind::Local
             }
@@ -878,12 +1112,22 @@ fn read_process(text: &str, decl: &ProcessFile, profile: Profile) -> Checked<Pro
                     id: id(n)?,
                     seconds: duration(elapsed, &id(n)?)?,
                 };
-                if n.attribute("cancelActivity").is_some_and(|v| v != "true")
-                    || p.timers
-                        .insert(attr(n, "attachedToRef")?.into(), limit)
-                        .is_some()
+                if n.attribute("cancelActivity").is_some_and(|v| v != "true") {
+                    return Err(refuse(
+                        n,
+                        "This deadline would let its step go on, and Flow cannot do that.",
+                        "Make it an interrupting timer: remove cancelActivity or set it to true.",
+                    ));
+                }
+                if p.timers
+                    .insert(attr(n, "attachedToRef")?.into(), limit)
+                    .is_some()
                 {
-                    return Err(reject(n));
+                    return Err(refuse(
+                        n,
+                        "Its step already has a deadline.",
+                        "Keep one deadline for each step.",
+                    ));
                 }
                 Kind::Timer
             }
@@ -911,7 +1155,13 @@ fn read_process(text: &str, decl: &ProcessFile, profile: Profile) -> Checked<Pro
                     match attr(n, "gatewayDirection")? {
                         "Diverging" => Kind::Split,
                         "Converging" if !n.has_attribute("default") => Kind::Merge,
-                        _ => return Err(reject(n)),
+                        _ => {
+                            return Err(refuse(
+                                n,
+                                "Nothing says whether this gateway splits or joins paths.",
+                                "Use gatewayDirection=\"Diverging\" to split, or \"Converging\" without a default to join.",
+                            ))
+                        }
                     }
                 }
             }
@@ -996,30 +1246,69 @@ fn read_process(text: &str, decl: &ProcessFile, profile: Profile) -> Checked<Pro
         }
         p.steps.insert(step.id.clone(), step);
     }
-    if p.start.is_empty() || p.steps.len() > 256 || p.routes.len() > 512 {
-        return Err(reject(body));
+    if p.start.is_empty() {
+        return Err(refuse(
+            body,
+            "This flow has no start.",
+            "Add a start event and a path from it to the first step.",
+        ));
+    }
+    if p.steps.len() > 256 || p.routes.len() > 512 {
+        return Err(refuse(
+            body,
+            "This flow has more than 256 steps or 512 paths.",
+            "Move a part of it into a process of its own.",
+        ));
     }
     let messages: Vec<_> = children(root)
         .filter(|n| n.tag_name().name() == "message")
         .collect();
     if messages.len() != usize::from(message.is_some()) {
-        return Err(reject(root));
+        return Err(refuse(
+            root,
+            "The file needs one message for a start by an event, and none for another start.",
+            "Add or remove the message element.",
+        ));
     }
     for n in messages {
         profile.shape(n, &["id", "name"], &[])?;
         if Some(attr(n, "id")?) != message {
-            return Err(reject(n));
+            return Err(refuse(
+                n,
+                "The start event names another message.",
+                "Use the ID of this message as messageRef of the start event.",
+            ));
         }
     }
     for edge in p.routes.values() {
+        let loose = |end: &str, fix: &str| {
+            let n = children(body)
+                .find(|n| n.attribute("id") == Some(edge.id.as_str()))
+                .unwrap_or(body);
+            refuse(
+                n,
+                &format!("There is no step \"{end}\" for this path."),
+                fix,
+            )
+        };
         p.steps
             .get_mut(&edge.source)
-            .ok_or_else(|| reject(body))?
+            .ok_or_else(|| {
+                loose(
+                    &edge.source,
+                    "Let the path begin at a step of this process, or remove it.",
+                )
+            })?
             .outgoing
             .push(edge.id.clone());
         p.steps
             .get_mut(&edge.target)
-            .ok_or_else(|| reject(body))?
+            .ok_or_else(|| {
+                loose(
+                    &edge.target,
+                    "Lead the path to a step of this process, or remove it.",
+                )
+            })?
             .incoming
             .push(edge.id.clone());
     }
@@ -1030,7 +1319,14 @@ fn read_process(text: &str, decl: &ProcessFile, profile: Profile) -> Checked<Pro
             &p.steps[&s].outgoing
         };
         if ids.len() != edges.len() || !edges.iter().all(|e| ids.contains(&e.as_str())) {
-            return Err(reject(body));
+            let title = called(&p.steps[&s]);
+            return Err(refuse(
+                body,
+                &format!(
+                    "The {d} list of \"{title}\" does not name exactly the paths that are drawn."
+                ),
+                &format!("Correct the {d} elements of that step, or remove all of them."),
+            ));
         }
     }
     for gateway in gateways {
@@ -1046,7 +1342,12 @@ fn read_process(text: &str, decl: &ProcessFile, profile: Profile) -> Checked<Pro
     }
     let metadata = presentation::Metadata::read(body, &p, profile)?;
     for di in children(root).filter(|n| n.has_tag_name((DI, "BPMNDiagram"))) {
-        layout(di, &p, &metadata)?
+        layout(di, &p, &metadata).map_err(|mut d| {
+            d.finding.message = "The drawing in this file does not match the flow.".into();
+            d.finding.suggested_action =
+                "Open the file in a BPMN editor and save it again, or remove BPMNDiagram.".into();
+            d
+        })?
     }
     Ok(p)
 }
