@@ -11,8 +11,8 @@ use registry_platform_oidc::{
     call_context::CallContextVerifier, parse_static_jwks, JwksFetcher, JwksFetcherConfig,
     TokenVerifier, TokenVerifierConfig,
 };
-use registry_platform_posture::{declared, Posture};
-use registry_platform_yaml::{BoundedU32, ExternalId, LocalId};
+use registry_platform_posture::{declared, DeclaredPosture, Posture};
+use registry_platform_yaml::{BoundedU32, Diagnostic, ExternalId, LocalId, Source};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::{
@@ -61,6 +61,16 @@ pub struct AuthenticationConfig {
     oidc: cfg::OidcIssuerConfig,
     #[serde(default)]
     call_context: Option<cfg::CallContextVerifierConfig>,
+}
+
+impl RuntimeConfig {
+    pub fn package(&self) -> &cfg::PackageConfig {
+        &self.package
+    }
+
+    pub fn service(&self) -> &Path {
+        &self.service
+    }
 }
 
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -170,7 +180,18 @@ fn check_person<'a>(
 
 impl Runtime {
     pub fn load(path: &Path, posture: Option<&str>, providers: Providers) -> Result<Self> {
-        let (loaded, roles) = load_config(path, posture)?;
+        Self::load_with_diagnostic(path, posture, providers, &mut None)
+    }
+
+    /// As [`Self::load`]. `diagnostic` keeps why the runtime file was refused
+    /// for the operator CLI, outside the error that HTTP clients may also see.
+    pub fn load_with_diagnostic(
+        path: &Path,
+        posture: Option<&str>,
+        providers: Providers,
+        diagnostic: &mut Option<Diagnostic>,
+    ) -> Result<Self> {
+        let (loaded, roles) = load_config(path, posture, diagnostic)?;
         let c = &loaded.config;
         c.retention.check(&providers.bindings)?;
         if providers.revision.is_empty() {
@@ -648,9 +669,44 @@ impl Runtime {
     }
 }
 
+/// `problem` as startup prints it. Only the offline check prints the
+/// operator's full source path.
+pub fn startup_diagnostic(path: &Path, mut problem: Diagnostic) -> Diagnostic {
+    let file = path
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into_owned();
+    for related in &mut problem.related {
+        related.file.clone_from(&file);
+    }
+    problem
+        .source
+        .get_or_insert(Source {
+            file: String::new(),
+            line: None,
+            column: None,
+        })
+        .file = file;
+    problem
+}
+
+/// Read the runtime file as startup does, without a secret, package or
+/// service file. [`check()`] applies the product's own rules to the result.
+pub fn inspect(
+    path: &Path,
+    posture: DeclaredPosture,
+    environment: bool,
+) -> cfg::RuntimeFileCheck<RuntimeConfig> {
+    cfg::RuntimeConfigLoader::new(ENVELOPE, posture)
+        .require_trusted_ownership()
+        .check_offline(path, environment, |_| cfg::DEFAULT_STAND_IN)
+}
+
 fn load_config(
     path: &Path,
     posture: Option<&str>,
+    diagnostic: &mut Option<Diagnostic>,
 ) -> Result<(
     cfg::LoadedRuntimeConfig<RuntimeConfig>,
     cfg::service_roles::ServiceRoles,
@@ -660,13 +716,21 @@ fn load_config(
     let loaded = cfg::RuntimeConfigLoader::new(ENVELOPE, posture)
         .require_trusted_ownership()
         .load::<RuntimeConfig>(path)
-        .map_err(invalid)?;
+        .map_err(|error| {
+            *diagnostic = Some(startup_diagnostic(
+                path,
+                error.deciding_diagnostic().clone(),
+            ));
+            Error::Invalid
+        })?;
     let c = &loaded.config;
     if let Some(problem) = rules::problems(c, loaded.development.as_ref())
         .into_iter()
         .next()
     {
-        return Err(problem.error);
+        let (error, problem) = problem.refusal();
+        *diagnostic = Some(startup_diagnostic(path, problem));
+        return Err(error);
     }
     cfg::require_trusted_runtime_path(&c.service, posture.posture).map_err(invalid)?;
     if posture.posture == Posture::Production {
@@ -695,7 +759,7 @@ impl Database {
     /// For provider initialization before composing a Runtime. The same
     /// secret-provider and database transport rules apply to both pools.
     pub async fn from_runtime(path: &Path, posture: Option<&str>, migration: bool) -> Result<Self> {
-        let (loaded, _) = load_config(path, posture)?;
+        let (loaded, _) = load_config(path, posture, &mut None)?;
         Self::load_connection(&loaded, migration).await
     }
 

@@ -1,0 +1,499 @@
+// SPDX-License-Identifier: Apache-2.0
+//! An installation that does not fit its runtime file or package. The offline
+//! check and startup must name the same setting and the same correction.
+use registry_platform_config::sha256_uri;
+use serde_json::{json, Value};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    process::{Command, Output},
+};
+
+const EXAMPLES: &str = "../../products/flow/examples";
+const NESTED: &str = "../registry-flow-core/tests/nested_prepare";
+
+struct Deployment {
+    dir: tempfile::TempDir,
+    root: PathBuf,
+    installation: Value,
+    runtime: Value,
+}
+
+impl Deployment {
+    /// The built package of `project`, a runtime file that names it, and
+    /// `installation` with a file provider for its secrets.
+    fn new(project: &str, installation: impl FnOnce(&Path) -> Value) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let package = root.join("package");
+        let digest = registry_flow_core::load(project)
+            .unwrap()
+            .build(&package)
+            .unwrap();
+        for name in ["audit", "hook"] {
+            write_private(&root.join(name), &[b'a'; 32]);
+        }
+        fs::write(
+            root.join("jwks.json"),
+            include_bytes!(
+                "../../../products/platform/examples/identity/keys/case-portal.jwks.json"
+            ),
+        )
+        .unwrap();
+        fs::write(
+            root.join("service.yaml"),
+            "apiVersion: id.registrystack.org/formats/rstack/service/v1alpha1
+kind: RStackService
+roles:
+  counter: {actorKind: service, accessProfiles: {flow: [inspect]}}
+  inspector: {actorKind: service, accessProfiles: {flow: [intake]}}
+  address-notifier: {actorKind: service, accessProfiles: {partner: [notify]}}
+",
+        )
+        .unwrap();
+        let mut installation = installation(&root);
+        installation["apiVersion"] =
+            json!("id.registrystack.org/formats/flow/installation/v1alpha1");
+        installation["kind"] = json!("FlowInstallation");
+        installation["secretProviders"] = json!({"file": {"root": root}});
+        let runtime = json!({
+            "apiVersion": "id.registrystack.org/formats/flow/runtime/v1alpha1",
+            "kind": "FlowRuntimeConfig",
+            "secretProviders": {"file": {"root": root}},
+            "database": {"runtimeUrlRef": "secret:file/database",
+                "migrationUrlRef": "secret:file/database", "transport": "loopback-plaintext"},
+            "databaseId": "address",
+            "institution": "town",
+            "package": {"root": package, "expectedDigest": digest},
+            "service": root.join("service.yaml"),
+            "listener": {"bind": "127.0.0.1:8129", "tlsTermination": "development-loopback"},
+            "authentication": {"issuer": "https://issuer.example/flow", "audience": "flow",
+                "jwksSource": {"type": "static", "documentRef": "secret:file/jwks.json"}},
+            "clients": {"counter": {"role": "counter", "scopes": {"inspect": "read-all"}}},
+            "audit": {"hashKeyRef": "secret:file/audit"},
+            "auditFile": root.join("journal"),
+            "sweepSeconds": 1,
+            "maximumDelaySeconds": 10,
+            "retention": {"payloadSeconds": 3600, "historySeconds": 3600,
+                "auditSeconds": 86400, "backupSeconds": 86400}
+        });
+        Self {
+            dir,
+            root,
+            installation,
+            runtime,
+        }
+    }
+
+    /// A package with one signed event and one notification.
+    fn notify() -> Self {
+        Self::new(&format!("{EXAMPLES}/notify"), |root| {
+            let contracts = format!("{EXAMPLES}/notify/contracts/providers");
+            let mut receiver = contract(root, &format!("{contracts}/partner.local_office.json"));
+            receiver["endpoint"] = json!("http://127.0.0.1:8809");
+            receiver["audience"] = json!("urn:office");
+            receiver["operations"] = json!({"notify": {"role": "address-notifier",
+                "profile": "notify", "tokenRef": "secret:file/token",
+                "attemptTimeoutMilliseconds": 2000}});
+            json!({
+                "providers": {
+                    "source": contract(root, &format!("{contracts}/breg.residents.json")),
+                    "receiver": receiver,
+                },
+                "hooks": {"notify": {"provider": "source", "source": "residents",
+                    "eventType": "address_changed", "schema": "urn:change",
+                    "replaySeconds": 3600, "objectType": "resident",
+                    "hmacSha256KeyRef": "secret:file/hook",
+                    "projection": {"recordRef": "reference", "eventId": "id"}}}
+            })
+        })
+    }
+
+    /// A package whose local steps need work limits.
+    fn nested() -> Self {
+        Self::new(NESTED, |root| {
+            json!({
+                "capabilityVersion": 2,
+                "workLimits": {"rows": 585, "predicates": 288, "tables": 1, "bytes": 426021},
+                "providers": {"office":
+                    contract(root, &format!("{NESTED}/contracts/providers/desk.facilities.json"))},
+                "hooks": {}
+            })
+        })
+    }
+
+    fn write(&self) {
+        for (name, document) in [
+            ("installation.yaml", &self.installation),
+            ("runtime.yaml", &self.runtime),
+        ] {
+            fs::write(self.root.join(name), document.to_string()).unwrap();
+        }
+    }
+
+    fn host(&self) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_flow-host"));
+        command
+            .env_remove("REGISTRY_STACK_POSTURE")
+            .args(["--posture", "development", "--installation"])
+            .arg(self.root.join("installation.yaml"));
+        command
+    }
+
+    fn with_runtime(&self, args: &[&str]) -> Output {
+        self.host()
+            .arg("--runtime")
+            .arg(self.root.join("runtime.yaml"))
+            .args(args)
+            .output()
+            .unwrap()
+    }
+
+    fn checked(&self, args: &[&str], code: i32) -> Vec<Value> {
+        let output = self.with_runtime(&[&["check", "--format", "json"][..], args].concat());
+        assert_eq!(output.status.code(), Some(code), "{output:?}");
+        assert!(output.stderr.is_empty());
+        let mut report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        serde_json::from_value(report["diagnostics"].take()).unwrap()
+    }
+
+    /// The one finding of the offline check, which startup must repeat.
+    fn refused(&self) -> Value {
+        self.write();
+        let mut found = self.checked(&[], 1);
+        assert_eq!(found.len(), 1, "{found:?}");
+        let found = found.remove(0);
+        let startup = self.with_runtime(&["capabilities"]);
+        assert_eq!(startup.status.code(), Some(1));
+        assert!(startup.stdout.is_empty());
+        let refusal: Value = serde_json::from_slice(&startup.stderr).unwrap();
+        assert!(!refusal.to_string().contains(self.root.to_str().unwrap()));
+        let started = &refusal["diagnostic"];
+        for member in ["code", "path", "artifact", "suggestedAction"] {
+            assert_eq!(started[member], found[member], "{refusal}");
+        }
+        let file = Path::new(found["source"]["file"].as_str().unwrap())
+            .file_name()
+            .unwrap()
+            .to_str()
+            .unwrap();
+        assert_eq!(started["source"]["file"], file);
+        found
+    }
+
+    fn close(self) {
+        self.dir.close().unwrap();
+    }
+}
+
+fn write_private(path: &Path, bytes: &[u8]) {
+    fs::write(path, bytes).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
+    }
+}
+
+/// Install the provider contract at `path` and approve its bytes.
+fn contract(root: &Path, path: &str) -> Value {
+    approve(root, path, fs::read(path).unwrap())
+}
+
+fn approve(root: &Path, path: &str, bytes: Vec<u8>) -> Value {
+    let name = Path::new(path).file_name().unwrap().to_str().unwrap();
+    let document: Value = serde_json::from_slice(&bytes).unwrap();
+    fs::write(root.join(name), &bytes).unwrap();
+    json!({"provider": document["provider"], "contractRef": format!("secret:file/{name}"),
+        "expectedDigest": sha256_uri(&bytes)})
+}
+
+fn assert_finding(found: &Value, code: &str, path: &str, action: &str) {
+    assert_eq!(found["code"], code, "{found}");
+    assert_eq!(found["path"], path, "{found}");
+    assert!(
+        found["suggestedAction"].as_str().unwrap().contains(action),
+        "{found}"
+    );
+}
+
+fn last_line(output: &Output) -> String {
+    let text = String::from_utf8(output.stdout.clone()).unwrap();
+    text.lines().last().unwrap().to_owned()
+}
+
+#[test]
+fn a_fitting_installation_passes_the_check_and_starts() {
+    for deployment in [Deployment::notify(), Deployment::nested()] {
+        deployment.write();
+        assert!(deployment.checked(&["--deny-warnings"], 0).is_empty());
+        let compared = deployment.with_runtime(&["check"]);
+        assert_eq!(last_line(&compared), "0 errors, 0 warnings in 2 files");
+        let started = deployment.with_runtime(&["capabilities"]);
+        assert_eq!(started.status.code(), Some(0), "{started:?}");
+        deployment.close();
+    }
+}
+
+#[test]
+fn a_check_without_a_runtime_file_ends_by_saying_what_it_did_not_compare() {
+    let mut deployment = Deployment::nested();
+    deployment
+        .installation
+        .as_object_mut()
+        .unwrap()
+        .remove("workLimits");
+    deployment.write();
+    let output = deployment.host().arg("check").output().unwrap();
+    assert_eq!(output.status.code(), Some(0));
+    let last = last_line(&output);
+    assert!(last.contains("package was not compared"), "{last}");
+    assert!(last.contains("--runtime FILE"), "{last}");
+    deployment.close();
+}
+
+#[test]
+fn one_check_finds_a_key_source_and_the_missing_work_limits() {
+    let mut deployment = Deployment::nested();
+    deployment
+        .installation
+        .as_object_mut()
+        .unwrap()
+        .remove("workLimits");
+    let limits = deployment.refused();
+    assert_finding(
+        &limits,
+        "flow.installation.work-limits",
+        "",
+        "workLimits: {rows: 585, predicates: 288, tables: 1, bytes: 426021}",
+    );
+    deployment.runtime["authentication"]["jwksSource"]["type"] = json!("test-issuer");
+    deployment.write();
+    let found = deployment.checked(&[], 1);
+    let codes: Vec<&Value> = found
+        .iter()
+        .filter(|finding| finding["severity"] == "error")
+        .map(|finding| &finding["code"])
+        .collect();
+    assert_eq!(
+        codes,
+        [
+            "flow.installation.work-limits",
+            "flow.runtime.key-source-not-static"
+        ]
+    );
+    let startup = deployment.with_runtime(&["capabilities"]);
+    let refusal: Value = serde_json::from_slice(&startup.stderr).unwrap();
+    assert_eq!(refusal["code"], "flow.deployment.incompatible");
+    let started = &refusal["diagnostic"];
+    assert_finding(
+        started,
+        "flow.runtime.key-source-not-static",
+        "/authentication/jwksSource/type",
+        "type: static",
+    );
+    assert_eq!(started["source"]["file"], "runtime.yaml");
+    deployment.close();
+}
+
+#[test]
+fn work_limits_below_the_package_name_what_is_too_low() {
+    let mut deployment = Deployment::nested();
+    deployment.installation["workLimits"]["rows"] = json!(584);
+    let found = deployment.refused();
+    assert_finding(
+        &found,
+        "flow.installation.work-limits",
+        "/workLimits",
+        "rows: 585, predicates: 288, tables: 1, bytes: 426021",
+    );
+    assert!(found["source"]["line"].is_number());
+    let message = found["message"].as_str().unwrap();
+    assert!(message.ends_with("for rows."), "{message}");
+    deployment.close();
+}
+
+#[test]
+fn a_capability_version_must_be_that_of_the_package() {
+    let mut deployment = Deployment::nested();
+    let installation = deployment.installation.as_object_mut().unwrap();
+    installation.remove("workLimits");
+    installation.remove("capabilityVersion");
+    assert_finding(
+        &deployment.refused(),
+        "flow.installation.capability-version",
+        "",
+        "Write capabilityVersion: 2",
+    );
+    deployment.close();
+
+    let mut deployment = Deployment::notify();
+    deployment.installation["capabilityVersion"] = json!(2);
+    deployment.installation["providers"]["receiver"]
+        .as_object_mut()
+        .unwrap()
+        .remove("operations");
+    assert_finding(
+        &deployment.refused(),
+        "flow.installation.capability-version",
+        "/capabilityVersion",
+        "without capabilityVersion",
+    );
+    deployment.close();
+}
+
+#[test]
+fn the_providers_must_be_those_of_the_package() {
+    let permit = format!("{EXAMPLES}/permit/contracts/providers");
+    let mut deployment = Deployment::notify();
+    let installation = deployment.installation.clone();
+
+    deployment.installation["providers"]
+        .as_object_mut()
+        .unwrap()
+        .remove("source");
+    let missing = deployment.refused();
+    assert_finding(
+        &missing,
+        "flow.installation.missing-provider",
+        "/providers",
+        "under providers",
+    );
+    assert!(missing["message"]
+        .as_str()
+        .unwrap()
+        .contains("source (breg.residents)"));
+
+    deployment.installation = installation.clone();
+    deployment.installation["providers"]["spare"] =
+        contract(&deployment.root, &format!("{permit}/breg.events.json"));
+    assert_finding(
+        &deployment.refused(),
+        "flow.installation.unused-provider",
+        "/providers/spare",
+        "Remove spare",
+    );
+
+    deployment.installation = installation.clone();
+    deployment.installation["providers"]["receiver"] = contract(
+        &deployment.root,
+        &format!("{permit}/casework.municipal.json"),
+    );
+    assert_finding(
+        &deployment.refused(),
+        "flow.installation.other-provider",
+        "/providers/receiver/provider",
+        "provider: partner.local_office",
+    );
+
+    deployment.installation = installation;
+    let receiver = format!("{EXAMPLES}/notify/contracts/providers/partner.local_office.json");
+    let mut bytes = fs::read(&receiver).unwrap();
+    bytes.push(b'\n');
+    let approved = approve(&deployment.root, &receiver, bytes);
+    deployment.installation["providers"]["receiver"]["expectedDigest"] =
+        approved["expectedDigest"].clone();
+    assert_finding(
+        &deployment.refused(),
+        "flow.installation.other-contract",
+        "/providers/receiver/expectedDigest",
+        "approved",
+    );
+    deployment.close();
+}
+
+#[test]
+fn the_hooks_must_be_those_of_the_package() {
+    let mut deployment = Deployment::notify();
+    let hook = deployment.installation["hooks"]["notify"].clone();
+    let changed = |member: &str, value: Value| {
+        let mut hook = hook.clone();
+        hook[member] = value;
+        json!({"notify": hook})
+    };
+    for (hooks, code, path, action) in [
+        (json!({}), "missing-hook", "/hooks", "hook named notify"),
+        (
+            json!({"other": hook}),
+            "unused-hook",
+            "/hooks/other",
+            "remove the hook",
+        ),
+        (
+            changed("provider", json!("receiver")),
+            "hook-provider",
+            "/hooks/notify/provider",
+            "provider: source",
+        ),
+        (
+            changed("eventType", json!("address_deleted")),
+            "hook-event",
+            "/hooks/notify/eventType",
+            "eventType: address_changed",
+        ),
+        (
+            changed("objectType", json!("proposal")),
+            "hook-event",
+            "/hooks/notify/eventType",
+            "omit actionId",
+        ),
+        (
+            changed("projection", json!({"recordRef": "reference"})),
+            "hook-projection",
+            "/hooks/notify/projection",
+            "eventId, recordRef",
+        ),
+    ] {
+        deployment.installation["hooks"] = hooks;
+        let code = format!("flow.installation.{code}");
+        assert_finding(&deployment.refused(), &code, path, action);
+    }
+    deployment.close();
+}
+
+#[test]
+fn a_package_that_is_not_the_approved_one_is_named_in_the_runtime_file() {
+    let mut deployment = Deployment::notify();
+    deployment.runtime["package"]["expectedDigest"] = json!(format!("sha256:{}", "0".repeat(64)));
+    assert_finding(
+        &deployment.refused(),
+        "flow.runtime.package-mismatch",
+        "/package/root",
+        "approved digest",
+    );
+    deployment.close();
+}
+
+#[test]
+fn a_comparison_that_did_not_run_is_never_reported_as_passed() {
+    let mut deployment = Deployment::nested();
+    let package = deployment.runtime["package"]["root"].take();
+    deployment.runtime["package"]["root"] = json!("${FLOW_PACKAGE_PATH}");
+    deployment.write();
+    let found = deployment.checked(&[], 0);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0]["severity"], "warning");
+    assert_finding(
+        &found[0],
+        "flow.installation.not-compared",
+        "",
+        "--environment",
+    );
+    deployment.checked(&["--deny-warnings"], 1);
+    let filled = deployment
+        .host()
+        .env("FLOW_PACKAGE_PATH", package.as_str().unwrap())
+        .arg("--runtime")
+        .arg(deployment.root.join("runtime.yaml"))
+        .args(["check", "--environment", "--deny-warnings"])
+        .output()
+        .unwrap();
+    assert_eq!(filled.status.code(), Some(0), "{filled:?}");
+
+    deployment.installation["workLimits"]["rows"] = json!(0);
+    deployment.write();
+    let broken = deployment.with_runtime(&["check"]);
+    assert_eq!(broken.status.code(), Some(1));
+    assert!(last_line(&broken).contains("package was not compared"));
+    deployment.close();
+}

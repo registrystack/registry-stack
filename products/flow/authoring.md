@@ -253,6 +253,22 @@ process environment to evaluate those values as startup would. Keep
 declared secret providers without fetching secrets. Startup still verifies
 the installed exports, bindings and permissions.
 
+That check reads the installation alone, and its last line says so. Before you
+start the host, name the runtime file too:
+
+```sh
+flow-host --posture development --installation "$PWD/installation.yaml" \
+  --runtime "$PWD/runtime.yaml" check
+```
+
+This also checks the runtime file, opens the package and the service file it
+names, and compares the package with the installation. It needs no secret. It
+finds, for example, a missing `workLimits` and states the numbers to write. Add
+`--environment` when one of the files takes a value from the environment.
+Otherwise the check warns that it did not compare the package.
+Startup still opens the provider contracts and the credentials, which this check
+does not.
+
 ## Compare one installation
 
 Ask the operator for a snapshot for this service.

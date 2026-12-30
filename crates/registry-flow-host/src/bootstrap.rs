@@ -18,7 +18,7 @@ use crate::{
 use async_trait::async_trait;
 use registry_flow::{
     cli::{run_loaded, Cli, Operation},
-    runtime::{Providers, Runtime},
+    runtime::{startup_diagnostic, Providers, Runtime},
     Acceptance, Database, Error, HookField, HookSource, HookSubject, Invocation, Mode, Observation,
     Owner, Plan, Result,
 };
@@ -149,7 +149,9 @@ struct Site {
     revision: String,
     config: Installation,
     resolver: Arc<SecretResolver>,
-    /// Why this installation was refused, for the operator's command only.
+    /// Which contract, operation or step was refused first, for the operator's
+    /// command only. A finding about the installation as a whole says more and
+    /// goes before it.
     refusal: OnceLock<Diagnostic>,
 }
 
@@ -170,17 +172,8 @@ impl Site {
         diagnostic: &mut Option<Diagnostic>,
     ) -> Result<Self> {
         let (envelope, loaded, _) = checked.map_err(|(error, report)| {
-            *diagnostic = cfg::deciding_diagnostic(report.diagnostics()).cloned();
-            // Only the offline check prints the operator's full source path.
-            if let Some(problem) = diagnostic {
-                let file = path.file_name().unwrap_or_default().to_string_lossy();
-                if let Some(source) = &mut problem.source {
-                    source.file = file.to_string();
-                }
-                for related in &mut problem.related {
-                    related.file = file.to_string();
-                }
-            }
+            *diagnostic = cfg::deciding_diagnostic(report.diagnostics())
+                .map(|problem| startup_diagnostic(path, problem.clone()));
             error
         })?;
         let providers = &loaded.config.secret_providers;
@@ -212,7 +205,53 @@ impl Site {
         })
     }
 
-    fn providers(&self, owner: Arc<dyn Owner>) -> Result<Providers> {
+    fn validate(
+        &self,
+        plan: &registry_flow_core::Plan,
+        roles: &cfg::service_roles::ServiceRoles,
+        prior: bool,
+        diagnostic: &mut Option<Diagnostic>,
+    ) -> Result<()> {
+        self.config
+            .validate_deployment(plan, roles, prior, diagnostic)
+            .inspect_err(|_| self.locate(diagnostic))
+    }
+
+    fn load_runtime(
+        &self,
+        runtime: &Path,
+        posture: Option<&str>,
+        owner: Arc<dyn Owner>,
+        diagnostic: &mut Option<Diagnostic>,
+    ) -> Result<Runtime> {
+        let providers = self.providers(owner, diagnostic)?;
+        Runtime::load_with_diagnostic(runtime, posture, providers, diagnostic).inspect_err(
+            |error| {
+                if diagnostic.is_some() {
+                    return;
+                }
+                *diagnostic = match error {
+                    Error::Incompatible | Error::Denied => {
+                        self.config
+                            .startup_misfit(&self.path, runtime, self.posture)
+                    }
+                    _ => refusal::unnamed_person(error),
+                };
+            },
+        )
+    }
+
+    fn locate(&self, diagnostic: &mut Option<Diagnostic>) {
+        *diagnostic = diagnostic
+            .take()
+            .map(|problem| startup_diagnostic(&self.path, problem));
+    }
+
+    fn providers(
+        &self,
+        owner: Arc<dyn Owner>,
+        diagnostic: &mut Option<Diagnostic>,
+    ) -> Result<Providers> {
         let mut digests = BTreeMap::new();
         let mut bindings = BTreeMap::new();
         let mut hooks = BTreeMap::new();
@@ -229,9 +268,11 @@ impl Site {
             .map_err(|error| {
                 self.refuse_contract(alias.as_str(), provider, raw.expose_secret(), error)
             })?;
-            self.config
-                .version(&export)
-                .map_err(|error| self.refuse_format(alias.as_str(), error))?;
+            self.config.version(&export).map_err(|error| {
+                *diagnostic = self.config.contract_misfit(&export);
+                self.locate(diagnostic);
+                self.refuse_format(alias.as_str(), error)
+            })?;
             if digests
                 .insert(
                     export.provider.clone(),
@@ -304,16 +345,17 @@ impl Site {
         runtime: &Runtime,
         database: Option<&Database>,
         deployment: Deployment,
+        diagnostic: &mut Option<Diagnostic>,
     ) -> Result<BoundOwner> {
         let package = runtime.plan.package();
         let checked = runtime.plan.checked();
-        self.config
-            .validate_deployment(
-                checked,
-                runtime.service_roles(),
-                deployment == Deployment::Prior,
-            )
-            .map_err(|error| self.refuse_deployment(checked, error))?;
+        self.validate(
+            checked,
+            runtime.service_roles(),
+            deployment == Deployment::Prior,
+            diagnostic,
+        )
+        .map_err(|error| self.refuse_deployment(checked, error))?;
         let mut owner = ProductOwner::new(package, &package.binding_revision()?)?;
         if checked.capability_version.is_some() {
             self.install_components(runtime, database, &mut owner, deployment)?;
@@ -749,9 +791,19 @@ pub async fn run(cli: Cli, installation: &Path) -> Result<Value> {
 
 /// A prior deployment retains its checked exports, never an old grant.
 /// Require today's same identities, recipients, routes and operation access.
-fn check_prior(active: &Site, old: &Site, current: &Runtime, prior: &Runtime) -> Result<()> {
-    old.config
-        .validate_deployment(prior.plan.checked(), current.service_roles(), true)?;
+fn check_prior(
+    active: &Site,
+    old: &Site,
+    current: &Runtime,
+    prior: &Runtime,
+    diagnostic: &mut Option<Diagnostic>,
+) -> Result<()> {
+    old.validate(
+        prior.plan.checked(),
+        current.service_roles(),
+        true,
+        diagnostic,
+    )?;
     for (alias, provider) in &old.config.providers {
         let installed = active.provider(alias.as_str())?;
         if installed.provider != provider.provider
@@ -856,15 +908,14 @@ async fn run_installed(
     prior_installations: &[PathBuf],
     diagnostic: &mut Option<Diagnostic>,
 ) -> Result<Value> {
-    let load = |path: &Path| {
-        Runtime::load(
-            path,
+    let runtime = dispatch
+        .site
+        .load_runtime(
+            &cli.runtime,
             cli.posture.as_deref(),
-            dispatch.site.providers(dispatch.clone())?,
-        )
-    };
-    let runtime = load(&cli.runtime)
-        .inspect_err(|error| *diagnostic = refusal::unnamed_person(error))?
+            dispatch.clone(),
+            diagnostic,
+        )?
         .with_installation_posture(dispatch.site.report.clone());
     // The handoff journal and runtime share a single verified pool when
     // serving. A prior version can never choose a separate journal.
@@ -901,6 +952,7 @@ async fn run_installed(
             } else {
                 Deployment::Current
             },
+            diagnostic,
         )?,
     );
     let mut previous: Vec<Arc<dyn Plan>> = Vec::new();
@@ -917,21 +969,24 @@ async fn run_installed(
             site.resolver = dispatch.site.resolver.clone();
         }
         let site = old.as_ref().unwrap_or(&dispatch.site);
-        let prior = Runtime::load(
-            &path,
-            cli.posture.as_deref(),
-            site.providers(dispatch.clone())?,
-        )?;
+        let prior =
+            site.load_runtime(&path, cli.posture.as_deref(), dispatch.clone(), diagnostic)?;
         if old.is_some() {
-            check_prior(&dispatch.site, site, &runtime, &prior)?;
+            check_prior(&dispatch.site, site, &runtime, &prior, diagnostic)?;
         } else {
-            site.config
-                .validate_deployment(prior.plan.checked(), runtime.service_roles(), true)?;
+            site.validate(
+                prior.plan.checked(),
+                runtime.service_roles(),
+                true,
+                diagnostic,
+            )?;
         }
         let revision = prior.plan.package().binding_revision()?;
-        let mut bound = site
-            .bind(&prior, database.as_ref(), Deployment::Prior)
-            .inspect_err(|_error| *diagnostic = site.refusal.get().cloned())?;
+        let bound = site.bind(&prior, database.as_ref(), Deployment::Prior, diagnostic);
+        if bound.is_err() && diagnostic.is_none() {
+            *diagnostic = site.refusal.get().cloned();
+        }
+        let mut bound = bound?;
         bound.prior = old.map(Box::new);
         if owners.insert(revision, bound).is_some() {
             return Err(Error::Incompatible);
@@ -955,5 +1010,5 @@ async fn run_installed(
         runtime.serve(database, previous).await?;
         return Ok(serde_json::json!({"stopped": true}));
     }
-    run_loaded(cli.command, runtime, previous).await
+    run_loaded(cli.command, runtime, previous, diagnostic).await
 }

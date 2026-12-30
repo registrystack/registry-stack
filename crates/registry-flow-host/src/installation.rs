@@ -6,6 +6,8 @@ mod check;
 #[cfg(test)]
 pub(crate) use check::read_bytes;
 pub(crate) use check::{read, Checked};
+mod fit;
+pub use fit::check_files;
 pub(crate) mod selectors;
 pub mod target;
 
@@ -15,7 +17,7 @@ mod selector_tests;
 use registry_flow::{Binding, Error, Kind, Result};
 use registry_flow_core::{Activity, FlowProvider, Protection};
 use registry_platform_config as cfg;
-use registry_platform_yaml::{BoundedU32, Digest, ExternalId, LocalId, Url};
+use registry_platform_yaml::{BoundedU32, Diagnostic, Digest, ExternalId, LocalId, Url};
 use serde::Deserialize;
 use std::collections::BTreeMap;
 
@@ -483,32 +485,21 @@ impl Installation {
         plan: &registry_flow_core::Plan,
         roles: &cfg::service_roles::ServiceRoles,
     ) -> Result<()> {
-        self.validate_deployment(plan, roles, false)
+        self.validate_deployment(plan, roles, false, &mut None)
     }
 
+    /// `diagnostic` names the setting to correct where one is known. The
+    /// error alone may also reach HTTP clients.
     pub(crate) fn validate_deployment(
         &self,
         plan: &registry_flow_core::Plan,
         roles: &cfg::service_roles::ServiceRoles,
         prior: bool,
+        diagnostic: &mut Option<Diagnostic>,
     ) -> Result<()> {
-        if self.capability_version.is_none() && self.work_limits.is_some()
-            || plan.processes.values().filter_map(|p| p.work).any(|cost| {
-                self.work_limits
-                    .as_ref()
-                    .is_none_or(|limits| !cost.within(limits.budget()))
-            })
-        {
-            return Err(Error::Incompatible);
-        }
-        if self.capability_version != plan.capability_version
-            || self.providers.len() != plan.contracts.len()
-            || self.providers.iter().any(|(alias, provider)| {
-                plan.contracts
-                    .get(alias.as_str())
-                    .is_none_or(|p| p.provider != provider.provider.as_str())
-            })
-        {
+        *diagnostic = self.plan_misfit(plan);
+        // The file check already explains workLimits without capabilityVersion.
+        if diagnostic.is_some() || self.capability_version.is_none() && self.work_limits.is_some() {
             return Err(Error::Incompatible);
         }
         for (alias, provider) in &self.providers {
@@ -520,25 +511,13 @@ impl Installation {
         }
         let trusted = self.approved_providers(roles).map_err(|(error, _)| error)?;
         plan.check_installation(roles, &trusted)
-            .map_err(|_no_approved_installation| Error::Denied)?;
-        for (trigger, source) in &self.hooks {
-            let process = plan
-                .processes
-                .get(trigger.as_str())
-                .ok_or(Error::Incompatible)?;
-            let start = &process.steps[&process.start];
-            let (alias, event) = start.reference.split_once('.').ok_or(Error::Incompatible)?;
-            if start.kind != registry_flow_core::Kind::Event
-                || alias != source.provider.as_str()
-                || source.event()? != event
-                || !source
-                    .projection
-                    .keys()
-                    .map(ExternalId::as_str)
-                    .eq(process.input.keys().map(String::as_str))
-            {
-                return Err(Error::Incompatible);
-            }
+            .map_err(|_no_approved_installation| {
+                *diagnostic = self.approval_misfit(plan);
+                Error::Denied
+            })?;
+        *diagnostic = self.hook_misfit(plan);
+        if diagnostic.is_some() {
+            return Err(Error::Incompatible);
         }
         target::validate(self, plan, roles, prior)
     }

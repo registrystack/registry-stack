@@ -145,6 +145,20 @@
   `flow.runtime.*` code and names its member. `capabilities` and `serve` now
   also refuse a wrong `database.migrationUrlRef`, which only `migrate` used
   to report.
+- `flow-runtime` and `flow-host` print why they refuse a runtime file. The
+  refusal keeps its `code` and gains a `diagnostic` with the setting, the file
+  name and what to write, as `check` words it.
+- `flow-host` also names the setting when an installation does not fit the
+  package: a missing or too low `workLimits` with the numbers the package
+  needs, another `capabilityVersion`, a provider that is missing, unused or
+  different, and a hook that does not match its process. These findings have
+  `flow.installation.*` codes. A package that is not the approved one is named
+  with `flow.runtime.package-mismatch`.
+- `flow-host --runtime FILE check` checks the runtime file as well and compares
+  the installation with the package it names, without a secret. It reports a
+  warning when a file takes a value from the environment and `--environment` is
+  not given. Without `--runtime`, the text report ends by saying that the
+  package was not compared.
 - The project schema states the form of a process `file`:
   `processes/<name>.bpmn`.
 - `POST /v1/flows/{flow}/runs` now returns HTTP 400 with

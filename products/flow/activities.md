@@ -352,7 +352,8 @@ Local steps need no provider, credential or effect reservation. They
 work on typed inputs already available on the selected route. Set the
 installation's `workLimits` to cover the declared route, including the
 largest permitted selection. A small example cannot make an excessive
-declaration safe.
+declaration safe. [Check the installation with its runtime file](authoring.md#check-an-installation-from-source)
+to see the lowest limits the package needs.
 
 - In `flow:prepare` name inputs, then project a field, count rows, test
   `any` or filter and `keep` named fields. A predicate compares a required
