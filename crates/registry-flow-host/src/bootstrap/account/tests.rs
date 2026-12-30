@@ -247,15 +247,40 @@ async fn a_token_that_an_owner_refuses_is_replaced_once() {
     let (_dir, account) = account(&issuer.origin, "https://issuer.test");
     let started = Instant::now();
     account.bearer_token().await.unwrap();
-    assert!(account.renew(started).await);
+    assert_eq!(account.renew(started).await, Ok(true));
     account.bearer_token().await.unwrap();
     assert_eq!(issuer.asked(), 2);
     // A step that began before gets the fresh token without a new request.
-    assert!(account.renew(started).await);
+    assert_eq!(account.renew(started).await, Ok(true));
     account.bearer_token().await.unwrap();
     assert_eq!(issuer.asked(), 2);
     // The fresh token was refused too.
-    assert!(!account.renew(Instant::now()).await);
+    assert_eq!(account.renew(Instant::now()).await, Ok(false));
+}
+
+#[tokio::test]
+async fn a_token_that_one_owner_refuses_serves_the_others_until_a_fresh_one_is_there() {
+    let issuer = Peer::start(200, granted("first")).await;
+    let (_dir, account) = account(&issuer.origin, "https://issuer.test");
+    let present = async || {
+        let token = account.bearer_token().await.unwrap();
+        token.authorization_header_value()
+    };
+    let started = Instant::now();
+    let first = present().await;
+    issuer.answers(503, json!({}));
+    // The second question falls into the pause.
+    for _ in 0..2 {
+        let answer = account.renew(started).await;
+        assert_eq!(answer, Err(TokenError::Unavailable));
+        assert_eq!(present().await, first);
+        assert_eq!(issuer.asked(), 2);
+    }
+    issuer.answers(200, granted("second"));
+    end_the_pause(&account).await;
+    assert_eq!(account.renew(started).await, Ok(true));
+    assert_ne!(present().await, first);
+    assert_eq!(issuer.asked(), 3);
 }
 
 #[test]
@@ -359,6 +384,25 @@ async fn an_owner_that_refuses_the_token_gets_one_fresh_token() {
     for (mode, asked) in [(Mode::Dispatch, 2), (Mode::Dispatch, 3), (Mode::Lookup, 4)] {
         let answer = host.observe(&request, mode, None).await;
         assert!(matches!(answer, Observation::Denied));
+        assert_eq!((office.asked(), issuer.asked()), (asked, 2));
+    }
+}
+
+#[tokio::test]
+async fn an_owner_that_refuses_the_token_waits_while_no_fresh_one_comes() {
+    let dir = carry::fixture();
+    let root = dir.path().canonicalize().unwrap();
+    let office = Peer::start(401, json!({})).await;
+    let issuer = Peer::start(200, granted("first")).await;
+    let (host, mut request) = host(&root, &office, &issuer);
+    host.access(&request).await.unwrap();
+    request.protected["prepared"] = host.prepare(&request).await.unwrap().unwrap();
+    issuer.answers(503, json!({}));
+    // Neither a refusal that holds the run nor a second request. This package
+    // has the first format, which knows no request that took nothing.
+    for (mode, asked) in [(Mode::Dispatch, 1), (Mode::Lookup, 2)] {
+        let answer = host.observe(&request, mode, None).await;
+        assert!(matches!(answer, Observation::Unknown));
         assert_eq!((office.asked(), issuer.asked()), (asked, 2));
     }
 }

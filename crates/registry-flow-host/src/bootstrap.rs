@@ -703,12 +703,19 @@ impl Dispatch {
         Ok((&bound.owner, selected))
     }
 
+    fn bound(&self, request: &Invocation) -> Option<&BoundOwner> {
+        self.by_revision.get()?.get(&request.binding_revision)
+    }
+
     /// Whether another try can bring a fresh token. Only a client of the host
     /// can fetch one, and an account does so at most twice a minute.
-    async fn renewed(&self, request: &Invocation, since: Instant) -> bool {
+    async fn renewed(&self, request: &Invocation, since: Instant) -> Result<bool> {
         match self.site.account(&request.operation) {
-            Some(account) => account.renew(since).await,
-            None => false,
+            Some(account) => account
+                .renew(since)
+                .await
+                .map_err(|_no_fresh_token| Error::NoToken),
+            None => Ok(false),
         }
     }
 
@@ -716,9 +723,7 @@ impl Dispatch {
     /// receiver could not recognise it as the same.
     fn repeatable(&self, request: &Invocation, mode: Mode) -> bool {
         let binding = self
-            .by_revision
-            .get()
-            .and_then(|b| b.get(&request.binding_revision))
+            .bound(request)
             .and_then(|bound| bound.plan.package().bindings.get(&request.operation));
         match mode {
             Mode::Lookup | Mode::Close => true,
@@ -781,7 +786,7 @@ impl Owner for Dispatch {
         self.site.signed_in(&request.operation).await?;
         let since = Instant::now();
         match owner.access(&selected).await {
-            Err(Error::Denied) if self.renewed(request, since).await => {
+            Err(Error::Denied) if self.renewed(request, since).await? => {
                 owner.access(&selected).await
             }
             answer => answer,
@@ -828,13 +833,23 @@ impl Owner for Dispatch {
                 }
                 let since = Instant::now();
                 let answer = owner.observe(&selected, mode, accepted).await;
-                if matches!(answer, Observation::Denied | Observation::Refused)
-                    && self.renewed(request, since).await
-                    && self.repeatable(request, mode)
-                {
-                    return owner.observe(&selected, mode, accepted).await;
+                if !matches!(answer, Observation::Denied | Observation::Refused) {
+                    return answer;
                 }
-                answer
+                match self.renewed(request, since).await {
+                    _ if !self.repeatable(request, mode) => answer,
+                    Ok(true) => owner.observe(&selected, mode, accepted).await,
+                    Ok(false) => answer,
+                    // The owner has judged a token, and nobody can say yet
+                    // whether a fresh one fares better.
+                    Err(_no_fresh_token) if mode == Mode::Dispatch => {
+                        let v2 = self
+                            .bound(request)
+                            .is_some_and(|b| b.plan.checked().composition.is_some());
+                        crate::known_to_format(v2, Observation::NotDispatched)
+                    }
+                    Err(_no_fresh_token) => Observation::Unknown,
+                }
             }
             Err(Error::Unavailable) => Observation::Unknown,
             Err(_no_authorized_route) => Observation::Denied,

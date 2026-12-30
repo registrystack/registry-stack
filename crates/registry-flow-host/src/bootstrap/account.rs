@@ -72,21 +72,23 @@ struct State {
     reported: Option<TokenError>,
 }
 
+impl State {
+    fn paused(&self) -> bool {
+        self.paused_until
+            .is_some_and(|until| Instant::now() < until)
+    }
+}
+
 impl Account {
-    /// Forget a token that an owner refused in an attempt that began at
+    /// Replace a token that an owner refused in an attempt that began at
     /// `since`. The answer says whether another attempt can bring anything new.
-    pub(super) async fn renew(&self, since: Instant) -> bool {
-        let mut state = self.0.state.lock().await;
-        match state.renewed {
-            // Another step has replaced it in the meantime.
-            Some(at) if at >= since => true,
-            Some(at) if at.elapsed() < RENEWAL => false,
-            _ => {
-                state.provider = None;
-                state.renewed = Some(Instant::now());
-                true
-            }
-        }
+    /// Without a fresh token the present one stays, because the other owners
+    /// may still accept it.
+    pub(super) async fn renew(&self, since: Instant) -> Result<bool, TokenError> {
+        let client = self.0.clone();
+        tokio::spawn(async move { client.renew(since).await })
+            .await
+            .map_err(|_interrupted_request| TokenError::Unavailable)?
     }
 }
 
@@ -104,15 +106,39 @@ impl TokenProvider for Account {
 }
 
 impl Client {
-    async fn token(&self) -> Result<BearerToken, TokenError> {
+    async fn renew(&self, since: Instant) -> Result<bool, TokenError> {
         let mut state = self.state.lock().await;
-        if state
-            .paused_until
-            .is_some_and(|until| Instant::now() < until)
-        {
+        match state.renewed {
+            // Another step has replaced it in the meantime.
+            Some(at) if at >= since => return Ok(true),
+            Some(at) if at.elapsed() < RENEWAL => return Ok(false),
+            _ => {}
+        }
+        if state.paused() {
             return Err(TokenError::Unavailable);
         }
-        let provider = match state.provider.take() {
+        let _fresh = self.fetch(&mut state, None).await?;
+        state.renewed = Some(Instant::now());
+        Ok(true)
+    }
+
+    async fn token(&self) -> Result<BearerToken, TokenError> {
+        let mut state = self.state.lock().await;
+        let provider = state.provider.take();
+        if provider.is_none() && state.paused() {
+            return Err(TokenError::Unavailable);
+        }
+        self.fetch(&mut state, provider).await
+    }
+
+    /// The token that `provider` keeps, or the first one of a new sign-in.
+    async fn fetch(
+        &self,
+        state: &mut State,
+        provider: Option<PrivateKeyJwt>,
+    ) -> Result<BearerToken, TokenError> {
+        let signs_in = provider.is_none();
+        let provider = match provider {
             Some(provider) => Ok(provider),
             None => self.sign_in(),
         };
@@ -126,8 +152,11 @@ impl Client {
         match answer {
             Ok((provider, token)) => {
                 state.provider = Some(provider);
-                state.paused_until = None;
-                state.reported = None;
+                // A token kept from before says nothing about the service now.
+                if signs_in {
+                    state.paused_until = None;
+                    state.reported = None;
+                }
                 Ok(token)
             }
             Err(error) => {
