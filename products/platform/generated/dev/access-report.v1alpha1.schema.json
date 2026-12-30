@@ -176,6 +176,14 @@
           },
           "type": "array",
           "uniqueItems": true
+        },
+        "store": {
+          "description": "Store collections that this function receives. Absent when it receives none.",
+          "items": {
+            "$ref": "#/$defs/LocalId"
+          },
+          "type": "array",
+          "uniqueItems": true
         }
       },
       "required": [
