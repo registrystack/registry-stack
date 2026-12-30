@@ -4,7 +4,7 @@
 use super::*;
 use crate::human::{check_result, Body};
 use registry_flow::{Predecessor, VerifiedEvent};
-use registry_flow_core::{Method, Protection, Settlement};
+use registry_flow_core::{recovery::tells_of_a_case, Method, Protection, Settlement};
 use registry_review_protocol::{
     ContentDigest, PolicyBinding as ReviewPolicy, ReviewAcceptance, ReviewCorrections,
     ReviewResult, ReviewResultStatus,
@@ -210,6 +210,8 @@ impl Notice {
     }
 }
 
+/// The key that Notifications keeps lets the same message leave again. Without
+/// that promise it leaves once.
 pub(crate) fn check_message(config: &Config, op: &Operation) -> Result<()> {
     let Config::Message {
         transport: Channel::SmsReports,
@@ -220,66 +222,21 @@ pub(crate) fn check_message(config: &Config, op: &Operation) -> Result<()> {
     else {
         return Err(Error::Incompatible);
     };
-    let data = install::named(op, data)?;
-    let origin = |name: &str| {
-        op.origins
-            .get(name)
-            .filter(|o| o.provider.is_some() && o.operation.is_some())
-            .ok_or(Error::Incompatible)
-    };
-    let filing = origin("application")?;
-    require(
-        op.activity == Activity::SendMessage
-            && op
-                .settings
-                .get("selector")
-                .is_some_and(|s| s == op.recipient.as_str())
-            && op
-                .settings
-                .get("evidence")
-                .is_some_and(|s| s == "delivered")
-            && op.recovery.settlement == Some(Settlement::ByKey)
-            && op.recovery.method == Method::Lookup
-            && op.recovery.protection == Protection::None
-            && op.recovery.maximum_attempts.get() == 1
-            && data.len() == 1
-            && op.requires.is_empty()
-            && op.origins.len() == 2
-            && op.inputs.len() == 2,
-    )?;
-    let value = if op.purpose.as_str() == "correction" {
-        let release = origin("reason")?;
-        require(
-            op.recipient.as_str() == "initiator"
-                && data.iter().all(|(template, source)| {
-                    template.as_str() == "instructions" && source.as_str() == "reason"
-                })
-                && release.field == "publicReason"
-                && release.group != filing.group,
-        )?;
-        ("reason", Type::String)
+    let (template, source) = if op.purpose.as_str() == "correction" {
+        ("instructions", "reason")
     } else {
-        let revision = origin("revision")?;
-        require(
-            filing.field == "proposalId"
-                && revision.field == "revision"
-                && revision.group == filing.group
-                && revision.provider == filing.provider
-                && revision.operation == filing.operation
-                && revision.settings == filing.settings
-                && data.iter().all(|(template, source)| {
-                    template.as_str() == "revision" && source.as_str() == "revision"
-                }),
-        )?;
-        ("revision", Type::Integer)
+        ("revision", "revision")
     };
+    let recovery = &op.recovery;
     require(
-        [("application", Type::Reference), value]
-            .iter()
-            .all(|(k, ty)| {
-                op.inputs.get(*k).is_some_and(|v| {
-                    v.kind == *ty && v.basis == Basis::Confirmed && !v.optional && !v.constant
-                })
-            }),
+        tells_of_a_case(op)
+            && recovery.settlement == Some(Settlement::ByKey)
+            && recovery.method == Method::Lookup
+            && (recovery.protection == Protection::BusinessKey
+                || recovery.protection == Protection::None && recovery.maximum_attempts.get() == 1)
+            && install::named(op, data)?
+                .iter()
+                .map(|(field, value)| (field.as_str(), value.as_str()))
+                .eq([(template, source)]),
     )
 }

@@ -33,6 +33,12 @@ fn delivery_capability_requires_the_independent_official_recipient_and_public_pr
         )
     };
     check(conf.clone(), op.clone()).unwrap();
+    let mut kept = op.clone();
+    kept["recovery"]["protection"] = json!("business-key");
+    for attempts in [1, 10] {
+        kept["recovery"]["maximumAttempts"] = json!(attempts);
+        check(conf.clone(), kept.clone()).unwrap();
+    }
     for (path, value) in [
         ("/purpose", json!("internal")),
         ("/recipient", json!("delegate")),
@@ -231,6 +237,10 @@ fn settlement_notice_requires_two_confirmed_fields_from_one_handle() {
     let cfg = serde_json::from_value(config).unwrap();
     let check = |op: Value| check_message(&cfg, &serde_json::from_value(op).unwrap());
     check(op.clone()).unwrap();
+    let mut kept = op.clone();
+    kept["recovery"]["protection"] = json!("business-key");
+    kept["recovery"]["maximumAttempts"] = json!(3);
+    check(kept).unwrap();
     for (path, value) in [
         ("/origins/revision/group", json!("other")),
         ("/origins/application/field", json!("id")),

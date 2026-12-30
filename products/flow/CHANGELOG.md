@@ -18,7 +18,8 @@
   which can come from any earlier value of the flow or be written in the step:
   an email address, a telephone number in international form, or the name of an
   office from the operator's list. The setting `selector` and the input
-  `application` are gone, except for the SMS of a formal return with one attempt.
+  `application` are gone, except for the SMS about a formal return or an applied
+  change. That SMS follows the same retries as every other message.
   The list of recipients in the installation is needed for office names only.
 - A message whose address or office name is written in the step tells
   Notifications so with `fixedRecipient`. The daily limit of Notifications for one

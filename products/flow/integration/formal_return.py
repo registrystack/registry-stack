@@ -243,7 +243,7 @@ def sources(root, owners=None, flow=None):
         dict(message=delivery_runs.REF), delivery_runs.DELIVERY_STATUSES,
         dict(application=action["contract"]["origins"]["licence"], reason=returned))
     notification.update(purpose="correction", recipient="initiator")
-    notification["recovery"]["settlement"] = "by-key"
+    notification["recovery"].update(settlement="by-key", protection="business-key", maximumAttempts=3)
     provider = delivery_runs.provider("messaging.licensing", operations=dict(deliver=[notification]))
     provider["apiVersion"] = provider["apiVersion"].replace("/v1alpha1", "/v1alpha2")
     del provider["capabilityVersion"]
