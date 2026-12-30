@@ -125,6 +125,23 @@ updates:
         update-types:
           - "version-update:semver-major"
 
+  # Registry Flow has its own Cargo.lock. Only the time zone data is updated
+  # here, so that Flow and the other products get the same clock changes
+  # together. Flow reaches it through a platform crate, so it is indirect.
+  - package-ecosystem: cargo
+    directory: "/crates/registry-flow"
+    patterns:
+      - "*"
+    multi-ecosystem-group: registry-stack-dependencies
+    schedule:
+      interval: weekly
+      day: wednesday
+      time: "04:30"
+      timezone: Etc/UTC
+    allow:
+      - dependency-name: "jiff-tzdb"
+        dependency-type: all
+
   # Entry schedules document the previous per-ecosystem cadence. The shared
   # multi-ecosystem group runs version updates weekly. Security update
   # scheduling remains separate from the group.
