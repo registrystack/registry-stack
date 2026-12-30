@@ -198,6 +198,9 @@ pub struct Engine {
     pub(crate) overdue: Mutex<HashMap<Uuid, (i64, Instant)>>,
     /// Writes without an answer that this process has already reported.
     unsettled: Mutex<HashSet<String>>,
+    /// Ended runs whose history could not be erased, the one tried last at
+    /// the end.
+    kept: Mutex<Vec<Uuid>>,
     /// Where the next sweep takes up the outbox and the runs, after one that
     /// met too many time limits.
     turn: Mutex<[Uuid; 2]>,
@@ -219,6 +222,8 @@ pub struct Sweep {
     pub unsettled: usize,
     /// Runs that were restarted often within a day.
     pub restarted: usize,
+    /// Ended runs that the engine still calls running, so their history stays.
+    pub kept: usize,
     #[serde(skip)]
     lost: u8,
     #[serde(skip)]
@@ -548,6 +553,7 @@ impl Engine {
             margin_ms,
             overdue: Mutex::default(),
             unsettled: Mutex::default(),
+            kept: Mutex::default(),
             turn: Mutex::default(),
         })
     }
@@ -763,7 +769,17 @@ impl Engine {
         if let Some(n) = report.step(self.flow.export_audit()).await? {
             report.audit_exported = n;
         }
-        report.step(self.flow.db.expire(&self.client)).await?;
+        let mut kept = self
+            .kept
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        let expired = report
+            .step(self.flow.db.expire(&self.client, &mut kept))
+            .await;
+        report.kept = kept.len();
+        *self.kept.lock().unwrap_or_else(PoisonError::into_inner) = kept;
+        expired?;
         *self
             .flow
             .swept

@@ -429,6 +429,74 @@ async fn an_appointment_crosses_the_change_and_retention_removes_every_history()
     wait.engine.stop().await.unwrap();
 }
 
+/// The engine calls the 16 runs that ended first running for good. The run
+/// that ended after them is erased all the same, and so is one of the 16 as
+/// soon as the engine lets it go.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn ended_runs_that_the_engine_calls_running_keep_no_other_history_from_erasure() {
+    let wait = Wait::begin().await;
+    let mut runs = Vec::new();
+    for key in 0..17 {
+        let run = wait.run(&key.to_string()).await;
+        command(&wait.flow, &wait.caller, run, Action::Cancel).await;
+        runs.push(run);
+    }
+    let healthy = runs[16];
+    let open =
+        "SELECT (SELECT count(*) FROM registry_flow_engine.executions WHERE status='Running')
+        +(SELECT count(*) FROM flow_runs WHERE ended_at IS NULL)
+        +(SELECT count(*) FROM flow_outbox WHERE state='pending')";
+    let began = Instant::now();
+    while wait.db.query_one(open, &[]).await.unwrap().get::<_, i64>(0) > 0 {
+        wait.engine.sweep().await.unwrap();
+        assert!(began.elapsed() < LIMIT);
+        sleep(StdDuration::from_millis(20)).await;
+    }
+    let names: Vec<String> = runs[..16].iter().map(Uuid::to_string).collect();
+    wait.db
+        .execute(
+            "UPDATE registry_flow_engine.executions SET status='Running',completed_at=NULL
+             WHERE instance_id=ANY($1)",
+            &[&names],
+        )
+        .await
+        .unwrap();
+    wait.db
+        .execute(
+            "UPDATE flow_runs SET checked_at=checked_at-interval '2 days',
+             ended_at=clock_timestamp()-interval '2 days'
+               +array_position($1::uuid[],run_id)*interval '1 second'",
+            &[&runs],
+        )
+        .await
+        .unwrap();
+    let erased = "SELECT count(*) FROM flow_runs WHERE run_id=$1 AND history_erased_at IS NOT NULL";
+    let began = Instant::now();
+    while wait.number(erased, healthy).await == 0 {
+        assert_eq!(wait.engine.sweep().await.unwrap().unavailable, 0);
+        assert!(began.elapsed() < LIMIT);
+    }
+    let report = wait.engine.sweep().await.unwrap();
+    assert_eq!((report.kept, report.unavailable), (16, 0));
+    for run in &runs[..16] {
+        assert_eq!(wait.number(erased, *run).await, 0);
+        assert_eq!(wait.executions(*run).await, 1);
+    }
+
+    wait.db
+        .execute(
+            "UPDATE registry_flow_engine.executions SET status='Completed',
+             completed_at=clock_timestamp() WHERE instance_id=$1",
+            &[&names[0]],
+        )
+        .await
+        .unwrap();
+    let report = wait.engine.sweep().await.unwrap();
+    assert_eq!((report.kept, report.unavailable), (15, 0));
+    assert_eq!(wait.number(erased, runs[0]).await, 1);
+    wait.engine.stop().await.unwrap();
+}
+
 /// The desk was asked before it knew the answer, and its hint arrived while
 /// that check was still running.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

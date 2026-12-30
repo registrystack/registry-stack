@@ -778,6 +778,12 @@ async fn metrics(State(api): State<Arc<Api>>, headers: HeaderMap) -> Result<impl
             MetricKind::Gauge,
             i64::try_from(sweep.unsettled),
         ),
+        (
+            "flow_kept_histories",
+            "Ended runs whose history stays because the engine still calls them running",
+            MetricKind::Gauge,
+            i64::try_from(sweep.kept),
+        ),
     ] {
         view.header(name, Some(help), kind)
             .map_err(|_invalid_metric_definition| Error::Unavailable)?;
