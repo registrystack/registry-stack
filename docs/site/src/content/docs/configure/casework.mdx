@@ -789,8 +789,10 @@ Commit the project to version control first. If reviewers should see these field
 again with `--apply`. It writes the three pins under `context.contract`, the display schema file and
 the retained export. If a write fails, it puts the old files back. If the command itself is stopped
 while it writes, the files can disagree, and `caseworkctl check` and a second refresh refuse the
-project. Restore the files from version control and run the command again. It keeps comments and every other value in `casework.yaml`, and
-it never changes stages, outcomes, queues, producers or people. A second run reports `in-agreement`.
+project. Restore the files from version control and run the command again.
+
+The command keeps comments and every other value in `casework.yaml`, and it never changes stages,
+outcomes, queues, producers or people. A second run reports `in-agreement`.
 
 - `casework.provider-refresh.version-unchanged` (warning): the policy keeps its `version` while its
   digest changes. Write a new version if an activated package already used this one.
