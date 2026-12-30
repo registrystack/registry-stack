@@ -17,7 +17,7 @@ use rustix::{
 };
 use serde::{Deserialize, Deserializer};
 use serde_json::Value;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
 use std::fs::File;
 use std::io::{self, ErrorKind, Read};
@@ -302,12 +302,12 @@ pub fn inspect_review_for(
             }) || provider.service_profiles.contains_key("task-grant-context") != task_context
                 || (task_context
                     && (provider.description.is_none()
-                        || !provider.has_task_readers(proposal, authority)))
+                        || !provider.has_task_readers(proposal, authority, policy)))
             {
                 return Err(problem(
                     service, "rstack.service.review-provider-capability", casework.source_pointer(),
                     "The selected provider has an unsupported capability or lacks a verified task-context pair.",
-                    "For task-grant-context, pair the provider and select distinct service profiles with get-review-status for the review authority and get-task-grant-context for this Action.",
+                    "For task-grant-context, pair the provider and select distinct service profiles with get-review-status for the review authority and get-task-grant-context for this Action. Check that the task reader's readableContextFields cover every source field used by the policy's task subjects.",
                 ));
             }
             if actions.iter().any(|&(other_action, other_authority, ..)| {
@@ -935,6 +935,8 @@ struct ProposalPermission {
     actor_kind: Option<ActorKind>,
     operations: Vec<String>,
     review_authority: Option<LocalId>,
+    #[serde(default)]
+    readable_context_fields: BTreeSet<String>,
 }
 
 #[derive(Deserialize)]
@@ -1086,6 +1088,12 @@ struct CaseworkStage {
 #[serde(rename_all = "camelCase")]
 struct PolicyDependencies {
     trusted_producers: Vec<Producer>,
+    task_templates: Option<Vec<TaskTemplate>>,
+}
+
+#[derive(Deserialize)]
+struct TaskTemplate {
+    subjects: BTreeMap<String, String>,
 }
 
 #[derive(Clone, Deserialize)]
@@ -1118,15 +1126,21 @@ struct ContextProvider {
 }
 
 impl ContextProvider {
-    fn has_task_readers(&self, proposal: &Proposal, authority: &LocalId) -> bool {
-        let (Some(status), Some(task)) = (
+    fn has_task_readers(
+        &self,
+        proposal: &Proposal,
+        authority: &LocalId,
+        policy: &CaseworkPolicy,
+    ) -> bool {
+        let (Some(status), Some(task), Some(templates)) = (
             self.service_profiles.get("service-status"),
             self.service_profiles.get("task-grant-context"),
+            policy.dependencies.task_templates.as_ref(),
         ) else {
             return false;
         };
         let service = |profile: &str, operation: &str, review: Option<&LocalId>| {
-            proposal.permissions.iter().any(|permission| {
+            proposal.permissions.iter().find(|permission| {
                 permission.profile_id.as_deref() == Some(profile)
                     && matches!(permission.actor_kind, Some(ActorKind::Service))
                     && permission.review_authority.as_ref() == review
@@ -1135,8 +1149,13 @@ impl ContextProvider {
         };
         self.capabilities.iter().any(|cap| cap == "service-status")
             && status != task
-            && service(status, "get-review-status", Some(authority))
-            && service(task, "get-task-grant-context", None)
+            && service(status, "get-review-status", Some(authority)).is_some()
+            && service(task, "get-task-grant-context", None).is_some_and(|permission| {
+                templates
+                    .iter()
+                    .flat_map(|template| template.subjects.values())
+                    .all(|field| permission.readable_context_fields.contains(field))
+            })
     }
 }
 
