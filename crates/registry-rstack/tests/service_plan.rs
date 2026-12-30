@@ -1497,6 +1497,55 @@ fn plans_one_local_review_pair_alongside_an_unrelated_external_selection() {
 }
 
 #[test]
+fn a_reviewed_action_that_no_office_of_the_service_decides_is_a_warning() {
+    let fixture = ReviewFixture::new(
+        "archive",
+        "signoff",
+        "amend-catalogue",
+        "catalogue-check",
+        "frozen-note",
+        "archive-series",
+    );
+    for arguments in [
+        &["check"][..],
+        &["plan"],
+        &["plan", "--dev-config", "dev.yaml"],
+    ] {
+        let output = fixture.run_service(arguments);
+        assert!(output.status.success(), "{output:?}");
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        let diagnostics = report.get("diagnostics").and_then(Value::as_array);
+        assert!(diagnostics.is_none_or(Vec::is_empty), "{report}");
+    }
+    fixture.add_withdrawal_export("urn:synthetic:review:withdrawal-check");
+    for arguments in [
+        &["check"][..],
+        &["plan"],
+        &["plan", "--dev-config", "dev.yaml"],
+    ] {
+        let output = fixture.run_service(arguments);
+        assert!(output.status.success(), "{output:?}");
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(
+            codes_and_paths(&report),
+            [(
+                "rstack.service.review-policy-elsewhere",
+                "/products/breg/projects/archive/path"
+            )],
+            "{report}"
+        );
+        let warning = &report["diagnostics"][0];
+        assert_eq!(warning["severity"], "warning");
+        let message = warning["message"].as_str().unwrap();
+        assert!(
+            message.contains("withdraw-entry")
+                && message.contains("urn:synthetic:review:withdrawal-check"),
+            "{message}"
+        );
+    }
+}
+
+#[test]
 fn refuses_a_local_review_authority_also_used_by_an_action_with_an_external_policy() {
     let fixture = ReviewFixture::new(
         "archive",
@@ -1527,7 +1576,7 @@ fn refuses_a_local_review_authority_also_used_by_an_action_with_an_external_poli
     );
     assert!(refusal.get("reviewWiring").is_none(), "{refusal}");
     assert_eq!(
-        refusal["diagnostics"][0]["suggestedAction"],
+        first_error(&refusal)["suggestedAction"],
         "Give the other reviewed Actions a different review authority in the BReg project.",
     );
 }
