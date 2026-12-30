@@ -17,6 +17,7 @@ use registry_adapter_core::{
 };
 use registry_evidence_client::{DefinitionDisplay, DisplayLogo, IssuerDisplay};
 use registry_platform_audit::{AuditDestination, AuditDestinationError, AuditDestinationKind};
+use registry_platform_calendar::{UnknownZone, Zone};
 pub use registry_platform_config::SecretReference;
 use registry_platform_config::{
     check_metrics_bind_address, check_metrics_bind_apart, claims, contains_environment_expression,
@@ -6167,7 +6168,7 @@ impl RequirementConfig {
         validate_uri(&self.evidence_type)?;
         if let Some(timezone) = &self.observation_timezone {
             validate_string(timezone, 1, 128, "observation timezone")?;
-            registry_platform_calendar::Zone::from_str(timezone).map_err(|_| {
+            Zone::from_str(timezone).map_err(|UnknownZone| {
                 ConfigError::Invalid("observation timezone is not an IANA timezone")
             })?;
         }

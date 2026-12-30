@@ -69,7 +69,7 @@ use registry_evidence_verifier::status_list::{
     CredentialStatusPolicy, StatusOutcome, StatusReference,
 };
 use registry_platform_audit::{require_audit_under, AuditError};
-use registry_platform_calendar::Zone;
+use registry_platform_calendar::{UnknownZone, Zone};
 use registry_platform_config::{declared, DeclaredPosture, Posture, PostureSource};
 use registry_platform_crypto::{canonicalize_json, parse_json_strict, LocalJwkSigner, PrivateJwk};
 use registry_platform_yaml::{Report, Severity};
@@ -5759,7 +5759,7 @@ fn local_date_at_noon(local_date: &str, timezone: Option<&str>) -> Result<DateTi
     let timezone = timezone
         .unwrap_or("UTC")
         .parse::<Zone>()
-        .map_err(|_| CliError("fixture observation timezone is invalid"))?;
+        .map_err(|UnknownZone| CliError("fixture observation timezone is invalid"))?;
     timezone
         .from_local_datetime(&local_noon)
         .single()
