@@ -168,6 +168,58 @@ impl Config {
         Ok(value.min(base))
     }
 
+    /// The field of each limit, what the operator allows and what the approved
+    /// package asks for.
+    fn limits(&self, m: &HttpMapping) -> [(&'static str, u32, Option<u32>); 6] {
+        let l = m.limits.as_ref();
+        [
+            (
+                "connectTimeoutMilliseconds",
+                self.connect_timeout_milliseconds.get(),
+                l.and_then(|v| v.connect_timeout_milliseconds)
+                    .map(|n| n.get()),
+            ),
+            (
+                "attemptTimeoutMilliseconds",
+                self.attempt_timeout_milliseconds.get(),
+                l.and_then(|v| v.attempt_timeout_milliseconds)
+                    .map(|n| n.get()),
+            ),
+            (
+                "maximumRedirects",
+                self.maximum_redirects.map_or(0, |n| n.get()),
+                Some(l.and_then(|v| v.maximum_redirects).map_or(0, |n| n.get())),
+            ),
+            (
+                "maximumRequestBytes",
+                self.maximum_request_bytes.get(),
+                l.and_then(|v| v.maximum_request_bytes).map(|n| n.get()),
+            ),
+            (
+                "maximumResponseBytes",
+                self.maximum_response_bytes.get(),
+                l.and_then(|v| v.maximum_response_bytes).map(|n| n.get()),
+            ),
+            (
+                "maximumRequestsPerMinute",
+                self.maximum_requests_per_minute.get(),
+                l.and_then(|v| v.maximum_requests_per_minute)
+                    .map(|n| n.get()),
+            ),
+        ]
+    }
+
+    /// The first limit below what the approved package asks for: its field,
+    /// the value asked for and the value allowed.
+    pub(crate) fn too_low(&self, m: &HttpMapping) -> Option<(&'static str, u32, u32)> {
+        self.limits(m)
+            .into_iter()
+            .find_map(|(field, allowed, asked)| {
+                let asked = asked.filter(|value| *value > allowed)?;
+                Some((field, asked, allowed))
+            })
+    }
+
     pub(crate) fn unguarded_write(&self) -> bool {
         self.enabled && self.effect == Effect::Write && self.protocol.is_none()
     }
@@ -328,21 +380,10 @@ impl Config {
         } else {
             require(r.method != Method::Lookup)?;
         }
-        let l = m.limits.as_ref();
-        let connect = self.ceiling(
-            self.connect_timeout_milliseconds.get(),
-            l.and_then(|v| v.connect_timeout_milliseconds)
-                .map(|n| n.get()),
-        )?;
-        let attempt = self.ceiling(
-            self.attempt_timeout_milliseconds.get(),
-            l.and_then(|v| v.attempt_timeout_milliseconds)
-                .map(|n| n.get()),
-        )?;
-        let redirects = self.ceiling(
-            self.maximum_redirects.map_or(0, |n| n.get()),
-            Some(l.and_then(|v| v.maximum_redirects).map_or(0, |n| n.get())),
-        )?;
+        let [connect, attempt, redirects, request, response, per_minute] = self
+            .limits(m)
+            .map(|(_, allowed, asked)| self.ceiling(allowed, asked));
+        let (connect, attempt, redirects) = (connect?, attempt?, redirects?);
         let connect = if self.carried {
             connect.min(attempt)
         } else {
@@ -363,19 +404,9 @@ impl Config {
             attempt: Duration::from_millis(attempt.into()),
             connect: Duration::from_millis(connect.into()),
             redirects,
-            request: self.ceiling(
-                self.maximum_request_bytes.get(),
-                l.and_then(|v| v.maximum_request_bytes).map(|n| n.get()),
-            )? as usize,
-            response: self.ceiling(
-                self.maximum_response_bytes.get(),
-                l.and_then(|v| v.maximum_response_bytes).map(|n| n.get()),
-            )? as usize,
-            per_minute: self.ceiling(
-                self.maximum_requests_per_minute.get(),
-                l.and_then(|v| v.maximum_requests_per_minute)
-                    .map(|n| n.get()),
-            )? as usize,
+            request: request? as usize,
+            response: response? as usize,
+            per_minute: per_minute? as usize,
         })
     }
 }

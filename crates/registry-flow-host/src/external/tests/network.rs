@@ -41,6 +41,7 @@ impl TokenProvider for Credential {
         match self.0.load(Ordering::SeqCst) {
             0 => http::BearerToken::new("synthetic-one"),
             1 => http::BearerToken::new("synthetic-two"),
+            3 => std::future::pending().await,
             _ => Err(http::TokenError::Invalid {
                 reason: "access revoked",
             }),
@@ -644,6 +645,21 @@ async fn protected_booking_rotates_credentials_and_settles_without_replay() {
             Observation::Denied
         ));
     }
+    assert!(timeout(Duration::from_millis(30), l.accept())
+        .await
+        .is_err());
+}
+
+/// The time limit can end a call that still waits for its credential.
+#[tokio::test]
+#[ignore = "requires disposable TLS fixture"]
+async fn a_call_that_waits_for_its_credential_until_the_limit_was_not_sent() {
+    let l = listener(LOCAL).await;
+    let f = protected_booking(&l, false).await;
+    f.token.0.store(3, Ordering::SeqCst);
+    assert!(matches!(f.dispatch().await, Observation::NotDispatched));
+    let asked = f.owner.observe(&f.request, Mode::Lookup, None).await;
+    assert!(matches!(asked, Observation::Unknown));
     assert!(timeout(Duration::from_millis(30), l.accept())
         .await
         .is_err());

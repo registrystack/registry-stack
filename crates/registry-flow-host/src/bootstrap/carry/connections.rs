@@ -200,16 +200,15 @@ fn a_run_whose_connection_was_removed_is_refused_at_activation() {
     }
 }
 
-/// Both installations list revoked keys. Neither list may bring back a key
-/// that the other one refuses.
+/// Three installations list one key each. Both earlier runs refuse all three.
 #[test]
-fn an_earlier_run_trusts_no_key_that_the_active_installation_revokes() {
+fn an_earlier_run_trusts_no_key_that_any_loaded_installation_revokes() {
     let office = booking();
-    let rules = booking_rules(PARTNER);
-    let load = |name: &str, revoked: &str| {
-        let (mut site, runtime) = office.load(name, rules.clone()).unwrap();
+    let load = |revoked: &[&String]| {
+        let rules = booking_rules(PARTNER);
+        let (mut site, _) = office.load("installation.yaml", rules).unwrap();
         let mut evidence = crate::evidence::installation_fixture();
-        evidence["revokedKeyIds"] = json!([revoked]);
+        evidence["revokedKeyIds"] = json!(revoked);
         for provider in site.config.providers.values_mut() {
             for grant in provider.operations.values_mut() {
                 for variant in grant.variants.iter_mut().flatten() {
@@ -217,17 +216,23 @@ fn an_earlier_run_trusts_no_key_that_the_active_installation_revokes() {
                 }
             }
         }
-        (site, runtime)
+        site
     };
-    let (first, second) = ("A".repeat(43), "E".repeat(43));
-    let (active, _) = load("active.yaml", &second);
-    let (mut earlier, _) = load("earlier.yaml", &first);
-    earlier.follow(&active).unwrap();
-    let revoked: Vec<_> = earlier
-        .evidence()
-        .map(crate::evidence::Config::revoked_keys)
-        .collect();
-    assert_eq!(revoked, [BTreeSet::from([first, second])]);
+    let keys = ["A", "E", "I"].map(|text| text.repeat(43));
+    let mut earlier = [load(&[&keys[0]]), load(&[&keys[1]])];
+    let active = load(&[&keys[2]]);
+    share_revoked_keys(&active, &mut earlier);
+    let every = BTreeSet::from(keys.clone());
+    for site in &earlier {
+        let revoked: Vec<_> = site
+            .evidence()
+            .map(crate::evidence::Config::revoked_keys)
+            .collect();
+        assert_eq!(revoked, std::slice::from_ref(&every));
+    }
+    // A new run follows the list that the operator approved for it.
+    let own = active.evidence().next().unwrap().revoked_keys();
+    assert_eq!(own, BTreeSet::from([keys[2].clone()]));
 }
 
 #[test]
@@ -370,6 +375,62 @@ async fn carried_and_new_requests_share_the_active_request_limit() {
     assert!(!matches!(observed, Observation::Confirmed { .. }));
     let quiet = timeout(Duration::from_millis(100), listener.accept());
     assert!(quiet.await.is_err());
+}
+
+/// It ends after the time limit of the operation and knows that nothing left.
+struct LateAnswer;
+
+#[async_trait::async_trait]
+impl Owner for LateAnswer {
+    async fn permits(&self, _request: &Invocation) -> bool {
+        true
+    }
+
+    async fn observe(
+        &self,
+        _request: &Invocation,
+        _mode: Mode,
+        _accepted: Option<&Acceptance>,
+    ) -> Observation {
+        sleep(Duration::from_millis(300)).await;
+        Observation::NotDispatched
+    }
+}
+
+/// A direct call ends by itself. A second time limit around it would turn a
+/// call that never left into an unclear one.
+#[tokio::test]
+async fn a_carried_direct_call_says_itself_whether_it_left() {
+    let office = booking();
+    office.write("token", "synthetic");
+    let rules = booking_rules(PARTNER);
+    let mut brief = edited(
+        rules.clone(),
+        &[
+            ("connectTimeoutMilliseconds", json!(100)),
+            ("attemptTimeoutMilliseconds", json!(100)),
+        ],
+    );
+    brief["operations"]["book"]["attemptTimeoutMilliseconds"] = json!(100);
+    let (host, prior) = carried(&office, rules, brief).unwrap();
+    let request = request(&host, &prior, application()).await;
+    let package = prior.plan.package();
+    let revision = package.binding_revision().unwrap();
+    let mut owner = ProductOwner::new(package, &revision).unwrap();
+    let process = request.protected["process"].as_str().unwrap();
+    let step = request.protected["step"].as_str().unwrap();
+    let step = &prior.plan.checked().processes[process].steps[step];
+    owner
+        .install_component(process, step, Arc::new(LateAnswer))
+        .unwrap();
+    let mut owners = host.by_revision.into_inner().unwrap();
+    owners.get_mut(&revision).unwrap().owner = owner;
+    let host = Dispatch {
+        site: host.site,
+        by_revision: OnceLock::from(owners),
+    };
+    let observed = host.observe(&request, Mode::Dispatch, None).await;
+    assert!(matches!(observed, Observation::NotDispatched));
 }
 
 /// The peer takes the connection and never answers the handshake.

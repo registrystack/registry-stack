@@ -82,8 +82,10 @@ Use the [permit simulation](../../start/flow/) to try both decisions offline.
 - As the **operator**, check the package digest, service roles and grants for each operation against the [permissions on the host](https://github.com/registrystack/registry-stack/blob/main/products/flow/activities.md#review-a-selection).
   Supply endpoints and credential references separately on the host.
   An offline check grants no access.
-  After an upgrade, open runs reach external services and direct HTTP partners under the active installation's allowed networks, size, time and request limits, and trusted certificates.
-  They trust no Evidence key that the active installation revokes.
+  After an upgrade, open runs reach external services and direct HTTP partners under the rules of the active installation.
+  These are its allowed networks, its size, time and request limits, and its trusted certificates.
+  Those runs refuse new answers signed with an Evidence key that any loaded installation lists in `revokedKeyIds`.
+  An answer that Flow accepted before the revocation still counts until its `usableUntil`.
   A caller who can inspect run status needs separate `read-result` permission to see the output.
   Searching by reference requires `read-own` or `read-all` on every page.
   A cursor grants no access.

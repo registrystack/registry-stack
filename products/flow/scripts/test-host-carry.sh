@@ -58,6 +58,7 @@ partner_tests=(
 	bootstrap::carry::direct_http::an_acceptance_from_a_partner_slightly_ahead_is_kept_and_polled
 	bootstrap::carry::direct_http::an_acceptance_from_a_partner_too_far_ahead_is_unclear_until_a_lookup_confirms_it
 	bootstrap::carry::size_limits::a_read_answer_over_the_limit_is_unclear_unless_the_package_set_the_limit
+	external::tests::network::a_call_that_waits_for_its_credential_until_the_limit_was_not_sent
 	external::tests::network::a_credential_that_exceeds_the_approved_request_size_is_not_sent
 )
 export FLOW_TEST_EXTERNAL_IP="$address" FLOW_TEST_EXTERNAL_TLS="$partner"
