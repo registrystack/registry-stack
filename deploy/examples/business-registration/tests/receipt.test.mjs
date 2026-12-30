@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { createHash, X509Certificate } from 'node:crypto'
+import { EventEmitter } from 'node:events'
 import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { createServer as createHttpsServer, get as httpsGet } from 'node:https'
@@ -10,7 +11,7 @@ import { test } from 'node:test'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { BrowserAuthorizationError, BrowserAuthorizationEvidence, browserAuthorizationReceiptRows, browserStages, logoutCheckpoints, readBrowserAuthorizationRecords, withIssuerLogoutCallback } from './browser-authorization.mjs'
 import { browserEvidenceHeader, createBrowserHeaderRecorder, startBrowserEdge } from './browser-edge.mjs'
-import { checkReviewResult, reviewSeededTask } from './browser-review.mjs'
+import { checkReviewResult, reviewAfterReload, reviewSeededTask } from './browser-review.mjs'
 import { registerBusiness } from './browser-registration.mjs'
 import { assertReceipt } from './receipt.mjs'
 
@@ -82,7 +83,8 @@ const casework = {
   businessRead: 200,
   caseworkRead: 200,
   producerRead: 200,
-  review: { claim: 200, context: 200, decision: 204, task: 200, ownDecisions: 200, sameReceipt: true },
+  review: { claim: 200, context: 200, decision: 204, task: 200, ownDecisions: 200, sameReceipt: true,
+    recoveredAfterReload: true, decisionPosts: 1 },
   reviewerAdminRefusal: { status: 403, code: 'profile.not-authorized' },
   citizenCaseworkRefusal: { status: 403, code: 'profile.not-authorized' },
   noBrowserAuthorizationHeader: true,
@@ -186,17 +188,19 @@ function reviewScript() {
       requesterReference: task.requesterReference, context: submission.context, policy,
       policyClosure: { identity: policy, purpose: decision.type, outcomes: [{ id: decision.outcome }] } } },
     { status: 204, body: null },
-    { status: 200, body: { ...task, revision: 5, state: 'decided', decidedByCaller: true, decisionReceipt: receipt } },
     { status: 200, body: { status: 'complete', items: [{ taskId: 't', requestId: 'q',
-      queue: task.queue, requesterReference: task.requesterReference, decisionReceipt: { ...receipt } }] } },
+      queue: task.queue, requesterReference: task.requesterReference, decisionReceipt: structuredClone(receipt) }] } },
+    { status: 200, body: { ...task, revision: 5, state: 'decided', decidedByCaller: true, decisionReceipt: receipt } },
   ])
   const calls = []
-  return { replies, calls, run: () => reviewSeededTask(async (path, options) => {
+  const input = { task, submission, decision, reviewer, accepted }
+  const send = async (path, options) => {
     const reply = replies[calls.length]
     calls.push({ path, ...options })
     if (reply instanceof Error) throw reply
     return reply
-  }, { task, submission, decision, reviewer, accepted }) }
+  }
+  return { replies, calls, input, send, run: () => reviewSeededTask(send, input) }
 }
 
 test('the reviewer claims once and sends the authored answer under the held revision, then reads both receipts', async () => {
@@ -208,8 +212,8 @@ test('the reviewer claims once and sends the authored answer under the held revi
     ['POST', 'review-tasks/t/claim?accessProfile=staff'],
     ['GET', 'review-tasks/t/context?accessProfile=staff'],
     ['POST', 'review-tasks/t/decisions?accessProfile=staff'],
-    ['GET', 'review-tasks/t?accessProfile=staff'],
     ['GET', 'review-tasks/own-decisions?queue=checks&accessProfile=staff'],
+    ['GET', 'review-tasks/t?accessProfile=staff'],
   ])
   assert.equal(calls[0].headers['If-Match'], '"3"')
   assert.equal(calls[2].headers['If-Match'], '"4"')
@@ -239,17 +243,97 @@ test('an uncertain decision or inconsistent retained evidence never causes anoth
   for (const change of [
     r => { r[2] = new Error('answer lost') },
     r => { r[2].status = 409 },
-    r => { r[3].body.decidedByCaller = false },
-    r => { r[3].body.decisionReceipt.outcome = 'different' },
-    r => { r[4].body.status = 'budget-exhausted' },
-    r => { r[4].body.nextCursor = 'incomplete' },
-    r => { r[4].body.items[0].requestId = 'different' },
-    r => { r[4].body.items[0].decisionReceipt.decidedAt = '2026-01-02T00:00:00Z' },
-    r => { r[4].body.items.push(r[4].body.items[0]) },
+    r => { r[4].body.decidedByCaller = false },
+    r => { r[4].body.decisionReceipt.outcome = 'different' },
+    r => { r[3].body.items = [] },
+    r => { r[3].body.status = 'budget-exhausted' },
+    r => { r[3].body.nextCursor = 'incomplete' },
+    r => { r[3].body.items[0].requestId = 'different' },
+    r => { r[3].body.items[0].decisionReceipt.decidedAt = '2026-01-02T00:00:00Z' },
+    r => { r[3].body.items.push(r[3].body.items[0]) },
   ]) {
     const { replies, calls, run } = reviewScript()
     change(replies)
     await assert.rejects(run)
+    assert.equal(calls.filter(c => c.method === 'POST').length, 2)
+  }
+})
+
+test('Casework recovery discards the page reply and uses only reads after reload', async t => {
+  const origin = 'https://app.example.test'
+  for (const fault of ['none', 'key', 'revision', 'body', 'refused', 'unfinished', 'duplicate',
+    'reload', 'redirect', 'sign-in', 'subject', 'receipt']) {
+    const { input, replies, calls, send } = reviewScript()
+    const page = new EventEmitter()
+    let reloaded = false
+    let posted
+    let matches
+    const response = Promise.withResolvers()
+    page.waitForResponse = accept => { matches = accept; return response.promise }
+    page.evaluate = (fn, args) => fn(args)
+    page.url = () => origin + (fault === 'redirect' ? '/other/' : '/apply/')
+    page.reload = async () => {
+      assert.ok(posted)
+      reloaded = true
+      if (fault === 'duplicate') page.emit('request', posted)
+      return { status: () => fault === 'reload' ? 401 : 200 }
+    }
+    const sessionIdentity = async () => {
+      assert.ok(reloaded)
+      return { signIn: fault === 'sign-in' ? 'other' : 'registrar',
+        claims: { sub: fault === 'subject' ? 'different' : reviewer.subject } }
+    }
+    const fetch = t.mock.method(globalThis, 'fetch', (route, options) => {
+      assert.equal(route, '/casework/v1/review-tasks/t/decisions?accessProfile=staff')
+      assert.equal(options.headers['Registry-Client'], 'page')
+      assert.equal(options.method, 'POST')
+      assert.equal(options.headers['If-Match'], '"4"')
+      assert.deepEqual(JSON.parse(options.body), { decision })
+      const headers = new Headers(options.headers)
+      if (fault === 'key') headers.set('Idempotency-Key', 'other')
+      if (fault === 'revision') headers.set('If-Match', '"3"')
+      posted = { method: () => options.method, url: () => origin + route, headers: () => Object.fromEntries(headers),
+        postData: () => fault === 'body' ? '{}' : options.body }
+      page.emit('request', posted)
+      calls.push({ path: route, ...options })
+      const observed = { request: () => posted, url: posted.url, status: () => fault === 'refused' ? 409 : 204,
+        finished: async () => fault === 'unfinished' ? new Error('no completion') : null }
+      assert.ok(matches(observed))
+      response.resolve(observed)
+      // Only Playwright sees the response. No decision acknowledgement reaches page code.
+      return { then: () => assert.fail('page waited for an acknowledgement') }
+    })
+    if (fault === 'receipt') replies[3].body.items[0].decisionReceipt.decidedAt = '2026-02-01T00:00:00Z'
+    const run = () => reviewAfterReload({ page, origin, sessionIdentity }, (path, options) => {
+      if (calls.length >= 3) {
+        assert.ok(reloaded)
+        assert.equal(options?.method ?? 'GET', 'GET')
+      }
+      return send(path, options)
+    }, input)
+    try {
+      if (fault === 'none') assert.deepEqual(await run(), casework.review)
+      else await assert.rejects(run, undefined, fault)
+      assert.equal(fetch.mock.callCount(), 1)
+      assert.equal(calls.filter(c => c.method === 'POST').length, 2)
+      if (!['none', 'receipt', 'duplicate'].includes(fault)) assert.equal(calls.length, 3)
+      assert.equal(page.listenerCount('request'), 0)
+    } finally {
+      fetch.mock.restore()
+    }
+  }
+})
+
+test('Casework recovery refuses an absent or unrelated discovery before reading a task', async () => {
+  for (const change of [
+    row => { row.taskId = 'another' }, row => { row.requestId = 'another' },
+    row => { row.queue = 'another' }, row => { row.requesterReference = 'another' },
+    row => { delete row.decisionReceipt },
+  ]) {
+    const { run, replies, calls } = reviewScript()
+    change(replies[3].body.items[0])
+    await assert.rejects(run)
+    assert.equal(calls.length, 4)
     assert.equal(calls.filter(c => c.method === 'POST').length, 2)
   }
 })
@@ -285,8 +369,14 @@ test('Casework receipt pins both positive reads and product refusals', () => {
 test('Casework receipt requires a claimed, checked and decided task and the same retained receipt', () => {
   assertReceipt('casework', casework)
   assert.throws(() => assertReceipt('casework', { ...casework, review: undefined }))
+  for (const key of ['decisionPosts', 'recoveredAfterReload']) {
+    const incomplete = structuredClone(casework)
+    delete incomplete.review[key]
+    assert.throws(() => assertReceipt('casework', incomplete))
+  }
   for (const [key, value] of Object.entries({
     claim: 409, context: 403, decision: 200, task: 404, ownDecisions: 503, sameReceipt: 1, taskId: 'extra',
+    recoveredAfterReload: 1, decisionPosts: '1',
   })) {
     assert.throws(() => assertReceipt('casework', {
       ...casework, review: { ...casework.review, [key]: value },
