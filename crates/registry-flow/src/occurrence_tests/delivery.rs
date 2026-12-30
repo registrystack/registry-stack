@@ -155,6 +155,63 @@ async fn a_first_refusal_was_not_sent_and_cancelling_asks_nobody() {
     assert_eq!(disposition(&flow, run).await, "suppressed");
 }
 
+/// The log of this test alone. Every worker of a test runs on its thread.
+#[derive(Clone, Default)]
+struct Log(Arc<std::sync::Mutex<Vec<u8>>>);
+
+impl std::io::Write for Log {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn a_held_message_writes_one_line_without_its_address_or_a_value() {
+    let log = Log::default();
+    let writer = log.clone();
+    let _guard = tracing::subscriber::set_default(
+        tracing_subscriber::fmt()
+            .json()
+            .with_max_level(tracing::Level::WARN)
+            .with_writer(move || writer.clone())
+            .finish(),
+    );
+    let owner = Scripted::new([Some(Observation::Refused)]);
+    let (flow, caller, run, _dir) = started(owner, false).await;
+    stopped(&flow, &caller, run, &mut 1, "not-sent").await;
+    let written = String::from_utf8(log.0.lock().unwrap().clone()).unwrap();
+    let held: Vec<Value> = written
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .filter(|line: &Value| line["fields"]["reason"] == "not-sent")
+        .collect();
+    assert_eq!(held.len(), 1, "{written}");
+    let step: String = flow
+        .db
+        .protected_session()
+        .await
+        .unwrap()
+        .query_one(
+            "SELECT request #>> '{protected,step}' FROM flow_effects WHERE run_id=$1",
+            &[&run],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(
+        held[0]["fields"],
+        json!({"run":run.to_string(),"step":step,"reason":"not-sent",
+            "message":"a step is held for an operator"})
+    );
+    for private in ["person@example.test", "person", "blocked"] {
+        assert!(!written.contains(private), "{written}");
+    }
+}
+
 #[tokio::test]
 async fn the_deadline_of_the_process_ends_a_run_that_waits_after_a_refusal() {
     let owner = Scripted::new([Some(Observation::Refused)]);

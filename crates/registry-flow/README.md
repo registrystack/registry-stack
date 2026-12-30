@@ -247,11 +247,15 @@ proof cannot be recreated from an admission receipt. Reconciliation cannot
 renew eligibility or turn the correction into a first filing.
 
 A letter or a message can stop a run with one of these reasons. In each case
-somebody may be waiting for it, so decide soon.
+somebody may be waiting for it, so decide soon. The log of the host then has a
+line with the run, the step and the reason. It never has an address or a value.
 
 | Reason | What happened | What to do |
 |---|---|---|
 | `not-sent` | The owner refused the first request. Nothing was sent. | Correct the cause, for example a withdrawn template, and reconcile. Or cancel, which asks nobody. |
+| `authority-denied` | The owner, or the operator's list, does not permit this step any more. For a repeat, the first request may have been taken. | Give the permission back and reconcile. Or cancel. If Flow then cannot close the key, it asks for the permission again. |
+| `owner-unavailable` | The owner gave no answer to a check that a `reconcile` asked for, or its proof could not be read. | Restore the connection to the owner and reconcile. |
+| `invalid-evidence` | The answer does not belong to this request, or does not have the agreed form. Flow does not use it. | Compare the installed version and address of the owner with the approved ones. Correct them and reconcile. |
 | `unknown`, `recovery-expired`, `attempt-budget` | It is not known whether the message left. | Reconcile. Flow asks the owner with the first key. To give the message up, cancel and reconcile: Flow closes the key, or learns that the message was taken. |
 
 Only exported audit intents are eligible for expiry. Configure the audit destination and backup system to retain their files for the approved periods. They are outside the database sweep.
