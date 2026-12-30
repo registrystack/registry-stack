@@ -8063,6 +8063,7 @@ class ProductFileReadersTest(unittest.TestCase):
             "products/document-generation/schemas/runtime.schema.json",
         ),
         ("crates/registry-document-generation/src/schema.rs", "products/document-generation"): (),
+        ("crates/registry-document-generation/tests/template_contracts.rs", "products/document-generation"): (),
         ("crates/registry-rstack-dev/src/plan.rs", "products"): (),
         ("crates/registry-rstack/tests/dev_run.rs", "products"): (),
         ("crates/registry-session/src/schema.rs", "products/platform"): (),
