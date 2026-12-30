@@ -4,7 +4,9 @@
 
 - Session has modules for Flow. A module that declares `product: flow` is
   reached from a function with its service role, and Session signs the person who
-  called into the `Txn-Token` of that call. If the person acts for a party, the
+  called into the `Txn-Token` of that call, with an identifier for this one
+  context (`jti`) and whether the person signed in at an external provider
+  (`rctx.signInExternal`). If the person acts for a party, the
   context and the audit entry name the party too, without a
   `Registry-Acting-For` header. Service calls to other products are unchanged.
 - BREAKING: A function in `service.yaml` can reach Flow. List `flow` in its

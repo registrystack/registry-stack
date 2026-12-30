@@ -24,7 +24,7 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
 use registry_platform_httputil::BearerToken;
 use registry_platform_oidc::call_context::{
-    ActingForContext, CallContextCall, CallContextPerson, CallContextSigner,
+    ActingForContext, CallContextCall, CallContextDetails, CallContextPerson, CallContextSigner,
     CallContextSigningError, CallContextSigningInput, SignedCallContext, ACTING_FOR_ACTOR_HEADER,
     ACTING_FOR_HEADER, MAX_CALL_CONTEXT_LIFETIME_SECS, TXN_TOKEN_HEADER,
 };
@@ -1077,7 +1077,7 @@ impl<G: Grants> Checker<G> {
     async fn sign_call_context(
         &self,
         refusal_context: &'static str,
-        input: &CallContextSigningInput,
+        (input, details): (&CallContextSigningInput, &CallContextDetails),
         token: &BearerToken,
         issued_at: i64,
         expires_at: i64,
@@ -1096,7 +1096,7 @@ impl<G: Grants> Checker<G> {
             return Err(ContextSigningFailure::Internal);
         };
         signer
-            .sign_at(input, raw_bearer, issued_at, expires_at)
+            .sign_detailed_at(input, details, raw_bearer, issued_at, expires_at)
             .await
             .map_err(|error| match error {
                 CallContextSigningError::SignerNotReady
@@ -1201,7 +1201,7 @@ impl<G: Grants> Checker<G> {
         let context = match self
             .sign_call_context(
                 "a direct module call was refused",
-                &input,
+                (&input, &CallContextDetails::default()),
                 &token,
                 issued_at,
                 expires_at,

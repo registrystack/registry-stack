@@ -31,8 +31,9 @@ use axum::routing::get;
 use axum::Router;
 use registry_platform_httputil::BearerToken;
 use registry_platform_oidc::call_context::{
-    ActingForContext, CallContextCall, CallContextCallerKind, CallContextFunction,
-    CallContextPerson, CallContextService, CallContextSigningInput, SignedCallContext,
+    ActingForContext, CallContextCall, CallContextCallerKind, CallContextDetails,
+    CallContextFunction, CallContextPerson, CallContextService, CallContextSigningInput,
+    SignedCallContext,
     ACTING_FOR_HEADER, MAX_CALL_CONTEXT_LIFETIME_SECS, TXN_TOKEN_HEADER,
 };
 use time::OffsetDateTime;
@@ -444,6 +445,27 @@ fn swap_signing_input(
         call_id: handoff.grant.call_id.clone(),
         audience: handoff.audience.to_owned(),
         call,
+    })
+}
+
+/// What Flow reads beside the shared context: an identifier fresh for each
+/// context, so one context starts one case, and whether the person signed in at
+/// an external identity provider, whose name for the person no product token
+/// carries. Other products get neither.
+fn swap_details(
+    product: Option<ModuleProduct>,
+    live: Option<&View>,
+) -> Result<CallContextDetails, SwapRefusal> {
+    if !matches!(product, Some(ModuleProduct::Flow)) {
+        return Ok(CallContextDetails::default());
+    }
+    let context_id = super::random_hex(16).map_err(|error| {
+        tracing::error!(%error, "the operating system random source failed");
+        SwapRefusal::UNAVAILABLE
+    })?;
+    Ok(CallContextDetails {
+        context_id: Some(context_id),
+        sign_in_external: live.map(|live| live.external),
     })
 }
 
@@ -861,6 +883,7 @@ impl<G: Grants> Checker<G> {
         &self,
         handoff: &SwapHandoff<'_>,
         live: Option<&View>,
+        product: Option<ModuleProduct>,
         token: &BearerToken,
         acting_for: Option<&ActingForContext>,
     ) -> Result<SignedCallContext, SwapRefusal> {
@@ -893,6 +916,7 @@ impl<G: Grants> Checker<G> {
             }
         };
         let input = swap_signing_input(handoff, function, person_identity, acting_for)?;
+        let details = swap_details(product, live)?;
         let clock = self.inner.store.clock();
         let wall_now = clock.wall_now();
         let mono_now = clock.now();
@@ -906,7 +930,7 @@ impl<G: Grants> Checker<G> {
         };
         self.sign_call_context(
             "a pass swap was refused",
-            &input,
+            (&input, &details),
             token,
             issued_at,
             expires_at,
@@ -955,7 +979,7 @@ impl<G: Grants> Checker<G> {
             Err(refusal) => return self.refuse_swap(handoff.grant, facts, refusal).await,
         };
         let context = match self
-            .sign_swap_context(handoff, live, &token, party.signed())
+            .sign_swap_context(handoff, live, product, &token, party.signed())
             .await
         {
             Ok(context) => context,
@@ -5938,6 +5962,14 @@ mod tests {
                 "{label}: serviceRole"
             );
 
+            let flow = target.product == "flow";
+            assert_eq!(verified.context_id.is_some(), flow, "{label}: jti");
+            assert_eq!(
+                verified.person().expect("person").sign_in_external,
+                flow.then_some(false),
+                "{label}: signInExternal"
+            );
+
             let expected_choice = expected.map(|(choice, _)| choice);
             assert!(
                 verified.acting_for.as_ref() == expected_choice,
@@ -6437,6 +6469,45 @@ mod tests {
             })
         );
         fx.assert_journal_redacted(&[&party_pass, &unchosen_pass], &[DIRECT_PARTY]);
+    }
+
+    #[tokio::test]
+    async fn every_context_for_flow_has_its_own_identifier_and_names_an_external_sign_in() {
+        let fx = ActingForSwapFixture::with_service_tokens().await;
+        let pass = fx.admit("flow-admit", None).await;
+        let mut identifiers = std::collections::BTreeSet::new();
+        for _ in 0..2 {
+            let reply = fx.swap_reply(&pass.pass, SERVICE_AUTHORITY, SWAP_FLOW).await;
+            assert_eq!(reply.status, StatusCode::OK);
+            let authorization = reply.authorization().expect("authorization");
+            let verified = fx
+                .verifier
+                .verify_token_at(
+                    reply.header(TXN_TOKEN_HEADER).expect("txn-token"),
+                    FLOW,
+                    raw_bearer_of("flow", &authorization),
+                    SYNTHETIC_WALL_SECS,
+                )
+                .expect("a context for Flow");
+            assert_eq!(verified.call_id, pass.call_id);
+            identifiers.insert(verified.context_id.expect("jti"));
+        }
+        assert_eq!(identifiers.len(), 2, "one identifier for each context");
+
+        let mut live = fx.harness.view(&fx.cookie).expect("live session");
+        live.external = true;
+        let details = |product, live| {
+            swap_details(product, live).unwrap_or_else(|_| panic!("details for a swap"))
+        };
+        let external = details(Some(ModuleProduct::Flow), Some(&live));
+        assert_eq!(external.sign_in_external, Some(true));
+        // A caller without a sign-in still gets an identifier.
+        let service = details(Some(ModuleProduct::Flow), None);
+        assert!(service.context_id.is_some() && service.sign_in_external.is_none());
+        assert_eq!(
+            details(Some(ModuleProduct::Breg), Some(&live)),
+            CallContextDetails::default()
+        );
     }
 
     #[tokio::test]
