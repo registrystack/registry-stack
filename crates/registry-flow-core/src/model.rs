@@ -826,6 +826,7 @@ impl Mapping {
 #[serde(rename_all = "kebab-case")]
 pub enum Settlement {
     ByKey,
+    /// Read only to say what to use instead. No host can settle this way.
     AfterCutoff,
     Manual,
 }

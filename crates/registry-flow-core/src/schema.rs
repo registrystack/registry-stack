@@ -445,7 +445,7 @@ fn document<T: JsonSchema>(
             {"if":{"properties":{"activity":{"enum":["check-evidence","request-presentation","offer-credential","check-credential-status"]}}},"then":{"required":["evidence"]},"else":{"not":{"required":["evidence"]}}}
         ]);
         let recovery = &mut v["$defs"]["Recovery"]["properties"];
-        recovery["settlement"] = json!({"type":"string","enum":["by-key","after-cutoff","manual"]});
+        recovery["settlement"] = json!({"type":"string","enum":["by-key","manual"]});
         recovery["reconciliationIntervalSeconds"] =
             json!(generator.subschema_for::<registry_platform_yaml::BoundedU32<1, 31536000>>());
     }
