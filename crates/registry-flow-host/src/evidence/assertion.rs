@@ -5,7 +5,7 @@ use registry_evidence_client::{
     definitions::DefinitionConceptForm, ChannelKind, ConceptForm, DefinitionResponseFormat,
     EvidenceDefinition, EvidenceRequestSpec, EvidenceResponseFormat, ExpectedSubjectDocument,
     PublicValue, SelectorValueOrigin, SubjectBindingMode, SubjectExpectations, SubjectRequest,
-    TokenError,
+    TokenError, VerificationError,
 };
 
 pub(super) fn failure(error: EvidenceClientError) -> Error {
@@ -21,6 +21,7 @@ pub(super) fn failure(error: EvidenceClientError) -> Error {
 }
 
 /// All bounds start at the signed observation, never at receipt or replay.
+/// An observation dated slightly ahead counts from now, so it gains no time.
 pub(super) fn usable_until(
     now: DateTime<Utc>,
     observed: DateTime<Utc>,
@@ -28,11 +29,13 @@ pub(super) fn usable_until(
     age: u32,
     freshness: u32,
 ) -> Result<DateTime<Utc>> {
+    crate::clock::check_moment(observed, now)?;
     let limit = observed
+        .min(now)
         .checked_add_signed(TimeDelta::seconds(i64::from(age.min(freshness))))
         .ok_or(Error::Invalid)?
         .min(valid);
-    if observed > now || now >= limit {
+    if now >= limit {
         return Err(Error::Invalid);
     }
     Ok(limit)
@@ -118,7 +121,9 @@ impl RelyingParty {
                     .scalar_expected_output()
                     .ok_or(Error::Invalid)?],
                 maximum_assertion_lifetime_seconds: c.maximum_lifetime_seconds.get().into(),
-                clock_skew_seconds: 0,
+                // The verifier also extends the expiry by this difference.
+                // `usable_until` below still ends at the exact second.
+                clock_skew_seconds: crate::clock::TOLERANCE_SECONDS.into(),
                 subject_expectations: SubjectExpectations::Pinned(vec![ExpectedSubjectDocument {
                     role: c.subject_role.to_string(),
                     binding: identity.binding,
@@ -157,6 +162,9 @@ impl RelyingParty {
             // Only the registered Evidence problem is conclusive here. A
             // generic 422, denial, timeout or verification refusal never is.
             Err(EvidenceClientError::NotAvailable { .. }) => json!({"status":"not-established"}),
+            Err(EvidenceClientError::Verification(VerificationError::Time)) => {
+                return Err(crate::clock::unclear())
+            }
             Err(error) => return Err(failure(error)),
         };
         evidence["resultDigest"] = json!(digest(&output)?);

@@ -111,11 +111,12 @@ impl Proof<'_> {
                     && Digest::new(receipt).is_ok()
                     && a.binding == self.binding(receipt, a.created_at, a.available_until)
                     && a.due_at.is_none()
-                    && a.created_at <= now
+                    && a.created_at < a.available_until
                     && now < a.available_until
                     && a.available_until - a.created_at
                         <= chrono::Duration::seconds(i64::from(seconds.get())),
             )?;
+            crate::clock::check_moment(a.created_at, now)?;
         }
         Ok(())
     }

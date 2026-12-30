@@ -32,6 +32,7 @@ chrono = { version = "0.4", features = ["serde"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal", "net"] }
+tracing = "0.1"
 url = "2"
 uuid = { version = "1", features = ["serde", "v4"] }
 zeroize = "1"
@@ -45,6 +46,9 @@ tokio-postgres = "=0.7.18"
 schemars = { version = "1", optional = true }
 
 [dev-dependencies]
+base64 = "0.22"
+registry-platform-crypto = { path = "../registry-platform-crypto" }
+tracing-subscriber = { version = "0.3", features = ["fmt"] }
 registry-cli-reference = { path = "../registry-cli-reference" }
 tempfile = "3"
 tokio-rustls = { version = "0.26", default-features = false }
