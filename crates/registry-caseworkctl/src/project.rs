@@ -1242,6 +1242,40 @@ impl ActivationInputs {
             .collect()
     }
 
+    /// Task events captured for a receiver this configuration no longer has,
+    /// as warnings. The service holds them and starts, so they refuse nothing.
+    async fn blocked_hook_warnings(
+        &self,
+        store: &PostgresStore,
+        active: Option<&registry_casework::Activation>,
+        schema_version: Option<i64>,
+    ) -> Result<Vec<Diagnostic>> {
+        let Some(active) = active else {
+            return Ok(Vec::new());
+        };
+        if schema_version < Some(registry_casework::TASK_HOOK_SCHEMA_VERSION) {
+            return Ok(Vec::new());
+        }
+        let project = self.package.project();
+        let hooks = registry_casework::TaskHooks::activate(
+            &project.hook_declarations(),
+            &self.config.destinations.hooks,
+            &self.resolver,
+            registry_casework::TaskHookIdentity {
+                posture: active.posture,
+                database_id: active.database_id.clone(),
+                package_digest: active.package_digest.clone(),
+                project_id: project.project.id.to_string(),
+            },
+            store.task_hook_schema().await?,
+            self.config.retention.hook_payload_retention(),
+        )
+        .context("activating the task hook destinations")?;
+        Ok(blocked_hook_warnings(
+            &hooks.blocked_deliveries(store.clone()).await?,
+        ))
+    }
+
     fn provider_refs(&self) -> Vec<&dyn registry_casework_core::ReviewContextProvider> {
         self.providers
             .iter()
@@ -1298,6 +1332,26 @@ fn shell_quote(value: &str) -> String {
         return value.to_owned();
     }
     format!("'{}'", value.replace('\'', r"'\''"))
+}
+
+/// One warning per receiver and hook with events held back.
+fn blocked_hook_warnings(blocked: &[registry_casework::BlockedDeliveries]) -> Vec<Diagnostic> {
+    blocked
+        .iter()
+        .map(|held| {
+            let destination = held.logical_destination_id.as_deref().unwrap_or("unknown");
+            Diagnostic::warning(
+                "casework.hooks.deliveries-blocked",
+                format!("runtime.yaml:/destinations/hooks/{destination}"),
+                format!(
+                    "{} task event(s) of hook {} were captured for another configuration of destination {destination} and will not be sent.",
+                    held.unfinished + held.dead_lettered,
+                    held.compiled_delivery_id,
+                ),
+                "Restore the destination's earlier URL, signing key reference and limits to send them, or let them end with retention.hookPayloadRetentionDays.",
+            )
+        })
+        .collect()
 }
 
 /// One warning per group of blocked work, each with its exit. A group that
@@ -1361,7 +1415,8 @@ pub(super) fn plan(runtime_config: &Path, declared: DeclaredPosture) -> Result<V
         inputs.development.as_ref(),
     )
     .context("the Casework runtime database configuration is invalid")?;
-    let plan = async_runtime()?
+    let runtime = async_runtime()?;
+    let plan = runtime
         .block_on(store.plan_activation(&candidate))
         .context("planning the Casework package activation")?;
     let refused = plan
@@ -1378,6 +1433,11 @@ pub(super) fn plan(runtime_config: &Path, declared: DeclaredPosture) -> Result<V
     } else {
         let mut warnings = planned_warnings(&plan);
         warnings.extend(inputs.initiator_issuer_warnings());
+        warnings.extend(runtime.block_on(inputs.blocked_hook_warnings(
+            &store,
+            plan.active.as_ref(),
+            plan.schema_version,
+        ))?);
         report["diagnostics"] = serde_json::to_value(warnings)?;
         let blocked = plan
             .effects
@@ -1667,6 +1727,11 @@ pub(super) fn doctor(path: &Path, declared: DeclaredPosture) -> Result<Value> {
     }));
     diagnostics.extend(planned_warnings(&plan));
     diagnostics.extend(inputs.initiator_issuer_warnings());
+    diagnostics.extend(runtime.block_on(inputs.blocked_hook_warnings(
+        &store,
+        plan.active.as_ref(),
+        plan.schema_version,
+    ))?);
 
     Ok(
         json!({"ok":plan.refusals.is_empty(),"diagnostics":diagnostics,"command":"doctor","runtimeConfig":path,"packageDigest":inputs.package.digest(),"activation":plan,"checks":{"configuration":"ready","package":"ready","database":"ready","audit":"ready"}}),

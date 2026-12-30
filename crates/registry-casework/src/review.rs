@@ -2953,6 +2953,7 @@ impl PostgresStore {
             audit.commit(transaction).await?.settle(client).await?;
             return Ok(0);
         }
+        let before = self.task_standing(&transaction, task_id).await?;
         transaction
             .execute(
                 "UPDATE casework_review_tasks SET state=$2,holder_issuer=$3,holder_subject=$4,
@@ -2971,6 +2972,8 @@ impl PostgresStore {
             )
             .await
             .map_err(map_reviewer_conflict)?;
+        self.tell_task_change(&transaction, task_id, before, None)
+            .await?;
         let event_id = Uuid::new_v4();
         transaction
             .execute(
@@ -3995,6 +3998,10 @@ impl PostgresStore {
             now,
         )
         .await?;
+        for (task_id, _) in &tasks {
+            self.tell_task_change(&transaction, *task_id, None, None)
+                .await?;
+        }
         let completion = producer.completion.as_ref().map(|completion| {
             json!({
                 "destinationId": completion.destination_id,
@@ -4704,6 +4711,7 @@ impl PostgresStore {
             .then_some("insufficient-distinct-approvers")
         };
         let next_revision = expected_revision + 1;
+        let before = self.task_standing(&transaction, task_id).await?;
         transaction
             .execute(
                 "UPDATE casework_review_tasks
@@ -4730,6 +4738,8 @@ impl PostgresStore {
             )
             .await
             .map_err(map_reviewer_conflict)?;
+        self.tell_task_change(&transaction, task_id, before, Some(&actor.principal))
+            .await?;
         let actor_ref = actor_reference(&actor.principal);
         let target_ref = actor_reference(target);
         let assignment_event_id = Uuid::new_v4();
@@ -5620,6 +5630,7 @@ impl PostgresStore {
         }
         let stage_index =
             u16::try_from(row.get::<_, i32>(1)).map_err(|_| ReviewRuntimeError::Corrupt)?;
+        let before = self.task_standing(&transaction, task_id).await?;
         transaction
             .execute(
                 "UPDATE casework_review_tasks
@@ -5630,6 +5641,8 @@ impl PostgresStore {
                      revision=revision+1,updated_at=$2 WHERE task_id=$1",
                 &[&task_id, &now],
             )
+            .await?;
+        self.tell_task_change(&transaction, task_id, before, Some(&actor.principal))
             .await?;
         let metadata = transaction
             .query_one(
@@ -6076,6 +6089,10 @@ impl PostgresStore {
                         ],
                     )
                     .await?;
+                for (task_id, _) in &tasks {
+                    self.tell_task_change(&transaction, *task_id, None, None)
+                        .await?;
+                }
             }
             ReviewTransition::Settled { settlement } => {
                 let (status, outcome, public_reason, result) = settlement_columns(settlement);

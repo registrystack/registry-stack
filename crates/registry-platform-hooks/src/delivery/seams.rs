@@ -59,6 +59,26 @@ pub trait DeliverySeams: Send + Sync + 'static {
     /// unless the product overrides [`Self::verify_proposal_completion`].
     async fn verify_transaction(&self, transaction: &Transaction<'_>) -> Result<(), DeliveryError>;
 
+    /// End the payload lifetime of waiting events that are no longer true.
+    ///
+    /// The worker calls this in its maintenance and claim transactions, after
+    /// [`Self::verify_transaction`] and before it selects any work. A product
+    /// whose events describe a state that can pass, such as a task that waits
+    /// for someone, sets `registry_outbox.payload_expires_at` to
+    /// `transaction_timestamp()` for the pending rows whose state has passed.
+    /// The ordinary expiry then ends them, erases their payload and audits
+    /// them, and the claim never selects them. An implementation touches
+    /// pending rows only, skips locked ones, and never sends or deletes.
+    ///
+    /// The default retires nothing: an event about something that happened
+    /// stays true.
+    async fn retire_obsolete_events(
+        &self,
+        _transaction: &Transaction<'_>,
+    ) -> Result<(), DeliveryError> {
+        Ok(())
+    }
+
     /// Verify the transaction recording a settled URL proposal outcome.
     ///
     /// This runs only after the product has classified the proposal, with

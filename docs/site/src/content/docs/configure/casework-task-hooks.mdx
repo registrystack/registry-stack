@@ -1,0 +1,151 @@
+---
+title: Tell officers about their tasks
+description: Send a signed event to your own receiver when a Registry Casework task opens, is given to an officer or has a reminder due, and turn it into an email.
+status: current
+owner: registry-docs
+source_repos:
+  - registry-stack
+last_reviewed: "2026-12-30"
+doc_type: how-to
+locale: en
+standards_referenced: []
+---
+
+Casework can tell another program that an officer has something to do. That program is your *receiver*.
+It decides how to reach people: email, chat or something else.
+
+[Task hooks](../../reference/glossary/#task-hook) are optional. Without them, officers find work in their task list, and Casework needs no other product.
+Casework stores no email address or phone number, and it does not call Registry Notifications itself.
+
+## Declare a hook
+
+Add `hooks` to `casework.yaml`:
+
+```yaml title="casework.yaml"
+hooks:
+  task-opened:
+    phase: after
+    trigger: task.opened
+    projection: [taskId, queue, dueAt]
+    handler:
+      type: url
+      destinationId: officer-notices
+```
+
+- `phase`: always `after`. The event is saved with the change, and sent after it commits.
+- `trigger`: one of the three events below.
+- `projection`: the fields to send. Casework sends no other field about the task.
+- `destinationId`: a name for the receiver. Its address and key are in the runtime file.
+
+| Trigger | When | Fields you can list |
+| --- | --- | --- |
+| `task.opened` | A task is free to take in a queue: it is new, it moved there, or nobody holds it any more. | `taskId`, `queue`, `reviewPolicy`, `stage`, `dueAt` |
+| `task.assigned` | Someone gives the task to an officer, or the officer covers for an absent colleague. An officer who takes a task gets no event. | the same, and `assignee` |
+| `task.reminder` | A reminder of a stage [clock](../../reference/glossary/#clock) is due. | the fields of `task.opened`, and `clock`, `reminder`, `reminderAt` |
+
+`assignee` identifies a person: it holds the issuer and subject of their sign-in. List it only if your receiver needs it.
+No field holds case content, a note, a decision, a reason or the name of the person who made the change.
+
+`caseworkctl check` refuses an unknown trigger or field.
+It also refuses a `task.reminder` hook when no review policy uses a clock with a reminder.
+
+{/* Evidence: crates/registry-casework-core/src/task_hook.rs;
+    crates/registry-casework-core/tests/task_hooks.rs, a_hook_outside_the_closed_contract_is_refused_where_it_is_written,
+    no_trigger_offers_case_content_or_the_person_who_acted, a_reminder_hook_needs_a_reminder_that_a_policy_uses;
+    crates/registry-casework/tests/support/task_hooks.rs, an_officer_who_takes_a_task_is_not_told_and_the_waiting_event_ends,
+    a_task_given_to_an_officer_is_told_without_naming_an_unlisted_assignee, a_listed_assignee_is_sent. */}
+
+## Connect the receiver
+
+Give the destination an address and a signing key in the runtime file:
+
+```yaml title="runtime.yaml"
+destinations:
+  hooks:
+    officer-notices:
+      url: https://notices.example.test/api/webhooks/functions/notify-officers
+      hmacSha256KeyRef: secret:file/officer-notices-key
+```
+
+The key is 32 to 64 bytes. Give each destination its own key.
+Run `caseworkctl check --runtime-config runtime.yaml`. If a hook names a destination that this file lacks, it reports `casework.runtime.unbound-hook-destination`, and Casework does not start.
+
+{/* Evidence: crates/registry-casework/src/config.rs, a_task_hook_needs_its_destination_in_the_runtime_file;
+    crates/registry-platform-config/src/blocks.rs, UrlHookDestinationConfig. */}
+
+## Send an email with Registry Notifications
+
+The [`task-notices` example](https://github.com/registrystack/registry-stack/tree/main/products/platform/examples/service-previews/task-notices) is a receiver you can copy.
+It is a small [service function](../run-a-project-with-rstack-dev/#receive-a-webhook) that:
+
+1. gets the event after the signature is checked
+2. finds the mailbox of the queue in its own settings
+3. asks Registry Notifications to send one email, with the event ID as the idempotency key.
+
+Start with one shared mailbox for each queue. Then you keep no list of personal addresses.
+Run it with `rstack dev start .` and open Mailpit, the local mailbox whose address the command prints.
+The example sends one email for a new task and one for a reminder.
+
+In `dev.yaml`, `bindings.caseworkHooks` sends a destination's events to a function of the same service:
+
+```yaml title="dev.yaml"
+bindings:
+  caseworkHooks:
+    officer-notices:
+      function: notify-officers
+```
+
+If you leave it out, `rstack dev` sends the events to a local test receiver that only accepts them.
+A run can get another port when you start it again. Events that still waited in a kept database are then held, as after any [address change](#change-or-remove-a-receiver).
+
+{/* Evidence: products/platform/examples/service-previews/task-notices/functions/notify-officers/index.ts;
+    crates/registry-rstack-dev/src/bindings.rs, CaseworkHook;
+    crates/registry-rstack-dev/src/products.rs, casework_hook_destinations;
+    crates/registry-rstack-dev/src/preview.rs, a_casework_hook_binds_only_to_a_function_that_checks_its_signature. */}
+
+## Write your own receiver
+
+Casework sends a signed `POST` in the [shared event format](../../reference/delivery-signing/). Verify the signature, then read:
+
+- `type`: the hook's ID in `casework.yaml`, for example `task-opened`
+- `data`: the fields you listed in `projection`
+- `id`: the event ID, the same as the `webhook-id` header.
+
+Answer with a 2xx status when you have accepted the event. Any other answer, or none, counts as a failed attempt.
+Casework tries again later with the same event ID, up to `maximumAttempts`.
+The same event can arrive twice, so use the event ID to ignore a repeat.
+
+{/* Evidence: crates/registry-casework/src/hooks.rs, capture;
+    crates/registry-platform-hooks/src/receiver.rs, verify_hook_delivery;
+    crates/registry-casework/tests/support/task_hooks.rs, a_receiver_that_is_down_delays_nobody_and_gets_the_same_event_later. */}
+
+## What happens when things go wrong
+
+- **The receiver is slow or down.** Officers keep working. Sending never delays a decision.
+- **The event is no longer true.** Before each attempt, Casework checks the task. If it was decided, taken or moved, the event ends as `expired` and is not sent. A decision made while an attempt is already under way cannot stop that attempt, so an officer may read a notice about a finished task.
+- **The attempts run out.** The event ends as `dead-lettered`. Nobody can send it again. The task stays in the queue as before.
+- **Nobody answered in time.** An event waits for at most `retention.hookPayloadRetentionDays` in the runtime file, seven days by default.
+
+A notice is a help, not a guarantee. Officers should still open their task list each day.
+
+{/* Evidence: crates/registry-casework/src/hooks.rs, retire_obsolete_events;
+    crates/registry-casework/src/config.rs, hook_payloads_are_kept_seven_days_unless_the_operator_says_otherwise;
+    crates/registry-casework/tests/support/task_hooks.rs, a_decided_task_sends_no_reminder,
+    a_new_task_and_its_due_reminder_are_each_told_once. */}
+
+## Change or remove a receiver
+
+An event goes only to the receiver it was saved for. If you change the address, key reference or limits of a destination, the events already waiting for it are held and not sent.
+`caseworkctl plan` and `caseworkctl doctor` then warn with `casework.hooks.deliveries-blocked`.
+
+To let them finish, add the new receiver under a new ID, point the hook to it, and keep the old entry until nothing waits.
+If you already changed the entry, put the old one back and restart. Otherwise the held events expire.
+
+{/* Evidence: crates/registry-casework/tests/support/task_hooks.rs, a_changed_or_removed_destination_never_gets_a_stored_event;
+    crates/registry-caseworkctl/src/operator_tests.rs, plan_and_doctor_warn_of_events_held_for_an_earlier_receiver. */}
+
+## Next
+
+- [Watch the deliveries](../../operate/casework/#task-events)
+- [Runtime configuration](../../reference/casework-configuration/#hook-destinations)
+- [Casework security model](../../security/casework/)

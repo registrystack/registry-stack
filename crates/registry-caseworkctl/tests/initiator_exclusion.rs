@@ -237,6 +237,7 @@ fn every_maintained_project_declares_its_choice() {
         "products/breg/acceptance/reviewed-evidence-journey/casework",
         "products/platform/examples/licensing/casework",
         "products/platform/examples/service-previews/permit-review/casework",
+        "products/platform/examples/service-previews/task-notices/casework",
     ] {
         let path = repository.join(project);
         let output = cli::caseworkctl(&["--format", "json", "check", path.to_str().unwrap()]);

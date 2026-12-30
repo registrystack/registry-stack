@@ -23,6 +23,7 @@ mod routing;
 pub mod schema;
 mod staffing;
 mod task_grant;
+mod task_hook;
 mod timing;
 pub mod typed;
 
@@ -54,4 +55,5 @@ pub use review_file::*;
 pub use routing::*;
 pub use staffing::*;
 pub use task_grant::*;
+pub use task_hook::*;
 pub use timing::*;

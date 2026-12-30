@@ -1,0 +1,88 @@
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/rstack/journeys/journeys.v1alpha1.schema.json
+apiVersion: id.registrystack.org/formats/rstack/journeys/v1alpha1
+kind: RStackJourneys
+journeys:
+  - id: staff-the-queue
+    steps:
+      - id: staff-permits
+        product: casework
+        as: administrator
+        method: POST
+        path: /v1/directory/bootstrap
+        headers:
+          If-Match: '"0"'
+          Idempotency-Key: staff-permits
+        body:
+          teamId: permit-officers
+          staff:
+            - issuer: "{{run.issuer}}"
+              subject: officer
+          supervisors: []
+          queueId: permits
+        expect:
+          status: 200
+  # The deadline's calendar needs a published holiday list, even an empty one.
+  - id: publish-holidays
+    steps:
+      - id: publish-office-holidays
+        product: casework
+        as: administrator
+        method: POST
+        path: /v1/directory/holidays
+        headers:
+          Idempotency-Key: publish-office-holidays
+        body:
+          document:
+            holidaySet: office-holidays
+            revision: 1
+            dates: []
+        expect:
+          status: 201
+  # One request, so the first emails are there when the preview is ready.
+  - id: first-request
+    steps:
+      - id: start-request
+        product: breg
+        as: applicant
+        method: POST
+        path: /v1/actions/request-permit/proposals
+        headers:
+          Idempotency-Key: first-request
+        body:
+          input:
+            activity: Night resurfacing
+            site: North road
+        expect:
+          status: 201
+        capture:
+          proposal:
+            type: pointer
+            pointer: /id
+          draft:
+            type: header
+            header: etag
+      - id: submit-request
+        product: breg
+        as: applicant
+        method: POST
+        path: "/v1/proposals/{{proposal}}/submit"
+        headers:
+          If-Match: "{{draft}}"
+          Idempotency-Key: submit-first-request
+        body: {}
+        expect:
+          status: 200
+      - id: task-waits
+        product: casework
+        as: officer
+        method: GET
+        path: /v1/review-tasks?queue=permits
+        expect:
+          status: 200
+        poll:
+          maximumWaitMilliseconds: 30000
+          pollIntervalMilliseconds: 250
+        capture:
+          task:
+            type: pointer
+            pointer: /items/0/taskId

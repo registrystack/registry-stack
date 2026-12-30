@@ -614,6 +614,15 @@ test('prepare accepts one checked Session gateway and exact authored actor profi
   } })
   assert.deepEqual(preparedReviewFunction.preview.session.functionDoor, { port: 45679 })
 
+  // A function only a webhook sender calls, beside a review, needs the same door.
+  const withWebhook = { ...artifact, preview: { ...artifact.preview, webhookFunctions: ['notify'] } }
+  const webhookSession = { ...reviewSession, passCheckOrigin: 'http://127.0.0.1:45674', webhookCheckOrigin: 'http://127.0.0.1:45680' }
+  const webhookRun = changed => prepareRuntimeConfig({ artifact: withWebhook, deployment, run: {
+    ...run, preview: { ...run.preview, functionHost, session: { ...webhookSession, ...changed } },
+  } })
+  assert.deepEqual((await webhookRun({ functionDoor: { port: 45679 } })).preview.session.functionDoor, { port: 45679 })
+  await assert.rejects(webhookRun({}), /Session preview/u)
+
   const serviceArtifact = {
     ...withFunction, serviceId: 'permits',
     routeProducts: [...artifact.routeProducts, { id: 'evidence-runtime', functionReference: 'evidence', kind: 'evidence' }],

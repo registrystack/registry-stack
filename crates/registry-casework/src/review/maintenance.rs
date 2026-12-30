@@ -371,6 +371,16 @@ impl PostgresStore {
                         Some(task_id),
                         None,
                     )?;
+                    self.tell_task_reminder(
+                        &transaction,
+                        task_id,
+                        crate::hooks::DueReminder {
+                            clock: definition.clock.id(),
+                            reminder: &reminder.id,
+                            at: reminder.at,
+                        },
+                    )
+                    .await?;
                     applied += 1;
                 }
             }
@@ -433,6 +443,7 @@ impl PostgresStore {
                     .await?
                     == 1
                 {
+                    let before = self.task_standing(&transaction, task_id).await?;
                     transaction
                         .execute(
                             "UPDATE casework_review_tasks
@@ -444,6 +455,8 @@ impl PostgresStore {
                              WHERE task_id=$1 AND state IN ('open','claimed')",
                             &[&task_id, &step.reassign_queue, &now],
                         )
+                        .await?;
+                    self.tell_task_change(&transaction, task_id, before, None)
                         .await?;
                     transaction
                         .execute(

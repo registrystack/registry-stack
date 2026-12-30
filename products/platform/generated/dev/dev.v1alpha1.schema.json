@@ -315,6 +315,16 @@
           "$ref": "#/$defs/CaseworkContextProvider",
           "description": "Connects Casework to BReg as a context provider. Casework authenticates to BReg as a machine identity."
         },
+        "caseworkHooks": {
+          "additionalProperties": false,
+          "description": "Sends task events to functions of this service, keyed by the destination ID that a hook in casework.yaml names. The run signs the events with the function's webhook secret. A destination left out goes to the run's signed test receiver.",
+          "patternProperties": {
+            "^[a-z][a-z0-9_-]{0,63}$": {
+              "$ref": "#/$defs/CaseworkHook"
+            }
+          },
+          "type": "object"
+        },
         "evidenceSource": {
           "$ref": "#/$defs/EvidenceSource",
           "description": "Connects Evidence to the run's BReg with a dedicated lookup-only machine identity."
@@ -368,6 +378,20 @@
       },
       "required": [
         "identity"
+      ],
+      "type": "object"
+    },
+    "CaseworkHook": {
+      "additionalProperties": false,
+      "description": "The function that receives the events of one Casework hook destination.",
+      "properties": {
+        "function": {
+          "$ref": "#/$defs/LocalId",
+          "description": "A function in service.yaml with a standard-webhooks caller. One function receives one destination."
+        }
+      },
+      "required": [
+        "function"
       ],
       "type": "object"
     },

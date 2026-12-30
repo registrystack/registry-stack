@@ -93,6 +93,7 @@ Key rules:
   `operator-controlled-upstream` requires an explicit `allowedClients` list.
 - Establish issuer signing trust and downstream TLS trust separately (see [OIDC connection guide](../advanced/connect-an-oidc-issuer/)).
   Callers present a resource-specific access token, and a scope never replaces an authored access profile ([Casework API](../../reference/apis/registry-casework/)).
+- To tell officers about their tasks, bind each [task hook's destination](../../configure/casework-task-hooks/#connect-the-receiver). Casework does not start while a hook names a destination that this file lacks.
 - For producer completion wakes, configure [completion destinations](../casework-retention/#completion-destinations).
   Wakes carry no decision, and Casework treats any `2xx` as acceptance, so return `204` only after verifying and accepting the wake under the [signed delivery contract](../../reference/delivery-signing/#verify-in-five-steps), then read the result with the producer's own client.
 - Package with `caseworkctl package`, install into a fresh directory, pin `package.expectedDigest` to `packageDigest`, never edit a package in place (apply and startup verify `SHA256SUMS`), and retain earlier package directories for recovery.
@@ -382,14 +383,16 @@ metricsListener:
 | `casework_due_review_tasks` | gauge | none |
 | `casework_completion_deliveries` | gauge | `state`: `pending`, `retrying`, `leased`, `unknown`, `dead-lettered`, `expired` |
 | `casework_completion_oldest_undelivered_age_seconds` | gauge | none |
+| `casework_hook_deliveries` | gauge | `state`: `pending`, `leased`, `delivered`, `dead-lettered`, `expired` |
+| `casework_hook_oldest_pending_age_seconds` | gauge | none |
 | `casework_pending_file_deletions` | gauge | none |
 | `casework_sending_held` | gauge | none (`1` when the process was started without sending, else `0`) |
-| `casework_metrics_sample_failures_total` | counter | `sample`: `review`, `completion-backlog` |
+| `casework_metrics_sample_failures_total` | counter | `sample`: `review`, `completion-backlog`, `hook-deliveries` |
 | `casework_request_refusals_total` | counter | `check`: failed check, every value published at zero |
 
 Database gauges are cached for 5 seconds and sampled in separate read-only transactions sharing one 5-second scrape deadline (each with remaining server statement timeout).
 If `review` fails, `casework_database_up` becomes `0` and review gauges are omitted.
-If `completion-backlog` fails, `casework_completion_*` gauges are omitted while `casework_database_up` stays `1`.
+If `completion-backlog` fails, `casework_completion_*` gauges are omitted while `casework_database_up` stays `1`. The same holds for `hook-deliveries` and the `casework_hook_*` gauges.
 Failed samples log their error class (`sqlstate-<code>`, `connection-closed`, `query`, `timeout`, `no-time-left`, or `pool`) and increment `casework_metrics_sample_failures_total`.
 Alert on `casework_database_up`, rising sample failures, and non-zero `dead-lettered` or `expired` completion deliveries (which remain counted until review retention erases them, `oldest_undelivered_age_seconds` tracks `pending`, `leased`, and `unknown` only).
 `casework_request_refusals_total` counts refused API calls since start alongside rate-limited `request refused` logs (at most 5 per check per minute with `failed_check`, trace id, and `suppressed`, never tokens or subjects).
@@ -400,6 +403,21 @@ Alert on `casework_database_up`, rising sample failures, and non-zero `dead-lett
     crates/registry-casework/tests/refusal_golden.rs, authentication_and_profile_refusals_match_the_checked_in_answers;
     crates/registry-platform-authcommon/src/refusal.rs;
     crates/registry-casework/src/config.rs, MetricsListenerConfig, metrics_listener. */}
+
+### Task events
+
+[Task hooks](../../configure/casework-task-hooks/) tell a receiver that an officer has something to do.
+
+- `expired` rises in normal use: the task was decided, taken or moved before the event was sent.
+- `dead-lettered` means that the receiver failed every attempt. Fix the receiver. There is no manual replay, and the task itself still waits in its queue.
+- A growing `casework_hook_oldest_pending_age_seconds` means that the receiver does not answer, or that events are held for an earlier destination. Run `caseworkctl doctor` to tell which.
+
+`plan`, `doctor` and the startup log warn of held events, and they stop nothing. See [change or remove a receiver](../../configure/casework-task-hooks/#change-or-remove-a-receiver).
+Each attempt is recorded in the audit journal as `casework.hook-delivery` with the event ID, the hook and the package. The entry does not name the task, the officer or the receiver's address.
+
+{/* Evidence: crates/registry-casework/src/hooks.rs, TaskHookBacklog, record_audit;
+    crates/registry-caseworkctl/src/project.rs, blocked_hook_warnings;
+    crates/registry-casework/tests/support/task_hooks.rs, events_logs_audit_and_stored_rows_carry_no_case_content_or_person. */}
 
 ## Establish directory authority
 

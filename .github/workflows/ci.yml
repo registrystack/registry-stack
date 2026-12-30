@@ -5717,7 +5717,8 @@ jobs:
               RSTACK_TEST_MULTI_PROJECT_CLIENT="${RUNNER_TEMP}/${name}" \
               node --test "${client_dir}/preview/tests/multi-project.test.mjs"
             node --test "${GITHUB_WORKSPACE}/products/platform/scripts/service-previews.test.mjs" \
-              "${GITHUB_WORKSPACE}/products/platform/scripts/service-preview-guardian.test.mjs"
+              "${GITHUB_WORKSPACE}/products/platform/scripts/service-preview-guardian.test.mjs" \
+              "${GITHUB_WORKSPACE}/products/platform/examples/service-previews/task-notices/functions/notify-officers/notice.test.mjs"
             claim="${RUNNER_TEMP}/claim-example"
             mkdir -p "${claim}"
             cp -R "${GITHUB_WORKSPACE}/products/platform/examples/service-previews/business-registration" "${claim}/"

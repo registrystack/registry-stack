@@ -10,7 +10,7 @@ export const registrarReference = {
 // The upstreams declare the reviewed browser methods, paths and parameter names.
 // Session exports module IDs, prefixes and rewrites. Envoy forwards by prefix.
 // Business registration uses the reference Session config with the claim overlay.
-// The delegate-invitation, medical-renewal and permit-review modules are test layouts that mirror the
+// The delegate-invitation, medical-renewal, permit-review and task-notices modules are test layouts that mirror the
 // development /registry/<projectId>/ and /api/functions/ mount convention.
 // The function table and the product module inventory have separate routes.
 // Session lists only asCaller modules for a function, so an asService function has none.
@@ -75,6 +75,23 @@ export const deployments = {
       permits: {
         GET: ['/v1/records/permit-applications', '/v1/records/permit-applications/{recordId}'],
         POST: ['/v1/actions/submit-application'],
+      },
+      casework: {
+        GET: ['/v1/review-tasks', '/v1/review-tasks/{taskId}/context'],
+        POST: ['/v1/review-tasks/{taskId}/claim', '/v1/review-tasks/{taskId}/decisions'],
+      },
+    },
+  },
+  // Only Casework's signed task events reach the function, so it has no page route.
+  'task-notices': {
+    selected: 'permits',
+    modules: [
+      { id: 'permits', product: 'breg', prefix: '/registry/permits/', rewrite: '/' },
+      { id: 'casework', product: 'casework', prefix: '/registry/casework/', rewrite: '/' },
+    ],
+    upstreams: {
+      permits: {
+        POST: ['/v1/actions/request-permit/proposals', '/v1/proposals/{recordId}/submit'],
       },
       casework: {
         GET: ['/v1/review-tasks', '/v1/review-tasks/{taskId}/context'],

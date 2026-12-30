@@ -1317,7 +1317,7 @@ PRODUCT_FILE_READERS: tuple[tuple[tuple[str, ...], frozenset[str]], ...] = (
         tuple(
             f"{PREVIEWS}*{suffix}"
             for suffix in (
-                ".css", ".html", ".json", ".md", ".mjs", ".rhai", ".ts", ".yaml",
+                ".css", ".html", ".j2", ".json", ".md", ".mjs", ".rhai", ".ts", ".yaml",
                 "/LICENSE-XStack",
             )
         ),
@@ -1334,7 +1334,7 @@ PRODUCT_FILE_READERS: tuple[tuple[tuple[str, ...], frozenset[str]], ...] = (
     (
         tuple(
             f"{PREVIEWS}{name}/{file}.yaml"
-            for name in ("business-registration", "medical-renewal")
+            for name in ("business-registration", "medical-renewal", "task-notices")
             for file in ("dev", "service")
         ),
         frozenset({"registry-rstack-dev"}),
@@ -1345,7 +1345,7 @@ PRODUCT_FILE_READERS: tuple[tuple[tuple[str, ...], frozenset[str]], ...] = (
         frozenset({"registry-rstack"}),
     ),
     (
-        (f"{PREVIEWS}permit-review/casework/*",),
+        (f"{PREVIEWS}permit-review/casework/*", f"{PREVIEWS}task-notices/casework/*"),
         frozenset({"registry-caseworkctl"}),
     ),
     (("products/document-generation/*",), frozenset({"registry-document-generation"})),

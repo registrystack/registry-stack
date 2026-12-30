@@ -525,6 +525,7 @@ pub(super) fn signed_hook_destinations(
     let project_file = match product {
         Product::Documents => "documents.yaml",
         Product::Booking => "booking.yaml",
+        Product::Casework => "casework.yaml",
         _ => return Ok(BTreeSet::new()),
     };
     // The product has already validated and packaged the authored policy.
@@ -533,7 +534,9 @@ pub(super) fn signed_hook_destinations(
     let hooks = match &document["hooks"] {
         Value::Null => Vec::new(),
         Value::Array(hooks) if product == Product::Documents => hooks.iter().collect(),
-        Value::Object(hooks) if product == Product::Booking => hooks.values().collect(),
+        Value::Object(hooks) if matches!(product, Product::Booking | Product::Casework) => {
+            hooks.values().collect()
+        }
         _ => anyhow::bail!("unexpected observer hook inventory in the checked project"),
     };
     hooks
@@ -551,8 +554,12 @@ pub(super) fn signed_hook_destinations(
 
 /// The runtime destination of one URL observer bound to a signed hook sink.
 pub(super) fn signed_hook_destination(origin: &str, id: &str, key_reference: &str) -> Value {
+    hook_destination(&format!("{origin}/events/{id}"), key_reference)
+}
+
+fn hook_destination(url: &str, key_reference: &str) -> Value {
     json!({
-        "url": format!("{origin}/events/{id}"),
+        "url": url,
         "hmacSha256KeyRef": key_reference,
         "attemptTimeoutMilliseconds": 2000,
         "maximumAttempts": 5,
@@ -772,6 +779,10 @@ pub(super) struct ProductRunner<'a> {
     function_connections: BTreeMap<LocalId, super::connections::HostInput>,
     session_service_keys: SessionServiceKeyRefs,
     call_context: Option<session_run::PreviewCallContext>,
+    /// Where the run's own processes reach the preview gateway.
+    preview_origin: Option<String>,
+    /// The hook destinations of the Casework runtime configuration.
+    casework_hooks: Option<Value>,
     /// How every Session process of the run reaches the database staged for
     /// it when the run started.
     session_store: Option<DatabaseTransport>,
@@ -970,6 +981,8 @@ impl<'a> ProductRunner<'a> {
             function_connections: BTreeMap::new(),
             session_service_keys: SessionServiceKeyRefs::new(),
             call_context: None,
+            preview_origin: None,
+            casework_hooks: None,
             session_store: None,
             review_door: None,
             journey_session: None,
@@ -1529,6 +1542,7 @@ impl<'a> ProductRunner<'a> {
         let listener = session_run::reserve_listener()?;
         let origin = format!("http://{}", listener.local_addr()?);
         *self.preview_gateway.borrow_mut() = Some(listener);
+        self.preview_origin = Some(origin.clone());
         self.call_context = Some(session_run::PreviewCallContext::prepare(
             self.root,
             self.input.public_origin.as_deref().unwrap_or(&origin),
@@ -3541,12 +3555,71 @@ impl<'a> ProductRunner<'a> {
         project: &Path,
         runtime: &mut Value,
     ) -> Result<()> {
-        use registry_platform_crypto::delivery_signature::{DeliveryKey, DeliveryKeys};
-
         let destinations = signed_hook_destinations(entry.product, project)?;
-        if destinations.is_empty() {
-            return Ok(());
+        if !destinations.is_empty() {
+            let configs = self.signed_hook_sink(entry, destinations)?;
+            runtime["destinations"]["hooks"] = json!(configs);
         }
+        Ok(())
+    }
+
+    /// Bind each task hook destination to the function dev.yaml names, and
+    /// the rest to the signed test receiver.
+    fn casework_hook_destinations(&mut self, project: &Path) -> Result<Option<Value>> {
+        let mut destinations = signed_hook_destinations(Product::Casework, project)?;
+        if destinations.is_empty() {
+            return Ok(None);
+        }
+        let mut configs = serde_json::Map::new();
+        for (id, binding) in &self.input.plan.bindings.casework_hooks {
+            ensure!(
+                destinations.remove(id),
+                "The checked Casework project no longer names hook destination {id}. Start again."
+            );
+            let origin = self
+                .preview_origin
+                .as_deref()
+                .context("a function hook needs the preview origin")?;
+            let preview = self.input.preview.as_ref().context("missing preview")?;
+            let secret = &preview.plan.webhook_secrets[&binding.function];
+            let value = self
+                .input
+                .plan
+                .preview
+                .as_ref()
+                .and_then(|preview| preview.secrets.as_ref())
+                .and_then(|values| values.get(secret))
+                .context("the webhook secret has no development value")?;
+            let key = super::external_breg::private_fixture(&self.input.project, value)?;
+            let reference = self.secret(&format!("casework-hook-{id}"), &key)?;
+            configs.insert(
+                id.clone(),
+                hook_destination(
+                    &format!("{origin}/api/webhooks/functions/{}", binding.function),
+                    &reference,
+                ),
+            );
+        }
+        if !destinations.is_empty() {
+            let entry = self
+                .input
+                .plan
+                .products
+                .iter()
+                .position(|entry| entry.product == Product::Casework)
+                .context("missing Casework project")?;
+            let input = self.input.clone();
+            configs.extend(self.signed_hook_sink(&input.plan.products[entry], destinations)?);
+        }
+        Ok(Some(json!(configs)))
+    }
+
+    fn signed_hook_sink(
+        &mut self,
+        entry: &plan::ProductPlan,
+        destinations: BTreeSet<String>,
+    ) -> Result<serde_json::Map<String, Value>> {
+        use registry_platform_crypto::delivery_signature::{DeliveryKey, DeliveryKeys};
 
         let mut keys = BTreeMap::new();
         let mut references = BTreeMap::new();
@@ -3563,16 +3636,15 @@ impl<'a> ProductRunner<'a> {
             references.insert(id, reference);
         }
         let sink = GatewayServer::start_signed_hooks(keys)?;
-        let configs: serde_json::Map<String, Value> = references
+        let configs = references
             .into_iter()
             .map(|(id, reference)| {
                 let destination = signed_hook_destination(&sink.origin, &id, &reference);
                 (id, destination)
             })
             .collect();
-        runtime["destinations"]["hooks"] = json!(configs);
         self.signed_hook_sinks.insert(entry.key().to_owned(), sink);
-        Ok(())
+        Ok(configs)
     }
 
     fn activate_casework(
@@ -3627,6 +3699,8 @@ impl<'a> ProductRunner<'a> {
         let urls = database
             .provision("casework", false, false)
             .map_err(operational)?;
+        let project = project.to_owned();
+        self.casework_hooks = self.casework_hook_destinations(&project)?;
         let config = self.config(Product::Casework, "casework", bind, &package, urls)?;
         let arguments = ["--runtime-config".as_ref(), config.as_os_str()];
         // As for BReg, the work a changed project blocks is the developer's test
@@ -4048,15 +4122,21 @@ impl<'a> ProductRunner<'a> {
                 });
                 config
             }
-            Product::Casework => casework_config(
-                plan,
-                name,
-                self.root,
-                package,
-                &identity,
-                bind,
-                urls.transport,
-            ),
+            Product::Casework => {
+                let mut config = casework_config(
+                    plan,
+                    name,
+                    self.root,
+                    package,
+                    &identity,
+                    bind,
+                    urls.transport,
+                );
+                if let Some(hooks) = &self.casework_hooks {
+                    config["destinations"]["hooks"] = hooks.clone();
+                }
+                config
+            }
             Product::Notifications => {
                 let mut config = notifications::notifications_config(
                     plan,
@@ -8787,6 +8867,7 @@ mod tests {
                 deployment_ref: None,
             }),
             evidence_source: None,
+            casework_hooks: BTreeMap::new(),
         }
     }
 

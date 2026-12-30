@@ -1,0 +1,8 @@
+{
+  "name": "task-notices",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@registrystack/client": "file:registry-preview-client.tgz"
+  }
+}

@@ -1,0 +1,162 @@
+# A permit exists only after an officer approves the request in Casework.
+apiVersion: id.registrystack.org/formats/breg/project/v1
+kind: BRegProject
+project:
+  id: permits
+  canonicalBaseIri: https://permits.example.gov
+  version: 0.1.0
+  defaultLanguage: en
+  label: Permit register
+  description: Permits issued after a review.
+
+package:
+  sourceRevision: permits-0.1.0
+
+datasets:
+  permits:
+    label: Permits
+    description: Issued permits.
+
+reviewAuthorities:
+  casework:
+    protocol: id.registrystack.org/protocols/review/v1
+    label: Permit office
+    description: Officers who review permit requests.
+
+recordTypes:
+  permit:
+    route: permits
+    primaryDataset: permits
+    mutationMode: create-only
+    label: Permit
+    titleField: activity
+    description: One issued permit.
+    fields:
+      - id: activity
+        type: string
+        required: true
+        minimumLength: 1
+        maximumLength: 160
+        classification: internal
+      - id: site
+        type: string
+        required: true
+        minimumLength: 1
+        maximumLength: 160
+        classification: internal
+      - id: office
+        type: string
+        required: true
+        minimumLength: 1
+        maximumLength: 40
+        classification: internal
+
+actions:
+  request-permit:
+    label: Request a permit
+    description: Ask for a permit. An officer reviews the request first.
+    execution:
+      mode: proposal
+      proposal:
+        review:
+          type: required
+          authority: casework
+          source: permits
+          policy:
+            id: permit-review
+        reviewContext:
+          id: permit-context
+          fields:
+            activity:
+              type: input
+              input: activity
+            site:
+              type: input
+              input: site
+        retention:
+          mode: retain
+    inputs:
+      - id: activity
+        type: string
+        required: true
+        minimumLength: 1
+        maximumLength: 160
+        classification: internal
+      - id: site
+        type: string
+        required: true
+        minimumLength: 1
+        maximumLength: 160
+        classification: internal
+    plan:
+      type: fixed
+      effects:
+        - id: permit
+          target:
+            recordType: permit
+          operation: create
+          set:
+            activity:
+              fromInput: activity
+            site:
+              fromInput: site
+            office:
+              value: central
+
+accessProfiles:
+  applicant:
+    default: true
+    actorKind: human
+    label: Applicant
+    description: Asks for permits and follows their own requests.
+    principalClaim: sub
+    requiredScopes: ["registry:permits:request"]
+    permissions:
+      actions:
+        - action: request-permit
+          operations: [start]
+          targets:
+            - recordType: permit
+              rowBoundaries:
+                - field: office
+                  claim: registry_office
+                  operator: equals
+      proposals:
+        - action: request-permit
+          operations: [get, submit, cancel]
+          readableInputs: [activity, site]
+          party: owner
+          targets:
+            - recordType: permit
+              rowBoundaries:
+                - field: office
+                  claim: registry_office
+                  operator: equals
+  officer:
+    actorKind: human
+    label: Permit officer
+    description: Reads the request under review.
+    principalClaim: sub
+    requiredScopes: ["registry:permits:review"]
+    permissions:
+      proposals:
+        - action: request-permit
+          operations: [get-review-context]
+          readableContextFields: [activity, site]
+          targets:
+            - recordType: permit
+              rowBoundaries:
+                - field: office
+                  claim: registry_office
+                  operator: equals
+  casework-review-status:
+    actorKind: service
+    label: Review status
+    description: Lets Casework check that a request is still under review.
+    principalClaim: sub
+    requiredScopes: ["registry:permits:review-status"]
+    permissions:
+      proposals:
+        - action: request-permit
+          operations: [get-review-status]
+          reviewAuthority: casework

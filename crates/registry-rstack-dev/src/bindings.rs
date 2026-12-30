@@ -80,6 +80,22 @@ pub(super) struct Bindings {
     /// Connects Evidence to the run's BReg with a dedicated lookup-only machine identity.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) evidence_source: Option<EvidenceSource>,
+    /// Sends task events to functions of this service, keyed by the destination ID that a hook in casework.yaml names. The run signs the events with the function's webhook secret. A destination left out goes to the run's signed test receiver.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[cfg_attr(
+        feature = "schema",
+        schemars(with = "BTreeMap<registry_platform_yaml::LocalId, CaseworkHook>")
+    )]
+    pub(super) casework_hooks: BTreeMap<String, CaseworkHook>,
+}
+
+/// The function that receives the events of one Casework hook destination.
+#[derive(Deserialize, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub(super) struct CaseworkHook {
+    /// A function in service.yaml with a standard-webhooks caller. One function receives one destination.
+    pub(super) function: registry_platform_yaml::LocalId,
 }
 
 /// A named OAuth connection in the Evidence project's local target.
@@ -208,6 +224,14 @@ impl Bindings {
         if let Some(binding) = &self.evidence_source {
             binding.validate(plan)?;
         }
+        if !self.casework_hooks.is_empty() {
+            plan::require(
+                plan.preview.is_some() && product_position(plan, Product::Casework).is_some(),
+                CASEWORK_HOOKS,
+                "Sending Casework hooks to a function needs a Casework project and a preview.",
+                "Add both to this plan, or remove caseworkHooks to use the signed test receiver.",
+            )?;
+        }
         if self.breg_review_authority.is_none() && self.casework_context_provider.is_none() {
             return Ok(());
         }
@@ -263,6 +287,7 @@ impl Bindings {
     }
 }
 
+pub(super) const CASEWORK_HOOKS: &str = "/bindings/caseworkHooks";
 const EVIDENCE_SOURCE: &str = "/bindings/evidenceSource";
 const EVIDENCE_CONNECTION: &str = "/bindings/evidenceSource/connection";
 const EVIDENCE_IDENTITY: &str = "/bindings/evidenceSource/identity";
@@ -2322,6 +2347,7 @@ mod tests {
                     deployment_ref: None,
                 }),
                 evidence_source: None,
+                casework_hooks: BTreeMap::new(),
             },
             automatic_review: false,
             journey_file: PathBuf::from("dev-journeys.yaml"),

@@ -1811,3 +1811,6 @@ mod authority_closure_regressions;
 mod inbox_pagination;
 #[path = "support/work_list_pages.rs"]
 mod work_list_pages;
+
+#[path = "support/task_hooks.rs"]
+mod task_hooks;

@@ -738,6 +738,19 @@ fn runtime_for_facts(
                         json!(clients);
                 }
             }
+            // The run binds every task hook, so the facts runtime declares the
+            // destinations the authored runtime leaves out.
+            for id in super::products::signed_hook_destinations(product, project)? {
+                if config["destinations"]["hooks"][id.as_str()].is_null() {
+                    let reference = format!("secret:file/casework-hook-{id}");
+                    config["destinations"]["hooks"][id.as_str()] =
+                        super::products::signed_hook_destination(
+                            "http://127.0.0.1:1",
+                            &id,
+                            &reference,
+                        );
+                }
+            }
             config["audit"]
                 .as_object_mut()
                 .expect("audit mapping")
@@ -1428,6 +1441,40 @@ mod tests {
             "id.registrystack.org/formats/casework/runtime/v1"
         );
         assert!(config.get("destinations").is_none(), "{config}");
+    }
+
+    #[test]
+    fn casework_facts_declare_each_task_hook_destination() {
+        let root = tempfile::tempdir().unwrap();
+        let plan: ProductPlan = serde_json::from_value(json!({
+            "product": "casework", "project": ".", "audience": "urn:casework",
+        }))
+        .unwrap();
+        std::fs::write(
+            root.path().join("casework.yaml"),
+            json!({"hooks": {"opened": {"handler": {
+                "type": "url", "destinationId": "officer-notices",
+            }}}})
+            .to_string(),
+        )
+        .unwrap();
+        let config = runtime_for_facts(
+            &plan,
+            root.path(),
+            root.path(),
+            &root.path().join("package"),
+            "https://issuer.example.test",
+            &BTreeSet::new(),
+        )
+        .unwrap();
+        assert_eq!(
+            config["destinations"]["hooks"]
+                .as_object()
+                .unwrap()
+                .keys()
+                .collect::<Vec<_>>(),
+            ["officer-notices"]
+        );
     }
 
     #[test]

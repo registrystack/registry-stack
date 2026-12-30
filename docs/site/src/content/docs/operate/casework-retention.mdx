@@ -190,6 +190,17 @@ After a restore, reconcile later closes before admitting work or resuming delive
     crates/registry-review-client/tests/http_boundary.rs, close_sends_no_snapshot_and_refuses_substituted_receipts_or_settlements;
     crates/registry-casework-client/src/client.rs, close_review_submission, close_timed_review_submission. */}
 
+## Task events
+
+A [task event](../../configure/casework-task-hooks/) holds the identifiers and times listed in its hook, and no case content.
+Casework erases that text when the event is delivered or found untrue, and at the latest after `retention.hookPayloadRetentionDays` (default 7).
+The delivery record, which holds the task ID but no person, is removed the same number of days after the event ended.
+If a review is erased while an event still waits, the event is not sent.
+
+{/* Evidence: crates/registry-casework/src/hooks.rs, prune_task_hook_deliveries, retire_obsolete_events;
+    crates/registry-casework/migrations/0217_task_hook_events.sql;
+    crates/registry-casework/tests/support/task_hooks.rs, finished_events_are_pruned_and_waiting_ones_stay. */}
+
 ## Completion destinations
 
 A completion destination is the producer's URL Casework calls when a result is ready. The call

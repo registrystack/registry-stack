@@ -1,0 +1,69 @@
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/rstack/dev/dev.v1alpha1.schema.json
+apiVersion: id.registrystack.org/formats/rstack/dev/v1alpha1
+kind: RStackDev
+issuer: run
+audiences:
+  permits: "urn:example:permits"
+  casework: "urn:example:permit-review"
+  notifications: "urn:example:notifications"
+people:
+  applicant:
+    subject: applicant
+    client: permit-applicant
+    roles: [applicant]
+    claims:
+      breg:
+        registry_office: central
+  officer:
+    subject: officer
+    client: permit-officer
+    roles: [officer]
+    claims:
+      breg:
+        registry_office: central
+  administrator:
+    subject: administrator
+    client: permit-administrator
+    roles: [administrator]
+  permit-register:
+    subject: permit-register
+    client: permit-register
+    roles: [register]
+  review-status:
+    subject: review-status
+    client: casework-review-status
+    roles: [review-status]
+journeyFile: dev-journeys.yaml
+bindings:
+  bregReviewAuthority:
+    id: casework
+    producer: permit-register
+    identity: permit-register
+    runIssuerBinding:
+      producer:
+        expectedIssuer: https://identity.permits.example.test
+        expectedProfile: requester
+        expectedSubject: permit-register
+      initiator:
+        expectedIssuer: https://identity.permits.example.test
+        trust: run-test-people
+  caseworkContextProvider:
+    id: request-permit-context
+    identity: review-status
+    action: request-permit
+  # Send the events of this casework.yaml destination to a function.
+  caseworkHooks:
+    officer-notices:
+      function: notify-officers
+preview:
+  page: /
+  actors:
+    applicant:
+      breg:
+        post: [/v1/actions/request-permit/proposals, "/v1/proposals/{recordId}/submit"]
+    officer:
+      casework:
+        get: [/v1/review-tasks, "/v1/review-tasks/{taskId}/context"]
+        post: ["/v1/review-tasks/{taskId}/claim", "/v1/review-tasks/{taskId}/decisions"]
+  secrets:
+    casework-notices: secret:file/casework-notices

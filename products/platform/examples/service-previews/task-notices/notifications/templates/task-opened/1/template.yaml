@@ -1,0 +1,5 @@
+apiVersion: id.registrystack.org/formats/notifications/template/v1alpha1
+kind: NotificationsTemplate
+channel: email
+locales: [en]
+parts: [subject, text]

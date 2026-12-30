@@ -304,9 +304,11 @@ function checkSession(artifact, run, primaryOrigin) {
     && reviewOrigin !== run.origin && reviewOrigin !== primaryOrigin
     && !origins.includes(reviewOrigin)
     && (artifact.routeProducts ?? []).some(product => product.kind === 'casework'))
+  // A webhook-only or machine-only function reaches its products through the door too.
+  const needsDoor = servedFunctions(artifact.preview).length > 0
   const validFunctionDoor = functionDoor === undefined
-    ? !(reviewConfigured && needsPass)
-    : reviewConfigured && needsPass && plainObject(functionDoor) && Object.keys(functionDoor).length === 1
+    ? !(reviewConfigured && needsDoor)
+    : reviewConfigured && needsDoor && plainObject(functionDoor) && Object.keys(functionDoor).length === 1
       && Number.isInteger(functionDoor.port) && functionDoor.port >= 1 && functionDoor.port <= 65535
       && functionDoorOrigin !== run.origin && functionDoorOrigin !== primaryOrigin
       && functionDoorOrigin !== reviewOrigin && !origins.includes(functionDoorOrigin)

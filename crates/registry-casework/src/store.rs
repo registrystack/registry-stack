@@ -18,7 +18,7 @@ use uuid::Uuid;
 /// Every schema version, in the order it is applied. The baseline is
 /// version [`BASELINE_SCHEMA_VERSION`], above every version an earlier
 /// release applied; each later migration takes the next number.
-pub(crate) const MIGRATIONS: [(i64, &str); 17] = [
+pub(crate) const MIGRATIONS: [(i64, &str); 18] = [
     (200, include_str!("../migrations/0200_reviews.sql")),
     (
         201,
@@ -57,7 +57,14 @@ pub(crate) const MIGRATIONS: [(i64, &str); 17] = [
     (214, include_str!("../migrations/0214_review_work_ids.sql")),
     (215, include_str!("../migrations/0215_review_groups.sql")),
     (216, include_str!("../migrations/0216_review_returns.sql")),
+    (
+        TASK_HOOK_SCHEMA_VERSION,
+        include_str!("../migrations/0217_task_hook_events.sql"),
+    ),
 ];
+/// The first schema version that holds task hook events. It installs the
+/// shared hook delivery tables ahead of its own table that references them.
+pub const TASK_HOOK_SCHEMA_VERSION: i64 = 217;
 /// The baseline schema version. A ledger holding any version below it was
 /// left by an earlier pre-1.0 release, which this release refuses by name:
 /// version 100 is the v0.42.0 and v0.43.0 baseline, whose completion outbox
@@ -126,6 +133,9 @@ pub struct PostgresStore {
             std::sync::Arc<dyn registry_casework_core::ReviewContextProvider>,
         >,
     >,
+    /// Who hears about task changes. `None` in tooling and in a project that
+    /// declares no hooks.
+    pub(crate) task_hooks: Option<std::sync::Arc<crate::TaskHooks>>,
 }
 impl std::fmt::Debug for PostgresStore {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -216,6 +226,17 @@ pub(crate) async fn migrate_in(
             .get(0);
         if applied {
             continue;
+        }
+        if version == TASK_HOOK_SCHEMA_VERSION {
+            let schema: Option<String> = transaction
+                .query_one("SELECT current_schema()", &[])
+                .await?
+                .try_get(0)?;
+            registry_platform_hooks::delivery_schema::install(
+                transaction,
+                &schema.ok_or(StoreError::Corrupt)?,
+            )
+            .await?;
         }
         transaction.batch_execute(migration).await?;
         transaction
@@ -341,6 +362,7 @@ impl PostgresStore {
             audit: None,
             project: None,
             providers: Default::default(),
+            task_hooks: None,
         })
     }
     pub fn with_audit(mut self, audit: crate::CaseworkAudit) -> Self {
@@ -960,17 +982,18 @@ mod schema_version_tests {
         }
         assert!(refuse_unsupported_schema(&[]).is_ok());
         assert!(refuse_unsupported_schema(&[
-            200, 201, 202, 203, 204, 205, 206, 207, 208, 209, 210, 211, 212, 213, 214, 215, 216
+            200, 201, 202, 203, 204, 205, 206, 207, 208, 209, 210, 211, 212, 213, 214, 215, 216,
+            217
         ])
         .is_ok());
         assert!(matches!(
             refuse_unsupported_schema(&[
                 200, 201, 202, 203, 204, 205, 206, 207, 208, 209, 210, 211, 212, 213, 214, 215,
-                216, 217
+                216, 217, 218
             ]),
             Err(StoreError::SchemaNewer {
-                found: 217,
-                supported: 216
+                found: 218,
+                supported: 217
             })
         ));
     }

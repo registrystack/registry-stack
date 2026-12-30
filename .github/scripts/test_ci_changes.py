@@ -8054,10 +8054,10 @@ class ProductFileReadersTest(unittest.TestCase):
     # and what the crate does read. Without that code the entry no longer holds.
     LIMITED: dict[tuple[str, str], tuple[str, tuple[str, ...]]] = {
         ("crates/registry-rstack-dev/tests/dev_schema.rs", f"{PREVIEWS}/*"): (
-            'for name in ["medical-renewal", "business-registration"] {',
+            'for name in ["medical-renewal", "business-registration", "task-notices"] {',
             tuple(
                 f"products/platform/examples/service-previews/{name}/{file}.yaml"
-                for name in ("medical-renewal", "business-registration")
+                for name in ("medical-renewal", "business-registration", "task-notices")
                 for file in ("dev", "service")
             ),
         ),

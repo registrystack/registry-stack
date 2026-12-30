@@ -670,7 +670,7 @@ impl StartupInputs {
     /// Serve without the work that acts on its own, for a start after a
     /// restore: until a start without this, no clock fires, no retention or
     /// absence-cover pass runs, no file is removed from the document store and
-    /// no review result is delivered. The API runs, and so does the wait for
+    /// no review result or task event is delivered. The API runs, and so does the wait for
     /// the file reservations its requests started. Deadlines keep running: the
     /// next ordinary start applies every clock and expiry that passed
     /// meanwhile, and a result past its retention is never delivered.
@@ -822,6 +822,26 @@ async fn serve_inputs(
                 .next()
                 .expect("completion target refusal")
         })?;
+    let task_hooks = crate::TaskHooks::activate(
+        &project.hook_declarations(),
+        &config.destinations.hooks,
+        &secrets,
+        crate::TaskHookIdentity {
+            posture: declared.posture,
+            database_id: config.database_id().to_owned(),
+            package_digest: package_digest.clone(),
+            project_id: project.project.id.to_string(),
+        },
+        store.task_hook_schema().await?,
+        config.retention.hook_payload_retention(),
+    )?;
+    let store = store.with_task_hooks(task_hooks.clone());
+    let hook_delivery = task_hooks.delivery(store.clone(), audit.clone());
+    // The worker holds an event back when this deployment no longer has the
+    // receiver it was captured for, so each is named and refuses nothing.
+    for blocked in task_hooks.blocked_deliveries(store.clone()).await? {
+        blocked.warn();
+    }
     let document_store = config
         .document_store
         .as_ref()
@@ -907,6 +927,10 @@ async fn serve_inputs(
             "review completion delivery",
             Box::pin(completion_worker.run(completion_stop)),
         ),
+        (
+            "task hook delivery",
+            Box::pin(hook_delivery.run(finish.subscribe())),
+        ),
     ];
     // A list of what a held start runs, so other work waits by default.
     if held {
@@ -981,6 +1005,12 @@ async fn case_maintenance(
             }
             if let Err(error) = service.erase_expired_reviews().await {
                 tracing::warn!(error = %error, "Casework review retention pass did not complete");
+            }
+            if stop.requested() {
+                return;
+            }
+            if let Err(error) = service.store.prune_task_hook_deliveries().await {
+                tracing::warn!(error = %error, "Casework task hook retention pass did not complete");
             }
             if stop.requested() {
                 return;
@@ -2295,6 +2325,8 @@ pub enum RuntimeError {
     AuditDestination(String),
     #[error(transparent)]
     CompletionKey(#[from] CompletionKeyError),
+    #[error("the task hooks could not be activated: {0}")]
+    TaskHooks(#[from] crate::TaskHookActivationError),
     #[error("the CASEWORK_LOG level is invalid; it must be one of error, warn, or info")]
     Logging,
     #[error(transparent)]

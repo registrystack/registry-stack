@@ -180,6 +180,22 @@ pub struct CaseworkProject {
         schemars(schema_with = "registry_platform_yaml::id_keyed_schema::<crate::TaskTemplate>")
     )]
     pub task_templates: Vec<crate::TaskTemplate>,
+    /// Task hooks, keyed by hook id (CFG-ID-5) and held sorted by id. Each
+    /// tells one receiver that an officer has something to do. A project that
+    /// tells nobody omits the member.
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "registry_platform_yaml::id_keyed_by_local_id",
+        serialize_with = "registry_platform_yaml::serialize_id_keyed"
+    )]
+    #[cfg_attr(
+        feature = "schema",
+        schemars(
+            schema_with = "registry_platform_yaml::id_keyed_schema_bounded::<crate::TaskHookPolicy, 0, 64>"
+        )
+    )]
+    pub hooks: Vec<crate::TaskHookPolicy>,
 }
 
 /// Serialize one project collection in its authored, ID-keyed form. Some of
@@ -740,6 +756,7 @@ impl CaseworkProject {
         self.context_provider_findings(&mut findings);
         self.team_findings(&mut findings, &queues);
         self.inbox.findings(&mut findings);
+        self.task_hook_findings(&mut findings);
         findings.into_vec()
     }
 
@@ -1869,6 +1886,10 @@ fn for_each_project_local_id_namespace(
         (
             "casework.project.task-template-id-collision",
             keyed_ids("/taskTemplates", &project.task_templates),
+        ),
+        (
+            "casework.project.hook-id-collision",
+            keyed_ids("/hooks", &project.hooks),
         ),
     ] {
         visit(code, LocalIdSite::Key, values);

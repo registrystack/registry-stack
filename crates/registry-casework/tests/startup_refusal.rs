@@ -217,7 +217,8 @@ error[config.unknown-key] {runtime}:{two}:1 /unknownTwo
         two = line_of("unknownTwo"),
         accepted = "`apiVersion`, `kind`, `identity`, `package`, `listener`, \
             `metricsListener`, `secretProviders`, `database`, `authentication`, `audit`, \
-            `taskAuthority`, `contextProviders`, `groupSources`, `documentStore`, `destinations`",
+            `taskAuthority`, `contextProviders`, `groupSources`, `documentStore`, `destinations`, \
+            `retention`",
     );
     assert_eq!(stderr, expected);
 }

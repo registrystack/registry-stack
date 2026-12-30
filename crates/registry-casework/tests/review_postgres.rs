@@ -392,6 +392,7 @@ fn project(version: &str) -> CaseworkProject {
         }],
         inbox: InboxPolicy::default(),
         task_templates: Vec::new(),
+        hooks: Vec::new(),
     }
 }
 
@@ -1952,7 +1953,7 @@ async fn a_scrape_with_no_time_left_fails_each_read_as_no_time_left_without_star
     let text = registry_casework::scrape_for_test(fixture.store.clone(), spent)
         .with_subscriber(logs.subscriber_with_max_level(tracing::Level::WARN))
         .await;
-    for sample in ["review", "completion-backlog"] {
+    for sample in ["review", "completion-backlog", "hook-deliveries"] {
         assert!(
             text.contains(&format!(
                 "casework_metrics_sample_failures_total{{sample=\"{sample}\"}} 1\n"
@@ -1961,7 +1962,7 @@ async fn a_scrape_with_no_time_left_fails_each_read_as_no_time_left_without_star
         );
     }
     let logged = logs.text();
-    assert_eq!(logged.matches("no-time-left").count(), 2, "{logged}");
+    assert_eq!(logged.matches("no-time-left").count(), 3, "{logged}");
     assert!(!logged.contains("\"timeout\""), "{logged}");
 }
 

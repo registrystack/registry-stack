@@ -515,6 +515,11 @@ Because rebinding changes the compiled policy digest, select the policy by ID ra
 {/* Evidence: crates/registry-rstack-dev/src/bindings.rs runIssuerBinding, run-test-people;
     crates/registry-rstack-dev/src/products.rs bind_casework_run_issuer. */}
 
+### Send Casework events to a function
+
+`bindings.caseworkHooks` sends the [task events](../casework-task-hooks/) of a Casework destination to a webhook function of the same service. The [`task-notices` example](../casework-task-hooks/#send-an-email-with-registry-notifications) shows it.
+Without this binding, a local test receiver accepts the events.
+
 ## Preview a browser service
 
 A browser preview serves a web UI and optional TypeScript functions behind Registry Session and a local gateway.

@@ -72,7 +72,7 @@ Product names stay in English, including on future translated pages.
   <dd>In Casework, taking an eligible <a href="#review-task">ReviewTask</a> at its current revision before deciding, releasing, or delegating it. Distinct from a JWT claim inside a token.</dd>
 
   <dt id="clock">clock</dt>
-  <dd>A pinned Casework policy rule measuring a subject or <a href="#stage">stage</a> against elapsed time or working days on a <a href="#calendar">calendar</a>. It sends reminders or moves due tasks and never decides outcomes.</dd>
+  <dd>A pinned Casework policy rule measuring a subject or <a href="#stage">stage</a> against elapsed time or working days on a <a href="#calendar">calendar</a>. It records reminders or moves due tasks and never decides outcomes. A <a href="#task-hook">task hook</a> can send a reminder to a receiver.</dd>
 
   <dt id="configuration-revision">`configurationRevision`</dt>
   <dd>The `sha256:` digest on an Evidence <a href="#assertion">assertion</a> that identifies the behaviour of its <a href="#assertion-definition">definition</a>.
@@ -173,8 +173,11 @@ Product names stay in English, including on future translated pages.
   <dt id="opening">opening</dt>
   <dd>The weekly hours on which an exact-time <a href="#offering">offering</a> publishes start times, minus its <a href="#holiday-set">holiday sets</a>.</dd>
 
+  <dt id="task-hook">task hook</dt>
+  <dd>An optional Casework setting that sends a signed event to a receiver after a task opens, is given to an officer or has a reminder due. It carries identifiers and times, never case content.</dd>
+
   <dt id="outbox">outbox</dt>
-  <dd>A transactional database table recording events or delivery intents alongside the state change so background workers deliver after commit without blocking writes (used by BReg webhooks and Booking reminders/observers).</dd>
+  <dd>A transactional database table recording events or delivery intents alongside the state change so background workers deliver after commit without blocking writes (used by BReg webhooks, Booking reminders/observers and Casework task hooks).</dd>
 
   <dt id="package">package</dt>
   <dd>The compiled, digest-verified artifact built from one product's reviewed authoring project.</dd>

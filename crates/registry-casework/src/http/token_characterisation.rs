@@ -240,6 +240,7 @@ contextProviders: {{}}
         };
         CaseworkProject {
             task_templates: Vec::new(),
+            hooks: Vec::new(),
             api_version: CASEWORK_API_VERSION.to_owned(),
             kind: CASEWORK_KIND.to_owned(),
             project: ProjectIdentity::new(

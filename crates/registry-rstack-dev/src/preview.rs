@@ -398,6 +398,48 @@ pub(super) struct RouteProduct {
     pub audience: String,
 }
 
+/// Each function bound to a Casework hook destination can verify the run's
+/// signature, and the project's hooks name that destination.
+fn check_casework_hooks(
+    native: &plan::Plan,
+    root: &Path,
+    webhooks: &BTreeMap<LocalId, service::WebhookScheme>,
+) -> Result<()> {
+    let bound = &native.bindings.casework_hooks;
+    if bound.is_empty() {
+        return Ok(());
+    }
+    let project = &native.product(Product::Casework).project;
+    let named = super::products::signed_hook_destinations(Product::Casework, &root.join(project))?;
+    let mut functions = BTreeSet::new();
+    for (id, binding) in bound {
+        let field = format!("{}/{id}", super::bindings::CASEWORK_HOOKS);
+        plan::require(
+            named.contains(id),
+            &field,
+            "No hook in casework.yaml names this destination.",
+            "Use the destinationId of a hook handler in casework.yaml.",
+        )?;
+        let field = format!("{field}/function");
+        plan::require(
+            matches!(
+                webhooks.get(&binding.function),
+                Some(service::WebhookScheme::StandardWebhooks)
+            ),
+            &field,
+            "The preview serves no function of this name with a standard-webhooks caller.",
+            "Name a function in service.yaml that declares callers.webhook with scheme standard-webhooks.",
+        )?;
+        plan::require(
+            functions.insert(&binding.function),
+            &field,
+            "Another destination already uses this function, and each destination needs its own key.",
+            "Give the hooks one destinationId, or name another function.",
+        )?;
+    }
+    Ok(())
+}
+
 impl RouteProduct {
     pub(super) fn entry_in<'a>(&self, plan: &'a plan::Plan) -> Option<&'a plan::ProductPlan> {
         let kind = Product::from_name(&self.kind)?;
@@ -1602,6 +1644,7 @@ impl Preview {
             check_routes(routes, "/preview/breg")?;
         }
         self.check_secrets(&root, &served.secrets, &served.webhook_secrets)?;
+        check_casework_hooks(native, &root, &served.webhook_schemes)?;
         let adapter_project = service
             .products
             .iter()
@@ -4117,6 +4160,60 @@ functions:
             }
         ))
         .starts_with("dev.yaml /preview/secrets/hookkey: "));
+    }
+
+    #[test]
+    fn a_casework_hook_binds_only_to_a_function_that_checks_its_signature() {
+        let root = tempfile::tempdir().unwrap();
+        fs::create_dir(root.path().join("casework")).unwrap();
+        fs::write(
+            root.path().join("casework/casework.yaml"),
+            "hooks:
+  opened: {handler: {type: url, destinationId: officer-notices}}
+  reminder: {handler: {type: url, destinationId: reminders}}
+",
+        )
+        .unwrap();
+        let webhooks = BTreeMap::from([
+            (
+                LocalId::new("notify").unwrap(),
+                service::WebhookScheme::StandardWebhooks,
+            ),
+            (
+                LocalId::new("unsigned").unwrap(),
+                service::WebhookScheme::PathToken,
+            ),
+        ]);
+        let check = |hooks: Value| {
+            check_casework_hooks(
+                &native_with(actors(), json!({ "caseworkHooks": hooks })),
+                root.path(),
+                &webhooks,
+            )
+            .map_err(|error| error.to_string())
+        };
+        check(json!({"officer-notices": {"function": "notify"}})).unwrap();
+        for (hooks, expected) in [
+            (
+                json!({"officer-notice": {"function": "notify"}}),
+                "/bindings/caseworkHooks/officer-notice: No hook in casework.yaml names",
+            ),
+            (
+                json!({"officer-notices": {"function": "absent"}}),
+                "/bindings/caseworkHooks/officer-notices/function: The preview serves no function",
+            ),
+            (
+                json!({"officer-notices": {"function": "unsigned"}}),
+                "/bindings/caseworkHooks/officer-notices/function: The preview serves no function",
+            ),
+            (
+                json!({"officer-notices": {"function": "notify"}, "reminders": {"function": "notify"}}),
+                "/bindings/caseworkHooks/reminders/function: Another destination already uses",
+            ),
+        ] {
+            let refused = check(hooks).unwrap_err();
+            assert!(refused.contains(expected), "{refused}");
+        }
     }
 
     #[test]
