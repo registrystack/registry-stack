@@ -444,9 +444,8 @@ pub struct ModuleConfig {
     /// The audience of the token the service attaches to calls to the module.
     pub audience: ModuleAudience,
     /// The kinds that may call the module. Omitted, every kind may.
-    /// An empty list excludes browser sessions. A public function can use
-    /// such a module through its service authority. Generated development
-    /// previews also use it for other service-only modules.
+    /// An empty list excludes every signed-in person. Only functions that name
+    /// the module in asService reach it then.
     #[serde(default)]
     #[cfg_attr(
         feature = "schema",
@@ -2547,13 +2546,12 @@ fn kind_findings(config: &RuntimeConfig, findings: &mut Vec<Finding>) {
             .is_some_and(|kinds| kinds.is_empty())
         {
             let used_by_service = config.functions().iter().any(|entry| {
-                (config.preview_root() || entry.is_public())
-                    && entry.as_service.as_ref().is_some_and(|authority| {
-                        authority
-                            .products
-                            .iter()
-                            .any(|pair| pair.module == module.id)
-                    })
+                entry.as_service.as_ref().is_some_and(|authority| {
+                    authority
+                        .products
+                        .iter()
+                        .any(|pair| pair.module == module.id)
+                })
             });
             let used_by_caller = config
                 .functions()
@@ -2564,7 +2562,7 @@ fn kind_findings(config: &RuntimeConfig, findings: &mut Vec<Finding>) {
                     "platform.session-runtime.empty-module-sign-ins",
                     &format!("/modules/{index}/signIns"),
                     "an empty module signIns list requires service-only function access",
-                    "List the sign-in kinds the module admits, or use it through a public function's service authority and keep it out of asCaller declarations.",
+                    "List the sign-in kinds the module admits, or name it in the asService.products of a function and keep it out of asCaller.",
                 ));
             }
         }

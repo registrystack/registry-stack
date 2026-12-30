@@ -811,8 +811,8 @@ any browser session cookie or caller authority. It cannot declare `page`,
 `machine` callers or `asCaller`, and its `timeoutSeconds` is 1
 to 60. Instead it declares its own `asService` role with a dedicated issuer
 client reserved exclusively for public functions, reaching only declared BReg
-and Booking modules. Modules used only by a public function's service
-authority may declare `signIns: []`.
+and Booking modules. Modules used only by the service authority of
+functions may declare `signIns: []`.
 
 Browser and non-browser clients call the public function at
 `/api/functions/<id>`. They may omit `Registry-Client` or send
@@ -956,6 +956,7 @@ served. `/healthz` is unaffected.
 | `platform.session-runtime.function-module-unknown` | An `asCaller` entry names a module that `modules` does not declare. |
 | `platform.session-runtime.function-module-without-product` | An `asCaller` entry names a module without a `product`. |
 | `platform.session-runtime.function-product-not-callable` | A non-public function's `asCaller` or `asService.products` names a module whose `product` is not callable from a service function (such as `evidence-oid4vp`). Remove it from the function, or reach that module from a page instead. |
+| `platform.session-runtime.function-as-caller-product` | An `asCaller` entry names a module with `product: flow`. Flow takes no token of a person. Name the module in `asService.products`. |
 | `platform.session-runtime.function-module-not-admitted` | An `asCaller` entry names a module that admits none of the function's `callers.page.signIns` kinds, so the function could never reach the product. Name another module, or add a caller kind to the module's `signIns`. |
 | `platform.session-runtime.function-product-repeated` | A function names the same `product` twice in `asCaller`. Name it once. |
 | `platform.session-runtime.function-product-two-modules` | Two functions reach one `product` through different modules, but the internal door has one route per product. Use the same module in both. |

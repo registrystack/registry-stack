@@ -551,6 +551,7 @@ The function calls Flow with its service role, and Session signs the person into
    Set the scope that Flow expects from this client under `requiredScopes` of the role's service identity.
 
 A public function cannot list Flow, because its visitor has no name to give.
+No function can list Flow under `asCaller`, because Flow takes no token of a person.
 If the person acts for a party, the context names both, and Flow decides whether the flow may start.
 The context also says whether the person signed in at a [separate provider](#configure-a-separate-sign-in-provider) (`rctx.signInExternal`), and carries an identifier of its own (`jti`).
 
