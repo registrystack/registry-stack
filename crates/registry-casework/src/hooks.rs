@@ -246,7 +246,7 @@ impl TaskHooks {
                 causation: Causation::root(&id),
             }
             .to_canonical_bytes(&EnvelopeLimits::tightened_to(MAXIMUM_PAYLOAD_BYTES))
-            .map_err(|_| StoreError::Corrupt)?;
+            .map_err(|error| logged("build a task event", StoreError::Corrupt)(error.code()))?;
             let retention_seconds =
                 i64::try_from(self.payload_retention.as_secs()).map_err(|_| StoreError::Corrupt)?;
             transaction
@@ -306,14 +306,14 @@ impl TaskHooks {
                     deployed_attempt_timeout_ms: i64::try_from(
                         destination.attempt_timeout().as_millis(),
                     )
-                    .map_err(|_| StoreError::Corrupt)?,
+                    .map_err(logged("read a receiver's timeout", StoreError::Corrupt))?,
                     deployed_maximum_attempts: i16::from(destination.maximum_attempts()),
                     dead_letter: "required",
                     operator_replay: false,
                 },
             )
             .await
-            .map_err(|_| StoreError::Unavailable)?;
+            .map_err(logged("store a task event", StoreError::Unavailable))?;
             transaction
                 .execute(
                     "INSERT INTO casework_task_hook_events(
@@ -350,7 +350,7 @@ impl TaskHooks {
         self.service(store, None)
             .blocked_destinations()
             .await
-            .map_err(|_| StoreError::Unavailable)
+            .map_err(logged("read the held task events", StoreError::Unavailable))
     }
 
     fn service(
@@ -509,7 +509,10 @@ impl PostgresStore {
             .ok_or(StoreError::Corrupt)?;
         let removed = prune_terminal_deliveries(&transaction, &hooks.schema, before)
             .await
-            .map_err(|_| StoreError::Unavailable)?;
+            .map_err(logged(
+                "remove finished task events",
+                StoreError::Unavailable,
+            ))?;
         transaction.commit().await?;
         Ok(removed)
     }
@@ -659,11 +662,16 @@ fn project(
 }
 
 fn compile(declarations: &[HookDeclaration]) -> Result<Vec<CompiledHook>, TaskHookActivationError> {
-    let invalid = |_| TaskHookActivationError::InvalidDeclaration;
-    validate_hooks(declarations).map_err(|_| TaskHookActivationError::InvalidDeclaration)?;
+    validate_hooks(declarations).map_err(logged(
+        "check the task hooks",
+        TaskHookActivationError::InvalidDeclaration,
+    ))?;
     HookCapabilities::URL_ONLY
         .check_declarations(declarations)
-        .map_err(|_| TaskHookActivationError::InvalidDeclaration)?;
+        .map_err(logged(
+            "check the task hooks",
+            TaskHookActivationError::InvalidDeclaration,
+        ))?;
     declarations
         .iter()
         .map(|declaration| {
@@ -683,8 +691,7 @@ fn compile(declarations: &[HookDeclaration]) -> Result<Vec<CompiledHook>, TaskHo
                 "schemaVersion": DATA_SCHEMA_BINDING,
                 "trigger": declaration.trigger,
                 "projection": projection,
-            }))
-            .map_err(invalid)?;
+            }))?;
             Ok(CompiledHook {
                 id: declaration.id.clone(),
                 trigger: declaration.trigger.clone(),
@@ -696,9 +703,20 @@ fn compile(declarations: &[HookDeclaration]) -> Result<Vec<CompiledHook>, TaskHo
         .collect()
 }
 
+/// Log why a step failed, then answer with the value-free `refusal`. Use it
+/// only for errors whose text cannot hold case data, a person or a secret.
+fn logged<C: std::fmt::Display, E>(step: &'static str, refusal: E) -> impl FnOnce(C) -> E {
+    move |cause| {
+        tracing::error!(step, cause = %cause, "a task hook step failed");
+        refusal
+    }
+}
+
 fn canonical_digest(value: &Value) -> Result<String, TaskHookActivationError> {
-    let canonical =
-        canonicalize_json(value).map_err(|_| TaskHookActivationError::InvalidDeclaration)?;
+    let canonical = canonicalize_json(value).map_err(logged(
+        "digest a task hook",
+        TaskHookActivationError::InvalidDeclaration,
+    ))?;
     Ok(Sha256::digest(canonical)
         .iter()
         .fold("sha256:".to_owned(), |text, byte| {
@@ -838,7 +856,12 @@ impl DeliverySeams for TaskHookSeams {
             )
             .await
             .map(drop)
-            .map_err(|_| DeliveryError::Unavailable)
+            .map_err(|error| {
+                // Only the SQLSTATE: a database message can quote a row value.
+                let sqlstate = error.code().map_or("none", |code| code.code());
+                tracing::error!(sqlstate, "the untrue task events could not be retired");
+                DeliveryError::Unavailable
+            })
     }
 
     fn destination(&self, logical_destination_id: &str) -> Option<Self::Destination> {
@@ -859,9 +882,9 @@ impl DeliverySeams for TaskHookSeams {
     ) -> Result<ProposalOutcome, DeliveryError> {
         Ok(ProposalOutcome::Refused {
             code: BoundedText::new(PROPOSAL_UNSUPPORTED_CODE.to_owned())
-                .map_err(|_| DeliveryError::Unavailable)?,
+                .map_err(logged("refuse a hook proposal", DeliveryError::Unavailable))?,
             summary: BoundedText::new("Casework task hooks cannot propose changes".to_owned())
-                .map_err(|_| DeliveryError::Unavailable)?,
+                .map_err(logged("refuse a hook proposal", DeliveryError::Unavailable))?,
         })
     }
 
@@ -902,7 +925,10 @@ impl DeliverySeams for TaskHookSeams {
             fields,
             &record,
         )
-        .map_err(|_| DeliveryError::Unavailable)?;
+        .map_err(logged(
+            "build a task hook audit entry",
+            DeliveryError::Unavailable,
+        ))?;
         audit.append(entry).await.map_err(|error| {
             tracing::error!(error = %error, "the task hook audit entry could not be written");
             DeliveryError::Unavailable
