@@ -55,6 +55,11 @@
   such a run, open or ended, with `flow.deployment.history-unsupported` and
   change nothing. Finish the open runs on the earlier version. Then start this
   version with a new database and keep the old one for its records.
+- A direct HTTP receipt or a signed Evidence answer dated up to 60 seconds
+  ahead of the Flow host is now accepted. A later date leaves the call unclear
+  instead of ending the run. Flow asks again, never repeats a write because of
+  it, and names the clock in its log. An expiry still ends at its exact time,
+  and a date ahead does not make an answer usable for longer.
 - Flow defaults to production. [Prepare a fresh database](../../crates/registry-flow/README.md#prepare-a-production-database)
   with distinct migration and serving logins. Existing preview ledgers stay
   in development. Keep using `--posture development` for those ledgers.

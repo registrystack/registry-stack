@@ -176,12 +176,14 @@ Pin both image digests from the same release. If you use `caBundleRef`, give eac
    `listener.tlsTermination` to `operator-controlled-upstream`.
    If you bind to `0.0.0.0` in a container, set `networkExposure: container-private` under `listener` and restrict access to the proxy.
    The listener serves plain HTTP behind that proxy. Do not publish its port directly.
+4. Keep the clocks of the Flow host and of the services it calls synchronised to within 60 seconds.
+   If a reply comes from a clock further ahead, Flow asks again and its log names the clock.
 
 If the procedure uses `notify-a-system`, its receiver needs a numeric loopback address.
 In a container, the receiver must share the worker's network namespace.
 An offline installation check cannot confirm that a receiver will accept the operation.
 
-{/* Evidence: crates/registry-flow/src/db/posture.rs check_roles, crates/registry-flow/src/runtime/rules.rs problems, crates/registry-flow/tests/offline_check.rs production_is_the_default_and_checks_listener_roles_and_scopes_offline, crates/registry-flow-delivery/src/notification.rs Connection::install */}
+{/* Evidence: crates/registry-flow/src/db/posture.rs check_roles, crates/registry-flow/src/runtime/rules.rs problems, crates/registry-flow/tests/offline_check.rs production_is_the_default_and_checks_listener_roles_and_scopes_offline, crates/registry-flow-delivery/src/notification.rs Connection::install, crates/registry-flow-host/src/clock.rs TOLERANCE_SECONDS check_moment */}
 
 ### Start the first worker
 

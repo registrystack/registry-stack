@@ -173,12 +173,12 @@ impl Profile {
             if status
                 || a.due_at.is_some()
                 || a.available_until != available_until
-                || a.created_at > Utc::now()
                 || a.created_at >= a.available_until
                 || a.binding != binding(a.binding["handle"].as_str().ok_or(Error::Invalid)?)
             {
                 return Err(Error::Invalid);
             }
+            crate::clock::check_moment(a.created_at, Utc::now())?;
         }
         let exchange = match mode {
             Mode::Dispatch if saved.is_none() => {
@@ -286,14 +286,15 @@ impl Profile {
 
 fn times(c: &Config, receipt: &Receipt) -> Result<(DateTime<Utc>, DateTime<Utc>)> {
     let now = Utc::now();
-    if !receipt.usable_at(now.timestamp()) {
-        return Err(Error::Invalid);
-    }
     let time = |v: Option<i64>| {
         v.and_then(|t| DateTime::from_timestamp(t, 0))
             .ok_or(Error::Invalid)
     };
     let at = time(receipt.verified_at)?;
+    crate::clock::check_moment(at, now)?;
+    if !receipt.usable_at(now.max(at).timestamp()) {
+        return Err(Error::Invalid);
+    }
     let until = assertion::usable_until(
         now,
         at,
@@ -301,7 +302,8 @@ fn times(c: &Config, receipt: &Receipt) -> Result<(DateTime<Utc>, DateTime<Utc>)
         c.selection.maximum_age_seconds.get(),
         c.freshness_seconds.get(),
     )?;
-    Ok((at, until))
+    // A dependent step refuses a verification that lies ahead of its clock.
+    Ok((at.min(now), until))
 }
 
 #[cfg(test)]

@@ -3186,6 +3186,7 @@ name = "registry-flow-host"
 version = "0.63.0"
 dependencies = [
  "async-trait",
+ "base64 0.22.1",
  "chrono",
  "clap",
  "registry-breg-client",
@@ -3201,6 +3202,7 @@ dependencies = [
  "registry-platform-buildinfo",
  "registry-platform-canonical-json",
  "registry-platform-config",
+ "registry-platform-crypto",
  "registry-platform-dispatch",
  "registry-platform-hooks",
  "registry-platform-httputil",
@@ -3215,6 +3217,8 @@ dependencies = [
  "tokio",
  "tokio-postgres",
  "tokio-rustls",
+ "tracing",
+ "tracing-subscriber",
  "url",
  "uuid",
  "zeroize",

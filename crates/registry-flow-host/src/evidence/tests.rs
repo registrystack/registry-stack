@@ -58,7 +58,7 @@ fn freshness_uses_observation_and_validity_not_the_time_of_receipt() {
     assert_eq!(usable_until(now, now, valid, 120, 180).unwrap(), valid);
     for (from, until) in [
         (now - seconds(60), valid),
-        (now + seconds(1), valid),
+        (now + seconds(61), valid),
         (now, now),
     ] {
         assert!(usable_until(now, from, until, 60, 60).is_err());
@@ -1070,3 +1070,5 @@ async fn native_operation() {
     )
     .unwrap();
 }
+
+mod clocks;
