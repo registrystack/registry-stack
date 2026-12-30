@@ -361,11 +361,16 @@ fn a_preview_shows_the_change_and_an_apply_writes_only_that() {
     assert_eq!(preview["files"], json!(["casework.yaml", EXPORT, SCHEMA]));
     assert_eq!(preview["sourceWrites"], false);
     assert_eq!(fixture.files(), before, "a preview writes nothing");
+    let blocked = "Activating this package blocks the open reviews of these policies";
+    let next = preview["next"].as_str().unwrap();
+    assert!(next.contains(blocked), "{next}");
 
     let (exit, applied) = fixture.refresh(&["--apply"]);
     assert_eq!(exit, 0, "{applied}");
     assert_eq!(applied["outcome"], "refreshed");
     assert_eq!(applied["policies"], preview["policies"]);
+    let next = applied["next"].as_str().unwrap();
+    assert!(next.contains(blocked), "{next}");
     let mut expected = before;
     expected.insert(policy.clone(), policy_text(&schema).into_bytes());
     expected.insert(
@@ -398,6 +403,7 @@ fn a_preview_shows_the_change_and_an_apply_writes_only_that() {
     assert_eq!(exit, 0, "{again}");
     assert_eq!(again["outcome"], "in-agreement");
     assert_eq!(again["files"], json!([]));
+    assert!(!again["next"].as_str().unwrap().contains("blocks"));
     assert_eq!(fixture.files(), after);
 }
 

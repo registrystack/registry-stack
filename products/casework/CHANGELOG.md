@@ -9,7 +9,9 @@
   pins, the display schema file and the retained export, all of them or none, and
   keeps every other byte of `casework.yaml`. It warns when the policy keeps its
   version, and when the BReg project selects the policy by an exact digest that
-  must change too. It never changes stages, outcomes, queues, producers or people.
+  must change too. It refuses to change a schema file that another policy
+  shows, and it says that activating the package blocks the open reviews of
+  these policies. It never changes stages, outcomes, queues, producers or people.
 - `caseworkctl init` and `caseworkctl provider add` can create a project with a
   working-day deadline: `--deadline-working-days`, `--working-week` and
   `--timezone`, all three chosen by the author, and an optional `--due-time`. The
