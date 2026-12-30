@@ -310,6 +310,10 @@ as for source questions. Keep these commands separate from cursor requests.
   type, or to Functions through a changed role, product or profile. These
   paths describe declarations only. The comparison cannot determine runtime
   use, cover every product policy or authorize a save.
+  A register answer classifies record profiles and consent only. Any other
+  difference, such as an Action, a dataset, a hook, a rule that withholds a
+  record or the version, makes the answer partial. What a caller can read is
+  then `unknown`, unless a profile already shows a change.
   If coverage is partial, show the gap. A missing comparison is unknown.
 
 ### Limits in a large service

@@ -204,23 +204,14 @@ fn register_changes(
         return Err(Failure::Unavailable);
     }
     let mut changes = vec![];
-    let mut readable = "unchanged";
     let mut possible = affected_queries(before, after);
-    // The record comparison cannot classify grants to invoke an Action
-    // or changes to Proposal policy. Keep those outside the direction list.
-    let mut incomplete = possible.len() > MAX_CHANGES
-        || before
-            .actions()
-            .actions
-            .iter()
-            .map(|a| (&a.id, &a.permissions, &a.execution))
-            .ne(after
-                .actions()
-                .actions
-                .iter()
-                .map(|a| (&a.id, &a.permissions, &a.execution)))
-        || before.access().mandate_checks != after.access().mandate_checks;
+    // The owner classifies record profiles and consent only. Every other
+    // difference, such as an Action, a statistical dataset, a hook or a rule
+    // that withholds a record, is a gap that the answer has to state.
+    let elsewhere = before.differs_outside_access(after);
+    let mut incomplete = elsewhere || possible.len() > MAX_CHANGES;
     possible.truncate(MAX_CHANGES);
+    let mut readable = "unchanged";
     for detail in compare_consent(before, after) {
         // We can show the owner's guard, but cannot infer which existing
         // consents or callers are affected from the two declarations.
@@ -337,6 +328,10 @@ fn register_changes(
             }
             changes.push(change);
         }
+    }
+    // Rules outside the profiles can withhold or release a value as well.
+    if elsewhere && readable == "unchanged" {
+        readable = "unknown";
     }
     Ok(Comparison {
         changes,

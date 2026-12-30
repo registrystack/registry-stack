@@ -3051,6 +3051,78 @@ impl CompiledRegistry {
         &self.revision
     }
 
+    /// Whether the registries differ in a part [`crate::access_comparison`]
+    /// does not classify.
+    ///
+    /// This takes the registry apart by name, so a new field does not compile
+    /// here until it is compared, or has a reason why a change of it shows in
+    /// the access comparison or in another part.
+    pub fn differs_outside_access(&self, other: &Self) -> bool {
+        fn parts(registry: &CompiledRegistry) -> impl PartialEq + '_ {
+            let CompiledRegistry {
+                registry_id,
+                version,
+                default_language,
+                display,
+                timezone,
+                review_authorities,
+                datasets,
+                access_profile_displays,
+                package,
+                manifest_projection,
+                module_order,
+                module_closure,
+                entities,
+                statistical_datasets,
+                external_views,
+                physical_names,
+                action_inventory,
+                // Follows from the Record types and their access profiles.
+                route_inventory: _,
+                access_inventory:
+                    CompiledAccessInventory {
+                        // Follow from the access profiles of the Record types.
+                        entries: _,
+                        mandate_checks,
+                    },
+                // Follows from the Record types, routes and access entries.
+                metadata_inventory: _,
+                // Follows from the Record types and their access profiles.
+                query_inventory: _,
+                event_delivery_inventory,
+                // The access comparison classifies the recipients.
+                recipients: _,
+                // Follows from the Record types, physical names, Actions and
+                // mandate checks.
+                ddl: _,
+                // The files made from all other parts.
+                artifacts: _,
+                // Remarks of the compiler for the author.
+                findings: _,
+                // A digest of the files.
+                revision: _,
+            } = registry;
+            let mut entities = entities.clone();
+            for entity in entities.values_mut() {
+                // The access comparison classifies these two.
+                entity.access_profiles.clear();
+                entity.consent_record = None;
+                // These follow from the access profiles.
+                entity.membership_boundaries.clear();
+                entity.consent_requirements.clear();
+            }
+            (
+                (registry_id, version, default_language, display, timezone),
+                (review_authorities, datasets, access_profile_displays),
+                (package, manifest_projection, module_order, module_closure),
+                (entities, statistical_datasets, external_views),
+                (physical_names, action_inventory, mandate_checks),
+                event_delivery_inventory,
+            )
+        }
+        parts(self) != parts(other)
+    }
+
     /// The parts of this registry that stand in its effective model.
     ///
     /// `member_coverage` reads the effective model of a package. This takes the

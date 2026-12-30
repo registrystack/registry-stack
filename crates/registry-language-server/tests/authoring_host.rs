@@ -51,6 +51,7 @@ fn only_the_reviewed_owner_classifies_a_filter_change() {
     let answer = host(REVIEW, input.clone(), true);
     assert_ne!(answer["beforeRevision"], answer["afterRevision"]);
     assert_eq!(answer["readable"], "unchanged");
+    assert_eq!(answer["partial"], false);
     let change = &answer["changes"][0];
     assert_eq!(change["subject"], "filter");
     assert_eq!(change["direction"], "widening");
@@ -63,6 +64,7 @@ fn only_the_reviewed_owner_classifies_a_filter_change() {
     assert!(!effects[0]["label"].as_str().unwrap().is_empty());
     let untouched = host(REVIEW, pair("registry.yaml", source, source), true);
     assert_eq!(untouched["possible"], json!([]));
+    assert_eq!(untouched["partial"], false);
     input["after"]["files"][0]["sha256"] = json!("0".repeat(64));
     assert!(host(REVIEW, input, false).get("changes").is_none());
 }
@@ -460,4 +462,97 @@ functions: {{inbox: {{asCaller: [{product}], callers: {{page: {{roles: [clerk]}}
             json!([{"label":"inbox","via":["asCaller",product,"clerk"]}])
         );
     }
+}
+
+#[test]
+fn a_difference_the_record_comparison_does_not_cover_is_never_an_all_clear() {
+    let source = include_str!("../../../products/breg/fixtures/authoring-display/registry.yaml");
+    let (head, rest) = source.split_once("statisticalDatasets:\n").unwrap();
+    let (_, tail) = rest.split_once("\nactions:\n").unwrap();
+    let without_dataset = format!("{head}actions:\n{tail}").replace(
+        "      datasets:
+        - dataset: entry-counts
+          operations: [publish, read-releases]
+",
+        "",
+    );
+    let replaced = |old: &str, new: &str| {
+        assert_eq!(source.matches(old).count(), 1, "{old}");
+        source.replace(old, new)
+    };
+    for (what, before, after) in [
+        (
+            "an added statistical dataset",
+            without_dataset,
+            source.to_owned(),
+        ),
+        (
+            "a statistical disclosure rule",
+            source.to_owned(),
+            replaced("minimumCount: 5", "minimumCount: 10"),
+        ),
+        (
+            "an event delivery",
+            source.to_owned(),
+            replaced("projection: [code]", "projection: [code, active]"),
+        ),
+        (
+            "a Proposal hook",
+            source.to_owned(),
+            replaced(
+                "destinationId: proposal-events",
+                "destinationId: other-events",
+            ),
+        ),
+        (
+            "the register version",
+            source.to_owned(),
+            replaced("version: 0.1.0", "version: 0.2.0"),
+        ),
+    ] {
+        let result = host(REVIEW, pair("registry.yaml", &before, &after), true);
+        assert_eq!(result["changes"], json!([]), "{what} {result}");
+        assert_eq!(result["partial"], true, "{what} {result}");
+        assert_eq!(result["readable"], "unknown", "{what} {result}");
+    }
+}
+
+#[test]
+fn removing_a_rule_that_withholds_records_is_a_gap() {
+    macro_rules! restored {
+        ($path:literal) => {
+            (
+                $path,
+                include_str!(concat!(
+                    "../../../products/breg/fixtures/restored-definitions/",
+                    $path
+                )),
+            )
+        };
+    }
+    let (path, source) = restored!("registry.yaml");
+    let others = [
+        restored!("modules/contact-priority/module.yaml"),
+        restored!("modules/contact-priority/sql/contact-priority.sql"),
+    ];
+    let snapshot = |register: &str, basis| Snapshot {
+        selection: path.into(),
+        basis,
+        files: std::iter::once((path, register))
+            .chain(others)
+            .map(|(path, text)| File::source(path.into(), text, 0))
+            .collect(),
+    };
+    let (head, rest) = source.split_once("    disclosureConditions:\n").unwrap();
+    let (_, tail) = rest.split_once("    constraints:\n").unwrap();
+    let open = format!("{head}    constraints:\n{tail}");
+    let result = host(
+        REVIEW,
+        json!({"protocol":PROTOCOL,"before":snapshot(source, Basis::Saved),
+            "after":snapshot(&open, Basis::Review)}),
+        true,
+    );
+    assert_eq!(result["changes"], json!([]), "{result}");
+    assert_eq!(result["partial"], true, "{result}");
+    assert_eq!(result["readable"], "unknown", "{result}");
 }
