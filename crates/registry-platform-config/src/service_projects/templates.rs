@@ -10,7 +10,7 @@ use super::flow_contracts::FlowContracts;
 use super::{
     check_command, concurrently, interrupted, project_finding, shell_word, tool, ToolResult,
 };
-use crate::service_authoring::{owner_report, ReviewToolFailure};
+use crate::service_authoring::{owner_answer, owner_report, ReviewToolFailure};
 use crate::service_compiler::Product;
 use registry_platform_yaml::{Diagnostic, Document, Report, Severity};
 use serde_json::Value;
@@ -21,8 +21,12 @@ pub(super) const TEMPLATE_VALUES_REFUSED: &str = "rstack.service.template-values
 pub(super) const TEMPLATE_NAMES_DIFFER: &str = "rstack.service.template-names-differ";
 pub(super) const TEMPLATES_NOT_COMPARED: &str = "rstack.service.templates-not-compared";
 
-/// Flow's own code for names that only an installation can connect.
+/// Flow's own codes. Only an installation can connect renamed values. A
+/// template that the exports do not have can belong to another office. The
+/// refused codes are about a template that the exports do have.
 const RENAMED: &str = "flow.template.renamed";
+const UNKNOWN: &str = "flow.template.unknown";
+const REFUSED: [&str; 2] = ["flow.template.mismatch", "flow.template.unknown-locale"];
 
 /// The product whose templates receive the values of a Flow activity.
 pub(super) fn owner(activity: &str) -> Option<&'static str> {
@@ -69,7 +73,7 @@ pub(super) fn compare(
                     flow.source_pointer(),
                     &format!("Flow project {} sends values to a template of {label}, and this service names no {label} project. The values were not compared with the template.", flow.id.as_str()),
                     &format!("Add the project under products in service.yaml, or compare them with flow check --template-contracts and an export of {}.", tool(owner).binary),
-                ));
+                ).into_advisory());
             }
         }
     }
@@ -132,43 +136,67 @@ pub(super) fn compare(
             args.extend([OsStr::new("--template-contracts"), export.as_os_str()]);
         }
         args.push(flow.project.as_os_str());
-        owner_report(run, "flow", &args)
+        owner_answer(run, "flow", &args)
     });
     for ((flow, exports), result) in jobs.iter().zip(results) {
-        let name = flow.id.as_str();
-        let (severity, code, message) = match result {
-            Ok(report) if names_differ(&report) => (
-                Severity::Warning,
-                TEMPLATE_NAMES_DIFFER,
-                format!("Flow project {name} sends values under other names than the template of this service has."),
-            ),
-            Ok(_) => continue,
-            Err(ReviewToolFailure::Refused) => (
-                Severity::Error,
-                TEMPLATE_VALUES_REFUSED,
-                format!("Flow project {name} sends values that a template of this service does not accept."),
-            ),
+        let report = match result {
+            Ok(report) => report,
             Err(ReviewToolFailure::Interrupted) => return Err(interrupted()),
             Err(failure) => {
                 findings.push(project_finding(service, flow, failure));
                 continue;
             }
         };
-        findings.push(service.diagnostic_at_value(
-            severity,
-            code,
-            flow.source_pointer(),
-            &message,
-            &action(flow, exports),
-        ));
+        let name = flow.id.as_str();
+        let finding = |severity, code, message: String, action: String| {
+            service.diagnostic_at_value(severity, code, flow.source_pointer(), &message, &action)
+        };
+        let commands = commands(flow, exports);
+        let correct =
+            "Correct what it reports in the contract and the process, or in the template.";
+        let codes = report["diagnostics"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|found| found["severity"] == "error" || found["code"] == RENAMED)
+            .filter_map(|found| found["code"].as_str())
+            .collect::<Vec<_>>();
+        if codes.iter().any(|code| REFUSED.contains(code)) {
+            findings.push(finding(
+                Severity::Error,
+                TEMPLATE_VALUES_REFUSED,
+                format!("Flow project {name} sends values that a template of this service does not accept."),
+                format!("{commands} {correct}"),
+            ));
+        } else if codes.contains(&RENAMED) {
+            findings.push(finding(
+                Severity::Warning,
+                TEMPLATE_NAMES_DIFFER,
+                format!("Flow project {name} sends values under other names than the template of this service has."),
+                format!("{commands} {correct}"),
+            ));
+        }
+        if codes.contains(&UNKNOWN) {
+            findings.push(finding(
+                Severity::Warning,
+                TEMPLATES_NOT_COMPARED,
+                format!("Flow project {name} sends values to a template, or to a version of one, that no project of this service has. Those values were not compared."),
+                format!("If another office owns the template, nothing is missing here. Otherwise correct the template or its version in the contract. {commands} It names the step."),
+            ).into_advisory());
+        }
+        if let Some(code) = codes
+            .iter()
+            .find(|code| !REFUSED.contains(code) && ![RENAMED, UNKNOWN].contains(code))
+        {
+            findings.push(finding(
+                Severity::Warning,
+                TEMPLATES_NOT_COMPARED,
+                format!("The values of Flow project {name} were not compared with the templates of this service, because Flow could not use the exported templates ({code})."),
+                format!("{commands} It says what to correct."),
+            ));
+        }
     }
     Ok(())
-}
-
-fn names_differ(report: &Value) -> bool {
-    report["diagnostics"]
-        .as_array()
-        .is_some_and(|all| all.iter().any(|finding| finding["code"] == RENAMED))
 }
 
 fn export_arguments<'a>(product: &'a Product, output: &'a OsStr) -> Vec<&'a OsStr> {
@@ -182,7 +210,7 @@ fn export_arguments<'a>(product: &'a Product, output: &'a OsStr) -> Vec<&'a OsSt
 }
 
 /// The commands that show Flow's own findings.
-fn action(flow: &Product, exports: &[&(&Product, PathBuf)]) -> String {
+fn commands(flow: &Product, exports: &[&(&Product, PathBuf)]) -> String {
     let mut commands = Vec::new();
     let mut check = check_command("flow", &flow.project);
     for (product, _) in exports {
@@ -194,8 +222,5 @@ fn action(flow: &Product, exports: &[&(&Product, PathBuf)]) -> String {
         ));
         check.push_str(&format!(" --template-contracts {file}"));
     }
-    format!(
-        "Run {}, then {check}. Correct what it reports in the contract and the process, or in the template.",
-        commands.join(" and ")
-    )
+    format!("Run {}, then {check}.", commands.join(" and "))
 }
