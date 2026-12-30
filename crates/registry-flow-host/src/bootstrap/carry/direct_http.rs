@@ -71,7 +71,7 @@ roles:
     }
 
     /// Load, but do not bind, one installation of the package.
-    pub(super) fn load(&self, name: &str, mut provider: Value) -> (Site, Runtime) {
+    pub(super) fn load(&self, name: &str, mut provider: Value) -> Result<(Site, Runtime)> {
         let (alias, contract) = self.project.plan.contracts.iter().next().unwrap();
         provider["provider"] = json!(contract.provider);
         provider["contractRef"] = json!("secret:file/contract.json");
@@ -85,14 +85,13 @@ roles:
             .to_string(),
         )
         .unwrap();
-        let site = Site::load(&path, declared(Some("development")).unwrap(), &mut None).unwrap();
+        let site = Site::load(&path, declared(Some("development")).unwrap(), &mut None)?;
         let runtime = Runtime::load(
             &self.runtime,
             Some("development"),
-            site.providers(Arc::new(Standalone)).unwrap(),
-        )
-        .unwrap();
-        (site, runtime)
+            site.providers(Arc::new(Standalone))?,
+        )?;
+        Ok((site, runtime))
     }
 }
 
@@ -129,8 +128,8 @@ pub(super) fn direct(provider: &mut Value) -> &mut Value {
 }
 
 /// The host of one installation without an earlier one.
-fn installed(office: &Installation, provider: Value) -> (Dispatch, Runtime) {
-    let (site, runtime) = office.load("installation.yaml", provider);
+pub(super) fn installed(office: &Installation, provider: Value) -> (Dispatch, Runtime) {
+    let (site, runtime) = office.load("installation.yaml", provider).unwrap();
     let bound = site.bind(&runtime, None, Deployment::Current).unwrap();
     let revision = runtime.plan.package().binding_revision().unwrap();
     let host = Dispatch {
@@ -173,7 +172,9 @@ pub(super) async fn request(host: &Dispatch, runtime: &Runtime, input: Value) ->
             "occurrence":occurrence,"roles":intent.roles,"steps":{},"dispatchAttempt":1}),
         deadline_seconds: None,
     };
-    request.protected["prepared"] = host.prepare(&request).await.unwrap().unwrap();
+    if let Some(prepared) = host.prepare(&request).await.unwrap() {
+        request.protected["prepared"] = prepared;
+    }
     request
 }
 
@@ -182,7 +183,7 @@ pub(super) fn application() -> Value {
 }
 
 /// A durable acceptance dated by the partner's clock.
-fn receipt(request: &Invocation, created: DateTime<Utc>, seconds: i64) -> Value {
+pub(super) fn receipt(request: &Invocation, created: DateTime<Utc>, seconds: i64) -> Value {
     json!({"requestKey":request.operation_key,
         "requestDigest":request.protected["prepared"]["requestDigest"],
         "acceptanceId":"receipt-1","durable":true,"createdAt":created,
@@ -216,7 +217,7 @@ pub(super) fn certificates(name: &str) -> Vec<u8> {
     fs::read(Path::new(&root).join(name)).unwrap()
 }
 
-fn tls() -> TlsAcceptor {
+pub(super) fn tls() -> TlsAcceptor {
     let _ = registry_platform_httputil::try_reqwest_client_builder().unwrap();
     let certificate = CertificateDer::from_pem_slice(&certificates("server.pem")).unwrap();
     let key = PrivateKeyDer::from_pem_slice(&certificates("server.key")).unwrap();

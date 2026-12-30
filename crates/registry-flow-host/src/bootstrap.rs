@@ -34,8 +34,10 @@ use registry_platform_yaml::{Diagnostic, LocalId};
 use serde_json::Value;
 use std::{
     collections::BTreeMap,
+    future::Future,
     path::{Path, PathBuf},
     sync::{Arc, OnceLock},
+    time::Duration,
 };
 
 struct Credential {
@@ -547,6 +549,41 @@ impl Site {
         Ok(())
     }
 
+    /// Take the rules for reaching a partner from the active installation.
+    /// `check_prior` has already compared what each earlier request says.
+    fn follow(&mut self, active: &Self) -> Result<()> {
+        for (alias, provider) in &mut self.config.providers {
+            for (name, grant) in &mut provider.operations {
+                let binding = grant.attempt_timeout_milliseconds;
+                for variant in grant.variants.iter_mut().flatten() {
+                    if variant.external.is_none() && variant.direct_http.is_none() {
+                        continue;
+                    }
+                    let installed = active
+                        .provider(alias.as_str())?
+                        .operations
+                        .get(name)
+                        .into_iter()
+                        .flat_map(|g| g.variants.iter().flatten())
+                        .find(|v| v.settings == variant.settings)
+                        .ok_or(Error::Denied)?;
+                    if let Some(read) = &mut variant.external {
+                        let rules = installed.external.as_ref().ok_or(Error::Denied)?;
+                        *read = crate::external::Config {
+                            allowed_private_cidrs: rules.allowed_private_cidrs.clone(),
+                            maximum_response_bytes: rules.maximum_response_bytes,
+                        };
+                    }
+                    if let Some(request) = &mut variant.direct_http {
+                        let rules = installed.direct_http.as_ref().ok_or(Error::Denied)?;
+                        request.follow(rules, binding);
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn still_installed(&self, request: &Invocation) -> Result<()> {
         let (alias, _) = request
             .operation
@@ -578,6 +615,9 @@ impl Site {
         Ok(())
     }
 }
+
+/// The worker allows three attempts' time for authorization and preparation.
+const ACCESS_ATTEMPTS: u32 = 3;
 
 struct BoundOwner {
     prior: Option<Box<Site>>,
@@ -611,6 +651,31 @@ struct Dispatch {
     by_revision: OnceLock<BTreeMap<String, BoundOwner>>,
 }
 impl Dispatch {
+    /// The worker applies the time limit of the approved binding. An earlier
+    /// run also ends each attempt at the limit of the active installation.
+    async fn within<T: Send>(
+        &self,
+        request: &Invocation,
+        attempts: u32,
+        call: impl Future<Output = T> + Send,
+    ) -> Result<T> {
+        let carried = self
+            .by_revision
+            .get()
+            .and_then(|b| b.get(&request.binding_revision))
+            .is_some_and(|bound| bound.prior.is_some());
+        if !carried {
+            return Ok(call.await);
+        }
+        let limit = self
+            .site
+            .grant(&request.operation)?
+            .attempt_timeout_milliseconds;
+        tokio::time::timeout(Duration::from_millis(limit.get().into()) * attempts, call)
+            .await
+            .map_err(|_active_limit_elapsed| Error::Unavailable)
+    }
+
     fn owner(&self, request: &Invocation) -> Result<(&ProductOwner, Invocation)> {
         let bound = self
             .by_revision
@@ -674,19 +739,25 @@ impl Owner for Dispatch {
 
     async fn access(&self, request: &Invocation) -> Result<()> {
         let (owner, selected) = self.owner(request)?;
-        owner.access(&selected).await
+        self.within(request, ACCESS_ATTEMPTS, owner.access(&selected))
+            .await?
     }
 
     async fn permits(&self, request: &Invocation) -> bool {
         match self.owner(request) {
-            Ok((owner, selected)) => owner.permits(&selected).await,
+            Ok((owner, selected)) => matches!(
+                self.within(request, ACCESS_ATTEMPTS, owner.permits(&selected))
+                    .await,
+                Ok(true)
+            ),
             Err(_no_verified_owner) => false,
         }
     }
 
     async fn prepare(&self, request: &Invocation) -> Result<Option<Value>> {
         let (owner, selected) = self.owner(request)?;
-        owner.prepare(&selected).await
+        self.within(request, ACCESS_ATTEMPTS, owner.prepare(&selected))
+            .await?
     }
 
     async fn observe(
@@ -715,7 +786,9 @@ impl Owner for Dispatch {
                         return Observation::Invalid;
                     }
                 }
-                owner.observe(&selected, mode, accepted).await
+                self.within(request, 1, owner.observe(&selected, mode, accepted))
+                    .await
+                    .unwrap_or_else(crate::failed_attempt)
             }
             Err(Error::Unavailable) => Observation::Unknown,
             Err(_no_authorized_route) => Observation::Denied,
@@ -788,6 +861,7 @@ fn check_prior(active: &Site, old: &Site, current: &Runtime, prior: &Runtime) ->
             if installed.direct() || original.direct() {
                 // An earlier request keeps its mapping, but cannot recover
                 // through a superseded method, destination or file grant.
+                // The rules for reaching the partner are not part of this.
                 if !installed.direct()
                     || !original.direct()
                     || serde_json::to_value(&installed.selection(now)?.direct_http)?
@@ -801,6 +875,22 @@ fn check_prior(active: &Site, old: &Site, current: &Runtime, prior: &Runtime) ->
         }
     }
     Ok(())
+}
+
+/// Keep what the requests of an earlier deployment say and connect under the
+/// rules of the active one.
+fn carry(
+    active: &Site,
+    mut old: Site,
+    current: &Runtime,
+    prior: &Runtime,
+    database: Option<&Database>,
+) -> Result<BoundOwner> {
+    check_prior(active, &old, current, prior)?;
+    old.follow(active)?;
+    let mut bound = old.bind(prior, database, Deployment::Prior)?;
+    bound.prior = Some(Box::new(old));
+    Ok(bound)
 }
 
 pub async fn run_with_prior(
@@ -889,15 +979,15 @@ pub async fn run_with_prior_diagnostic(
             cli.posture.as_deref(),
             site.providers(dispatch.clone())?,
         )?;
-        if old.is_some() {
-            check_prior(&dispatch.site, site, &runtime, &prior)?;
+        let revision = prior.plan.package().binding_revision()?;
+        let bound = if let Some(old) = old {
+            carry(&dispatch.site, old, &runtime, &prior, database.as_ref())?
         } else {
+            let site = &dispatch.site;
             site.config
                 .validate_deployment(prior.plan.checked(), runtime.service_roles(), true)?;
-        }
-        let revision = prior.plan.package().binding_revision()?;
-        let mut bound = site.bind(&prior, database.as_ref(), Deployment::Prior)?;
-        bound.prior = old.map(Box::new);
+            site.bind(&prior, database.as_ref(), Deployment::Prior)?
+        };
         if owners.insert(revision, bound).is_some() {
             return Err(Error::Incompatible);
         }

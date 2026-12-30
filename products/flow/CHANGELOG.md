@@ -60,6 +60,14 @@
   instead of ending the run. Flow asks again, never repeats a write because of
   it, and names the clock in its log. An expiry still ends at its exact time,
   and a date ahead does not make an answer usable for longer.
+- An open run carried over an upgrade now reaches external services and direct
+  HTTP partners under the rules of the active installation: allowed networks,
+  answer and request size, time limits, trusted certificates and requests per
+  minute. Different rules no longer stop the activation. The request itself
+  must still match, and the approved binding of the run still caps an attempt.
+  If the destination is no longer allowed, Flow sends nothing and holds the run
+  with the reason `authority-denied`. An activation that removes a connection
+  an open run needs is still refused.
 - Flow defaults to production. [Prepare a fresh database](../../crates/registry-flow/README.md#prepare-a-production-database)
   with distinct migration and serving logins. Existing preview ledgers stay
   in development. Keep using `--posture development` for those ledgers.
