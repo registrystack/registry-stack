@@ -80,3 +80,86 @@ fn closed_fields_do_not_disclose_authority_or_accept_a_surplus_reply() {
         assert!(answer(&op.outputs, bad.as_bytes()).is_err());
     }
 }
+
+struct Issuer(Option<http::client::TokenError>);
+
+#[async_trait::async_trait]
+impl TokenProvider for Issuer {
+    async fn bearer_token(
+        &self,
+    ) -> std::result::Result<http::client::BearerToken, http::client::TokenError> {
+        match self.0 {
+            Some(missing) => Err(missing),
+            None => http::client::BearerToken::new("synthetic-token"),
+        }
+    }
+}
+
+async fn call(port: u16, missing: Option<http::client::TokenError>) -> Observation {
+    let function = Function {
+        target: gateway(format!("http://127.0.0.1:{port}").parse().unwrap(), &pin()).unwrap(),
+        process: "quote".into(),
+        step: "price".into(),
+        operation: "fees.estimate".into(),
+        export: operation(),
+        binding: Binding {
+            destination: "functions.fees".into(),
+            audience: "urn:registry:service:fees:functions".into(),
+            role: "worker".into(),
+            kind: Kind::Read,
+            owner_expiry: false,
+            maximum_attempts: 1,
+            retry_delay_seconds: 1,
+            attempt_timeout_milliseconds: 2000,
+            recovery_seconds: 30,
+            receipt_seconds: 3600,
+            business_uniqueness: false,
+        },
+        token: Arc::new(Issuer(missing)),
+        peer: PeerPolicy::RefuseDevelopmentPeer,
+    };
+    let request = Invocation {
+        run: uuid::Uuid::new_v4(),
+        step: "price".into(),
+        operation: "fees.estimate".into(),
+        operation_key: format!("sha256:{}", "b".repeat(64)),
+        destination: "functions.fees".into(),
+        audience: "urn:registry:service:fees:functions".into(),
+        service_role: "worker".into(),
+        binding_revision: "checked".into(),
+        call: json!({"step":"price","operation":"fees.estimate","version":"1",
+            "values":{"cents":5}}),
+        protected: json!({"process":"quote","procedure":"quote"}),
+        deadline_seconds: None,
+    };
+    function.observe(&request, Mode::Dispatch, None).await
+}
+
+#[tokio::test]
+async fn a_gateway_that_is_away_costs_no_attempt() {
+    use http::client::TokenError;
+    // Nothing listens on this port once the listener is gone.
+    let gone = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = gone.local_addr().unwrap().port();
+    drop(gone);
+    assert!(matches!(call(port, None).await, Observation::NotDispatched));
+    for status in [429, 502, 503, 504] {
+        let away = Some(TokenError::Protocol { status });
+        assert!(matches!(call(port, away).await, Observation::NotDispatched));
+    }
+    let refused = Some(TokenError::Protocol { status: 401 });
+    assert!(matches!(call(port, refused).await, Observation::Denied));
+}
+
+#[tokio::test]
+async fn a_gateway_that_took_the_call_and_went_away_spends_the_attempt() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let gateway = std::thread::spawn(move || {
+        let (mut taken, _) = listener.accept().unwrap();
+        let mut head = [0; 64];
+        std::io::Read::read(&mut taken, &mut head).unwrap()
+    });
+    assert!(matches!(call(port, None).await, Observation::Unknown));
+    assert!(gateway.join().unwrap() > 0);
+}

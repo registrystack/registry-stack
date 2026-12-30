@@ -14,6 +14,38 @@ fn refused(mode: Mode, status: Option<u16>, code: Option<BRegProblemCode>) -> bo
         && code == Some(BRegProblemCode::PreconditionFailed)
 }
 
+// The client gets its token and its connection before it sends anything.
+fn never_left(mode: Mode, error: &BaseRegistryClientError) -> bool {
+    mode == Mode::Dispatch
+        && match error {
+            BaseRegistryClientError::Transport { kind } => *kind == TransportKind::Connect,
+            BaseRegistryClientError::Token(missing) => {
+                crate::no_token(*missing) == Error::Unavailable
+            }
+            _ => false,
+        }
+}
+
+#[test]
+fn only_a_missing_connection_or_token_proves_that_nothing_left() {
+    use registry_platform_httputil::client::TokenError;
+    let error = |status| BaseRegistryClientError::Token(TokenError::Protocol { status });
+    let transport = |kind| BaseRegistryClientError::Transport { kind };
+    assert!(never_left(Mode::Dispatch, &error(503)));
+    assert!(never_left(
+        Mode::Dispatch,
+        &transport(TransportKind::Connect)
+    ));
+    assert!(!never_left(Mode::Lookup, &error(503)));
+    assert!(!never_left(Mode::Dispatch, &error(401)));
+    assert!(!never_left(
+        Mode::Dispatch,
+        &transport(TransportKind::Timeout)
+    ));
+    let answer = BaseRegistryClientError::GatewayAnswer { status: 503 };
+    assert!(!never_left(Mode::Dispatch, &answer));
+}
+
 type Targets = BTreeMap<String, (String, u64)>;
 
 fn check_supporting(instant: bool, native: Option<&Value>, projected: &Value) -> Result<()> {
@@ -481,9 +513,7 @@ impl Action {
             {
                 Ok(Observation::NoReceipt)
             }
-            Err(BaseRegistryClientError::Transport {
-                kind: TransportKind::Connect,
-            }) if mode == Mode::Dispatch => Ok(Observation::NotDispatched),
+            Err(error) if never_left(mode, &error) => Ok(Observation::NotDispatched),
             Err(error) => Ok(crate::failed_attempt(breg_error(error))),
         }
     }

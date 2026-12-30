@@ -104,8 +104,8 @@ pub enum Observation {
     },
     Pending,
     /// Definitive proof that no send happened or can still succeed. The
-    /// dispatch costs no attempt, and the next one follows after the usual
-    /// delay until the recovery time ends.
+    /// dispatch costs no attempt, and the next one follows after a pause that
+    /// grows with the absence. The recovery time has not begun.
     NotDispatched,
     /// The receiver, or something in front of it, asked to wait. The dispatch
     /// costs no attempt and the same request follows under the same key. It
