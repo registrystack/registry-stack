@@ -1179,11 +1179,19 @@ pub fn check_runtime_config(
             };
         }
     }
-    let mut check = runtime_config_loader(validation_posture).check_offline::<RawRuntimeConfig>(
-        path,
-        substitute,
-        runtime_stand_in,
-    );
+    let check_under = |posture| {
+        runtime_config_loader(posture).check_offline::<RawRuntimeConfig>(
+            path,
+            substitute,
+            runtime_stand_in,
+        )
+    };
+    let mut check = check_under(validation_posture);
+    if check.loaded.is_none() {
+        // No gated value is left to validate, so the declared posture reports
+        // the settings found in the refused file.
+        check = check_under(declared);
+    }
     if declared.posture == Posture::Production {
         if let Some(loaded) = &mut check.loaded {
             let mut report = PostureReport::new(declared);

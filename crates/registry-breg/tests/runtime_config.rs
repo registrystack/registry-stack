@@ -1114,6 +1114,44 @@ fn local_key_custody_is_gated_even_without_encrypted_fields() {
     }
 }
 
+/// A mistake elsewhere in the file does not make a setting production refuses
+/// a warning.
+#[test]
+fn a_development_setting_beside_another_mistake_is_refused_in_production() {
+    use registry_platform_yaml::Severity;
+
+    let fixture = RuntimeFixture::new();
+    let path = fixture.path("runtime.yaml");
+    let raw = runtime_with_database_members(
+        &fixture,
+        "  transport: private-network-plaintext\n  unknownMember: 1\n",
+    );
+    fs::write(&path, raw).unwrap();
+    let development = registry_platform_config::DeclaredPosture {
+        posture: registry_platform_config::Posture::Development,
+        source: PRODUCTION_POSTURE.source,
+    };
+    for (posture, severity) in [
+        (PRODUCTION_POSTURE, Severity::Error),
+        (development, Severity::Warning),
+    ] {
+        let diagnostics = check_runtime_config(&path, false, None, posture).diagnostics;
+        let mut found = diagnostics
+            .iter()
+            .map(|diagnostic| (diagnostic.code.as_str(), diagnostic.severity))
+            .collect::<Vec<_>>();
+        found.sort_by_key(|(code, _)| *code);
+        assert_eq!(
+            found,
+            [
+                ("config.unknown-key", Severity::Error),
+                ("platform.posture.database-private-plaintext", severity),
+            ],
+            "{diagnostics:?}"
+        );
+    }
+}
+
 #[test]
 fn undeclared_laptop_configuration_lists_every_development_setting() {
     let fixture = RuntimeFixture::new();
