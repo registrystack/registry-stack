@@ -35,6 +35,7 @@ const templated: SubmitMessageRequest = {
 const direct: SubmitMessageRequest = {
   senderProfile: 'notices-email',
   to: { email: 'person@example.test' },
+  fixedRecipient: true,
   content: { subject: 'Notice', text: 'Your appointment is confirmed.' },
   notBefore: '2026-09-25T10:00:00Z',
   expiresAt: '2026-09-26T10:00:00Z',
@@ -78,7 +79,7 @@ void known
 const refusals: ReadonlyArray<NotificationsProblemCode> = ['acting-for.unsupported', 'call-context.invalid']
 void refusals
 
-const limits: ReadonlyArray<NotificationsProblemCode> = ['rate-limit.exceeded', 'quota.exceeded']
+const limits: ReadonlyArray<NotificationsProblemCode> = ['rate-limit.exceeded', 'quota.exceeded', 'recipient-quota.exceeded']
 void limits
 
 function waitFor(error: NotificationsClientError): number | undefined {

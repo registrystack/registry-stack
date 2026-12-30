@@ -47,6 +47,7 @@ class _SubmitMessageRequestOptional(TypedDict, total=False):
     notBefore: Instant
     expiresAt: Instant
     correlationId: str
+    fixedRecipient: bool
 
 class SubmitMessageRequest(_SubmitMessageRequestOptional):
     """Exactly one of `template` or `content`; `locale` and `data` accompany a template."""
@@ -153,6 +154,7 @@ NotificationsProblemCode: TypeAlias = Literal[
     "quota.exceeded",
     "rate-limit.exceeded",
     "receipt.unresolved",
+    "recipient-quota.exceeded",
     "request.body-too-large",
     "request.invalid",
     "request.method-not-allowed",

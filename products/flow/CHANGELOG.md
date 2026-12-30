@@ -20,6 +20,11 @@
   office from the operator's list. The setting `selector` and the input
   `application` are gone, except for the SMS of a formal return with one attempt.
   The list of recipients in the installation is needed for office names only.
+- A message whose address or office name is written in the step tells
+  Notifications so with `fixedRecipient`. The daily limit of Notifications for one
+  address does not count it. An address from a value of the run is counted.
+  Upgrade Notifications before Flow, because an earlier service refuses the
+  member.
 - Without an address, or with one that is none, a message ends with the status
   `no-recipient` and nothing is sent. Draw a path for it.
 - Every flow can make a document and send a message, whether a person, another

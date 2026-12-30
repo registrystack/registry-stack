@@ -6,8 +6,9 @@
 //!
 //! Both are `registry-platform-ratelimit` token buckets, so both are per
 //! process: one replica is the supported topology, and with more replicas
-//! each one enforces its own limits. The one limit that must survive a
-//! restart, an access profile's `maximumMessagesPerDay`, is counted in the acceptance
+//! each one enforces its own limits. The limits that must survive a restart, an
+//! access profile's `maximumMessagesPerDay` and
+//! `maximumMessagesPerRecipientPerDay`, are counted in the acceptance
 //! transaction instead (see [`crate::messages`]).
 //!
 //! A caller's rate is charged once per submission, before its body is read,
@@ -294,6 +295,7 @@ mod tests {
             requests_per_minute,
             burst,
             maximum_messages_per_day: None,
+            maximum_messages_per_recipient_per_day: 100,
         }
     }
 

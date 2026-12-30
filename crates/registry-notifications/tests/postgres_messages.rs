@@ -1466,12 +1466,21 @@ async fn a_refused_store_write_logs_no_part_of_the_refused_row() {
 
 /// Give the starter's sender profile a daily limit of `limit`.
 fn with_daily_limit(limit: u32) -> impl FnOnce(&std::path::Path) {
+    with_profile_limit("maximumMessagesPerDay", limit)
+}
+
+/// Give the starter's sender profile a daily limit of `limit` for one address.
+fn with_recipient_limit(limit: u32) -> impl FnOnce(&std::path::Path) {
+    with_profile_limit("maximumMessagesPerRecipientPerDay", limit)
+}
+
+fn with_profile_limit(member: &'static str, limit: u32) -> impl FnOnce(&std::path::Path) {
     move |package: &std::path::Path| {
         let manifest = package.join("notifications.yaml");
         let text = std::fs::read_to_string(&manifest).unwrap();
         let limited = text.replacen(
             "    burst: 10\n",
-            &format!("    burst: 10\n    maximumMessagesPerDay: {limit}\n"),
+            &format!("    burst: 10\n    {member}: {limit}\n"),
             1,
         );
         assert_ne!(limited, text, "the starter's sender profile moved");
@@ -1693,6 +1702,234 @@ async fn a_daily_limit_wait_never_exceeds_the_window() {
         "quota.exceeded",
     );
     assert_eq!(headers.get("retry-after").unwrap(), "86400");
+}
+
+fn email_to(address: &str) -> Value {
+    let mut body = email_submission();
+    body["to"] = json!({"email": address});
+    body
+}
+
+#[tokio::test]
+async fn an_address_past_its_daily_limit_is_refused_across_a_restart_and_every_other_goes_on() {
+    let harness = Harness::start_with(Value::Null, with_recipient_limit(2)).await;
+    let sender = sender_token();
+    let submit = |key: &'static str, body: Value| {
+        let harness = &harness;
+        let sender = &sender;
+        async move { harness.submit(sender, key, &body).await }
+    };
+    // The case of an email address does not make another address of it.
+    for (key, address) in [
+        ("first", "Reader@Example.test"),
+        ("second", "reader@example.test"),
+    ] {
+        let (status, receipt) = submit(key, email_to(address)).await;
+        assert_eq!(status, StatusCode::ACCEPTED, "{receipt}");
+    }
+    // A replay answers its stored receipt and is not counted again.
+    assert_eq!(
+        submit("second", email_to("reader@example.test")).await.0,
+        StatusCode::ACCEPTED
+    );
+    // The place that is free first is the one of the older message.
+    harness
+        .execute(
+            "UPDATE messaging_recipient_counts SET accepted_at = accepted_at - interval '1 hour' \
+              WHERE accepted_at = (SELECT min(accepted_at) FROM messaging_recipient_counts)",
+            &[],
+        )
+        .await;
+    // The count belongs to the profile, not to the principal or the process.
+    let (status, headers, problem) = submit_to(
+        harness.restarted_app().await,
+        &sender_token_for(OTHER_SENDER_PRINCIPAL),
+        "third",
+        &email_to("READER@example.test"),
+    )
+    .await;
+    assert_problem(
+        &(status, problem.clone()),
+        StatusCode::TOO_MANY_REQUESTS,
+        "recipient-quota.exceeded",
+    );
+    assert!(!problem.to_string().to_lowercase().contains("reader@"));
+    let retry_after: u64 = headers
+        .get("retry-after")
+        .expect("a Retry-After")
+        .to_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert!((82_700..=82_800).contains(&retry_after), "{retry_after}");
+    // The refused message was never accepted, and another address is free.
+    assert_eq!(
+        harness
+            .count("SELECT count(*) FROM messaging_messages")
+            .await,
+        2
+    );
+    assert_eq!(
+        submit("other", email_to("neighbour@example.test")).await.0,
+        StatusCode::ACCEPTED
+    );
+    // Once the older message is a day old, one more is accepted, not two.
+    harness
+        .execute(
+            "UPDATE messaging_recipient_counts SET accepted_at = accepted_at - interval '23 hours' \
+              WHERE accepted_at = (SELECT min(accepted_at) FROM messaging_recipient_counts)",
+            &[],
+        )
+        .await;
+    assert_eq!(
+        submit("fourth", email_to("reader@example.test")).await.0,
+        StatusCode::ACCEPTED
+    );
+    assert_problem(
+        &submit("fifth", email_to("reader@example.test")).await,
+        StatusCode::TOO_MANY_REQUESTS,
+        "recipient-quota.exceeded",
+    );
+    assert_eq!(
+        harness
+            .sample("notifications_limit_refusals_total{limit=\"recipient\"}")
+            .await,
+        Some(1)
+    );
+}
+
+#[tokio::test]
+async fn a_fixed_address_is_outside_the_limit_for_one_address() {
+    let harness = Harness::start_with(Value::Null, with_recipient_limit(1)).await;
+    let sender = sender_token();
+    let mut office = email_to("office@example.test");
+    office["fixedRecipient"] = json!(true);
+    for key in ["office-1", "office-2", "office-3"] {
+        let (status, receipt) = harness.submit(&sender, key, &office).await;
+        assert_eq!(status, StatusCode::ACCEPTED, "{receipt}");
+    }
+    assert_eq!(
+        harness
+            .count("SELECT count(*) FROM messaging_recipient_counts")
+            .await,
+        0
+    );
+    // The same address from a case starts its own count.
+    let from_a_case = email_to("office@example.test");
+    assert_eq!(
+        harness.submit(&sender, "case-1", &from_a_case).await.0,
+        StatusCode::ACCEPTED
+    );
+    assert_problem(
+        &harness.submit(&sender, "case-2", &from_a_case).await,
+        StatusCode::TOO_MANY_REQUESTS,
+        "recipient-quota.exceeded",
+    );
+    // The journal says which messages the caller called fixed.
+    harness.publish().await;
+    let mut fixed: Vec<bool> = harness
+        .journal()
+        .iter()
+        .filter(|entry| entry["record"]["event"] == "notifications.message.accepted")
+        .map(|entry| entry["record"]["fixedRecipient"].as_bool().unwrap())
+        .collect();
+    fixed.sort_unstable();
+    assert_eq!(fixed, [false, true, true, true]);
+}
+
+#[tokio::test]
+async fn the_count_for_an_address_names_neither_the_address_nor_the_journal_reference() {
+    let harness = Harness::start_with(Value::Null, with_recipient_limit(1)).await;
+    let (status, receipt) = harness
+        .submit(&sender_token(), "counted", &email_submission())
+        .await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{receipt}");
+    harness.publish().await;
+    let row = harness
+        .isolated
+        .admin
+        .query_one(
+            "SELECT to_jsonb(count), recipient_reference FROM messaging_recipient_counts AS count",
+            &[],
+        )
+        .await
+        .unwrap();
+    let (stored, reference): (Value, String) = (row.get(0), row.get(1));
+    support::assert_absent("the count for an address", &stored);
+    assert!(!stored.to_string().contains(receipt["id"].as_str().unwrap()));
+    // Anyone can compute a plain digest of a guessed address.
+    let address = email_submission()["to"]["email"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    for guess in [
+        address.clone(),
+        address.to_ascii_lowercase(),
+        json!({"email": address}).to_string(),
+    ] {
+        let digest = hex::encode(<sha2::Sha256 as sha2::Digest>::digest(guess.as_bytes()));
+        assert!(!reference.contains(&digest));
+    }
+    // A reader of the journal cannot tell which case the count belongs to.
+    let journal = harness.journal();
+    let accepted = journal
+        .iter()
+        .find(|entry| entry["record"]["event"] == "notifications.message.accepted")
+        .unwrap();
+    assert_ne!(accepted["record"]["recipientReference"], json!(reference));
+    assert!(!Value::Array(journal).to_string().contains(&reference));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn two_submissions_at_once_take_the_last_place_of_an_address_only_once() {
+    let harness = Harness::start_with(Value::Null, with_recipient_limit(2)).await;
+    let sender = sender_token();
+    let (status, receipt) = harness.submit(&sender, "first", &email_submission()).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{receipt}");
+    // Nobody can read or write the count until both submissions wait for it.
+    let admin = &harness.isolated.admin;
+    admin
+        .batch_execute("BEGIN; LOCK TABLE messaging_recipient_counts IN ACCESS EXCLUSIVE MODE")
+        .await
+        .unwrap();
+    let submissions: Vec<_> = ["left", "right"]
+        .into_iter()
+        .map(|key| {
+            let app = harness.app.clone();
+            let sender = sender.clone();
+            tokio::spawn(async move {
+                let (status, _, body) = submit_to(app, &sender, key, &email_submission()).await;
+                (status, body)
+            })
+        })
+        .collect();
+    tokio::time::timeout(
+        Duration::from_secs(30),
+        harness.isolated.sessions_behind_admin(2),
+    )
+    .await
+    .expect("both submissions wait for the count");
+    admin.batch_execute("COMMIT").await.unwrap();
+    let mut answers = Vec::new();
+    for submission in submissions {
+        answers.push(submission.await.unwrap());
+    }
+    answers.sort_by_key(|(status, _)| *status);
+    assert_eq!(answers[0].0, StatusCode::ACCEPTED, "{}", answers[0].1);
+    assert_problem(
+        &answers[1],
+        StatusCode::TOO_MANY_REQUESTS,
+        "recipient-quota.exceeded",
+    );
+    for (table, rows) in [("messaging_messages", 2), ("messaging_recipient_counts", 2)] {
+        assert_eq!(
+            harness
+                .count(&format!("SELECT count(*) FROM {table}"))
+                .await,
+            rows,
+            "{table}"
+        );
+    }
 }
 
 #[tokio::test]

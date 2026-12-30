@@ -78,6 +78,9 @@ accessProfiles:
 Notifications inherits no authorisation from calling products.
 Tokens match one profile by client, scopes, and actor kind (`sender` submits/previews listed profiles and templates, while `operator` reads and cancels without submitting).
 `requestsPerMinute` and `burst` apply per caller per process, while optional `maximumMessagesPerDay` spans replicas and restarts.
+`maximumMessagesPerRecipientPerDay` limits the messages of the profile to one address in 24 hours, all templates together.
+It is 100 when you leave it out.
+A caller marks an address from its own configuration, such as the mailbox of an office, with `fixedRecipient: true`, and that message is not counted.
 
 {/* Evidence: crates/registry-notifications-core/src/{package,access}.rs;
     crates/registry-notifications/src/limits.rs, CallerLimits. */}
