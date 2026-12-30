@@ -233,6 +233,10 @@ fn an_earlier_run_trusts_no_key_that_any_loaded_installation_revokes() {
     // A new run follows the list that the operator approved for it.
     let own = active.evidence().next().unwrap().revoked_keys();
     assert_eq!(own, BTreeSet::from([keys[2].clone()]));
+    // A key listed by mistake counts again without the installation that did.
+    let mut earlier = [load(&[])];
+    share_revoked_keys(&load(&[]), &mut earlier);
+    assert!(earlier[0].evidence().all(|e| e.revoked_keys().is_empty()));
 }
 
 #[test]
