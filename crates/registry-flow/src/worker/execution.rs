@@ -2243,6 +2243,9 @@ async fn acknowledge(
     commit(tx, ticket, Turn::Continue).await
 }
 
+/// Keep the operation for an operator. The log names the run, the step of the
+/// author and the reason, so that somebody learns of it without a query. It
+/// never names an address, a value or the key of the operation.
 async fn hold(
     tx: deadpool_postgres::Transaction<'_>,
     ticket: Ticket,
@@ -2261,8 +2264,14 @@ async fn hold(
         .or_default()
         .insert(reason.into());
     save(&tx, run, &state).await?;
-    tx.execute("UPDATE flow_effects SET reason=$3,leased_until=NULL,next_check=NULL WHERE run_id=$1 AND step=$2",
-        &[&run,&key,&reason]).await?;
+    let step: Option<String> = tx
+        .query_opt(
+            "UPDATE flow_effects SET reason=$3,leased_until=NULL,next_check=NULL
+             WHERE run_id=$1 AND step=$2 RETURNING request #>> '{protected,step}'",
+            &[&run, &key, &reason],
+        )
+        .await?
+        .and_then(|effect| effect.get(0));
     let mut detail = json!({"key":key,"reason":reason});
     if reason == "acceptance-mismatch" {
         // A subsequent failed recheck cannot manufacture the original
@@ -2270,9 +2279,12 @@ async fn hold(
         detail["checkedSendDeadline"] = json!(true);
     }
     audit(&tx, run, "held", "worker", detail).await?;
-    if let Some(turn) = cached(&tx, ticket).await? {
+    let turn = if let Some(turn) = cached(&tx, ticket).await? {
         tx.commit().await?;
-        return Ok(turn);
-    }
-    commit(tx, ticket, Turn::Continue).await
+        turn
+    } else {
+        commit(tx, ticket, Turn::Continue).await?
+    };
+    tracing::warn!(%run, step, reason, "a step is held for an operator");
+    Ok(turn)
 }
