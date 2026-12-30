@@ -163,7 +163,7 @@ impl<'a> Call<'a> {
                 self.route,
                 &correlation,
                 FaultControl::Disabled,
-                tokio::time::Instant::now() + Duration::from_secs(12),
+                tokio::time::Instant::now() + self.owner.lock_timeout,
                 correlation.request_instant(),
                 &mut candidate,
                 None,
@@ -305,12 +305,11 @@ impl<'a> Call<'a> {
         check_current_action_grant(&self.claims)?;
         tx.commit()
             .await
-            .map_err(|_| MutationError::CommitUnresolved)?;
-        self.owner
-            .audit
-            .append(entry)
-            .await
-            .map_err(|_| MutationError::CommitUnresolved)?;
+            .map_err(|_may_quote_database_detail| MutationError::CommitUnresolved)?;
+        self.owner.audit.append(entry).await.map_err(|error| {
+            tracing::error!(%error, "receipt lookup audit response was unavailable");
+            MutationError::CommitUnresolved
+        })?;
         drop(request);
         check_current_action_grant(&self.claims)?;
         Ok(kind)
@@ -325,7 +324,7 @@ impl<'a> Call<'a> {
             .await?;
         tx.commit()
             .await
-            .map_err(|_| MutationError::CommitUnresolved)
+            .map_err(|_may_quote_database_detail| MutationError::CommitUnresolved)
     }
 }
 
@@ -495,8 +494,10 @@ async fn compete(
         .await
         .unwrap()
         .is_none());
+    // Both observations must complete within the first waiter's lock budget.
+    let deadline = tokio::time::Instant::now() + call.owner.lock_timeout;
     let queued = |count: i64| async move {
-        tokio::time::timeout(Duration::from_secs(3), async {
+        tokio::time::timeout_at(deadline, async {
             loop {
                 let n: i64 = db.admin.query_one(
                     "SELECT count(*) FROM pg_catalog.pg_locks
