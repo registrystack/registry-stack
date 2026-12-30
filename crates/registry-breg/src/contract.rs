@@ -9,7 +9,7 @@ pub use registry_platform_hooks::{HookHandlerSource, HookPhase};
 use registry_platform_yaml::{
     ApiVersion, BoundedU32, BoundedU64, Digest, Document, EnvelopeRule, Expect, ExternalId,
     FormatSpec, Invalid, LocalId, Reader, Refusal, RemovedKey, RetiredApiVersion, ScalarHook,
-    ScalarSite, Severity, Url,
+    ScalarSite, Severity, Url, MAXIMUM_DOCUMENT_BYTES,
 };
 pub use registry_platform_yaml::{Decoded, Report};
 use serde::{de::DeserializeOwned, Deserialize, Deserializer, Serialize};
@@ -9054,6 +9054,21 @@ fn read_with_value_types<T: DeserializeOwned>(
         )
     }));
     errors.extend(removed);
+    let shares = ["/rowBoundarySets", "/valueTypes"]
+        .iter()
+        .any(|declarations| document.span_of(declarations).is_some());
+    if shares
+        && serde_json::to_vec(&value).map_or(0, |expanded| expanded.len()) > MAXIMUM_DOCUMENT_BYTES
+    {
+        errors.push(document.diagnostic_at_value(
+            Severity::Error,
+            "yaml.too-large",
+            "",
+            "The document is larger than 1 MiB once every place that names an entry of valueTypes or rowBoundarySets holds a copy of it, and the 1 MiB bound of a configuration file counts these copies.",
+            "Shorten the long entries of valueTypes or rowBoundarySets, name them in fewer places, or move Record types to a module.",
+        ));
+        return Err(document.report_with(errors));
+    }
     let value = document.decode_rewritten(&value, errors)?;
     // Something else stands in for a refused declaration, so nothing read with
     // one may leave this function.
