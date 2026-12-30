@@ -55,11 +55,13 @@
   such a run, open or ended, with `flow.deployment.history-unsupported` and
   change nothing. Finish the open runs on the earlier version. Then start this
   version with a new database and keep the old one for its records.
-- A direct HTTP receipt or a signed Evidence answer dated up to 60 seconds
-  ahead of the Flow host is now accepted. A later date leaves the call unclear
-  instead of ending the run. Flow asks again, never repeats a write because of
-  it, and names the clock in its log. An expiry still ends at its exact time,
-  and a date ahead does not make an answer usable for longer.
+- A direct HTTP receipt or an Evidence answer dated up to 60 seconds ahead of
+  the Flow host is now accepted. A later date leaves the call unclear instead
+  of ending the run. Flow asks again, never repeats a write because of it, and
+  names the clock and the operation in its log. An expiry still ends at its
+  exact time, and a date ahead does not make an answer usable for longer. If
+  the dates of an Evidence answer do not fit each other or the approved
+  lifetime, the log says so.
 - An open run carried over an upgrade now reaches external services and direct
   HTTP partners under the rules of the active installation: allowed networks,
   answer and request size, time limits, trusted certificates and requests per

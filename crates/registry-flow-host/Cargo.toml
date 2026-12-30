@@ -28,6 +28,7 @@ registry-platform-buildinfo = { path = "../registry-platform-buildinfo" }
 registry-platform-posture = { path = "../registry-platform-posture" }
 registry-platform-yaml = { path = "../registry-platform-yaml" }
 async-trait = "0.1"
+base64 = "0.22"
 chrono = { version = "0.4", features = ["serde"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -46,7 +47,6 @@ tokio-postgres = "=0.7.18"
 schemars = { version = "1", optional = true }
 
 [dev-dependencies]
-base64 = "0.22"
 registry-platform-crypto = { path = "../registry-platform-crypto" }
 tracing-subscriber = { version = "0.3", features = ["fmt"] }
 registry-cli-reference = { path = "../registry-cli-reference" }

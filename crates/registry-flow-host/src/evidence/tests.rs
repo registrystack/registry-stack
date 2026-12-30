@@ -48,20 +48,23 @@ fn freshness_uses_observation_and_validity_not_the_time_of_receipt() {
     let observed = now - seconds(59);
     let valid = now + seconds(100);
     assert_eq!(
-        usable_until(now, observed, valid, 60, 90).unwrap(),
+        usable_until("verifier.check", now, observed, valid, 60, 90).unwrap(),
         now + seconds(1)
     );
     assert_eq!(
-        usable_until(now, observed, valid, 90, 60).unwrap(),
+        usable_until("verifier.check", now, observed, valid, 90, 60).unwrap(),
         now + seconds(1)
     );
-    assert_eq!(usable_until(now, now, valid, 120, 180).unwrap(), valid);
+    assert_eq!(
+        usable_until("verifier.check", now, now, valid, 120, 180).unwrap(),
+        valid
+    );
     for (from, until) in [
         (now - seconds(60), valid),
         (now + seconds(61), valid),
         (now, now),
     ] {
-        assert!(usable_until(now, from, until, 60, 60).is_err());
+        assert!(usable_until("verifier.check", now, from, until, 60, 60).is_err());
     }
 }
 

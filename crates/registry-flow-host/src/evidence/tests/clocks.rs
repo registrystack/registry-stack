@@ -3,6 +3,7 @@
 //! issuer signs real assertions on loopback, so both the verifier's policy
 //! and Flow's own bounds decide.
 use super::*;
+use crate::clock::tests::{logged, NAMES_THE_CLOCK};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use chrono::SecondsFormat;
 use registry_platform_crypto::{sign, PrivateJwk};
@@ -88,6 +89,9 @@ impl Issuer {
             let (head, body) = receive(&mut socket).await;
             let (kind, reply) = if head.starts_with("GET /v1/evidence-definitions ") {
                 ("application/json", self.catalogue())
+            } else if head.starts_with("POST /v1/evidence-operations ") {
+                let command: Value = serde_json::from_slice(&body).unwrap();
+                ("application/json", receipt(&command, times))
             } else {
                 assert!(head.starts_with("POST /v1/evidence "), "{head}");
                 let request: Value = serde_json::from_slice(&body).unwrap();
@@ -101,6 +105,15 @@ impl Issuer {
             socket.write_all((head + &reply).as_bytes()).await.unwrap();
         }
     }
+}
+
+/// A private status receipt. Its handle has the form of the request nonce.
+fn receipt(command: &Value, times: Times) -> Value {
+    let now = Utc::now().timestamp();
+    let generation = &command["expectedGeneration"];
+    json!({"nonce":command["nonce"],"generation":generation,"receipt":{
+        "generation":generation,"handle":command["nonce"],"outcome":"current",
+        "verifiedAt":now + times.observed,"usableUntil":now + times.valid}})
 }
 
 async fn receive(socket: &mut TcpStream) -> (String, Vec<u8>) {
@@ -120,21 +133,15 @@ async fn receive(socket: &mut TcpStream) -> (String, Vec<u8>) {
     (head, body)
 }
 
-async fn answer(times: Times) -> Observation {
-    let directory = tempfile::tempdir().unwrap();
-    let keys = directory.path().canonicalize().unwrap();
-    let issuer = Issuer::start(&keys).await;
-    let site = config(&issuer.facts);
-    let p = plan(&site);
+fn installed(site: &Value, p: &Plan, keys: &std::path::Path, issuer: &Issuer) -> Arc<dyn Owner> {
     let process = &p.processes["service"];
     let step = &process.steps["check"];
     let binding = binding();
-    let connections = BTreeMap::new();
     let endpoint = format!("http://{}", issuer.listener.local_addr().unwrap());
-    let owner = install(
-        &serde_json::from_value(site).unwrap(),
+    install(
+        &serde_json::from_value(site.clone()).unwrap(),
         Context {
-            plan: &p,
+            plan: p,
             process,
             step,
             operation: p.operation(step).unwrap(),
@@ -145,72 +152,158 @@ async fn answer(times: Times) -> Observation {
             peer: PeerPolicy::AcceptDevelopmentPeer,
             database: None,
             proposed: true,
-            resolver: Arc::new(SecretResolver::new([SecretProvider::File], &keys).unwrap()),
-            connections: &connections,
+            resolver: Arc::new(SecretResolver::new([SecretProvider::File], keys).unwrap()),
+            connections: &BTreeMap::new(),
         },
         false,
     )
-    .unwrap();
-    let (mut request, _) = make_request(&p, &issuer.facts);
-    request.protected["prepared"] = owner.prepare(&request).await.unwrap().unwrap();
-    tokio::select! {
-        () = issuer.serve(times) => unreachable!("the issuer serves until the answer is read"),
-        observed = owner.observe(&request, Mode::Dispatch, None) => observed,
-    }
+    .unwrap()
+}
+
+/// One attempt against the issuer and everything that it logs.
+fn observe(site: impl FnOnce(&mut Issuer) -> Value, times: Times) -> (Observation, String) {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    logged(|| {
+        runtime.block_on(async {
+            let directory = tempfile::tempdir().unwrap();
+            let keys = directory.path().canonicalize().unwrap();
+            let mut issuer = Issuer::start(&keys).await;
+            let site = site(&mut issuer);
+            let p = plan(&site);
+            let owner = installed(&site, &p, &keys, &issuer);
+            let (mut request, _) = make_request(&p, &issuer.facts);
+            request.protected["prepared"] = owner.prepare(&request).await.unwrap().unwrap();
+            tokio::select! {
+                () = issuer.serve(times) => unreachable!("the issuer serves until the answer is read"),
+                observed = owner.observe(&request, Mode::Dispatch, None) => observed,
+            }
+        })
+    })
+}
+
+/// A signed answer to the approved question.
+fn answer(times: Times) -> (Observation, String) {
+    observe(|issuer| config(&issuer.facts), times)
+}
+
+/// The status of a credential, read through the private operations.
+fn status(times: Times) -> (Observation, String) {
+    let site = |issuer: &mut Issuer| {
+        issuer.facts["filing"] = json!("synthetic-filing");
+        issuer.facts["asset"] = json!("synthetic-credential");
+        let mut site = private_config("status", "", "required");
+        site["jwksDigest"] = issuer.facts["jwksDigest"].clone();
+        site
+    };
+    observe(site, times)
 }
 
 fn instant(output: &Value, field: &str) -> DateTime<Utc> {
     serde_json::from_value(output[field].clone()).unwrap()
 }
 
-#[tokio::test]
-async fn an_answer_from_an_issuer_slightly_ahead_is_accepted_without_a_longer_age() {
-    for ahead in [0, 2, 55] {
-        let before = Utc::now();
-        let observed = answer(Times {
-            issued: ahead,
-            observed: ahead,
-            valid: ahead + 200,
-        })
-        .await;
-        let Observation::Confirmed { output, .. } = observed else {
-            panic!("the answer of an issuer {ahead} seconds ahead was refused")
-        };
-        let after = Utc::now();
-        assert_eq!(output["status"], "verified");
-        // The installation allows sixty seconds. They start now at the latest.
-        let until = instant(&output, "usableUntil");
-        assert!(until <= after + TimeDelta::seconds(60), "{ahead}");
-        assert!(until > before + TimeDelta::seconds(58), "{ahead}");
-        assert!(instant(&output, "verifiedAt") <= after);
+/// Whole seconds ahead of this host. All dates of the issuer move together.
+fn ahead(seconds: i64) -> Times {
+    Times {
+        issued: seconds,
+        observed: seconds,
+        valid: seconds + 200,
     }
 }
 
-#[tokio::test]
-async fn an_answer_from_an_issuer_too_far_ahead_is_unclear() {
-    for (issued, observed) in [(70, 70), (70, 0)] {
-        let result = answer(Times {
-            issued,
-            observed,
-            valid: 200,
-        })
-        .await;
-        assert!(matches!(result, Observation::Unknown), "{issued}");
+#[test]
+fn an_answer_from_an_issuer_slightly_ahead_is_accepted_without_a_longer_age() {
+    for seconds in [0, 2, 55] {
+        for private in [false, true] {
+            let before = Utc::now();
+            let (observed, log) = if private {
+                status(ahead(seconds))
+            } else {
+                answer(ahead(seconds))
+            };
+            let Observation::Confirmed {
+                output, evidence, ..
+            } = observed
+            else {
+                panic!("the answer of an issuer {seconds} seconds ahead was refused: {log}")
+            };
+            let after = Utc::now();
+            let (state, dates) = if private {
+                ("current", &evidence)
+            } else {
+                ("verified", &output)
+            };
+            assert_eq!(output["status"], state);
+            // The installation allows sixty seconds. They start now at the latest.
+            let until = instant(dates, "usableUntil");
+            assert!(until <= after + TimeDelta::seconds(60), "{seconds}");
+            assert!(until > before + TimeDelta::seconds(58), "{seconds}");
+            assert!(instant(dates, "verifiedAt") <= after);
+            assert!(!log.contains(NAMES_THE_CLOCK), "{log}");
+        }
+    }
+}
+
+#[test]
+fn an_answer_from_an_issuer_too_far_ahead_is_unclear() {
+    let issued = Times {
+        observed: 0,
+        ..ahead(70)
+    };
+    for (result, log) in [answer(ahead(70)), answer(issued), status(ahead(70))] {
+        assert!(matches!(result, Observation::Unknown), "{log}");
+        assert!(
+            log.contains(NAMES_THE_CLOCK) && log.contains("verifier.check"),
+            "{log}"
+        );
+    }
+}
+
+/// The installation approves a validity of three hundred seconds.
+#[test]
+fn an_answer_whose_dates_do_not_fit_is_refused_without_blaming_a_clock() {
+    let long = Times {
+        issued: 0,
+        observed: 0,
+        valid: 400,
+    };
+    let reversed = Times {
+        issued: -10,
+        observed: 0,
+        valid: 100,
+    };
+    let old = Times {
+        issued: -200,
+        observed: -200,
+        valid: -100,
+    };
+    for times in [long, reversed, old] {
+        let (result, log) = answer(times);
+        assert!(matches!(result, Observation::Invalid), "{log}");
+        assert!(
+            log.contains("dates") && log.contains("verifier.check"),
+            "{log}"
+        );
+        assert!(!log.contains(NAMES_THE_CLOCK), "{log}");
     }
 }
 
 /// The verifier's clock difference also extends its expiry check. Only
 /// Flow's own bound refuses these answers.
-#[tokio::test]
-async fn an_expired_answer_is_refused_inside_the_clock_tolerance() {
+#[test]
+fn an_expired_answer_is_refused_inside_the_clock_tolerance() {
     for valid in [0, -1, -55] {
-        let result = answer(Times {
+        let times = Times {
             issued: -58,
             observed: -58,
             valid,
-        })
-        .await;
-        assert!(matches!(result, Observation::Invalid), "{valid}");
+        };
+        for (result, log) in [answer(times), status(times)] {
+            assert!(matches!(result, Observation::Invalid), "{valid}: {log}");
+        }
     }
 }
 
@@ -220,12 +313,26 @@ fn an_observation_slightly_ahead_counts_from_now() {
     let seconds = TimeDelta::seconds;
     for ahead in [1, 59, 60] {
         assert_eq!(
-            usable_until(now, now + seconds(ahead), now + seconds(100), 60, 90),
+            usable_until(
+                "verifier.check",
+                now,
+                now + seconds(ahead),
+                now + seconds(100),
+                60,
+                90
+            ),
             Ok(now + seconds(60))
         );
     }
     assert_eq!(
-        usable_until(now, now + seconds(61), now + seconds(100), 60, 90),
+        usable_until(
+            "verifier.check",
+            now,
+            now + seconds(61),
+            now + seconds(100),
+            60,
+            90
+        ),
         Err(Error::Unavailable)
     );
 }
@@ -234,9 +341,12 @@ fn an_observation_slightly_ahead_counts_from_now() {
 fn an_expiry_ends_at_the_exact_moment_whatever_the_observation_says() {
     let now = Utc::now();
     for observed in [now - TimeDelta::seconds(1), now + TimeDelta::seconds(30)] {
-        let refused = usable_until(now, observed, now, 60, 90);
+        let refused = usable_until("verifier.check", now, observed, now, 60, 90);
         assert_eq!(refused, Err(Error::Invalid));
         let last = now + TimeDelta::milliseconds(1);
-        assert_eq!(usable_until(now, observed, last, 60, 90), Ok(last));
+        assert_eq!(
+            usable_until("verifier.check", now, observed, last, 60, 90),
+            Ok(last)
+        );
     }
 }

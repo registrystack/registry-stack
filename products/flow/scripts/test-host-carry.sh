@@ -38,6 +38,32 @@ run_case projection bootstrap::carry::changed_projection_must_not_strand_a_prior
 run_case original bootstrap::carry::open_runs_require_the_original_installation
 run_case repeatable bootstrap::carry::activation_rechecks_admission_under_repeatable_read
 
+# The gateway of Docker's bridge is a private address of this host. A partner
+# with a disposable certificate listens there, as a run calls it.
+partner="$(mktemp -d)"
+trap 'docker stop "$container" >/dev/null; rm -rf -- "$partner"' EXIT
+address="$(docker network inspect bridge --format '{{(index .IPAM.Config 0).Gateway}}')"
+openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -noenc -days 1 \
+	-subj /CN=flow-test-ca -keyout "$partner/ca.key" -out "$partner/ca.pem"
+openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:P-256 -noenc \
+	-subj /CN=flow-test-partner -keyout "$partner/server.key" -out "$partner/server.csr"
+printf 'basicConstraints=critical,CA:FALSE\nsubjectAltName=IP:%s\n' "$address" >"$partner/extensions"
+openssl x509 -req -in "$partner/server.csr" -CA "$partner/ca.pem" -CAkey "$partner/ca.key" \
+	-CAcreateserial -days 1 -extfile "$partner/extensions" -out "$partner/server.pem"
+partner_tests=(
+	bootstrap::carry::connections::a_carried_read_uses_the_active_answer_size_and_time_limit
+	bootstrap::carry::connections::a_carried_write_trusts_only_the_active_certificates
+	bootstrap::carry::connections::carried_and_new_requests_share_the_active_request_limit
+	bootstrap::carry::direct_http::an_acceptance_from_a_partner_slightly_ahead_is_kept_and_polled
+	bootstrap::carry::direct_http::an_acceptance_from_a_partner_too_far_ahead_is_unclear_until_a_lookup_confirms_it
+)
+for test_path in "${partner_tests[@]}"; do
+	FLOW_TEST_EXTERNAL_IP="$address" FLOW_TEST_EXTERNAL_TLS="$partner" \
+		cargo test --locked --manifest-path crates/registry-flow/Cargo.toml \
+		-p registry-flow-host --features schema --lib "$test_path" -- --ignored --exact |
+		awk '{print} /^test result: ok\. 1 passed;/ {passed=1} END {exit !passed}'
+done
+
 # Production uses two ordinary logins. A superuser fixture would hide missing
 # grants and would not exercise the refusal to serve with migration authority.
 owner_password="$(openssl rand -hex 24)"
@@ -269,7 +295,7 @@ FLOW_TEST_DATABASE_URL="postgresql://postgres:$password@$endpoint/assessment" \
 docker exec "$container" createdb -U postgres replay_current
 if [[ -z "${FLOW_TEST_REPLAY_DIR:-}" ]]; then
 	FLOW_TEST_REPLAY_DIR="$(mktemp -d)"
-	trap 'docker stop "$container" >/dev/null; rm -rf -- "$FLOW_TEST_REPLAY_DIR"' EXIT
+	trap 'docker stop "$container" >/dev/null; rm -rf -- "$partner" "$FLOW_TEST_REPLAY_DIR"' EXIT
 fi
 export FLOW_TEST_REPLAY_DIR
 FLOW_TEST_DATABASE_URL="postgresql://postgres:$password@$endpoint/replay_current" \

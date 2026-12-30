@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 use super::*;
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use chrono::TimeDelta;
 use registry_evidence_client::{
     definitions::DefinitionConceptForm, ChannelKind, ConceptForm, DefinitionResponseFormat,
@@ -23,13 +24,14 @@ pub(super) fn failure(error: EvidenceClientError) -> Error {
 /// All bounds start at the signed observation, never at receipt or replay.
 /// An observation dated slightly ahead counts from now, so it gains no time.
 pub(super) fn usable_until(
+    operation: &str,
     now: DateTime<Utc>,
     observed: DateTime<Utc>,
     valid: DateTime<Utc>,
     age: u32,
     freshness: u32,
 ) -> Result<DateTime<Utc>> {
-    crate::clock::check_moment(observed, now)?;
+    crate::clock::check_moment(operation, observed, now)?;
     let limit = observed
         .min(now)
         .checked_add_signed(TimeDelta::seconds(i64::from(age.min(freshness))))
@@ -39,6 +41,23 @@ pub(super) fn usable_until(
         return Err(Error::Invalid);
     }
     Ok(limit)
+}
+
+/// The verifier reports every fault of time alike, after the signature and all
+/// other expectations have passed. The signed moments tell a clock that runs
+/// ahead from dates that do not fit.
+fn time_failure(operation: &str, response: &[u8], received: DateTime<Utc>) -> Error {
+    let latest = || -> Option<DateTime<Utc>> {
+        let jws: Value = serde_json::from_slice(response).ok()?;
+        let payload = URL_SAFE_NO_PAD.decode(jws["payload"].as_str()?).ok()?;
+        let payload: Value = serde_json::from_slice(&payload).ok()?;
+        let moment = |name: &str| payload[name].as_str()?.parse::<DateTime<Utc>>().ok();
+        Some(moment("issuedAt")?.max(moment("observedAt")?))
+    };
+    match latest().map(|at| crate::clock::check_moment(operation, at, received)) {
+        Some(Err(ahead)) => ahead,
+        Some(Ok(())) | None => crate::clock::misdated(operation),
+    }
 }
 
 impl RelyingParty {
@@ -133,7 +152,23 @@ impl RelyingParty {
 
         let mut evidence = json!({"key":r.operation_key,"requestDigest":prepared["requestDigest"],
             "filingDigest":identity.filing,"profileDigest":self.pin,"questionDigest":c.question_digest});
-        let output = match self.client.request_and_verify(&request).await {
+        let answer = match self.client.send(&request).await {
+            Ok(response) => {
+                let received = Utc::now();
+                match self
+                    .client
+                    .verify_with_status_check(&request, &response)
+                    .await
+                {
+                    Err(EvidenceClientError::Verification(VerificationError::Time)) => {
+                        return Err(time_failure(&self.operation, response.body(), received))
+                    }
+                    checked => checked,
+                }
+            }
+            Err(error) => Err(error),
+        };
+        let output = match answer {
             Ok(verified) => {
                 let assertion = verified.evidence();
                 let [fact] = assertion.supported_values.as_slice() else {
@@ -144,6 +179,7 @@ impl RelyingParty {
                 };
                 let now = Utc::now();
                 let until = usable_until(
+                    &self.operation,
                     now,
                     assertion
                         .observed_at
@@ -162,9 +198,6 @@ impl RelyingParty {
             // Only the registered Evidence problem is conclusive here. A
             // generic 422, denial, timeout or verification refusal never is.
             Err(EvidenceClientError::NotAvailable { .. }) => json!({"status":"not-established"}),
-            Err(EvidenceClientError::Verification(VerificationError::Time)) => {
-                return Err(crate::clock::unclear())
-            }
             Err(error) => return Err(failure(error)),
         };
         evidence["resultDigest"] = json!(digest(&output)?);

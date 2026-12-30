@@ -76,7 +76,9 @@ outcome and an optional verification interval. The client checks both
 fingerprints against its original approval and verifies the nonce, handle
 format, outcome and interval. A missing or different fingerprint leaves the
 operation unresolved. Times are UTC
-epoch seconds with an exclusive `usableUntil`. Check the expected outcome
+epoch seconds with an exclusive `usableUntil`. The client accepts a
+`verifiedAt` up to 60 seconds ahead of its own clock. A later one is an error
+of time that decides nothing, so ask again. Check the expected outcome
 and `Receipt::usable_at(now)` before relying on a finding. Re-reading a key
 never extends its deadline. A new status decision after a wait needs its
 own authorized observation key. Keep the prior receipt as history.
