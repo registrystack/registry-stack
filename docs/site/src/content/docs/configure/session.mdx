@@ -552,6 +552,7 @@ The function calls Flow with its service role, and Session signs the person into
 
 A public function cannot list Flow, because its visitor has no name to give.
 If the person acts for a party, the context names both, and Flow decides whether the flow may start.
+The context also says whether the person signed in at a [separate provider](#configure-a-separate-sign-in-provider) (`rctx.signInExternal`), and carries an identifier of its own (`jti`).
 
 No command writes Flow's identity facts yet.
 For [hosted identity generation](../../operate/advanced/generate-identity-configuration/), write the facts file for Flow yourself and pass it with `--facts`.

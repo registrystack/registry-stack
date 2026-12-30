@@ -301,9 +301,9 @@ mod validation;
 mod verification;
 
 pub use signing::{
-    CallContextCall, CallContextFunction, CallContextPerson, CallContextService, CallContextSigner,
-    CallContextSignerConfigError, CallContextSigningError, CallContextSigningInput,
-    SignedCallContext,
+    CallContextCall, CallContextDetails, CallContextFunction, CallContextPerson,
+    CallContextService, CallContextSigner, CallContextSignerConfigError, CallContextSigningError,
+    CallContextSigningInput, SignedCallContext,
 };
 pub use validation::{validate_lifetime, CallContextValidationError};
 pub(crate) use verification::is_call_context_token_type;
