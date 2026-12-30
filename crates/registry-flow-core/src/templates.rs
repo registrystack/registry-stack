@@ -2,6 +2,7 @@
 //! Compare what a step sends to a template with what the template accepts.
 //! The owners export their templates as files. No product is linked or called.
 use crate::{fields::EXACT, Activity, Diagnostic, Errors, Field, Fields, Plan, Type};
+use registry_platform_canonical_json::{parse_json_strict_within, LimitedJsonError, ParseLimits};
 use registry_platform_yaml::{
     ApiVersion, Diagnostic as Finding, EnvelopeRule, FormatSpec, UniqueList,
 };
@@ -30,10 +31,79 @@ pub const MESSAGES_FORMAT: FormatSpec = FormatSpec {
     removed_keys: &[],
 };
 
+/// The size of one export. It holds the schemas of every template of a
+/// project, so the limit is the one of a whole Notifications package and not
+/// the one of a file that an author writes.
+pub const MAXIMUM_EXPORT_BYTES: usize = 32 * 1024 * 1024;
+
+/// Schemas that take their rules from other schemas, which are not compared.
+const COMPOSED: [&str; 4] = ["$ref", "allOf", "anyOf", "oneOf"];
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 struct TemplateContracts {
+    #[serde(rename = "apiVersion")]
+    _api_version: String,
+    #[serde(rename = "kind")]
+    _kind: String,
     templates: Vec<Template>,
+}
+
+/// Read an export as the data that a tool wrote. An authored file may not hold
+/// `${...}`, but a template schema may, so the authored reader does not fit.
+fn read(file: &str, bytes: &[u8]) -> Result<(Activity, TemplateContracts), Errors> {
+    let refused = |code: &str, message: String, action: &str| {
+        vec![Diagnostic::from(Finding::error(code, "", message, action)).at(file)]
+    };
+    let too_large = || {
+        refused(
+            "flow.template.export-too-large",
+            format!(
+                "The template export is larger than {} MiB, or its content needs too much memory.",
+                MAXIMUM_EXPORT_BYTES / (1024 * 1024)
+            ),
+            "Shorten the schemas of the templates, then export them again.",
+        )
+    };
+    let unreadable = || {
+        refused(
+            "flow.template.export-unreadable",
+            format!(
+                "The file is not a template export of kind {} or {} in a version that Flow reads.",
+                DOCUMENTS_FORMAT.kind, MESSAGES_FORMAT.kind
+            ),
+            "Create it with generate templates in the tool of the template's owner, from the same release as Flow.",
+        )
+    };
+    if bytes.len() > MAXIMUM_EXPORT_BYTES {
+        return Err(too_large());
+    }
+    let limits = ParseLimits {
+        memory: 8 * MAXIMUM_EXPORT_BYTES,
+        depth: 128,
+    };
+    let export = parse_json_strict_within(bytes, limits).map_err(|error| match error {
+        LimitedJsonError::LimitExceeded => too_large(),
+        _may_quote_the_export => unreadable(),
+    })?;
+    let activity = [
+        (&DOCUMENTS_FORMAT, Activity::RenderDocument),
+        (&MESSAGES_FORMAT, Activity::SendMessage),
+    ]
+    .into_iter()
+    .find(|(format, _)| {
+        let EnvelopeRule::ApiVersionKind { api_versions, .. } = &format.envelope else {
+            return false;
+        };
+        export["kind"] == format.kind
+            && api_versions
+                .iter()
+                .any(|version| export["apiVersion"] == version.name)
+    })
+    .map(|(_, activity)| activity)
+    .ok_or_else(unreadable)?;
+    let contracts = serde_json::from_value(export).map_err(|_may_quote_the_export| unreadable())?;
+    Ok((activity, contracts))
 }
 
 #[derive(Clone, PartialEq, Deserialize)]
@@ -75,19 +145,12 @@ fn kind(activity: Activity) -> Option<&'static str> {
 impl Templates {
     /// Add one bounded strict JSON export. Its kind names the product.
     pub fn add(&mut self, file: &str, bytes: &[u8]) -> Result<(), Errors> {
-        // The envelope reader refuses any other kind with its position.
-        let named = serde_json::from_slice::<Value>(bytes).unwrap_or_default();
-        let (format, activity) = if named["kind"] == DOCUMENTS_FORMAT.kind {
-            (&DOCUMENTS_FORMAT, Activity::RenderDocument)
-        } else {
-            (&MESSAGES_FORMAT, Activity::SendMessage)
-        };
-        let export = crate::native::decode::<TemplateContracts>("templates.json", bytes, format)?;
+        let (activity, export) = read(file, bytes)?;
         if !self.covered.contains(&activity) {
             self.covered.push(activity);
         }
         let product = kind(activity).unwrap_or_default();
-        for template in export.value.templates {
+        for template in export.templates {
             let key = (product, template.id.clone(), template.version.clone());
             if self
                 .found
@@ -150,7 +213,7 @@ impl Templates {
                                 && !template.locales.contains(&locale)
                             {
                                 found.push(Finding::error(
-                                    "flow.template.unknown",
+                                    "flow.template.unknown-locale",
                                     "/settings/locale",
                                     format!("The template has no locale {locale}."),
                                     "Select a locale of the template, or add it to the owner project.",
@@ -170,7 +233,11 @@ impl Templates {
                         sent.remove(envelope);
                         names(&sent, schema, "/inputs", true, &mut found);
                         values(&sent, schema, "/inputs", &mut found);
-                        coverage.compared.insert(label);
+                        if compared_in_full(&sent, schema) {
+                            coverage.compared.insert(label);
+                        } else {
+                            coverage.not_compared.insert(label);
+                        }
                     } else {
                         coverage.not_compared.insert(label);
                     }
@@ -186,6 +253,21 @@ impl Templates {
             .retain(|label| !coverage.not_compared.contains(label));
         (coverage, findings)
     }
+}
+
+/// Whether every rule on the sent names and values is written in the schema
+/// itself. A composed schema can refuse a value that this comparison accepts.
+fn compared_in_full(sent: &Fields, schema: &Value) -> bool {
+    let composed = |schema: &Value| COMPOSED.iter().any(|key| schema.get(key).is_some());
+    !composed(schema)
+        && sent.iter().all(|(name, field)| {
+            let accepted = &schema["properties"][name];
+            !composed(accepted)
+                && field
+                    .items
+                    .as_ref()
+                    .is_none_or(|items| compared_in_full(items, &accepted["items"]))
+        })
 }
 
 /// An installation can map a value of the step to another name of the

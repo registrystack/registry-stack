@@ -35,7 +35,9 @@
   `registry-document-generation generate templates` or `notificationsctl
   generate templates`, and repeat the option for each owner. A missing value,
   an unknown value and a type or length that the template refuses are errors.
-  Names that only an installation can connect are a warning.
+  Names that only an installation can connect are a warning. A step whose
+  template schema uses `$ref`, `allOf`, `anyOf` or `oneOf` is listed under
+  `notCompared`. An export can be 32 MiB large.
 - `flow export` reports every operation it refuses in one run. Each finding
   names the member of the mapping, the reason and the change to make. The code
   is still `flow.export.incompatible`.

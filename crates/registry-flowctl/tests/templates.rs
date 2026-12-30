@@ -146,12 +146,15 @@ fn a_name_that_only_an_installation_can_connect_is_a_warning() {
 
 #[test]
 fn an_unknown_template_version_or_locale_fails_the_check() {
-    for (member, value) in [("version", json!("2")), ("locales", json!(["fr"]))] {
+    for (member, value, code) in [
+        ("version", json!("2"), "flow.template.unknown"),
+        ("locales", json!(["fr"]), "flow.template.unknown-locale"),
+    ] {
         let mut exports = owners();
         exports[1]["templates"][0][member] = value;
         let (exit, body) = check(&exports, &[]);
         assert_eq!(exit, Some(1));
-        assert_eq!(finding(&body).0, "flow.template.unknown");
+        assert_eq!(finding(&body).0, code);
     }
 }
 
@@ -167,7 +170,9 @@ fn an_export_that_cannot_be_trusted_compares_nothing() {
 
     let mut unknown = messages;
     unknown["kind"] = json!("SomethingElse");
-    assert_eq!(check(&[unknown], &[]).0, Some(1));
+    let (exit, body) = check(&[unknown], &[]);
+    assert_eq!(exit, Some(1));
+    assert_eq!(finding(&body).0, "flow.template.export-unreadable");
 
     let missing = Path::new("no-such-export.json");
     let result = Command::new(env!("CARGO_BIN_EXE_flow"))
@@ -176,4 +181,49 @@ fn an_export_that_cannot_be_trusted_compares_nothing() {
         .output()
         .unwrap();
     assert_eq!(result.status.code(), Some(3));
+}
+
+/// An export is data that a tool wrote, not a file that an author wrote.
+#[test]
+fn an_export_can_hold_many_large_templates_and_any_text() {
+    let mut exports = owners();
+    let templates = exports[1]["templates"].as_array_mut().unwrap();
+    for i in 0..30 {
+        let mut other = template(&format!("other-{i}"), "1", json!({"name": text(60)}));
+        other["dataSchema"]["description"] =
+            json!(format!("Shown as ${{name}}. {}", "x".repeat(60_000)));
+        templates.push(other);
+    }
+    let (exit, body) = check(&exports, &["--deny-warnings"]);
+    assert_eq!(exit, Some(0), "{}", body["diagnostics"]);
+
+    exports[1]["templates"][1]["dataSchema"]["description"] = json!("x".repeat(33 * 1024 * 1024));
+    let (exit, body) = check(&exports, &[]);
+    assert_eq!(exit, Some(1));
+    assert_eq!(finding(&body).0, "flow.template.export-too-large");
+    assert!(body.get("templateContracts").is_none());
+}
+
+#[test]
+fn a_schema_that_is_put_together_from_others_is_not_called_compared() {
+    let whole = schema(json!({"document": {"type": "integer"}}));
+    for data_schema in [
+        json!({"$ref": "#/$defs/values", "$defs": {"values": whole}}),
+        json!({"allOf": [whole]}),
+        json!({"anyOf": [whole]}),
+        json!({"oneOf": [whole]}),
+        schema(json!({"document": {"$ref": "#/$defs/number"}})),
+    ] {
+        let mut exports = owners();
+        exports[1]["templates"][0]["dataSchema"] = data_schema.clone();
+        let (exit, body) = check(&exports, &[]);
+        assert_eq!(exit, Some(0), "{data_schema}: {}", body["diagnostics"]);
+        let steps = &body["templateContracts"];
+        assert_eq!(
+            steps["notCompared"],
+            json!(["outbox.deliver"]),
+            "{data_schema}"
+        );
+        assert_eq!(steps["compared"], json!(["press.compose"]), "{data_schema}");
+    }
 }

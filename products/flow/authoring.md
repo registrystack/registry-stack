@@ -294,13 +294,17 @@ flow check permits --template-contracts documents.json --template-contracts noti
 The check refuses an unknown template, version or locale, a required value
 that the step does not send, a value that the template does not accept, and
 a type, length, range or code list that the template would refuse. It leaves
-out `issuedAt` and `application`, which the host adds to the request. Patterns
-and formats stay with the owner's own check.
+out `issuedAt` and `application`, which the host adds to the request. Patterns,
+formats and the length of a reference stay with the owner's own check.
+
+A schema that takes its rules from others with `$ref`, `allOf`, `anyOf` or
+`oneOf` is compared only in the part that it states itself. The report lists
+such a step under `notCompared`. An export can be 32 MiB large.
 
 An installation can connect a value to another name in the template. When only
 such a connection could make the names fit, the check gives the warning
 `flow.template.renamed`. Use the same names on both sides, and add
-`--deny-warnings` to require it. The report lists the steps that no export
+`--deny-warnings` to require it. The report also lists the steps that no export
 covered under `notCompared`.
 
 For a service that names these projects in `service.yaml`,
