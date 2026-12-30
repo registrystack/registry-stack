@@ -23,7 +23,7 @@ use registry_flow_delivery::{
 };
 use registry_notifications_client::{MessageStatus, Recipient};
 use serde_json::json;
-use support::{Deployment, Gateway, Issuer};
+use support::{Deployment, Gateway, Issuer, ISSUER};
 use tokio::time::sleep;
 
 fn effect(
@@ -41,6 +41,15 @@ fn effect(
 }
 
 fn review(run: &'static str, recipient: &str, decision: Decision) -> Reviewed {
+    review_person(run, recipient, None, decision)
+}
+
+fn review_person(
+    run: &'static str,
+    recipient: &str,
+    sign_in_issuer: Option<&str>,
+    decision: Decision,
+) -> Reviewed {
     let origin = || {
         Origin::new(
             &format!("application:{run}:v1"),
@@ -51,7 +60,10 @@ fn review(run: &'static str, recipient: &str, decision: Decision) -> Reviewed {
         )
         .unwrap()
     };
-    let target = Target::new(recipient, Recipient::Phone("+15555550100".into())).unwrap();
+    let mut target = Target::new(recipient, Recipient::Phone("+15555550100".into())).unwrap();
+    if let Some(issuer) = sign_in_issuer {
+        target = target.signing_in_at(issuer).unwrap();
+    }
     let app = Application::new(
         effect(run, "review", "casework.municipal"),
         origin(),
@@ -466,6 +478,40 @@ async fn exercise_approval(revoke_pending: bool) {
         .await
         .unwrap();
     assert_eq!(replay.id(), issued.id());
+    // The answer is lost once more, and an operator names the sign-in issuer
+    // meanwhile. The open request is not taken for one that the store refused:
+    // nothing leaves, and the first request still finds its own grant.
+    db.execute(
+        "UPDATE flow_delivery_attempts SET receipt=NULL WHERE operation_key=$1",
+        &[&request.key()],
+    )
+    .await
+    .unwrap();
+    let Reviewed::Approved(person) =
+        review_person("b", "reader-b", Some(ISSUER), Decision::Approved)
+    else {
+        panic!()
+    };
+    let named = store
+        .prepare_grant(effect("b", "grant", "documents.municipal"), &person, &ready)
+        .unwrap();
+    assert_eq!(named.key(), request.key());
+    assert_eq!(named.digest(), request.digest());
+    for mode in [Mode::First, Mode::Lookup, Mode::Repeat] {
+        assert_eq!(
+            protected
+                .grant(&named, &store, &issuer.store(), mode, budget)
+                .await
+                .err(),
+            Some(Failure::SignInIssuerChanged)
+        );
+    }
+    assert_eq!(docs.count("documents_grants").await, 1);
+    let found = protected
+        .grant(&request, &store, &issuer.store(), Mode::Lookup, budget)
+        .await
+        .unwrap();
+    assert_eq!(found.id(), issued.id());
     assert!(recovered.covers(&ready));
     let mut unrelated = serde_json::to_value(&ready).unwrap();
     unrelated["version"] = json!(uuid::Uuid::new_v4());
@@ -530,11 +576,37 @@ async fn exercise_approval(revoke_pending: bool) {
 
     let ready_template = template(ResultKind::Ready);
     assert!(ready_template
-        .ready(effect("c", "send", "messaging.counter"), &other, &grant)
+        .ready(
+            effect("c", "send", "messaging.counter"),
+            &other,
+            &grant,
+            &issuer.store()
+        )
         .is_err());
     let notice = ready_template
-        .ready(effect("b", "send", "messaging.counter"), &approval, &grant)
+        .ready(
+            effect("b", "send", "messaging.counter"),
+            &approval,
+            &grant,
+            &issuer.store(),
+        )
         .unwrap();
+    // The store left the issuer out of this grant, so it opens for a person of
+    // the token's issuer. A notice to anybody else would promise access.
+    for (sign_in_issuer, permitted) in [(ISSUER, true), ("https://provider.example.test", false)] {
+        let Reviewed::Approved(person) =
+            review_person("b", "reader-b", Some(sign_in_issuer), Decision::Approved)
+        else {
+            panic!()
+        };
+        let notice = ready_template.ready(
+            effect("b", "send", "messaging.counter"),
+            &person,
+            &grant,
+            &issuer.store(),
+        );
+        assert_eq!(notice.is_ok(), permitted, "{sign_in_issuer}");
+    }
     assert!(matches!(
         sender
             .exchange(&notice, &issuer.notices(), Mode::First, None)

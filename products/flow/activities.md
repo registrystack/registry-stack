@@ -279,7 +279,20 @@ your own issuer. A Document Store that verifies call contexts gives no
 access without it. Flow never guesses the issuer: the run then stops with
 `recipient-sign-in-issuer-missing`, and nothing is recorded. Name the
 issuer in the active directory and reconcile. The same step goes on
-within a recovery window of its own.
+within a recovery window of its own, and its audit entry says what it
+corrects. Take the subject and the issuer of each person from the same
+sign-in. Do not enter your own issuer for everybody.
+
+If the answer to a request without the issuer was lost and the issuer is
+named meanwhile, Flow sends nothing. The run stops with
+`recipient-sign-in-issuer-changed`. Activate the earlier directory again
+and reconcile: Flow looks for the grant of the first request. If there is
+none, Flow asks again only within the recovery window of that request and
+only if `maximumAttempts` allows it. Otherwise nobody has access and the
+run stays open. The institution that holds the document can then issue the
+grant itself. A cancel does not end such a run.
+While the earlier directory is active, other runs lack the issuer too, so
+activate the corrected one again afterwards.
 
 The custodian establishes the actual reader, active grant and expiry.
 Only `active` yields the grant reference and expiry instant. Compare
@@ -301,7 +314,11 @@ duration. The installed document notice requires delivery evidence
 and a reporting SMS transport so the worker can verify access again
 at delivery. A matching phone number cannot authorize another recipient.
 Name `recipientSignInIssuer` in the entry for a document notice too, with
-the value of the grant's entry.
+the value of the grant's entry. If only this entry lacks it, the access is
+given, no message is sent, and the run stops with
+`recipient-sign-in-issuer-missing`. Correct both directories as new files
+with their own `entriesRef`, because an open run still reads the old ones.
+`plan` lists the entries without the value.
 
 For a document notice, set `access.expiryHours` to the grant duration,
 at most 720 hours (30 days). Flow sends the original grant expiry as

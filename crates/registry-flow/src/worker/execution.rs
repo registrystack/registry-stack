@@ -402,7 +402,10 @@ async fn historical_acceptance(
 fn access_hold(reason: &str) -> bool {
     matches!(
         reason,
-        "authority-denied" | "owner-unavailable" | RECIPIENT_SIGN_IN_MISSING
+        "authority-denied"
+            | "owner-unavailable"
+            | RECIPIENT_SIGN_IN_MISSING
+            | RECIPIENT_SIGN_IN_CHANGED
     )
 }
 
@@ -1139,6 +1142,11 @@ impl Flow {
         // Access alone cannot settle the original uncertainty. Evaluate a
         // dispatch against a local copy and keep the durable fence in place
         // throughout any owner call, even if this worker disappears.
+        let corrects = mode == Mode::Dispatch
+            && state
+                .holds
+                .get(&key)
+                .is_some_and(|reasons| reasons.contains(RECIPIENT_SIGN_IN_MISSING));
         let restored = recheck && mode == Mode::Dispatch && clear_access_hold(&mut state, &key);
         if mode == Mode::Dispatch
             && !can_dispatch(
@@ -1229,6 +1237,12 @@ impl Flow {
         // dispatch, if any. Proposal polls and by-key observations stay live.
         let interrupted_read =
             mode == Mode::Lookup && binding.kind == Kind::Read && plain_read(operation);
+        let mut detail = json!({"key":key,"operation":request.operation,"epoch":epoch+1,
+            "fields":request.call["values"].as_object().map(|m|m.keys().collect::<Vec<_>>())});
+        if corrects {
+            // This request takes the place of one that the owner refused.
+            detail["corrects"] = json!(RECIPIENT_SIGN_IN_MISSING);
+        }
         audit(
             &tx,
             run,
@@ -1240,8 +1254,7 @@ impl Flow {
                 Mode::ResumeUpload => "owner-upload",
             },
             &actor,
-            json!({"key":key,"operation":request.operation,"epoch":epoch+1,
-            "fields":request.call["values"].as_object().map(|m|m.keys().collect::<Vec<_>>())}),
+            detail,
         )
         .await?;
         tx.commit().await?;
@@ -1610,6 +1623,9 @@ impl Flow {
                 )
                 .await?;
                 return hold(tx, ticket, key, RECIPIENT_SIGN_IN_MISSING).await;
+            }
+            Observation::RecipientSignInChanged if acceptance.is_none() => {
+                return hold(tx, ticket, key, RECIPIENT_SIGN_IN_CHANGED).await;
             }
             Observation::ConditionRefused
                 if a.first

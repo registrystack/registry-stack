@@ -36,7 +36,8 @@ async fn recover_same_attempt_with_original_clock_and_distinct_operation_keys() 
     db.batch_execute(
         "CREATE TABLE flow_runs (run_id int PRIMARY KEY, state text, reason text, ended_at timestamptz);
          CREATE TABLE flow_effects (operation_key TEXT UNIQUE NOT NULL, request JSONB NOT NULL,
-            run_id int REFERENCES flow_runs);
+            run_id int REFERENCES flow_runs, recovery_until timestamptz,
+            occurrence_id text);
          INSERT INTO flow_runs VALUES (1,'running',NULL,NULL), (2,'running',NULL,NULL), (3,'completed',NULL,clock_timestamp())",
     )
     .await
@@ -207,6 +208,49 @@ async fn recover_same_attempt_with_original_clock_and_distinct_operation_keys() 
             .await,
         Err(Failure::Expired)
     ));
+    // The first try never left, and its time is over. The worker sets the end
+    // of the time again for the next request, and the journal follows it.
+    let budget = TimeDelta::milliseconds(500);
+    one.attach(&separate, &[&short]).await.unwrap();
+    let (ledger, effect) = (&db, &separate);
+    let hand = |at: &'static str| async move {
+        ledger
+            .execute(
+                "UPDATE flow_effects SET recovery_until=clock_timestamp()+$2::text::interval
+                 WHERE operation_key=$1",
+                &[effect, &at],
+            )
+            .await
+            .unwrap();
+    };
+    assert!(matches!(
+        two.attempt(&short, &binding, Mode::Repeat, budget).await,
+        Err(Failure::Expired)
+    ));
+    // The worker's time can be shorter or longer than the budget. A longer one
+    // does not make the request wait, and leaves it no more than the budget.
+    for (occurrence, time) in [(None, "450 milliseconds"), (Some("store"), "1 hour")] {
+        db.execute(
+            "UPDATE flow_effects SET occurrence_id=$2 WHERE operation_key=$1",
+            &[&separate, &occurrence],
+        )
+        .await
+        .unwrap();
+        hand(time).await;
+        let window = two
+            .attempt(&short, &binding, Mode::Repeat, budget)
+            .await
+            .unwrap();
+        assert!(matches!(
+            window.check(Utc::now() + budget),
+            Err(Failure::Expired)
+        ));
+        hand("0").await;
+        assert!(matches!(
+            two.attempt(&short, &binding, Mode::Repeat, budget).await,
+            Err(Failure::Expired)
+        ));
+    }
     // The worker retires the original effect in the same transaction as
     // the run. Only its children may lose their private payloads.
     let render = registry_platform_config::sha256_uri(b"abandoned PDF");
@@ -218,7 +262,6 @@ async fn recover_same_attempt_with_original_clock_and_distinct_operation_keys() 
     )
     .await
     .unwrap();
-    one.attach(&separate, &[&short]).await.unwrap();
     one.record(&short, &binding, &accepted).await.unwrap();
     db.execute(
         "UPDATE flow_effects SET request='{}' WHERE operation_key=$1",

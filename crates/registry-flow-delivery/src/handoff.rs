@@ -50,6 +50,22 @@ fn custody_binding(request: &str, token: &BearerToken) -> Result<String, Failure
     digest(&(request, token.caller_digest().ok_or(Failure::Binding)?))
 }
 
+/// The time that is left for a request: until `until`, and never longer than
+/// `budget` from now. The two come from different settings, and a budget that
+/// is shorter than the worker's time must not make the request wait.
+fn window(
+    until: DateTime<Utc>,
+    now: DateTime<Utc>,
+    budget: TimeDelta,
+) -> Result<RecoveryWindow, Failure> {
+    let latest = now.checked_add_signed(budget).ok_or(Failure::Binding)?;
+    let start = until
+        .min(latest)
+        .checked_sub_signed(budget)
+        .ok_or(Failure::Binding)?;
+    RecoveryWindow::new(start, budget, budget)
+}
+
 impl<'a> Handoff<'a> {
     pub fn new(db: &'a Client) -> Self {
         Self { db }
@@ -86,7 +102,9 @@ impl<'a> Handoff<'a> {
 
     /// The caller has already checked that this fixed budget fits the
     /// installed receipt retention and late-arrival protection. It cannot
-    /// change or restart the recovery clock after a crash.
+    /// change or restart the recovery clock after a crash. The worker keeps the
+    /// end of that time on the effect, and moves it only while the owner has
+    /// nothing of the call. A key without an effect counts from its first try.
     pub async fn attempt(
         &self,
         key: &str,
@@ -114,8 +132,12 @@ impl<'a> Handoff<'a> {
             false
         };
         let row=self.db.query_opt(
-            "SELECT binding,first_at,budget_ms,clock_timestamp(),receipt IS NOT DISTINCT FROM 'null'::jsonb
-             FROM flow_delivery_attempts WHERE operation_key=$1",
+            "SELECT a.binding,coalesce(e.recovery_until,a.first_at+a.budget_ms*interval '1 millisecond'),a.budget_ms,clock_timestamp(),
+                    a.receipt IS NOT DISTINCT FROM 'null'::jsonb
+             FROM flow_delivery_attempts a
+             LEFT JOIN flow_delivery_children c ON c.child_key=a.operation_key
+             LEFT JOIN flow_effects e ON e.operation_key=c.parent_key
+             WHERE a.operation_key=$1",
             &[&key]).await.map_err(unavailable)?.ok_or(Failure::Unknown)?;
         if row.get::<_, String>(0) != binding || row.get::<_, i64>(2) != ms {
             return Err(Failure::Binding);
@@ -126,8 +148,9 @@ impl<'a> Handoff<'a> {
         if !inserted && mode == Mode::First {
             return Err(Failure::UnsafeRepeat);
         }
-        let window = RecoveryWindow::new(row.get(1), budget, budget)?;
-        window.check(row.get::<_, DateTime<Utc>>(3))?;
+        let now = row.get(3);
+        let window = window(row.get(1), now, budget)?;
+        window.check(now)?;
         Ok(window)
     }
 
@@ -281,19 +304,64 @@ impl<'a> Handoff<'a> {
         self.save(key, binding, receipt, false).await
     }
 
-    /// The owner refused this request before it recorded anything. Give the
-    /// key back, so that a corrected request is a first attempt with a
-    /// recovery window of its own. An attempt with a receipt stays.
-    async fn withdraw(&self, key: &str, binding: &str) -> Result<(), Failure> {
-        self.db
+    /// The store refused this request because it names no sign-in issuer, and
+    /// recorded nothing. The attempt stays with its key, and `refused` takes the
+    /// place of its binding. Only this answer leaves that mark: a request whose
+    /// answer was lost never carries it.
+    async fn refuse(&self, key: &str, binding: &str, refused: &str) -> Result<(), Failure> {
+        let marked = self
+            .db
             .execute(
-                "DELETE FROM flow_delivery_attempts
+                "UPDATE flow_delivery_attempts SET binding=$3
                  WHERE operation_key=$1 AND binding=$2 AND receipt IS NULL",
-                &[&key, &binding],
+                &[&key, &binding, &refused],
             )
             .await
             .map_err(unavailable)?;
+        if marked != 1 {
+            return Err(Failure::UnsafeRepeat);
+        }
         Ok(())
+    }
+
+    /// Send a refused request again under its own key. The update names the
+    /// mark, so of two workers only one gets the turn. The worker has set the
+    /// recovery time for this request on the effect.
+    async fn resume(
+        &self,
+        key: &str,
+        refused: &str,
+        binding: &str,
+        budget: TimeDelta,
+    ) -> Result<RecoveryWindow, Failure> {
+        let row = self
+            .db
+            .query_opt(
+                "UPDATE flow_delivery_attempts a SET binding=$3
+                 FROM flow_delivery_children c
+                 JOIN flow_effects e ON e.operation_key=c.parent_key
+                 WHERE a.operation_key=$1 AND a.binding=$2 AND a.receipt IS NULL
+                   AND a.budget_ms=$4 AND c.child_key=a.operation_key
+                   AND e.recovery_until > clock_timestamp()
+                 RETURNING e.recovery_until,clock_timestamp()",
+                &[&key, &refused, &binding, &budget.num_milliseconds()],
+            )
+            .await
+            .map_err(unavailable)?
+            .ok_or(Failure::UnsafeRepeat)?;
+        window(row.get(0), row.get(1), budget)
+    }
+
+    async fn binding(&self, key: &str) -> Result<Option<String>, Failure> {
+        Ok(self
+            .db
+            .query_opt(
+                "SELECT binding FROM flow_delivery_attempts WHERE operation_key=$1",
+                &[&key],
+            )
+            .await
+            .map_err(unavailable)?
+            .map(|row| row.get(0)))
     }
 
     async fn save(
@@ -577,9 +645,33 @@ impl<'a> Handoff<'a> {
         budget: TimeDelta,
     ) -> Result<Option<Grant>, Failure> {
         let key = request.key();
-        let binding = &custody_binding(request.digest(), token)?;
-        let mut saved = self.receipt::<Grant>(key, binding).await?;
-        if saved.is_none() && mode != Mode::First {
+        // The digest of a request leaves out the sign-in issuer, which can be
+        // named later. The journal tells what has left with it from the rest.
+        let unnamed = custody_binding(request.digest(), token)?;
+        let refused = digest(&("sign-in-issuer-missing", &unnamed))?;
+        let issuer = request.request().grantee.sign_in_issuer.as_ref();
+        let named = issuer
+            .map(|issuer| digest(&(&unnamed, issuer)))
+            .transpose()?;
+        let kept = self.binding(key).await?;
+        let corrects = kept.as_ref() == Some(&refused);
+        let binding = match &named {
+            Some(_) if kept.as_ref() == Some(&unnamed) => &unnamed,
+            Some(named) => named,
+            None => &unnamed,
+        };
+        let mut saved = if corrects {
+            None
+        } else {
+            self.receipt::<Grant>(key, binding).await?
+        };
+        if corrects && mode == Mode::Lookup {
+            return Ok(None);
+        }
+        if saved.is_none() && named.is_some() && binding == &unnamed {
+            return Err(Failure::SignInIssuerChanged);
+        }
+        if saved.is_none() && mode != Mode::First && !corrects {
             saved = store.grant_receipt(request, token).await?;
             if let Some(grant) = &saved {
                 self.record(key, binding, grant).await?;
@@ -592,10 +684,14 @@ impl<'a> Handoff<'a> {
         let grant = match saved {
             Some(grant) => grant,
             None => {
-                let window = self.attempt(key, binding, mode, budget).await?;
+                let window = if corrects {
+                    self.resume(key, &refused, binding, budget).await?
+                } else {
+                    self.attempt(key, binding, mode, budget).await?
+                };
                 let grant = store.grant(request, token, window).await;
                 if matches!(grant, Err(Failure::SignInIssuerMissing)) {
-                    self.withdraw(key, binding).await?;
+                    self.refuse(key, binding, &refused).await?;
                 }
                 let grant = grant?;
                 self.record(key, binding, &grant).await?;

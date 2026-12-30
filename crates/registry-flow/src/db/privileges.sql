@@ -11,9 +11,9 @@ WITH permissions AS (
                 THEN ',INSERT,UPDATE,DELETE'
             WHEN c.relname IN ('flow_runs','flow_effects','flow_review_returns') THEN ',INSERT,UPDATE'
             WHEN c.relname IN ('flow_business_identities','flow_activity_receipts','flow_signals',
-                               'flow_audit_intents','flow_delivery_attempts') THEN ',INSERT,DELETE'
+                               'flow_audit_intents') THEN ',INSERT,DELETE'
             WHEN c.relname IN ('flow_commands','flow_schedule_slots','flow_effect_conflicts',
-                               'flow_delivery_content','flow_delivery_children')
+                               'flow_delivery_attempts','flow_delivery_content','flow_delivery_children')
                 THEN ',INSERT'
             ELSE ''
         END AS writes,
@@ -22,7 +22,7 @@ WITH permissions AS (
             WHEN 'flow_schedules' THEN ARRAY['cursor_date','last_run']
             WHEN 'flow_audit_intents' THEN ARRAY['exported_at']
             WHEN 'flow_effect_conflicts' THEN ARRAY['evidence']
-            WHEN 'flow_delivery_attempts' THEN ARRAY['receipt','first_upload_due']
+            WHEN 'flow_delivery_attempts' THEN ARRAY['binding','receipt','first_upload_due']
             WHEN 'flow_delivery_content' THEN ARRAY['content','cleared_at']
             WHEN 'flow_delivery_children' THEN ARRAY['parent_key']
         END AS update_columns

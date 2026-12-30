@@ -23,11 +23,27 @@ pub(super) enum Message {
 }
 
 impl Message {
-    fn notice<'a>(&'a self, owner: &Delivery, r: &Invocation) -> Result<Notice<'a>> {
+    /// The credential that a notice about a document checks its access with.
+    async fn reader(&self, owner: &Delivery) -> Result<Option<BearerToken>> {
+        Ok(match self {
+            Self::Ready(..) => Some(token(&owner.grant_token).await?),
+            Self::Refused(_) => None,
+        })
+    }
+
+    fn notice<'a>(
+        &'a self,
+        owner: &Delivery,
+        r: &Invocation,
+        reader: Option<&BearerToken>,
+    ) -> Result<Notice<'a>> {
         let run = r.run.to_string();
         let effect = owner.effect(&run, &r.operation_key, NOTICE)?;
         match self {
-            Self::Ready(approval, grant) => owner.ready.ready(effect, approval, grant),
+            Self::Ready(approval, grant) => {
+                let reader = reader.ok_or(Error::Denied)?;
+                owner.ready.ready(effect, approval, grant, reader)
+            }
             Self::Refused(refusal) => owner.refused.refusal(effect, refusal),
         }
         .map_err(failure)
@@ -35,13 +51,16 @@ impl Message {
 }
 
 impl Command<'_> {
-    pub(super) fn digest(&self, owner: &Delivery, r: &Invocation) -> Result<String> {
+    pub(super) async fn digest(&self, owner: &Delivery, r: &Invocation) -> Result<String> {
         let value = match self {
             Self::Review(_) => return Err(Error::Invalid),
             Self::Render(cmd) => cmd.digest(),
             Self::Store(_, cmd) => cmd.digest(),
             Self::Grant(cmd) => cmd.digest(),
-            Self::Message(message) => return Ok(message.notice(owner, r)?.digest().into()),
+            Self::Message(message) => {
+                let reader = message.reader(owner).await?;
+                return Ok(message.notice(owner, r, reader.as_ref())?.digest().into());
+            }
         };
         Ok(value.into())
     }
@@ -371,19 +390,22 @@ impl Delivery {
                 let grant = journal
                     .grant(&cmd, &self.store, &bearer, mode, self.budget)
                     .await;
-                if matches!(grant, Err(Failure::SignInIssuerMissing)) {
-                    return Ok(Observation::RecipientSignInMissing);
-                }
-                let grant = grant.map_err(failure)?;
+                let grant = match grant {
+                    Ok(grant) => grant,
+                    Err(Failure::SignInIssuerMissing) => {
+                        return Ok(Observation::RecipientSignInMissing)
+                    }
+                    Err(Failure::SignInIssuerChanged) => {
+                        return Ok(Observation::RecipientSignInChanged)
+                    }
+                    Err(error) => return Err(failure(error)),
+                };
                 Ok(trace.confirm(&grant, grant_output(&grant)?))
             }
             Command::Message(message) => {
                 let mode = exchange()?;
-                let notice = message.notice(self, r)?;
-                let reader = match *message {
-                    Message::Ready(..) => Some(token(&self.grant_token).await?),
-                    Message::Refused(_) => None,
-                };
+                let reader = message.reader(self).await?;
+                let notice = message.notice(self, r, reader.as_ref())?;
                 self.message(&journal, mode, accepted, trace, &notice, reader.as_ref())
                     .await
             }

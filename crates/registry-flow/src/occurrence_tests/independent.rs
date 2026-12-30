@@ -11,6 +11,8 @@ struct Office {
     unsent: bool,
     /// The installation does not say where the recipient signs in.
     unnamed: std::sync::atomic::AtomicBool,
+    /// It says so since the first request left, whose answer is still open.
+    changed: std::sync::atomic::AtomicBool,
     /// Counts the preparations of an owner that freezes a condition.
     prepared: Option<std::sync::atomic::AtomicUsize>,
     pause: Option<Mode>,
@@ -68,6 +70,9 @@ impl Owner for Office {
                 Observation::ReturnUnavailable
             }
             (Mode::Dispatch, false) if self.lost && first => Observation::Unknown,
+            (Mode::Lookup, false) if self.changed.load(Ordering::SeqCst) => {
+                Observation::RecipientSignInChanged
+            }
             (Mode::Lookup, false) if self.pause == Some(Mode::Dispatch) => Observation::NoReceipt,
             (Mode::Lookup | Mode::Dispatch, false) => Observation::Accepted(Acceptance {
                 binding: json!({"id":work}),
@@ -312,7 +317,8 @@ async fn naming_the_sign_in_issuer_lets_the_same_step_go_on() {
     let mut next = 2;
     // More refusals than the step has attempts, and later than its window.
     for _ in 0..4 {
-        assert!(matches!(settle(&flow, run, &mut next).await, Turn::Blocked));
+        // The only remaining wake is the run's ordinary deadline.
+        assert!(matches!(settle(&flow, run, &mut next).await, Turn::Wait(_)));
         assert_waits_for_the_sign_in_issuer(&flow, &caller, run).await;
         let db = flow.db.protected_session().await.unwrap();
         db.execute(
@@ -346,6 +352,78 @@ async fn naming_the_sign_in_issuer_lets_the_same_step_go_on() {
         .unwrap();
     assert_eq!(row.get::<_, i16>(0), 1);
     assert!(row.get::<_, bool>(1) && row.get::<_, bool>(2));
+    // Each request after a refusal says in the audit what it corrects.
+    let rows = db
+        .query(
+            "SELECT detail->>'corrects',count(*) FROM flow_audit_intents
+             WHERE run_id=$1 AND action='owner-attempt' AND detail->>'key'=
+                 (SELECT step FROM flow_effects WHERE run_id=$1)
+             GROUP BY 1 ORDER BY 1 NULLS FIRST",
+            &[&run],
+        )
+        .await
+        .unwrap();
+    let sent: Vec<_> = rows
+        .iter()
+        .map(|row| (row.get::<_, Option<&str>>(0), row.get::<_, i64>(1)))
+        .collect();
+    assert_eq!(
+        sent,
+        [(None, 1), (Some("recipient-sign-in-issuer-missing"), 4)]
+    );
+}
+
+#[tokio::test]
+async fn a_sign_in_issuer_named_before_the_first_answer_waits_for_a_person() {
+    let owner = Arc::new(Office {
+        lost: true,
+        changed: true.into(),
+        ..Office::default()
+    });
+    let (flow, caller, run, _dir) = office_run(owner.clone()).await;
+    let mut next = 2;
+    assert!(matches!(settle(&flow, run, &mut next).await, Turn::Wait(_)));
+    let db = flow.db.protected_session().await.unwrap();
+    // The answer was lost. Look it up now, not after the retry delay.
+    db.execute(
+        "UPDATE flow_effects SET next_check=clock_timestamp() WHERE run_id=$1",
+        &[&run],
+    )
+    .await
+    .unwrap();
+    for _ in 0..2 {
+        assert!(matches!(settle(&flow, run, &mut next).await, Turn::Wait(_)));
+        let status = flow.status(&caller, run).await.unwrap();
+        assert_eq!(status.state, "blocked");
+        assert_eq!(
+            status.reason.as_deref(),
+            Some("recipient-sign-in-issuer-changed")
+        );
+        command(&flow, &caller, run, Action::Reconcile).await;
+    }
+    // The operator took the setting out again. The first request is found, and
+    // nothing was sent a second time.
+    owner.changed.store(false, Ordering::SeqCst);
+    assert!(matches!(settle(&flow, run, &mut next).await, Turn::Wait(_)));
+    assert_eq!(
+        owner.modes(),
+        [
+            (Mode::Dispatch, false),
+            (Mode::Lookup, false),
+            (Mode::Lookup, false),
+            (Mode::Lookup, false)
+        ]
+    );
+    assert_eq!(flow.status(&caller, run).await.unwrap().reason, None);
+    let row = db
+        .query_one(
+            "SELECT attempts,acceptance IS NOT NULL FROM flow_effects WHERE run_id=$1",
+            &[&run],
+        )
+        .await
+        .unwrap();
+    assert_eq!(row.get::<_, i16>(0), 1);
+    assert!(row.get::<_, bool>(1));
 }
 
 #[tokio::test]
@@ -356,7 +434,7 @@ async fn a_case_without_the_sign_in_issuer_can_be_cancelled() {
     });
     let (flow, caller, run, _dir) = office_run(owner.clone()).await;
     let mut next = 2;
-    assert!(matches!(settle(&flow, run, &mut next).await, Turn::Blocked));
+    assert!(matches!(settle(&flow, run, &mut next).await, Turn::Wait(_)));
     assert_waits_for_the_sign_in_issuer(&flow, &caller, run).await;
     command(&flow, &caller, run, Action::Cancel).await;
     assert!(matches!(

@@ -191,6 +191,51 @@ fn the_active_list_adds_only_a_missing_sign_in_issuer() {
 }
 
 #[test]
+fn a_plan_names_the_rows_that_do_not_say_where_a_person_signs_in() {
+    let row = |application: &str, recipient: &str, issuer: Option<&str>| {
+        let mut row = json!({"process":"submit","issuer":"https://issuer.example","subject":"worker",
+            "application":application,"selector":"applicant","recipient":recipient});
+        if let Some(issuer) = issuer {
+            row["recipientSignInIssuer"] = json!(issuer);
+        }
+        row
+    };
+    let people = "https://people.example";
+    let mut other = row("C", "cara", None);
+    other["selector"] = json!("employer");
+    let read = |rows: Value| directory::listed(rows, "submit", "applicant").unwrap();
+    let grant = || {
+        read(json!([
+            row("A", "ada", Some(people)),
+            other,
+            row("B", "ben", None)
+        ]))
+    };
+    let notice = |issuer| {
+        read(json!([
+            row("B", "ben", None),
+            row("A", "ada", issuer),
+            // Another case of the same person, which no other list names.
+            row("D", "ada", None)
+        ]))
+    };
+    // Rows are counted in the file, so a row for another step has its place.
+    let report = unnamed("submit", &[("access", grant()), ("notify", notice(None))]);
+    assert_eq!(
+        json!(report),
+        json!([
+            {"process":"submit","step":"access","rows":[3]},
+            {"process":"submit","step":"notify","rows":[1,2,3],"namedInAnotherList":[2]},
+        ])
+    );
+    for word in ["ada", "ben", "worker", "example"] {
+        assert!(!json!(report).to_string().contains(word), "{word}");
+    }
+    let complete = read(json!([row("A", "ada", Some(people))]));
+    assert!(unnamed("submit", &[("access", complete)]).is_empty());
+}
+
+#[test]
 fn an_active_list_does_not_change_what_a_step_pins() {
     let config = |name: &str| -> Config {
         serde_json::from_value(json!({"type":"grant",

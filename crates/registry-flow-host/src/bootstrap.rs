@@ -276,6 +276,71 @@ impl Site {
             .ok_or(Error::Denied)
     }
 
+    /// Where the installation does not say how a person signs in. A Document
+    /// Store that verifies call contexts gives such a person no access. Only
+    /// that store knows whether it does, so this informs the reader of a plan
+    /// and refuses nothing. It names no person.
+    fn unnamed_sign_in_issuers(&self, plan: &registry_flow_core::Plan) -> Result<Option<Value>> {
+        let mut lists = Vec::new();
+        let mut inputs = Vec::new();
+        for process in plan.processes.values() {
+            let mut steps = Vec::new();
+            for step in process.steps.values().filter(|s| {
+                matches!(
+                    s.kind,
+                    registry_flow_core::Kind::User | registry_flow_core::Kind::Service
+                )
+            }) {
+                let operation = plan.operation(step).ok_or(Error::Incompatible)?;
+                let grant = self.grant(&step.reference)?;
+                if grant.variants.is_none() {
+                    continue;
+                }
+                if let (Some(delivery), Some(selector)) = (
+                    &grant.selection(operation)?.delivery,
+                    operation.settings.get("selector"),
+                ) {
+                    if let Some(rows) = delivery.readers(&self.resolver, &process.id, selector)? {
+                        steps.push((step.id.as_str(), rows));
+                    }
+                }
+            }
+            lists.extend(crate::delivery::unnamed(&process.id, &steps));
+            let has = |name: &str| process.input.contains_key(name);
+            if self.config.documents.is_some()
+                && has("recipient")
+                && has("contact")
+                && !has("recipientSignInIssuer")
+            {
+                inputs.push(&process.id);
+            }
+        }
+        let readers: Vec<_> = self
+            .config
+            .publication
+            .iter()
+            .flat_map(|publication| &publication.readers)
+            .filter(|(_, reader)| reader.recipient_sign_in_issuer.is_none())
+            .map(|(name, _)| name.to_string())
+            .collect();
+        if lists.is_empty() && inputs.is_empty() && readers.is_empty() {
+            return Ok(None);
+        }
+        let mut note = serde_json::json!({
+            "remedy":"If the Document Store verifies call contexts, name recipientSignInIssuer for each of these people before the first case. Take the issuer and the subject of a person from the same sign-in.",
+        });
+        if !lists.is_empty() {
+            note["lists"] = serde_json::json!(lists);
+        }
+        if !readers.is_empty() {
+            note["readers"] = serde_json::json!(readers);
+        }
+        if !inputs.is_empty() {
+            note["startInputs"] = serde_json::json!(inputs);
+        }
+        Ok(Some(note))
+    }
+
     fn token(&self, operation: &str) -> Result<Arc<dyn TokenProvider>> {
         Ok(Arc::new(Credential {
             resolver: self.resolver.clone(),
@@ -1078,5 +1143,18 @@ pub async fn run_with_prior_diagnostic(
         runtime.serve(database, previous).await?;
         return Ok(serde_json::json!({"stopped": true}));
     }
-    run_loaded(cli.command, runtime, previous).await
+    let note = if matches!(cli.command, Operation::Plan { .. }) {
+        dispatch
+            .site
+            .unnamed_sign_in_issuers(runtime.plan.checked())?
+    } else {
+        None
+    };
+    let mut report = run_loaded(cli.command, runtime, previous).await?;
+    if let Some(note) = note {
+        // The approved digest covers the installation, which already has the
+        // lists by their digests. This only explains them.
+        report["recipientsWithoutSignInIssuer"] = note;
+    }
+    Ok(report)
 }

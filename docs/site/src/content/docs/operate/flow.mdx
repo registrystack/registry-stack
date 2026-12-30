@@ -304,17 +304,46 @@ Keep checking the original message with Notifications.
 - `delivered-access-inactive` means the notice arrived but access ended. Ask the document owner to check the original grant. The receipt cannot show whether the recipient opened the document.
 
 For a procedure that gives a person access to a document, the reason can be `recipient-sign-in-issuer-missing`.
-The Document Store refused the request because it does not say where the recipient signs in. Nobody got access.
+The installation does not say where the recipient signs in. The step that waits tells you what has happened:
 
-1. Add [`recipientSignInIssuer`](../../reference/flow-configuration/#say-where-a-recipient-signs-in) to the list of people or to the reader in the installation.
-2. Set the list's new `entriesDigest`, then plan and apply the installation. Keep the earlier installation as a prior one for its open runs.
-3. Read the run's revision and issue `reconcile`. The same step goes on. Do not start the case again.
+- **The step that gives access**: the Document Store refused the request. Nobody got access.
+- **The step that sends the notice**: the person has access. Only the list for the notice lacks the value, and no message was sent.
+
+1. Write a new list of people with [`recipientSignInIssuer`](../../reference/flow-configuration/#say-where-a-recipient-signs-in) in each row. Correct both lists, the one for the access and the one for the notice. For a reader in the installation, add the value there.
+2. In a new installation file, point `entriesRef` to the new list and set its `entriesDigest`. Keep the old list and the old installation file unchanged: the open runs need both.
+3. Plan and apply the new installation with the earlier one as a prior one.
+4. Read the run's revision and issue `reconcile`. The same step goes on. Do not start the case again.
+
+Take the subject and the issuer of each person from the same sign-in. Do not enter your own issuer for everybody.
+
+`plan` shows under `recipientsWithoutSignInIssuer` where the value is missing: rows by their place in the list,
+readers, and start inputs. A row under `namedInAnotherList` has the value in another list of the same procedure.
+This is a note, not an error, because a store without `authentication.callContext` needs no value.
 
 An open run takes from the active installation only a missing issuer, for the same recipient and document.
-When the service that started the run left the value out of the start input, the input cannot change. Cancel the run,
-and let the service start another one with the value.
+The start input of a run cannot change. When the service that started the run left the value out, cancel the run,
+and let the service start another one with the value. That run makes its own document. The document of the first run
+stays in the store.
 
-{/* Evidence: crates/registry-flow/src/occurrence_tests/independent.rs naming_the_sign_in_issuer_lets_the_same_step_go_on a_case_without_the_sign_in_issuer_can_be_cancelled, crates/registry-flow-host/src/delivery/tests.rs an_earlier_installation_takes_missing_sign_in_issuers_from_the_active_one the_active_list_adds_only_a_missing_sign_in_issuer */}
+The reason `recipient-sign-in-issuer-changed` means that Flow asked for access without the value, got no answer,
+and then you added the value. Flow sends nothing until you decide. Apply the earlier installation again,
+without the value, and issue `reconcile`: Flow then looks for the access that the first request may have given.
+If the store has none, what happens depends on the recovery window of the first request, `windowSeconds` in the contract:
+
+- **The window is still open, and the step may be tried more than once**: Flow asks once more, and you can add the value.
+- **The window is over, or `maximumAttempts` is 1**: Flow does not ask again. Nobody has access, and the run stays open. A cancel does not end such a run, and no other command does so yet.
+
+To give this person access all the same, let the institution that holds the document [issue the grant itself](../../reference/apis/registry-documents/#grants-retries-and-pagination),
+with `grantee.signInIssuer`. Flow does not record that grant and sends no notice about it, so tell the person yourself.
+Do not count on a new run for the same case. If the procedure runs a registry action with an `exclusiveKey` before it gives
+access, the open run keeps that key, and the new run stops with `duplicate-business-key`.
+
+The earlier installation lacks the value for the other runs too. While it is active, a new run waits with
+`recipient-sign-in-issuer-missing`, and so does a run that you have already corrected and that has not sent its request.
+A corrected run that still waits for its answer shows `invalid-evidence`. Apply the corrected installation again as soon
+as Flow has looked. For a list, you can apply a third list instead, in which only the row of this person lacks the value.
+
+{/* Evidence: crates/registry-flow/src/occurrence_tests/independent.rs naming_the_sign_in_issuer_lets_the_same_step_go_on a_sign_in_issuer_named_before_the_first_answer_waits_for_a_person a_case_without_the_sign_in_issuer_can_be_cancelled, crates/registry-flow/src/worker.rs reserve_business, crates/registry-flow-host/src/delivery/dispatch/tests.rs a_notice_waits_until_its_own_list_says_where_the_person_signs_in, crates/registry-flow-host/src/delivery/tests.rs a_plan_names_the_rows_that_do_not_say_where_a_person_signs_in an_earlier_installation_takes_missing_sign_in_issuers_from_the_active_one the_active_list_adds_only_a_missing_sign_in_issuer */}
 
 Before replacing an installation, [check the plan for open runs](https://github.com/registrystack/registry-stack/blob/main/crates/registry-flow/README.md#upgrading-an-installation).
 If the new host cannot use the original permissions and connections, pause new submissions and finish that work on the running version.

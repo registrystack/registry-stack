@@ -321,7 +321,7 @@ impl PublicationOwner {
                     .custody(r, &bound, approval, route, &self.templates)?
             }
         };
-        let trace = Trace::new(r, trace_bound, command.digest(&self.delivery, r)?)?;
+        let trace = Trace::new(r, trace_bound, command.digest(&self.delivery, r).await?)?;
         if let Some(saved) = r.protected.get("prepared") {
             require(*saved == serde_json::to_value(&trace)?)?;
         }

@@ -33,6 +33,8 @@ ReservedPort = runpy.run_path(str(PRODUCTS / "breg/scripts/reserve_port.py"))["R
 NUMBER, CATEGORY, EXPIRY = register.CASES[0]
 DENIED = {"no-contact": "authority-denied", "wrong-source": "authority-denied",
           "wrong-recipient": "invalid-evidence"}
+# Where the applicant signs in. The colleague with the same subject at home gets nothing.
+OUTSIDE = "https://people.example.test"
 
 
 def directories(env, hook, reader_issuer, scenario=None):
@@ -41,7 +43,11 @@ def directories(env, hook, reader_issuer, scenario=None):
                   process="issuance", application=MANDATE, recipientSignInIssuer=reader_issuer)
     grants = dict(representative=dict(origin, selector="representative", recipient=delivery.REPRESENTATIVE),
                   applicant=dict(origin, selector="applicant", recipient=delivery.READER))
+    if scenario == "notice-issuer-missing":
+        grants["applicant"]["recipientSignInIssuer"] = OUTSIDE
     sms = dict(grants["applicant"], address=dict(phone=PHONE))
+    if scenario == "notice-issuer-missing":
+        del sms["recipientSignInIssuer"]
     if scenario == "no-contact":
         # The directory has a valid contact, but only for a different mandate.
         sms["application"] = "509e3bd0-3fcf-406f-a852-f2f6d63f7ce9"
@@ -182,7 +188,9 @@ def host_environment(args, root, stack, *, test_clock=None):
     db = stack.enter_context(database(root, args.postgres_bin_dir, test_clock=test_clock))
     env = {key: os.environ[key] for key in ("PATH", "HOME", "LD_LIBRARY_PATH", "TMPDIR")
            if key in os.environ}
-    env.update(hosted.operator(cancel=getattr(args, "scenario", None) == "late-revoked"),
+    scenario = getattr(args, "scenario", None)
+    env.update(hosted.operator(cancel=scenario == "late-revoked",
+                               reconcile=scenario == "notice-issuer-missing"),
                DATABASE=db["RSTACK_DEV_DATABASE_URL"],
                CA=Path(db["RSTACK_DEV_DATABASE_CA"]).read_text(), AUDIT_KEY=secrets.token_hex(32))
     return address, origin, env
@@ -192,6 +200,8 @@ def create_host(args, root, env, address, origin, hook, roles, package):
     runtime = hosted.runtime(root, package, address)
     if "CANCELLER" in env:
         runtime["clients"]["supervisor"]["scopes"]["flow:cancel"] = "cancel"
+    if "RECONCILER" in env:
+        runtime["clients"]["supervisor"]["scopes"]["flow:reconcile"] = "reconcile"
     write(root / "runtime.yaml", runtime)
     write(root / "service.yaml", dict(apiVersion="id.registrystack.org/formats/rstack/service/v1alpha1",
                                       kind="RStackService", roles=roles))
@@ -234,6 +244,13 @@ def activate(root, host, config, package, check=negative_installations):
     host.cli("capabilities")
     host.cli("migrate")
     plan = host.cli("plan")
+    # Only the notice's list can leave the issuer out here, and only in that scenario.
+    note = plan.get("recipientsWithoutSignInIssuer")
+    assert (note is not None) == ("RECONCILER" in host.env)
+    if note:
+        listed, = note["lists"]
+        assert listed["process"] == "issuance" and listed["rows"] == listed["namedInAnotherList"] == [1]
+        assert "readers" not in note and "startInputs" not in note
     check(host, config, root)
     assert plan["inventory"]["active"] is None and not plan["inventory"]["open"]
     assert host.cli("plan")["inventory"] == plan["inventory"]
@@ -352,6 +369,51 @@ def verify_report(receipt, scenario):
     print("Notifications receipt", scenario, "submitted", expected, flush=True)
 
 
+def correct_notice(host, config, root, service):
+    """Name the issuer in a new list for the notice. The old list keeps its bytes and its digest."""
+    row, = json.loads(host.env["ENTRY_SMS"])
+    corrected = deepcopy(config)
+    notice = corrected["providers"]["outbox"]["operations"]["deliver"]["variants"][0]["delivery"]
+    notice["directory"] = delivery.prepare_directory(host.env, "ENTRY_SMS_CORRECTED",
+                                                     [dict(row, recipientSignInIssuer=OUTSIDE)])
+    path = root / "corrected.yaml"
+    write(path, corrected)
+    joined = hosted.Host(host.origin, host.command[:-1] + [path, "--prior-installation", host.command[-1]],
+                         host.env, host.hook)
+    prior = root / "runtime.yaml"
+    plan = joined.cli("plan", "--prior", prior)
+    assert len(plan["inventory"]["open"]) == 1 and not plan.get("openRunConflict")
+    assert "recipientsWithoutSignInIssuer" not in plan
+    joined.cli("apply", "--approved-plan", plan["planDigest"], "--operator", "supervisor", "--prior", prior)
+    print("Activated the corrected list beside the earlier installation", flush=True)
+    return hosted.serving(joined.command, joined.env, joined.origin, prior=prior)
+
+
+def reconcile(host, admission):
+    headers = {"Authorization": "Bearer " + host.env["RECONCILER"]}
+    command = dict(action="reconcile", commandId=str(uuid.uuid4()), reasonCode="incident",
+                   expectedRevision=host.status(admission)["revision"])
+    result = exchange(host.origin, admission["statusLink"] + "/commands", headers, method="POST", body=command)[1]
+    assert result["run"] == admission["run"] and result["reason"] == "reconciling"
+
+
+def verify_outside_reader(service, output, trace):
+    """Each document has one grant. The applicant's grant names where they sign in."""
+    page = service.request("documents", "/v1/documents", "documents-reader")[1]
+    assert len(page["items"]) == len(trace.grants) == 2 and not page.get("nextCursor")
+    for (grant, doc, _), person in zip(trace.grants, (
+            dict(kind="human", subject=delivery.REPRESENTATIVE),
+            dict(kind="human", subject=delivery.READER, signInIssuer=OUTSIDE)), strict=True):
+        held, = service.request("documents", f"/v1/documents/{doc}/grants", "documents-reader")[1]["items"]
+        assert held["id"] == grant and held["state"] == "active" and held["grantee"] == person
+    grant, doc, ver = trace.grants[1]
+    assert (output["applicantGrant"], output["licencePdf"], output["licenceVersion"]) == (grant, doc, ver)
+    # Somebody at home has the same subject.
+    download(service, doc, ver, "documents-staff", expected=(404,))
+    assert service.request("documents", "/v1/document-grants", "documents-staff")[1]["items"] == []
+    print("One grant for each document, and none for the same subject at home", flush=True)
+
+
 def exercise(args):
     if not __debug__:
         raise RuntimeError("run without Python optimization to keep assertions enabled")
@@ -431,6 +493,30 @@ def exercise(args):
             assert len(gateway.requests) == 1
             print("Operator cancelled after delivery. One renewal and one send retained.", flush=True)
             return
+        if args.scenario == "notice-issuer-missing":
+            def held():
+                current = host.status(admission)
+                assert current["state"] not in ("failed", "completed"), current["reason"]
+                return current if current["state"] == "blocked" else None
+
+            for attempt in range(2):
+                status = wait_for(held, 120)
+                assert status["reason"] == "recipient-sign-in-issuer-missing", status["reason"]
+                assert len(trace.grants) == 2 and not trace.checked_at_send and not inbox(service)
+                if attempt == 0:
+                    # Asking again without a corrected list sends nothing either.
+                    reconcile(host, admission)
+            print("Access is given and the notice waits for its own list", flush=True)
+            workers.close()
+            workers.enter_context(correct_notice(host, config, root, service))
+            reconcile(host, admission)
+            status = host.completed(admission, "notify_delivered", reference)
+            output = host.output(status)
+            assert_inbox(inbox(service), ["Licence ready " + output["licencePdf"]])
+            verify_report(message(service, output["message"]), "delivered")
+            trace.verify_issuance(record, confirmed(service, record, approval), True)
+            verify_outside_reader(service, output, trace)
+            return
         blocked = args.scenario in DENIED
         output = None
         if blocked:
@@ -466,12 +552,14 @@ def main():
                         required="FLOW_PG_BIN" not in os.environ)
     parser.add_argument("--expected-digest")
     parser.add_argument("--scenario", choices=("delivered", "failed", "late-revoked", *DENIED,
-                                              "missing-time", "wrong-policy"),
+                                              "missing-time", "wrong-policy", "notice-issuer-missing"),
                         default="delivered")
     parser.add_argument("--loss", action="store_true", help="drop the first grant response and restart Flow")
     args = parser.parse_args()
     if args.loss and args.scenario in ("missing-time", "wrong-policy"):
         parser.error("the chosen scenario ends before the first grant")
+    if args.loss and args.scenario == "notice-issuer-missing":
+        parser.error("the chosen scenario restarts Flow itself")
     args.flow_bin_dir = args.flow_bin_dir or args.bin_dir
     exercise(args)
 

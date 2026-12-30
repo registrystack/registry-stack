@@ -38,6 +38,7 @@ mod dispatch;
 mod file;
 mod install;
 mod returns;
+pub(crate) use directory::unnamed;
 pub(crate) use install::install;
 pub(crate) use returns::check_message;
 
@@ -281,7 +282,8 @@ fn failure(error: Failure) -> Error {
         Failure::Binding
         | Failure::Expired
         | Failure::InvalidEvidence
-        | Failure::SignInIssuerMissing => Error::Invalid,
+        | Failure::SignInIssuerMissing
+        | Failure::SignInIssuerChanged => Error::Invalid,
     }
 }
 async fn token(provider: &Arc<dyn TokenProvider>) -> Result<BearerToken> {

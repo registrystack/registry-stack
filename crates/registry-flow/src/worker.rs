@@ -779,6 +779,9 @@ impl Flow {
             tx.execute("UPDATE flow_effects SET phase='reserved',attempts=attempts+1 WHERE run_id=$1 AND step=$2",
                 &[&run,&a.request.step]).await?;
         }
+        // A refusal without a record is no attempt, so the count is at zero.
+        // This request takes the place of the refused one.
+        let corrects = !a.first && a.mode == Mode::Dispatch && a.attempts == 0;
         if a.mode == Mode::Dispatch {
             a.attempts += 1;
         }
@@ -787,10 +790,14 @@ impl Flow {
             &[&run],
         )
         .await?;
-        audit(&tx,run,"owner-attempt",&actor,json!({"step":a.request.step,"operation":a.request.operation,
+        let mut detail = json!({"step":a.request.step,"operation":a.request.operation,
             "destination":self.pseudonym("destination",&a.request.destination)?,
             "operationKey":self.pseudonym("operation",&a.request.operation_key)?,
-            "fields":a.request.call.get("values").and_then(Value::as_object).map(|v|v.keys().collect::<Vec<_>>())})).await?;
+            "fields":a.request.call.get("values").and_then(Value::as_object).map(|v|v.keys().collect::<Vec<_>>())});
+        if corrects {
+            detail["corrects"] = json!(RECIPIENT_SIGN_IN_MISSING);
+        }
+        audit(&tx, run, "owner-attempt", &actor, detail).await?;
         tx.commit().await?;
         drop(client);
         let observation = tokio::time::timeout(
@@ -999,6 +1006,9 @@ impl Flow {
                 )
                 .await?;
                 return block(tx, ticket, RECIPIENT_SIGN_IN_MISSING).await;
+            }
+            Observation::RecipientSignInChanged if a.acceptance.is_none() => {
+                return block(tx, ticket, RECIPIENT_SIGN_IN_CHANGED).await;
             }
             Observation::Unknown | Observation::NoReceipt => {
                 let absent = matches!(observation, Observation::NoReceipt);

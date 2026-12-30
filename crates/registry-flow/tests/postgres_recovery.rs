@@ -837,6 +837,18 @@ async fn durable_admission_wait_recovery_and_finalization() {
         assert_eq!(f.writes.iter().filter(|k| **k == key).count(), 1);
         assert_eq!(f.preparations.iter().filter(|k| **k == key).count(), 1);
     }
+    // Both requests after a refusal say in the audit what they correct.
+    let corrected: i64 = inspect
+        .query_one(
+            "SELECT count(*) FROM registry_flow.flow_audit_intents
+             WHERE run_id=$1 AND action='owner-attempt'
+             AND detail->>'corrects'='recipient-sign-in-issuer-missing'",
+            &[&unnamed.run],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(corrected, 2);
     // A verified absence, unlike a lost lookup, permits the identical
     // prepared write within a durable business-key owner's budget.
     let absent = flow
