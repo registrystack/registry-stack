@@ -691,6 +691,26 @@ fn stated_records_an_explicit_value_with_its_pointer_and_position_and_never_refu
     assert!(collected.development.is_empty());
 }
 
+/// The reader decodes a refused document once more for each value it refuses.
+#[test]
+fn a_setting_read_in_every_pass_of_a_refused_decode_is_held_once() {
+    let text = format!("{HEAD}direct:\n  format: lenient\n  allow: true\nflat: 5\n");
+    let (held, collected) = collect_posture_settings(|| {
+        for _ in 0..3 {
+            let _ = RuntimeConfigLoader::new_without_posture(ENVELOPE)
+                .parse_str::<StatedExample>(&text, |_| None);
+        }
+        COLLECTOR.with(|collector| {
+            let collector = collector.borrow();
+            let found = &collector.as_ref().unwrap().settings;
+            (found.development.len(), found.explicit.len())
+        })
+    });
+    assert_eq!(held, (1, 1));
+    assert_eq!(collected.development.len(), 1);
+    assert_eq!(collected.explicit.len(), 1);
+}
+
 #[test]
 fn stated_records_nothing_for_the_value_every_posture_treats_as_the_default() {
     let (result, collected) = load_stated("direct:\n  format: strict\n");
