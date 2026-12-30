@@ -167,8 +167,8 @@ Check `rstack breg --version` before starting the project.
 ## Run several products together
 
 To run BReg with [Registry Document Generation](../../start/registry-document-generation/), you need v0.63.0 or later.
-Each `init` writes its own `service.yaml` and `dev.yaml`. The two products share one copy of each file.
-Start in an empty directory. These commands keep the register's files and startup journeys and delete the copies in `letters`.
+[Install `rstack`](#first-install) and start in an empty directory. The commands create a small register of contacts. For facilities, add `--template facility-registry` to `rstack breg init`.
+Each `init` writes its own `service.yaml` and `dev.yaml`, but the two products share one copy of each file. The last two commands keep the register's copies and delete those in `letters`.
 
 ```sh test-skip="requires the BReg and Document Generation components"
 rstack install breg document-generation
@@ -182,7 +182,7 @@ Keep the register's rules in `registry/registry.yaml` and the rules for letters 
 
 1. In `service.yaml`, change the BReg path from `.` to `registry`.
 2. Add `letters` under `products` as `documentGeneration`. Use `document-generation` everywhere else.
-3. Add the `letter-printer` role for the software that prints letters. Keep the existing role.
+3. Add the `letter-printer` role for the software that prints letters. Keep the existing roles.
 
 ```yaml title="service.yaml"
 products:
@@ -232,8 +232,7 @@ rstack dev check .
 rstack dev start .
 ```
 
-Look for `ready`, an address for each product and `passed` for each journey.
-The products do not exchange data automatically. To print a letter, your software reads the Record and sends its data to Document Generation.
+Look for `ready`, an address for each product and `passed` for each journey. The products do not exchange data automatically. To print a letter, your software reads the Record and sends its data to Document Generation.
 
 - **Registry Booking** lets people with a read profile see available times. Each booking needs a [task grant](../../reference/booking-task-grants/). `rstack dev` does not issue them. Set `externalBooking.taskGrant` to connect your task authority and use [your own issuer](#use-an-issuer-you-run).
 - **Evidence** needs `issuer: run`. A [test register and a startup question](#evidence-on-its-own) are optional. Write file paths relative to the directory containing `dev.yaml`.
@@ -392,19 +391,19 @@ Reference captures in later steps of the same journey with `{{name}}`, the effec
 
 #### Requests to BReg
 
-Use the Record type's route for `ROUTE` and `apiName` for fields and inputs. `rstack dev check` does not compare the path or body with your BReg project.
+Use the Record type's route for `ROUTE` and the Action's ID for `ACTION`. Write fields and inputs by their `apiName`, or by their ID in camel case if they have none: `facility-code` becomes `facilityCode`. `rstack dev check` does not compare the path or body with your BReg project.
 
 | Request | `method` and `path` | `body` |
 | --- | --- | --- |
 | Create a Record | `POST /v1/records/ROUTE` | `data` with the fields |
 | Read a Record | `GET /v1/records/ROUTE/{{capture}}` | none |
 | Invoke an immediate Action | `POST /v1/actions/ACTION` | Action inputs under `input` |
-| Get a target Record's condition before an immediate Action | `POST /v1/actions/ACTION/target-conditions` | `input` with only Record inputs, such as `contactId` |
+| Get a target Record's condition before an immediate Action | `POST /v1/actions/ACTION/target-conditions` | `input` with only the guarded Record inputs, such as `contactId` |
 | Start a Proposal | `POST /v1/actions/ACTION/proposals` | `input` alone |
 | Submit a Proposal | `POST /v1/proposals/{{capture}}/submit` | `{}` |
 
-Each `POST` except `target-conditions` needs its own `Idempotency-Key` header. To submit a Proposal, send the draft's ETag in `If-Match`.
-For `contactId`, capture `/preconditions/contactId/ifMatch` from `target-conditions`. Send it back at the same path, with `preconditions` beside `input`. An Action with [`concurrency: current-revision`](../breg-actions/#immediate-actions) needs no preconditions.
+Each `POST` except `target-conditions` needs its own `Idempotency-Key` header. Capture a Record's ID from `/data/recordId` and a Proposal's ID from `/id`. When you start a Proposal, also capture the `etag` header, and send it in `If-Match` to submit the draft.
+Only an Action whose commit guard has [`revision: unchanged`](../breg-actions/#immediate-actions) serves `target-conditions` and needs preconditions. For `contactId`, capture `/preconditions/contactId/ifMatch` there. Send it back at the same path, with `preconditions` beside `input`.
 
 Send `attachments` only to an immediate Action that declares them. Otherwise BReg returns `400 request.invalid`, even for `attachments: {}`.
 [Add files to a Proposal](../breg-proposals/) after you start it. For refused requests, [choose the expected status and problem code](../breg-journeys/#choose-the-refusal-to-expect).
