@@ -3067,6 +3067,12 @@ async fn another_invocations_matching_transition_does_not_resolve_a_failed_claim
         vec!["expired_unfinished:unknown:g1:a0"]
     );
     assert!(audit_trail(&harness, &claimable).await.is_empty());
+    assert_eq!(
+        harness.events.lock().expect("events lock").as_slice(),
+        [DispatchEvent::TransitionFailed(
+            TransitionCode::ClaimCommitFailed
+        )]
+    );
 }
 
 #[tokio::test]
@@ -4244,6 +4250,111 @@ async fn claim_with_maintenance_skip_defers_recovery_and_expiry_while_direct_cla
     assert_eq!(state_row(&harness, &inline_expired).await.state, "expired");
 }
 
+// The expiry sweep orders these by deadline, independently of their random keys.
+async fn expiry_batch(harness: &Harness) -> [JobKey; 3] {
+    let expired = async |expires_in_ms| {
+        enqueue_message(
+            harness,
+            &Message {
+                expires_in_ms,
+                ..Message::default()
+            },
+        )
+        .await
+    };
+    [
+        expired(-3_000).await,
+        expired(-2_000).await,
+        expired(-1_000).await,
+    ]
+}
+
+#[tokio::test]
+async fn maintenance_reports_every_committed_expiry_once() {
+    let harness = harness().await;
+    let batch = expiry_batch(&harness).await;
+    assert!(matches!(
+        dispatcher(&harness).claim().await,
+        Ok(Claim::Idle)
+    ));
+    for key in &batch {
+        assert_eq!(state_row(&harness, key).await.state, "expired");
+        assert_eq!(intent_trail(&harness, key).await, ["expired_requested"]);
+        assert_eq!(audit_trail(&harness, key).await, ["expired:expired:g1:a0"]);
+    }
+    assert_eq!(
+        harness.events.lock().expect("events lock").as_slice(),
+        [DispatchEvent::JobExpired; 3]
+    );
+}
+
+#[tokio::test]
+async fn a_refused_maintenance_response_preserves_later_responses_and_all_expiry_events() {
+    let harness = harness().await;
+    let [first, middle, last] = expiry_batch(&harness).await;
+    refuse_direct_audit(&harness, &middle, "expired").await;
+    let waiting = enqueue_message(&harness, &Message::default()).await;
+    let transport = ScriptedTransport::new(|_| accepted());
+
+    assert_eq!(
+        dispatcher(&harness).dispatch_once(&transport).await,
+        Err(DispatchError::Unavailable)
+    );
+    assert!(transport.sends().is_empty());
+    assert_eq!(state_row(&harness, &waiting).await.state, "pending");
+    for key in [&first, &middle, &last] {
+        assert_eq!(state_row(&harness, key).await.state, "expired");
+        assert_eq!(intent_trail(&harness, key).await, ["expired_requested"]);
+    }
+    assert_eq!(
+        audit_trail(&harness, &first).await,
+        ["expired:expired:g1:a0"]
+    );
+    assert!(audit_trail(&harness, &middle).await.is_empty());
+    assert_eq!(
+        audit_trail(&harness, &last).await,
+        ["expired:expired:g1:a0"]
+    );
+    assert_eq!(expiry_events(&harness), 3);
+    assert!(harness.events.lock().expect("events lock").contains(
+        &DispatchEvent::TransitionFailed(TransitionCode::ClaimAuditFailed)
+    ));
+}
+
+#[tokio::test]
+async fn maintenance_reports_each_failed_response_and_continues_through_quarantines() {
+    let harness = harness().await;
+    let [first, middle, last] = expiry_batch(&harness).await;
+    for key in [&middle, &last] {
+        refuse_transition(&harness, key, "expired").await;
+    }
+    refuse_direct_audit(&harness, &first, "expired").await;
+    refuse_direct_audit(&harness, &middle, "quarantined").await;
+    let dispatcher = quarantining_dispatcher(&harness, QuarantineMode::Terminal);
+
+    assert!(matches!(
+        dispatcher.claim().await,
+        Err(DispatchError::Unavailable)
+    ));
+    assert!(audit_trail(&harness, &first).await.is_empty());
+    assert_eq!(
+        audit_trail(&harness, &middle).await,
+        ["expired_refused:pending:g1:a0"]
+    );
+    assert_eq!(
+        audit_trail(&harness, &last).await,
+        ["expired_refused:pending:g1:a0", "quarantined:expired:g1:a0"]
+    );
+    assert_eq!(expiry_events(&harness), 1);
+    assert_eq!(
+        quarantine_events(&harness),
+        [QuarantineReason::ExpiryFailed; 2]
+    );
+    let failure = DispatchEvent::TransitionFailed(TransitionCode::ClaimAuditFailed);
+    let events = harness.events.lock().expect("events lock");
+    assert_eq!(events.iter().filter(|event| **event == failure).count(), 2);
+}
+
 #[tokio::test]
 async fn a_maintenance_error_after_an_earlier_row_records_refused_for_earlier_audits() {
     // 1. Earlier lapsed-lease recovery audit gets Refused when a later row in
@@ -4338,6 +4449,8 @@ async fn a_maintenance_error_after_an_earlier_row_records_refused_for_earlier_au
     ));
     assert_eq!(state_row(&quarantine, &q_first).await.state, "pending");
     assert_eq!(state_row(&quarantine, &q_second).await.state, "pending");
+    assert!(quarantine_events(&quarantine).is_empty());
+    assert_eq!(expiry_events(&quarantine), 0);
     assert_eq!(
         audit_trail(&quarantine, &q_first).await,
         vec![

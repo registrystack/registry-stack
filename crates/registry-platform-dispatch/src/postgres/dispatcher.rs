@@ -537,7 +537,6 @@ impl<S: DispatchStore> Dispatcher<S> {
             return Err(DispatchError::Unavailable);
         }
         self.record_committed(&committed, context).await?;
-        self.report(&committed);
         Ok(client)
     }
 
@@ -574,7 +573,6 @@ impl<S: DispatchStore> Dispatcher<S> {
                 return Err(DispatchError::Unavailable);
             }
             self.record_committed(&committed, context).await?;
-            self.report(&committed);
             return Ok(ControlFlow::Break(Claim::Idle));
         };
         let selected = Selected::read(&row, JobState::Pending)?;
@@ -596,7 +594,6 @@ impl<S: DispatchStore> Dispatcher<S> {
                     return Err(DispatchError::Unavailable);
                 }
                 self.record_committed(&committed, context).await?;
-                self.report(&committed);
                 return Ok(ControlFlow::Continue(client));
             }
             Some(Taken::Expired(audit)) => {
@@ -608,7 +605,6 @@ impl<S: DispatchStore> Dispatcher<S> {
                     return Err(DispatchError::Unavailable);
                 }
                 self.record_committed(&committed, context).await?;
-                self.report(&committed);
                 return Ok(ControlFlow::Break(Claim::Expired));
             }
             Some(Taken::Due { decoded, attempt }) => (decoded, attempt),
@@ -696,7 +692,6 @@ impl<S: DispatchStore> Dispatcher<S> {
             return Err(DispatchError::Unavailable);
         }
         self.record_committed(&committed, context).await?;
-        self.report(&committed);
         Ok(ControlFlow::Break(Claim::Leased(job)))
     }
 
@@ -1787,25 +1782,30 @@ impl<S: DispatchStore> Dispatcher<S> {
         Ok(audit)
     }
 
-    /// Record direct audit entries after a claim transaction committed.
+    /// A refused response cannot undo a commit. Attempt each response once
+    /// and report all committed events before failing the claim.
     async fn record_committed(
         &self,
         committed: &Committed<S::Record>,
         context: &S::Context,
     ) -> Result<(), DispatchError> {
+        let store = &self.inner.store;
+        let mut result = Ok(());
+        let report_failure = |_: &DispatchError| self.refused(TransitionCode::ClaimAuditFailed);
         for audit in &committed.transitions {
-            self.inner
-                .store
+            let response = store
                 .record_transition_audit(audit, TransitionOutcome::Committed, context)
-                .await?;
+                .await;
+            result = result.and(response.inspect_err(report_failure));
         }
         for audit in &committed.quarantines {
-            self.inner
-                .store
+            let response = store
                 .record_quarantine_audit(audit, TransitionOutcome::Committed, context)
-                .await?;
+                .await;
+            result = result.and(response.inspect_err(report_failure));
         }
-        Ok(())
+        self.report(committed);
+        result
     }
 
     /// Record refusal for every direct audit intent opened in a transaction
