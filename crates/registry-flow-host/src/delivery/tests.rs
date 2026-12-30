@@ -77,11 +77,21 @@ fn an_address_is_one_mailbox_or_one_number_of_the_right_channel() {
     for channel in [Transport::Sms, Transport::SmsReports] {
         assert!(carries(channel, &phone) && !carries(channel, &email));
     }
+    let written = registry_flow_core::recovery::is_an_address;
+    assert!(written("person@example.test") && written("+15555550100"));
     for other in [
         "",
         " ",
         "licensing-office",
         "0555 550 100",
+        "+0555550100",
+        "+1",
+        "+1555555010012345",
+        "person@example",
+        "person@.test",
+        "person@example.test.",
+        "<person@example.test>",
+        "one@two@example.test",
         "one@example.test,two@example.test",
         "\"person\"@example.test",
         "\\person@example.test",
@@ -89,7 +99,48 @@ fn an_address_is_one_mailbox_or_one_number_of_the_right_channel() {
         "person@example.test\r\nBcc: other@example.test",
     ] {
         assert!(address(other).is_none(), "{other:?}");
+        assert!(!written(other), "the check lets {other:?} through");
     }
+    let long = format!("{}@example.test", "a".repeat(242));
+    assert!(address(&long).is_none() && !written(&long));
+    assert!(address(&long[1..]).is_some() && written(&long[1..]));
+}
+
+#[test]
+fn a_message_without_a_recipient_says_why_and_never_repeats_the_address() {
+    use directory::recipient;
+    for nothing in [None, Some(""), Some("  ")] {
+        assert_eq!(recipient(nothing, Transport::Smtp), Err("no-address"));
+    }
+    for (given, channel) in [
+        ("person@example,test", Transport::Smtp),
+        ("+15555550100", Transport::Email),
+        ("person@example.test", Transport::Sms),
+    ] {
+        assert_eq!(recipient(Some(given), channel), Err("invalid-address"));
+    }
+    assert!(recipient(Some("person@example.test"), Transport::Smtp).is_ok());
+}
+
+/// The check knows no transport, so the host refuses the wrong kind.
+#[test]
+fn the_host_refuses_a_written_address_that_its_transport_cannot_reach() {
+    let config = |transport: &str| -> Config {
+        serde_json::from_value(json!({"type":"message","transport":transport})).unwrap()
+    };
+    let constant = json!({"type":"string","maximumLength":254,"constant":true});
+    for (to, fits, not) in [
+        ("office@example.test", "smtp", "sms"),
+        ("+15555550100", "sms-reports", "email"),
+    ] {
+        let to = format!(r#"value="{to}""#);
+        let (step, op) = tell(&to, constant.clone(), json!({}));
+        assert!(!config(fits).misses_the_address(&op, &step), "{to}");
+        assert!(config(not).misses_the_address(&op, &step), "{to}");
+    }
+    // The operator's list gives the address of an office.
+    let (step, op) = tell(r#"value="licensing-office""#, constant, json!({}));
+    assert!(!config("smtp").misses_the_address(&op, &step));
 }
 
 #[test]
@@ -155,9 +206,14 @@ fn event_directory_rejects_another_source_or_application() {
     assert!(select("ABC", &json!({"source":"other","objectType":"case"})).is_err());
 }
 
+fn addressed(to: &str, field: Value, origins: Value) -> bool {
+    let (step, op) = tell(to, field, origins);
+    install::fixed_recipient(&step, &op)
+}
+
 /// The step of a message whose address the author mapped as given. A script of
 /// the same flow always returns one address.
-fn addressed(to: &str, field: Value, origins: Value) -> bool {
+fn tell(to: &str, field: Value, origins: Value) -> (registry_flow_core::Step, Operation) {
     let person = json!({"type":"string","maximumLength":254,"basis":"confirmed"});
     let form = json!({"apiVersion":"id.registrystack.org/formats/flow/provider/v1alpha2",
         "kind":"FlowProvider","provider":"service.notice","version":"1",
@@ -211,7 +267,7 @@ scripts:
         Err(problems) => panic!("{to}: {problems:?}"),
     };
     let step = &plan.processes["service"].steps["tell"];
-    install::fixed_recipient(step, plan.operation(step).unwrap())
+    (step.clone(), plan.operation(step).unwrap().clone())
 }
 
 #[test]

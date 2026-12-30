@@ -28,7 +28,10 @@
 - The host writes one log line when it holds a step for an operator, with the
   run, the step and the reason. It has no address and no value.
 - Without an address, or with one that is none, a message ends with the status
-  `no-recipient` and nothing is sent. Draw a path for it.
+  `no-recipient` and nothing is sent. Draw a path for it. Its result `reason` is
+  `no-address` or `invalid-address`.
+- `flow check` refuses an address in the step that is no address, and the host
+  refuses one that its transport cannot reach.
 - Every flow can make a document and send a message, whether a person, another
   system, an event or a date started it. The template takes up to 128 values:
   fixed, perhaps missing, lists, and texts that a person wrote.

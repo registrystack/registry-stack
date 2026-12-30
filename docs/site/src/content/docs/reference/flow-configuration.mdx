@@ -238,7 +238,7 @@ Follow the applicant's document and version through the grant and notice.
 | `render-document` | Document type, version, locale, confirmed `issuedAt` and template fields | `rendered` supplies a content reference, digest, length and media type. |
 | `store-document` | Policy, custodian, application and content reference | Only `ready` supplies a document and version for a grant. |
 | `grant-document-access` | Policy, recipient selector, `granteeKind="human"`, expiry in whole hours, application, document and version | `active` supplies the grant and expiry. |
-| `send-message` | Sender, template, version, locale, evidence level, the address `to` and template fields | `accepted` confirms submission. `no-recipient` means that there was no usable address and nothing was sent. For proof of delivery, use reporting SMS and wait for `delivered`. |
+| `send-message` | Sender, template, version, locale, evidence level, the address `to` and template fields | `accepted` confirms submission. `no-recipient` means that there was no usable address and nothing was sent. Its `reason` is `no-address` or `invalid-address`. For proof of delivery, use reporting SMS and wait for `delivered`. |
 
 Set `expiryHours` from 1 to 8760 for a grant, within the custody policy.
 A document notice requires reporting SMS and `evidence="delivered"`.

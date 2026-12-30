@@ -103,6 +103,13 @@ fn an_email_without_recovery_is_installed_with_one_hour_of_patience() {
         .collect();
     assert_eq!(codes, ["accepted", "no-recipient"]);
     assert_eq!(op.outputs["message"].on.len(), 1);
+    let reason = &op.outputs["reason"];
+    assert!(reason
+        .codes
+        .iter()
+        .map(|c| c.as_str())
+        .eq(["no-address", "invalid-address"]));
+    assert!(reason.on.iter().map(|c| c.as_str()).eq(["no-recipient"]));
     for transport in ["smtp", "email"] {
         assert!(install("notifications.email", &email(), transport).is_ok());
     }
@@ -355,6 +362,17 @@ fn a_letter_and_a_message_take_any_value() {
         let problems = project("notifications.email", &fixed, &form, &call, DONE);
         assert!(problems.is_empty(), "{to}: {problems:?}");
     }
+    // A typing mistake would end every run without a message.
+    for to in ["office@example", "office@example,test", "+0555550100"] {
+        let mut fixed = email();
+        fixed["inputs"]["to"] = json!({"type":"string","maximumLength":254,"constant":true});
+        fixed["origins"].as_object_mut().unwrap().remove("to");
+        let call = EMAIL_CALL.replace(r#"from="start.to""#, &format!(r#"value="{to}""#));
+        let form = json!({"notice":text()});
+        let said = project("notifications.email", &fixed, &form, &call, DONE).join("\n");
+        assert!(said.contains("Make the letter"), "{to}: {said}");
+        assert!(said.contains("Write one address"), "{to}: {said}");
+    }
     // A message without any value for its template.
     let mut bare = email();
     for part in ["inputs", "origins"] {
@@ -381,7 +399,10 @@ fn one_departure_from_a_letter_or_an_email_is_refused_by_the_check_and_the_host(
     let mut whole_email = email();
     let mut sent = reference.clone();
     sent["on"] = json!(["accepted"]);
-    whole_email["outputs"] = json!({"status":code(&["accepted","no-recipient"]),"message":sent});
+    let mut reason = code(&["no-address", "invalid-address"]);
+    reason["on"] = json!(["no-recipient"]);
+    whole_email["outputs"] =
+        json!({"status":code(&["accepted","no-recipient"]),"message":sent,"reason":reason});
     whole_email["recovery"] = one_attempt();
     let both: [Change; 3] = [
         |op| {
@@ -404,7 +425,10 @@ fn one_departure_from_a_letter_or_an_email_is_refused_by_the_check_and_the_host(
         |op| op["settings"]["template"] = json!("other"),
         |op| op["settings"]["version"] = json!("01"),
     ];
-    let emails: [Change; 7] = [
+    let emails: [Change; 8] = [
+        |op| {
+            op["outputs"].as_object_mut().unwrap().remove("reason");
+        },
         |op| {
             op["inputs"].as_object_mut().unwrap().remove("to");
             op["origins"].as_object_mut().unwrap().remove("to");
