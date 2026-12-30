@@ -154,6 +154,7 @@ fn runtime_check_reads_only_the_requested_file_and_locates_refusals() {
     let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(report["status"], "complete");
     assert_eq!(report["kind"], "FlowReport");
+    assert!(report.get("packageCompared").is_none());
     let diagnostics = report["diagnostics"].as_array().unwrap();
     assert!(diagnostics
         .iter()

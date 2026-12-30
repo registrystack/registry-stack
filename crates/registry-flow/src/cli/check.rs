@@ -36,6 +36,9 @@ pub struct Findings {
     pub unavailable: bool,
     /// What the check left out. The text report ends with it.
     pub note: Option<&'static str>,
+    /// Whether the check compared the package with the installation, for the
+    /// JSON report. A command without an installation leaves it out.
+    pub package_compared: Option<bool>,
 }
 
 impl Check {
@@ -58,17 +61,19 @@ impl Check {
             Err(error) => {
                 let diagnostic =
                     Diagnostic::error(error.code(), "", error.message(), error.suggested_action());
-                return self.output(id, Diagnostics::new(vec![diagnostic]), None, 2);
+                let refused = Findings {
+                    report: Diagnostics::new(vec![diagnostic]),
+                    unavailable: false,
+                    note: None,
+                    package_compared: None,
+                };
+                return self.output(id, &refused, 2);
             }
         };
-        let Findings {
-            mut report,
-            unavailable,
-            note,
-        } = read(posture, self.environment);
+        let mut findings = read(posture, self.environment);
         // Serde decodes a map key as a scalar. In a closed LocalId mapping
         // an invalid name is an unknown key, preserving the reader's span.
-        for diagnostic in report.diagnostics_mut() {
+        for diagnostic in findings.report.diagnostics_mut() {
             if diagnostic.code == "config.invalid-value"
                 && diagnostic
                     .path
@@ -78,34 +83,32 @@ impl Check {
                 diagnostic.code = "config.unknown-key".into();
             }
         }
-        let exit = if unavailable {
+        let report = &findings.report;
+        let exit = if findings.unavailable {
             3
         } else {
             u8::from(report.has_errors() || (self.deny_warnings && report.warning_count() > 0))
         };
-        self.output(id, report, note, exit)
+        self.output(id, &findings, exit)
     }
 
-    fn output(
-        &self,
-        id: Identity,
-        diagnostics: Diagnostics,
-        note: Option<&str>,
-        exit: u8,
-    ) -> ExitCode {
+    fn output(&self, id: Identity, findings: &Findings, exit: u8) -> ExitCode {
         let mut out = io::stdout().lock();
         let result = match self.format {
-            Format::Text => write!(out, "{}", diagnostics.render_human())
-                .and_then(|()| note.map_or(Ok(()), |note| writeln!(out, "{note}"))),
+            Format::Text => write!(out, "{}", findings.report.render_human())
+                .and_then(|()| findings.note.map_or(Ok(()), |note| writeln!(out, "{note}"))),
             Format::Json => {
-                let body = json!({
+                let mut body = json!({
                     "ok": exit == 0,
                     "command": "check",
                     "status": Status::from_exit(exit).as_str(),
                     "apiVersion": id.api_version,
                     "kind": id.kind,
-                    "diagnostics": diagnostics.to_json_value(),
+                    "diagnostics": findings.report.to_json_value(),
                 });
+                if let Some(compared) = findings.package_compared {
+                    body["packageCompared"] = json!(compared);
+                }
                 let report = Report::new(&body, id.version).expect("Flow check report");
                 serde_json::to_writer(&mut out, &report)
                     .map_err(io::Error::other)
