@@ -28,7 +28,7 @@ mod assertion;
 mod dependencies;
 mod operations;
 mod source;
-pub(crate) use dependencies::require_dependencies;
+pub(crate) use dependencies::unsent;
 use source::{Identity, Source};
 
 #[cfg(test)]
