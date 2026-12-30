@@ -136,7 +136,8 @@
   profile whatever the size of its service. Before, a service with more than
   512 links was refused. An answer that is too wide is cut, with the status
   `partial` and a reason. A selection can hold at most 8,192 files, and each
-  project at most 1,024 documents.
+  project at most 1,024 documents. A deeply nested Flow process no longer
+  stops the language server.
 - `rstack dev` runs a service that also names Flow projects. It starts the
   other products and leaves Flow out. `rstack dev start` runs `flow check` on
   each Flow project, and the start report and `rstack dev status` show the
