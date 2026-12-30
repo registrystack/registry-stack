@@ -2622,6 +2622,7 @@ class RegistryReleaseTest(TestCase):
                     with self.subTest(required=required, first=first, second=second):
                         result = subprocess.run(
                             ["bash", "-c", gate["run"]],
+                            check=False,
                             capture_output=True,
                             text=True,
                             env=dict(
