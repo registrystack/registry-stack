@@ -256,15 +256,17 @@ gives a person access only when the request names both. Name the issuer as `reci
 | A reader of `publication.readers` in the installation | Beside `recipient` and `contact` |
 | The service that starts the certificate procedure | In the start input, beside `recipient` |
 
-For people of your own issuer, name that issuer. The value is an absolute URL. `plan` and startup refuse
+For people of your own issuer, name that issuer. Do not enter your own issuer for everybody: take the subject
+and the issuer of each person from the same sign-in. The value is an absolute URL. `plan` and startup refuse
 any other value in a list or in the installation. The service that starts the certificate procedure answers
 for the recipient and for the issuer: Flow passes both on as they are.
 
 When the value is missing, Flow sends no issuer and does not guess one. The store then gives no access, and
 the run shows [`recipient-sign-in-issuer-missing`](../../operate/flow/). A list or an installation without the
-value stays valid for a store without `authentication.callContext`.
+value stays valid for a store without `authentication.callContext`. `plan` therefore only notes the places
+without it, under `recipientsWithoutSignInIssuer`.
 
-{/* Evidence: crates/registry-flow-host/src/delivery/tests.rs a_row_says_where_the_recipient_signs_in, crates/registry-flow-host/src/installation.rs ReaderBinding, crates/registry-flow/src/admission.rs DocumentStart, crates/registry-flow-delivery/tests/support/signed_in.rs two_people_with_one_subject_open_only_their_own_letter */}
+{/* Evidence: crates/registry-flow-host/src/delivery/tests.rs a_row_says_where_the_recipient_signs_in a_plan_names_the_rows_that_do_not_say_where_a_person_signs_in, crates/registry-flow-host/src/installation.rs ReaderBinding, crates/registry-flow/src/admission.rs DocumentStart, crates/registry-flow-delivery/tests/support/signed_in.rs two_people_with_one_subject_open_only_their_own_letter */}
 
 {/* Evidence: products/flow/examples/issuance/processes/service.bpmn expiryHours and products/flow/examples/issuance/examples/delivered.json mediaType and products/flow/activities.md payloadRetentionDays and crates/registry-flow-host/src/delivery/install.rs grant_hours_use_the_document_store_year_and_canonical_decimal document_notice_expiry_must_fit_the_longest_notifications_payload_retention and crates/registry-flow-delivery/src/notices.rs Transport::SmsReports */}
 

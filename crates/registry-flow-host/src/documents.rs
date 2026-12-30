@@ -224,7 +224,7 @@ impl DocumentOwner {
         let command = self.command(r, &admission, &bound, contact)?;
         let request = match &command {
             Command::Review(body) => self.office.digest(body)?.as_str().to_owned(),
-            _ => command.digest(&self.delivery, r)?,
+            _ => command.digest(&self.delivery, r).await?,
         };
         let trace = Trace::new(r, bound, request)?;
         if let Some(saved) = r.protected.get("prepared") {
@@ -265,7 +265,8 @@ fn failure(error: Failure) -> Error {
         Failure::Expired
         | Failure::InvalidEvidence
         | Failure::Binding
-        | Failure::SignInIssuerMissing => Error::Invalid,
+        | Failure::SignInIssuerMissing
+        | Failure::SignInIssuerChanged => Error::Invalid,
     }
 }
 

@@ -126,6 +126,85 @@ pub(super) fn select(
         .ok_or(Error::Denied)
 }
 
+/// A row that one step reads. `person` tells rows apart and is never shown.
+pub(crate) struct Listed {
+    row: usize,
+    person: String,
+    named: bool,
+}
+
+pub(super) fn listed(entries: Value, process: &str, selector: &str) -> Result<Vec<Listed>> {
+    Ok(rows(entries)?
+        .into_iter()
+        .enumerate()
+        .filter(|(_, e)| e.process.as_str() == process && e.selector.as_str() == selector)
+        .map(|(i, e)| Listed {
+            row: i + 1,
+            person: json!([
+                e.issuer,
+                e.subject,
+                e.source,
+                e.object_type,
+                e.application,
+                e.selector,
+                e.recipient
+            ])
+            .to_string(),
+            named: e.recipient_sign_in_issuer.is_some(),
+        })
+        .collect())
+}
+
+/// The rows that do not say where a person signs in, by their place in the
+/// file. `steps` are all the lists of one process, because the grant and the
+/// notice about it can read different ones.
+pub(crate) fn unnamed(process: &str, steps: &[(&str, Vec<Listed>)]) -> Vec<Value> {
+    let named: BTreeSet<_> = steps
+        .iter()
+        .flat_map(|(_, rows)| rows)
+        .filter(|row| row.named)
+        .map(|row| row.person.as_str())
+        .collect();
+    let mut found = Vec::new();
+    for (step, rows) in steps {
+        let open = || rows.iter().filter(|row| !row.named);
+        if open().next().is_none() {
+            continue;
+        }
+        let places: Vec<_> = open().map(|row| row.row).collect();
+        let mut item = json!({"process":process,"step":step,"rows":places});
+        let elsewhere: Vec<_> = open()
+            .filter(|row| named.contains(row.person.as_str()))
+            .map(|row| row.row)
+            .collect();
+        if !elsewhere.is_empty() {
+            item["namedInAnotherList"] = json!(elsewhere);
+        }
+        found.push(item);
+    }
+    found
+}
+
+impl Config {
+    /// The people whom this step gives access, or tells about it.
+    pub(crate) fn readers(
+        &self,
+        resolver: &SecretResolver,
+        process: &str,
+        selector: &str,
+    ) -> Result<Option<Vec<Listed>>> {
+        match self {
+            Self::Grant { directory, .. }
+            | Self::Message {
+                directory,
+                access: Some(_),
+                ..
+            } => listed(directory.read(resolver)?, process, selector).map(Some),
+            _ => Ok(None),
+        }
+    }
+}
+
 impl Directory {
     fn read(&self, resolver: &SecretResolver) -> Result<Value> {
         let raw = resolver

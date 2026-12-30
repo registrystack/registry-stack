@@ -161,13 +161,15 @@ impl Template {
         )
     }
 
+    /// `reader` is the Document Store credential that the grant was issued with.
     pub fn ready<'a>(
         &self,
         effect: Effect<'_>,
         approval: &Approval,
         grant: &'a Grant,
+        reader: &BearerToken,
     ) -> Result<Notice<'a>, Failure> {
-        if self.kind != ResultKind::Ready || !grant.matches(approval) {
+        if self.kind != ResultKind::Ready || !grant.matches(approval, reader) {
             return Err(Failure::Binding);
         }
         self.prepare(

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 use super::*;
+use registry_documents_client::GranteeRef;
 use registry_flow_delivery::{
     documents::Status,
     notices::{Notice, Progress},
@@ -129,7 +130,24 @@ impl Source {
     }
 }
 
+/// Whether the grant is for the person in the notice's own list. `false` means
+/// that this list does not say where the person signs in, and the grant does.
+fn same_reader(grant: &GranteeRef, listed: &GranteeRef, token: &BearerToken) -> Result<bool> {
+    if grant.answers(listed, token.unverified_issuer().as_deref()) {
+        return Ok(true);
+    }
+    require(
+        listed.sign_in_issuer.is_none()
+            && grant.sign_in_issuer.is_some()
+            && grant.subject == listed.subject
+            && grant.kind == listed.kind,
+    )?;
+    Ok(false)
+}
+
 impl GrantCheck {
+    /// The verified grant, or `None` when the notice's list has to say first
+    /// where the person signs in.
     fn grant(
         &self,
         r: &Invocation,
@@ -137,22 +155,19 @@ impl GrantCheck {
         target: &directory::Entry,
         selector: &str,
         reader: &BearerToken,
-    ) -> Result<Grant> {
+    ) -> Result<Option<Grant>> {
         let ready = self.document.ready(r, scope)?;
         let issued: Issued = self.grant.receipt(r, scope)?;
         let grant = issued.grant;
         require(
             issued.selector == selector
                 && issued.application == text(&r.call["values"], "application")?
-                && grant
-                    .recipient()
-                    .answers(&target.reader()?, reader.unverified_issuer().as_deref())
                 && grant.valid_binding()
                 && grant.covers(&ready)
                 && self.grant.entry(r)?["output"]
                     == json!({"status":"active","grant":grant.id(),"expiry":grant.expires_at().map_err(failure)?}),
         )?;
-        Ok(grant)
+        Ok(same_reader(grant.recipient(), &target.reader()?, reader)?.then_some(grant))
     }
 }
 
@@ -447,6 +462,9 @@ impl Delivery {
                     Err(Failure::SignInIssuerMissing) => {
                         return Ok(Observation::RecipientSignInMissing)
                     }
+                    Err(Failure::SignInIssuerChanged) => {
+                        return Ok(Observation::RecipientSignInChanged)
+                    }
                     Err(error) => return Err(failure(error)),
                 };
                 let output = json!({"status":"active","grant":grant.id(),"expiry":grant.expires_at().map_err(failure)?});
@@ -474,12 +492,23 @@ impl Delivery {
                     None
                 };
                 let check = access.as_ref().zip(reader.as_ref());
-                let grant = check
-                    .map(|(a, token)| {
+                let grant = match check {
+                    Some((a, token)) => {
                         let selector = &self.settings["selector"];
-                        a.grant(r, &trace.scope, &target, selector, token)
-                    })
-                    .transpose()?;
+                        let Some(grant) = a.grant(r, &trace.scope, &target, selector, token)?
+                        else {
+                            // Before the first send nothing has left. Later the
+                            // message may be out, and only its owner knows.
+                            return Ok(if first {
+                                Observation::RecipientSignInMissing
+                            } else {
+                                Observation::Unknown
+                            });
+                        };
+                        Some(grant)
+                    }
+                    None => None,
+                };
                 let check = check.map(|(a, token)| (&a.store, token));
                 let address = target.address.ok_or(Error::Denied)?;
                 let notice = template

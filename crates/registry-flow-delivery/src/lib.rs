@@ -94,6 +94,11 @@ pub enum Failure {
     /// not say. The store refused the request before it recorded anything.
     #[error("the installation does not name the sign-in issuer of the recipient")]
     SignInIssuerMissing,
+    /// An earlier request left without the sign-in issuer that the
+    /// installation names now, and its answer is still open. The store
+    /// compares the two, so this one is not sent.
+    #[error("the sign-in issuer was named while an earlier request is open")]
+    SignInIssuerChanged,
 }
 
 // Serde can quote a protected value. Keep the distinction between an

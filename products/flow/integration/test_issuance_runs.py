@@ -141,6 +141,19 @@ class IssuanceTests(unittest.TestCase):
                 self.assertNotEqual(actual.pop(changed), wanted.pop(changed))
                 self.assertEqual(actual, wanted)
 
+    def test_a_notice_list_can_lack_the_issuer_that_the_grant_names(self):
+        import issuance_runs as runs
+        hook = dict(source="urn:test:licensing", objectType="licence")
+        home = "https://home.example.test"
+        env = {}
+        runs.directories(env, hook, home, "notice-issuer-missing")
+        rows = {key: json.loads(env["ENTRY_" + key])[0] for key in ("REPRESENTATIVE", "APPLICANT", "SMS")}
+        self.assertEqual(rows["REPRESENTATIVE"]["recipientSignInIssuer"], home)
+        self.assertEqual(rows["APPLICANT"].pop("recipientSignInIssuer"), runs.OUTSIDE)
+        self.assertNotEqual(runs.OUTSIDE, home)
+        self.assertEqual(rows["SMS"].pop("address").keys(), {"phone"})
+        self.assertEqual(rows["SMS"], rows["APPLICANT"])
+
     def test_native_mapping_requires_timestamp_only_after_commit(self):
         import issuance_owners as definitions
         import licensing

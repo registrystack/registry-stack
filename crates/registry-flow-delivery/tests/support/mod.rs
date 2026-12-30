@@ -349,11 +349,11 @@ impl Deployment {
     }
 
     pub fn documents_client(&self) -> DocumentsClient {
-        DocumentsClient::new(DocumentsClientConfig::new(
-            self.port.origin().parse().unwrap(),
-            PEER,
-        ))
-        .unwrap()
+        Self::client(&self.port.origin())
+    }
+
+    fn client(origin: &str) -> DocumentsClient {
+        DocumentsClient::new(DocumentsClientConfig::new(origin.parse().unwrap(), PEER)).unwrap()
     }
 
     fn policy() -> PolicyBinding {
@@ -381,8 +381,17 @@ impl Deployment {
     /// The store of a step that keeps a document, or that gives access for
     /// this many hours.
     pub fn independent_store(&self, hours: Option<u32>) -> Store {
+        Self::custody(self.documents_client(), hours)
+    }
+
+    /// The same store behind an address where nothing answers.
+    pub fn unreachable_store(hours: Option<u32>) -> Store {
+        Self::custody(Self::client("http://127.0.0.1:9"), hours)
+    }
+
+    fn custody(client: DocumentsClient, hours: Option<u32>) -> Store {
         Store::independent(
-            self.documents_client(),
+            client,
             "documents.municipal",
             "city-office",
             Self::policy(),
@@ -521,6 +530,16 @@ async fn database(name: &str) -> (tokio_postgres::Client, String, url::Url) {
 pub async fn flow_database() -> (tokio_postgres::Client, String) {
     let (db, schema, _) = database("flow").await;
     db.batch_execute(registry_flow_delivery::handoff::MIGRATION)
+        .await
+        .unwrap();
+    // The part of Flow's own ledger that the journal reads.
+    db.batch_execute(
+        "CREATE TABLE flow_effects (operation_key TEXT UNIQUE NOT NULL, request JSONB NOT NULL,
+            occurrence_id text, recovery_until timestamptz)",
+    )
+    .await
+    .unwrap();
+    db.batch_execute(registry_flow_delivery::handoff::RETENTION)
         .await
         .unwrap();
     db.batch_execute(registry_flow_delivery::handoff::UPLOAD)

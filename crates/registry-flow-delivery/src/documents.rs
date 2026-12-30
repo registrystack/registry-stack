@@ -487,16 +487,13 @@ impl Grant {
     pub fn version(&self) -> &str {
         self.ready.version()
     }
-    pub(crate) fn matches(&self, approval: &Approval) -> bool {
+    /// `token` is the one that asked the store for this grant.
+    pub(crate) fn matches(&self, approval: &Approval, token: &BearerToken) -> bool {
         self.ready.subject == approval.identity
             && approval.application.target.selected().is_ok_and(|address| {
-                let (asked, given) = (address.reader(), &self.receipt.grantee);
-                // The store leaves out an issuer that is the token's own.
-                // Issuance has compared that one with the request.
-                given.subject == asked.subject
-                    && given.kind == asked.kind
-                    && (given.sign_in_issuer.is_none()
-                        || given.sign_in_issuer == asked.sign_in_issuer)
+                self.receipt
+                    .grantee
+                    .answers(&address.reader(), token.unverified_issuer().as_deref())
             })
             && self.receipt.document_id == self.document()
             && self.receipt.version_id == self.version()

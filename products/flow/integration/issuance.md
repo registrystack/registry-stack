@@ -24,7 +24,7 @@ python3 -m unittest -v test_issuance_runs test_delivery_runs test_verifier
 "$FLOW_BIN_DIR/flow" test ../examples/issuance --format json
 python3 issuance_runs.py --bin-dir "$FLOW_BIN_DIR"
 python3 issuance_runs.py --bin-dir "$FLOW_BIN_DIR" --loss
-for outcome in failed no-contact wrong-source wrong-recipient missing-time wrong-policy
+for outcome in failed no-contact wrong-source wrong-recipient missing-time wrong-policy notice-issuer-missing
 do
   python3 issuance_runs.py --bin-dir "$FLOW_BIN_DIR" --scenario "$outcome" || exit 1
 done
@@ -35,6 +35,8 @@ The first two commands are authoring checks. The remaining commands install, pla
 The ordinary path uses direct signed webhook delivery. The loss path captures the real signed event, loses its first acknowledgement, checks tampering is refused and verifies repeated deliveries share an admission. It drops the first successful grant response, stops Flow, checks the representative's grant with Documents, then restarts against the same database. The test replays the original signed delivery, checks the grant receipt against the original key and request digest and counts successful mutations. The observer retains no tokens, message bodies or PDFs.
 
 The failed delivery path uses a signed failure report from a disposable gateway. The no-contact case supplies a valid contact only for another mandate. Wrong source and wrong recipient each change one contact authority dimension. All three must stop without a message. The tests also reject changes to the effect, grant role, access check and contact source before activation. Documents discloses a frozen policy digest in the reservation receipt. A mismatch must leave the reservation empty, before any upload, grant or send.
+
+In the notice-issuer-missing case the applicant signs in at an outside provider. The grant's list names that issuer and the notice's list does not. `plan` reports the row. The run gives access to both documents and then waits with `recipient-sign-in-issuer-missing`, without a message. The test writes a corrected list beside the old one, applies it with the earlier installation as prior, and reconciles. Then one message leaves and each document still has one grant. Somebody at home with the same subject gets HTTP 404.
 
 ## Archive an existing signed report
 

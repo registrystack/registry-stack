@@ -173,7 +173,12 @@ async fn permit_alternatives_are_pinned_and_only_the_selected_counter_can_read()
             Err(Failure::Binding)
         ));
         assert!(super::template(ResultKind::Ready)
-            .ready(effect(id, "send", "messaging.counter"), &alternate, &grant)
+            .ready(
+                effect(id, "send", "messaging.counter"),
+                &alternate,
+                &grant,
+                &issuer.store()
+            )
             .is_err());
         let hash = Digest::new(content.digest()).unwrap();
         let client = docs.documents_client();
@@ -207,7 +212,12 @@ async fn permit_alternatives_are_pinned_and_only_the_selected_counter_can_read()
                 ..
             })
         ));
-        let notice = template_ready(effect(id, "send", "messaging.counter"), &approval, &grant);
+        let notice = template_ready(
+            effect(id, "send", "messaging.counter"),
+            &approval,
+            &grant,
+            &issuer.store(),
+        );
         let receipt = sender
             .exchange(
                 &notice,
@@ -280,8 +290,9 @@ fn template_ready<'a>(
     effect: Effect<'_>,
     approval: &registry_flow_delivery::delivery::Approval,
     grant: &'a registry_flow_delivery::documents::Grant,
+    reader: &registry_platform_httputil::client::BearerToken,
 ) -> registry_flow_delivery::notices::Notice<'a> {
     template(ResultKind::Ready)
-        .ready(effect, approval, grant)
+        .ready(effect, approval, grant, reader)
         .unwrap()
 }

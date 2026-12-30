@@ -93,7 +93,8 @@ impl Recipient {
                 | Failure::InvalidEvidence
                 | Failure::UnsafeRepeat
                 | Failure::Expired
-                | Failure::SignInIssuerMissing,
+                | Failure::SignInIssuerMissing
+                | Failure::SignInIssuerChanged,
             ) => Observation::Invalid,
         }
     }

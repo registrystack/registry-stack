@@ -1,6 +1,48 @@
 // SPDX-License-Identifier: Apache-2.0
 use super::*;
+use registry_documents_client::ActorKind;
 use registry_notifications_client::Recipient;
+
+#[test]
+fn a_notice_waits_until_its_own_list_says_where_the_person_signs_in() {
+    let own = "https://issuer.example.test";
+    let provider = "https://provider.example.test";
+    let person = |subject: &str, issuer: Option<&str>| GranteeRef {
+        sign_in_issuer: issuer.map(|issuer| ExternalId::new(issuer).unwrap()),
+        subject: ExternalId::new(subject).unwrap(),
+        kind: ActorKind::Human,
+    };
+    // The claims are {"iss":"https://issuer.example.test"}. Nothing here verifies them.
+    let token =
+        BearerToken::new("e30.eyJpc3MiOiJodHRwczovL2lzc3Vlci5leGFtcGxlLnRlc3QifQ.c2ln").unwrap();
+    let check = |grant: (&str, Option<&str>), listed: (&str, Option<&str>)| {
+        same_reader(
+            &person(grant.0, grant.1),
+            &person(listed.0, listed.1),
+            &token,
+        )
+        .ok()
+    };
+    // Both name the same person. The store leaves out the token's own issuer.
+    for (grant, listed) in [
+        (Some(provider), Some(provider)),
+        (None, Some(own)),
+        (None, None),
+    ] {
+        assert_eq!(check(("mara", grant), ("mara", listed)), Some(true));
+    }
+    // Only the list of the notice lacks the issuer. An operator can add it.
+    assert_eq!(check(("mara", Some(provider)), ("mara", None)), Some(false));
+    // The list names somebody else. No setting that is missing explains that.
+    for (grant, listed) in [
+        (("mara", Some(provider)), ("mara", Some(own))),
+        (("mara", None), ("mara", Some(provider))),
+        (("mara", Some(provider)), ("ada", None)),
+        (("mara", None), ("ada", None)),
+    ] {
+        assert_eq!(check(grant, listed), None, "{grant:?} {listed:?}");
+    }
+}
 
 #[test]
 fn prevention_binds_the_original_keys_and_cannot_replace_either_acceptance() {

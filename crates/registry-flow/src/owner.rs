@@ -113,8 +113,14 @@ pub enum Observation {
     /// The document owner refused a request for access before it recorded
     /// anything, because the installation does not say where the recipient
     /// signs in. Nobody got access. An operator can name the issuer, and the
-    /// same step then goes on under its original key.
+    /// same step then goes on under its original key. A notice about that
+    /// access reports the same before it leaves, when its own list of people
+    /// does not name the issuer that the grant names.
     RecipientSignInMissing,
+    /// A request for access left without the sign-in issuer that the
+    /// installation names now, and its answer is still open. This attempt sent
+    /// nothing. Only the original request can find out what the owner recorded.
+    RecipientSignInChanged,
     /// An authenticated lookup for the exact saved request and key found
     /// no receipt. A delayed original may still be in flight.
     NoReceipt,
@@ -131,6 +137,9 @@ pub enum Observation {
 
 /// Names the setting that the operator has to add, `recipientSignInIssuer`.
 pub(crate) const RECIPIENT_SIGN_IN_MISSING: &str = "recipient-sign-in-issuer-missing";
+
+/// The operator takes the setting out again until the first answer is back.
+pub(crate) const RECIPIENT_SIGN_IN_CHANGED: &str = "recipient-sign-in-issuer-changed";
 
 pub(crate) const INACTIVE_DELIVERY: &str = "delivered-access-inactive";
 
