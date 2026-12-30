@@ -2546,10 +2546,11 @@ class PublicationWorkflowStructureTest(unittest.TestCase):
         self.assertIn("[[ -s contract/unexpected-staged-assets ]]", stage)
         self.assertLess(
             promote.index("contract/draft-release.json >/dev/null"),
-            promote.index("comm -23"),
+            promote.index("contract/final-assets.json"),
         )
-        self.assertIn("contract/observed-assets", promote)
-        self.assertIn("contract/retryable-final-assets", promote)
+        self.assertEqual(2, promote.count("contract/final-assets.json"))
+        self.assertNotIn("contract/staged-assets.json", promote)
+        self.assertNotIn("contract/retryable-final-assets", promote)
         self.assertIn(
             "diff -u contract/expected-assets contract/actual-assets", promote
         )
@@ -2657,6 +2658,18 @@ class PublicationWorkflowStructureTest(unittest.TestCase):
         )
         self.assertIn('cp "${PROVENANCE_BUNDLE}"', steps[upload]["run"])
         self.assertIn(provenance_asset, steps[upload]["run"])
+        before_upload = steps[upload]["run"].split("gh release upload", 1)[0]
+        for required in (
+            "cosign verify-blob release-assets/SHA256SUMS",
+            ".github/workflows/release.yml@refs/heads/main",
+            "--certificate-oidc-issuer https://token.actions.githubusercontent.com",
+            "gh attestation verify release-assets/SHA256SUMS",
+            '--bundle "${provenance_asset}"',
+            '--signer-workflow "${GITHUB_REPOSITORY}/.github/workflows/release.yml"',
+            "--source-ref refs/heads/main",
+            "--deny-self-hosted-runners",
+        ):
+            self.assertIn(required, before_upload)
         self.assertLess(
             steps[upload]["run"].index(provenance_asset),
             steps[upload]["run"].index("gh release upload"),
@@ -2954,7 +2967,7 @@ class PublicationWorkflowStructureTest(unittest.TestCase):
                 f'{{"client": "{client}", "environment": "pypi"}}',
                 candidate,
             )
-        needs = ["verify", "finalize-assets", "check-previous-rstack"]
+        needs = ["verify", "finalize-assets", "check-previous-rstack", "promote-images"]
         self.assertEqual(npm["needs"], needs)
         self.assertEqual(pypi["needs"], needs)
         publish = document["jobs"]["publish"]
@@ -3123,12 +3136,37 @@ class PreviousRstackWorkflowStructureTest(unittest.TestCase):
         self.jobs = self.document["jobs"]
 
     def test_every_later_public_step_needs_the_check(self) -> None:
-        for name in ("publish_client_npm", "publish_client_pypi", "publish"):
+        for name in (
+            "promote-images",
+            "publish_client_npm",
+            "publish_client_pypi",
+            "publish",
+        ):
             self.assertIn(self.JOB, self.jobs[name]["needs"], name)
         # publish starts also when a client job was skipped, so it names every
         # job that must have passed.
         self.assertIn(
             f"needs.{self.JOB}.result == 'success' &&", self.jobs["publish"]["if"]
+        )
+
+    def test_images_wait_for_the_verified_signed_draft(self) -> None:
+        finalize = self.jobs["finalize-assets"]
+        self.assertNotIn("promote-images", finalize["needs"])
+        promote = self.jobs["promote-images"]
+        self.assertIn("finalize-assets", promote["needs"])
+        self.assertNotIn("if", promote)
+        self.assertNotIn("continue-on-error", promote)
+        contract = "release-final-contract-${{ github.run_id }}"
+        self.assertIn(
+            contract, [step.get("with", {}).get("name") for step in finalize["steps"]]
+        )
+        self.assertEqual(
+            [contract],
+            [
+                step["with"]["name"]
+                for step in promote["steps"]
+                if step.get("with", {}).get("path") == "contract"
+            ],
         )
 
     def test_the_check_only_reads_and_nothing_switches_it_off(self) -> None:
@@ -3165,6 +3203,12 @@ class PreviousRstackWorkflowStructureTest(unittest.TestCase):
                 f"{prefix}-release-manifest.json",
                 "release-assets/rstack-${{ needs.verify.outputs.tag }}-install.sh",
                 "release-assets/rstack-${{ needs.verify.outputs.tag }}-linux-amd64",
+                "release-assets/registry-manifest-v0.63.0-linux-amd64",
+                "release-assets/booking-v0.63.0-linux-amd64",
+                "release-assets/bookingctl-v0.63.0-linux-amd64",
+                "release-assets/notifications-v0.63.0-linux-amd64",
+                "release-assets/notificationsctl-v0.63.0-linux-amd64",
+                "release-assets/registry-document-generation-v0.63.0-linux-amd64",
             ],
             handover["with"]["path"].splitlines(),
         )

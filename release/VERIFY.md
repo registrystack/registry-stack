@@ -2,10 +2,12 @@
 
 Current Beta releases use two linked controls. The candidate workflow attests
 the exact candidate manifest and bundle. The protected-main publication
-workflow verifies those attestations before promotion, then keyless-signs one
+workflow verifies those attestations, then keyless-signs one
 `SHA256SUMS` file covering every public payload, including the release
 manifest, consolidated SPDX SBOM, and security-evidence archive, and publishes
-SLSA build provenance for that checksum file.
+SLSA build provenance for that checksum file. Before promoting any image, it
+checks the signature, provenance and complete draft inventory. Stack releases
+also require the [installer checks](OPERATIONS.md#the-check-of-the-previous-rstack-fails).
 
 This page is the full audit. To install or update `rstack`, the five steps in
 [Check a release](https://docs.registrystack.org/dev/operate/advanced/check-a-release/)

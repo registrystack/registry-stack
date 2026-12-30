@@ -5,7 +5,8 @@
 # Usage: check-previous-rstack.sh TAG DIRECTORY
 #
 # DIRECTORY holds SHA256SUMS of TAG, its Sigstore bundle, the release manifest,
-# the installer and the rstack for Linux amd64. BREAK_REASON is the reason in
+# the installer and the rstack for Linux amd64. For v0.63.0 it also holds the
+# binaries for the populated upgrade below. BREAK_REASON is the reason in
 # publisher_check_break of the release manifest, or empty.
 #
 # The new release must install itself, and nothing excuses a failure there. The
@@ -40,7 +41,7 @@ broken() {
 	cat <<EOF
 ::error title=rstack ${tag} cannot install ${tag}::$1
 Nobody could install this release, so no reason in the release manifest helps.
-This run stops before npm, PyPI and the release page.
+This run stops before public images, npm, PyPI and the release page.
 See "The check of the previous rstack fails" in release/OPERATIONS.md.
 EOF
 	exit 1
@@ -95,6 +96,13 @@ try() {
 names() {
 	printf '%s\n' "rstack-$1-install.sh" "rstack-$1-linux-amd64" \
 		"registry-stack-$1-release-manifest.json"
+	if [[ "${tag}" == v0.63.0 ]]; then
+		if [[ "$1" == "${tag}" ]]; then
+			printf '%s\n' {registry-manifest,booking,bookingctl,notifications,notificationsctl,registry-document-generation}-"$1"-linux-amd64
+		else
+			printf '%s\n' {registry-manifest,scheduling,schedulingctl,messaging,messagingctl,registry-render}-"$1"-linux-amd64
+		fi
+	fi
 }
 
 # is_listed DIRECTORY NAME
@@ -105,8 +113,28 @@ is_listed() {
 	)
 }
 
+# Authenticate the checksum list independently of the code it names.
+verify_list() {
+	"${cosign}" verify-blob "$1/SHA256SUMS" \
+		--bundle "$1/$2" \
+		--trusted-root "${trusted_root}" \
+		--certificate-identity "https://github.com/${repository}/.github/workflows/release.yml@refs/heads/main" \
+		--certificate-oidc-issuer https://token.actions.githubusercontent.com
+}
+
 bundle="registry-stack-${tag}-SHA256SUMS.sigstore.json"
 [[ -s "${directory}/${bundle}" ]] || broken "${bundle} is missing or empty."
+cosign="${work}/cosign"
+try "${cosign}" curl -sSfL \
+	"https://github.com/sigstore/cosign/releases/download/${COSIGN_VERSION}/cosign-linux-amd64" ||
+	outside "GitHub did not deliver cosign ${COSIGN_VERSION}."
+printf '%s  %s\n' "${COSIGN_LINUX_AMD64_SHA256}" "${cosign}" | sha256sum --check --strict || {
+	echo "::error title=Unexpected verifier checksum::cosign ${COSIGN_VERSION} does not have the checksum that the workflow names."
+	exit 1
+}
+chmod 0755 "${cosign}"
+verify_list "${directory}" "${bundle}" ||
+	broken "cosign does not confirm the signature of ${tag}."
 for name in $(names "${tag}"); do
 	is_listed "${directory}" "${name}" || broken "${name} does not match the signed SHA256SUMS."
 done
@@ -137,6 +165,9 @@ previous="$(jq -rs --argjson target "${target}" '
 	| "v" + (map(tostring) | join("."))
 ' "${work}/releases.json")"
 [[ -n "${previous}" ]] || outside "GitHub lists no stable release below ${tag}."
+if [[ "${tag}" == v0.63.0 && "${previous}" != v0.62.* ]]; then
+	unusable "The populated upgrade to ${tag} requires the last stable v0.62 release."
+fi
 
 bundle="registry-stack-${previous}-SHA256SUMS.sigstore.json"
 patterns=()
@@ -146,19 +177,7 @@ done
 try /dev/null gh release download "${previous}" --repo "${repository}" \
 	--dir "${work}/release" --clobber "${patterns[@]}" ||
 	outside "GitHub did not deliver the files of ${previous}."
-cosign="${work}/cosign"
-try "${cosign}" curl -sSfL \
-	"https://github.com/sigstore/cosign/releases/download/${COSIGN_VERSION}/cosign-linux-amd64" ||
-	outside "GitHub did not deliver cosign ${COSIGN_VERSION}."
-
-printf '%s  %s\n' "${COSIGN_LINUX_AMD64_SHA256}" "${cosign}" | sha256sum --check --strict ||
-	unusable "cosign ${COSIGN_VERSION} does not have the checksum that the workflow names."
-chmod 0755 "${cosign}"
-"${cosign}" verify-blob "${work}/release/SHA256SUMS" \
-	--bundle "${work}/release/${bundle}" \
-	--trusted-root "${trusted_root}" \
-	--certificate-identity "https://github.com/${repository}/.github/workflows/release.yml@refs/heads/main" \
-	--certificate-oidc-issuer https://token.actions.githubusercontent.com ||
+verify_list "${work}/release" "${bundle}" ||
 	unusable "cosign does not confirm the signature of ${previous}.
 Either its published files changed, or the trust root in
 crates/registry-rstack/sigstore/ is too old for this signature."
@@ -169,6 +188,11 @@ done
 
 # The files of both releases are the signed ones. So what follows is the opinion
 # of the previous release, and not the result of a damaged file.
+if [[ "${tag}" == v0.63.0 ]]; then
+	# A publisher exception must never excuse a failed migration.
+	bash "${script_dir}/check-renamed-rstack.sh" \
+		"${previous}" "${tag}" "${work}/release" "${directory}"
+fi
 excusable=0
 if bash "${work}/release/rstack-${previous}-install.sh" --asset-dir "${work}/release" \
 	--bin-dir "${work}/bin" --install-root "${work}/lib"; then
@@ -207,7 +231,7 @@ fi
 cat <<EOF
 ::error title=${title}::People with ${previous} cannot update to ${tag}.
 The answer is above. Another try gives the same answer.
-This run stops before npm, PyPI and the release page.
+This run stops before public images, npm, PyPI and the release page.
 See "The check of the previous rstack fails" in release/OPERATIONS.md.
 EOF
 exit 1

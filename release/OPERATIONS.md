@@ -2015,20 +2015,26 @@ Publication:
    candidate attestations.
 2. Creates or reconciles the nonpublic draft GitHub Release with the exact
    candidate payloads.
-3. Promotes each private image manifest to the final tag at the candidate
-   digest. An absent tag is copied, an existing exact digest is accepted, and a
-   mismatch stops publication.
-4. Adds `SHA256SUMS`, one keyless Sigstore bundle for the checksum file, and
-   one SLSA build provenance bundle for the checksum file, published as
+3. Signs `SHA256SUMS` and attests its provenance. Checks the Sigstore bundle
+   and SLSA provenance against the release workflow on protected `main` before
+   adding all three files to the draft. The provenance bundle is named
    `registry-stack-v<version>-SHA256SUMS.intoto.jsonl` and recorded in the
    repository attestation store.
-5. Installs this release with its own installer. Its `rstack` must say that it
-   checked the publisher, and nothing excuses a failure. Then installs the highest
-   stable release below the tag, after `cosign` confirmed its checksum file, and
-   asks its `rstack` for a dry run of the update to this release. A refusal stops
-   the run before npm, PyPI and the release page, unless the release manifest
-   announces it. `rstack` checks signatures from v0.63.0 on. An earlier one
-   compares only checksums.
+4. In the read-only installer job, the pinned `cosign` verifies each checksum
+   list against the trusted root, issuer and protected workflow identity.
+   The job checks each required file against that list before executing
+   anything from that release. It installs this release with its own installer.
+   Its `rstack` must also confirm the publisher. No exception applies to either
+   check. Then it installs the highest stable release below the tag and
+   asks its `rstack` for a dry run of the update to this release. For v0.63.0
+   the [populated upgrade](#the-check-of-the-previous-rstack-fails) must also
+   pass. `rstack` checks signatures from v0.63.0 on. An earlier one compares
+   only checksums.
+5. Downloads the bound draft again and checks every name, size and digest
+   against the final inventory, including both bundles. Checks `SHA256SUMS`
+   and candidate expiry before promoting any image. An absent final tag is
+   copied at the candidate digest, an existing exact digest is accepted, and
+   a mismatch stops publication.
 6. Reconciles the exact version-appropriate client wheels on PyPI and root and
    platform packages on npm. v0.22.0 through v0.26.0 use the historical
    product projects. v0.26.1 and later use only `registry-stack-client` and
@@ -2223,16 +2229,36 @@ immutable state requires a new version.
 
 ### The check of the previous rstack fails
 
-The job `check-previous-rstack` runs after the signing and before npm, PyPI and
-the release page. It asks the new `rstack` first, and then the previous one. When
-it fails, the draft, the images and the signed files stay as they are. The title
-of the error says what happened. No input, variable or label skips this check, and
-nobody publishes the draft by hand.
+The job `check-previous-rstack` runs after signing and before public image
+promotion, npm, PyPI and the release page. It asks the new `rstack` first,
+and then the previous one. A failure leaves the signed draft in place.
+No input, variable or label skips this check. Never publish the draft by hand.
 
-**`rstack vB cannot install vB`.** The new release refuses its own files, so it
-would work for nobody. No reason in the release manifest helps. The cause is above
-the error.
+**Populated rstack upgrade failed.** For v0.63.0 the job also installs the
+latest stable v0.62.x in a disposable Linux amd64 directory with `scheduling`,
+`messaging`, `render` and `manifest`. The first dry run must refuse the retired
+name `messaging` and leave the active generation and selection unchanged.
+The old launcher removes only the three retired components, previews and
+applies the update with `manifest` still installed. The new launcher installs
+`booking`, `notifications` and `document-generation` from the signed files.
+Require a checked publisher, all four components at 0.63.0 and a second
+dry run with zero download and no activation. Stop on any discrepancy.
+`publisher_check_break` cannot excuse this failure.
 
+Only the protected release workflow can supply the required signing identity.
+An unsigned local rehearsal cannot clear this check. Keep the separate
+[state, audit backup and rollback exercise](exercises/product-names.md).
+
+**Unexpected verifier checksum.** Stop and find out why the `cosign` download
+changed. Do not change the checksum to make the job pass.
+
+**`rstack vB cannot install vB`.** The verifier refused the candidate or
+the new release refused its own files. No reason in the release manifest
+helps. The cause is above the error.
+
+- `cosign` cannot confirm the candidate signature. Neither installer ran.
+  Check the handed-over checksum file, bundle, issuer, signing workflow and
+  trust root before retrying. Never run the candidate to diagnose this failure.
 - A file is missing, empty or does not match the list: the run handed over wrong
   files. Fix the workflow on protected `main` if needed, then run
   `registry-release publish` again. It signs again.
@@ -2262,7 +2288,7 @@ Without it, the second one starts a new run, and that run signs again. The files
 of a run are kept for two days. After that, start a new run.
 
 **`The previous release cannot be used`.** The job did not start the previous
-release, because its files or `cosign` are not what they should be.
+release. Confirm that the expected stable predecessor is available.
 
 - `cosign` does not confirm the signature, or a file does not match the list. This
   has two possible causes. Run
@@ -2273,8 +2299,6 @@ release, because its files or `cosign` are not what they should be.
     Renew it on protected `main` as the README in
     `crates/registry-rstack/sigstore/` describes. Then run
     `registry-release publish` again. The new run reads the renewed file.
-- `cosign` does not have the checksum that the workflow names: stop and find out
-  why the download changed. Do not change the checksum to make the job pass.
 
 **`rstack vA refuses vB`** or **`The installer of vA stops`.** People with the
 previous release cannot update to this one. In the second case the previous release
