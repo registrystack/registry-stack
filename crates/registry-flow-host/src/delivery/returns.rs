@@ -220,6 +220,7 @@ pub(crate) fn check_message(config: &Config, op: &Operation) -> Result<()> {
     else {
         return Err(Error::Incompatible);
     };
+    let data = install::named(op, data)?;
     let origin = |name: &str| {
         op.origins
             .get(name)

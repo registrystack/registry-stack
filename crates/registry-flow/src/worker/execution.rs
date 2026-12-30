@@ -476,6 +476,7 @@ pub(crate) async fn mark_rechecks(
         }
         let recoverable = |r: &str| {
             access_hold(r)
+                || !handed && r == "not-sent"
                 || handed
                     && matches!(
                         r,
@@ -994,8 +995,10 @@ impl Flow {
             // There is no owner close operation. A Stop cannot authorize a second send.
             return hold(tx, ticket, &request.step, "unknown").await;
         }
+        // Flow keeps a document in its own table and closes that key itself.
         if mode == Mode::Close
             && operation.recovery.settlement != Some(registry_flow_core::Settlement::ByKey)
+            && operation.activity != registry_flow_core::Activity::RenderDocument
         {
             return block(tx, ticket, "binding-invalid").await;
         }
@@ -1526,12 +1529,15 @@ impl Flow {
                 };
                 terminal = Some(("closed", disposition, evidence, json!({})));
             }
-            Observation::NotDispatched | Observation::ReturnUnavailable
+            Observation::NotDispatched | Observation::ReturnUnavailable | Observation::Refused
                 if acceptance.is_none() && a.mode == Mode::Dispatch =>
             {
-                let unavailable = matches!(observation, Observation::ReturnUnavailable);
+                let refused = matches!(observation, Observation::Refused);
+                let unavailable = refused || matches!(observation, Observation::ReturnUnavailable);
                 if unavailable {
-                    if !human || a.request.protected.get("returnPredecessor").is_none() {
+                    if !refused
+                        && (!human || a.request.protected.get("returnPredecessor").is_none())
+                    {
                         return hold(tx, ticket, key, "invalid-evidence").await;
                     }
                     // This reply accounts only for this attempt. Older sends
@@ -1560,7 +1566,18 @@ impl Flow {
                         json!({}),
                     ));
                 } else if unavailable {
-                    return hold(tx, ticket, key, "return-proof-unavailable").await;
+                    let reason = if refused {
+                        // Like a request that never left, it costs no attempt.
+                        tx.execute(
+                            "UPDATE flow_effects SET attempts=attempts-1 WHERE run_id=$1 AND step=$2",
+                            &[&run, key],
+                        )
+                        .await?;
+                        "not-sent"
+                    } else {
+                        "return-proof-unavailable"
+                    };
+                    return hold(tx, ticket, key, reason).await;
                 } else {
                     tx.execute(
                         "UPDATE flow_effects SET attempts=attempts-1 WHERE run_id=$1 AND step=$2",
@@ -1571,6 +1588,19 @@ impl Flow {
                     // its owner instead of counting this one.
                     phase = if stopping { "unknown" } else { "unsent" };
                 }
+            }
+            Observation::Busy {
+                retry_after_seconds,
+            } if acceptance.is_none() && a.mode == Mode::Dispatch => {
+                // No attempt is spent, but the first handover stays on record.
+                // Stopping asks the owner.
+                tx.execute(
+                    "UPDATE flow_effects SET attempts=attempts-1 WHERE run_id=$1 AND step=$2",
+                    &[&run, key],
+                )
+                .await?;
+                phase = if stopping { "unknown" } else { "unsent" };
+                delay = delay.max(super::asked_wait(retry_after_seconds));
             }
             Observation::ConditionRefused
                 if a.first

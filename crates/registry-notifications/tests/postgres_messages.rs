@@ -2126,6 +2126,60 @@ async fn message_settlement_prevents_only_the_original_senders_key_across_restar
     assert_eq!(status, StatusCode::ACCEPTED);
 }
 
+#[tokio::test]
+async fn a_sender_can_close_its_key_after_the_template_or_the_sender_was_withdrawn() {
+    let h = Harness::start().await;
+    let sender = sender_token();
+    let body = email_submission();
+    let used = body["senderProfile"].as_str().unwrap().to_owned();
+    for (number, sender_withdrawn) in [(1, false), (2, true)] {
+        let sent_before = format!("sent-before-{number}");
+        let never_sent = format!("never-sent-{number}");
+        let accepted = h.submit(&sender, &sent_before, &body).await;
+        assert_eq!(accepted.0, StatusCode::ACCEPTED, "{}", accepted.1);
+
+        let withdrawn = h.package.access_profiles().iter().cloned();
+        let withdrawn = withdrawn.map(|mut profile| {
+            if sender_withdrawn {
+                profile.sender_profiles.retain(|id| *id != used);
+            } else {
+                profile.templates.retain(|id| id != "appointment-reminder");
+            }
+            profile
+        });
+        let app = h
+            .app_with_access_profiles(AccessProfiles::new(withdrawn.collect()).unwrap())
+            .await;
+        let refused = submit_to(app.clone(), &sender, &never_sent, &body).await;
+        assert_eq!(refused.0, StatusCode::FORBIDDEN, "{}", refused.2);
+
+        // Closing reads and renders nothing: the sender, its key and the
+        // original request are enough.
+        let sent = settle_message(app.clone(), &sender, &sent_before, &body).await;
+        assert_eq!(sent.0, StatusCode::OK, "{}", sent.1);
+        assert_eq!(sent.1["outcome"], "accepted");
+        assert_eq!(sent.1["receipt"], accepted.1);
+        let closed = settle_message(app.clone(), &sender, &never_sent, &body).await;
+        assert_eq!(closed.0, StatusCode::OK, "{}", closed.1);
+        assert_eq!(closed.1["outcome"], "prevented");
+        let reader = settle_message(app.clone(), &operator_token(), &sent_before, &body).await;
+        assert_eq!(reader.0, StatusCode::FORBIDDEN, "{}", reader.1);
+
+        let mut changed = body.clone();
+        changed["to"]["email"] = json!("someone-else@example.test");
+        assert_problem(
+            &settle_message(app, &sender, &sent_before, &changed).await,
+            StatusCode::CONFLICT,
+            "receipt.unresolved",
+        );
+        // The key stays closed when the template or the sender returns.
+        let (status, _, late) =
+            submit_to(h.restarted_app().await, &sender, &never_sent, &body).await;
+        assert_problem(&(status, late), StatusCode::GONE, "idempotency.expired");
+    }
+    assert_eq!(h.count("SELECT count(*) FROM messaging_messages").await, 2);
+}
+
 async fn predecessor_submission(h: &Harness, key: &str, body: &Value) -> (Uuid, Value) {
     let sender = sender_token();
     let (status, mut receipt) = h.submit(&sender, key, body).await;
@@ -2316,10 +2370,15 @@ async fn message_settlement_requires_authorized_sender_and_valid_submission_befo
         StatusCode::FORBIDDEN,
         "operation.not-authorized",
     );
-    let mut invalid = body.clone();
-    invalid["template"]["id"] = json!("unknown-template");
-    let refused = settle_message(h.app.clone(), &sender_token(), key, &invalid).await;
-    assert!(refused.0.is_client_error(), "{}", refused.1);
+    // The current template is not consulted, but the closed shape is.
+    let mut unknown = body.clone();
+    unknown["resend"] = json!(true);
+    let mut unaddressed = body.clone();
+    unaddressed.as_object_mut().unwrap().remove("to");
+    for invalid in [unknown, unaddressed] {
+        let refused = settle_message(h.app.clone(), &sender_token(), key, &invalid).await;
+        assert!(refused.0.is_client_error(), "{}", refused.1);
+    }
     assert_eq!(
         h.count("SELECT count(*) FROM messaging_idempotency").await,
         0

@@ -219,18 +219,26 @@ These four activities can be selected independently. Start with the
 the owner settings, templates, policies and allowed recipients with the
 installed choice before approving the plan.
 
-The built-in v2 host supports settlement by key for eligible messages.
-It cannot use that settlement method for rendering, storing a version or
-granting document access. A successful offline simulation does not establish
+In a contract of format v1alpha2, a document and a message need no `recovery`
+and no `outputs`. The product fills in the safe choice: up to 10 tries, 2
+minutes apart, within one hour. After a lost answer Flow asks with the first
+key, and only an answer that there is no receipt permits the same request
+again. `flow summary` prints every value that was filled in. Write `recovery`
+only to choose other numbers. `render-document` never has a `settlement`,
+because Flow keeps the document itself. Storing a document, giving access to one and
+`notify-a-system` are refused in this format for now. So is a document or a message in
+a flow that only a schedule starts: the host acts for a caller or an event.
+
+A successful offline simulation does not establish
 an installed handler. Check the operator's target before using those steps.
 The [reservation upload recovery procedure](../../crates/registry-flow-delivery/README.md#recover-a-reservation)
 applies to the original worker.
 
 ### Render a document
 
-For `render-document` select `documentType`, `template`, `version` and
-`locale`. Document Generation selects a template by document type, so the two names
-must agree. Pin the package digest. Authorize the renderer only for the
+For `render-document` select `documentType`, `version` and `locale`. A
+contract of format v1alpha1 also names `template`, which must equal
+`documentType`. Pin the package digest. Authorize the renderer only for the
 mapped template fields and the confirmed `issuedAt` instant. A render
 cannot turn a proposed date into a confirmed fact.
 
@@ -285,7 +293,8 @@ applies the current policy to every new grant and issuance receipt lookup.
 ### Send a message
 
 For `send-message` choose `sender`, `template`, `version`, `locale`,
-`selector` and `evidence`. Supply the application and approved template
+`selector` and `evidence`. In format v1alpha2 a left-out `evidence` means
+`accepted`. Supply the application and approved template
 fields. A protected directory resolves the address. It binds the
 recipient to the authenticated caller or event scope. A document notice
 also requires the exact document and grant roles, custodian, policy and

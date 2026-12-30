@@ -158,6 +158,14 @@ pub struct Deployment {
     db: Option<(tokio_postgres::Client, String)>,
 }
 
+pub fn sender(origin: &str) -> Sender {
+    Sender::new(
+        "messaging.counter",
+        NotificationsClientConfig::new(origin.parse().unwrap(), PEER),
+    )
+    .unwrap()
+}
+
 impl Deployment {
     pub async fn start(name: &str, issuer: &Issuer, gateway: Option<&Gateway>) -> Self {
         Self::install(name, name, issuer, gateway, None).await
@@ -346,11 +354,7 @@ impl Deployment {
     }
 
     pub fn sender(&self) -> Sender {
-        Sender::new(
-            "messaging.counter",
-            NotificationsClientConfig::new(self.port.origin().parse().unwrap(), PEER),
-        )
-        .unwrap()
+        sender(&self.port.origin())
     }
 
     pub async fn count(&self, table: &str) -> i64 {

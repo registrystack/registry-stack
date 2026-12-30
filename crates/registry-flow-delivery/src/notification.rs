@@ -7,7 +7,7 @@ use std::{collections::BTreeMap, time::Duration};
 use registry_platform_canonical_json::parse_json_strict;
 use registry_platform_httputil::{
     client::{build_client, BearerToken, OutboundOptions, ServiceBaseUrl},
-    read_bounded,
+    read_bounded, retry_after_seconds,
 };
 use registry_platform_yaml::{ExternalId, LocalId};
 use reqwest::{header, StatusCode};
@@ -324,7 +324,13 @@ impl Connection {
             .header(header::AUTHORIZATION, bearer.authorization_header_value())
             .send()
             .await
-            .map_err(|_may_quote_lookup_url| Failure::Unknown)?;
+            .map_err(|may_quote_url| {
+                if mode != Mode::Lookup && may_quote_url.is_connect() {
+                    Failure::NotSent
+                } else {
+                    Failure::Unknown
+                }
+            })?;
         let absent = mode == Mode::Lookup && response.status() == StatusCode::NOT_FOUND;
         match response.status() {
             StatusCode::OK => (),
@@ -332,6 +338,16 @@ impl Connection {
             StatusCode::FORBIDDEN | StatusCode::UNAUTHORIZED => return Err(Failure::Denied),
             StatusCode::GONE => return Err(Failure::Expired),
             StatusCode::CONFLICT => return Err(Failure::Binding),
+            // Only an office that takes an event once may get it again.
+            StatusCode::TOO_MANY_REQUESTS
+                if mode != Mode::Lookup
+                    && command.operation.protection == Protection::UniqueEvent =>
+            {
+                return Err(Failure::Busy(retry_after_seconds(
+                    response.headers(),
+                    86_400,
+                )))
+            }
             _ => return Err(Failure::Unknown),
         }
         if response

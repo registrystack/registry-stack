@@ -744,6 +744,7 @@ async fn v2_refuses_conflicting_bound_completion_field() {
 }
 
 mod dates;
+mod delivery;
 mod external;
 mod fair_lookup;
 mod independent;

@@ -375,7 +375,12 @@ impl Delivery {
                 let mode = exchange()?;
                 let notice = message.notice(self, r)?;
                 let reader = match *message {
-                    Message::Ready(..) => Some(token(&self.grant_token).await?),
+                    Message::Ready(..) => match token(&self.grant_token).await {
+                        Err(Error::Unavailable) if mode == Exchange::First => {
+                            return Ok(Observation::NotDispatched)
+                        }
+                        reader => Some(reader?),
+                    },
                     Message::Refused(_) => None,
                 };
                 self.message(&journal, mode, accepted, trace, &notice, reader.as_ref())
@@ -396,13 +401,22 @@ impl Delivery {
         notice: &Notice<'_>,
         reader: Option<&BearerToken>,
     ) -> Result<Observation> {
-        let bearer = token(&self.message_token).await?;
+        let bearer = match token(&self.message_token).await {
+            Err(Error::Unavailable) if mode == Exchange::First => {
+                return Ok(Observation::NotDispatched)
+            }
+            bearer => bearer?,
+        };
         let access = reader.map(|token| (&self.store, token));
-        let saved = if mode == Exchange::First {
-            journal
-                .attach(&trace.key, &[&trace.key, notice.key()])
-                .await
-                .map_err(failure)?;
+        // The worker dispatches again only after a request that never left.
+        let mode = crate::delivery::dispatch_mode(
+            journal,
+            &trace.key,
+            &[&trace.key, notice.key()],
+            mode,
+        )
+        .await?;
+        let saved = if mode != Exchange::Lookup {
             journal
                 .attempt(&trace.key, &trace.digest, mode, self.budget)
                 .await
@@ -423,11 +437,15 @@ impl Delivery {
         let queued = if let Some(queued) = saved {
             queued
         } else {
-            let queued = self
-                .sender
-                .exchange(notice, &bearer, mode, access)
-                .await
-                .map_err(failure)?;
+            let queued = match self.sender.exchange(notice, &bearer, mode, access).await {
+                Err(Failure::NotSent) => return Ok(Observation::NotDispatched),
+                Err(Failure::Busy(retry_after_seconds)) => {
+                    return Ok(Observation::Busy {
+                        retry_after_seconds,
+                    })
+                }
+                queued => queued.map_err(failure)?,
+            };
             journal
                 .record(notice.key(), notice.digest(), &queued)
                 .await
