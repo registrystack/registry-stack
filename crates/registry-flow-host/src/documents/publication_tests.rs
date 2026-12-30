@@ -28,6 +28,10 @@ impl DocumentContacts for Counters {
 }
 
 async fn owner() -> PublicationOwner {
+    owner_of_readers_from(None).await
+}
+
+async fn owner_of_readers_from(sign_in_issuer: Option<&str>) -> PublicationOwner {
     use registry_document_generation_client::{
         DocumentGenerationClient, DocumentGenerationClientConfig,
     };
@@ -66,6 +70,7 @@ async fn owner() -> PublicationOwner {
                 "counter".into(),
                 Reader {
                     recipient: "reader-a".into(),
+                    recipient_sign_in_issuer: sign_in_issuer.map(Into::into),
                     contact: "contact:1".into(),
                 },
             ),
@@ -73,6 +78,7 @@ async fn owner() -> PublicationOwner {
                 "relief".into(),
                 Reader {
                     recipient: "reader-b".into(),
+                    recipient_sign_in_issuer: sign_in_issuer.map(Into::into),
                     contact: "contact:2".into(),
                 },
             ),
@@ -243,4 +249,13 @@ async fn public_refusal_is_bound_to_the_selected_counter_without_matching_by_pho
     assert!(owner.permits(&r, p.clone()).await);
     r.protected["prepared"] = saved;
     assert!(!owner.permits(&r, p).await);
+}
+
+#[tokio::test]
+async fn an_operator_can_add_where_a_reader_signs_in_while_the_run_waits() {
+    let (mut r, p) = publication(false);
+    let saved = owner().await.prepare(&r, p.clone()).await.unwrap().unwrap();
+    r.protected["prepared"] = saved;
+    let named = owner_of_readers_from(Some("https://people.example.test")).await;
+    assert!(named.permits(&r, p).await);
 }

@@ -110,6 +110,11 @@ pub enum Observation {
     /// A predecessor release could not be verified before sending a
     /// correction. This attempt never submitted the successor.
     ReturnUnavailable,
+    /// The document owner refused a request for access before it recorded
+    /// anything, because the installation does not say where the recipient
+    /// signs in. Nobody got access. An operator can name the issuer, and the
+    /// same step then goes on under its original key.
+    RecipientSignInMissing,
     /// An authenticated lookup for the exact saved request and key found
     /// no receipt. A delayed original may still be in flight.
     NoReceipt,
@@ -123,6 +128,9 @@ pub enum Observation {
     Denied,
     Invalid,
 }
+
+/// Names the setting that the operator has to add, `recipientSignInIssuer`.
+pub(crate) const RECIPIENT_SIGN_IN_MISSING: &str = "recipient-sign-in-issuer-missing";
 
 pub(crate) const INACTIVE_DELIVERY: &str = "delivered-access-inactive";
 

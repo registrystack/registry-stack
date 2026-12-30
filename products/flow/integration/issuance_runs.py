@@ -35,10 +35,10 @@ DENIED = {"no-contact": "authority-denied", "wrong-source": "authority-denied",
           "wrong-recipient": "invalid-evidence"}
 
 
-def directories(env, hook, scenario=None):
+def directories(env, hook, reader_issuer, scenario=None):
     """Use separate grants and contact authority. Never put phone numbers in the process."""
     origin = dict(source=hook["source"], objectType=hook["objectType"],
-                  process="issuance", application=MANDATE)
+                  process="issuance", application=MANDATE, recipientSignInIssuer=reader_issuer)
     grants = dict(representative=dict(origin, selector="representative", recipient=delivery.REPRESENTATIVE),
                   applicant=dict(origin, selector="applicant", recipient=delivery.READER))
     sms = dict(grants["applicant"], address=dict(phone=PHONE))
@@ -75,7 +75,7 @@ def configuration(service, project, env, scenario):
     config["hooks"] = {"issuance": hook}
     profiles = roles[office.WORKER]["accessProfiles"]
     register_binding(service, env, config, profiles)
-    pins = directories(env, hook, scenario)
+    pins = directories(env, hook, service.sign_in_issuer("documents-staff"), scenario)
     policies = {name: delivery.policy_binding(service, name) for name in (LETTER, LICENCE)}
     bundle = service.request("document-generation", "/v1/document-types", "document-generation-reader")[1]["bundleHash"]
 

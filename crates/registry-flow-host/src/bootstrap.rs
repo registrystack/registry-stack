@@ -1034,6 +1034,7 @@ pub async fn run_with_prior_diagnostic(
     for path in prior_installations {
         let mut site = Site::load(path, posture, diagnostic)?;
         site.resolver = dispatch.site.resolver.clone();
+        site.config.follow_sign_in_issuers(&dispatch.site.config);
         earlier.push(site);
     }
     share_revoked_keys(&dispatch.site, &mut earlier);

@@ -2,7 +2,9 @@
 //! Entries are installed capabilities. Re-read the pinned source on every
 //! attempt. No contact or secret may be persisted in an effect or echoed.
 use super::*;
+use registry_documents_client::{ActorKind, GranteeRef};
 use registry_notifications_client::Recipient;
+use registry_platform_yaml::Url;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
@@ -15,9 +17,50 @@ pub(super) struct Entry {
     application: ExternalId,
     selector: LocalId,
     pub recipient: ExternalId,
+    /// Where the recipient signs in. A store that verifies call contexts gives
+    /// no access without it.
+    recipient_sign_in_issuer: Option<Url>,
     pub address: Option<Recipient>,
     pub document: Option<uuid::Uuid>,
     pub version: Option<uuid::Uuid>,
+}
+
+impl Entry {
+    /// The person of this row, who opens the document.
+    pub fn reader(&self) -> Result<GranteeRef> {
+        Ok(GranteeRef {
+            sign_in_issuer: self
+                .recipient_sign_in_issuer
+                .as_ref()
+                .map(|issuer| ExternalId::new(issuer.as_str()))
+                .transpose()
+                .map_err(|_issuer_too_long| Error::Invalid)?,
+            subject: self.recipient.clone(),
+            kind: ActorKind::Human,
+        })
+    }
+
+    /// Take a missing sign-in issuer from the active list, when its row is for
+    /// the same person and document.
+    pub fn completed_by(mut self, active: Result<Self>) -> Result<Self> {
+        if self.recipient_sign_in_issuer.is_some() {
+            return Ok(self);
+        }
+        match active {
+            Ok(row)
+                if row.recipient == self.recipient
+                    && row.document == self.document
+                    && row.version == self.version =>
+            {
+                self.recipient_sign_in_issuer = row.recipient_sign_in_issuer;
+                Ok(self)
+            }
+            // The active list no longer has this person. The earlier one
+            // still decides who gets access.
+            Ok(_) | Err(Error::Denied) => Ok(self),
+            Err(error) => Err(error),
+        }
+    }
 }
 
 fn rows(value: Value) -> Result<Vec<Entry>> {
@@ -41,7 +84,8 @@ fn rows(value: Value) -> Result<Vec<Entry>> {
                     .iter()
                     .chain(&item.version)
                     .all(|v| !v.is_nil())
-                && item.address.as_ref().is_none_or(Recipient::is_well_formed),
+                && item.address.as_ref().is_none_or(Recipient::is_well_formed)
+                && item.reader().is_ok(),
         )?;
         if !seen.insert((
             &item.process,
@@ -136,12 +180,20 @@ impl Directory {
             (None, Some(event)) => event,
             _ => return Err(Error::Denied),
         };
-        select(
-            self.read(&d.resolver)?,
-            &d.process,
-            origin,
-            text(&r.call["values"], "application")?,
-            &d.settings["selector"],
-        )
+        let application = text(&r.call["values"], "application")?;
+        let find = |list: &Self| {
+            select(
+                list.read(&d.resolver)?,
+                &d.process,
+                origin,
+                application,
+                &d.settings["selector"],
+            )
+        };
+        let row = find(self)?;
+        match &self.current {
+            Some(active) => row.completed_by(find(active)),
+            None => Ok(row),
+        }
     }
 }

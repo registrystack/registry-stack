@@ -7,6 +7,8 @@
 mod grants;
 #[path = "support/permits.rs"]
 mod permits;
+#[path = "support/signed_in.rs"]
+mod signed_in;
 mod support;
 use std::time::Duration;
 

@@ -281,6 +281,21 @@ impl<'a> Handoff<'a> {
         self.save(key, binding, receipt, false).await
     }
 
+    /// The owner refused this request before it recorded anything. Give the
+    /// key back, so that a corrected request is a first attempt with a
+    /// recovery window of its own. An attempt with a receipt stays.
+    async fn withdraw(&self, key: &str, binding: &str) -> Result<(), Failure> {
+        self.db
+            .execute(
+                "DELETE FROM flow_delivery_attempts
+                 WHERE operation_key=$1 AND binding=$2 AND receipt IS NULL",
+                &[&key, &binding],
+            )
+            .await
+            .map_err(unavailable)?;
+        Ok(())
+    }
+
     async fn save(
         &self,
         key: &str,
@@ -578,12 +593,16 @@ impl<'a> Handoff<'a> {
             Some(grant) => grant,
             None => {
                 let window = self.attempt(key, binding, mode, budget).await?;
-                let grant = store.grant(request, token, window).await?;
+                let grant = store.grant(request, token, window).await;
+                if matches!(grant, Err(Failure::SignInIssuerMissing)) {
+                    self.withdraw(key, binding).await?;
+                }
+                let grant = grant?;
                 self.record(key, binding, &grant).await?;
                 grant
             }
         };
-        if !request.accepts(&grant) {
+        if !request.accepts(&grant, token) {
             return Err(Failure::InvalidEvidence);
         }
         store.check_access(&grant, token).await?;

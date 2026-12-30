@@ -36,6 +36,8 @@ fn scenario(request: &Invocation) -> &str {
 struct Faults {
     ready: bool,
     revoked: bool,
+    /// The installation does not say where the recipient signs in.
+    unnamed: bool,
     reviews: usize,
     closures: usize,
     preparations: Vec<String>,
@@ -131,6 +133,9 @@ impl Owner for Receiver {
                     self.0.lock().unwrap().writes.push(r.operation_key.clone());
                     return Observation::Unknown;
                 }
+            }
+            if mode == Mode::Dispatch && self.0.lock().unwrap().unnamed {
+                return Observation::RecipientSignInMissing;
             }
             if mode == Mode::Dispatch {
                 if case == "after" {
@@ -790,6 +795,48 @@ async fn durable_admission_wait_recovery_and_finalization() {
             .as_deref(),
         Some("issued")
     );
+    // The owner refuses a request that does not say where the recipient signs
+    // in, and records nothing. Once an operator has named it, the same step
+    // goes on, also after the first recovery window has passed.
+    receiver.0.lock().unwrap().unnamed = true;
+    let unnamed = flow
+        .admit(&user, "replacement", "unnamed", submission("unnamed"), None)
+        .await
+        .unwrap();
+    let mut held = wait(&flow, &engine, unnamed.run, "blocked").await;
+    for named in [false, true] {
+        assert_eq!(
+            held.reason.as_deref(),
+            Some("recipient-sign-in-issuer-missing")
+        );
+        assert_eq!(
+            inspect
+                .execute(
+                    "UPDATE registry_flow.flow_effects
+                     SET recovery_until=clock_timestamp()-interval '1 second'
+                     WHERE run_id=$1 AND step='issue' AND phase='unsent' AND attempts=0",
+                    &[&unnamed.run]
+                )
+                .await
+                .unwrap(),
+            1
+        );
+        receiver.0.lock().unwrap().unnamed = !named;
+        flow.command(&user, unnamed.run, &command(Action::Reconcile, &held))
+            .await
+            .unwrap();
+        let next = if named { "completed" } else { "blocked" };
+        held = wait(&flow, &engine, unnamed.run, next).await;
+    }
+    assert_eq!(held.outcome.as_deref(), Some("issued"));
+    let row = inspect.query_one("SELECT attempts,e.operation_key FROM registry_flow.flow_effects e JOIN flow_test_receiver r USING(run_id, operation_key) WHERE run_id=$1 AND step='issue'", &[&unnamed.run]).await.unwrap();
+    assert_eq!(row.get::<_, i16>(0), 1);
+    let key = row.get::<_, String>(1);
+    {
+        let f = receiver.0.lock().unwrap();
+        assert_eq!(f.writes.iter().filter(|k| **k == key).count(), 1);
+        assert_eq!(f.preparations.iter().filter(|k| **k == key).count(), 1);
+    }
     // A verified absence, unlike a lost lookup, permits the identical
     // prepared write within a durable business-key owner's budget.
     let absent = flow

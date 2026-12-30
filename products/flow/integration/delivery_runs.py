@@ -429,7 +429,8 @@ def configuration(service, root, env, journey, existing):
         selector = settings["selector"]
         target = REPRESENTATIVE if selector == "representative" else READER
         entry = dict(issuer=ISSUER, subject=CLIENT, process=process, application=APPLICATION,
-                     selector=selector, recipient=target)
+                     selector=selector, recipient=target,
+                     recipientSignInIssuer=service.sign_in_issuer("documents-staff"))
         if kind == "grant-document-access":
             options = {}
             if existing:

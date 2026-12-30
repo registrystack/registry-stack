@@ -168,9 +168,7 @@ def certificate_loss(args):
         def verify(host, service, issuer, verdicts, *, recovery):
             assert recovery is None
             certificate.staff_queue(service, "certificates", "certificate-office", ["staff"])
-            entry = certificate.contact_bindings(issuer)[0]
-            body = dict(application=entry["application"], name=certificate.NAME,
-                        recipient=entry["recipient"], contact=entry["contact"])
+            body = certificate.start_body(service, certificate.contact_bindings(issuer)[0])
             admission = certificate.begin(host, body, body["application"])
             certificate.decide(service, host, admission, body, True)
             host.completed(admission, "delivered", None)

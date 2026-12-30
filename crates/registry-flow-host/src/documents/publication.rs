@@ -14,6 +14,10 @@ use std::collections::BTreeMap;
 #[derive(Clone, Serialize)]
 pub struct Reader {
     pub recipient: String,
+    /// Not part of what a run pins: an operator can add it while the run
+    /// waits for it.
+    #[serde(skip)]
+    pub recipient_sign_in_issuer: Option<String>,
     pub contact: String,
 }
 
@@ -183,7 +187,8 @@ impl PublicationOwner {
             || readers.iter().any(|(alias, reader)| {
                 !matches!(alias.as_str(), "counter" | "relief")
                     || [&reader.recipient, &reader.contact]
-                        .iter()
+                        .into_iter()
+                        .chain(&reader.recipient_sign_in_issuer)
                         .any(|s| ExternalId::new(s.as_str()).is_err())
             })
         {
@@ -233,10 +238,11 @@ impl PublicationOwner {
                 Err(Error::Denied) if selector != Some(alias.as_str()) => continue,
                 Err(error) => return Err(error),
             };
-            choices.insert(
-                alias.clone(),
-                Target::new(&reader.recipient, contact).map_err(failure)?,
-            );
+            let mut target = Target::new(&reader.recipient, contact).map_err(failure)?;
+            if let Some(issuer) = &reader.recipient_sign_in_issuer {
+                target = target.signing_in_at(issuer).map_err(failure)?;
+            }
+            choices.insert(alias.clone(), target);
         }
         Target::directory(choices, selector).map_err(failure)
     }

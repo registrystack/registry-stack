@@ -115,8 +115,11 @@ Run `python3 hosted.py documents` to drive the certificate package through
 the machine start endpoint, Casework, Document Generation, Documents and Notifications.
 It requires the checked example and provider exports. Only the authenticated
 intake identity and an exact application, recipient and contact tuple may
-start work with an owner. The test uses the same synthetic phone for two
-people to check that it cannot substitute for identity.
+start work with an owner. The intake also names where the recipient signs in,
+as `recipientSignInIssuer`, and answers for both. The Documents instance
+verifies call contexts, so it gives no access without that name. The test
+uses the same synthetic phone for two people to check that it cannot
+substitute for identity.
 
 The standard development Documents instance disables content checks.
 This exercise runs a separate Documents instance using its package and

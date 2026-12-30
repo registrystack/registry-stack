@@ -9,6 +9,10 @@ struct Office {
     calls: Mutex<Vec<(String, Mode, bool)>>,
     lost: bool,
     unsent: bool,
+    /// The installation does not say where the recipient signs in.
+    unnamed: std::sync::atomic::AtomicBool,
+    /// Counts the preparations of an owner that freezes a condition.
+    prepared: Option<std::sync::atomic::AtomicUsize>,
     pause: Option<Mode>,
     denied: std::sync::atomic::AtomicBool,
     refuse_reply: std::sync::atomic::AtomicBool,
@@ -28,6 +32,13 @@ impl Office {
 impl Owner for Office {
     async fn permits(&self, _: &Invocation) -> bool {
         !self.denied.load(Ordering::SeqCst)
+    }
+
+    async fn prepare(&self, _: &Invocation) -> Result<Option<Value>> {
+        Ok(self
+            .prepared
+            .as_ref()
+            .map(|count| json!({"condition":count.fetch_add(1, Ordering::SeqCst)})))
     }
 
     async fn observe(
@@ -50,6 +61,9 @@ impl Owner for Office {
         // before any acceptance reaches Flow.
         let result = match (mode, accepted.is_some()) {
             (Mode::Dispatch, false) if self.unsent => Observation::NotDispatched,
+            (Mode::Dispatch, false) if self.unnamed.load(Ordering::SeqCst) => {
+                Observation::RecipientSignInMissing
+            }
             (Mode::Dispatch, false) if request.protected.get("returnPredecessor").is_some() => {
                 Observation::ReturnUnavailable
             }
@@ -248,6 +262,118 @@ async fn stopping_after_a_definitive_non_send_requires_no_owner_settlement() {
         .await
         .unwrap();
     assert_eq!(row.get::<_, Option<&str>>(0), Some("suppressed"));
+}
+
+/// Run the case until it waits, blocks or ends.
+async fn settle(flow: &Flow, run: Uuid, next: &mut i64) -> Turn {
+    loop {
+        let turn = step(flow, run, *next, false).await;
+        *next += 1;
+        if !matches!(turn, Turn::Continue) {
+            return turn;
+        }
+        assert!(*next < 60, "the case does not settle");
+    }
+}
+
+/// The owner refused a request that does not say where the recipient signs
+/// in. The case shows it, no attempt is spent and no recovery window is open.
+async fn assert_waits_for_the_sign_in_issuer(flow: &Flow, caller: &Principal, run: Uuid) {
+    let status = flow.status(caller, run).await.unwrap();
+    assert_eq!(status.state, "blocked");
+    assert_eq!(
+        status.reason.as_deref(),
+        Some("recipient-sign-in-issuer-missing")
+    );
+    let row = flow
+        .db
+        .protected_session()
+        .await
+        .unwrap()
+        .query_one(
+            "SELECT phase,attempts,first_handed_at IS NULL FROM flow_effects WHERE run_id=$1",
+            &[&run],
+        )
+        .await
+        .unwrap();
+    assert_eq!(row.get::<_, &str>(0), "unsent");
+    assert_eq!(row.get::<_, i16>(1), 0);
+    assert!(row.get::<_, bool>(2));
+}
+
+#[tokio::test]
+async fn naming_the_sign_in_issuer_lets_the_same_step_go_on() {
+    let owner = Arc::new(Office {
+        unnamed: true.into(),
+        prepared: Some(0.into()),
+        ..Office::default()
+    });
+    let (flow, caller, run, _dir) = office_run(owner.clone()).await;
+    let mut next = 2;
+    // More refusals than the step has attempts, and later than its window.
+    for _ in 0..4 {
+        assert!(matches!(settle(&flow, run, &mut next).await, Turn::Blocked));
+        assert_waits_for_the_sign_in_issuer(&flow, &caller, run).await;
+        let db = flow.db.protected_session().await.unwrap();
+        db.execute(
+            "UPDATE flow_effects SET recovery_until=clock_timestamp()-interval '1 second'
+             WHERE run_id=$1",
+            &[&run],
+        )
+        .await
+        .unwrap();
+        command(&flow, &caller, run, Action::Reconcile).await;
+    }
+    owner.unnamed.store(false, Ordering::SeqCst);
+    assert!(matches!(settle(&flow, run, &mut next).await, Turn::Wait(_)));
+    // One operation key for every request, and one acceptance.
+    assert_eq!(owner.modes(), [(Mode::Dispatch, false); 5]);
+    assert_eq!(
+        owner.prepared.as_ref().unwrap().load(Ordering::SeqCst),
+        1,
+        "the step keeps its first preparation"
+    );
+    let status = flow.status(&caller, run).await.unwrap();
+    assert_eq!(status.reason, None);
+    let db = flow.db.protected_session().await.unwrap();
+    let row = db
+        .query_one(
+            "SELECT attempts,recovery_until>clock_timestamp(),acceptance IS NOT NULL
+             FROM flow_effects WHERE run_id=$1",
+            &[&run],
+        )
+        .await
+        .unwrap();
+    assert_eq!(row.get::<_, i16>(0), 1);
+    assert!(row.get::<_, bool>(1) && row.get::<_, bool>(2));
+}
+
+#[tokio::test]
+async fn a_case_without_the_sign_in_issuer_can_be_cancelled() {
+    let owner = Arc::new(Office {
+        unnamed: true.into(),
+        ..Office::default()
+    });
+    let (flow, caller, run, _dir) = office_run(owner.clone()).await;
+    let mut next = 2;
+    assert!(matches!(settle(&flow, run, &mut next).await, Turn::Blocked));
+    assert_waits_for_the_sign_in_issuer(&flow, &caller, run).await;
+    command(&flow, &caller, run, Action::Cancel).await;
+    assert!(matches!(
+        settle(&flow, run, &mut next).await,
+        Turn::Finalize
+    ));
+    assert_eq!(owner.modes(), [(Mode::Dispatch, false)]);
+    let db = flow.db.protected_session().await.unwrap();
+    let row = db
+        .query_one(
+            "SELECT disposition,evidence FROM flow_effects WHERE run_id=$1",
+            &[&run],
+        )
+        .await
+        .unwrap();
+    assert_eq!(row.get::<_, Option<&str>>(0), Some("suppressed"));
+    assert_eq!(row.get::<_, Value>(1), json!({"possibleDisclosure":false}));
 }
 
 #[tokio::test]

@@ -273,6 +273,14 @@ the document and version from the same authorized ready result. An
 existing version needs a directory entry explicitly covering both IDs.
 No messaging operation or phone number is required.
 
+A person is a subject and the issuer they sign in with. Name the issuer
+as `recipientSignInIssuer` in the directory entry, also for people of
+your own issuer. A Document Store that verifies call contexts gives no
+access without it. Flow never guesses the issuer: the run then stops with
+`recipient-sign-in-issuer-missing`, and nothing is recorded. Name the
+issuer in the active directory and reconcile. The same step goes on
+within a recovery window of its own.
+
 The custodian establishes the actual reader, active grant and expiry.
 Only `active` yields the grant reference and expiry instant. Compare
 them with the permitted person, version and interval. A substituted
@@ -292,6 +300,8 @@ also requires the exact document and grant roles, custodian, policy and
 duration. The installed document notice requires delivery evidence
 and a reporting SMS transport so the worker can verify access again
 at delivery. A matching phone number cannot authorize another recipient.
+Name `recipientSignInIssuer` in the entry for a document notice too, with
+the value of the grant's entry.
 
 For a document notice, set `access.expiryHours` to the grant duration,
 at most 720 hours (30 days). Flow sends the original grant expiry as

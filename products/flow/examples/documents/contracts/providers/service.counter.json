@@ -20,6 +20,11 @@
           "type": "reference",
           "basis": "confirmed"
         },
+        "recipientSignInIssuer": {
+          "type": "reference",
+          "optional": true,
+          "basis": "confirmed"
+        },
         "contact": {
           "type": "reference",
           "basis": "confirmed"

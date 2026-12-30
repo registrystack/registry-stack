@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Launch only disposable loopback services owned by this test invocation."""
 
+import base64
 import hmac
 import http.client
 import json
@@ -99,6 +100,11 @@ class Owners:
                 raise RuntimeError("expected a private credential file")
             self.roles[key] = dict(line.split(": ", 1) for line in path.read_text().splitlines())
         return self.roles[key]
+
+    def sign_in_issuer(self, person):
+        """Where this person signs in. The local issuer also signs the person's token."""
+        payload = self.token(person, "documents")["Authorization"].split(".")[1]
+        return json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))["iss"]
 
     def request(self, product, path, person=None, *, key=None, revision=None, headers=None, **options):
         request = dict(self.token(person, product)) if person else {}

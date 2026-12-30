@@ -15,10 +15,10 @@ from verifier import REJECT
 PACKAGE = "sha256:b418135ab5814aca362f69c2e52687fde0929d554f0c40154eca703a10eb81a3"
 EXPORTS = {
     "casework.municipal": "d3beae4803dc43db617cadef3ce2805d4a99e6f82931d8606169265d065cda8d",
-    "documents.municipal": "ba459f2d03c97280218ff9bbe292999cff69580b8b3fdad28bc3fb29f983c892",
+    "documents.municipal": "6adf910be4204892412c87ea0ec1ed69977150f079446571aa37b0a2aff6bde6",
     "messaging.counter": "c867bf751fe436d49331a2a3cf8a9fc5194669f288328f0b3b96f75d00a11d2b",
     "render.certificates": "6399d5dd9aab0c93ee229a7678acd78befebd221047470cfd51ec0cfd37f1fad",
-    "service.counter": "c370eca6a52f3e21405c6b496a6e97c39e140b48d2d68fa3aeb7a04a0e17ef00",
+    "service.counter": "85ce9008646a9f39a8483d50bbe73f753a6aca7e81c125cbaaafc25916fd922c",
 }
 DOCUMENT_PIN = dict(id="issued_certificates", version="1",
                     digest="sha256:5cd581b9c9285e5f26cf3264cd19c17af95125211735ffb2cfaf6d87f9709ae3")
@@ -42,6 +42,12 @@ def contact_bindings(issuer):
                  recipient=person, contact="contact-" + name, phone=PHONE)
             for name, person in [("one", "starter-staff"), ("two", "other-reader"),
                                  ("three", "starter-staff")]]
+
+
+def start_body(service, row):
+    """What the intake sends. It answers for the recipient and for where that person signs in."""
+    return dict(application=row["application"], name=NAME, recipient=row["recipient"],
+                recipientSignInIssuer=service.sign_in_issuer("documents-staff"), contact=row["contact"])
 
 
 def verify_grant(grant, document, version):
@@ -185,8 +191,7 @@ def run_certificate(host, service, body, outcome):
 
 def exercise_documents(host, service, issuer, verdicts, *, recovery=None):
     staff_queue(service, "certificates", "certificate-office", ["staff"])
-    first, second, rejected = [dict(application=row["application"], name=NAME, recipient=row["recipient"],
-                          contact=row["contact"]) for row in contact_bindings(issuer)]
+    first, second, rejected = [start_body(service, row) for row in contact_bindings(issuer)]
 
     rejected["name"] = REJECT
     cases = [(first, "delivered"), (second, "refused"), (rejected, "document_rejected")]

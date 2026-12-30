@@ -136,6 +136,7 @@ impl GrantCheck {
         scope: &str,
         target: &directory::Entry,
         selector: &str,
+        reader: &BearerToken,
     ) -> Result<Grant> {
         let ready = self.document.ready(r, scope)?;
         let issued: Issued = self.grant.receipt(r, scope)?;
@@ -143,7 +144,9 @@ impl GrantCheck {
         require(
             issued.selector == selector
                 && issued.application == text(&r.call["values"], "application")?
-                && target.recipient.as_str() == grant.recipient()
+                && grant
+                    .recipient()
+                    .answers(&target.reader()?, reader.unverified_issuer().as_deref())
                 && grant.valid_binding()
                 && grant.covers(&ready)
                 && self.grant.entry(r)?["output"]
@@ -432,15 +435,19 @@ impl Delivery {
                     .await
                     .map_err(failure)?;
                 let request = store
-                    .prepare_release(effect, row.recipient, &ready)
+                    .prepare_release(effect, row.reader()?, &ready)
                     .map_err(failure)?;
                 let mode = dispatch_mode(&journal, &trace.key, &[request.key()], exchange).await?;
-                let Some(grant) = journal
+                let released = journal
                     .release(&request, store, &bearer, mode, budget)
-                    .await
-                    .map_err(failure)?
-                else {
-                    return Ok(Observation::NoReceipt);
+                    .await;
+                let grant = match released {
+                    Ok(Some(grant)) => grant,
+                    Ok(None) => return Ok(Observation::NoReceipt),
+                    Err(Failure::SignInIssuerMissing) => {
+                        return Ok(Observation::RecipientSignInMissing)
+                    }
+                    Err(error) => return Err(failure(error)),
                 };
                 let output = json!({"status":"active","grant":grant.id(),"expiry":grant.expires_at().map_err(failure)?});
                 trace.confirm(
@@ -461,10 +468,19 @@ impl Delivery {
                 ..
             } => {
                 let target = directory.resolve(self, r)?;
-                let grant = access
-                    .as_ref()
-                    .map(|a| a.grant(r, &trace.scope, &target, &self.settings["selector"]))
+                let reader = if let Some(a) = access {
+                    Some(token(&a.connection.token).await?)
+                } else {
+                    None
+                };
+                let check = access.as_ref().zip(reader.as_ref());
+                let grant = check
+                    .map(|(a, token)| {
+                        let selector = &self.settings["selector"];
+                        a.grant(r, &trace.scope, &target, selector, token)
+                    })
                     .transpose()?;
+                let check = check.map(|(a, token)| (&a.store, token));
                 let address = target.address.ok_or(Error::Denied)?;
                 let notice = template
                     .message(
@@ -475,15 +491,6 @@ impl Delivery {
                         grant.as_ref(),
                     )
                     .map_err(failure)?;
-                let reader = if let Some(a) = access {
-                    Some(token(&a.connection.token).await?)
-                } else {
-                    None
-                };
-                let check = access
-                    .as_ref()
-                    .zip(reader.as_ref())
-                    .map(|(a, t)| (&a.store, t));
                 if first {
                     journal
                         .attach(&trace.key, &[&trace.key, notice.key()])

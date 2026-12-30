@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 """Exercise all supported delivery authoring combinations and guards offline."""
+import json
 import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
@@ -42,10 +43,14 @@ class DeliveryProjects(unittest.TestCase):
         origins = {name: f"https://{name}.example.test" for name in ("document-generation", "documents", "notifications")}
         service = Mock(source=root, origins=origins)
         service.token.return_value = {"Authorization": "Bearer example"}
+        service.sign_in_issuer.return_value = "https://people.example.test"
         service.request.return_value = (200, {"bundleHash": "1" * 64})
         write(root / "dev.yaml", dict(audiences=origins))
         write(root / "documents/documents.yaml", dict(documentPolicies=dict(membership_letters=dict(version="1"))))
-        config, _ = configuration(service, root, {}, journey, None)
+        env = {}
+        config, _ = configuration(service, root, env, journey, None)
+        for name in ("ENTITLEMENT_APPLICANT", "ENTITLEMENT_REPRESENTATIVE"):
+            self.assertEqual(json.loads(env[name])[0]["recipientSignInIssuer"], "https://people.example.test")
         self.assertEqual(config["kind"], "FlowInstallation")
         for alias, op, expected in (("press", "compose", "render"), ("custody", "archive", "store"),
                                     ("custody", "release", "grant"), ("outbox", "deliver", "message")):

@@ -605,6 +605,21 @@ impl Flow {
                 return block(tx, ticket, "evidence-expired").await;
             }
             let phase: String = e.get("phase");
+            // The owner refused the only send without a record, see
+            // `Observation::RecipientSignInMissing`. The window protects no
+            // earlier send, so a corrected request gets one of its own.
+            if phase == "unsent"
+                && a.attempts == 0
+                && stopping.is_none()
+                && row.get::<_, Option<String>>("reason").as_deref() == Some("reconciling")
+            {
+                a.recovery_until = now + chrono::Duration::seconds(binding.recovery_seconds);
+                tx.execute(
+                    "UPDATE flow_effects SET recovery_until=$3 WHERE run_id=$1 AND step=$2",
+                    &[&run, &a.request.step, &a.recovery_until],
+                )
+                .await?;
+            }
             let read = binding.kind == Kind::Read;
             if read {
                 if a.acceptance.is_some()
@@ -974,6 +989,16 @@ impl Flow {
                         .delay_after(a.attempts, None, 0)
                         .map_err(|_invalid_retry_schedule| Error::Invalid)?;
                 }
+            }
+            Observation::RecipientSignInMissing
+                if a.acceptance.is_none() && a.mode == Mode::Dispatch =>
+            {
+                tx.execute(
+                    "UPDATE flow_effects SET phase='unsent',attempts=attempts-1 WHERE run_id=$1 AND step=$2",
+                    &[&run, &step],
+                )
+                .await?;
+                return block(tx, ticket, RECIPIENT_SIGN_IN_MISSING).await;
             }
             Observation::Unknown | Observation::NoReceipt => {
                 let absent = matches!(observation, Observation::NoReceipt);

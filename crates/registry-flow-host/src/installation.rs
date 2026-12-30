@@ -168,9 +168,12 @@ pub struct Documents {
 /// A selector identifies a reviewed recipient and contact, never an address.
 #[derive(Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct ReaderBinding {
     pub recipient: ExternalId,
+    /// Where the recipient signs in. A Document Store that verifies call
+    /// contexts gives no access without it.
+    pub recipient_sign_in_issuer: Option<Url>,
     pub contact: ExternalId,
 }
 
@@ -243,6 +246,47 @@ impl Installation {
         )?;
         self.version(&export)?;
         provider.binding(name, &export)
+    }
+
+    /// An earlier installation keeps its own people and lists. When one of
+    /// them does not say where a person signs in, the active installation can.
+    /// That is how an operator lets a run go on that waits for this setting.
+    pub(crate) fn follow_sign_in_issuers(&mut self, active: &Self) {
+        for (alias, provider) in &mut self.providers {
+            for (name, grant) in &mut provider.operations {
+                let Some(current) = active
+                    .providers
+                    .get(alias)
+                    .and_then(|provider| provider.operations.get(name))
+                else {
+                    continue;
+                };
+                for variant in grant.variants.iter_mut().flatten() {
+                    let same = current
+                        .variants
+                        .iter()
+                        .flatten()
+                        .find(|other| other.settings == variant.settings)
+                        .and_then(|other| other.delivery.as_ref());
+                    if let (Some(own), Some(same)) = (&mut variant.delivery, same) {
+                        own.follow(same);
+                    }
+                }
+            }
+        }
+        let (Some(own), Some(current)) = (&mut self.publication, &active.publication) else {
+            return;
+        };
+        for (name, reader) in &mut own.readers {
+            let named = current
+                .readers
+                .get(name)
+                .filter(|other| other.recipient == reader.recipient)
+                .and_then(|other| other.recipient_sign_in_issuer.as_ref());
+            if reader.recipient_sign_in_issuer.is_none() {
+                reader.recipient_sign_in_issuer = named.cloned();
+            }
+        }
     }
 }
 

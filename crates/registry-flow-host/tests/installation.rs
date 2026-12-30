@@ -219,6 +219,14 @@ fn permit_publication_has_only_operator_bound_selectors_and_requires_revision_re
     let mut invalid = config.clone();
     invalid["publication"]["readers"]["counter"]["phone"] = json!("unauthorised");
     assert!(serde_json::from_value::<Installation>(invalid).is_err());
+    for (issuer, accepted) in [("https://people.example.test", true), ("the city", false)] {
+        let mut named = config.clone();
+        named["publication"]["readers"]["counter"]["recipientSignInIssuer"] = json!(issuer);
+        assert_eq!(
+            serde_json::from_value::<Installation>(named).is_ok(),
+            accepted
+        );
+    }
     config["providers"] = json!({"register":{"provider":"breg.events","contractRef":"secret:env/REGISTER",
         "endpoint":"http://127.0.0.1:44001","audience":"urn:breg",
         "expectedDigest":sha256_uri(READ),"operations":{"read":{"profile":"permit_review_attendance",

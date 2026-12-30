@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 use super::*;
-use registry_documents_client::ExternalId;
+use registry_documents_client::{ActorKind, ExternalId, GranteeRef};
 use registry_documents_core::MAXIMUM_PERIOD_HOURS;
 use registry_flow_delivery::documents::{Ready, Store};
 use registry_platform_config::sha256_uri;
@@ -52,7 +52,11 @@ pub(super) async fn check_grant_limits_and_revocation(
     let request = store
         .prepare_release(
             effect("a", "grant", "documents.municipal"),
-            ExternalId::new("reader").unwrap(),
+            GranteeRef {
+                sign_in_issuer: None,
+                subject: ExternalId::new("reader").unwrap(),
+                kind: ActorKind::Human,
+            },
             &ready,
         )
         .unwrap();

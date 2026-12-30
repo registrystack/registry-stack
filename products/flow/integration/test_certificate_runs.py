@@ -5,10 +5,12 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import Mock
 
 import jwt
 
-from certificate_runs import DOCUMENT_PIN, contact_bindings, document_binding, verify_grant
+from certificate_runs import (DOCUMENT_PIN, contact_bindings, document_binding, start_body,
+                              verify_grant)
 from hosted import ISSUER, operator
 from projects import project, read
 
@@ -37,6 +39,15 @@ class CertificateRuns(unittest.TestCase):
         self.assertEqual(len({row["application"] for row in rows}), len(rows))
         self.assertEqual(len({row["recipient"] for row in rows}), 2)
         self.assertEqual(len({row["phone"] for row in rows}), 1)
+
+    def test_the_intake_answers_for_the_recipient_and_the_sign_in_issuer(self):
+        service = Mock()
+        service.sign_in_issuer.return_value = "https://people.example.test"
+        row = contact_bindings(ISSUER)[0]
+        body = start_body(service, row)
+        self.assertEqual(body["recipient"], row["recipient"])
+        self.assertEqual(body["recipientSignInIssuer"], "https://people.example.test")
+        self.assertNotIn("phone", body)
 
     def test_grant_binds_human_and_expiry(self):
         receipt = dict(grantee=dict(subject="starter-staff", kind="human"),

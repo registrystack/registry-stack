@@ -58,14 +58,29 @@ pub struct VerifiedEvent {
 /// The provider contract for a document request. Contact resolution
 /// requires the issuing service's immutable binding to the caller.
 #[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct DocumentStart {
     pub application: String,
     pub name: String,
     #[serde(deserialize_with = "opaque")]
     pub recipient: String,
+    /// Where the recipient signs in, as the caller that starts the run knows
+    /// it. The caller answers for it as it does for the recipient.
+    #[serde(
+        default,
+        deserialize_with = "sign_in_issuer",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub recipient_sign_in_issuer: Option<String>,
     #[serde(deserialize_with = "opaque")]
     pub contact: String,
+}
+
+fn sign_in_issuer<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> std::result::Result<Option<String>, D::Error> {
+    let issuer = registry_platform_yaml::Url::deserialize(d)?;
+    Ok(Some(issuer.to_string()))
 }
 
 fn opaque<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<String, D::Error> {

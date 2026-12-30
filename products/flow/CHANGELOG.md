@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- BREAKING, only with a Document Store that has `authentication.callContext`:
+  name where a recipient signs in, with `recipientSignInIssuer`. Add it to
+  each row of a list of people, to each reader of `publication.readers`, and
+  to the start input of the certificate procedure. For people of your own
+  issuer, name that issuer. Without it the store gives no access, and the run
+  shows `recipient-sign-in-issuer-missing`. [Name the issuer and reconcile](../../docs/site/src/content/docs/operate/flow.mdx):
+  the same step goes on. The digest of a changed list or contract changes.
+  Stop writers and run `migrate`, because the serving role gets one more
+  permission.
 - BREAKING: For the delivery and issuance journeys, supply
   `registry-document-generation`, `notifications` and `notificationsctl`
   from the same release as Flow. Use `RSTACK_DOCUMENT_GENERATION_BIN`,
