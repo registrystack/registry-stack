@@ -158,7 +158,7 @@ for (const [id, definition] of Object.entries(definitions)) {
 export class Client {
   readonly #transport: Transport
   constructor(transport: Transport) {
-    if (typeof globalThis.document !== 'undefined') throw new TypeError('This product client runs only on a server.')
+    if ((globalThis as { document?: unknown }).document !== undefined) throw new TypeError('This product client runs only on a server.')
     assertClientVersion("0.63.0")
     this.#transport = transport
   }

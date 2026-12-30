@@ -172,6 +172,9 @@
 - `rstack <product> --help` prints the usage line, the arguments, the
   descriptions, the defaults and the allowed values of a command. Before, it
   listed only names.
+- Fixed: the service client that `registry-generate` writes passes the type check
+  of Deno. Before, Deno stopped with `TS7017` at the check that keeps the server
+  client out of a page. The check itself is the same.
 - `rstack dev start` says how to keep the data when a change of a BReg project
   needs a reviewed migration. Before, it named only `--clean`, which deletes it.
 - Fixed: when a product tool refuses, `rstack dev` names its errors. Before, it
