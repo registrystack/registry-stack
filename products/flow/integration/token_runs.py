@@ -11,6 +11,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
+import subprocess
 import tempfile
 import threading
 import time
@@ -224,7 +225,7 @@ def switch(root, binaries, host, service, vault, gate, client):
     return case, command, prior
 
 
-def exercise(host, service, vault, sign_in, gate):
+def exercise(host, service, vault, sign_in, gate, prior):
     def case(name):
         return account_runs.Case(host, service, vault, gate, name)
 
@@ -267,6 +268,18 @@ def exercise(host, service, vault, sign_in, gate):
     gate.refuse.set()
     fourth.start()
     assert fourth.ended() == (*DONE, ["create", "create"])
+
+    # An operator reads which operation has no token, and why.
+    for sign_out, cause, repair in ((sign_in.away.set, "no usable answer", sign_in.away.clear),
+                                    (sign_in.known.clear, "invalid_client", sign_in.known.set)):
+        sign_out()
+        answer = subprocess.run([str(part) for part in [*host.command, "plan", "--prior", prior]], capture_output=True, timeout=60,
+                                env=host.env, check=False)
+        repair()
+        assert answer.returncode == 1, answer
+        problem = json.loads(answer.stderr)
+        assert problem["code"] == "flow.token.unavailable" and cause in problem["diagnostic"]["message"], problem
+        assert problem["diagnostic"]["path"] == "/providers/register/operations/open"
     assert not sign_in.failures and not gate.failures, (sign_in.failures, gate.failures)
 
 
@@ -295,7 +308,7 @@ def run(binaries, postgres):
         case, command, prior = switch(root, binaries, host, service, vault, gate, client)
         with hosted.serving(command, host.env, host.origin, prior=prior):
             assert case.ended() == (*DONE, ["create", "observeReceipt"])
-            exercise(case.host, service, vault, sign_in, gate)
+            exercise(case.host, service, vault, sign_in, gate, prior)
 
 
 if __name__ == "__main__":

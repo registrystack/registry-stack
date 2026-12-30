@@ -6,6 +6,7 @@ use super::Site;
 use crate::installation::Provider;
 use registry_flow::Error;
 use registry_flow_core::{recovery, Activity, FlowProvider, Kind, Plan, Process, Settings, Step};
+use registry_platform_httputil::client::TokenError;
 use registry_platform_yaml::Diagnostic;
 use std::collections::BTreeSet;
 
@@ -254,6 +255,51 @@ impl Site {
         let (alias, name) = operation.split_once('.').unwrap_or((operation, ""));
         let path = format!("/providers/{alias}/operations/{name}/{present}");
         self.refuse(error, path, &message, fix)
+    }
+
+    /// A step whose owner cannot be used now. `missing` is why it has no token.
+    pub(super) fn unusable(
+        &self,
+        operation: &str,
+        error: &Error,
+        missing: Option<TokenError>,
+    ) -> Diagnostic {
+        let client = self.account(operation).is_some();
+        let (message, fix) = match (missing, error) {
+            (Some(_), _) if !client => (
+                format!("The token of {operation} cannot be read."),
+                "Put a token behind its tokenRef, then run the command again.",
+            ),
+            (Some(cause), _) if crate::no_token(cause) == Error::Unavailable => (
+                format!("{operation} gets no token, because the sign-in service gives no usable answer."),
+                "Check the sign-in service and the way to it, then run the command again.",
+            ),
+            (Some(cause), _) => (
+                format!("{operation} gets no token: {cause}."),
+                "Check the client, its key and its scopes at the sign-in service, then run the command again.",
+            ),
+            (None, Error::Denied) if client => (
+                format!("The owner of {operation} does not allow the client what the step needs."),
+                "Check the access profile and the grants of the client at the owner.",
+            ),
+            (None, Error::Denied) => (
+                format!("The owner of {operation} does not allow the token behind its tokenRef what the step needs."),
+                "If the token has ended, put a fresh one there. Otherwise check the access profile and the grants of its account at the owner.",
+            ),
+            (None, Error::Unavailable) => (
+                format!("The owner of {operation} gives no usable answer."),
+                "Check that the owner runs and can be reached, then run the command again.",
+            ),
+            (None, _) => (
+                format!("{operation} does not fit what its owner offers now."),
+                "Compare the approved contract and the access profile with the definitions at the owner.",
+            ),
+        };
+        let (alias, name) = operation.split_once('.').unwrap_or((operation, ""));
+        let path = format!("/providers/{alias}/operations/{name}");
+        let mut problem = Diagnostic::error(error.to_string(), path, message, fix);
+        problem.artifact = Some(self.envelope.kind.to_owned());
+        problem
     }
 
     /// A variant that no step selects would be a grant without a use.

@@ -325,6 +325,15 @@ impl Site {
         }
     }
 
+    /// Why this operation has no token now. An operation without a credential
+    /// misses none.
+    async fn missing_token(&self, operation: &str) -> Option<TokenError> {
+        match self.account(operation) {
+            Some(account) => account.failure().await,
+            None => self.token(operation).ok()?.bearer_token().await.err(),
+        }
+    }
+
     /// An earlier installation signs in with the present token or client, its
     /// key, scopes and resource. `check_prior` has admitted every one of them.
     fn adopt_credentials(&mut self, active: &Site) {
@@ -664,10 +673,36 @@ struct BoundOwner {
 }
 
 impl BoundOwner {
-    fn preflight_problem(&self, site: &Site, process: &str, step: &str) -> Option<Diagnostic> {
+    /// Name the operation that cannot be used, and why. A missing token comes
+    /// first, because no owner has judged anything without one.
+    async fn preflight_problem(
+        &self,
+        site: &Site,
+        process: &str,
+        step: &str,
+        error: Error,
+    ) -> (Error, Option<Diagnostic>) {
         let site = self.prior.as_deref().unwrap_or(site);
         let plan = self.plan.checked();
-        let step = plan.processes.get(process)?.steps.get(step)?;
+        let Some(step) = plan.processes.get(process).and_then(|p| p.steps.get(step)) else {
+            return (error, None);
+        };
+        let missing = site.missing_token(&step.reference).await;
+        let problem = match missing {
+            Some(_) => None,
+            None => self.reviewed_problem(site, step),
+        };
+        let error = if missing.is_some() {
+            Error::NoToken
+        } else {
+            error
+        };
+        let problem = problem.unwrap_or_else(|| site.unusable(&step.reference, &error, missing));
+        (error, Some(problem))
+    }
+
+    fn reviewed_problem(&self, site: &Site, step: &registry_flow_core::Step) -> Option<Diagnostic> {
+        let plan = self.plan.checked();
         let variant = site
             .grant(&step.reference)
             .ok()?
@@ -1098,7 +1133,10 @@ async fn run_installed(
     if proposed || matches!(cli.command, Operation::Serve { .. }) {
         for bound in owners.values() {
             if let Err((process, step, error)) = bound.owner.preflight_components().await {
-                *diagnostic = bound.preflight_problem(&dispatch.site, process, step);
+                let (error, problem) = bound
+                    .preflight_problem(&dispatch.site, process, step, error)
+                    .await;
+                *diagnostic = problem;
                 return Err(error);
             }
         }

@@ -70,6 +70,8 @@ struct State {
     paused_until: Option<Instant>,
     renewed: Option<Instant>,
     reported: Option<TokenError>,
+    /// Why the last request failed.
+    failed: Option<TokenError>,
 }
 
 impl State {
@@ -80,6 +82,12 @@ impl State {
 }
 
 impl Account {
+    /// Why there is no token, for the operator at the command line.
+    pub(super) async fn failure(&self) -> Option<TokenError> {
+        self.bearer_token().await.err()?;
+        self.0.state.lock().await.failed
+    }
+
     /// Replace a token that an owner refused in an attempt that began at
     /// `since`. The answer says whether another attempt can bring anything new.
     /// Without a fresh token the present one stays, because the other owners
@@ -161,6 +169,7 @@ impl Client {
             }
             Err(error) => {
                 state.paused_until = Some(Instant::now() + PAUSE);
+                state.failed = Some(error);
                 // An absence ends by itself. Anything else needs a person, who
                 // is told once for each cause.
                 if crate::no_token(error) == registry_flow::Error::Denied

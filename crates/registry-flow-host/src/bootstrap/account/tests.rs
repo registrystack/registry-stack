@@ -389,6 +389,49 @@ async fn an_owner_that_refuses_the_token_gets_one_fresh_token() {
 }
 
 #[tokio::test]
+async fn a_start_without_a_token_names_the_operation_and_the_cause() {
+    let dir = carry::fixture();
+    let root = dir.path().canonicalize().unwrap();
+    let office = Peer::start(200, json!({})).await;
+    let issuer = Peer::start(503, json!({})).await;
+    let (host, request) = host(&root, &office, &issuer);
+    let account = host.site.account(&request.operation).unwrap();
+    let said = async |error| {
+        let missing = host.site.missing_token(&request.operation).await;
+        host.site.unusable(&request.operation, &error, missing)
+    };
+    let away = said(Error::NoToken).await;
+    assert_eq!(away.path, "/providers/receiver/operations/notify");
+    assert!(away.message.contains("gives no usable answer"));
+    issuer.answers(401, json!({"error":"invalid_client"}));
+    end_the_pause(&account).await;
+    let refused = said(Error::NoToken).await;
+    assert!(
+        refused.message.contains("invalid_client"),
+        "{}",
+        refused.message
+    );
+    issuer.answers(200, granted("first"));
+    end_the_pause(&account).await;
+    // With a token it is the owner that refuses, is away or has changed.
+    for (error, message) in [
+        (Error::Denied, "does not allow the client"),
+        (Error::Unavailable, "gives no usable answer"),
+        (Error::Incompatible, "does not fit"),
+    ] {
+        let problem = said(error).await;
+        assert!(problem.message.contains("receiver.notify"));
+        assert!(problem.message.contains(message), "{}", problem.message);
+    }
+    for problem in [away, refused] {
+        assert!(problem.message.contains("receiver.notify"));
+        for private in [CLIENT, "secret:", issuer.origin.as_str()] {
+            assert!(!format!("{problem:?}").contains(private));
+        }
+    }
+}
+
+#[tokio::test]
 async fn an_owner_that_refuses_the_token_waits_while_no_fresh_one_comes() {
     let dir = carry::fixture();
     let root = dir.path().canonicalize().unwrap();
