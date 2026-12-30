@@ -17,7 +17,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
     collections::{BTreeMap, VecDeque},
-    sync::{Arc, Mutex},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex,
+    },
     time::{Duration, Instant},
 };
 use url::Url;
@@ -269,6 +272,7 @@ impl Direct {
         r: &Invocation,
         mode: Mode,
         accepted: Option<&Acceptance>,
+        left: &AtomicBool,
     ) -> Result<Observation> {
         let command = self.command(r)?;
         if r.protected.get("prepared") != Some(&command.prepared()) {
@@ -301,7 +305,7 @@ impl Direct {
             accepted,
         };
         proof.check_prior(self)?;
-        let response = self.exchange(command, &r.operation_key, mode).await?;
+        let response = self.exchange(command, &r.operation_key, mode, left).await?;
         proof.observe(self, response)
     }
 }
@@ -332,9 +336,19 @@ impl Owner for Direct {
         mode: Mode,
         accepted: Option<&Acceptance>,
     ) -> Observation {
-        match tokio::time::timeout(self.limits.attempt, self.attempt(r, mode, accepted)).await {
+        let left = AtomicBool::new(false);
+        let attempt = self.attempt(r, mode, accepted, &left);
+        match tokio::time::timeout(self.limits.attempt, attempt).await {
             Ok(Ok(value)) => value,
             Ok(Err(Error::Denied | Error::Unauthenticated)) => Observation::Denied,
+            // A route for an exhausted budget is reached by counted attempts.
+            Ok(Err(Error::Unavailable)) | Err(_)
+                if mode == Mode::Dispatch
+                    && !left.load(Ordering::SeqCst)
+                    && self.mapping.after_budget.is_none() =>
+            {
+                Observation::NotDispatched
+            }
             Ok(Err(Error::Unavailable)) | Err(_) => Observation::Unknown,
             Ok(Err(_)) => Observation::Invalid,
         }

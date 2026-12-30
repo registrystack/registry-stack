@@ -929,6 +929,70 @@ async fn custom_method_ordered_segments_and_parts_manual_uncertainty_never_repla
 
 #[tokio::test]
 #[ignore = "requires a disposable private listener"]
+async fn only_a_connection_that_was_never_made_proves_that_nothing_left() {
+    let l = listener(LOCAL).await;
+    let address = l.local_addr().unwrap();
+    let origin = format!("http://{address}");
+    let (spec, mut config) = manual();
+    allow(&mut config, &[&l]);
+    config["maximumRequestsPerMinute"] = json!(5);
+    let mut write = fixture(
+        spec,
+        config.clone(),
+        Some(origin.clone()),
+        false,
+        json!({"item":"a","verb":"PATCH"}),
+    )
+    .unwrap();
+    write.prepare().await;
+    let mut reading = policy();
+    allow(&mut reading, &[&l]);
+    let link = json!({"link":origin});
+    let mut routed = fixture(dynamic(), reading.clone(), None, false, link.clone()).unwrap();
+    routed.prepare().await;
+    let mut spec = dynamic();
+    spec.as_object_mut().unwrap().remove("afterBudget");
+    let mut read = fixture(spec, reading, None, false, link).unwrap();
+    read.prepare().await;
+
+    drop(l);
+    for f in [&write, &read] {
+        assert!(matches!(f.dispatch().await, Observation::NotDispatched));
+    }
+    let mut unnamed = fixture(
+        manual().0,
+        config,
+        Some("http://partner.invalid:8080".into()),
+        false,
+        json!({"item":"a","verb":"PATCH"}),
+    )
+    .unwrap();
+    unnamed.prepare().await;
+    assert!(matches!(
+        unnamed.dispatch().await,
+        Observation::NotDispatched
+    ));
+    // Its author chose a route for an exhausted budget. Each attempt counts.
+    assert!(matches!(routed.dispatch().await, Observation::Unknown));
+
+    // An answer from a gateway does not say whether the request went on.
+    let l = TcpListener::bind(address).await.unwrap();
+    for f in [&write, &read] {
+        for code in [429, 502, 503, 504] {
+            let answer = Some(reply(code, json!({})));
+            let (observed, _) = exchange(f, &l, false, Mode::Dispatch, None, answer).await;
+            assert!(matches!(observed, Observation::Unknown), "{code}");
+        }
+    }
+    // The installation permits five requests a minute. The next stays here.
+    assert!(matches!(write.dispatch().await, Observation::NotDispatched));
+    assert!(timeout(Duration::from_millis(30), l.accept())
+        .await
+        .is_err());
+}
+
+#[tokio::test]
+#[ignore = "requires a disposable private listener"]
 async fn text_form_and_read_failures_are_distinct() {
     let l = listener(LOCAL).await;
     let (spec, mut config) = manual();

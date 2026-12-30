@@ -266,6 +266,7 @@ file = "crates/registry-flow-host/src/external/tests/network.rs"
 reason = "Gap: needs an authorized private FLOW_TEST_EXTERNAL_IP listener. The redirect and two-peer cases also require FLOW_TEST_SECOND_IP."
 tests = [
     "custom_method_ordered_segments_and_parts_manual_uncertainty_never_replays",
+    "only_a_connection_that_was_never_made_proves_that_nothing_left",
     "redirects_are_opt_in_bounded_and_charged_at_each_hop",
     "text_form_and_read_failures_are_distinct",
     "two_unregistered_dynamic_peers_and_exact_response_fields",
