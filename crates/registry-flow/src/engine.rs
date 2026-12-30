@@ -199,8 +199,8 @@ pub struct Engine {
     /// Writes without an answer that this process has already reported.
     unsettled: Mutex<HashSet<String>>,
     /// Ended runs whose history could not be erased, the one tried last at
-    /// the end.
-    kept: Mutex<Vec<Uuid>>,
+    /// the end, and whether the log has named them.
+    kept: Mutex<Vec<(Uuid, bool)>>,
     /// Where the next sweep takes up the outbox and the runs, after one that
     /// met too many time limits.
     turn: Mutex<[Uuid; 2]>,
@@ -597,14 +597,14 @@ impl Engine {
     ) -> Result<bool> {
         let instance = ticket.instance();
         if obsolete && part.starts_with("retire:") {
-            if version == Some(INTERPRETER_VERSION_V2) {
-                self.flow.db.erase_replaced(&self.client, ticket).await?;
-            }
             if self.running(&instance).await? {
                 self.client
                     .enqueue_event(&instance, WAKE, "")
                     .await
                     .map_err(provider_unavailable)?;
+            }
+            if version == Some(INTERPRETER_VERSION_V2) {
+                self.flow.db.erase_replaced(&self.client, ticket).await?;
             }
         } else if !obsolete {
             let version = version.ok_or(Error::Incompatible)?;
@@ -780,8 +780,9 @@ impl Engine {
     }
 
     /// Each ended run is a step of its own, so one that fails keeps no other
-    /// from its turn. If all of them fail, the cause is not in the runs: the
-    /// pass counts as one failed step and names none.
+    /// from its turn. If all of them fail, the cause may not be in the runs:
+    /// the pass names none and counts as one failed step, unless the log has
+    /// named them all before. The next pass begins with other runs.
     async fn erase_histories(&self, report: &mut Sweep) -> Result<()> {
         let mut kept = self
             .kept
@@ -797,7 +798,7 @@ impl Engine {
             match pass.step(erasure).await? {
                 Some(None) => {
                     answered = true;
-                    kept.retain(|id| *id != run);
+                    kept.retain(|(id, _)| *id != run);
                 }
                 Some(running) => {
                     answered = true;
@@ -809,28 +810,27 @@ impl Engine {
                 break;
             }
         }
-        if answered {
-            for (run, running) in left {
-                let known = kept.contains(&run);
-                kept.retain(|id| *id != run);
-                kept.push(run);
-                match running {
-                    _ if known => {}
-                    Some(generation) => tracing::warn!(
-                        %run,
-                        generation,
-                        "The history of an ended run stays, because the engine still calls this execution running"
-                    ),
-                    None => tracing::warn!(
-                        %run,
-                        "The history of an ended run stays, because its erasure failed. The database log has the cause"
-                    ),
-                }
-            }
-        } else if !left.is_empty() {
+        if !answered && left.iter().any(|(run, _)| !kept.contains(&(*run, true))) {
             report.unavailable += 1;
         }
-        report.kept = kept.len();
+        for (run, running) in left {
+            let named = kept.contains(&(run, true));
+            kept.retain(|(id, _)| *id != run);
+            kept.push((run, named || answered));
+            match running {
+                _ if named || !answered => {}
+                Some(generation) => tracing::warn!(
+                    %run,
+                    generation,
+                    "The history of an ended run stays, because the engine still calls this execution running"
+                ),
+                None => tracing::warn!(
+                    %run,
+                    "The history of an ended run stays, because its erasure failed. The database log has the cause"
+                ),
+            }
+        }
+        report.kept = kept.iter().filter(|(_, named)| *named).count();
         *self.kept.lock().unwrap_or_else(PoisonError::into_inner) = kept;
         Ok(())
     }

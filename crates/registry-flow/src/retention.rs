@@ -26,7 +26,13 @@ async fn erase_instance(engine: &Client, run: Uuid, generation: i64) -> Result<b
         Ok(_) | Err(ClientError::InstanceNotFound { .. }) => Ok(true),
         Err(ClientError::InstanceStillRunning { .. }) => Ok(false),
         // The PostgreSQL provider says so only in the text of its error.
-        Err(ClientError::Provider(error)) if error.message.contains("is Running") => Ok(false),
+        Err(ClientError::Provider(error))
+            if error
+                .message
+                .contains(&format!("Instance {instance} is Running")) =>
+        {
+            Ok(false)
+        }
         Err(error) => Err(crate::engine::provider_unavailable(error)),
     }
 }
@@ -161,25 +167,29 @@ impl Database {
     /// They come after all others, so they keep no other run from its turn,
     /// and each of them gets its own turn again. A run leaves the list when
     /// its history is no longer due.
-    pub(crate) async fn due_histories(&self, kept: &mut Vec<Uuid>) -> Result<Vec<(Uuid, i64)>> {
+    pub(crate) async fn due_histories(
+        &self,
+        kept: &mut Vec<(Uuid, bool)>,
+    ) -> Result<Vec<(Uuid, i64)>> {
+        let tried: Vec<Uuid> = kept.iter().map(|(run, _)| *run).collect();
         let client = self.client().await?;
         let due: HashSet<Uuid> = client
             .query(
                 &format!("SELECT r.run_id FROM {DUE_HISTORIES} AND r.run_id=ANY($1)"),
-                &[&*kept],
+                &[&tried],
             )
             .await?
             .iter()
             .map(|row| row.get(0))
             .collect();
-        kept.retain(|run| due.contains(run));
+        kept.retain(|(run, _)| due.contains(run));
         let next = client
             .query(
                 &format!(
                     "SELECT r.run_id,r.generation FROM {DUE_HISTORIES}
                      ORDER BY array_position($1::uuid[],r.run_id) NULLS FIRST,r.ended_at LIMIT 16"
                 ),
-                &[&*kept],
+                &[&tried],
             )
             .await?;
         Ok(next.iter().map(|row| (row.get(0), row.get(1))).collect())
