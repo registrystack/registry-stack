@@ -493,6 +493,7 @@ Startup logs a warning for each kind of blocked work and serves everything else.
 | --- | --- |
 | `platform.runtime-config.path` | Pass an absolute runtime path without `.` or `..` |
 | Startup names a different active package | Plan and apply the configured package, or point `package.root` at the active one |
+| `403 operation.not-authorized` when a producer [withdraws a submission](../casework-retention/#withdraw-a-submission-without-its-acceptance) | The producer has no grant for the policy ID or the source any more. Keep a policy and its grants until every case that uses it has ended. Give the grant back and close again, or end the case in Flow, where a person confirms that the outcome is not known |
 | `review.policy-mismatch` on admission | Reconcile the producer's policy pin with the deployed policy |
 | Current-source task concealed or unavailable | Read the `request refused` log line for the call. `failed_check=source-authority` means the source refused or hid the subject for that reviewer: check the reviewer's source profile and the source's own access rules. `failed_check=visibility` means Casework hid it: check the task's queue, holding, and the reviewer's role. The caller gets the same answer in both cases. Never use the status credential for human display |
 | `review.blocked` | Run `plan` or `doctor` and [resolve the blocked review](#resolve-blocked-open-work) |

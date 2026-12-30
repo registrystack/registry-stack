@@ -169,6 +169,7 @@ If the create reply is lost and you want to stop the work, keep the same produce
 Use `CaseworkClient::close_review_submission` or `close_timed_review_submission` with the original producer ID, creation key, request and digest.
 The client checks the request locally and sends no snapshot.
 The close also works after the policy version or digest changed, as long as the producer keeps its grants for the policy ID and the source.
+Keep a policy and its grants until every case that uses it has ended.
 If the policy or one of these grants was removed, Casework refuses the close with `403`. Give the grant back and close again, or end the case in Flow, where a person confirms that the outcome is not known.
 A read of a missing acceptance cannot rule out a concurrent submission.
 
@@ -190,7 +191,8 @@ After a restore, reconcile later closes before admitting work or resuming delive
     closing_a_lost_create_acknowledgement_settles_once_and_keeps_the_receipt,
     closing_after_an_officer_decides_returns_the_exact_retained_winner,
     a_changed_policy_still_closes_an_unseen_key_and_refuses_the_late_create,
-    a_changed_policy_still_closes_work_that_was_accepted_under_the_original;
+    a_changed_policy_still_closes_work_that_was_accepted_under_the_original,
+    an_unseen_key_stays_open_while_the_producer_lacks_a_grant;
     crates/registry-review-client/tests/http_boundary.rs, close_sends_no_snapshot_and_refuses_substituted_receipts_or_settlements;
     crates/registry-casework-client/src/client.rs, close_review_submission, close_timed_review_submission. */}
 

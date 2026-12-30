@@ -73,7 +73,7 @@ reason. Check delivery separately even if the command succeeds.
   IDs cannot replace earlier work, advance a round or serve as evidence in a legacy answer policy (`CASEWORK-SEC-67`).
   {/* Evidence: crates/registry-casework/tests/support/work_id_http.rs, separate_work_ids_keep_the_same_filing_and_policy_while_legacy_work_remains_open. */}
 - **Closing by creation key** requires the trusted producer, current source and policy grants, the original key and the submission digest.
-  A producer may close its own key under any version of the policy, also a key that Casework already knows. It can never close another caller's key (`CASEWORK-SEC-66`).
+  A producer may close its own key also after the policy changed. A key that Casework knows must name the policy under which it was accepted. No producer can close another caller's key (`CASEWORK-SEC-66`).
   Casework serialises closes with creation and checks the retained admission before closing an open review.
   A close that arrives first permanently prevents that producer from creating work under that key.
   Casework keeps digests and a closure event after ordinary erasure so delayed requests cannot open work.
@@ -136,6 +136,7 @@ reason. Check delivery separately even if the command succeeds.
     locked_create_and_close_serialize_in_both_commit_orders,
     a_changed_policy_still_closes_an_unseen_key_and_refuses_the_late_create,
     a_changed_policy_still_closes_work_that_was_accepted_under_the_original,
+    an_unseen_key_stays_open_while_the_producer_lacks_a_grant,
     a_changed_policy_never_lets_another_caller_close_the_key;
     crates/registry-casework/migrations/0213_review_submission_closures.sql */}
 {/* Evidence: crates/registry-casework/tests/support/office_work.rs,

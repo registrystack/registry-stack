@@ -218,7 +218,9 @@ values. The client checks the digest locally. It sends the producer, source
 namespace and policy selector to `POST /v1/review-submissions/close` with the
 original key and digest headers. No snapshot or subject identifier is sent.
 Send the original selector also when the policy has changed since. The producer
-still needs its grants for the policy ID and the source.
+still needs its grants for the policy ID and the source. Casework cannot notice
+a wrong version on a key that it has not seen: it blocks the key, and a repeat
+with another version gets `409 idempotency.key-reused`.
 
 - `prevented` seals this producer's key against delayed creation. It makes no
   task and supplies no decision.

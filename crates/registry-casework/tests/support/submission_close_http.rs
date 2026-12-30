@@ -215,6 +215,42 @@ async fn a_changed_policy_still_closes_work_that_was_accepted_under_the_original
 }
 
 #[tokio::test]
+async fn an_unseen_key_stays_open_while_the_producer_lacks_a_grant() {
+    let idp = MockIdp::start().await;
+    let project = policies(&idp.issuer());
+    let (granted, service, _, _, _, _, db) = app_with_project(&idp, project.clone()).await;
+    let timed = submission(&idp, "ungranted", false, 3600);
+    let digest = timed_submission_digest("registry", "events", &timed).unwrap();
+    let selector = selector(&timed.request);
+    let request = || close(&token(&idp), "producer", "ungranted", &digest, &selector);
+    let mut without_policy = project.clone();
+    without_policy.trusted_producers[0].review_policies = vec!["fire_safety".into()];
+    let mut without_source = project;
+    without_source.trusted_producers[0].source_namespaces = vec!["other".into()];
+    for (grant, project) in [("policy", without_policy), ("source", without_source)] {
+        let app = restart_with_project(&idp, service.store(), project);
+        assert_eq!(
+            problem_code(app.oneshot(request()).await.unwrap()).await,
+            (StatusCode::FORBIDDEN, "operation.not-authorized".into()),
+            "{grant}"
+        );
+    }
+    // The refusals blocked nothing. With the grants back, the same close works.
+    assert_eq!(
+        db.query_one(
+            "SELECT count(*) FROM casework_review_submission_closures",
+            &[]
+        )
+        .await
+        .unwrap()
+        .get::<_, i64>(0),
+        0
+    );
+    let closed = receipt(granted.oneshot(request()).await.unwrap()).await;
+    assert_eq!(closed["disposition"], "prevented");
+}
+
+#[tokio::test]
 async fn a_changed_policy_never_lets_another_caller_close_the_key() {
     let idp = MockIdp::start().await;
     let project = policies(&idp.issuer());
