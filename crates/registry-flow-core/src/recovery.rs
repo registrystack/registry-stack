@@ -272,7 +272,7 @@ fn setting_issue(op: &Operation, name: &str) -> Option<Issue> {
     if let Some(key) = op
         .settings
         .keys()
-        .find(|key| !needed.contains(&key.as_str()) && !(letter && key.as_str() == "template"))
+        .find(|key| !(needed.contains(&key.as_str()) || letter && key.as_str() == "template"))
     {
         return issue(
             &format!("/settings/{key}"),
