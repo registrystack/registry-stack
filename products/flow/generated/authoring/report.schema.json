@@ -247,6 +247,10 @@
           "description": "The project's reason for accepting this advisory warning.",
           "type": "string"
         },
+        "advisory": {
+          "description": "A correct project can keep this warning, so `--deny-warnings` does not\nfail on it. The check itself says so, never a project file.",
+          "type": "boolean"
+        },
         "affected": {
           "items": {
             "type": "string"
