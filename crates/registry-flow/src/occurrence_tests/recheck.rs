@@ -246,6 +246,7 @@ impl Case {
     async fn still_open(&self, reason: Option<&str>) {
         let status = self.flow.status(&self.caller, self.run).await.unwrap();
         assert_eq!(status.state, "waiting");
+        assert_eq!(status.waiting_for.as_deref(), Some("office"));
         assert_eq!(status.reason.as_deref(), reason);
         assert_eq!(self.disposition().await, None);
         assert_eq!(self.desk.count(REVIEW, Mode::Close), 0);
@@ -294,6 +295,16 @@ async fn no_clear_answer_leaves_the_case_open_and_says_why() {
     case.desk.now(None);
     assert!(matches!(case.look().await, Turn::Wait(_)));
     case.still_open(Some("owner-unavailable")).await;
+    // An operator also sees which connection gives no answer, and since when.
+    let operator = Principal {
+        subject: "synthetic-supervisor".into(),
+        role: "operator".into(),
+        permissions: vec![Permission::ReadAll],
+    };
+    let inspected = case.flow.status(&operator, case.run).await.unwrap();
+    let unanswered = inspected.occurrences.unwrap().unanswered;
+    assert_eq!(unanswered.keys().collect::<Vec<_>>(), ["office"]);
+    assert!(unanswered["office"] <= Utc::now());
     // The record is hidden, which is no statement that it was withdrawn.
     *case.desk.unclear.lock().unwrap() = true;
     assert!(matches!(case.look().await, Turn::Wait(_)));

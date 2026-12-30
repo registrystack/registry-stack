@@ -910,7 +910,9 @@ fn select(inspect: bool) -> String {
             THEN CASE WHEN bool_and(kind IN ('review','answer')) THEN 'review'
                  WHEN count(*)>0 THEN 'owner' END
             WHEN bool_or(kind IN ('review','answer')) THEN 'review' ELSE min(kind) END
-        FROM flow_effects e WHERE e.run_id=r.run_id AND phase NOT IN ('confirmed','closed')) AS pending
+        FROM flow_effects e WHERE e.run_id=r.run_id AND phase NOT IN ('confirmed','closed')
+            -- A repeated read runs beside the step that the run waits for.
+            AND coalesce(e.request #>> '{{protected,occurrence,scope,-1,kind}}','')<>'recheck') AS pending
     {effects}
     FROM flow_runs r JOIN flow_packages p USING (activation_id)",db::upgrade::HELD)
 }
