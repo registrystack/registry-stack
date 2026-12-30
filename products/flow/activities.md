@@ -183,7 +183,16 @@ each code in the process:
 - `refused` covers a business rule of the register, such as a failed
   action guard or field rule.
 - `conflict` covers a change that no longer fits the current state of the
-  register, such as a stale revision or a failed condition.
+  register, such as a stale revision or a failed condition. A value that
+  must be unique but is already registered, and a referenced record that
+  does not exist, also give `conflict`. A message on this
+  path that somebody else changed the record can be wrong.
+
+A `conflict` path can tell the person who files that such a record exists.
+Say only what that person may know. A refused filing also uses up its
+business key. If the key holds only values that the person typed, such as a
+licence number, one refused filing can block the rightful person. Put a
+value that is new for each filing, such as a filing number, in the key.
 
 The contract needs by-key settlement, and every other output has
 `on: [committed]`. After such a refusal the host settles the original
