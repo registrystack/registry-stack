@@ -87,7 +87,9 @@ body and key. `status: closed` is final: a request that arrives later under
 that key answers `idempotency.expired` and creates nothing. `status: found`
 returns what the key had already created and leaves it as it is, so revoke a
 grant or erase a document separately. Settling asks only the key, its caller and
-the body. A policy that changed since cannot prevent it.
+the body. A policy that changed since cannot prevent it. A settlement that
+answers `idempotency.expired` never means closed: the key did create something,
+and its answer is no longer kept.
 
 Who may issue or revoke a grant is set by the policy, and only the custodian
 does so. The custodian is the institution (the `institution` rule) or the
