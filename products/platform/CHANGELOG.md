@@ -247,6 +247,10 @@
   ```
 
   Confirm: `rstack service check service.yaml --deny-warnings` passes.
+- `rstack service plan --declaration-only` gives a plan from `service.yaml`
+  alone. It starts no product tool, so it works while a project has a fault or a
+  tool is missing. Its JSON report has `"projectsChecked": false` and leaves out
+  the review connections. Without the option nothing changes.
 - A diagnostic in a report can have `advisory: true`. It marks a warning that a
   correct project can keep, and `--deny-warnings` does not fail on it. The
   member is left out of every other diagnostic. Only the checking command sets

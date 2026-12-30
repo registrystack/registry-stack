@@ -104,6 +104,7 @@ impl<F: Fn(&str, &[&OsStr]) -> ToolResult> OwnerReports<F> {
 }
 
 /// What the owning tools say about the projects of one service.
+#[derive(Default)]
 pub struct ProjectChecks {
     /// Errors refuse the service. A project that was not checked or not
     /// compared is a warning, and so is one that its own tool warns about.
