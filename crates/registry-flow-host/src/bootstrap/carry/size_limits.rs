@@ -6,8 +6,8 @@ use super::{
         altered, carried, edited, hours, hours_rules, item, plain, search, search_rules,
     },
     direct_http::{
-        application, booking, booking_rules, installed, live_booking, private_listener, receive,
-        request, respond, tls, Installation,
+        application, booking, booking_rules, live_booking, private_listener, receive, request,
+        respond, tls, Installation,
     },
     *,
 };
@@ -281,12 +281,12 @@ fn dispatch(approved_request_bytes: u32) -> (Installation, Paths, Partner, uuid:
 fn a_manual_write_with_an_answer_over_the_limit_waits_for_a_person() {
     let (_office, paths, partner, run) = dispatch(1024);
     let done = |_head: &str| (200, json!({"note":"queued","extra":"x".repeat(512)}));
-    let expired = || until(&paths, run, "blocked", Some("recovery-expired"));
-    stage(serving(&paths, &[], &partner, done, expired()));
+    let held = || until(&paths, run, "blocked", Some("unknown"));
+    stage(serving(&paths, &[], &partner, done, held()));
     stage(order(&paths, &[], run, Action::Reconcile));
     stage(serving(&paths, &[], &partner, done, async {
         sleep(Duration::from_secs(3)).await;
-        expired().await;
+        held().await;
     }));
     assert_eq!(*partner.seen.lock().unwrap(), ["SUBMIT"]);
 }
@@ -357,17 +357,24 @@ fn a_read_answer_over_the_limit_is_unclear_unless_the_package_set_the_limit() {
     let listener = runtime.block_on(private_listener());
     let endpoint = format!("http://{}", listener.local_addr().unwrap());
     // The approved package allows 256 bytes for the search and names no size
-    // for the opening hours.
-    let small = [("maximumResponseBytes", json!(64))];
-    let search = search(&endpoint);
+    // for the opening hours. A new request over the limit of the installation
+    // is refused at its activation, so an earlier one asks here.
+    let hours_within = |bytes| hours_rules(&endpoint, bytes, 3000);
+    let small = edited(search_rules(), &[("maximumResponseBytes", json!(64))]);
     let cases = [
-        (hours(), hours_rules(&endpoint, 64, 3000), 64, true),
-        (search, edited(search_rules(), &small), 64, true),
-        (self::search(&endpoint), search_rules(), 256, false),
+        (hours(), hours_within(4096), hours_within(64), 64, true),
+        (search(&endpoint), search_rules(), small, 64, true),
+        (
+            search(&endpoint),
+            search_rules(),
+            search_rules(),
+            256,
+            false,
+        ),
     ];
-    for (office, rules, limit, raisable) in cases {
-        let (host, installed) = installed(&office, rules);
-        let direct = !installed
+    for (office, old, active, limit, raisable) in cases {
+        let (host, earlier) = carried(&office, old, active).unwrap();
+        let direct = !earlier
             .plan
             .package()
             .bindings
@@ -378,7 +385,7 @@ fn a_read_answer_over_the_limit_is_unclear_unless_the_package_set_the_limit() {
             let input = json!({"district":"north","period":"am"});
             ("directory.hours", input)
         };
-        let request = runtime.block_on(request(&host, &installed, input));
+        let request = runtime.block_on(request(&host, &earlier, input));
         let body = json!({"note":"synthetic-content","extra":"x".repeat(512)}).to_string();
         let ((observed, _), log) = logged(|| {
             runtime.block_on(async {

@@ -488,7 +488,7 @@ processes:
             assert_eq!(refused, Err(Error::Unavailable));
         });
         assert!(
-            log.contains(crate::clock::tests::NAMES_THE_CLOCK) && log.contains("verifier.check"),
+            log.contains(crate::clock::tests::NAMES_THE_CLOCK) && log.contains("verifier.verify"),
             "{log}"
         );
         assert_eq!(
