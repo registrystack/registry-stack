@@ -177,6 +177,12 @@ the current workers finish the affected runs and reconcile unresolved
 deliveries. Complete that work on the original version before shutdown.
 Rebuild and approve the replacement package for new work separately.
 
+Upgrade Notifications before Flow. A Notifications that does not know
+`fixedRecipient` refuses each message to an address written in the step with
+400 and sends nothing. Flow holds the step with `not-sent`, or takes the path
+for `refused` if the author drew one. After the upgrade of Notifications,
+`reconcile` sends a held message.
+
 Pause admissions and automatic restarts. Stop **every** worker and writer
 for the ledger and wait for shutdown. Take a consistent backup as described
 below. Keep the previous binaries or image digests, packages, installations, credentials, policy revisions,
