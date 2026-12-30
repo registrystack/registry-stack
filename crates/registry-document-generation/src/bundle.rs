@@ -12,7 +12,6 @@ use registry_platform_yaml::{Diagnostic, Document, Report, Source};
 use serde_json::Value;
 use typst::foundations::Bytes;
 
-use crate::hash::sha256_hex;
 use crate::labels::{labels_path, read_labels_with_warning};
 use crate::manifest::{
     error_at, read_manifest, read_manifest_as, refused, DocumentSpec, Manifest, ReadManifest,
@@ -44,9 +43,9 @@ pub struct Bundle {
     pub manifest: Manifest,
     /// Exact bytes of the loaded manifest, including a retained package’s original envelope.
     pub manifest_bytes: Vec<u8>,
-    /// Hex SHA-256 identity. For a deployment package this is the shared
-    /// package digest without its `sha256:` label; raw authoring loads use the
-    /// manifest digest only for preview output.
+    /// Hex SHA-256 identity: the shared package digest without its `sha256:`
+    /// label. For authored source it is the digest of the package that
+    /// `package` writes from the same files without `--revision`.
     pub bundle_hash: String,
     pub documents: BTreeMap<String, LoadedDocument>,
     /// Locale name -> the label table as the shared reader accepted it, so a
@@ -62,6 +61,14 @@ pub struct Bundle {
     /// The warnings the manifest and label tables were accepted with, for
     /// `registry-document-generation check` to report.
     pub(crate) warnings: Vec<Diagnostic>,
+}
+
+/// A shared package digest without its `sha256:` label.
+fn bare_digest(digest: &str) -> String {
+    digest
+        .strip_prefix("sha256:")
+        .expect("a shared package digest has a sha256 label")
+        .to_owned()
 }
 
 /// The name diagnostics give the bundle file at `relative`: the bundle
@@ -174,9 +181,19 @@ impl BundleSnapshot {
         }
     }
 
+    /// The files a package holds: every captured file except the development
+    /// companions.
     fn package_inputs(&self) -> BTreeMap<String, Vec<u8>> {
         self.files
             .iter()
+            .filter(|(path, bytes)| {
+                !registry_platform_yaml::Reader::new(path.as_str())
+                    .scan(bytes)
+                    .ok()
+                    .flatten()
+                    .as_ref()
+                    .is_some_and(registry_rstack_dev::is_development_companion)
+            })
             .map(|(path, bytes)| (path.clone(), bytes.to_vec()))
             .collect()
     }
@@ -448,8 +465,23 @@ impl Bundle {
                 ),
             ));
         }
-        let bundle_hash = sha256_hex(&manifest_bytes);
-        Self::assemble(root, manifest, manifest_bytes, snapshot, bundle_hash)
+        let digest = registry_platform_config::package::plan_package(
+            root,
+            &snapshot.package_inputs(),
+            None,
+            &crate::runtime::package_limits(),
+            "registry-document-generation package",
+        )
+        .map_err(|error| {
+            DocumentGenerationProblem::new(ProblemKind::ManifestInvalid, error.to_string())
+        })?;
+        Self::assemble(
+            root,
+            manifest,
+            manifest_bytes,
+            snapshot,
+            bare_digest(&digest),
+        )
     }
 
     /// Load source for authoring commands, or verify and load a current
@@ -517,11 +549,7 @@ impl Bundle {
         let manifest_bytes = bytes.as_slice().to_vec();
         let manifest = read_manifest_as(&file, &manifest_bytes, format.project)
             .map_err(|report| refused(ProblemKind::ManifestInvalid, &file, report))?;
-        let bundle_hash = verified
-            .digest()
-            .strip_prefix("sha256:")
-            .expect("the shared verifier returns a sha256 label")
-            .to_owned();
+        let bundle_hash = bare_digest(verified.digest());
         Self::assemble(
             root,
             manifest,
@@ -533,16 +561,7 @@ impl Bundle {
 
     /// Exact authored product files supplied to the shared package writer.
     pub(crate) fn package_inputs(&self) -> BTreeMap<String, Vec<u8>> {
-        let mut inputs = self.snapshot.package_inputs();
-        inputs.retain(|path, bytes| {
-            !registry_platform_yaml::Reader::new(path.as_str())
-                .scan(bytes)
-                .ok()
-                .flatten()
-                .as_ref()
-                .is_some_and(registry_rstack_dev::is_development_companion)
-        });
-        inputs
+        self.snapshot.package_inputs()
     }
 
     /// Assemble the documents from the captured bytes, reporting every
@@ -1090,7 +1109,7 @@ mod tests {
         )
         .unwrap();
         let (snapshot, manifest, manifest_bytes) = BundleSnapshot::load(root).unwrap();
-        let expected_hash = sha256_hex(&manifest_bytes);
+        let expected_hash = crate::hash::sha256_hex(&manifest_bytes);
 
         // Every path used by assembly changes after capture. Assembly must
         // still parse and validate only the captured bytes.
