@@ -97,6 +97,11 @@ pub struct SubmitMessageRequest {
     pub expires_at: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub correlation_id: Option<String>,
+    /// `to` is written into the caller's own configuration, such as the
+    /// mailbox of an office. It does not come from a person, a form or a
+    /// case, so the daily limit for one address does not count it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub fixed_recipient: bool,
 }
 
 impl fmt::Debug for SubmitMessageRequest {

@@ -19,6 +19,7 @@ RACED_ID = "00000000-0000-4000-8000-000000000409"
 REUSED_KEY = "reused-key"
 RATE_LIMITED_KEY = "rate-limited-key"
 QUOTA_KEY = "over-quota-key"
+RECIPIENT_QUOTA_KEY = "over-recipient-quota-key"
 PROBLEM_BASE = "https://id.registrystack.org/problems/registry-notifications/"
 LINKS = {
     "self": f"/v1/messages/{MESSAGE_ID}",
@@ -185,6 +186,15 @@ class _Handler(BaseHTTPRequestHandler):
                 retry_after="3600",
             )
             return
+        if self.headers.get("idempotency-key") == RECIPIENT_QUOTA_KEY:
+            self.respond_problem(
+                "recipient-quota.exceeded",
+                429,
+                "Daily limit for this address reached",
+                "Try again after the time in Retry-After.",
+                retry_after="3600",
+            )
+            return
         self.respond(202, {"id": MESSAGE_ID, "status": "queued", "links": LINKS})
 
     def respond(self, status: int, document: object) -> None:
@@ -330,6 +340,17 @@ class NativeRequestTests(unittest.TestCase):
         self.assertEqual(error.kind, "problem")
         self.assertEqual(error.status, 429)
         self.assertEqual(error.code, "quota.exceeded")
+        self.assertEqual(error.retry_after_seconds, 3600)
+        self.assertEqual(error.trace_id, TRACE_ID)
+
+    def test_a_submission_over_the_limit_for_one_address_is_mapped_with_its_wait(self) -> None:
+        with self.assertRaises(NotificationsClientError) as raised:
+            self.client.submit("one-call-token", RECIPIENT_QUOTA_KEY, SUBMISSION)
+
+        error = raised.exception
+        self.assertEqual(error.kind, "problem")
+        self.assertEqual(error.status, 429)
+        self.assertEqual(error.code, "recipient-quota.exceeded")
         self.assertEqual(error.retry_after_seconds, 3600)
         self.assertEqual(error.trace_id, TRACE_ID)
 

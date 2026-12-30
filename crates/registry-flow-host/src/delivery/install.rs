@@ -633,6 +633,15 @@ impl Config {
                     evidence,
                 )
                 .map_err(failure)?;
+                // The address, or the name of an office, stands in the step. A
+                // value of the run, or an entry of the operator's list for one
+                // person, does not.
+                let written = matches!(ctx.step.inputs.get("to"), Some(Mapping::Value(_)));
+                let template = if written && !listed {
+                    template.to_fixed_recipient()
+                } else {
+                    template
+                };
                 let sender = Sender::new(
                     &ctx.binding.destination,
                     NotificationsClientConfig::new(ctx.endpoint.clone(), ctx.peer),

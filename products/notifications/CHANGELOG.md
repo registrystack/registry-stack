@@ -10,6 +10,21 @@
   Verified installed packages keep their exact bytes and policy. The message
   API stays at `/v1/messages` and callbacks at `/v1/provider-callbacks/{provider}`.
 
+- BREAKING: an access profile accepts at most 100 messages to one address in 24
+  hours, all templates together. Past that, a submission gets
+  `429 recipient-quota.exceeded` with `Retry-After`, before it is accepted.
+  - Migration: apply migration 0106 with `notificationsctl apply`. If a profile
+    sends more to one address, set `maximumMessagesPerRecipientPerDay` for it. A
+    caller that sends to an address of its own configuration, such as the mailbox
+    of an office, adds `fixedRecipient: true`, and those messages are not counted.
+    Upgrade Notifications before a caller sends that member, because an earlier
+    service refuses it. That includes Registry Flow.
+  - Confirm: `notifications_limit_refusals_total{limit="recipient"}` stays at the
+    number you expect.
+  - Before: no limit for one address. After:
+    `maximumMessagesPerRecipientPerDay: 300` for a profile that needs more.
+  - The count holds a keyed reference and no address, and a row goes once it is a
+    day old. Replacing the key of `audit.hashKeyRef` starts the count anew.
 - Fixed: `POST /v1/messages/settle` closes a key after its template, a value rule or
   the caller's use of the sender profile was withdrawn. Before, the request was
   checked against the current package first, so the key stayed open and a Flow

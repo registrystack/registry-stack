@@ -389,6 +389,7 @@ pub(crate) mod tests {
                 requests_per_minute: 60,
                 burst: 10,
                 maximum_messages_per_day: None,
+                maximum_messages_per_recipient_per_day: 100,
             },
             AccessProfile {
                 id: "operations".to_owned(),
@@ -405,6 +406,7 @@ pub(crate) mod tests {
                 requests_per_minute: 60,
                 burst: 10,
                 maximum_messages_per_day: None,
+                maximum_messages_per_recipient_per_day: 100,
             },
             AccessProfile {
                 id: "partner-notices".to_owned(),
@@ -421,6 +423,7 @@ pub(crate) mod tests {
                 requests_per_minute: 60,
                 burst: 10,
                 maximum_messages_per_day: None,
+                maximum_messages_per_recipient_per_day: 100,
             },
         ])
         .unwrap()

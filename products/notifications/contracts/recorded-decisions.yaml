@@ -552,3 +552,27 @@ decisions:
       - {path: crates/registry-notifications/src/dispatch.rs, name: the_provider_key_is_stable_per_generation_and_binds_the_content}
       - {path: crates/registry-notifications-core/src/wire.rs, name: settlement_keeps_the_original_key_and_request_bytes_across_releases}
       - {path: crates/registry-notifications/tests/postgres_messages.rs, name: settlement_checks_a_predecessor_receipt_against_its_original_acceptance}
+  - id: NOTIFICATIONS-DEC-33
+    subject: The daily limit for one address counts keyed references for a day
+    decision: >-
+      maximumMessagesPerRecipientPerDay bounds the messages one access profile,
+      with all its templates and callers, accepted for one address in the last
+      24 hours. It is 100 when the profile states no number. The acceptance
+      transaction counts them under a transaction advisory lock of the
+      address; past the limit the submission is refused with
+      429 recipient-quota.exceeded and Retry-After set to when a place is
+      free. A replay is not counted again.
+    alsoTrue: >-
+      A row holds the instant and an HMAC of the access profile and the
+      normalized address under audit.hashKeyRef. It names no address, message
+      or profile, and it differs from the recipient reference in the audit
+      journal. Retention deletes a row once it is a day old. A message that
+      the caller marks as fixedRecipient has no row. Notifications trusts
+      that mark, records it in the journal, and still counts the message for
+      maximumMessagesPerDay.
+    evidence:
+      - {path: crates/registry-notifications/tests/postgres_messages.rs, name: an_address_past_its_daily_limit_is_refused_across_a_restart_and_every_other_goes_on}
+      - {path: crates/registry-notifications/tests/postgres_messages.rs, name: a_fixed_address_is_outside_the_limit_for_one_address}
+      - {path: crates/registry-notifications/tests/postgres_messages.rs, name: the_count_for_an_address_names_neither_the_address_nor_the_journal_reference}
+      - {path: crates/registry-notifications/tests/postgres_messages.rs, name: two_submissions_at_once_take_the_last_place_of_an_address_only_once}
+      - {path: crates/registry-notifications/tests/postgres_retention.rs, name: the_count_for_an_address_goes_once_it_is_a_day_old}

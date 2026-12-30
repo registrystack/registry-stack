@@ -1313,7 +1313,8 @@ impl MessageService {
     ///
     /// `idempotency.expired`, `idempotency.key-reused`, `request.invalid`
     /// for a window the retention does not allow, `quota.exceeded` with the
-    /// wait until the profile's oldest counted acceptance ages out, and
+    /// wait until the profile's oldest counted acceptance ages out,
+    /// `recipient-quota.exceeded` with the same wait for the address, and
     /// `service.unavailable` when the store or audit reference key fails.
     pub async fn submit(
         &self,
@@ -1330,9 +1331,19 @@ impl MessageService {
             .audit
             .recipient_reference(&submission.request.to)
             .map_err(unavailable)?;
+        let counted_recipient = if submission.request.fixed_recipient {
+            None
+        } else {
+            Some(
+                self.audit
+                    .recipient_limit_reference(&caller.profile.id, &submission.request.to)
+                    .map_err(unavailable)?,
+            )
+        };
         let references = References {
             principal_pseudonym,
             recipient_reference,
+            counted_recipient,
         };
         // A concurrent submission under the same key can win the insert
         // between this one's lookup and its own insert; the second pass
@@ -1342,9 +1353,12 @@ impl MessageService {
                 Ok(Some(answer)) => return Ok(answer),
                 Ok(None) => {}
                 Err(Refusal::Problem(problem)) => return Err(problem.into()),
-                Err(Refusal::Quota { retry_after }) => {
+                Err(Refusal::Quota {
+                    problem,
+                    retry_after,
+                }) => {
                     return Err(SubmissionRefusal {
-                        problem: ProblemCode::QuotaExceeded,
+                        problem,
                         retry_after: Some(retry_after),
                     })
                 }
@@ -1379,15 +1393,30 @@ impl MessageService {
             return replay(stored, submission).map(Some);
         }
         let window = Window::new(now, submission, &self.retention)?;
-        if let Some(limit) = caller.profile.maximum_messages_per_day {
-            lock_daily_limit(&transaction, &caller.profile.id).await?;
+        let daily_limit = caller.profile.maximum_messages_per_day;
+        let counted_recipient = references.counted_recipient.as_deref();
+        if daily_limit.is_some() || counted_recipient.is_some() {
+            // Always the profile before the address, so that two submissions
+            // cannot wait for each other.
+            if daily_limit.is_some() {
+                lock_limit(&transaction, DAILY_LIMIT_LOCK_NAMESPACE, &caller.profile.id).await?;
+            }
+            if let Some(reference) = counted_recipient {
+                lock_limit(&transaction, RECIPIENT_LIMIT_LOCK_NAMESPACE, reference).await?;
+            }
             // A submission under the same key may have committed while this
             // one waited on the lock; it is replayed, never counted against.
             if let Some(stored) = lookup_key(&transaction, &key_reference).await? {
                 transaction.commit().await?;
                 return replay(stored, submission).map(Some);
             }
-            check_daily_limit(&transaction, &caller.profile.id, limit, now).await?;
+            if let Some(limit) = daily_limit {
+                check_daily_limit(&transaction, &caller.profile.id, limit, now).await?;
+            }
+            if let Some(reference) = counted_recipient {
+                let limit = caller.profile.maximum_messages_per_recipient_per_day;
+                check_recipient_limit(&transaction, reference, limit, now).await?;
+            }
         }
         let message_id = message_id_for(&key_reference);
         let receipt = serde_json::to_value(MessageReceipt {
@@ -1427,6 +1456,15 @@ impl MessageService {
             return Err(Refusal::Problem(ProblemCode::ServiceUnavailable));
         }
         insert_message(&transaction, caller, message_id, submission, &window).await?;
+        if let Some(reference) = counted_recipient {
+            transaction
+                .execute(
+                    "INSERT INTO messaging_recipient_counts (recipient_reference, accepted_at) \
+                     VALUES ($1, transaction_timestamp())",
+                    &[&reference],
+                )
+                .await?;
+        }
         let job = JobKey::new(message_id, MESSAGE_PART)
             .map_err(|_| Refusal::Problem(ProblemCode::ServiceUnavailable))?;
         enqueue(
@@ -1515,17 +1553,20 @@ impl MessageService {
     }
 }
 
-/// The keyed references an acceptance record names.
+/// The keyed references an acceptance record names, and the one the limit
+/// for one address counts under. The latter is absent for a fixed address.
 struct References {
     principal_pseudonym: String,
     recipient_reference: String,
+    counted_recipient: Option<String>,
 }
 
 enum Refusal {
     Problem(ProblemCode),
-    /// The access profile accepted its daily limit; the oldest counted
-    /// acceptance ages out after `retry_after`.
+    /// The access profile accepted its daily limit, or its limit for the
+    /// address; a place is free again after `retry_after`.
     Quota {
+        problem: ProblemCode,
         retry_after: Duration,
     },
     Store(StoreError),
@@ -1547,28 +1588,30 @@ const fn days(count: u16) -> Duration {
     Duration::from_secs(count as u64 * SECONDS_PER_DAY)
 }
 
-/// The window a `maximumMessagesPerDay` counts over.
-const DAILY_WINDOW: Duration = Duration::from_secs(SECONDS_PER_DAY);
+/// The window a `maximumMessagesPerDay` and a
+/// `maximumMessagesPerRecipientPerDay` count over.
+pub(crate) const DAILY_WINDOW: Duration = Duration::from_secs(SECONDS_PER_DAY);
 
-/// Take the transaction-scoped advisory lock `profile`'s daily count runs
-/// under, so two submissions of one profile are counted one after the other
-/// and cannot both take the last place; the lock is released when the
-/// acceptance commits or rolls back.
-async fn lock_daily_limit(
+/// Take the transaction-scoped advisory lock one daily count runs under, so
+/// two submissions of one profile, or to one address, are counted one after
+/// the other and cannot both take the last place; the lock is released when
+/// the acceptance commits or rolls back.
+async fn lock_limit(
     transaction: &tokio_postgres::Transaction<'_>,
-    profile: &str,
+    namespace: &str,
+    counted: &str,
 ) -> Result<(), Refusal> {
     transaction
         .execute(
             "SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
-            &[&format!("{DAILY_LIMIT_LOCK_NAMESPACE}{profile}")],
+            &[&format!("{namespace}{counted}")],
         )
         .await?;
     Ok(())
 }
 
 /// Refuse a submission once `profile` accepted `limit` messages in the last
-/// 24 hours. The caller holds the profile's lock from [`lock_daily_limit`].
+/// 24 hours. The caller holds the profile's lock from [`lock_limit`].
 /// The count is the accepted messages themselves, so it survives a restart
 /// without a counter.
 async fn check_daily_limit(
@@ -1589,19 +1632,56 @@ async fn check_daily_limit(
     if accepted < i64::from(limit) {
         return Ok(());
     }
-    let oldest: SystemTime = row.try_get(1)?;
-    // `now` is this transaction's start, so an acceptance another
-    // transaction committed after it can carry a later instant; the wait
-    // never exceeds the window or falls below one second.
-    let retry_after = (oldest + DAILY_WINDOW)
+    Err(Refusal::Quota {
+        problem: ProblemCode::QuotaExceeded,
+        retry_after: leaves_window_after(row.try_get(1)?, now),
+    })
+}
+
+/// Refuse a submission once the address behind `reference` was sent `limit`
+/// messages of its profile in the last 24 hours. The caller holds the lock of
+/// `reference` from [`lock_limit`]. A place is free once the oldest of the
+/// newest `limit` acceptances ages out, also after the limit was lowered.
+async fn check_recipient_limit(
+    transaction: &tokio_postgres::Transaction<'_>,
+    reference: &str,
+    limit: u32,
+    now: SystemTime,
+) -> Result<(), Refusal> {
+    let window_start = now - DAILY_WINDOW;
+    let full = transaction
+        .query_opt(
+            "SELECT accepted_at FROM messaging_recipient_counts \
+              WHERE recipient_reference = $1 AND accepted_at > $2 \
+              ORDER BY accepted_at DESC OFFSET $3 LIMIT 1",
+            &[&reference, &window_start, &(i64::from(limit) - 1)],
+        )
+        .await?;
+    match full {
+        None => Ok(()),
+        Some(row) => Err(Refusal::Quota {
+            problem: ProblemCode::RecipientQuotaExceeded,
+            retry_after: leaves_window_after(row.try_get(0)?, now),
+        }),
+    }
+}
+
+/// The wait until an acceptance at `accepted_at` leaves the window. `now` is
+/// this transaction's start, so an acceptance another transaction committed
+/// after it can carry a later instant; the wait never exceeds the window or
+/// falls below one second.
+fn leaves_window_after(accepted_at: SystemTime, now: SystemTime) -> Duration {
+    (accepted_at + DAILY_WINDOW)
         .duration_since(now)
         .unwrap_or(Duration::ZERO)
-        .clamp(Duration::from_secs(1), DAILY_WINDOW);
-    Err(Refusal::Quota { retry_after })
+        .clamp(Duration::from_secs(1), DAILY_WINDOW)
 }
 
 /// The advisory-lock name prefix a profile's daily count is taken under.
 const DAILY_LIMIT_LOCK_NAMESPACE: &str = "registry-notifications.daily-limit:";
+
+/// The advisory-lock name prefix the daily count of one address is taken under.
+const RECIPIENT_LIMIT_LOCK_NAMESPACE: &str = "registry-notifications.recipient-limit:";
 
 /// A random v4 id cannot tell us which of this caller's keys was spent.
 /// After claiming an apparently unused key, fail closed if a predecessor
@@ -1884,6 +1964,7 @@ fn accepted_record(
         "packageDigest": content.package_digest,
         "correlationId": submission.request.correlation_id,
         "recipientReference": references.recipient_reference,
+        "fixedRecipient": submission.request.fixed_recipient,
         "smsSegments": content.sms.map(|sms| sms.segments),
         "notBefore": window.not_before.map(format_instant),
         "expiresAt": format_instant(window.expires_at),

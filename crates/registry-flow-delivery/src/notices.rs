@@ -85,6 +85,9 @@ pub struct Template {
     kind: ResultKind,
     transport: Transport,
     evidence: Evidence,
+    /// Already part of each request, which every digest covers.
+    #[serde(skip)]
+    fixed_recipient: bool,
 }
 
 impl Template {
@@ -110,7 +113,17 @@ impl Template {
             kind,
             transport,
             evidence,
+            fixed_recipient: false,
         })
+    }
+
+    /// The author of the flow wrote the address into the step. The limit that
+    /// Notifications keeps for one address does not count these messages.
+    pub fn to_fixed_recipient(self) -> Self {
+        Self {
+            fixed_recipient: true,
+            ..self
+        }
     }
 
     pub fn transport(&self) -> Transport {
@@ -220,6 +233,7 @@ impl Template {
             not_before: None,
             expires_at: grant.map(|g| g.receipt.expires_at.clone()),
             correlation_id: Some(key.clone()),
+            fixed_recipient: self.fixed_recipient,
         };
         request
             .content()

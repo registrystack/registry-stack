@@ -190,6 +190,8 @@ pub enum LimitKind {
     Rate,
     /// An access profile's daily limit refused a submission.
     Daily,
+    /// An access profile's daily limit for one address refused a submission.
+    Recipient,
     /// A provider's send rate had no slot for an attempt in its allowance.
     Pacing,
     /// The callback rate refused a provider callback before it was
@@ -199,7 +201,13 @@ pub enum LimitKind {
 
 impl LimitKind {
     /// Every limit, in the order the exposition lists them.
-    pub const ALL: [Self; 4] = [Self::Rate, Self::Daily, Self::Pacing, Self::Callback];
+    pub const ALL: [Self; 5] = [
+        Self::Rate,
+        Self::Daily,
+        Self::Recipient,
+        Self::Pacing,
+        Self::Callback,
+    ];
 
     /// The limit's label value.
     #[must_use]
@@ -207,6 +215,7 @@ impl LimitKind {
         match self {
             Self::Rate => "rate",
             Self::Daily => "daily",
+            Self::Recipient => "recipient",
             Self::Pacing => "pacing",
             Self::Callback => "callback",
         }

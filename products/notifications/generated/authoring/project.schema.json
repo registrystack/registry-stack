@@ -207,6 +207,14 @@
             "minimum": 1,
             "type": "integer"
           },
+          "maximumMessagesPerRecipientPerDay": {
+            "default": 100,
+            "description": "The most messages the profile may submit to one address in any 24\nhours, all its templates together. An address that the caller marks\nas fixed is not counted.",
+            "format": "uint32",
+            "maximum": 10000000,
+            "minimum": 1,
+            "type": "integer"
+          },
           "principalClaim": {
             "$ref": "#/$defs/ExternalId",
             "description": "`sub`, or the name of another string claim identifying the principal."

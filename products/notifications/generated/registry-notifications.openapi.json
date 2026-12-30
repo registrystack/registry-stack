@@ -305,6 +305,7 @@
               "quota.exceeded",
               "rate-limit.exceeded",
               "receipt.unresolved",
+              "recipient-quota.exceeded",
               "request.body-too-large",
               "request.invalid",
               "request.method-not-allowed",
@@ -356,6 +357,7 @@
               "https://id.registrystack.org/problems/registry-notifications/quota/exceeded",
               "https://id.registrystack.org/problems/registry-notifications/rate-limit/exceeded",
               "https://id.registrystack.org/problems/registry-notifications/receipt/unresolved",
+              "https://id.registrystack.org/problems/registry-notifications/recipient-quota/exceeded",
               "https://id.registrystack.org/problems/registry-notifications/request/body-too-large",
               "https://id.registrystack.org/problems/registry-notifications/request/invalid",
               "https://id.registrystack.org/problems/registry-notifications/request/method-not-allowed",
@@ -486,6 +488,11 @@
             "description": "The instant an unsent message expires. It must lie within `retention.payloadRetentionDays` of acceptance, and defaults to the sender profile's expiry.",
             "format": "date-time",
             "type": "string"
+          },
+          "fixedRecipient": {
+            "default": false,
+            "description": "Whether `to` is written into the caller's own configuration, such as the mailbox of an office. The limit for one address, `maximumMessagesPerRecipientPerDay`, does not count such a message. Leave it out for an address that comes from a person, a form or a case.",
+            "type": "boolean"
           },
           "locale": {
             "description": "A locale the template version declares; required with `template`.",
@@ -1065,7 +1072,8 @@
                         "code": {
                           "enum": [
                             "rate-limit.exceeded",
-                            "quota.exceeded"
+                            "quota.exceeded",
+                            "recipient-quota.exceeded"
                           ]
                         }
                       }
@@ -1074,7 +1082,7 @@
                 }
               }
             },
-            "description": "A problem: rate-limit.exceeded, quota.exceeded.",
+            "description": "A problem: rate-limit.exceeded, quota.exceeded, recipient-quota.exceeded.",
             "headers": {
               "Retry-After": {
                 "description": "Whole seconds to wait before trying again.",

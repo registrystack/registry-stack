@@ -369,6 +369,9 @@ left-out `evidence` means `accepted`. Give the address as the input `to`:
   address of each name, `{"licensing-office": "office@example.test"}`, and pins it as the
   `directory` of the message.
 
+Notifications limits the messages to one address in 24 hours. It counts each
+address from a value of the run, and does not count one that is written in the step.
+
 An address that is missing, or that is none for this channel, gives the status
 `no-recipient`. Nothing is sent then. The `message` exists only in the other outcomes.
 The run keeps the address with the values of the step, for as long as it keeps
