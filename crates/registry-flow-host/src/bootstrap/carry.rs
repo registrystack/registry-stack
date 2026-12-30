@@ -162,6 +162,22 @@ fn installed_posture_carries_only_the_approved_production_route() {
     let (active, current) = load("2", Deployment::Proposed);
     let (old, prior) = load("1", Deployment::Prior);
     check_prior(&active, &old, &current, &prior).unwrap();
+    let renamed = change(
+        &active.path,
+        "/providers/receiver/operations/notify/tokenRef",
+        "secret:file/another",
+    );
+    let renamed = Site::load(&renamed, production, &mut None).unwrap();
+    assert_eq!(
+        check_prior(&renamed, &old, &current, &prior),
+        Err(Error::Denied)
+    );
+    let refusal = renamed.refusal.get().unwrap();
+    assert_eq!(
+        refusal.path,
+        "/providers/receiver/operations/notify/tokenRef"
+    );
+    assert!(refusal.suggested_action.contains("the same account"));
     let changed = change(
         &active.path,
         "/providers/receiver/endpoint",

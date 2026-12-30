@@ -766,10 +766,13 @@ fn check_prior(active: &Site, old: &Site, current: &Runtime, prior: &Runtime) ->
             if grant.reconciliation_role != present.reconciliation_role
                 || grant.role != present.role
                 || grant.profile != present.profile
-                || grant.token_ref.as_ref().map(|r| r.as_str())
-                    != present.token_ref.as_ref().map(|r| r.as_str())
             {
                 return Err(Error::Denied);
+            }
+            if grant.token_ref.as_ref().map(|r| r.as_str())
+                != present.token_ref.as_ref().map(|r| r.as_str())
+            {
+                return Err(active.refuse_credential(alias.as_str(), name.as_str()));
             }
         }
     }
