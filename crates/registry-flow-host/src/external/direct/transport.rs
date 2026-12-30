@@ -300,6 +300,7 @@ impl Direct {
         command: Command,
         key: &str,
         mode: Mode,
+        left: &AtomicBool,
     ) -> Result<Response> {
         self.config.take_slot(self.limits.per_minute)?;
         // Authorize file release before touching Documents. Fetch the live
@@ -408,7 +409,15 @@ impl Direct {
             if let Some(bytes) = bytes {
                 request = request.body(bytes)
             }
-            let response = request.send().await.map_err(failure)?;
+            // From here on the request may leave. Only a connection that was
+            // never made proves that this call sent nothing.
+            left.store(true, Ordering::SeqCst);
+            let response = request.send().await.map_err(|error| {
+                if hop == 0 && error.is_connect() {
+                    left.store(false, Ordering::SeqCst);
+                }
+                failure(error)
+            })?;
             checked(
                 response
                     .remote_addr()

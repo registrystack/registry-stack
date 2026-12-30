@@ -364,12 +364,18 @@ impl FixedRead {
         // cannot go on to dispatch a request after this future is dropped.
         let fetch = tokio::task::spawn_blocking(move || validate_selected_fetch(&selection))
             .await
-            .map_err(|_resolver_task_failed| Error::Unavailable)?
-            .map_err(|err| match err {
-                FetchUrlError::Dns { .. } | FetchUrlError::NoAddresses => Error::Unavailable,
-                _ => Error::Denied,
-            })?;
-        let response = fetch
+            .map_err(|_resolver_task_failed| Error::Unavailable)?;
+        // A route for an exhausted budget is reached by counted attempts.
+        let unsent = || match self.mapping.after_budget {
+            None => Ok(Observation::NotDispatched),
+            Some(_) => Err(Error::Unavailable),
+        };
+        let fetch = match fetch {
+            Ok(fetch) => fetch,
+            Err(FetchUrlError::Dns { .. } | FetchUrlError::NoAddresses) => return unsent(),
+            Err(_refused_by_the_address_policy) => return Err(Error::Denied),
+        };
+        let response = match fetch
             .get(
                 &accept
                     .parse()
@@ -377,7 +383,11 @@ impl FixedRead {
                 self.timeout,
             )
             .await
-            .map_err(|_read_transport_failed| Error::Unavailable)?;
+        {
+            Ok(response) => response,
+            Err(FetchUrlError::Request(error)) if error.is_connect() => return unsent(),
+            Err(_request_may_have_left) => return Err(Error::Unavailable),
+        };
         http::validate_response_headers(
             response.headers(),
             PeerPolicy::from_posture(self.install.posture),

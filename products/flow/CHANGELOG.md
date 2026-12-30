@@ -16,6 +16,10 @@
 - A call that certainly never left the host uses up no attempt. The next try
   follows after the usual delay, until the recovery time of the operation ends.
   Before, such a call counted, so an operation with one attempt was never made.
+  For a direct HTTP call this covers a refused connection, a name without an
+  address and Flow's own limit of requests per minute. An answer of the other
+  system such as 429 or 503 still counts. So does every try of a read whose
+  procedure has a route for the end of its attempts.
 - Flow stays up while its database is away. The log and `/ready` report the
   outage, `/health` answers, and work goes on when the database is back. The
   recovery sweep no longer delays requests. A stop signal ends the service
