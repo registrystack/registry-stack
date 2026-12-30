@@ -150,6 +150,15 @@ impl RoleDocument {
         Ok(Self { roles, document })
     }
 
+    /// The product whose only project a role names by its ID `key`. A role
+    /// names that project by its product.
+    pub(crate) fn product_of_only_project(&self, key: &str) -> Option<&'static str> {
+        ROLE_PROJECTS
+            .into_iter()
+            .map(|(kind, _)| kind)
+            .find(|kind| *kind != key && project_ids(&self.document, kind) == [key])
+    }
+
     /// Validate every product reference and check profiles wherever facts are supplied.
     /// Assigned roles also require facts for each product they reference.
     pub fn validate_references(
@@ -207,10 +216,18 @@ impl RoleDocument {
         let mut findings = Vec::new();
         for (role_id, role) in &self.roles {
             for (product, profiles) in &role.access_profiles {
+                let named_by_product = self
+                    .product_of_only_project(product)
+                    .map(|kind| format!("Write {kind}. A role names a project by its ID only when the service has several of that product."));
                 let Some((code, message, action)) =
                     profiles
                         .iter()
                         .find_map(|profile| match has_profile(product, profile) {
+                            None if named_by_product.is_some() => Some((
+                                "identity.deployment.unknown-product",
+                                "The role uses a project ID, and the service has only one project of that product.",
+                                named_by_product.as_deref().unwrap_or_default(),
+                            )),
                             None if has_product_facts(product) => Some((
                                 "identity.deployment.unknown-product",
                                 "The role names a product with several instances.",
@@ -260,7 +277,7 @@ impl RoleDocument {
 
 /// Native service role products remain known when a check loads only some facts.
 /// A supplied facts document can also identify an external product.
-fn known_role_product(product: &str) -> bool {
+pub(crate) fn known_role_product(product: &str) -> bool {
     matches!(
         product,
         "adapter"
@@ -339,30 +356,48 @@ pub fn roles_from_document(document: &Document) -> Result<ServiceRoles, Report> 
                 "Use local identifiers for products and profiles.",
             ));
         }
-        if several_casework_projects(document) && role.access_profiles.contains_key("casework") {
-            return Err(document.report_with([document.diagnostic_at_key(
-                Severity::Error,
-                "rstack.service.role-casework-project",
-                &format!("{field}/accessProfiles/casework"),
-                "This service has several Casework projects, and the role does not say which one it means.",
-                "Use the ID of the project under products.casework.projects.",
-            )]));
+        for (kind, label) in ROLE_PROJECTS {
+            let projects = project_ids(document, kind);
+            if projects.len() > 1
+                && !projects.contains(&kind)
+                && role.access_profiles.contains_key(kind)
+            {
+                return Err(document.report_with([document.diagnostic_at_key(
+                    Severity::Error,
+                    "rstack.service.role-project",
+                    &format!("{field}/accessProfiles/{kind}"),
+                    &format!("This service has several {label} projects, and the role does not say which one it means."),
+                    &format!("Use the ID of the project under products.{kind}.projects."),
+                )]));
+            }
         }
     }
     Ok(roles)
 }
 
-/// Whether the document names more than one Casework project. Every reader of
-/// roles refuses the bare product name then, so that a profile for one office
-/// never opens the cases of another.
-fn several_casework_projects(document: &Document) -> bool {
-    document
+/// The products whose projects a role names: by the product name for the only
+/// project, and by project ID for each of several. Every reader of roles
+/// refuses the bare product name for several, so that a profile for one
+/// register or office never opens another. Flow reads its own profiles under
+/// `flow` and is not part of this rule.
+const ROLE_PROJECTS: [(&str, &str); 3] = [
+    ("breg", "BReg"),
+    ("casework", "Casework"),
+    ("evidence", "Evidence"),
+];
+
+/// The IDs of the projects that the service names for a product.
+fn project_ids<'a>(document: &'a Document, product: &str) -> Vec<&'a str> {
+    match document
         .root()
-        .pointer("/products/casework/projects")
-        .is_some_and(|projects| match &projects.value {
-            NodeValue::Mapping(projects) => projects.len() > 1,
-            _ => false,
-        })
+        .pointer(&format!("/products/{product}/projects"))
+        .map(|projects| &projects.value)
+    {
+        Some(NodeValue::Mapping(projects)) => {
+            projects.iter().map(|entry| entry.key.as_str()).collect()
+        }
+        _ => Vec::new(),
+    }
 }
 
 fn holder_claim_name(name: &str) -> bool {
