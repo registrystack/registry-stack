@@ -102,8 +102,8 @@ export async function reviewSeededTask(send, { task, submission, decision, revie
   }
 }
 
-// The page submits once and never consumes the reply. Playwright independently
-// witnesses the exact POST and its 204. Reload the page before any recovery GET.
+// Drain the empty response so Chromium can finish the request. Keep the page
+// result unused. Playwright checks the POST and 204 before reload and recovery.
 export async function reviewAfterReload({ page, origin, sessionIdentity }, send, input) {
   let decisionPosts = 0
   const observe = request => {
@@ -124,8 +124,11 @@ export async function reviewAfterReload({ page, origin, sessionIdentity }, send,
     try {
       const responses = Promise.all([
         page.waitForResponse(r => r.url() === origin + route && matches(r.request())),
-        page.evaluate(({ route, options }) => {
-          void fetch(route, { ...options, cache: 'no-store', headers: { 'Registry-Client': 'page', ...options.headers } })
+        page.evaluate(async ({ route, options }) => {
+          const response = await fetch(route, {
+            ...options, cache: 'no-store', headers: { 'Registry-Client': 'page', ...options.headers },
+          })
+          await response.arrayBuffer()
         }, { route, options }),
       ])
       reply = (await reviewStep('decision dispatch', Promise.race([responses, failed.promise])))[0]

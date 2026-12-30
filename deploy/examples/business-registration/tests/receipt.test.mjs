@@ -259,24 +259,27 @@ test('an uncertain decision or inconsistent retained evidence never causes anoth
   }
 })
 
-test('Casework recovery discards the page reply and uses only reads after reload', async t => {
+test('Casework recovery drains the reply without returning it and uses only reads after reload', async t => {
   const origin = 'https://app.example.test'
   t.mock.timers.enable({ apis: ['setTimeout'] })
   const diagnostic = t.mock.method(console, 'error', () => {})
   for (const fault of ['none', 'key', 'revision', 'body', 'refused', 'unfinished', 'duplicate',
-    'reload', 'redirect', 'sign-in', 'subject', 'receipt', 'failed', 'failed-after-headers', 'stalled']) {
+    'reload', 'redirect', 'sign-in', 'subject', 'receipt', 'failed', 'failed-after-headers', 'stalled',
+    'drain-failed', 'drain-stalled']) {
     const { input, replies, calls, send } = reviewScript()
     const page = new EventEmitter()
     const completion = Promise.withResolvers()
+    let drains = 0
     let reloaded = false
     let posted
     let matches
     const response = Promise.withResolvers()
     page.waitForResponse = accept => { matches = accept; return response.promise }
-    page.evaluate = (fn, args) => fn(args)
+    page.evaluate = async (fn, args) => assert.equal(await fn(args), undefined)
     page.url = () => origin + (fault === 'redirect' ? '/other/' : '/apply/')
     page.reload = async () => {
       assert.ok(posted)
+      assert.equal(drains, 1, 'finish draining the empty reply before reload')
       reloaded = true
       if (fault === 'duplicate') page.emit('request', posted)
       return { status: () => fault === 'reload' ? 401 : 200 }
@@ -311,8 +314,15 @@ test('Casework recovery discards the page reply and uses only reads after reload
         response.resolve(observed)
         page.emit('requestfailed', { ...posted, method: () => 'GET' })
       }
-      // Only Playwright sees the response. No decision acknowledgement reaches page code.
-      return { then: () => assert.fail('page waited for an acknowledgement') }
+      return {
+        get status() { assert.fail('the page used the decision status') },
+        async arrayBuffer() {
+          if (fault === 'drain-failed') throw new Error('response interrupted')
+          if (fault === 'drain-stalled') await completion.promise
+          drains++
+          return new ArrayBuffer(0)
+        },
+      }
     })
     if (fault === 'receipt') replies[3].body.items[0].decisionReceipt.decidedAt = '2026-02-01T00:00:00Z'
     const run = () => reviewAfterReload({ page, origin, sessionIdentity }, (path, options) => {
@@ -324,13 +334,15 @@ test('Casework recovery discards the page reply and uses only reads after reload
     }, input)
     try {
       if (fault === 'none') assert.deepEqual(await run(), casework.review)
-      else if (['failed', 'failed-after-headers', 'stalled'].includes(fault)) {
+      else if (fault === 'drain-failed') await assert.rejects(run, /response interrupted/)
+      else if (['failed', 'failed-after-headers', 'stalled', 'drain-stalled'].includes(fault)) {
         const outcome = run().then(() => 'passed', error => error.message)
         await new Promise(resolve => setImmediate(resolve))
-        if (fault === 'stalled') t.mock.timers.tick(15_000)
+        const stalled = fault === 'stalled' || fault === 'drain-stalled'
+        if (stalled) t.mock.timers.tick(15_000)
         const message = await Promise.race([outcome, new Promise(resolve => setImmediate(resolve, 'pending'))])
-        assert.equal(message, fault === 'stalled' ? 'Timed out during decision completion.' : 'Decision request failed.')
-        const phase = fault === 'failed' ? 'decision dispatch' : 'decision completion'
+        const phase = fault === 'failed' || fault === 'drain-stalled' ? 'decision dispatch' : 'decision completion'
+        assert.equal(message, stalled ? 'Timed out during ' + phase + '.' : 'Decision request failed.')
         assert.deepEqual(diagnostic.mock.calls.at(-1).arguments, ['Reference review stopped during ' + phase + '.'])
         completion.resolve(null)
         await new Promise(resolve => setImmediate(resolve))
