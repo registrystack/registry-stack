@@ -128,6 +128,10 @@ struct Case {
 impl Case {
     /// A run whose office works and whose record was read twice.
     async fn waiting() -> Self {
+        Self::with(&support::two_events()).await
+    }
+
+    async fn with(events: &str) -> Self {
         let desk = Desk::new();
         let read = Binding {
             destination: "desk.cases".into(),
@@ -149,7 +153,7 @@ impl Case {
         };
         let (flow, caller, dir) = bound_fixture(
             desk.clone(),
-            support::project(&support::two_events()),
+            support::project(events),
             "intake",
             &[(READ, read), (REVIEW, review)],
         )
@@ -377,6 +381,31 @@ async fn many_looks_use_up_no_attempt_and_leave_the_deadline_of_the_run() {
     );
     assert!(rows[0].get::<_, bool>(3), "the time that the author set");
     assert_eq!(rows[1].get::<_, i16>(1), 1, "one attempt of the office");
+}
+
+#[tokio::test]
+async fn a_long_wait_keeps_the_pace_that_the_author_set() {
+    let events = support::event("withdrawn", r#"filing.state = "withdrawn""#, Some("PT20S"));
+    let mut case = Case::with(&events).await;
+    case.ledger
+        .execute(
+            "UPDATE flow_effects SET reserved_at=reserved_at-interval '1 hour' WHERE run_id=$1",
+            &[&case.run],
+        )
+        .await
+        .unwrap();
+    assert!(matches!(case.look().await, Turn::Wait(_)));
+    let soon: bool = case
+        .ledger
+        .query_one(
+            "SELECT next_check<=clock_timestamp()+interval '25 seconds' FROM flow_effects
+             WHERE run_id=$1 AND request->>'operation'=$2 AND disposition IS NULL",
+            &[&case.run, &READ],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert!(soon, "at most a quarter more than the author set");
 }
 
 #[tokio::test]

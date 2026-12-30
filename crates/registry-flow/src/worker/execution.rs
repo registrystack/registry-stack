@@ -327,9 +327,10 @@ fn repeats(request: &Invocation) -> bool {
         .is_some_and(|frame| frame["kind"] == "recheck")
 }
 
-/// Keep a repeated read for its next look. The pace follows the time that its
-/// step has waited. A look without a clear answer keeps its reason for the
-/// status, and it neither holds the run nor counts as an attempt.
+/// Keep a repeated read for its next look. An answer keeps the pace that the
+/// author set, however long the step waits. A look without a clear answer slows
+/// down with the absence and keeps its reason for the status. It neither holds
+/// the run nor counts as an attempt.
 async fn look_again(
     tx: &Transaction<'_>,
     effect: &Row,
@@ -345,13 +346,14 @@ async fn look_again(
             let (mark, wait) = repeat(effect, reason, now, usual_seconds);
             (Some(mark), wait)
         }
-        None => {
-            let waited = now - effect.get::<_, DateTime<Utc>>("reserved_at");
-            (
-                None,
-                pause(waited, usual_seconds, Uuid::new_v4().as_u64_pair().1),
-            )
-        }
+        None => (
+            None,
+            pause(
+                chrono::Duration::zero(),
+                usual_seconds,
+                Uuid::new_v4().as_u64_pair().1,
+            ),
+        ),
     };
     tx.execute(
         "UPDATE flow_effects SET phase='unsent',attempts=0,reason=$3,leased_until=NULL,

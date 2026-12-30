@@ -155,7 +155,8 @@ form of a gateway condition and names a code of an earlier read:
 
 While `review` waits, Flow repeats the read `filing` with the same fields. It
 uses the access and the connection that the installation has at that moment.
-Omit `flow:recheck` for five minutes between two reads. A step can have several
+Omit `flow:recheck` for five minutes between two reads. A small random part is
+added, so that many runs do not ask at once. A step can have several
 events, one for each code of the same field. `flow check` names the codes that
 have no event. The step stays open on them.
 
