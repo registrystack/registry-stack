@@ -623,6 +623,7 @@ impl Store {
         let request = ReserveDocumentRequest {
             policy_id: self.policy.id.as_str().to_owned(),
             custodian: Some(CustodianRef {
+                sign_in_issuer: None,
                 subject: self.custodian.clone(),
             }),
             expected_digest: content.digest.clone(),
@@ -921,6 +922,7 @@ impl Store {
         let request = IssueGrantRequest {
             version_id: ready.version.clone(),
             grantee: GranteeRef {
+                sign_in_issuer: None,
                 subject: recipient,
                 kind: ActorKind::Human,
             },

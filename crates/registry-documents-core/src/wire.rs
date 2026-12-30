@@ -137,6 +137,12 @@ impl schemars::JsonSchema for DocumentLabel {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CustodianRef {
+    /// The issuer the person signs in with, also when it is the issuer of
+    /// their access tokens. A service that places a document in a person's
+    /// custody must name it when the deployment verifies call contexts. An
+    /// answer gives it only when it is another issuer than the tokens'.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sign_in_issuer: Option<ExternalId>,
     pub subject: ExternalId,
 }
 
@@ -147,21 +153,39 @@ fn answered_custodian<'de, D: Deserializer<'de>>(
 ) -> Result<CustodianRef, D::Error> {
     #[derive(Deserialize)]
     struct Answered {
+        #[serde(rename = "signInIssuer")]
+        sign_in_issuer: Option<ExternalId>,
         subject: ExternalId,
     }
-    let Answered { subject } = Answered::deserialize(deserializer)?;
-    Ok(CustodianRef { subject })
+    let Answered {
+        sign_in_issuer,
+        subject,
+    } = Answered::deserialize(deserializer)?;
+    Ok(CustodianRef {
+        sign_in_issuer,
+        subject,
+    })
 }
 
 /// Read a grantee in an answer, as [`answered_custodian`] does.
 fn answered_grantee<'de, D: Deserializer<'de>>(deserializer: D) -> Result<GranteeRef, D::Error> {
     #[derive(Deserialize)]
     struct Answered {
+        #[serde(rename = "signInIssuer")]
+        sign_in_issuer: Option<ExternalId>,
         subject: ExternalId,
         kind: ActorKind,
     }
-    let Answered { subject, kind } = Answered::deserialize(deserializer)?;
-    Ok(GranteeRef { subject, kind })
+    let Answered {
+        sign_in_issuer,
+        subject,
+        kind,
+    } = Answered::deserialize(deserializer)?;
+    Ok(GranteeRef {
+        sign_in_issuer,
+        subject,
+        kind,
+    })
 }
 
 /// The answer to a reservation: the document, its version, and where to
@@ -259,6 +283,12 @@ pub struct IssueGrantRequest {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct GranteeRef {
+    /// The issuer a person signs in with, when the token they present names
+    /// another one, such as an outside identity provider. The grant then opens
+    /// only for a call whose verified call context names this issuer and
+    /// `subject`. Not for a service.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sign_in_issuer: Option<ExternalId>,
     pub subject: ExternalId,
     pub kind: ActorKind,
 }
@@ -813,6 +843,31 @@ mod tests {
         ] {
             assert!(serde_json::from_value::<IssueGrantRequest>(refused).is_err());
         }
+    }
+
+    #[test]
+    fn a_grant_request_may_name_the_issuer_its_recipient_signs_in_with() {
+        let body = json!({
+            "versionId": "v",
+            "grantee": {
+                "subject": "reader-1",
+                "kind": "human",
+                "signInIssuer": "https://provider.example.test",
+            },
+        });
+        let request: IssueGrantRequest = serde_json::from_value(body.clone()).unwrap();
+        assert_eq!(
+            request
+                .grantee
+                .sign_in_issuer
+                .as_ref()
+                .map(ExternalId::as_str),
+            Some("https://provider.example.test")
+        );
+        assert_eq!(serde_json::to_value(&request).unwrap(), body);
+        let mut empty = body;
+        empty["grantee"]["signInIssuer"] = json!("");
+        assert!(serde_json::from_value::<IssueGrantRequest>(empty).is_err());
     }
 
     #[test]

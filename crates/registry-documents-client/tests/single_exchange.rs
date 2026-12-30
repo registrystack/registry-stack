@@ -28,6 +28,7 @@ fn reservation_request() -> ReserveDocumentRequest {
     ReserveDocumentRequest {
         policy_id: "birth-certificate".to_owned(),
         custodian: Some(CustodianRef {
+            sign_in_issuer: None,
             subject: ExternalId::new("citizen-0001").expect("fixture subject"),
         }),
         expected_digest: Digest::new(content_digest()).expect("fixture digest"),
@@ -45,6 +46,7 @@ fn grant_request() -> IssueGrantRequest {
         grantee: GranteeRef {
             subject: ExternalId::new("clerk-0001").expect("fixture subject"),
             kind: ActorKind::Human,
+            sign_in_issuer: None,
         },
         expiry_hours: None,
     }

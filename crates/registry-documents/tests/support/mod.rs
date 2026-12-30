@@ -963,6 +963,13 @@ pub fn reservation_body(
     })
 }
 
+/// `body` for a custodian who signs in at the issuer of the test tokens, which
+/// a service says where the deployment verifies call contexts.
+pub fn signed_in_here(mut body: serde_json::Value) -> serde_json::Value {
+    body["custodian"]["signInIssuer"] = TEST_ISSUER.into();
+    body
+}
+
 /// The `sha256:<hex>` digest of `bytes`.
 pub fn sha256(bytes: &[u8]) -> String {
     use sha2::Digest as _;

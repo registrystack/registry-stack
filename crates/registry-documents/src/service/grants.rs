@@ -10,7 +10,9 @@
 //! A grant is pushed, not evaluated: release checks that the grant exists,
 //! is unrevoked and unexpired, names the caller, and names the exact
 //! version, and that the caller's profile is one of the policy's recipient
-//! profiles. No live predicate is consulted.
+//! profiles. No live predicate is consulted. A grant may also name the issuer
+//! its recipient signs in with. Only a verified call context proves that one,
+//! so such a grant stays closed for a caller that presents none.
 
 use chrono::{DateTime, Utc};
 use registry_documents_core::{
@@ -33,6 +35,7 @@ use crate::hooks::{DocumentEvent, GrantChange};
 /// The columns [`Grant::from_row`] reads, by name.
 const GRANT_COLUMNS: &str = "grant_record.grant_id, grant_record.document_id,
     grant_record.version_id, grant_record.grantee_subject, grant_record.grantee_kind,
+    grant_record.grantee_sign_in_issuer,
     grant_record.issued_at,
     grant_record.expires_at, grant_record.revoked_at,
     grant_record.expires_at <= now() AS lapsed";
@@ -44,6 +47,7 @@ struct Grant {
     version_id: Uuid,
     grantee: String,
     grantee_kind: ActorKind,
+    grantee_sign_in_issuer: Option<String>,
     issued_at: DateTime<Utc>,
     expires_at: DateTime<Utc>,
     revoked_at: Option<DateTime<Utc>>,
@@ -65,6 +69,7 @@ impl Grant {
             grantee: get(row, "grantee_subject")?,
             grantee_kind: ActorKind::from_str_exact(&get::<String>(row, "grantee_kind")?)
                 .ok_or("an unknown grantee kind")?,
+            grantee_sign_in_issuer: get(row, "grantee_sign_in_issuer")?,
             issued_at: get(row, "issued_at")?,
             expires_at: get(row, "expires_at")?,
             revoked_at: get(row, "revoked_at")?,
@@ -93,6 +98,12 @@ impl Grant {
                 subject: ExternalId::new(self.grantee.clone())
                     .map_err(|error| error.to_string())?,
                 kind: self.grantee_kind,
+                sign_in_issuer: self
+                    .grantee_sign_in_issuer
+                    .clone()
+                    .map(ExternalId::new)
+                    .transpose()
+                    .map_err(|error| error.to_string())?,
             },
             state,
             issued_at: timestamp(self.issued_at),
@@ -254,6 +265,10 @@ impl DocumentService {
         {
             return Err(ProblemCode::DocumentVersionNotReleasable.into());
         }
+        // A service does not sign in, so no call could ever open such a grant.
+        if request.grantee.sign_in_issuer.is_some() && request.grantee.kind != ActorKind::Human {
+            return Err(ProblemCode::RequestUnprocessable.into());
+        }
         let policy = self
             .policy(&record.policy_id)
             .ok_or_else(|| ServiceError::concealed(FailedCheck::Visibility))?;
@@ -282,9 +297,10 @@ impl DocumentService {
                         "INSERT INTO documents_grants
                              (grant_id, document_id, version_id, grantee_issuer, grantee_subject,
                               grantee_kind, granted_by_issuer, granted_by_subject,
-                              granted_by_profile, issued_at, expires_at)
+                              granted_by_profile, issued_at, expires_at,
+                              grantee_sign_in_issuer)
                          VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, transaction_timestamp(),
-                                 transaction_timestamp() + make_interval(hours => $10))",
+                                 transaction_timestamp() + make_interval(hours => $10), $11)",
                         &[
                             &grant_id,
                             &document_id,
@@ -296,6 +312,11 @@ impl DocumentService {
                             &caller.subject,
                             &caller.profile_id.as_str(),
                             &hours,
+                            &request
+                                .grantee
+                                .sign_in_issuer
+                                .as_ref()
+                                .map(ExternalId::as_str),
                         ],
                     )
                     .await
@@ -506,6 +527,8 @@ impl DocumentService {
             .map(|(id, _)| id.as_str())
             .collect();
         let kind = caller.kind.as_str();
+        let sign_in_issuer = caller.sign_in_issuer();
+        let without_sign_in_issuer = caller.opens_grant_without_sign_in_issuer();
         let fetch = page.fetch();
         let client = self.client().await?;
         let rows = match page.cursor {
@@ -526,9 +549,11 @@ impl DocumentService {
                             AND document.policy_id = ANY($4)
                             AND version.eligibility = 'releasable'
                             AND version.verified_binding_digest = $5
-                            AND (grant_record.issued_at, grant_record.grant_id) > ($6, $7)
+                            AND (grant_record.grantee_sign_in_issuer = $6
+                                 OR (grant_record.grantee_sign_in_issuer IS NULL AND $7))
+                            AND (grant_record.issued_at, grant_record.grant_id) > ($8, $9)
                           ORDER BY grant_record.issued_at, grant_record.grant_id
-                          LIMIT $8"
+                          LIMIT $10"
                     ),
                     &[
                         &caller.issuer,
@@ -536,6 +561,8 @@ impl DocumentService {
                         &kind,
                         &policies,
                         &self.settings.verifier_binding,
+                        &sign_in_issuer,
+                        &without_sign_in_issuer,
                         &cursor.at,
                         &cursor.id,
                         &fetch,
@@ -560,8 +587,10 @@ impl DocumentService {
                             AND document.policy_id = ANY($4)
                             AND version.eligibility = 'releasable'
                             AND version.verified_binding_digest = $5
+                            AND (grant_record.grantee_sign_in_issuer = $6
+                                 OR (grant_record.grantee_sign_in_issuer IS NULL AND $7))
                           ORDER BY grant_record.issued_at, grant_record.grant_id
-                          LIMIT $6"
+                          LIMIT $8"
                     ),
                     &[
                         &caller.issuer,
@@ -569,6 +598,8 @@ impl DocumentService {
                         &kind,
                         &policies,
                         &self.settings.verifier_binding,
+                        &sign_in_issuer,
+                        &without_sign_in_issuer,
                         &fetch,
                     ],
                 )

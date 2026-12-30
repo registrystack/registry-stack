@@ -224,7 +224,9 @@ decisions:
       A document policy carries a required custodian rule. Under institution, a
       service that reserves a document naming a person keeps custody itself
       and records the named person on the document with no standing until
-      granted. Under person, the named person becomes the custodian. The
+      granted. Under person, the named person becomes the custodian, and the
+      service also names the issuer that person signs in with where the
+      deployment verifies call contexts. The
       starter project uses institution for institutional-custody and person
       for citizen-delivery and named-share.
     evidence:

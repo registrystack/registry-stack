@@ -328,6 +328,7 @@ impl DocumentStore {
         let request = ReserveDocumentRequest {
             policy_id: self.policy_id.clone(),
             custodian: Some(CustodianRef {
+                sign_in_issuer: None,
                 subject: self.custodian.clone(),
             }),
             expected_digest: stored_digest(digest)?,

@@ -131,7 +131,11 @@ See [Trust an internal certificate authority](../advanced/connect-an-oidc-issuer
 ## Access tokens
 
 Issue each caller an RFC 9068 access token signed by an issuer in `authentication.oidc.issuers`.
-This release does not support brokered external identity providers. Every token needs:
+Session can exchange a sign-in at an [outside provider](../../configure/session/#configure-a-separate-sign-in-provider)
+for a token of your issuer. The Document Store accepts that token like any other, if it carries the
+scopes of an access profile. To know which provider a person used, the store needs
+[Session's call context](#verify-session-call-contexts). Without it, a person is the `iss` and the
+principal of the token. Every token needs:
 
 | Part | Requirement |
 | ---- | ----------- |
@@ -193,7 +197,8 @@ audit key is needed.
    describes. Mount only the public output under the Document Store's file provider root.
 2. Add the [Session verification keys](../../reference/documents-configuration/#session-verification-keys)
    to the runtime file. `documentsctl check --runtime-config <file>` checks the configuration without
-   reading the key set.
+   reading the key set. From then on, a service that places a document under `custodian: person` must
+   send `custodian.signInIssuer`, or it gets `422 request.unprocessable`. Change those services first.
 3. For a first deployment, continue with [Create the secret files](#create-the-secret-files). For an
    existing deployment, restart `documents --runtime-config <absolute-file> serve`. If startup
    refuses `authentication.callContext.jwksSource.documentRef`, check file access and the exported
@@ -203,8 +208,8 @@ audit key is needed.
    request entry.
 
 When the store verifies Session's context, the journal adds `callContext` to the audited request
-entry. A direct page request for a selected party omits `function` and `declarationDigest`, and a
-function call includes both. Responses and later worker entries omit the context, so match them to
+entry. A direct page request omits `function` and `declarationDigest`, and a function call includes
+both. Responses and later worker entries omit the context, so match them to
 the request by the journal correlation, even for an `unfinished` outcome. With no context the field
 is absent, never `null`. A `call-context.invalid` refusal happens before the operation writes a
 request entry.
@@ -430,6 +435,7 @@ Before starting the service, check three things in `status`.
 - The runtime role mode is `split` if you use separate migration and runtime roles.
 
 Migration `102` adds the register and party fields and leaves existing documents without a party.
+Migrations `105` and `106` add the sign-in issuer to grants and documents.
 
 Start the service under a restarting supervisor.
 
@@ -489,6 +495,9 @@ named person no standing without a grant. Only the custodian grants. `personGran
 profiles allowed to grant (a reserving service that is not the custodian cannot grant even if
 listed). In the starter's `citizen-delivery` policy, `grantingProfiles` is empty, so the issuing
 institution sees metadata and status but cannot grant, list grants, or read bytes.
+
+For people who sign in at an outside provider, choose `institution` and give each person access with a
+grant that names `signInIssuer`.
 
 ## Change the project
 

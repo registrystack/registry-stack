@@ -29,6 +29,14 @@ const PINS: &[(&str, &str)] = &[
         "0104_verification_job_part.sql",
         "6b68de955dbf063936e5e959c8ac5161ddb08bb08c59bce0f4abe20ea91a0fb8",
     ),
+    (
+        "0105_grant_sign_in_issuer.sql",
+        "10708e989cf34d8253a66c43b75e83bd53c6e678a640b390a75f5fa120c9e4c9",
+    ),
+    (
+        "0106_custody_sign_in_issuer.sql",
+        "2e6f62298437c8eebc493ae8bdaeb5e12baa4cb9c61a9dc8e451065f72808e07",
+    ),
 ];
 
 #[test]

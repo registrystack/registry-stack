@@ -7,7 +7,19 @@
   package. Keep the same subject values and use one claim per actor kind
   so existing custody and grants still resolve. `sub` stays valid, and
   only profiles with `actorKind: service` may use `client_id`.
-
+- BREAKING: the Document Store compares the sign-in provider of a person. A
+  document records the sign-in issuer of its custodian and of the person who
+  reserved it, when a verified call context names another issuer than the token.
+  Reading, listing, uploading, granting, removing, the quota and an
+  `Idempotency-Key` compare it. A grant can name the issuer in the optional
+  `grantee.signInIssuer`, and then opens only for a person whose call context
+  names it. A document or grant without a sign-in issuer belongs to a person of
+  the token's own issuer. `documentsctl apply` runs migrations 0105 and 0106.
+- BREAKING, only with `authentication.callContext`: a service that places a
+  document under `custodian: person` must name where that person signs in, with
+  `custodian.signInIssuer`. Without it `POST /v1/documents` answers
+  `422 request.unprocessable`. For people of your own issuer, name that issuer.
+  A person who places their own document, and `custodian: institution`, need nothing.
 - The Rust and Node.js clients ignore a member of an answer that they do
   not know, as [API stability](../../docs/site/src/content/docs/reference/api-stability.mdx)
   states. Before, a service of a later release that adds one made each such call

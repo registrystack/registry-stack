@@ -22,6 +22,7 @@ DATABASE_SUITES = {
         "postgres_operator_actions",
         "postgres_operator_reads",
         "postgres_s3",
+        "postgres_signed_in_reader",
         "postgres_startup",
         "refusal_golden",
         "refusal_key_source",

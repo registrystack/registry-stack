@@ -99,6 +99,7 @@ impl AccessProfiles {
             profile_id: profile_id.clone(),
             role: profile.acts_as,
             institution: profile.institution.clone(),
+            sign_in: None,
         })
     }
 
@@ -168,6 +169,83 @@ pub struct Caller {
     pub role: ActsAs,
     /// The institution the caller's profile acts for, never a request value.
     pub institution: Option<ExternalId>,
+    /// How the person behind the token signed in, when a verified call
+    /// context says so.
+    pub sign_in: Option<SignIn>,
+}
+
+/// The sign-in a verified call context names for a caller that is a person:
+/// the issuer they signed in with and their subject there.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SignIn {
+    /// The issuer the person signed in with.
+    pub issuer: String,
+    /// The person's subject at that issuer.
+    pub subject: String,
+    /// Whether the person acts for a party in this call.
+    pub for_party: bool,
+}
+
+impl Caller {
+    /// The sign-in issuer a document grant may name to open for this caller:
+    /// the one a call context names for this very person, acting for nobody
+    /// else. `None` opens no grant that names one.
+    #[must_use]
+    pub fn sign_in_issuer(&self) -> Option<&str> {
+        self.sign_in
+            .as_ref()
+            .filter(|sign_in| sign_in.subject == self.subject && !sign_in.for_party)
+            .map(|sign_in| sign_in.issuer.as_str())
+    }
+
+    /// Whether a call context names another sign-in issuer than the caller's
+    /// token.
+    fn signs_in_elsewhere(&self) -> bool {
+        self.sign_in
+            .as_ref()
+            .is_some_and(|sign_in| sign_in.issuer != self.issuer)
+    }
+
+    /// The issuer a person signs in with when it is another one than the
+    /// token's. Whatever is kept for a person by the token's issuer and
+    /// subject keeps this too, and `None` stands for the token's own issuer.
+    #[must_use]
+    pub fn other_sign_in_issuer(&self) -> Option<&str> {
+        self.sign_in
+            .as_ref()
+            .filter(|_| self.kind == ActorKind::Human && self.signs_in_elsewhere())
+            .map(|sign_in| sign_in.issuer.as_str())
+    }
+
+    /// Whether a document may record this caller as its custodian or as the
+    /// one who reserved it. A person whose call context names another issuer
+    /// than the token may be recorded only when it names this very person.
+    #[must_use]
+    pub fn may_hold_documents(&self) -> bool {
+        self.other_sign_in_issuer().is_none()
+            || self
+                .sign_in
+                .as_ref()
+                .is_some_and(|sign_in| sign_in.subject == self.subject)
+    }
+
+    /// Whether this caller is the principal a document records.
+    #[must_use]
+    pub fn is_principal(&self, principal: Principal<'_>) -> bool {
+        self.issuer == principal.issuer
+            && self.other_sign_in_issuer() == principal.sign_in_issuer
+            && self.subject == principal.subject
+            && self.kind == principal.kind
+            && self.may_hold_documents()
+    }
+
+    /// Whether a document grant that names no sign-in issuer may open for
+    /// this caller. It is for a person of the token's issuer, so it stays
+    /// closed for one whose call context names another issuer than the token.
+    #[must_use]
+    pub fn opens_grant_without_sign_in_issuer(&self) -> bool {
+        !self.signs_in_elsewhere()
+    }
 }
 
 /// Why a verified token resolved to no profile.
@@ -195,6 +273,9 @@ impl AccessRefusal {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Custody {
     pub issuer: String,
+    /// The issuer the custodian signs in with, when the tokens it presents
+    /// name another one.
+    pub sign_in_issuer: Option<String>,
     pub subject: String,
     pub kind: ActorKind,
     pub represented_principal: Option<String>,
@@ -206,6 +287,11 @@ pub struct CustodyAsk<'a> {
     /// The custodian subject the body names, if any. A person may leave it
     /// out; a service may not.
     pub subject: Option<&'a str>,
+    /// The issuer the body says the custodian signs in with, if any.
+    pub sign_in_issuer: Option<&'a str>,
+    /// Whether a person may sign in at another issuer than the token's in this
+    /// deployment, so a service must say where its custodian does.
+    pub sign_in_issuer_required: bool,
     /// The issuing institution the body names, if any. It may only repeat
     /// the caller's profile institution.
     pub issuing_institution: Option<&'a str>,
@@ -213,14 +299,17 @@ pub struct CustodyAsk<'a> {
 
 /// Decide the custody a reservation places a document in.
 ///
-/// The caller's profile must be one of the policy's custody profiles. A
+/// The caller's profile must be one of the policy's custody profiles, and the
+/// caller one that [may hold documents](Caller::may_hold_documents). A
 /// human may place a document only in its own custody, which a body that
 /// names no custodian gives it; a service must name a subject, and may name
 /// any subject at its own issuer, and a subject other than its own is the
 /// person the document is held for. Under [`CustodianRule::Institution`]
 /// custody stays with the service and that person is recorded only as the
 /// represented principal; under [`CustodianRule::Person`]
-/// that person is the custodian. A body that
+/// that person is the custodian, and where `sign_in_issuer_required` is set
+/// the service must name the issuer they sign in with. A service may name one
+/// only there, and a person only their own. A body that
 /// names an issuing institution other than the profile's is refused: the
 /// institution is the profile's, never the request's.
 pub fn place_custody(
@@ -228,7 +317,7 @@ pub fn place_custody(
     caller: &Caller,
     ask: CustodyAsk<'_>,
 ) -> Result<Custody, ProblemCode> {
-    if !policy.custody_profiles.contains(&caller.profile_id) {
+    if !policy.custody_profiles.contains(&caller.profile_id) || !caller.may_hold_documents() {
         return Err(ProblemCode::CustodyNotPermitted);
     }
     if let Some(named) = ask.issuing_institution {
@@ -242,11 +331,29 @@ pub fn place_custody(
         (None, ActorKind::Service) => return Err(ProblemCode::RequestUnprocessable),
     };
     let own = subject == caller.subject;
+    let elsewhere = ask.sign_in_issuer.filter(|issuer| *issuer != caller.issuer);
+    match (caller.kind, own, policy.custodian) {
+        (ActorKind::Human, true, _) => {
+            if ask.sign_in_issuer.is_some() && elsewhere != caller.other_sign_in_issuer() {
+                return Err(ProblemCode::CustodyNotPermitted);
+            }
+        }
+        (ActorKind::Service, false, CustodianRule::Person) => {
+            if ask.sign_in_issuer.is_none() && ask.sign_in_issuer_required {
+                return Err(ProblemCode::RequestUnprocessable);
+            }
+        }
+        (ActorKind::Service, ..) if ask.sign_in_issuer.is_some() => {
+            return Err(ProblemCode::RequestUnprocessable)
+        }
+        _ => {}
+    }
     let represented = (caller.role == ActsAs::Person).then(|| caller.subject.clone());
     match (caller.kind, own) {
         (ActorKind::Human, false) => Err(ProblemCode::CustodyNotPermitted),
         (_, true) => Ok(Custody {
             issuer: caller.issuer.clone(),
+            sign_in_issuer: caller.other_sign_in_issuer().map(str::to_owned),
             subject: caller.subject.clone(),
             kind: caller.kind,
             represented_principal: represented,
@@ -254,12 +361,14 @@ pub fn place_custody(
         (ActorKind::Service, false) => Ok(match policy.custodian {
             CustodianRule::Institution => Custody {
                 issuer: caller.issuer.clone(),
+                sign_in_issuer: None,
                 subject: caller.subject.clone(),
                 kind: caller.kind,
                 represented_principal: Some(subject.to_owned()),
             },
             CustodianRule::Person => Custody {
                 issuer: caller.issuer.clone(),
+                sign_in_issuer: elsewhere.map(str::to_owned),
                 subject: subject.to_owned(),
                 kind: ActorKind::Human,
                 represented_principal: Some(subject.to_owned()),
@@ -268,10 +377,26 @@ pub fn place_custody(
     }
 }
 
-/// The principal that reserved a document version.
+impl Custody {
+    /// The principal that holds the document.
+    #[must_use]
+    pub fn custodian(&self) -> Principal<'_> {
+        Principal {
+            issuer: &self.issuer,
+            sign_in_issuer: self.sign_in_issuer.as_deref(),
+            subject: &self.subject,
+            kind: self.kind,
+        }
+    }
+}
+
+/// A principal as a document records it: the one that holds it, or the one
+/// that reserved its version.
 #[derive(Clone, Copy, Debug)]
-pub struct Reserver<'a> {
+pub struct Principal<'a> {
     pub issuer: &'a str,
+    /// The issuer a person signs in with, when the token names another one.
+    pub sign_in_issuer: Option<&'a str>,
     pub subject: &'a str,
     pub kind: ActorKind,
 }
@@ -311,21 +436,14 @@ impl Standing {
 pub fn standing(
     policy: &DocumentPolicy,
     custody: &Custody,
-    reserver: Reserver<'_>,
+    reserver: Principal<'_>,
     caller: &Caller,
 ) -> Standing {
     let profile = &caller.profile_id;
     let in_custody = policy.custody_profiles.contains(profile);
     let person = *profile == policy.person_profile;
-    let custodian = caller.issuer == custody.issuer
-        && caller.subject == custody.subject
-        && caller.kind == custody.kind
-        && (in_custody || person);
-    let owner = caller.issuer == reserver.issuer
-        && caller.subject == reserver.subject
-        && caller.kind == reserver.kind
-        && in_custody
-        && !custodian;
+    let custodian = caller.is_principal(custody.custodian()) && (in_custody || person);
+    let owner = caller.is_principal(reserver) && in_custody && !custodian;
     let granting = policy.granting_profiles.contains(profile);
     let person_grants = person && policy.person_grants == PersonGrants::Permitted;
     // Only the holder grants. A reserving system that is not the custodian
@@ -500,6 +618,8 @@ mod tests {
     fn ask(subject: &str) -> CustodyAsk<'_> {
         CustodyAsk {
             subject: Some(subject),
+            sign_in_issuer: None,
+            sign_in_issuer_required: false,
             issuing_institution: None,
         }
     }
@@ -507,6 +627,8 @@ mod tests {
     fn unnamed() -> CustodyAsk<'static> {
         CustodyAsk {
             subject: None,
+            sign_in_issuer: None,
+            sign_in_issuer_required: false,
             issuing_institution: None,
         }
     }
@@ -523,6 +645,56 @@ mod tests {
             Some("civil-registry")
         );
         assert_eq!(citizen("citizen-1").institution, None);
+    }
+
+    const PROVIDER: &str = "https://provider.example.test";
+
+    fn signed_in(caller: Caller, issuer: &str) -> Caller {
+        let sign_in = SignIn {
+            issuer: issuer.to_owned(),
+            subject: caller.subject.clone(),
+            for_party: false,
+        };
+        Caller {
+            sign_in: Some(sign_in),
+            ..caller
+        }
+    }
+
+    #[test]
+    fn a_grant_with_a_sign_in_issuer_opens_only_for_the_person_the_context_names() {
+        let reader = reader("reader-1");
+        assert_eq!(reader.sign_in_issuer(), None);
+        let named = signed_in(reader, PROVIDER);
+        assert_eq!(named.sign_in_issuer(), Some(PROVIDER));
+        let sign_in = named.sign_in.clone().unwrap();
+        for other in [
+            SignIn {
+                subject: "reader-2".to_owned(),
+                ..sign_in.clone()
+            },
+            SignIn {
+                for_party: true,
+                ..sign_in
+            },
+        ] {
+            let caller = Caller {
+                sign_in: Some(other),
+                ..named.clone()
+            };
+            assert_eq!(caller.sign_in_issuer(), None);
+        }
+    }
+
+    #[test]
+    fn a_grant_without_a_sign_in_issuer_stays_closed_for_an_outside_sign_in() {
+        assert!(reader("reader-1").opens_grant_without_sign_in_issuer());
+        assert!(signed_in(reader("reader-1"), ISSUER).opens_grant_without_sign_in_issuer());
+        let mut outside = signed_in(reader("reader-1"), PROVIDER);
+        assert!(!outside.opens_grant_without_sign_in_issuer());
+        // Whoever the context names, another issuer keeps the grant closed.
+        outside.sign_in.as_mut().unwrap().subject = "reader-2".to_owned();
+        assert!(!outside.opens_grant_without_sign_in_issuer());
     }
 
     #[test]
@@ -729,11 +901,15 @@ mod tests {
         let policy = policy("citizen-delivery");
         let same = CustodyAsk {
             subject: Some("citizen-1"),
+            sign_in_issuer: None,
+            sign_in_issuer_required: false,
             issuing_institution: Some("civil-registry"),
         };
         assert!(place_custody(&policy, &app(), same).is_ok());
         let other = CustodyAsk {
             subject: Some("citizen-1"),
+            sign_in_issuer: None,
+            sign_in_issuer_required: false,
             issuing_institution: Some("someone-else"),
         };
         assert_eq!(
@@ -742,6 +918,8 @@ mod tests {
         );
         let named_by_a_profile_without_one = CustodyAsk {
             subject: Some("citizen-1"),
+            sign_in_issuer: None,
+            sign_in_issuer_required: false,
             issuing_institution: Some("civil-registry"),
         };
         assert_eq!(
@@ -757,14 +935,16 @@ mod tests {
     fn held_for(subject: &str) -> Custody {
         Custody {
             issuer: ISSUER.to_owned(),
+            sign_in_issuer: None,
             subject: subject.to_owned(),
             kind: ActorKind::Human,
             represented_principal: Some(subject.to_owned()),
         }
     }
 
-    const BY_APP: Reserver<'static> = Reserver {
+    const BY_APP: Principal<'static> = Principal {
         issuer: ISSUER,
+        sign_in_issuer: None,
         subject: "registry-app",
         kind: ActorKind::Service,
     };
@@ -787,6 +967,123 @@ mod tests {
         );
         let standing = standing(&policy, &custody, BY_APP, &impostor);
         assert!(!standing.custodian);
+    }
+
+    #[test]
+    fn a_person_who_signs_in_at_another_issuer_holds_only_what_names_it() {
+        let policy = policy("named-share");
+        let place = |caller: &Caller| place_custody(&policy, caller, unnamed());
+        let here = signed_in(citizen("citizen-1"), ISSUER);
+        let outside = signed_in(citizen("citizen-1"), PROVIDER);
+        let elsewhere = signed_in(citizen("citizen-1"), "https://other.example.test");
+        let of_here = place(&here).unwrap();
+        assert_eq!(of_here, held_for("citizen-1"));
+        assert_eq!(of_here, place(&citizen("citizen-1")).unwrap());
+        let of_outside = place(&outside).unwrap();
+        assert_eq!(of_outside.sign_in_issuer.as_deref(), Some(PROVIDER));
+
+        let stand = |custody: &Custody, caller: &Caller| {
+            // The one who placed a document for somebody else is its owner.
+            let for_another = held_for("citizen-2");
+            let held = standing(&policy, custody, custody.custodian(), caller);
+            let owned = standing(&policy, &for_another, custody.custodian(), caller);
+            assert_eq!(held.custodian, owned.owner);
+            assert_eq!(held.sees(), held.custodian);
+            held.custodian
+        };
+        for (custody, holder) in [(&of_here, &here), (&of_outside, &outside)] {
+            for caller in [&here, &outside, &elsewhere] {
+                assert_eq!(stand(custody, caller), caller == holder);
+            }
+        }
+        // Without a context the caller counts as a person of its token's issuer.
+        assert!(stand(&of_here, &citizen("citizen-1")));
+        assert!(!stand(&of_outside, &citizen("citizen-1")));
+    }
+
+    #[test]
+    fn a_service_says_where_the_person_it_places_a_document_for_signs_in() {
+        let person = policy("citizen-delivery");
+        let named = |issuer: Option<&'static str>| CustodyAsk {
+            sign_in_issuer: issuer,
+            sign_in_issuer_required: true,
+            ..ask("citizen-1")
+        };
+        assert_eq!(
+            place_custody(&person, &app(), named(None)),
+            Err(ProblemCode::RequestUnprocessable)
+        );
+        assert_eq!(
+            place_custody(&person, &app(), named(Some(ISSUER))),
+            Ok(held_for("citizen-1"))
+        );
+        let outside = place_custody(&person, &app(), named(Some(PROVIDER))).unwrap();
+        assert_eq!(outside.sign_in_issuer.as_deref(), Some(PROVIDER));
+        assert_eq!(outside.kind, ActorKind::Human);
+
+        // The institution keeps custody here and for its own documents, so
+        // nothing would record a named issuer.
+        let institution = policy("institutional-custody");
+        assert!(place_custody(&institution, &app(), named(None)).is_ok());
+        let own = CustodyAsk {
+            subject: Some("registry-app"),
+            ..named(Some(PROVIDER))
+        };
+        for (policy, ask) in [(&institution, named(Some(PROVIDER))), (&person, own)] {
+            assert_eq!(
+                place_custody(policy, &app(), ask),
+                Err(ProblemCode::RequestUnprocessable)
+            );
+        }
+    }
+
+    #[test]
+    fn a_person_names_no_other_sign_in_issuer_than_their_own() {
+        let policy = policy("named-share");
+        let ask = |issuer: Option<&'static str>| CustodyAsk {
+            sign_in_issuer: issuer,
+            sign_in_issuer_required: true,
+            ..ask("citizen-1")
+        };
+        let here = citizen("citizen-1");
+        let outside = signed_in(citizen("citizen-1"), PROVIDER);
+        for (caller, own, other) in [(&here, ISSUER, PROVIDER), (&outside, PROVIDER, ISSUER)] {
+            assert_eq!(
+                place_custody(&policy, caller, ask(Some(own))),
+                place_custody(&policy, caller, ask(None))
+            );
+            assert!(place_custody(&policy, caller, ask(None)).is_ok());
+            assert_eq!(
+                place_custody(&policy, caller, ask(Some(other))),
+                Err(ProblemCode::CustodyNotPermitted)
+            );
+        }
+    }
+
+    #[test]
+    fn a_context_of_another_subject_at_another_issuer_gives_no_custody() {
+        let policy = policy("named-share");
+        let mut unclear = signed_in(citizen("citizen-1"), PROVIDER);
+        unclear.sign_in.as_mut().unwrap().subject = "citizen-2".to_owned();
+        assert_eq!(
+            place_custody(&policy, &unclear, unnamed()),
+            Err(ProblemCode::CustodyNotPermitted)
+        );
+        let named = Custody {
+            sign_in_issuer: Some(PROVIDER.to_owned()),
+            ..held_for("citizen-1")
+        };
+        for custody in [held_for("citizen-1"), named] {
+            assert_eq!(
+                standing(&policy, &custody, custody.custodian(), &unclear),
+                Standing::default()
+            );
+        }
+        // The person a service works for changes nothing about the service.
+        let service = signed_in(app(), PROVIDER);
+        let placed = place_custody(&policy, &service, ask("citizen-1")).unwrap();
+        assert_eq!(placed, held_for("citizen-1"));
+        assert!(standing(&policy, &placed, BY_APP, &service).owner);
     }
 
     #[test]
@@ -964,12 +1261,14 @@ mod tests {
             );
             let own = Custody {
                 issuer: ISSUER.to_owned(),
+                sign_in_issuer: None,
                 subject: "operator-1".to_owned(),
                 kind: ActorKind::Human,
                 represented_principal: None,
             };
-            let reserver = Reserver {
+            let reserver = Principal {
                 issuer: ISSUER,
+                sign_in_issuer: None,
                 subject: "operator-1",
                 kind: ActorKind::Human,
             };
