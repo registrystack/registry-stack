@@ -5,8 +5,9 @@
 - Fixed: when a BReg Action changes its review context, `caseworkctl provider add`
   no longer sends the author to `provider pair --apply`, which refused the same
   change. Both commands now name the new `caseworkctl provider refresh`. It lists
-  the fields that reviewers gain and lose. With `--apply` it writes the context
-  pins, the display schema file and the retained export, all of them or none, and
+  the fields that reviewers gain and lose, and the fields whose definition,
+  source or classification changes. With `--apply` it writes the context pins,
+  the display schema file and the retained export, all of them or none, and
   keeps every other byte of `casework.yaml`. It warns when the policy keeps its
   version, and when the BReg project selects the policy by an exact digest that
   must change too. It refuses to change a schema file that another policy
