@@ -199,6 +199,11 @@ pub struct RequesterContext {
     /// token carries them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sign_in_external: Option<bool>,
+    /// The issuer of the product tokens of this person. With the subject it is
+    /// the name under which a product knows them, also when an external
+    /// identity provider signed them in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub product_issuer: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub caller_role: Option<String>,
 }

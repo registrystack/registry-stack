@@ -854,6 +854,7 @@ impl VerifiedCallContext {
                     subject: claims.sub,
                     sign_in,
                     sign_in_external: claims.rctx.sign_in_external,
+                    product_issuer: claims.rctx.product_issuer,
                 })
             }
             CallContextCallerKind::Service => {
@@ -1065,6 +1066,10 @@ pub struct VerifiedPersonSubject {
     /// True when `sign_in_issuer` and `subject` are those of an external
     /// identity provider. `None` when the signer did not say.
     pub sign_in_external: Option<bool>,
+    /// Issuer of this person's product tokens, whose subject is `subject`.
+    /// `None` when the signer did not say. Never take `sign_in_issuer`
+    /// instead: another person can have the same subject there.
+    pub product_issuer: Option<String>,
 }
 
 impl fmt::Debug for VerifiedPersonSubject {
@@ -1075,6 +1080,10 @@ impl fmt::Debug for VerifiedPersonSubject {
             .field("subject", &"<redacted>")
             .field("sign_in", &self.sign_in)
             .field("sign_in_external", &self.sign_in_external)
+            .field(
+                "product_issuer",
+                &self.product_issuer.as_ref().map(|_| "<redacted>"),
+            )
             .finish()
     }
 }
