@@ -1,13 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 //! BReg's public, caller-filtered contract is the only source of register
 //! authority. Each checked step has an immutable independent installation.
-use crate::binding::Context;
+use crate::{binding::Context, caller::Caller};
 use registry_breg_client::{
     BRegMetadata, BRegOperationKind, BaseRegistryClient, BaseRegistryClientConfig,
     BaseRegistryClientError,
 };
 use registry_flow::{Acceptance, Binding, Error, Invocation, Mode, Observation, Owner, Result};
 use registry_flow_core::{Activity, Basis, Field, Fields, Mapping, Method, Operation, Type};
+use registry_platform_httputil::client::TokenProvider;
 use registry_platform_yaml::{Digest, ExternalId, LocalId, UniqueList, Url};
 use registry_review_protocol::{canonical_bytes, ContentDigest, HumanIdentity, SubjectBinding};
 use serde::{Deserialize, Serialize};
@@ -104,6 +105,8 @@ struct Register {
     binding: Binding,
     profile: String,
     client: BaseRegistryClient,
+    /// The source of the credential that `client` uses.
+    token: Arc<dyn TokenProvider>,
     group: Option<approval::Group>,
     proofs: BTreeMap<String, Proof>,
     readers: BTreeMap<String, Reader>,
@@ -294,7 +297,8 @@ pub(crate) fn install(config: &Config, ctx: Context<'_>) -> Result<Arc<dyn Owner
         export: op.clone(),
         binding: ctx.binding.clone(),
         profile: ctx.profile,
-        client: build(ctx.endpoint, ctx.token)?,
+        client: build(ctx.endpoint, ctx.token.clone())?,
+        token: ctx.token,
         group,
         proofs,
         readers,
@@ -489,7 +493,7 @@ fn validate(fields: &Fields, value: &Value) -> Result<()> {
 impl Owner for Register {
     async fn preflight(&self) -> Result<()> {
         if let Some(action) = &self.config.action {
-            action.grant(self).await?;
+            action.grant(self, &self.client).await?;
             action.check_readers(self).await.map(|_| ())
         } else {
             let meta = self.metadata(&self.client, &self.profile).await?;
@@ -515,6 +519,13 @@ impl Owner for Register {
         self.values(request)?;
         if let Some(action) = &self.config.action {
             action.command(self, request)?;
+            if request.protected.get("prepared").is_some()
+                && Caller::current(&self.token).await?.changed(request)
+            {
+                // The register is not asked for this request, whatever this
+                // account may do. The attempt says so.
+                return Ok(());
+            }
         }
         self.preflight().await
     }

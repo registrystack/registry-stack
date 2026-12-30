@@ -8,6 +8,7 @@ use std::sync::Arc;
 
 mod adapter;
 mod binding;
+mod caller;
 mod components;
 mod delivery;
 pub mod evidence;

@@ -112,6 +112,10 @@ fn host() -> Register {
             ),
         ]),
         readers: BTreeMap::new(),
+        token: Arc::new(
+            registry_platform_httputil::client::StaticToken::new(crate::caller::tokens::FLOW)
+                .unwrap(),
+        ),
     }
 }
 

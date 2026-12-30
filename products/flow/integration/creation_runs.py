@@ -72,7 +72,14 @@ def explain(root, source, binaries):
     return native
 
 
-def mapping():
+def document(kind, name, current, **body):
+    """The same document in the format of today or in the earlier one."""
+    if not current:
+        body["capabilityVersion"] = 2
+    return dict(apiVersion=f"{FORMAT}/{name}/v1alpha{2 if current else 1}", kind=kind, **body)
+
+
+def mapping(*, current=False):
     inputs = dict(businessId="serial", label="label")
     trigger = dict(provider=INTAKE, request="filing", version="1")
     origins = {name: dict(group="filing", field=field, start=True, trigger=trigger)
@@ -85,18 +92,19 @@ def mapping():
                                               basis="confirmed", publish=True)),
                     recovery=dict(method="lookup", protection="business-key", maximumAttempts=3,
                                   retryDelaySeconds=1, windowSeconds=600, evidenceSeconds=86400))
+    if current:
+        contract["recovery"]["settlement"] = "by-key"
     selection = dict(contract=contract, inputs=inputs, outputs={}, effects=["slot"])
-    return dict(apiVersion=f"{FORMAT}/mapping/v1alpha1", kind="FlowMapping", capabilityVersion=2,
-                provider=OWNER, version="1", owner=dict(product="breg", project="inventory"),
-                operations=dict(open=[selection]))
+    return document("FlowMapping", "mapping", current, provider=OWNER, version="1",
+                    owner=dict(product="breg", project="inventory"), operations=dict(open=[selection]))
 
 
-def author(root, source, binaries, expected=None):
+def author(root, source, binaries, expected=None, *, current=False):
     """Export the checked native report without copying an existing provider document."""
     flow, draft = binaries / "flow", root / "draft"
     native = explain(root, source, binaries)
     spec = root / "mapping.json"
-    write(spec, mapping())
+    write(spec, mapping(current=current))
     providers = draft / "contracts/providers"
     providers.mkdir(parents=True)
     path = providers / (OWNER + ".json")
@@ -114,14 +122,12 @@ def author(root, source, binaries, expected=None):
     print("Verified native export", export["digest"], flush=True)
     text = dict(type="string", basis="confirmed", maximumLength=64)
     request = dict(version="1", fields=dict(serial=text, label=text))
-    write(providers / (INTAKE + ".json"), dict(apiVersion=f"{FORMAT}/provider/v1alpha1", kind="FlowProvider",
-                                              capabilityVersion=2, provider=INTAKE, version="1",
-                                              requests=dict(filing=request)))
+    write(providers / (INTAKE + ".json"), document("FlowProvider", "provider", current, provider=INTAKE, version="1",
+                                                   requests=dict(filing=request)))
     filing = dict(file="processes/open.bpmn", callers=dict(machine=dict(roles=["counter-intake"])),
                   asService=dict(role=WORKER, products=["register"]))
-    write(draft / "flow.yaml", dict(apiVersion=f"{FORMAT}/project/v1alpha1", kind="FlowProject",
-                                    project=dict(id="storage", version="1"), capabilityVersion=2,
-                                    processes=dict(filing=filing), connections=dict(register=OWNER, intake=INTAKE)))
+    write(draft / "flow.yaml", document("FlowProject", "project", current, project=dict(id="storage", version="1"),
+                                        processes=dict(filing=filing), connections=dict(register=OWNER, intake=INTAKE)))
     (draft / "processes").mkdir()
     (draft / filing["file"]).write_text("""<definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL"
     xmlns:flow="urn:registry:flow:1" targetNamespace="urn:example:storage">
@@ -146,9 +152,12 @@ def author(root, source, binaries, expected=None):
     created = dict(slot="00000000-0000-4000-8000-000000000001", version=1)
     call = dict(step="create", operation="register.open",
                 values=dict(businessId=order["serial"], label=order["label"]))
+    reply = dict(created, status="committed")
+    answers = (dict(events=[dict(step="create", response=reply)]) if current
+               else dict(responses=dict(create=reply)))
     write(draft / "examples/open.json", dict(
-        apiVersion=f"{FORMAT}/example/v1alpha1", kind="FlowExample", process="filing", input=order,
-        responses=dict(create=dict(created, status="committed")),
+        apiVersion=f"{FORMAT}/example/v1alpha{2 if current else 1}", kind="FlowExample", process="filing", input=order,
+        **answers,
         expect=dict(end="opened", calls=[call], output=created, route=["start", "create", "opened"])))
     report(flow, "check", draft, "--deny-warnings")
     report(flow, "test", draft, "--deny-warnings")
@@ -177,14 +186,16 @@ def launch(root, source, binaries, postgres):
             PLATFORM["nothing_left_behind"](state)
 
 
-def install(root, binaries, db, service, draft, digest, endpoint):
+def install(root, binaries, db, service, draft, digest, endpoint, *, vault=None, commands=()):
+    """Activate the package. With a vault the owner's credential lies in a file that can be replaced."""
     metadata = service.request("breg", "/v1/registry?accessProfile=" + PROFILE, "write-worker")[1]
     action, = metadata["actions"]
     assert metadata["id"] == "inventory" and action["id"] == ACTION
     assert action["immediateBinding"] == dict(version=1, receiptLookup=True, targets={}, approvalDigest=None)
     assert not metadata["operations"]
     env = dict(environment(), DATABASE=db["RSTACK_DEV_DATABASE_URL"], AUDIT_KEY=secrets.token_hex(32),
-               CA=Path(db["RSTACK_DEV_DATABASE_CA"]).read_text(), **hosted.operator(documents=True))
+               CA=Path(db["RSTACK_DEV_DATABASE_CA"]).read_text(),
+               **hosted.operator(documents=True, **{command: True for command in commands}))
     providers = {}
     for alias, identity in (("register", OWNER), ("intake", INTAKE)):
         raw = (draft / "contracts/providers" / (identity + ".json")).read_bytes()
@@ -201,19 +212,25 @@ def install(root, binaries, db, service, draft, digest, endpoint):
     binding = dict(source=metadata["id"], registryRevision=metadata["revision"], action=config)
     grant = dict(hosted.grant(PROFILE, WORKER, "CREATE_TOKEN"),
                  variants=[dict(settings=op["settings"], register=binding)])
-    env["CREATE_TOKEN"] = service.token("write-worker")["Authorization"].split(" ", 1)[1]
+    secret_providers = dict(environment={})
+    if vault:
+        grant["tokenRef"] = "secret:file/create-token"
+        secret_providers["file"] = dict(root=str(vault))
+    else:
+        env["CREATE_TOKEN"] = service.token("write-worker")["Authorization"].split(" ", 1)[1]
     providers["register"].update(endpoint=endpoint, audience="urn:example:inventory", operations=dict(open=grant))
     roles = {"counter-intake": hosted.role(flow=["intake"]), "flow-operator": hosted.role(flow=["inspect"]),
              WORKER: hosted.role(breg=[PROFILE])}
     write(root / "service.yaml", dict(apiVersion="id.registrystack.org/formats/rstack/service/v1alpha1",
                                       kind="RStackService", roles=roles))
     write(root / "installation.yaml", dict(apiVersion=f"{FORMAT}/installation/v1alpha1", kind="FlowInstallation",
-                                           capabilityVersion=2, secretProviders=dict(environment={}),
+                                           capabilityVersion=2, secretProviders=secret_providers,
                                            providers=providers, hooks={}))
     address = "127.0.0.1:" + str(PLATFORM["port"]())
     runtime = hosted.runtime(root, digest, address)
     runtime["clients"]["counter-intake"] = dict(
         role="counter-intake", scopes={"flow:start": "start", "flow:own": "read-own", "flow:result": "read-result"})
+    runtime["clients"]["supervisor"]["scopes"].update({"flow:" + command: command for command in commands})
     write(root / "runtime.yaml", runtime)
     command = [binaries / "flow-host", "--posture", "development", "--runtime", root / "runtime.yaml",
                "--installation", root / "installation.yaml"]
