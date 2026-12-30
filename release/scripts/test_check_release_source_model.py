@@ -124,8 +124,8 @@ class MonorepoSourceModelTest(unittest.TestCase):
 
     def test_requires_both_breg_service_crates(self) -> None:
         for crate, name in (
-            ("registry-breg-mcp", "registry-breg-mcp gateway crate"),
-            ("registry-breg-review", "registry-breg-review page crate"),
+            ("registry-breg-mcp", "registry-breg-mcp gateway binding crate"),
+            ("registry-confirmation", "registry-confirmation page crate"),
         ):
             with self.subTest(crate=crate):
                 with MonorepoFixture() as stack_root:
@@ -139,7 +139,7 @@ class MonorepoSourceModelTest(unittest.TestCase):
     def test_requires_configurable_mcp_sources(self) -> None:
         for crate, name in (
             ("registry-mcp-edge", "registry-mcp shared edge crate"),
-            ("registry-mcp", "registry-mcp source-build-only service crate"),
+            ("registry-mcp", "registry-mcp gateway crate"),
         ):
             with self.subTest(crate=crate):
                 with MonorepoFixture() as stack_root:
@@ -415,7 +415,7 @@ class MonorepoFixture:
             "crates/registry-breg-mcp",
             "crates/registry-mcp-edge",
             "crates/registry-mcp",
-            "crates/registry-breg-review",
+            "crates/registry-confirmation",
             "crates/registry-casework-core",
             "crates/registry-casework-breg",
             "crates/registry-casework",

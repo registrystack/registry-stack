@@ -408,7 +408,7 @@ class CollectRehearsalAdvisoryEvidenceTest(TestCase):
             held = release_candidate._candidate_image_names("0.61.0")
         self.assertNotIn("registry-compact", held)
         self.assertEqual(held, set(MODULE.parse_roster("\n".join(held))))
-        historical = {"coordinator", "messaging", "scheduling", "registry-render"}
+        historical = {"coordinator", "messaging", "scheduling", "registry-render", "breg-mcp", "breg-review"}
         self.assertEqual(MODULE.IMAGE_NAMES - historical, set(MODULE.parse_roster(current)))
 
     def test_each_operator_tool_gets_its_own_exposure_report(self) -> None:

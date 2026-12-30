@@ -54,7 +54,7 @@ if [[ ! "${version}" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; 
   usage
 fi
 names="$(python3 "${repo_root}/release/scripts/release_roster.py" product-names "${version}")"
-read -r booking _notifications _generation <<<"${names}"
+read -r booking _notifications _generation gateway confirmation <<<"${names}"
 if [[ ("${group}" == booking || "${group}" == scheduling) && "${group}" != "${booking}" ]]; then
   usage
 fi
@@ -301,15 +301,20 @@ build_bregctl() {
   if [[ "${include_breg_services}" -ne 1 ]]; then
     return
   fi
+  local gateway_crate=registry-mcp confirmation_crate=registry-confirmation
+  if [[ "${gateway}" == breg-mcp ]]; then
+    gateway_crate=registry-breg-mcp
+    confirmation_crate=registry-breg-review
+  fi
   "${cargo_bin}" build --release --locked \
-    -p registry-breg-mcp --bin breg-mcp \
+    -p "${gateway_crate}" --bin "${gateway}" \
     --target "${target}"
   "${cargo_bin}" build --release --locked \
-    -p registry-breg-review --bin breg-review \
+    -p "${confirmation_crate}" --bin "${confirmation}" \
     --target "${target}"
 
   local binary
-  for binary in breg-mcp breg-review; do
+  for binary in "${gateway}" "${confirmation}"; do
     stage "${binary}" "${binary}-${tag}-${asset}"
     check_version "${binary} ${display_version}"
   done
@@ -446,7 +451,7 @@ fi
 if [[ ("${group}" == bregctl || "${group}" == all) && "${include_breg}" -eq 1 ]]; then
   assets+=("bregctl-${tag}-${asset}")
   if [[ "${include_breg_services}" -eq 1 ]]; then
-    assets+=("breg-mcp-${tag}-${asset}" "breg-review-${tag}-${asset}")
+    assets+=("${gateway}-${tag}-${asset}" "${confirmation}-${tag}-${asset}")
   fi
 fi
 if [[ ("${group}" == casework || "${group}" == all) && "${include_casework}" -eq 1 ]]; then

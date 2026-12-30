@@ -79,8 +79,9 @@ def rosters(
         if parsed >= OPERATOR_TOOL_VERSION:
             image_bins.append(("bregctl", breg[1]))
     if release_roster.breg_services_in_release(parsed):
-        # The citizen MCP gateway and its review page ship in the BReg set.
-        for service in ("breg-mcp", "breg-review"):
+        # The citizen MCP gateway and its confirmation page ship in the BReg set.
+        for historical in ("breg-mcp", "breg-review"):
+            service = release_roster.release_name(parsed, historical)
             asset = f"{service}-{tag}-linux-amd64"
             breg.append(asset)
             image_bins.append((service, asset))

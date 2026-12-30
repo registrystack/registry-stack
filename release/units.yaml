@@ -35,7 +35,7 @@
     },
     "breg-mcp": {
       "display_name": "Base Registry MCP",
-      "status": "held",
+      "status": "retired",
       "tag_prefix": "breg-mcp/",
       "asset_prefix": "registry-breg-mcp",
       "members": ["breg-mcp"],
@@ -45,7 +45,7 @@
     },
     "breg-review": {
       "display_name": "Base Registry Review",
-      "status": "held",
+      "status": "retired",
       "tag_prefix": "breg-review/",
       "asset_prefix": "registry-breg-review",
       "members": ["breg-review"],
@@ -61,6 +61,16 @@
       "members": ["registrystack-client", "registry_stack_client"],
       "artifact_patterns": ["registrystack-client-*.tgz", "registry_stack_client-*.whl"],
       "dependencies": [],
+      "candidate": null
+    },
+    "confirmation": {
+      "display_name": "Registry Confirmation",
+      "status": "held",
+      "tag_prefix": "confirmation/",
+      "asset_prefix": "registry-confirmation",
+      "members": ["confirmation"],
+      "artifact_patterns": ["confirmation-v*-*", "confirmation-install.sh"],
+      "dependencies": ["breg-casework-evidence"],
       "candidate": null
     },
     "coordinator": {
@@ -202,6 +212,16 @@
       "members": ["messaging", "messagingctl"],
       "artifact_patterns": ["messaging-v*-*", "messaging-install.sh", "messagingctl-v*-*"],
       "dependencies": [],
+      "candidate": null
+    },
+    "registry-mcp": {
+      "display_name": "Registry MCP",
+      "status": "held",
+      "tag_prefix": "registry-mcp/",
+      "asset_prefix": "registry-mcp",
+      "members": ["registry-mcp"],
+      "artifact_patterns": ["registry-mcp-v*-*", "registry-mcp-install.sh"],
+      "dependencies": ["breg-casework-evidence"],
       "candidate": null
     },
     "render": {

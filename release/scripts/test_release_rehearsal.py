@@ -556,7 +556,7 @@ class ReleaseRehearsalTest(unittest.TestCase):
             1,
         )[1]
         self.assertTrue(
-            breg_services.startswith("  for breg_service in breg-mcp breg-review; do")
+            breg_services.startswith("  for breg_service in registry-mcp confirmation; do")
         )
         self.assertIn(
             'dist/bin/${breg_service}-v${REHEARSAL_VERSION}-linux-amd64', merge

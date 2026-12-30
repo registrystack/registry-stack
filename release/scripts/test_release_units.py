@@ -32,6 +32,8 @@ class ReleaseUnitsTest(TestCase):
                 "breg-casework-evidence",
                 "breg-mcp",
                 "breg-review",
+                "confirmation",
+                "registry-mcp",
                 "clients",
                 "compact",
                 "coordinator",
@@ -53,7 +55,8 @@ class ReleaseUnitsTest(TestCase):
             set(registry.names),
         )
         for old, new in (("scheduling", "booking"), ("messaging", "notifications"),
-                         ("render", "document-generation")):
+                         ("render", "document-generation"),
+                         ("breg-mcp", "registry-mcp"), ("breg-review", "confirmation")):
             self.assertEqual("retired", registry.get(old).status)
             self.assertEqual("held", registry.get(new).status)
             for unit, version in ((old, "0.62.0"), (new, "0.63.0")):

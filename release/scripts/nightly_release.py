@@ -228,6 +228,25 @@ V2_13_PAYLOAD_TEMPLATES = tuple(sorted((
     "flow-host-{tag}-linux-amd64", "flow-host-{tag}-linux-arm64", "flow-host-{tag}-macos-arm64.tar.gz",
     "flow-runtime-{tag}-linux-amd64", "flow-runtime-{tag}-linux-arm64", "flow-runtime-{tag}-macos-arm64.tar.gz",
 )))
+# The citizen gateway and its confirmation page change names and lose their
+# images. v2.14 follows v2.11 and v2.15 follows v2.13, which stay as recorded.
+V2_14_ROSTER_PROFILE = "registry-stack.nightly-roster.v2.14"
+V2_15_ROSTER_PROFILE = "registry-stack.nightly-roster.v2.15"
+V2_14_NAMES = {
+    "breg-mcp": "registry-mcp",
+    "breg-review": "confirmation",
+}
+V2_14_IMAGES, V2_15_IMAGES = (
+    tuple(name for name in images if name not in V2_14_NAMES) for images in (V2_11_IMAGES, V2_12_IMAGES)
+)
+V2_14_INSTALLERS = tuple(sorted(V2_14_NAMES.get(name, name) for name in V2_11_INSTALLERS))
+V2_14_PAYLOAD_TEMPLATES, V2_15_PAYLOAD_TEMPLATES = (
+    tuple(sorted(
+        V2_14_NAMES.get(stem, stem) + separator + rest
+        for stem, separator, rest in (name.partition("-{tag}") for name in templates)
+    ))
+    for templates in (V2_11_PAYLOAD_TEMPLATES, V2_13_PAYLOAD_TEMPLATES)
+)
 V2_ROSTER_PROFILES = {
     V2_ROSTER_PROFILE: (V2_IMAGES, V2_INSTALLERS, V2_PAYLOAD_TEMPLATES),
     V2_1_ROSTER_PROFILE: (V2_1_IMAGES, V2_INSTALLERS, V2_1_PAYLOAD_TEMPLATES),
@@ -243,6 +262,8 @@ V2_ROSTER_PROFILES = {
     V2_11_ROSTER_PROFILE: (V2_11_IMAGES, V2_11_INSTALLERS, V2_11_PAYLOAD_TEMPLATES),
     V2_12_ROSTER_PROFILE: (V2_12_IMAGES, V2_11_INSTALLERS, V2_11_PAYLOAD_TEMPLATES),
     V2_13_ROSTER_PROFILE: (V2_12_IMAGES, V2_11_INSTALLERS, V2_13_PAYLOAD_TEMPLATES),
+    V2_14_ROSTER_PROFILE: (V2_14_IMAGES, V2_14_INSTALLERS, V2_14_PAYLOAD_TEMPLATES),
+    V2_15_ROSTER_PROFILE: (V2_15_IMAGES, V2_14_INSTALLERS, V2_15_PAYLOAD_TEMPLATES),
 }
 INSTALLERS["booking"] = ("registry-booking", "BOOKING", ("bookingctl", "booking"))
 INSTALLERS.update(release_roster.PREVIOUS_INSTALLERS)
@@ -445,9 +466,9 @@ def current_roster(version: str, tag: str) -> dict:
         raise NightlyError("nightly roster version does not match its tag")
     parsed = tuple(int(part) for part in version.split("."))
     if release_roster.standard_service_images(parsed):
-        return frozen_roster(V2_13_ROSTER_PROFILE, tag)
+        return frozen_roster(V2_15_ROSTER_PROFILE, tag)
     if parsed >= release_roster.PRODUCT_NAMES_FIRST_RELEASE:
-        return frozen_roster(V2_11_ROSTER_PROFILE, tag)
+        return frozen_roster(V2_14_ROSTER_PROFILE, tag)
     if parsed >= release_roster.COORDINATOR_RETIREMENT_RELEASE:
         return frozen_roster(V2_10_ROSTER_PROFILE, tag)
     if parsed >= release_roster.ALL_PLATFORMS_FIRST_RELEASE:
@@ -492,7 +513,7 @@ def validate_v2_roster(value: object, tag: str) -> dict:
         ):
             raise NightlyError(f"invalid nightly roster {field}")
     base, _ = identity(tag)
-    if value["profile"] in (V2_12_ROSTER_PROFILE, V2_13_ROSTER_PROFILE) and not release_roster.standard_service_images(
+    if value["profile"] in (V2_12_ROSTER_PROFILE, V2_13_ROSTER_PROFILE, V2_15_ROSTER_PROFILE) and not release_roster.standard_service_images(
         release_roster.parse_version(base)
     ):
         raise NightlyError("nightly base predates the standard service images")

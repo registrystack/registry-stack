@@ -314,7 +314,7 @@ elif "{binary}" != "flow" or sys.argv[1:] != ["check", "products/flow/examples/q
             "        path.chmod(0o755)\n"
             "for binary in ('registry-manifest', 'rstack', 'relay', 'relayctl', 'evidence', "
             "'evidencectl', 'evidence-oid4vci', 'discovery', 'discoveryctl', 'breg', 'bregctl', "
-            "'breg-mcp', 'breg-review', 'casework', 'caseworkctl', 'scheduling', 'schedulingctl', 'messaging', "
+            "'breg-mcp', 'breg-review', 'registry-mcp', 'confirmation', 'casework', 'caseworkctl', 'scheduling', 'schedulingctl', 'messaging', "
             "'booking', 'bookingctl', 'notifications', 'notificationsctl', 'registry-document-generation', "
             "'messagingctl', 'registry-render', 'coordinator', 'coordinatorctl', "
             "'adapter', 'adapterctl', 'documents', 'documentsctl', 'evidence-oid4vp', "

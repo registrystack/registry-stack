@@ -108,10 +108,11 @@ def rosters(
         breg = [f"breg-{tag}-{ASSET}"]
         bregctl = [f"bregctl-{tag}-{ASSET}"]
     if release_roster.breg_services_in_release(parsed):
-        # The citizen MCP gateway and its review page are clients of BReg, so
-        # they build beside bregctl rather than beside the runtime.
+        # The citizen MCP gateway and its confirmation page are clients of BReg,
+        # so they build beside bregctl rather than beside the runtime.
         bregctl.extend(
-            [f"breg-mcp-{tag}-{ASSET}", f"breg-review-{tag}-{ASSET}"]
+            f"{release_roster.release_name(parsed, service)}-{tag}-{ASSET}"
+            for service in ("breg-mcp", "breg-review")
         )
     casework = []
     if parsed >= (0, 30, 0):
