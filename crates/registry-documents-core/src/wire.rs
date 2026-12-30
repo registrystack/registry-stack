@@ -295,6 +295,20 @@ pub struct GranteeRef {
     pub kind: ActorKind,
 }
 
+impl GranteeRef {
+    /// Whether this grantee, as an answer gives it, is the one a request
+    /// asked for. An answer leaves out a sign-in issuer that is the token's
+    /// own, so a missing one stands for `token_issuer` and for no other.
+    #[must_use]
+    pub fn answers(&self, asked: &GranteeRef, token_issuer: Option<&str>) -> bool {
+        self.subject == asked.subject
+            && self.kind == asked.kind
+            && (self.sign_in_issuer == asked.sign_in_issuer
+                || self.sign_in_issuer.is_none()
+                    && asked.sign_in_issuer.as_ref().map(ExternalId::as_str) == token_issuer)
+    }
+}
+
 /// Where a grant stands.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -738,6 +752,43 @@ mod tests {
             let document: ProblemDocument = serde_json::from_value(rendered(*code)).unwrap();
             assert_eq!(document.problem(), Some(*code));
         }
+    }
+
+    #[test]
+    fn an_answer_that_names_no_sign_in_issuer_stands_for_the_token_s_own() {
+        const HOME: &str = "https://people.example";
+        const BANK: &str = "https://bank.example";
+        let person = |issuer: Option<&str>| GranteeRef {
+            sign_in_issuer: issuer.map(|issuer| ExternalId::new(issuer).unwrap()),
+            subject: ExternalId::new("mara").unwrap(),
+            kind: ActorKind::Human,
+        };
+        for (answer, asked, same) in [
+            (None, None, true),
+            (None, Some(HOME), true),
+            (Some(HOME), Some(HOME), true),
+            (Some(BANK), Some(BANK), true),
+            (None, Some(BANK), false),
+            (Some(BANK), None, false),
+            (Some(HOME), None, false),
+            (Some(BANK), Some(HOME), false),
+        ] {
+            assert_eq!(
+                person(answer).answers(&person(asked), Some(HOME)),
+                same,
+                "{answer:?} for {asked:?}"
+            );
+        }
+        // Without the token's issuer, a missing one says nothing.
+        assert!(!person(None).answers(&person(Some(HOME)), None));
+        assert!(person(None).answers(&person(None), None));
+
+        let mut other = person(None);
+        other.subject = ExternalId::new("dina").unwrap();
+        assert!(!other.answers(&person(None), Some(HOME)));
+        other = person(None);
+        other.kind = ActorKind::Service;
+        assert!(!other.answers(&person(None), Some(HOME)));
     }
 
     #[test]
