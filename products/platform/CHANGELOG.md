@@ -561,6 +561,12 @@
   version manager's `node` shim runs, for example the shim of mise. It took the
   shim for the version manager's own program and stopped. A `node` on `PATH`
   that is not Node.js is refused with its path and what to do.
+- `rstack service prepare SERVICE --output FOLDER` writes the installation files
+  of a service with BReg and Flow projects: the questions for the operator, the
+  runtime files, the keys, the list for the sign-in administrator and the steps
+  to follow. A later run writes the next version and keeps what the operator
+  changed. The command starts and applies nothing. It refuses a service with any
+  other product.
 - `registry-session gateway envoy --verify-assembled` accepts two kinds of valid
   Envoy files that it refused: with a functions or review door, an `@type`
   written as data in `metadata.filter_metadata` or in the `json_format` of an

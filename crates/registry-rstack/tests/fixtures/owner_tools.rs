@@ -124,6 +124,7 @@ printf '{{%s,"ok":true,"status":"complete","diagnostics":['"$warnings"'],"access
 }
 
 /// Let a register project explain itself as `id` with these access profiles.
+#[allow(dead_code)]
 pub fn write_register(project: &Path, id: &str, profiles: &[&str]) {
     let profiles = profiles
         .iter()

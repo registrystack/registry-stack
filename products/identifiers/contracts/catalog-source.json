@@ -539,7 +539,7 @@
       "owner": "platform",
       "status": "active",
       "compatibilityLine": "v1alpha1",
-      "description": "Development plan, journey, service, and saved function access report JSON Schemas that `rstack` reads."
+      "description": "Development plan, journey, service, installation answers, and saved function access report JSON Schemas that `rstack` reads."
     },
     {
       "glob": "products/flow/generated/authoring/example.schema.json",

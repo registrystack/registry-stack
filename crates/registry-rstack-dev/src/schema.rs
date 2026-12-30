@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Generated JSON Schemas for the development plan, journey and service files the
-//! runner reads, and for saved function access reports.
+//! runner reads, for the answers of an operator that `rstack service prepare` reads,
+//! and for saved function access reports.
 //!
 //! Each schema is derived from the types the plan reader decodes and
 //! published with the header the reader checks before decoding them. The
@@ -12,6 +13,7 @@ use std::collections::BTreeMap;
 
 use registry_platform_config::{service_compiler::access_report, service_roles};
 use registry_platform_yaml::{EnvelopeRule, FormatSpec, VersionStatus};
+use registry_rstack_service::prepare;
 use serde_json::{json, Map, Value};
 
 use crate::plan;
@@ -29,7 +31,7 @@ struct DevFormat {
     members: fn() -> schemars::Schema,
 }
 
-fn formats() -> [DevFormat; 4] {
+fn formats() -> [DevFormat; 5] {
     [
         DevFormat {
             namespace: "rstack",
@@ -44,6 +46,13 @@ fn formats() -> [DevFormat; 4] {
             title: "Registry Stack development plan",
             spec: plan::FORMAT,
             members: plan::schema,
+        },
+        DevFormat {
+            namespace: "rstack",
+            format: "installation-answers",
+            title: "Registry Stack answers of an operator for an installation",
+            spec: prepare::ANSWERS_FORMAT,
+            members: prepare::schema,
         },
         DevFormat {
             namespace: "rstack",

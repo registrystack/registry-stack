@@ -12,13 +12,30 @@ use std::path::{Path, PathBuf};
 
 use registry_platform_config::identity_facts::{valid_client_id, ActorKind};
 use registry_platform_config::service_roles::{assign_roles, connection_profiles, ServiceRoles};
+use registry_platform_yaml::{ApiVersion, EnvelopeRule, FormatSpec, LocalId, Url};
 use serde_json::{json, Map, Value};
 
 use crate::installation as files;
 
-pub const ANSWERS_API_VERSION: &str =
+mod answers;
+#[cfg(feature = "schema")]
+pub use answers::schema;
+pub use answers::InstallationAnswers;
+use answers::{FlowAnswers, RegisterAnswers};
+
+const ANSWERS_API_VERSION: &str =
     "id.registrystack.org/formats/rstack/installation-answers/v1alpha1";
-pub const ANSWERS_KIND: &str = "RStackInstallationAnswers";
+const ANSWERS_KIND: &str = "RStackInstallationAnswers";
+
+/// The file with the answers of an operator.
+pub const ANSWERS_FORMAT: FormatSpec = FormatSpec {
+    kind: ANSWERS_KIND,
+    envelope: EnvelopeRule::ApiVersionKind {
+        api_versions: &[ApiVersion::current(ANSWERS_API_VERSION)],
+        retired_api_versions: &[],
+    },
+    removed_keys: &[],
+};
 
 /// The answer when nobody may release a blocked run.
 const NOBODY: &str = "nobody";
@@ -196,22 +213,15 @@ impl Kind {
     fn refuse(&self, answer: &Value) -> Option<String> {
         let text = answer.as_str().unwrap_or_default();
         let plain = !text.is_empty() && !text.contains(|c: char| c.is_control());
-        let word = plain && !text.contains(char::is_whitespace);
         let (accepted, expected) = match self {
             Self::Text => (plain, "a text"),
             Self::Client => (valid_client_id(text), "the name of a client"),
             Self::Id => (
-                word && text.len() <= 63
-                    && text.starts_with(|c: char| c.is_ascii_lowercase())
-                    && text
-                        .bytes()
-                        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-'),
+                LocalId::new(text).is_ok(),
                 "small letters, digits and hyphens, with a letter first",
             ),
             Self::Url => (
-                word && ["https://", "http://"]
-                    .iter()
-                    .any(|scheme| text.len() > scheme.len() && text.starts_with(scheme)),
+                Url::new(text).is_ok(),
                 "an address that begins with https:// or http://",
             ),
             Self::File => (
@@ -309,7 +319,7 @@ pub fn questions(facts: &Facts) -> Vec<Question> {
         );
     }
     for register in &facts.registers {
-        let at = format!("/programs/{}", register.name);
+        let at = format!("/registers/{}", register.name);
         ask(format!("{at}/listen"), Kind::Listen, "IP address and port that this register listens on. Your proxy ends TLS in front of it.");
         ask(
             format!("{at}/audience"),
@@ -328,13 +338,13 @@ pub fn questions(facts: &Facts) -> Vec<Question> {
             );
         }
         ask(
-            format!("{at}/auditDays"),
+            format!("{at}/auditRetentionDays"),
             Kind::Days,
             "How many days this register keeps its audit file. This is a rule of your office.",
         );
     }
     for flow in &facts.flows {
-        let at = format!("/programs/{}", flow.name);
+        let at = format!("/flows/{}", flow.name);
         ask(
             format!("{at}/listen"),
             Kind::Listen,
@@ -353,7 +363,7 @@ pub fn questions(facts: &Facts) -> Vec<Question> {
             "Role that may read all requests and release one that is blocked, or nobody. Without one, a blocked request stays blocked.",
         );
         for (days, text) in RETENTION {
-            ask(format!("{at}/keep/{days}"), Kind::Days, text);
+            ask(format!("{at}/retention/{days}"), Kind::Days, text);
         }
         for (alias, connection) in &flow.connections {
             if connection.outside() {
@@ -555,47 +565,43 @@ pub fn database(program: &str) -> String {
     format!("registry_{}_{}", &name[..30], &digest[..8])
 }
 
-struct Answers<'a>(&'a Value);
-
-impl<'a> Answers<'a> {
-    fn text(&self, pointer: &str) -> &'a str {
-        self.0
-            .pointer(pointer)
-            .and_then(Value::as_str)
-            .expect("the answers are checked")
+impl InstallationAnswers {
+    fn register(&self, name: &str) -> &RegisterAnswers {
+        named(&self.registers, name)
     }
 
-    fn days(&self, pointer: &str) -> u32 {
-        self.0
-            .pointer(pointer)
-            .and_then(Value::as_u64)
-            .and_then(|days| u32::try_from(days).ok())
-            .expect("the answers are checked")
+    fn flow(&self, name: &str) -> &FlowAnswers {
+        named(&self.flows, name)
     }
 
-    fn listener(&self, program: &str) -> Value {
-        let address = self.text(&format!("/programs/{program}/listen"));
-        files::listener(address.parse().expect("the answers are checked"))
+    fn client(&self, role: &str) -> &str {
+        named(&self.sign_in.clients, role)
     }
+}
 
-    fn client(&self, role: &str) -> &'a str {
-        self.text(&format!("/signIn/clients/{role}"))
-    }
+fn named<'a, T>(answers: &'a BTreeMap<LocalId, T>, name: &str) -> &'a T {
+    LocalId::new(name)
+        .ok()
+        .and_then(|name| answers.get(&name))
+        .expect("the answers are checked")
+}
+
+fn listener(listen: &str) -> Value {
+    files::listener(listen.parse().expect("the answers are checked"))
 }
 
 /// The files of an installation by their path below the folder of the
 /// version. `answers` must have passed [`check_answers`].
 pub fn documents(
     facts: &Facts,
-    answers: &Value,
+    answers: &InstallationAnswers,
     place: Place,
 ) -> Result<BTreeMap<String, Value>, Vec<Problem>> {
-    let answers = Answers(answers);
     let mut documents = BTreeMap::new();
     let mut problems = Vec::new();
     for register in &facts.registers {
         for (file, test) in [("runtime.yaml", false), ("runtime-test.yaml", true)] {
-            match register_document(facts, &answers, place, register, test) {
+            match register_document(facts, answers, place, register, test) {
                 Ok(document) => {
                     documents.insert(format!("{}/{file}", register.name), document);
                 }
@@ -604,7 +610,7 @@ pub fn documents(
         }
     }
     for flow in &facts.flows {
-        match flow_providers(facts, &answers, flow) {
+        match flow_providers(facts, answers, flow) {
             Ok(installation) => {
                 let document =
                     files::flow_installation(&place.keys(&flow.name), &installation.borrowed());
@@ -612,7 +618,7 @@ pub fn documents(
             }
             Err(found) => problems.extend(found),
         }
-        match flow_document(facts, &answers, place, flow) {
+        match flow_document(facts, answers, place, flow) {
             Ok(document) => {
                 documents.insert(format!("{}/runtime.yaml", flow.name), document);
             }
@@ -638,12 +644,15 @@ fn refusal(product: &str, project: &str, message: impl Into<String>) -> Problem 
 
 fn register_document(
     facts: &Facts,
-    answers: &Answers,
+    answers: &InstallationAnswers,
     place: Place,
     register: &Register,
     test: bool,
 ) -> Result<Value, &'static str> {
     let name = &register.name;
+    let given = answers.register(name);
+    let algorithm = answers.sign_in.algorithm.as_deref();
+    let algorithm = algorithm.expect("the answers are checked");
     let principal = match register.claims["principalClaims"]
         .as_array()
         .map(Vec::as_slice)
@@ -690,9 +699,9 @@ fn register_document(
         database: files::verified_database(&runtime, &migration, Some("database-authority")),
         audit_key: "audit-key",
         audit_file: &audit,
-        audit_days: answers.days(&format!("/programs/{name}/auditDays")),
-        issuer: answers.text("/signIn/issuer"),
-        audience: answers.text(&format!("/programs/{name}/audience")),
+        audit_days: given.audit_retention_days,
+        issuer: answers.sign_in.issuer.as_str(),
+        audience: &given.audience,
         clients,
         keys: None,
     };
@@ -706,14 +715,14 @@ fn register_document(
     Ok(files::breg_runtime(
         shared.parts(),
         &files::BregRuntime {
-            listener: answers.listener(name),
-            environment: answers.text("/office/environment"),
+            listener: listener(&given.listen),
+            environment: answers.office.environment.as_str(),
             instance: name,
             database_id: &database,
             runtime_role: &format!("{login}_run"),
             migration_role: &format!("{login}_owner"),
             connections: 8,
-            algorithm: answers.text("/signIn/algorithm"),
+            algorithm,
             token_lifetime_seconds: 3600,
             leeway_milliseconds: 60_000,
             principal_claim: principal,
@@ -762,7 +771,7 @@ impl Providers<'_> {
 
 fn flow_providers<'a>(
     facts: &'a Facts,
-    answers: &Answers<'a>,
+    answers: &'a InstallationAnswers,
     flow: &'a Flow,
 ) -> Result<Providers<'a>, Vec<Problem>> {
     let mut providers = BTreeMap::new();
@@ -797,7 +806,7 @@ type Destination<'a> = Option<(&'a str, &'a str, Map<String, Value>)>;
 
 fn destination<'a>(
     facts: &'a Facts,
-    answers: &Answers<'a>,
+    answers: &'a InstallationAnswers,
     flow: &'a Flow,
     alias: &str,
     connection: &'a Connection,
@@ -808,30 +817,25 @@ fn destination<'a>(
     let named = |message: &str| vec![format!("Connection {alias}: {message}")];
     let register = facts.register_of(connection);
     let (endpoint, audience, networks, token) = if let Some(register) = register {
-        let at = format!("/programs/{}", register.name);
+        let given = answers.register(&register.name);
+        let url = given.url.as_ref().expect("the answers are checked");
         (
-            answers.text(&format!("{at}/url")),
-            answers.text(&format!("{at}/audience")),
+            url.as_str(),
+            given.audience.as_str(),
             Vec::new(),
             Some(format!("token-{alias}")),
         )
     } else if connection.outside() {
-        let at = format!("/programs/{}/outside/{alias}", flow.name);
+        let given = named(&answers.flow(&flow.name).outside, alias);
         let recipient = connection
             .operations()
             .next()
             .and_then(|(_, offers)| offers.first()?["recipient"].as_str())
             .ok_or_else(|| named("The contract does not name the system that it reaches."))?;
-        let networks = answers.0.pointer(&format!("{at}/networks"));
         (
-            answers.text(&format!("{at}/url")),
+            given.url.as_str(),
             recipient,
-            networks
-                .and_then(Value::as_array)
-                .into_iter()
-                .flatten()
-                .filter_map(Value::as_str)
-                .collect(),
+            given.networks.iter().map(String::as_str).collect(),
             None,
         )
     } else {
@@ -906,7 +910,7 @@ fn serving_role<'a>(
 /// The roles that sign in at `flow`, each with its scopes and what they permit.
 fn flow_access<'a>(
     facts: &Facts,
-    answers: &Answers<'a>,
+    answers: &'a InstallationAnswers,
     flow: &'a Flow,
 ) -> BTreeMap<&'a str, BTreeMap<&'static str, &'static str>> {
     let mut access: BTreeMap<_, BTreeMap<_, _>> = BTreeMap::new();
@@ -917,7 +921,7 @@ fn flow_access<'a>(
             ("flow:result", "read-result"),
         ]);
     }
-    let releaser = answers.text(&format!("/programs/{}/releasedBy", flow.name));
+    let releaser = answers.flow(&flow.name).released_by.as_str();
     if releaser != NOBODY {
         access
             .entry(releaser)
@@ -929,11 +933,11 @@ fn flow_access<'a>(
 
 fn flow_document(
     facts: &Facts,
-    answers: &Answers,
+    answers: &InstallationAnswers,
     place: Place,
     flow: &Flow,
 ) -> Result<Value, &'static str> {
-    let at = format!("/programs/{}", flow.name);
+    let given = answers.flow(&flow.name);
     let access = flow_access(facts, answers, flow);
     if facts.callers(flow).is_empty() {
         return Err("No machine may start the flow. Name a role under callers in flow.yaml.");
@@ -950,9 +954,8 @@ fn flow_document(
         }
     }
     let database = database(&flow.name);
-    let keep = |days: &str| answers.days(&format!("{at}/keep/{days}")) * SECONDS_OF_A_DAY;
     Ok(files::flow_runtime(&files::FlowRuntime {
-        institution: answers.text("/office/name"),
+        institution: answers.office.name.as_str(),
         database_id: &database,
         secrets: &place.keys(&flow.name),
         database: files::verified_database(
@@ -963,9 +966,9 @@ fn flow_document(
         package: &place.version_folder().join(&flow.name).join("package"),
         package_digest: &flow.package_digest,
         service: &place.service(),
-        listener: answers.listener(&flow.name),
-        issuer: answers.text("/signIn/issuer"),
-        audience: answers.text(&format!("{at}/audience")),
+        listener: listener(&given.listen),
+        issuer: answers.sign_in.issuer.as_str(),
+        audience: &given.audience,
         issuer_keys: "sign-in-keys",
         call_context: None,
         clients,
@@ -978,10 +981,10 @@ fn flow_document(
         sweep_seconds: 5,
         maximum_delay_seconds: 120,
         retention: files::FlowRetention {
-            payload_seconds: keep("contentDays"),
-            history_seconds: keep("historyDays"),
-            audit_seconds: keep("auditListDays"),
-            backup_seconds: keep("backupDays"),
+            payload_seconds: given.retention.content_days * SECONDS_OF_A_DAY,
+            history_seconds: given.retention.history_days * SECONDS_OF_A_DAY,
+            audit_seconds: given.retention.audit_list_days * SECONDS_OF_A_DAY,
+            backup_seconds: given.retention.backup_days * SECONDS_OF_A_DAY,
         },
     }))
 }
@@ -1007,19 +1010,17 @@ pub fn tokens(facts: &Facts) -> Vec<(String, String, String)> {
 /// The list for the administrator of the sign-in service: which client gets a
 /// token for which program, and what the token must say. `answers` must have
 /// passed [`check_answers`].
-pub fn sign_in(facts: &Facts, answers: &Value) -> String {
-    let answers = Answers(answers);
+pub fn sign_in(facts: &Facts, answers: &InstallationAnswers) -> String {
     let mut text = "# What the sign-in service must know\n\n\
          Create each client below. Give it a token for each program in its rows, with the audience \
          and the content of that row.\n\n\
          | Client | Role | Program | Audience | The token must hold |\n\
          | --- | --- | --- | --- | --- |\n"
         .to_owned();
-    let mut row = |role: &str, program: &str, holds: String| {
+    let mut row = |role: &str, program: &str, audience: &str, holds: String| {
         text.push_str(&format!(
-            "| `{}` | {role} | {program} | `{}` | {holds} |\n",
+            "| `{}` | {role} | {program} | `{audience}` | {holds} |\n",
             answers.client(role),
-            answers.text(&format!("/programs/{program}/audience")),
         ));
     };
     let registers = facts.register_names();
@@ -1033,6 +1034,7 @@ pub fn sign_in(facts: &Facts, answers: &Value) -> String {
             row(
                 role,
                 &register.name,
+                &answers.register(&register.name).audience,
                 format!(
                     "What `{}/identity-facts.yaml` lists for the access profile {}",
                     register.name,
@@ -1042,11 +1044,12 @@ pub fn sign_in(facts: &Facts, answers: &Value) -> String {
         }
     }
     for flow in &facts.flows {
-        for (role, scopes) in flow_access(facts, &answers, flow) {
+        for (role, scopes) in flow_access(facts, answers, flow) {
             let scopes: Vec<_> = scopes.keys().map(|scope| format!("`{scope}`")).collect();
             row(
                 role,
                 &flow.name,
+                &answers.flow(&flow.name).audience,
                 format!("The scopes {}", scopes.join(", ")),
             );
         }
@@ -1106,7 +1109,12 @@ fn merge_at(
 
 /// The commands that bring version `place` into use, in their order.
 pub fn steps(facts: &Facts, place: Place, previous: Option<&Previous>) -> String {
-    let mut text = format!("# Bring version {} into use\n", place.version);
+    let mut text = format!(
+        "# Bring version {} into use\n\n\
+         Run each program and each command with the account that prepared this installation. Only \
+         that account can read `keys/`.\n",
+        place.version
+    );
     let mut number = 0;
     let mut step = |title: &str, body: String| {
         number += 1;

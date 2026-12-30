@@ -1140,6 +1140,43 @@ formats:
       - pointer: /functions/*/connections
         whenOmitted: closed
     restrictingMembers: [/functions/*/callers, /functions/*/callers/page/roles, /functions/*/callers/machine/roles, /functions/*/asCaller, /functions/*/asService/products]
+  - id: rstack/installation-answers
+    product: rstack
+    title: Answers of an operator for the installation of a service
+    files: [answers.yaml]
+    syntax: yaml
+    audience: operator
+    stability: experimental
+    current:
+      apiVersion: id.registrystack.org/formats/rstack/installation-answers/v1alpha1
+      kind: RStackInstallationAnswers
+      checkedBy:
+        file: crates/registry-rstack-service/src/prepare.rs
+        symbol: ANSWERS_API_VERSION
+    target:
+      apiVersion: id.registrystack.org/formats/rstack/installation-answers/v1alpha1
+      kind: RStackInstallationAnswers
+    schema:
+      path: products/platform/generated/dev/installation-answers.v1alpha1.schema.json
+      id: https://id.registrystack.org/schemas/rstack/installation-answers/installation-answers.v1alpha1.schema.json
+      origin: generated
+      generator: cargo run -p registry-rstack-dev --features schema --example dev-schema -- --output products/platform/generated/dev
+      driftCheck: products/platform/scripts/check-dev-schemas.sh
+    reader:
+      crate: registry-rstack
+      file: crates/registry-rstack/src/service_prepare.rs
+      function: answers
+      type: InstallationAnswers
+    check: rstack service prepare {service} --output {installation}
+    example: products/platform/examples/installation/answers.yaml
+    conformance:
+      requiredText: /database/server
+      optionalText: /signIn/algorithm
+      integer: /registers/wells/auditRetentionDays
+      boolean: none
+      set: none
+    securityMembers: []
+    restrictingMembers: []
   - id: rstack/access-report
     product: rstack
     title: Registry Stack function access report

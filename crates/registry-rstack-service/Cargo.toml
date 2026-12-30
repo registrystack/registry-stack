@@ -12,8 +12,15 @@ publish = false
 workspace = true
 
 [features]
-schema = ["registry-platform-config/schema"]
+schema = [
+    "dep:schemars",
+    "registry-platform-config/schema",
+    "registry-platform-yaml/schema",
+]
 
 [dependencies]
 registry-platform-config = { workspace = true, features = ["service-authoring"] }
+registry-platform-yaml.workspace = true
+schemars = { workspace = true, optional = true }
+serde.workspace = true
 serde_json = { workspace = true }

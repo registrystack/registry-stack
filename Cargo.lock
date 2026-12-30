@@ -8318,6 +8318,7 @@ dependencies = [
  "base64 0.23.1",
  "clap",
  "fs2",
+ "getrandom 0.4.4",
  "hex",
  "jiff",
  "jsonschema",
@@ -8366,6 +8367,7 @@ dependencies = [
  "registry-platform-provision",
  "registry-platform-testing",
  "registry-platform-yaml",
+ "registry-rstack-service",
  "registry-thunderid-tooling",
  "reqwest 0.12.28",
  "rustix 1.1.7",
@@ -8392,6 +8394,9 @@ name = "registry-rstack-service"
 version = "0.63.0"
 dependencies = [
  "registry-platform-config",
+ "registry-platform-yaml",
+ "schemars",
+ "serde",
  "serde_json",
 ]
 

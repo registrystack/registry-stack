@@ -33,6 +33,8 @@ mod access_report;
 mod function_call;
 #[path = "public_functions.rs"]
 mod public_functions;
+#[path = "service_prepare.rs"]
+mod service_prepare;
 #[path = "service_provision.rs"]
 mod service_provision;
 #[path = "session_functions.rs"]
@@ -284,6 +286,18 @@ enum ServiceCommand {
     /// Exit codes are 0 for success, including warnings, 1 for refusal,
     /// 2 for usage errors and 3 for operational failures.
     Provision(service_provision::Args),
+    /// Write the installation files of a service for its operator.
+    ///
+    /// The first run writes the questions that only the operator can answer.
+    /// The next run checks the answers, makes the keys, and writes a version of
+    /// the installation: the runtime file of each program, a list for the
+    /// administrator of the sign-in service, and the steps that bring the
+    /// version into use. When the service changes, run it again to write the
+    /// next version. Values that you changed in a runtime file are kept.
+    ///
+    /// The command starts and applies nothing, and writes nothing into the
+    /// service. It prepares services with BReg and Flow projects.
+    Prepare(service_prepare::Args),
     /// Generate or check the functions block of a Session runtime file.
     SessionFunctions {
         /// Checked service declaration and its local projects.
@@ -1307,6 +1321,14 @@ fn execute(cli: Cli, format_supplied: bool, forward_junit: bool) -> Result<(), C
             command: ServiceCommand::Provision(args),
         }) => args.run(&cli, format_supplied.then_some(format))?,
         Some(Command::Service {
+            command: ServiceCommand::Prepare(args),
+        }) => {
+            let terminate = service_signals()?;
+            service_prepare::run(args, format, |product, args| {
+                service_review_tool(&cli, product, args, &terminate)
+            })?;
+        }
+        Some(Command::Service {
             command:
                 ServiceCommand::SessionFunctions {
                     service,
@@ -1952,6 +1974,7 @@ fn service_review_tool(
         // These products write no identity facts.
         "discovery" => ("RSTACK_DISCOVERYCTL_BIN", Some("discovery"), "discoveryctl"),
         "flow" => ("RSTACK_FLOW_BIN", Some("flow"), "flow"),
+        "flow-host" => ("RSTACK_FLOW_HOST_BIN", Some("flow"), "flow-host"),
         product => identity::PRODUCTS
             .iter()
             .find(|spec| spec.name == product)

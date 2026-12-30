@@ -1234,7 +1234,10 @@ PRODUCT_FILE_READERS: tuple[tuple[tuple[str, ...], frozenset[str]], ...] = (
         frozenset({"registry-platform-config", "registry-rstack"}),
     ),
     (
-        ("products/platform/generated/dev/*",),
+        (
+            "products/platform/generated/dev/*",
+            "products/platform/examples/installation/*",
+        ),
         frozenset({"registry-rstack", "registry-rstack-dev"}),
     ),
     (

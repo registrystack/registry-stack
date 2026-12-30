@@ -143,6 +143,15 @@ fn answers(facts: &Facts) -> Value {
     answers
 }
 
+/// The answers as the reader decodes them, without the header.
+fn decoded(answers: &Value) -> InstallationAnswers {
+    let mut members = answers.clone();
+    let object = members.as_object_mut().unwrap();
+    object.remove("apiVersion");
+    object.remove("kind");
+    serde_json::from_value(members).unwrap()
+}
+
 fn set(document: &mut Value, pointer: &str, value: Value) {
     let mut at = document;
     for segment in pointer.split('/').skip(1) {
@@ -183,17 +192,17 @@ fn a_register_with_a_flow_asks_only_what_an_operator_knows() {
             "/signIn/clients/clerk",
             "/signIn/clients/form-intake",
             "/signIn/clients/well-reporter",
-            "/programs/wells/listen",
-            "/programs/wells/audience",
-            "/programs/wells/url",
-            "/programs/wells/auditDays",
-            "/programs/flows/listen",
-            "/programs/flows/audience",
-            "/programs/flows/releasedBy",
-            "/programs/flows/keep/contentDays",
-            "/programs/flows/keep/historyDays",
-            "/programs/flows/keep/auditListDays",
-            "/programs/flows/keep/backupDays",
+            "/registers/wells/listen",
+            "/registers/wells/audience",
+            "/registers/wells/url",
+            "/registers/wells/auditRetentionDays",
+            "/flows/flows/listen",
+            "/flows/flows/audience",
+            "/flows/flows/releasedBy",
+            "/flows/flows/retention/contentDays",
+            "/flows/flows/retention/historyDays",
+            "/flows/flows/retention/auditListDays",
+            "/flows/flows/retention/backupDays",
         ]
     );
 }
@@ -201,8 +210,8 @@ fn a_register_with_a_flow_asks_only_what_an_operator_knows() {
 #[test]
 fn a_service_without_a_register_asks_for_the_system_outside() {
     let asked = pointers(&without_a_register());
-    assert!(asked.contains(&"/programs/flows/outside/laboratory/url".to_owned()));
-    assert!(asked.contains(&"/programs/flows/outside/laboratory/networks".to_owned()));
+    assert!(asked.contains(&"/flows/flows/outside/laboratory/url".to_owned()));
+    assert!(asked.contains(&"/flows/flows/outside/laboratory/networks".to_owned()));
     assert!(!asked.contains(&"/signIn/algorithm".to_owned()));
     // The laboratory gives no client in this sign-in service.
     assert!(!asked.contains(&"/signIn/clients/well-reporter".to_owned()));
@@ -216,7 +225,7 @@ fn the_template_holds_each_question_once_above_an_empty_value() {
     for question in &questions {
         assert_eq!(text.matches(&question.text).count(), 1, "{}", question.text);
     }
-    for parent in ["office:", "database:", "signIn:", "programs:"] {
+    for parent in ["office:", "database:", "signIn:", "registers:", "flows:"] {
         let count = text.lines().filter(|line| *line == parent).count();
         assert_eq!(count, 1, "{parent}\n{text}");
     }
@@ -245,7 +254,7 @@ fn an_empty_a_missing_and_an_unknown_answer_are_named() {
 
     given["office"]["name"] = Value::Null;
     given["database"].as_object_mut().unwrap().remove("server");
-    given["programs"]["flow"] = json!({"listen": "127.0.0.1:1"});
+    given["flows"]["flow"] = json!({"listen": "127.0.0.1:1"});
     let found = check_answers(&questions, &given);
     let found: Vec<_> = found
         .iter()
@@ -262,7 +271,7 @@ fn an_empty_a_missing_and_an_unknown_answer_are_named() {
         .starts_with("This question is not in the file: Host"));
     assert_eq!(
         found[2],
-        ("/programs/flow", "The service does not ask for this.")
+        ("/flows/flow", "The service does not ask for this.")
     );
 }
 
@@ -276,10 +285,10 @@ fn an_answer_of_the_wrong_form_is_refused_without_its_value() {
         ("/database/authorityFile", json!("ca.pem")),
         ("/signIn/issuer", json!("sign-in.example.test")),
         ("/signIn/algorithm", json!("HS256")),
-        ("/programs/wells/listen", json!("8080")),
-        ("/programs/flows/releasedBy", json!("clerk")),
-        ("/programs/flows/keep/contentDays", json!(0)),
-        ("/programs/flows/keep/contentDays", json!("30")),
+        ("/registers/wells/listen", json!("8080")),
+        ("/flows/flows/releasedBy", json!("clerk")),
+        ("/flows/flows/retention/contentDays", json!(0)),
+        ("/flows/flows/retention/contentDays", json!("30")),
     ] {
         let mut given = answers(&facts);
         set(&mut given, pointer, wrong.clone());
@@ -296,7 +305,7 @@ fn an_answer_of_the_wrong_form_is_refused_without_its_value() {
 #[test]
 fn a_register_with_a_flow_gets_its_files() {
     let facts = wells_with_flow();
-    let files = documents(&facts, &answers(&facts), place()).unwrap();
+    let files = documents(&facts, &decoded(&answers(&facts)), place()).unwrap();
     assert_eq!(
         files.keys().map(String::as_str).collect::<Vec<_>>(),
         [
@@ -360,10 +369,10 @@ fn a_releaser_may_read_and_release_requests() {
     let mut given = answers(&facts);
     set(
         &mut given,
-        "/programs/flows/releasedBy",
+        "/flows/flows/releasedBy",
         json!("well-reporter"),
     );
-    let files = documents(&facts, &given, place()).unwrap();
+    let files = documents(&facts, &decoded(&given), place()).unwrap();
     let client = &files["flows/runtime.yaml"]["clients"]["urn:example:well-reporter"];
     assert_eq!(
         client["scopes"],
@@ -377,12 +386,12 @@ fn two_roles_of_a_flow_need_two_clients() {
     let mut given = answers(&facts);
     set(
         &mut given,
-        "/programs/flows/releasedBy",
+        "/flows/flows/releasedBy",
         json!("well-reporter"),
     );
     set(&mut given, "/signIn/clients/well-reporter", json!("intake"));
     set(&mut given, "/signIn/clients/form-intake", json!("intake"));
-    let found = documents(&facts, &given, place()).unwrap_err();
+    let found = documents(&facts, &decoded(&given), place()).unwrap_err();
     assert_eq!(found.len(), 1);
     assert_eq!(found[0].pointer, "/products/flow/projects/flows");
 }
@@ -393,10 +402,10 @@ fn a_service_without_a_register_gets_the_files_of_its_flow() {
     let mut given = answers(&facts);
     set(
         &mut given,
-        "/programs/flows/outside/laboratory/networks",
+        "/flows/flows/outside/laboratory/networks",
         json!(["10.0.0.0/8"]),
     );
-    let files = documents(&facts, &given, place()).unwrap();
+    let files = documents(&facts, &decoded(&given), place()).unwrap();
     assert_eq!(files.len(), 2);
     let laboratory = &files["flows/installation.yaml"]["providers"]["laboratory"];
     assert_eq!(laboratory["audience"], "water-laboratory");
@@ -435,10 +444,10 @@ fn several_registers_are_told_apart_by_the_name_of_their_project() {
     let mut given = answers(&facts);
     set(
         &mut given,
-        "/programs/owners/url",
+        "/registers/owners/url",
         json!("https://owners.example.test"),
     );
-    let files = documents(&facts, &given, place()).unwrap();
+    let files = documents(&facts, &decoded(&given), place()).unwrap();
     let providers = &files["flows/installation.yaml"]["providers"];
     assert_eq!(providers["wells"]["operations"]["add"]["profile"], "report");
     assert_eq!(
@@ -466,7 +475,7 @@ fn what_cannot_be_prepared_is_refused_at_its_project() {
     let mut facts = wells_with_flow();
     let given = answers(&facts);
     facts.registers[0].claims["principalClaims"] = json!(["sub", "registry_principal"]);
-    let found = documents(&facts, &given, place()).unwrap_err();
+    let found = documents(&facts, &decoded(&given), place()).unwrap_err();
     assert_eq!(found.len(), 1, "{found:?}");
     assert_eq!(found[0].pointer, "/products/breg/projects/wells");
 
@@ -474,7 +483,7 @@ fn what_cannot_be_prepared_is_refused_at_its_project() {
     let mut letter = register_connection("letters");
     letter.provider = "messaging.letters".into();
     facts.flows[0].connections.insert("letters".into(), letter);
-    let found = documents(&facts, &given, place()).unwrap_err();
+    let found = documents(&facts, &decoded(&given), place()).unwrap_err();
     assert_eq!(found.len(), 1, "{found:?}");
     assert!(
         found[0].message.contains("messaging"),
@@ -519,7 +528,7 @@ fn a_place_that_both_changed_is_named() {
 #[test]
 fn every_secret_that_a_file_needs_is_found() {
     let facts = wells_with_flow();
-    let files = documents(&facts, &answers(&facts), place()).unwrap();
+    let files = documents(&facts, &decoded(&answers(&facts)), place()).unwrap();
     let names = |file: &str| references(&files[file]).into_iter().collect::<Vec<_>>();
     assert_eq!(
         names("wells/runtime.yaml"),
@@ -618,7 +627,7 @@ fn a_program_that_the_service_dropped_is_named() {
 #[test]
 fn the_sign_in_list_names_each_client_with_its_programs() {
     let facts = wells_with_flow();
-    let text = sign_in(&facts, &answers(&facts));
+    let text = sign_in(&facts, &decoded(&answers(&facts)));
     let rows: Vec<_> = text
         .lines()
         .filter(|line| line.starts_with("| `"))

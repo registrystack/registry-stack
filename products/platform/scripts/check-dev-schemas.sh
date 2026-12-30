@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Holds the committed service, development plan, journey, and access report
+# Holds the committed service, development plan, journey, installation answers, and access report
 # schemas under products/platform/generated/dev to what the reader types generate.
 # Checks each format's committed example against its schema.
 
@@ -38,7 +38,7 @@ cargo run --manifest-path "$repository_root/Cargo.toml" --locked \
 
 if ! diff -ru "$baseline" "$candidate"; then
   cat >&2 <<'MESSAGE'
-The service, development plan, journey, or access report schemas differ from the committed artifacts.
+The service, development plan, journey, installation answers, or access report schemas differ from the committed artifacts.
 Regenerate them, then review the complete diff:
   cargo run -p registry-rstack-dev --features schema --example dev-schema -- --output products/platform/generated/dev
 MESSAGE

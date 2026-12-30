@@ -1,0 +1,38 @@
+# The answers of an operator for a service with one register and one flow.
+# "rstack service prepare" writes this file with its questions and empty values.
+apiVersion: id.registrystack.org/formats/rstack/installation-answers/v1alpha1
+kind: RStackInstallationAnswers
+office:
+  name: water-office
+  environment: production
+database:
+  server: database.example.test:5432
+  authorityFile: /etc/water-office/database-ca.pem
+signIn:
+  issuer: https://sign-in.example.test
+  algorithm: EdDSA
+  keysFile: /etc/water-office/sign-in-keys.json
+  clients:
+    clerk: water-clerks
+    form-intake: water-forms
+    well-reporter: water-flow
+registers:
+  wells:
+    listen: 127.0.0.1:8080
+    audience: wells
+    url: https://wells.example.test
+    auditRetentionDays: 365
+flows:
+  requests:
+    listen: 127.0.0.1:8081
+    audience: requests
+    releasedBy: nobody
+    retention:
+      contentDays: 90
+      historyDays: 365
+      auditListDays: 30
+      backupDays: 30
+    outside:
+      laboratory:
+        url: https://laboratory.example.test
+        networks: []

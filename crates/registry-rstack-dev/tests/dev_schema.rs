@@ -19,6 +19,10 @@ const EXAMPLES: &[(&str, &str)] = &[
         "products/platform/examples/licensing/dev.yaml",
     ),
     (
+        "installation-answers.v1alpha1.schema.json",
+        "products/platform/examples/installation/answers.yaml",
+    ),
+    (
         "journeys.v1alpha1.schema.json",
         "products/platform/conformance/projects/breg-project-dev/dev-journeys.yaml",
     ),
@@ -33,9 +37,10 @@ const EXAMPLES: &[(&str, &str)] = &[
 ];
 
 /// The identifiers the catalog records, in file-name order.
-const IDENTIFIERS: [&str; 4] = [
+const IDENTIFIERS: [&str; 5] = [
     "https://id.registrystack.org/schemas/rstack/access-report/access-report.v1alpha1.schema.json",
     "https://id.registrystack.org/schemas/rstack/dev/dev.v1alpha1.schema.json",
+    "https://id.registrystack.org/schemas/rstack/installation-answers/installation-answers.v1alpha1.schema.json",
     "https://id.registrystack.org/schemas/rstack/journeys/journeys.v1alpha1.schema.json",
     "https://id.registrystack.org/schemas/rstack/service/service.v1alpha1.schema.json",
 ];

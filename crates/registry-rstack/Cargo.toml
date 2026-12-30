@@ -16,8 +16,10 @@ path = "src/main.rs"
 workspace = true
 
 [dependencies]
+base64.workspace = true
 clap.workspace = true
 fs2.workspace = true
+getrandom.workspace = true
 hex.workspace = true
 jiff.workspace = true
 registry-platform-buildinfo.workspace = true
@@ -42,7 +44,6 @@ tempfile.workspace = true
 ureq = { workspace = true, features = ["rustls"] }
 
 [dev-dependencies]
-base64.workspace = true
 jsonschema.workspace = true
 rcgen.workspace = true
 registry-platform-testing.workspace = true

@@ -190,6 +190,38 @@ verify the receipt's input digest, audience and scopes against those facts.
 The public service client must use a distinct audience for each product it
 reaches.
 
+## Prepare an installation
+
+`rstack service prepare` writes the installation files of a service with BReg
+and Flow projects. It starts and applies nothing, and writes nothing into the
+service. A service with another product is refused as a whole. The files are for
+the production posture. For development, use `rstack dev`.
+
+```sh
+rstack service prepare service.yaml --output /srv/wells
+```
+
+The first run writes `answers.yaml` with the questions that only an operator can
+answer, for example how long Flow keeps the content of a request. It proposes
+nothing for a rule of the office. Answer the questions and run the same command
+again. It then writes:
+
+| Path in the folder | Content |
+| --- | --- |
+| `versions/1/` | The runtime files of each program, checked by the program that reads them |
+| `versions/1/steps.md` | The commands that bring this version into use, in their order |
+| `versions/1/sign-in.md` | What the administrator of the sign-in service has to set up |
+| `keys/` | The secret files, readable by their owner alone. Back up this folder |
+
+When the service changes, run the command again. It writes `versions/2/` and
+keeps each value that you changed in a runtime file of version 1. If you and the
+service changed the same value, the command names the place and writes nothing.
+Comments that you add to a runtime file stay in its version. A key that is lost
+is not replaced, because another key cannot read the data of an earlier version.
+
+The report lists the token files that only you can bring, for example the token
+that Flow sends to a register. Replace such a file before the token expires.
+
 ## Develop a composed project
 
 Run a project's BReg, Casework, Evidence and Notifications services, alone or
