@@ -16,6 +16,8 @@
   machine or webhook function reaches it with its service role. Only a public
   function or a development preview could use such a module before. Session still
   refuses it when a function lists the module under `asCaller`.
+- `@registrystack/client/products/flow` is a typed client for Flow. Like the
+  Notifications client, it is for servers and functions only.
 - BREAKING: A function in `service.yaml` can reach Flow. List `flow` in its
   `asService.products` when the service has one Flow project, or the project ID
   when it has several, and give the role a `flow` access profile. A public
