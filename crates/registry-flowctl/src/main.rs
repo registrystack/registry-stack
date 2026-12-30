@@ -310,6 +310,7 @@ fn main() -> ExitCode {
         Action::Verify { .. } => "verify",
         Action::Review { .. } => "review",
     };
+    let deny_warnings = args.deny_warnings;
     let mut body = json!({});
     let diagnostics = match &args.action {
         Action::Check { project, .. }
@@ -317,14 +318,13 @@ fn main() -> ExitCode {
         | Action::Test { project, .. } => guidance::inspect(&args.action, project, &mut body),
         _ => run(args.action, &mut body, args.format != Format::Json).unwrap_or_else(|d| d),
     };
-    let exit = if diagnostics.iter().any(guidance::operational) {
-        3
-    } else {
-        u8::from(
-            diagnostics
-                .iter()
-                .any(|d| args.deny_warnings || d.severity == Severity::Error),
-        )
-    };
+    let exit =
+        if diagnostics.iter().any(guidance::operational) {
+            3
+        } else {
+            u8::from(diagnostics.iter().any(|d| {
+                d.severity == Severity::Error || deny_warnings && d.accepted_reason.is_none()
+            }))
+        };
     output(args.format == Format::Json, name, body, diagnostics, exit)
 }

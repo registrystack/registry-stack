@@ -469,8 +469,6 @@ impl Plan {
             .is_some_and(|c| c.machine.roles.iter().any(|id| id.as_str() == role))
     }
 
-    /// Resolve an exact installed selection. Neither aliases nor settings
-    /// are looked up against a mutable global catalogue during replay.
     /// Choices that are allowed, but that the author should know about.
     pub fn warnings(&self) -> crate::Errors {
         let mut found = Vec::new();
@@ -501,6 +499,8 @@ impl Plan {
         found
     }
 
+    /// Resolve an exact installed selection. Neither aliases nor settings
+    /// are looked up against a mutable global catalogue during replay.
     pub fn operation(&self, step: &Step) -> Option<&Operation> {
         let (alias, name) = step.reference.split_once('.')?;
         self.contracts

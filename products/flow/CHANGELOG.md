@@ -33,7 +33,9 @@
 - A fixed read can compare a fact in the answer with `when`, like a direct read.
   It also accepts `application/problem+json`. `flow check` warns with
   `flow.external.unproven-refusal` about a mapped 4xx that nothing in the answer
-  proves. The mapping stays allowed. `--deny-warnings` refuses it.
+  proves. The mapping stays allowed.
+- `flow check` ends with 0 when it finds only warnings, and with 1 when
+  `--deny-warnings` is given. Before, every finding ended it with 1.
 - BREAKING: A partner of a direct HTTP write that Flow can look up must repeat
   the `requestKey` in a `401`, `403` or `451` too. Without the key, Flow asks
   again later. A `407` never refuses, because only a proxy answers it.

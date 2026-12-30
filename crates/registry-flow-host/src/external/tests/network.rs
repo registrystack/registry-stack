@@ -448,7 +448,8 @@ async fn a_page_of_something_in_front_of_a_partner_decides_nothing() {
             .owner
             .answered(&read.request, Mode::Dispatch, page)
             .await;
-        if matches!(status, 401 | 403) {
+        // An encoded page is not read at all, so it is no refusal either.
+        if matches!(status, 401 | 403) && !name.ends_with("gzip") {
             assert!(matches!(seen, Observation::Denied), "read: {name}");
         } else {
             assert_eq!(observed(seen), Open, "read: {name}");
