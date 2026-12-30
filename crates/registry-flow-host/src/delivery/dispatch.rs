@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 use super::*;
+use crate::caller::Caller;
 use registry_documents_client::{ActorKind, GrantState, GranteeRef};
 use registry_flow_delivery::{
     documents::Status,
     notices::{Notice, Progress},
 };
 use registry_notifications_client::MessageStatus;
+use registry_review_protocol::ContentDigest;
 use serde::de::DeserializeOwned;
 
 #[cfg(test)]
@@ -19,6 +21,8 @@ struct Trace {
     key: String,
     scope: String,
     request: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    caller: Option<ContentDigest>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -155,7 +159,9 @@ impl GrantCheck {
 }
 
 impl Delivery {
-    async fn binding(&self, r: &Invocation) -> Result<(Trace, BearerToken, Option<Value>)> {
+    /// The checked request. Its account is that of the preparation, and only
+    /// `Caller::changed` compares it with the present one.
+    fn binding(&self, r: &Invocation, caller: &Caller) -> Result<(Trace, Option<Value>)> {
         require(
             !r.run.is_nil()
                 && r.step == self.step
@@ -211,11 +217,17 @@ impl Delivery {
             }
             _ => None,
         };
-        let bearer = token(&self.token).await?;
-        let caller = bearer.caller_digest();
-        if caller.is_none() && !matches!(self.task, Task::Render { .. }) {
-            return Err(Error::Denied);
-        }
+        let prepared = r.protected.get("prepared");
+        let id = match prepared {
+            Some(prepared) => prepared
+                .get("caller")
+                .map(|id| serde_json::from_value(id.clone()))
+                .transpose()?,
+            // Flow keeps the rendered document itself. No answer about it
+            // depends on the account.
+            None if matches!(self.task, Task::Render { .. }) => None,
+            None => Some(caller.id().cloned().ok_or(Error::Denied)?),
+        };
         let scope = digest(&(
             "delivery-scope-v2",
             r.run,
@@ -223,26 +235,33 @@ impl Delivery {
             &r.binding_revision,
             origin,
         ))?;
-        let request = digest(&(
-            &self.pin,
-            &scope,
-            &r.operation_key,
-            &r.call,
-            &r.protected["roles"],
-            &r.protected["steps"],
-            caller,
-        ))?;
+        let content = |counted: Option<[u8; 32]>| {
+            digest(&(
+                &self.pin,
+                &scope,
+                &r.operation_key,
+                &r.call,
+                &r.protected["roles"],
+                &r.protected["steps"],
+                counted,
+            ))
+        };
+        let mut request = content(None)?;
+        // A preparation that does not name its account can count it among the
+        // contents of the request.
+        if id.is_none() && prepared.is_some_and(|prepared| prepared["request"] != request) {
+            request = content(caller.token.caller_digest())?;
+        }
         let trace = Trace {
             operation: r.operation.clone(),
             step: r.step.clone(),
             key: r.operation_key.clone(),
             request,
             scope,
+            caller: id,
         };
-        if let Some(prepared) = r.protected.get("prepared") {
-            require(*prepared == json!(trace))?;
-        }
-        Ok((trace, bearer, message))
+        require(prepared.is_none_or(|prepared| *prepared == json!(trace)))?;
+        Ok((trace, message))
     }
 
     async fn attempt(
@@ -270,7 +289,11 @@ impl Delivery {
                             }
                         )),
         )?;
-        let (trace, bearer, message) = match self.binding(r).await {
+        let bound = match Caller::current(&self.token).await {
+            Ok(caller) => self.binding(r, &caller).map(|bound| (caller, bound)),
+            Err(error) => Err(error),
+        };
+        let (caller, (trace, message)) = match bound {
             // No credential, so nothing was sent to anyone.
             Err(Error::Unavailable) if mode == Mode::Dispatch => {
                 return Ok(Observation::NotDispatched)
@@ -278,6 +301,10 @@ impl Delivery {
             Err(Error::Denied) if mode == Mode::Dispatch => return Ok(Observation::Refused),
             bound => bound?,
         };
+        if caller.changed(r) {
+            return Ok(Observation::OtherAccount);
+        }
+        let bearer = caller.token;
         let client = self
             .database
             .as_ref()
@@ -786,14 +813,17 @@ impl Owner for Delivery {
         Ok(())
     }
     async fn access(&self, r: &Invocation) -> Result<()> {
-        self.binding(r).await.map(|_| ())
+        // An attempt says itself when only the account differs.
+        self.binding(r, &Caller::current(&self.token).await?)
+            .map(|_| ())
     }
     async fn permits(&self, r: &Invocation) -> bool {
         self.access(r).await.is_ok()
     }
     async fn prepare(&self, r: &Invocation) -> Result<Option<Value>> {
         require(r.protected.get("prepared").is_none())?;
-        Ok(Some(serde_json::to_value(self.binding(r).await?.0)?))
+        let caller = Caller::current(&self.token).await?;
+        Ok(Some(serde_json::to_value(self.binding(r, &caller)?.0)?))
     }
     async fn observe(
         &self,
