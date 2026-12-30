@@ -493,6 +493,9 @@ impl Service {
                 }
             });
         }
+        if let Some(note) = config.document_store_note() {
+            tracing::info!("{note}");
+        }
         let app = Arc::new(App {
             global_sign_in: Arc::new(limiter(config.rate_limits.global_sign_in)?),
             per_person: limiter(config.rate_limits.per_person)?,
@@ -1032,6 +1035,27 @@ mod tests {
             "startup with callContext key must not log that acting for a party is off"
         );
         assert_value_free_diagnostic(&logs_with, "startup log", &key_doc, &raw, &secrets);
+    }
+
+    #[tokio::test]
+    async fn startup_says_once_what_the_document_store_needs_for_outside_people() {
+        let (_dir, root, _secrets) = fixture_secrets();
+        for file in ["call-context-key", "citizen-exchange-key"] {
+            let key = generate_private_jwk(GeneratedKeyAlgorithm::Es256).expect("ES256 key");
+            write_fixture_secret(&root, file, &fixture_key_document(&key).to_string());
+        }
+        let outside = startup_document(
+            &external_sign_in(&document(), "citizen", "https://identity.example"),
+            &root,
+        );
+        let (result, logs) = build_service_capturing_logs(&outside).await;
+        assert!(result.is_ok(), "the note stops no startup");
+        assert_eq!(logs.matches("authentication.callContext").count(), 1);
+
+        let home = startup_document(&document(), &root);
+        let (result, logs) = build_service_capturing_logs(&home).await;
+        assert!(result.is_ok());
+        assert!(!logs.contains("authentication.callContext"));
     }
 
     #[test]

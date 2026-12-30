@@ -11,7 +11,8 @@
   `platform.session-runtime.call-context-key-missing`. Add the key as
   [Configure call context signing](../../docs/site/src/content/docs/configure/session.mdx#configure-call-context-signing)
   describes, then set `authentication.callContext` in the Document Store. Do
-  both before the first of these people signs in.
+  both before the first of these people signs in. `check` and startup note the
+  store's setting, `check --format json` as `documentStore`.
 - `rstack dev` can send Casework task events to a webhook function of the same
   service with `bindings.caseworkHooks`. The new `task-notices` example turns
   them into emails through Registry Notifications.

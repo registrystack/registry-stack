@@ -227,6 +227,8 @@ Session requires a key to sign the call context in two cases. Without it, `check
 - A function admits a `page`, `machine` or `webhook` caller.
 - People who sign in at an [outside provider](#configure-a-separate-sign-in-provider) reach a module with `product: documents`. The context tells the Document Store which provider a person used.
 
+In the second case, also set `authentication.callContext` [in the Document Store](../../operate/documents/#verify-session-call-contexts). Session cannot see that file, so `check` and startup accept a valid file and note what the store needs.
+
 In all other cases you can omit the key unless people need to [act for a party](#act-for-a-party).
 Add this top-level block to the runtime file when you need signing:
 
@@ -242,7 +244,7 @@ callContext:
   The offline `check` rejects a shared reference or an environment secret for the context key, and startup refuses the same key in different files by comparing public key thumbprints.
 
 {/* Evidence: crates/registry-session/src/config/functions.rs signing_key_required_when_a_function_admits_a_non_public_caller, service_id_required_with_a_functions_block;
-    crates/registry-session/src/config.rs people_of_an_outside_provider_reach_documents_only_with_a_context_key, call_context_signing_key_requires_a_file_secret_provider, call_context_signing_key_refuses_reused_signer_references;
+    crates/registry-session/src/config.rs people_of_an_outside_provider_reach_documents_only_with_a_context_key, the_document_store_note_is_for_people_of_an_outside_provider_alone, call_context_signing_key_requires_a_file_secret_provider, call_context_signing_key_refuses_reused_signer_references;
     crates/registry-session/src/issuer.rs dedicated_key;
     crates/registry-session/src/runtime.rs load_call_context_signer, context_key_sharing_another_signer_key_refuses_to_start;
     crates/registry-platform-oidc/src/call_context/verification.rs is_valid_kid, MAX_CALL_CONTEXT_KID_BYTES. */}
