@@ -1769,6 +1769,7 @@ async fn details_are_signed_beside_the_input_and_only_when_given() {
     let details = CallContextDetails {
         context_id: Some("context-1".to_owned()),
         sign_in_external: Some(false),
+        product_issuer: Some("https://products.example".to_owned()),
     };
 
     let signed = signer
@@ -1779,7 +1780,12 @@ async fn details_are_signed_beside_the_input_and_only_when_given() {
         .verify_token_at(signed.as_str(), PRODUCT_AUDIENCE, SYNTHETIC_BEARER, NOW)
         .expect("verify");
     assert_eq!(verified.context_id.as_deref(), Some("context-1"));
-    assert_eq!(verified.person().unwrap().sign_in_external, Some(false));
+    let named = verified.person().unwrap();
+    assert_eq!(named.sign_in_external, Some(false));
+    assert_eq!(
+        named.product_issuer.as_deref(),
+        Some("https://products.example")
+    );
 
     let plain = signer
         .sign_at(&person, SYNTHETIC_BEARER, NOW, NOW + 60)
@@ -1787,6 +1793,7 @@ async fn details_are_signed_beside_the_input_and_only_when_given() {
         .expect("sign without details");
     let (_, payload, _) = decode_compact_parts(plain.as_str());
     assert!(payload.get("jti").is_none() && payload["rctx"].get("signInExternal").is_none());
+    assert!(payload["rctx"].get("productIssuer").is_none());
 
     assert_eq!(
         signer
