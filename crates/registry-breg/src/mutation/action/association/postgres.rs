@@ -2,7 +2,6 @@
 
 use super::*;
 use crate::postgres::posture_test_support as harness;
-use zeroize::Zeroizing;
 
 #[path = "native.rs"]
 mod native;
@@ -51,12 +50,6 @@ fn registry() -> CompiledRegistry {
     let source = crate::contract::parse_project_yaml(include_bytes!("actions.yaml")).unwrap();
     crate::compiler::compile_project(&source, &[], crate::compiler::CompileProfile::Authoring)
         .unwrap()
-}
-
-fn owner_audit_profile() -> AuditProfile {
-    let mut key = Zeroizing::new(vec![0; 32]);
-    getrandom::fill(key.as_mut_slice()).expect("generate an audit key for this owner fixture");
-    AuditProfile::production_from_secret_bytes(key).expect("valid keyed owner audit profile")
 }
 
 #[test]
