@@ -1114,6 +1114,55 @@
         }
       ]
     },
+    "TaskHookHandler": {
+      "description": "Where a task hook delivers, chosen by its `type` member. Casework delivers\nto a URL destination the runtime configuration binds, and to nothing else.",
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "destinationId": {
+              "$ref": "#/$defs/LocalId"
+            },
+            "type": {
+              "const": "url",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "destinationId"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "TaskHookPhase": {
+      "description": "When a task hook runs. Casework runs every hook after the change commits,\nnever inside an officer's decision.",
+      "enum": [
+        "after"
+      ],
+      "type": "string"
+    },
+    "TaskHookTrigger": {
+      "description": "The task event a hook follows.",
+      "oneOf": [
+        {
+          "const": "task.opened",
+          "description": "A task became free to take in a queue: it is new, it moved there, or\nits holder gave it back.",
+          "type": "string"
+        },
+        {
+          "const": "task.assigned",
+          "description": "Someone else, or absence cover, gave the task to an officer. An\nofficer who takes a task raises nothing.",
+          "type": "string"
+        },
+        {
+          "const": "task.reminder",
+          "description": "A reminder declared on a stage clock is due.",
+          "type": "string"
+        }
+      ]
+    },
     "TaskPermission": {
       "additionalProperties": false,
       "properties": {
@@ -1422,6 +1471,44 @@
         "type": "object"
       },
       "default": {},
+      "propertyNames": {
+        "$ref": "#/$defs/LocalId"
+      },
+      "type": "object"
+    },
+    "hooks": {
+      "additionalProperties": {
+        "additionalProperties": false,
+        "description": "One task hook. It takes no condition and no proposal principal.",
+        "properties": {
+          "handler": {
+            "$ref": "#/$defs/TaskHookHandler"
+          },
+          "phase": {
+            "$ref": "#/$defs/TaskHookPhase"
+          },
+          "projection": {
+            "description": "The fields of the trigger's closed list the receiver gets. Every\ntrigger offers `taskId`, `queue`, `reviewPolicy`, `stage` and `dueAt`.\n`task.assigned` also offers `assignee`, which identifies a person.\n`task.reminder` also offers `clock`, `reminder` and `reminderAt`. A\nhook that needs none lists none.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "uniqueItems": true
+          },
+          "trigger": {
+            "$ref": "#/$defs/TaskHookTrigger"
+          }
+        },
+        "required": [
+          "phase",
+          "trigger",
+          "projection",
+          "handler"
+        ],
+        "type": "object"
+      },
+      "description": "Task hooks, keyed by hook id (CFG-ID-5) and held sorted by id. Each\ntells one receiver that an officer has something to do. A project that\ntells nobody omits the member.",
+      "maxProperties": 64,
       "propertyNames": {
         "$ref": "#/$defs/LocalId"
       },

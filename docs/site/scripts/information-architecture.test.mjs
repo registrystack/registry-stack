@@ -1429,6 +1429,7 @@ test('keeps the Casework journey in one product lane', () => {
     'tutorials/first-casework',
     'configure/casework',
     'configure/casework-completion-receivers',
+    'configure/casework-task-hooks',
     'operate/casework',
     'operate/change-a-casework-package',
     'operate/casework-retention',

@@ -417,6 +417,7 @@ fn project() -> CaseworkProject {
     .expect("canonical review fixture");
     CaseworkProject {
         task_templates: Vec::new(),
+        hooks: Vec::new(),
         api_version: CASEWORK_API_VERSION.to_owned(),
         kind: CASEWORK_KIND.to_owned(),
         project: ProjectIdentity::new("human-identity-auth-test".parse().unwrap(), "1".to_owned()),

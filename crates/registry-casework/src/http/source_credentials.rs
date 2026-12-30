@@ -891,6 +891,7 @@ mod tests {
             clocks: Vec::new(),
             inbox: InboxPolicy::default(),
             task_templates: Vec::new(),
+            hooks: Vec::new(),
         };
         let build_auth = |peer_policy| {
             let verifier = TokenVerifierConfig::access_token_profile(

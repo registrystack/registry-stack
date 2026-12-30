@@ -1,0 +1,29 @@
+apiVersion: id.registrystack.org/formats/notifications/project/v1alpha1
+kind: NotificationsProject
+project:
+  id: officer-notices
+  version: "1"
+providers:
+  mail-relay:
+    type: smtp
+senderProfiles:
+  officer-notices:
+    channel: email
+    provider: mail-relay
+    sender: casework@permits.example.org
+templates:
+  - id: task-opened
+    version: "1"
+  - id: task-reminder
+    version: "1"
+accessProfiles:
+  officer-notifier:
+    principalClaim: sub
+    requiredScopes: [notifications:officer-notices]
+    requesterClients: [task-notices-functions-officer-notifier]
+    actorKind: service
+    actsAs: sender
+    senderProfiles: [officer-notices]
+    templates: [task-opened, task-reminder]
+    requestsPerMinute: 60
+    burst: 10

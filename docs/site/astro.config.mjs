@@ -406,6 +406,7 @@ const caseworkRoutes = [
   '/tutorials/review-breg-changes-in-casework/',
   '/configure/casework/',
   '/configure/casework-completion-receivers/',
+  '/configure/casework-task-hooks/',
   '/operate/casework/',
   '/operate/change-a-casework-package/',
   '/operate/casework-retention/',
@@ -935,6 +936,7 @@ export default defineConfig({
               items: [
                 { label: 'Author a policy', slug: 'configure/casework' },
                 { label: 'Receive completion wakes', slug: 'configure/casework-completion-receivers' },
+                { label: 'Tell officers about tasks', slug: 'configure/casework-task-hooks' },
               ],
             },
             {

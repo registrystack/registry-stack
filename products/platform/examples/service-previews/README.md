@@ -5,6 +5,9 @@ managed development PostgreSQL database. The permit-review service also runs
 Casework. A fifth example,
 [Publish birth statistics to DHIS2](dhis2-publisher/README.md), is opt-in and
 is not started by the commands below: its README describes how to run it.
+A sixth, [Email officers about their tasks](task-notices/README.md), also runs
+Casework and Notifications and needs a signing key file. Its README describes
+how to run it.
 
 Install `rstack`, `breg`, and `bregctl` from the same Registry Stack release.
 Run `rstack install session` to add the session service.

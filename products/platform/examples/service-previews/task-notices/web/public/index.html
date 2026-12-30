@@ -1,0 +1,43 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Request a permit</title>
+  <link rel="stylesheet" href="/service.css">
+  <script type="module" src="/app.js"></script>
+</head>
+<body>
+  <a href="#main" class="skip-link">Skip to main content</a>
+  <div class="official-banner">Registry Stack demonstration</div>
+  <header><span>Permits</span> <span id="actor"></span></header>
+  <main id="main">
+    <h1>Request a permit</h1>
+    <p id="error" class="error" role="alert"></p>
+    <p id="status" role="status"></p>
+    <section id="applicant" hidden>
+      <form id="request">
+        <div class="field">
+          <label for="activity">Activity</label>
+          <span class="hint">Up to 160 characters</span>
+          <input id="activity" name="activity" maxlength="160" required>
+        </div>
+        <div class="field">
+          <label for="site">Site</label>
+          <span class="hint">Up to 160 characters</span>
+          <input id="site" name="site" maxlength="160" required>
+        </div>
+        <button id="submit" type="submit">Send request</button>
+      </form>
+    </section>
+    <section id="officer" hidden>
+      <h2>Requests awaiting review</h2>
+      <button id="refresh" type="button">Show tasks</button>
+      <ul id="tasks"></ul>
+    </section>
+    <form action="/session/sign-out" method="post">
+      <button type="submit">Sign out</button>
+    </form>
+  </main>
+</body>
+</html>

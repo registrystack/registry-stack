@@ -378,9 +378,55 @@ pub struct RuntimeConfig {
     #[serde(default)]
     pub document_store: Option<crate::document_store::DocumentStoreConfig>,
     /// Outbound destinations, keyed by the destination id a review producer
-    /// names in `casework.yaml`.
+    /// or a task hook names in `casework.yaml`.
     #[serde(default)]
     pub destinations: DestinationsConfig,
+    /// How long this deployment keeps the task events it sends.
+    #[serde(default)]
+    pub retention: RetentionConfig,
+}
+
+/// The longest a task event is kept, in days.
+pub const MAX_HOOK_PAYLOAD_RETENTION_DAYS: u32 = 30;
+
+/// Retention periods an operator sets for this deployment. Review results
+/// keep the periods their producer declares in `casework.yaml`.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RetentionConfig {
+    /// How long a task event is offered to its receiver before it expires
+    /// unsent, and how long its delivery record is kept after it ends, from
+    /// one through thirty days.
+    #[serde(
+        default = "default_hook_payload_retention_days",
+        deserialize_with = "registry_casework_core::typed::bounded_u32::<_, 1, MAX_HOOK_PAYLOAD_RETENTION_DAYS>"
+    )]
+    #[cfg_attr(
+        feature = "schema",
+        schemars(range(min = 1, max = MAX_HOOK_PAYLOAD_RETENTION_DAYS))
+    )]
+    pub hook_payload_retention_days: u32,
+}
+
+impl RetentionConfig {
+    /// How long a task event waits for its receiver.
+    #[must_use]
+    pub fn hook_payload_retention(&self) -> std::time::Duration {
+        std::time::Duration::from_secs(u64::from(self.hook_payload_retention_days) * 24 * 60 * 60)
+    }
+}
+
+impl Default for RetentionConfig {
+    fn default() -> Self {
+        Self {
+            hook_payload_retention_days: default_hook_payload_retention_days(),
+        }
+    }
+}
+
+const fn default_hook_payload_retention_days() -> u32 {
+    7
 }
 
 /// Outbound destinations bound by this deployment.
@@ -388,9 +434,10 @@ pub struct RuntimeConfig {
 #[derive(Clone, Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct DestinationsConfig {
-    /// Logical URL hook destinations for review completions, keyed by the
-    /// destination id a review producer names in `casework.yaml`. At most 128
-    /// are bound, each keyed by a local identifier.
+    /// Logical URL hook destinations for review completions and task hooks,
+    /// keyed by the destination id a review producer or a hook names in
+    /// `casework.yaml`. At most 128 are bound, each keyed by a local
+    /// identifier.
     #[serde(
         default,
         deserialize_with = "registry_platform_config::url_hook_destinations"
@@ -1970,6 +2017,22 @@ impl RuntimeConfig {
         }
     }
 
+    fn check_task_hook_destinations_bound(
+        &self,
+        project: &CaseworkProject,
+        findings: &mut Vec<RuntimeConfigError>,
+    ) {
+        findings.extend(
+            project
+                .hooks
+                .iter()
+                .filter(|hook| !self.destinations.hooks.contains_key(hook.destination_id()))
+                .map(|hook| RuntimeConfigError::UnboundTaskHookDestination {
+                    hook: hook.id.clone(),
+                }),
+        );
+    }
+
     pub(crate) fn call_context_verifier(
         &self,
         secrets: &SecretResolver,
@@ -2207,6 +2270,7 @@ const PROJECT_RULES: &[ProjectRule] = &[
     RuntimeConfig::check_task_authority,
     RuntimeConfig::check_context_provider_set,
     RuntimeConfig::check_completion_destinations_configured,
+    RuntimeConfig::check_task_hook_destinations_bound,
 ];
 
 /// The most status clients one task authority maps.
@@ -4322,6 +4386,58 @@ mod tests {
     }
 
     #[test]
+    fn a_task_hook_needs_its_destination_in_the_runtime_file() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut project = CaseworkProject::from_slice(include_bytes!(
+            "../../../products/casework/examples/standalone-decision/casework.yaml"
+        ))
+        .unwrap();
+        project.hooks = serde_json::from_value(json!([{
+            "id": "officer-notice", "phase": "after", "trigger": "task.opened",
+            "projection": ["queue"],
+            "handler": {"type": "url", "destinationId": "officer-messages"},
+        }]))
+        .unwrap();
+        let mut value = operator_value(directory.path(), directory.path());
+        let unbound = |value: &serde_json::Value| {
+            read_operator(value, directory.path())
+                .findings(Some(&project))
+                .into_iter()
+                .find(|finding| {
+                    matches!(
+                        finding,
+                        RuntimeConfigError::UnboundTaskHookDestination { .. }
+                    )
+                })
+        };
+        let finding = unbound(&value).expect("the destination is not configured");
+        assert_eq!(finding.code(), "casework.runtime.unbound-hook-destination");
+        assert_eq!(finding.pointer(), "/destinations/hooks");
+        assert!(finding.to_string().contains("officer-notice"), "{finding}");
+        value["destinations"] = json!({"hooks": {"officer-messages": {
+            "url": "https://messages.example.test/tasks",
+            "hmacSha256KeyRef": "secret:file/officer-messages-key",
+        }}});
+        assert!(unbound(&value).is_none());
+    }
+
+    #[test]
+    fn hook_payloads_are_kept_seven_days_unless_the_operator_says_otherwise() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut value = operator_value(directory.path(), directory.path());
+        let days = |value: &serde_json::Value| {
+            read_operator(value, directory.path())
+                .retention
+                .hook_payload_retention()
+                .as_secs()
+                / 86_400
+        };
+        assert_eq!(days(&value), 7);
+        value["retention"] = json!({"hookPayloadRetentionDays": 2});
+        assert_eq!(days(&value), 2);
+    }
+
+    #[test]
     fn check_runtime_startup_and_doctor_agree_on_hook_destination_id_and_fixed_path() {
         use std::os::unix::fs::PermissionsExt as _;
 
@@ -6350,6 +6466,8 @@ pub enum RuntimeConfigError {
         "destinations.hooks must configure every destination casework.yaml trustedProducers.PRODUCER_ID.completion.destinationId names"
     )]
     UnconfiguredReviewCompletionDestination,
+    #[error("destinations.hooks does not configure the destination that casework.yaml hooks.{hook}.handler.destinationId names")]
+    UnboundTaskHookDestination { hook: String },
     #[error("documentStore.{member} is invalid: {reason}")]
     InvalidDocumentStore {
         member: &'static str,
@@ -6406,7 +6524,8 @@ impl RuntimeConfigError {
             Self::InvalidAuditDestination(error) => error.member(),
             Self::InvalidContextProviders => "contextProviders",
             Self::MissingTaskStatusClient { .. } => "taskAuthority.statusClients",
-            Self::UnconfiguredReviewCompletionDestination => "destinations.hooks",
+            Self::UnconfiguredReviewCompletionDestination
+            | Self::UnboundTaskHookDestination { .. } => "destinations.hooks",
             Self::MissingDocumentStore { .. } => "documentStore",
             Self::PackageDigest(_) => "package.expectedDigest",
             // Located by `pointer` itself.
@@ -6545,6 +6664,7 @@ impl RuntimeConfigError {
             Self::UnconfiguredReviewCompletionDestination => {
                 "casework.runtime.unconfigured-review-completion-destination"
             }
+            Self::UnboundTaskHookDestination { .. } => "casework.runtime.unbound-hook-destination",
             Self::DatabaseTransport(error) => error.code(),
             Self::DevelopmentOnly(error) => error.setting.code,
             Self::Oidc | Self::OidcPolicy(_) => "casework.runtime-dependency.unavailable",
@@ -6643,6 +6763,9 @@ impl RuntimeConfigError {
             }
             Self::UnconfiguredReviewCompletionDestination => {
                 "Add a destinations.hooks entry for each destination casework.yaml trustedProducers.PRODUCER_ID.completion.destinationId names."
+            }
+            Self::UnboundTaskHookDestination { .. } => {
+                "Add a destinations.hooks entry under that destination id with the receiver's URL and signing key reference, or remove the hook from casework.yaml."
             }
             Self::DatabaseTransport(error) => error.suggested_action(),
             Self::DevelopmentOnly(error) => {

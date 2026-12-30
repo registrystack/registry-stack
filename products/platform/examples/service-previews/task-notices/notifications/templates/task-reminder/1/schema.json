@@ -1,0 +1,10 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["queue", "task", "due"],
+  "properties": {
+    "queue": { "type": "string", "maxLength": 160 },
+    "task": { "type": "string", "maxLength": 36 },
+    "due": { "type": "string", "maxLength": 40 }
+  }
+}

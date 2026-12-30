@@ -361,6 +361,8 @@ async fn upgrading_live_legacy_work_preserves_its_original_key_and_open_task() {
         "BEGIN;
          ALTER TABLE casework_review_submission_reservations DROP COLUMN formal_return;
          ALTER TABLE casework_review_requests DROP COLUMN return_binding, DROP COLUMN return_inputs, DROP COLUMN return_replaces;
+         DROP TABLE casework_task_hook_events;
+         DROP TABLE registry_webhook_delivery_state,registry_webhook_deliveries,registry_outbox CASCADE;
          DROP TABLE casework_review_group_work;
          ALTER TABLE casework_review_requests DROP COLUMN group_binding;
          DROP TABLE casework_review_submission_closures;

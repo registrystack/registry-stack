@@ -154,6 +154,14 @@ impl OperatorDeployment {
         deployment
     }
 
+    fn runtime(&self) -> Value {
+        registry_platform_yaml::Reader::new("runtime.yaml")
+            .scan(&std::fs::read(&self.config).unwrap())
+            .unwrap()
+            .expect("the deployment has a runtime file")
+            .to_json_value()
+    }
+
     fn audit(&self) -> String {
         std::fs::read_to_string(self.project.join("state/audit.caseworkctl.ndjson")).unwrap()
     }
@@ -339,6 +347,16 @@ fn submit_review(deployment: &OperatorDeployment, id: &str) -> String {
     )
     .unwrap()
     .with_audit(registry_casework::CaseworkAudit::capture().0);
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let store = if project.hooks.is_empty() {
+        store
+    } else {
+        let hooks = runtime.block_on(task_hooks(deployment, &project, &store));
+        store.with_task_hooks(hooks)
+    };
     let policy = project.compile_policy("decision").unwrap().binding();
     let request: core::ReviewCreateRequest = serde_json::from_value(json!({
         "policy": policy,
@@ -359,20 +377,144 @@ fn submit_review(deployment: &OperatorDeployment, id: &str) -> String {
         profile_id: producer.profile.clone(),
         role: core::CaseworkActsAs::Requester,
     };
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
+    runtime.block_on(async {
+        registry_casework::CaseworkService::new(store, project, Vec::new())
+            .unwrap()
+            .create_review_request(&requester, request, id)
+            .await
+            .unwrap()
+            .accepted
+            .request_id
+            .to_string()
+    })
+}
+
+/// The task hooks the deployment's runtime file binds.
+#[cfg(all(feature = "postgres-test", unix))]
+async fn task_hooks(
+    deployment: &OperatorDeployment,
+    project: &registry_casework_core::CaseworkProject,
+    store: &registry_casework::PostgresStore,
+) -> registry_casework::TaskHooks {
+    let (client, connection) = tokio_postgres::connect(&deployment.scoped, tokio_postgres::NoTls)
+        .await
+        .unwrap();
+    tokio::spawn(connection);
+    let active = client
+        .query_one(
+            "SELECT database_id,package_digest FROM casework_activations ORDER BY applied_at DESC LIMIT 1",
+            &[],
+        )
+        .await
+        .unwrap();
+    registry_casework::TaskHooks::activate(
+        &project.hook_declarations(),
+        &serde_json::from_value(deployment.runtime()["destinations"]["hooks"].clone()).unwrap(),
+        &registry_platform_config::SecretResolver::new(
+            [registry_platform_config::SecretProvider::File],
+            deployment.project.join("secrets"),
+        )
+        .unwrap(),
+        registry_casework::TaskHookIdentity {
+            posture: registry_platform_config::Posture::Development,
+            database_id: active.get(0),
+            package_digest: active.get(1),
+            project_id: project.project.id.to_string(),
+        },
+        store.task_hook_schema().await.unwrap(),
+        std::time::Duration::from_secs(86_400),
+    )
+    .unwrap()
+}
+
+/// An event captured for one receiver is held, and reported, once the runtime
+/// file names another.
+#[cfg(all(feature = "postgres-test", unix))]
+#[test]
+fn plan_and_doctor_warn_of_events_held_for_an_earlier_receiver() {
+    use std::os::unix::fs::PermissionsExt;
+    let deployment = OperatorDeployment::new();
+    let policy = deployment.project.join("casework.yaml");
+    let authored = std::fs::read_to_string(&policy).unwrap();
+    std::fs::write(
+        &policy,
+        format!(
+            "{}\nhooks:
+  task-opened:
+    phase: after
+    trigger: task.opened
+    projection: [queue]
+    handler: {{type: url, destinationId: officer-notices}}
+",
+            authored.trim_end()
+        ),
+    )
+    .unwrap();
+    let package = deployment.project.join("next-package");
+    project::package(&deployment.project, &package, None).unwrap();
+    let key = deployment.project.join("secrets/officer-notices-key");
+    std::fs::write(&key, [0x42_u8; 32]).unwrap();
+    std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let configure = |url: Option<&str>| {
+        let mut runtime = deployment.runtime();
+        runtime["package"]["root"] = json!(package);
+        let hooks = url.map_or(json!({}), |url| {
+            json!({"officer-notices": {
+                "url": url, "hmacSha256KeyRef": "secret:file/officer-notices-key",
+            }})
+        });
+        runtime["destinations"] = json!({ "hooks": hooks });
+        std::fs::write(
+            &deployment.config,
+            serde_norway::to_string(&runtime).unwrap(),
+        )
+        .unwrap();
+    };
+
+    // A hook whose receiver is not configured is refused before anything runs.
+    configure(None);
+    let (exit, report) = deployment.invoke(&["plan"], "development", &[]);
+    assert_ne!(exit, ExitCode::SUCCESS, "{report:?}");
+    assert!(report["diagnostics"]
+        .as_array()
         .unwrap()
-        .block_on(async {
-            registry_casework::CaseworkService::new(store, project, Vec::new())
-                .unwrap()
-                .create_review_request(&requester, request, id)
-                .await
-                .unwrap()
-                .accepted
-                .request_id
-                .to_string()
-        })
+        .iter()
+        .any(|found| found["code"] == "casework.runtime.unbound-hook-destination"));
+
+    configure(Some("https://first.example.test/tasks"));
+    let (exit, report) = deployment.invoke(&["apply"], "development", &[]);
+    assert_eq!(exit, ExitCode::SUCCESS, "{report:?}");
+    submit_review(&deployment, "waiting");
+    let held = |command: &str| {
+        let (exit, report) = deployment.invoke(&[command], "development", &[]);
+        assert_eq!(exit, ExitCode::SUCCESS, "{command}: {report:?}");
+        report["diagnostics"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|found| found["code"] == "casework.hooks.deliveries-blocked")
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    for command in ["plan", "doctor"] {
+        assert!(held(command).is_empty(), "{command}");
+    }
+
+    configure(Some("https://second.example.test/tasks"));
+    for command in ["plan", "doctor"] {
+        let found = held(command);
+        assert_eq!(found.len(), 1, "{command}: {found:?}");
+        assert_eq!(found[0]["severity"], "warning");
+        assert_eq!(
+            found[0]["path"],
+            "runtime.yaml:/destinations/hooks/officer-notices"
+        );
+        assert!(found[0]["message"]
+            .as_str()
+            .unwrap()
+            .contains("1 task event"));
+        assert!(!found[0].to_string().contains("example.test"));
+    }
 }
 
 /// The rule needs the package and the runtime file, so every command that

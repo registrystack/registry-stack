@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Casework can tell a receiver that an officer has something to do. Declare
+  optional `hooks` in `casework.yaml` for `task.opened`, `task.assigned` and
+  `task.reminder`, and bind each destination under `destinations.hooks` in the
+  runtime file. Events are signed and hold identifiers and times only. The new
+  `retention.hookPayloadRetentionDays` defaults to 7. Apply migration 0217.
+  A project without `hooks` works as before. See
+  [Tell officers about their tasks](../../docs/site/src/content/docs/configure/casework-task-hooks.mdx).
+
 - Before upgrading, rename any protocol or issuer-owned claim used for
   `principalClaim` or `trustedInitiatorPrincipalClaim`. Have the issuer send
   a stable identifier for each person under a dedicated name, then update

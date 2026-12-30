@@ -517,7 +517,11 @@ impl CaseworkService {
         let now = Utc::now();
         let mut moved = Vec::new();
         for task in &tasks {
+            let before = self.store.task_standing(&tx, task.task_id).await?;
             let row=tx.query_one("UPDATE casework_review_tasks SET holder_issuer=$2,holder_subject=$3,assignment_owner_issuer=$2,assignment_owner_subject=$3,assigned_by_issuer=$4,assigned_by_subject=$5,assignment_kind='nomination',assignment_absence_ids='{}',staffing_diagnostic=NULL,revision=revision+1,updated_at=$6 WHERE task_id=$1 RETURNING request_id,revision",&[&task.task_id,&movement.to.issuer,&movement.to.subject,&actor.principal.issuer,&actor.principal.subject,&now]).await?;
+            self.store
+                .tell_task_change(&tx, task.task_id, before, Some(&actor.principal))
+                .await?;
             let event_id = Uuid::new_v4();
             let request_id: Uuid = row.get(0);
             let revision: i64 = row.get(1);

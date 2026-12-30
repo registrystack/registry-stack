@@ -160,6 +160,30 @@ pub(super) struct HookStore<S: DeliverySeams> {
 }
 
 impl<S: DeliverySeams> HookStore<S> {
+    /// Check the product's identity and scope one delivery transaction.
+    async fn prepare_transaction(
+        &self,
+        transaction: &Transaction<'_>,
+    ) -> Result<(), DispatchError> {
+        self.seams.verify_transaction(transaction).await?;
+        if let Some((setting, value)) = &self.claim_scope {
+            // The scope is transaction-local and bound as data. Every claim
+            // and expired-lease recovery uses it after the product preflight.
+            transaction
+                .query_one("SELECT set_config($1, $2, true)", &[setting, value])
+                .await?;
+        }
+        if let Some(blocked) = self.blocked.as_setting() {
+            transaction
+                .query_one(
+                    "SELECT set_config('registry_hooks.blocked_bindings', $1, true)",
+                    &[&blocked],
+                )
+                .await?;
+        }
+        Ok(())
+    }
+
     /// The reason column of a delivery that goes back to waiting. A waiting
     /// row shares the column with a dead letter, and the row's state says
     /// which of the two the reason belongs to.
@@ -325,22 +349,10 @@ impl<S: DeliverySeams> DispatchStore for HookStore<S> {
     }
 
     async fn verify_transaction(&self, transaction: &Transaction<'_>) -> Result<(), DispatchError> {
-        self.seams.verify_transaction(transaction).await?;
-        if let Some((setting, value)) = &self.claim_scope {
-            // The scope is transaction-local and bound as data. Every claim
-            // and expired-lease recovery uses it after the product preflight.
-            transaction
-                .query_one("SELECT set_config($1, $2, true)", &[setting, value])
-                .await?;
-        }
-        if let Some(blocked) = self.blocked.as_setting() {
-            transaction
-                .query_one(
-                    "SELECT set_config('registry_hooks.blocked_bindings', $1, true)",
-                    &[&blocked],
-                )
-                .await?;
-        }
+        self.prepare_transaction(transaction).await?;
+        // Before the maintenance sweep and the claim select anything. The
+        // finish path does not run this: it settles one leased row.
+        self.seams.retire_obsolete_events(transaction).await?;
         Ok(())
     }
 
@@ -356,7 +368,7 @@ impl<S: DeliverySeams> DispatchStore for HookStore<S> {
                 .await?;
             return Ok(());
         }
-        self.verify_transaction(transaction).await
+        self.prepare_transaction(transaction).await
     }
 
     fn claim_record(&self, job: &HookJob) -> HookRecord {

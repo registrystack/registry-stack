@@ -947,6 +947,7 @@ pub(crate) mod tests {
             clocks: Vec::new(),
             inbox: InboxPolicy::default(),
             task_templates: Vec::new(),
+            hooks: Vec::new(),
         }
     }
 

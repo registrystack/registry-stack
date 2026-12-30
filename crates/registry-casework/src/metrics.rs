@@ -1,4 +1,5 @@
 //! Optional operator-private telemetry. Labels contain no caller or subject values.
+use crate::hooks::TaskHookBacklog;
 use crate::{CompletionBacklog, PostgresStore};
 use axum::{extract::State, http::header::CONTENT_TYPE, routing::get, Json, Router};
 use registry_platform_authcommon::RefusalRecorder;
@@ -28,6 +29,7 @@ struct Readings {
     /// The open requests, open tasks, due tasks and waiting file deletions.
     review: Option<[i64; 4]>,
     completions: Option<CompletionBacklog>,
+    task_hooks: Option<TaskHookBacklog>,
 }
 
 /// The samples whose failure `casework_metrics_sample_failures_total` counts.
@@ -35,15 +37,17 @@ struct Readings {
 enum SampleKind {
     Review,
     CompletionBacklog,
+    TaskHooks,
 }
 
 impl SampleKind {
-    const ALL: [Self; 2] = [Self::Review, Self::CompletionBacklog];
+    const ALL: [Self; 3] = [Self::Review, Self::CompletionBacklog, Self::TaskHooks];
 
     fn label(self) -> &'static str {
         match self {
             Self::Review => "review",
             Self::CompletionBacklog => "completion-backlog",
+            Self::TaskHooks => "hook-deliveries",
         }
     }
 }
@@ -141,9 +145,17 @@ impl MetricsState {
                 self.inner.store.completion_backlog(deadline),
             )
             .await;
+        let task_hooks = failures
+            .sample(
+                SampleKind::TaskHooks,
+                deadline,
+                self.inner.store.task_hook_backlog(deadline),
+            )
+            .await;
         Readings {
             review,
             completions,
+            task_hooks,
         }
     }
 }
@@ -310,6 +322,30 @@ fn render(
         )
         .expect(DECLARATION);
     }
+    if let Some(backlog) = readings.task_hooks {
+        out.header(
+            "casework_hook_deliveries",
+            Some("Task hook deliveries, by state, sampled at scrape."),
+            MetricKind::Gauge,
+        )
+        .expect(DECLARATION);
+        for (state, value) in TaskHookBacklog::STATES.into_iter().zip(backlog.by_state) {
+            out.sample("casework_hook_deliveries", &[("state", state)], value)
+                .expect(DECLARATION);
+        }
+        out.header(
+            "casework_hook_oldest_pending_age_seconds",
+            Some("Seconds since the oldest pending task event was captured, or 0 when none."),
+            MetricKind::Gauge,
+        )
+        .expect(DECLARATION);
+        out.sample(
+            "casework_hook_oldest_pending_age_seconds",
+            &[],
+            backlog.oldest_pending_seconds,
+        )
+        .expect(DECLARATION);
+    }
     out.header(
         "casework_sending_held",
         Some("Whether this process was started without sending, 1 or 0."),
@@ -337,6 +373,7 @@ fn render(
 }
 #[cfg(test)]
 mod tests {
+    use super::TaskHookBacklog;
     use super::{render, Readings, SampleFailures, SampleKind};
     use crate::CompletionBacklog;
     use registry_platform_authcommon::{FailedCheck, RefusalRecorder};
@@ -390,6 +427,16 @@ mod tests {
              # HELP casework_completion_oldest_undelivered_age_seconds Seconds the oldest undelivered completion delivery has waited, or 0 when none.\n\
              # TYPE casework_completion_oldest_undelivered_age_seconds gauge\n\
              casework_completion_oldest_undelivered_age_seconds 7200\n";
+    const TASK_HOOKS: &str = "# HELP casework_hook_deliveries Task hook deliveries, by state, sampled at scrape.\n\
+             # TYPE casework_hook_deliveries gauge\n\
+             casework_hook_deliveries{state=\"pending\"} 3\n\
+             casework_hook_deliveries{state=\"leased\"} 1\n\
+             casework_hook_deliveries{state=\"delivered\"} 40\n\
+             casework_hook_deliveries{state=\"dead-lettered\"} 2\n\
+             casework_hook_deliveries{state=\"expired\"} 5\n\
+             # HELP casework_hook_oldest_pending_age_seconds Seconds since the oldest pending task event was captured, or 0 when none.\n\
+             # TYPE casework_hook_oldest_pending_age_seconds gauge\n\
+             casework_hook_oldest_pending_age_seconds 90\n";
     const HELD: &str =
         "# HELP casework_sending_held Whether this process was started without sending, 1 or 0.\n\
              # TYPE casework_sending_held gauge\n";
@@ -401,14 +448,19 @@ mod tests {
         let readings = Readings {
             review: Some([4, 9, 2, 5]),
             completions: Some(backlog()),
+            task_hooks: Some(TaskHookBacklog {
+                by_state: [3, 1, 40, 2, 5],
+                oldest_pending_seconds: 90,
+            }),
         };
         let refusals = refusal_series(None);
         assert_eq!(
             render(readings, false, &SampleFailures::default(), &recorder()),
             format!(
-                "{REVIEW}{COMPLETIONS}{HELD}casework_sending_held 0\n{FAILURES}\
+                "{REVIEW}{COMPLETIONS}{TASK_HOOKS}{HELD}casework_sending_held 0\n{FAILURES}\
                  casework_metrics_sample_failures_total{{sample=\"review\"}} 0\n\
                  casework_metrics_sample_failures_total{{sample=\"completion-backlog\"}} 0\n\
+                 casework_metrics_sample_failures_total{{sample=\"hook-deliveries\"}} 0\n\
                  {refusals}"
             )
         );
@@ -424,6 +476,7 @@ mod tests {
                  {HELD}casework_sending_held 1\n{FAILURES}\
                  casework_metrics_sample_failures_total{{sample=\"review\"}} 0\n\
                  casework_metrics_sample_failures_total{{sample=\"completion-backlog\"}} 0\n\
+                 casework_metrics_sample_failures_total{{sample=\"hook-deliveries\"}} 0\n\
                  {refusals}"
             )
         );
@@ -451,6 +504,7 @@ mod tests {
         let readings = Readings {
             review: Some([4, 9, 2, 5]),
             completions: None,
+            task_hooks: None,
         };
         let failures = SampleFailures::default();
         failures.0[SampleKind::CompletionBacklog as usize]
@@ -461,6 +515,7 @@ mod tests {
                 "{REVIEW}{HELD}casework_sending_held 0\n{FAILURES}\
                  casework_metrics_sample_failures_total{{sample=\"review\"}} 0\n\
                  casework_metrics_sample_failures_total{{sample=\"completion-backlog\"}} 2\n\
+                 casework_metrics_sample_failures_total{{sample=\"hook-deliveries\"}} 0\n\
                  {}",
                 refusal_series(None)
             )

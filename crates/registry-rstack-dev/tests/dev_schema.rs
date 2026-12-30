@@ -635,7 +635,7 @@ fn the_preview_examples_satisfy_the_composed_dev_and_service_schemas() {
     let documents = documents().unwrap();
     let service = compile(&documents["service.v1alpha1.schema.json"]);
     let dev = compile(&documents["dev.v1alpha1.schema.json"]);
-    for name in ["medical-renewal", "business-registration"] {
+    for name in ["medical-renewal", "business-registration", "task-notices"] {
         let project = format!("products/platform/examples/service-previews/{name}");
         assert!(
             service.is_valid(&example(&format!("{project}/service.yaml"))),

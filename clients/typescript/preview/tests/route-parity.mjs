@@ -237,18 +237,21 @@ async function deployedRoutes(scratch, deployment) {
 
 // The functions a preview serves, as rstack dev reads them from service.yaml:
 // a function with a page caller, or with no callers, is the page's, and one
-// with a machine caller and no page caller has no page route.
+// with only machine or webhook callers has no page route. The signed webhook
+// door is outside the browser API.
 function servedFunctions(service) {
   const declared = service.functions ?? {}
   assert.ok(typeof declared === 'object' && !Array.isArray(declared), 'Expected service.yaml functions as a mapping.')
   const functions = []
   const machineOnlyFunctions = []
+  const webhookFunctions = []
   for (const [id, { callers } = {}] of Object.entries(declared)) {
     if (callers === undefined || callers.page !== undefined) functions.push(id)
     else if (callers.machine !== undefined) machineOnlyFunctions.push(id)
-    else assert.fail('Expected a page or machine caller: ' + id)
+    else assert.ok(callers.webhook, 'Expected a page, machine or webhook caller: ' + id)
+    if (callers?.webhook !== undefined) webhookFunctions.push(id)
   }
-  return { functions, machineOnlyFunctions }
+  return { functions, machineOnlyFunctions, webhookFunctions }
 }
 
 async function developmentRoutes(t, scratch, name, { caseworkShapes = [], bregReads = [] } = {}) {

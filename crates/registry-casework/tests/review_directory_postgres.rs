@@ -65,6 +65,7 @@ fn profile(id: &str, role: CaseworkActsAs) -> AccessProfile {
 fn project() -> CaseworkProject {
     CaseworkProject {
         task_templates: Vec::new(),
+        hooks: Vec::new(),
         api_version: registry_casework_core::CASEWORK_API_VERSION.to_owned(),
         kind: registry_casework_core::CASEWORK_KIND.to_owned(),
         project: ProjectIdentity::new("assignment-test".parse().unwrap(), "1".to_owned()),

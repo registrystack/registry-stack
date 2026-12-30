@@ -11,6 +11,7 @@ mod auth;
 mod clocks;
 mod config;
 mod document_store;
+mod hooks;
 mod http;
 mod metrics;
 mod open_work;
@@ -30,6 +31,9 @@ pub use audit::{CaseworkAudit, CASEWORK_AUDIT_SCHEMA};
 pub use auth::*;
 pub use config::*;
 pub use document_store::{DocumentStore, DocumentStoreConfig, DocumentStoreError, OpenedFile};
+pub use hooks::{
+    BlockedDeliveries, TaskHookActivationError, TaskHookDelivery, TaskHookIdentity, TaskHooks,
+};
 pub use http::*;
 #[cfg(feature = "postgres-test")]
 #[doc(hidden)]

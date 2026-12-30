@@ -1,0 +1,27 @@
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/breg/journeys/journeys.v1.schema.json
+apiVersion: id.registrystack.org/formats/breg/journeys/v1
+kind: BRegJourneys
+journeys:
+  - id: request-a-permit
+    steps:
+      - id: applicant-starts
+        actor: applicant
+        action: request-permit
+        accessProfile: applicant
+        claims:
+          principal: applicant
+          scopes: [registry:permits:request]
+          actorKind: human
+          directClaims:
+            registry_office: central
+        request:
+          type: proposal
+          transition: start
+          input:
+            activity: Night resurfacing
+            site: North road
+        expect:
+          outcome: success
+          status: 201
+          fields:
+            state: draft

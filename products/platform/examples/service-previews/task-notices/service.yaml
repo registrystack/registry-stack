@@ -1,0 +1,58 @@
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/rstack/service/service.v1alpha1.schema.json
+apiVersion: id.registrystack.org/formats/rstack/service/v1alpha1
+kind: RStackService
+service:
+  manifest: manifest.yaml
+  publicService: task-notices
+products:
+  breg:
+    projects:
+      permits:
+        path: project
+  casework:
+    path: casework
+  notifications:
+    path: notifications
+ui:
+  project: web
+  output: dist
+functions:
+  # Receives Casework's task events and sends one email for each.
+  notify-officers:
+    callers:
+      webhook:
+        scheme: standard-webhooks
+        secret: casework-notices
+        delivery: inline
+    asService:
+      role: officer-notifier
+      products: [notifications]
+roles:
+  applicant:
+    actorKind: human
+    claims: [registry_office]
+    accessProfiles:
+      breg: [applicant]
+  officer:
+    actorKind: human
+    claims: [registry_office]
+    accessProfiles:
+      breg: [officer]
+      casework: [staff]
+  administrator:
+    actorKind: human
+    accessProfiles:
+      casework: [administrator]
+  register:
+    actorKind: service
+    accessProfiles:
+      casework: [requester]
+  review-status:
+    actorKind: service
+    accessProfiles:
+      breg: [casework-review-status]
+  # May send the two officer notices and nothing else.
+  officer-notifier:
+    actorKind: service
+    accessProfiles:
+      notifications: [officer-notifier]

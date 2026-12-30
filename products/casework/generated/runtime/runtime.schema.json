@@ -646,7 +646,7 @@
             "$ref": "#/$defs/UrlHookDestinationConfig"
           },
           "default": {},
-          "description": "Logical URL hook destinations for review completions, keyed by the\ndestination id a review producer names in `casework.yaml`. At most 128\nare bound, each keyed by a local identifier.",
+          "description": "Logical URL hook destinations for review completions and task hooks,\nkeyed by the destination id a review producer or a hook names in\n`casework.yaml`. At most 128 are bound, each keyed by a local\nidentifier.",
           "maxProperties": 128,
           "propertyNames": {
             "$ref": "#/$defs/LocalId"
@@ -1064,6 +1064,21 @@
         "claim",
         "value"
       ],
+      "type": "object"
+    },
+    "RetentionConfig": {
+      "additionalProperties": false,
+      "description": "Retention periods an operator sets for this deployment. Review results\nkeep the periods their producer declares in `casework.yaml`.",
+      "properties": {
+        "hookPayloadRetentionDays": {
+          "default": 7,
+          "description": "How long a task event is offered to its receiver before it expires\nunsent, and how long its delivery record is kept after it ends, from\none through thirty days.",
+          "format": "uint32",
+          "maximum": 30,
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
       "type": "object"
     },
     "RuntimePackageConfig": {
@@ -1589,7 +1604,7 @@
     },
     "destinations": {
       "$ref": "#/$defs/DestinationsConfig",
-      "description": "Outbound destinations, keyed by the destination id a review producer\nnames in `casework.yaml`."
+      "description": "Outbound destinations, keyed by the destination id a review producer\nor a task hook names in `casework.yaml`."
     },
     "documentStore": {
       "$ref": "#/$defs/DocumentStoreConfig",
@@ -1620,6 +1635,10 @@
     },
     "package": {
       "$ref": "#/$defs/RuntimePackageConfig"
+    },
+    "retention": {
+      "$ref": "#/$defs/RetentionConfig",
+      "description": "How long this deployment keeps the task events it sends."
     },
     "secretProviders": {
       "$ref": "#/$defs/SecretProvidersConfig"

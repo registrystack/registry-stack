@@ -53,7 +53,7 @@ const MIGRATION_TRIGGERS: [KnownTrigger; 1] = [KnownTrigger {
     function: "casework_review_assignment_generation",
 }];
 
-fn activation_layout() -> Layout {
+pub(crate) fn activation_layout() -> Layout {
     Layout::new(
         "casework",
         "casework_activations",
@@ -1318,9 +1318,27 @@ async fn observe_role(
     transaction: &Transaction<'_>,
     role: Option<&str>,
 ) -> Result<Option<RoleObservation>, StoreError> {
-    platform_activation::observe_role(transaction, &activation_layout(), role, &[])
+    let delivery = delivery_objects(transaction).await?;
+    platform_activation::observe_role(transaction, &activation_layout(), role, &delivery)
         .await
         .map_err(platform_error)
+}
+
+/// The shared hook delivery tables and sequence beside the Casework ones. The
+/// runtime role is granted, and its grants are observed, over these as over
+/// Casework's own tables. Empty before the migration that installs them, and
+/// for a role that cannot see the schema yet.
+async fn delivery_objects(transaction: &Transaction<'_>) -> Result<Vec<String>, StoreError> {
+    if !relation_exists(transaction, "casework_task_hook_events").await? {
+        return Ok(Vec::new());
+    }
+    let schema: String = transaction
+        .query_one("SELECT current_schema()", &[])
+        .await?
+        .get(0);
+    Ok(registry_platform_hooks::delivery_schema::object_names(
+        &schema,
+    ))
 }
 
 /// The SQL statements that take away `role`'s authority to reach the
@@ -1377,9 +1395,15 @@ async fn grant_runtime_role(
     transaction: &Transaction<'_>,
     runtime_user: &str,
 ) -> Result<(), StoreError> {
-    platform_activation::grant_runtime_role(transaction, &activation_layout(), runtime_user, &[])
-        .await
-        .map_err(platform_error)
+    let delivery = delivery_objects(transaction).await?;
+    platform_activation::grant_runtime_role(
+        transaction,
+        &activation_layout(),
+        runtime_user,
+        &delivery,
+    )
+    .await
+    .map_err(platform_error)
 }
 
 #[cfg(test)]

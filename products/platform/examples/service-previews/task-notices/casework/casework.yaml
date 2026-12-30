@@ -1,0 +1,118 @@
+# Officers review permit requests. The hooks tell a receiver that a task waits,
+# and carry identifiers and times only.
+apiVersion: id.registrystack.org/formats/casework/project/v1
+kind: CaseworkProject
+project:
+  id: permit-review
+  version: "1"
+accessProfiles:
+  staff:
+    principalClaim: sub
+    requiredScopes: [casework:staff]
+    actsAs: staff
+  supervisor:
+    principalClaim: sub
+    requiredScopes: [casework:supervisor]
+    actsAs: supervisor
+  administrator:
+    principalClaim: sub
+    requiredScopes: [casework:admin]
+    actsAs: administrator
+  requester:
+    principalClaim: sub
+    requiredScopes: [casework:request]
+    actsAs: requester
+queues:
+  permits:
+    label: Permit requests
+contextProviders:
+  request-permit-context:
+    capabilities: [human-display, service-status]
+    deploymentRef: request-permit-context
+    description: context-providers/request-permit-context.json
+    serviceProfiles:
+      service-status: casework-review-status
+    sourceNamespace: permits
+reviewPolicies:
+  permit-review:
+    label: Permit review
+    version: "1"
+    purpose: approval
+    context:
+      mode: current-source
+      provider: request-permit-context
+      # Printed by `caseworkctl provider add`.
+      contract:
+        id: urn:registry:breg:review-context:permits:request-permit:permit-context
+        revision: sha256:43117a033d7982b3bc73f9e2b9168dbb1061424bfe79392e3eef0a96649ec9bc
+        schemaDigest: sha256:0a0f8838137546fc455aec001c842f6e9fcb7bd47726c9c3e9832256b4b30717
+    stages:
+      - id: review
+        label: Officer review
+        queue: permits
+        decidingProfiles: [staff]
+        excludeInitiator: true
+        requiredApprovals: 1
+    clocks: [review-deadline]
+    retention:
+      terminalRetentionDays: 30
+      accountabilityRetentionDays: 365
+    displaySchema:
+      $ref: schemas/request-permit.schema.json
+    outcomes:
+      approved:
+        label: Approve
+        settlement: approved
+        reasonRequired: false
+        publicReason: optional
+      rejected:
+        label: Refuse
+        settlement: rejected
+        reasonRequired: true
+        publicReason: required
+calendars:
+  office:
+    timezone: UTC
+    workingWeekdays: [monday, tuesday, wednesday, thursday, friday, saturday, sunday]
+    holidaySet: office-holidays
+clocks:
+  # For the demonstration only: a one-day deadline with a one-day reminder, so
+  # the reminder is due as soon as the task opens. Use longer times for real work.
+  review-deadline:
+    type: stage
+    anchor:
+      type: stage-entered
+    calendar: office
+    after:
+      workingDays: 1
+    dueTime: "00:00"
+    reminders:
+      due-soon:
+        before:
+          workingDays: 1
+hooks:
+  task-opened:
+    phase: after
+    trigger: task.opened
+    projection: [taskId, queue, dueAt]
+    handler:
+      type: url
+      destinationId: officer-notices
+  task-reminder:
+    phase: after
+    trigger: task.reminder
+    projection: [taskId, queue, dueAt]
+    handler:
+      type: url
+      destinationId: officer-notices
+trustedProducers:
+  permit-register:
+    profile: requester
+    issuer: https://identity.permits.example.test
+    subject: permit-register
+    trustedInitiatorIssuer: https://identity.permits.example.test
+    trustedInitiatorPrincipalClaim: sub
+    sourceNamespaces: [permits]
+    reviewPolicies: [permit-review]
+    retention:
+      receiptRetentionDays: 30

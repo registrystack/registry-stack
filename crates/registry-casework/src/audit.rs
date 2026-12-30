@@ -73,6 +73,18 @@ impl CaseworkAudit {
         self.writer.ready().await
     }
 
+    /// Append one entry the shared hook delivery worker built. It carries
+    /// identifiers of the event only, so nothing in it is pseudonymized.
+    pub(crate) async fn append(
+        &self,
+        entry: registry_platform_audit::AuditEntry,
+    ) -> Result<(), StoreError> {
+        self.writer
+            .append(entry)
+            .await
+            .map_err(|_| StoreError::AuditUnavailable)
+    }
+
     /// Append the `request` entry of one audited operation. The caller opens
     /// no transaction and reads no protected row unless this is accepted.
     pub(crate) async fn begin(&self, request: Value) -> Result<AuditOperation, StoreError> {

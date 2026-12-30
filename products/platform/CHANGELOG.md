@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- `rstack dev` can send Casework task events to a webhook function of the same
+  service with `bindings.caseworkHooks`. The new `task-notices` example turns
+  them into emails through Registry Notifications.
+- Fixed: a preview that serves a review page and has only webhook or machine
+  functions now starts. Before, it was refused because it looked for a page
+  function.
+
 - BREAKING: `rstack dev check` and `rstack dev start` refuse mistakes that
   before only stopped a run once its services were up:
 
