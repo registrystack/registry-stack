@@ -43,6 +43,10 @@ pub enum Frame {
         site: String,
         key: String,
     },
+    /// A read that is repeated while the step at this site waits.
+    Recheck {
+        site: String,
+    },
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -99,6 +103,7 @@ impl Occurrence {
         for frame in &self.scope {
             match frame {
                 Frame::Branch { edge, .. } => path.push(segment(edge)),
+                Frame::Recheck { site } => path.push(segment(site)),
                 Frame::Item { site, key } => {
                     path.push(format!("{}[{}]", segment(site), segment(key)));
                     decorated = Some(site);
@@ -177,6 +182,26 @@ enum Waiting {
     },
     Due(i64),
     Owner(String),
+    /// An answer of the repeated read ends the wait for this owner. The event
+    /// is taken once the owner's work is closed, unless a result came first.
+    Leaving {
+        owner: String,
+        event: String,
+    },
+}
+
+/// An answer has the reviewed shape and is about what this call named.
+fn answers(op: &crate::Operation, output: &Value, call: &Call) -> Checked<()> {
+    validate(&op.outputs, output, &call.step)?;
+    for (returned, sent) in &op.correlates {
+        if output
+            .get(returned)
+            .is_some_and(|v| Some(v) != call.values.get(sent))
+        {
+            return Err(invalid(&call.step));
+        }
+    }
+    Ok(())
 }
 
 impl Scope {
@@ -210,6 +235,14 @@ impl Scope {
             scope: self.path.clone(),
             step: self.at.clone(),
         }
+    }
+    /// The repeated read while the step here waits.
+    fn rechecks(&self, run: &str, recheck: &crate::Recheck) -> Occurrence {
+        let mut occurrence = self.occurrence(run);
+        occurrence.scope.push(Frame::Recheck {
+            site: std::mem::replace(&mut occurrence.step, recheck.step().to_owned()),
+        });
+        occurrence
     }
     fn causes(&self, step: &Step) -> BTreeSet<String> {
         let mut producers = self.control.clone();
@@ -263,6 +296,10 @@ pub enum Stimulus {
         output: Value,
         receipt: String,
     },
+    /// The owner's work that the run leaves is closed without a result.
+    Closed {
+        key: String,
+    },
 }
 
 #[derive(Clone, Debug)]
@@ -272,6 +309,8 @@ pub struct Change {
     /// the complete group before any send. Never log or checkpoint this list.
     pub claims: Vec<(Occurrence, String, Value)>,
     pub intents: Vec<Intent>,
+    /// Repeated reads that no step needs any more. Close them at any time.
+    pub dropped: Vec<String>,
     pub more: bool,
     pub due: Option<i64>,
     pub trace: Vec<String>,
@@ -350,6 +389,7 @@ impl Plan {
                 output,
                 receipt,
             } => state.observe(self, &key, output, receipt, &mut trace)?,
+            Stimulus::Closed { key } => state.closed(&key, &mut trace)?,
         }
         for _ in 0..QUANTUM {
             let Some(i) = state.ready() else { break };
@@ -381,11 +421,21 @@ impl Plan {
                 .chain([state.deadline])
                 .min()
         };
+        let dropped = state
+            .pending
+            .iter()
+            .filter(|(_, intent)| {
+                matches!(intent.occurrence.scope.last(), Some(Frame::Recheck { .. }))
+                    && !state.live(&intent.occurrence)
+            })
+            .map(|(key, _)| key.clone())
+            .collect();
         state.strip_script_values();
         Ok(Change {
             state,
             claims,
             intents,
+            dropped,
             more,
             due,
             trace,
@@ -394,6 +444,44 @@ impl Plan {
 }
 
 impl Execution {
+    /// The event that the run takes once the work of this owner is closed.
+    pub fn leaving(&self, key: &str) -> Option<&str> {
+        self.scopes.iter().find_map(|scope| match &scope.waiting {
+            Some(Waiting::Leaving { owner, event }) if owner == key => Some(event.as_str()),
+            _ => None,
+        })
+    }
+
+    /// The repeated read of this occurrence, if it is one.
+    pub fn recheck<'a>(&self, plan: &'a Plan, key: &str) -> Option<&'a crate::Recheck> {
+        let intent = self.pending.get(key)?;
+        let Some(Frame::Recheck { site }) = intent.occurrence.scope.last() else {
+            return None;
+        };
+        plan.processes.get(&intent.process)?.rechecks.get(site)
+    }
+
+    /// The event for this answer of a repeated read. An answer outside the
+    /// reviewed shape, or about something else than the call named, is refused.
+    pub fn answered<'a>(
+        &self,
+        plan: &'a Plan,
+        key: &str,
+        output: &Value,
+    ) -> Checked<Option<&'a str>> {
+        let fail = || invalid("observation");
+        let recheck = self.recheck(plan, key).ok_or_else(fail)?;
+        let intent = self.pending.get(key).ok_or_else(fail)?;
+        let op = plan
+            .processes
+            .get(&intent.process)
+            .and_then(|p| p.steps.get(recheck.step()))
+            .and_then(|read| plan.operation(read))
+            .ok_or_else(fail)?;
+        answers(op, output, &intent.call)?;
+        Ok(recheck.event(output))
+    }
+
     /// Only admission values for the active occurrence's own invocation.
     /// A caller's fields cannot stand in for the callable's mapped input.
     pub fn scope_input(&self, process: &Process, occurrence: &Occurrence) -> Checked<Value> {
@@ -441,6 +529,7 @@ impl Execution {
                 Some(
                     Waiting::Child
                     | Waiting::Owner(_)
+                    | Waiting::Leaving { .. }
                     | Waiting::Branches(_)
                     | Waiting::Pass { due: None, .. },
                 ) => false,
@@ -521,14 +610,13 @@ impl Execution {
             }
             return Ok(());
         }
+        if let Some(recheck) = self.recheck(plan, key) {
+            return self.rechecked(plan, recheck, key, output, receipt, trace);
+        }
         let Some(intent) = self.pending.remove(key) else {
             return Err(invalid("observation"));
         };
-        let i = self
-            .scopes
-            .iter()
-            .position(|s| matches!(&s.waiting,Some(Waiting::Owner(k)) if k==key))
-            .ok_or_else(|| invalid("observation"))?;
+        let i = self.waits_for(key)?;
         let mut scope = self.scopes.remove(i);
         let p = &plan.processes[&scope.process];
         let step = &p.steps[&scope.at];
@@ -540,15 +628,7 @@ impl Execution {
             }
             None
         } else {
-            validate(&op.outputs, &output, &step.id)?;
-            for (returned, sent) in &op.correlates {
-                if output
-                    .get(returned)
-                    .is_some_and(|v| Some(v) != intent.call.values.get(sent))
-                {
-                    return Err(invalid(&step.id));
-                }
-            }
+            answers(op, &output, &intent.call)?;
             let mut causes = intent.producers;
             causes.insert(key.into());
             scope.assign(&output, &causes);
@@ -599,6 +679,103 @@ impl Execution {
             }
         }
         self.scopes.insert(i, scope);
+        Ok(())
+    }
+
+    fn waits_for(&self, key: &str) -> Checked<usize> {
+        self.scopes
+            .iter()
+            .position(|s| {
+                matches!(&s.waiting,
+                    Some(Waiting::Owner(k) | Waiting::Leaving { owner: k, .. }) if k == key)
+            })
+            .ok_or_else(|| invalid("observation"))
+    }
+
+    /// The step still waits for its owner, so its repeated read has a use.
+    fn live(&self, recheck: &Occurrence) -> bool {
+        let Some((Frame::Recheck { site }, path)) = recheck.scope.split_last() else {
+            return false;
+        };
+        self.scopes.iter().any(|s| {
+            matches!(s.waiting, Some(Waiting::Owner(_))) && s.at == *site && s.path == path
+        })
+    }
+
+    /// One answer of a repeated read. Without an event for it, the step waits
+    /// on and the read is repeated.
+    fn rechecked(
+        &mut self,
+        plan: &Plan,
+        recheck: &crate::Recheck,
+        key: &str,
+        output: Value,
+        receipt: String,
+        trace: &mut Vec<String>,
+    ) -> Checked<()> {
+        let fail = || invalid(recheck.step());
+        let intent = self.pending.get(key).cloned().ok_or_else(fail)?;
+        let p = plan.processes.get(&intent.process).ok_or_else(fail)?;
+        let event = self.answered(plan, key, &output)?;
+        let path = intent.occurrence.example_path();
+        if self.live(&intent.occurrence) {
+            let i = self
+                .scopes
+                .iter()
+                .position(|s| s.rechecks(&self.run, recheck) == intent.occurrence)
+                .ok_or_else(fail)?;
+            let waiting = self.scopes[i].occurrence(&self.run).example_path();
+            let Some(event) = event else {
+                trace.push(format!(
+                    "The answer at {path} ends no wait. Still waiting at {waiting}."
+                ));
+                return Ok(());
+            };
+            let Some(Waiting::Owner(owner)) = &self.scopes[i].waiting else {
+                return Err(fail());
+            };
+            let owner = owner.clone();
+            trace.push(format!(
+                "The answer at {path} ends the wait at {waiting}. Close it, then continue to {event}."
+            ));
+            self.scopes[i].waiting = Some(Waiting::Leaving {
+                owner,
+                event: event.to_owned(),
+            });
+        } else {
+            trace.push(format!(
+                "The answer at {path} came after the wait. The result of the step counts."
+            ));
+        }
+        self.pending.remove(key);
+        self.completed.insert(
+            key.to_owned(),
+            Completion {
+                occurrence: intent.occurrence,
+                source: p.definition.file.clone(),
+                edge: None,
+                output,
+                receipt: Some(receipt),
+                at: self.logical_time,
+                script: None,
+            },
+        );
+        Ok(())
+    }
+
+    /// The left step has no result, so it is never complete. Its reservation
+    /// stays among the pending ones as the record of what was closed.
+    fn closed(&mut self, key: &str, trace: &mut Vec<String>) -> Checked<()> {
+        let i = self.waits_for(key)?;
+        let Some(Waiting::Leaving { event, .. }) = self.scopes[i].waiting.take() else {
+            return Err(invalid("observation"));
+        };
+        trace.push(format!(
+            "The work at {} is closed without a result. Continue to {event}.",
+            self.scopes[i].occurrence(&self.run).example_path()
+        ));
+        self.scopes[i].at = event;
+        self.holds.remove(key);
         Ok(())
     }
 
@@ -740,16 +917,16 @@ impl Execution {
         Ok(())
     }
 
-    fn send(
-        &mut self,
+    /// The call of this step with what the scope holds now.
+    fn intent(
+        &self,
         plan: &Plan,
         p: &Process,
-        scope: &mut Scope,
+        scope: &Scope,
         step: &Step,
+        occurrence: Occurrence,
     ) -> Checked<Intent> {
         let error = || invalid(&step.id);
-        let occurrence = scope.occurrence(&self.run);
-        let key = occurrence.key()?;
         let op = plan.operation(step).ok_or_else(error)?;
         let values = plan.operation_values(p, step, &scope.values, &op.inputs)?;
         let initiator = step
@@ -842,7 +1019,37 @@ impl Execution {
                 }
             }
         }
-        let path = occurrence.example_path();
+        Ok(Intent {
+            occurrence,
+            process: p.id.clone(),
+            call,
+            producers,
+            roles,
+        })
+    }
+
+    fn reserve(&mut self, intent: &Intent) -> Checked<String> {
+        let key = intent.occurrence.key()?;
+        if self.pending.insert(key.clone(), intent.clone()).is_some()
+            || self.completed.contains_key(&key)
+        {
+            return Err(invalid(&intent.occurrence.step));
+        }
+        Ok(key)
+    }
+
+    fn send(
+        &mut self,
+        plan: &Plan,
+        p: &Process,
+        scope: &mut Scope,
+        step: &Step,
+    ) -> Checked<Vec<Intent>> {
+        let error = || invalid(&step.id);
+        let intent = self.intent(plan, p, scope, step, scope.occurrence(&self.run))?;
+        let op = plan.operation(step).ok_or_else(error)?;
+        let call = &intent.call;
+        let path = intent.occurrence.example_path();
         self.progress.disclosures.insert(path.clone(),json!({
             "operation":step.reference,"recipient":op.recipient,"purpose":op.purpose,
             "settings":step.settings,"fields":call.values.as_object().unwrap().keys().collect::<Vec<_>>(),
@@ -852,20 +1059,16 @@ impl Execution {
             step: path,
             ..call.clone()
         });
-        let intent = Intent {
-            occurrence,
-            process: p.id.clone(),
-            call,
-            producers,
-            roles,
-        };
-        if self.pending.insert(key.clone(), intent.clone()).is_some()
-            || self.completed.contains_key(&key)
-        {
-            return Err(error());
+        scope.waiting = Some(Waiting::Owner(self.reserve(&intent)?));
+        let mut intents = vec![intent];
+        if let Some(recheck) = p.rechecks.get(&step.id) {
+            // The read keeps its own reservation. It is no attempt of this step.
+            let read = p.steps.get(recheck.step()).ok_or_else(error)?;
+            let again = self.intent(plan, p, scope, read, scope.rechecks(&self.run, recheck))?;
+            self.reserve(&again)?;
+            intents.push(again);
         }
-        scope.waiting = Some(Waiting::Owner(key));
-        Ok(intent)
+        Ok(intents)
     }
 
     fn step(
@@ -925,6 +1128,7 @@ impl Execution {
             | Kind::Event
             | Kind::Callable
             | Kind::Timer
+            | Kind::Recheck
             | Kind::Merge
             | Kind::Join => {}
             Kind::Fork => {
@@ -973,9 +1177,14 @@ impl Execution {
                 trace.push(format!("The wait at {path} is complete."));
             }
             Kind::Service | Kind::User => {
-                let intent = self.send(plan, p, scope, step)?;
+                intents.extend(self.send(plan, p, scope, step)?);
                 trace.push(format!("Waiting at {path} for {}.", step.reference));
-                intents.push(intent);
+                if let Some(recheck) = p.rechecks.get(&step.id) {
+                    trace.push(format!(
+                        "While {path} waits, {} is read again.",
+                        recheck.field()
+                    ));
+                }
                 return Ok(true);
             }
             Kind::Split => {
@@ -983,10 +1192,10 @@ impl Execution {
                     .outgoing
                     .iter()
                     .find(|edge| {
-                        p.routes[*edge].condition.as_ref().is_some_and(|c| {
-                            scope.values.get(&c.field).and_then(Value::as_str)
-                                == Some(c.code.as_str())
-                        })
+                        p.routes[*edge]
+                            .condition
+                            .as_ref()
+                            .is_some_and(|c| c.holds(|field| scope.values.get(field)))
                     })
                     .or(step.default.as_ref())
                     .cloned();
@@ -1092,7 +1301,19 @@ impl FlowExample {
             trace.extend(change.trace);
             state = change.state;
             due = change.due;
+            let dropped = change.dropped;
             stimulus = Stimulus::Wake;
+            // An example closes the work at once. It has no owner to ask.
+            if !state.stopping {
+                let left = state
+                    .pending
+                    .keys()
+                    .find(|key| state.leaving(key).is_some());
+                if let Some(key) = left {
+                    stimulus = Stimulus::Closed { key: key.clone() };
+                    continue;
+                }
+            }
             if change.more {
                 continue;
             }
@@ -1188,10 +1409,11 @@ impl FlowExample {
                 through = Some(target);
             } else {
                 let step = event.step.as_deref().ok_or_else(|| mismatch(i))?;
-                let mut candidates = state
-                    .pending
-                    .iter()
-                    .filter(|(_, job)| job.occurrence.example_path() == step);
+                let mut candidates = state.pending.iter().filter(|(key, job)| {
+                    job.occurrence.example_path() == step
+                        && !dropped.contains(key)
+                        && (state.waits_for(key).is_ok() || state.recheck(plan, key).is_some())
+                });
                 let Some((key, intent)) = candidates.next() else {
                     return Err(mismatch(i));
                 };

@@ -216,6 +216,9 @@ fn render(command: &str, body: &Value, diagnostics: &[Diagnostic]) -> io::Result
     if command == "inspect" {
         display::inspect(&mut out, body)?;
     }
+    if command == "check" {
+        display::open_codes(&mut out, &body["plan"])?;
+    }
     if let Some(summary) = body.get("summary") {
         return display::summary(&mut out, summary);
     }

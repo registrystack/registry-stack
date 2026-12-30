@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 use crate::{
     fields::{field_name, local, qualified},
-    problem, Checked, Condition, Index, Kind, Mapping, Process, ProcessFile, Route, Step, Timer,
-    Wait,
+    problem, Checked, Condition, Index, Kind, Mapping, Process, ProcessFile, Recheck, Route, Step,
+    Timer, Wait,
 };
 use registry_platform_yaml::{lookalike_local_id_pairs, DisplayText};
 use roxmltree::{Document, Node, ParsingOptions};
@@ -182,7 +182,7 @@ fn check_shape(
             && a.name() == "type"
             && matches!(
                 n.tag_name().name(),
-                "conditionExpression" | "timeDuration" | "timeDate"
+                "conditionExpression" | "condition" | "timeDuration" | "timeDate"
             )
         {
             continue;
@@ -699,31 +699,92 @@ fn route(n: Node<'_, '_>, language: Option<&str>, profile: Profile) -> Checked<R
         condition: None,
     };
     if children(n).any(|c| c.has_tag_name((BPMN, "conditionExpression"))) {
-        let c = one(n, "conditionExpression")?;
-        shape(c, &["language"], &["#text"])?;
-        if !formal_expression(c)
-            || language != Some(LANGUAGE)
-            || c.attribute("language").is_some_and(|s| s != LANGUAGE)
-        {
-            return Err(problem("route.language",&edge.id,"The gateway condition language is missing or unsupported.","Declare urn:registry:flow:condition:1 on definitions and use a BPMN tFormalExpression.").position(c.document().text_pos_at(c.range().start)));
-        }
-        let (field, code) = content(c)?.split_once('=').ok_or_else(|| reject(c))?;
-        let field = field.trim();
-        let code = code
-            .trim()
-            .strip_prefix('"')
-            .and_then(|s| s.strip_suffix('"'))
-            .filter(|s| local(s))
-            .ok_or_else(|| reject(c))?;
-        if !field_path(field) {
-            return Err(reject(c));
-        }
-        edge.condition = Some(Condition {
-            field: field.into(),
-            code: code.into(),
-        });
+        edge.condition = Some(condition(
+            one(n, "conditionExpression")?,
+            &edge.id,
+            language,
+        )?);
     }
     Ok(edge)
+}
+
+/// The one form of condition, on a flow after a gateway and on an event.
+fn condition(c: Node<'_, '_>, id: &str, language: Option<&str>) -> Checked<Condition> {
+    shape(c, &["language"], &["#text"])?;
+    if !formal_expression(c)
+        || language != Some(LANGUAGE)
+        || c.attribute("language").is_some_and(|s| s != LANGUAGE)
+    {
+        return Err(problem("route.language",id,"The gateway condition language is missing or unsupported.","Declare urn:registry:flow:condition:1 on definitions and use a BPMN tFormalExpression.").position(c.document().text_pos_at(c.range().start)));
+    }
+    let (field, code) = content(c)?.split_once('=').ok_or_else(|| reject(c))?;
+    let field = field.trim();
+    let code = code
+        .trim()
+        .strip_prefix('"')
+        .and_then(|s| s.strip_suffix('"'))
+        .filter(|s| local(s))
+        .ok_or_else(|| reject(c))?;
+    if !field_path(field) {
+        return Err(reject(c));
+    }
+    Ok(Condition {
+        field: field.into(),
+        code: code.into(),
+    })
+}
+
+/// Add the event of one answer to what is read again while its step waits.
+fn recheck(n: Node<'_, '_>, language: Option<&str>, p: &mut Process) -> Checked<()> {
+    let event = id(n)?;
+    let at = |c: Node<'_, '_>| c.document().text_pos_at(c.range().start);
+    let mut seconds = Recheck::SECONDS;
+    if children(n).any(|c| c.has_tag_name((BPMN, "extensionElements"))) {
+        let ext = one(n, "extensionElements")?;
+        shape(ext, &[], &["recheck"])?;
+        let every = one(ext, "recheck")?;
+        shape(every, &["every"], &[])?;
+        seconds = elapsed_seconds(attr(every, "every")?).ok_or_else(|| {
+            problem(
+                "recheck.interval",
+                &event,
+                "The time between two reads needs a positive elapsed duration.",
+                "Use whole seconds, minutes, hours or 24-hour days between one second and 365 days, for example PT5M.",
+            )
+            .position(at(every))
+        })?;
+    }
+    let definition = one(n, "conditionalEventDefinition")?;
+    shape(definition, &["id"], &["condition"])?;
+    let expression = one(definition, "condition")?;
+    let condition = condition(expression, &event, language)?;
+    let waiting = attr(n, "attachedToRef")?;
+    let recheck = p.rechecks.entry(waiting.into()).or_insert_with(|| Recheck {
+        seconds,
+        exits: Index::new(),
+        open: Vec::new(),
+    });
+    let field = recheck.field();
+    if !field.is_empty() && (field != condition.field || recheck.seconds != seconds) {
+        return Err(problem(
+            "recheck.shared",
+            &event,
+            &format!("The events on {waiting} must compare the same field of one read and use the same time between two reads."),
+            &format!("Use {} and every=\"PT{}S\" in each condition event on {waiting}.", field, recheck.seconds),
+        )
+        .position(at(n)));
+    }
+    if recheck.exits.values().any(|c| c.code == condition.code) {
+        return Err(problem(
+            "recheck.code",
+            &event,
+            &format!("Two events on {waiting} have the same condition."),
+            "Give each event its own code.",
+        )
+        .position(at(expression)));
+    }
+    recheck.exits.insert(event, condition);
+    Ok(())
 }
 
 pub(crate) fn process(text: &str, decl: &ProcessFile) -> Checked<Process> {
@@ -794,6 +855,7 @@ fn read_process(text: &str, decl: &ProcessFile, profile: Profile) -> Checked<Pro
         input: Index::new(),
         steps: Index::new(),
         timers: Index::new(),
+        rechecks: Index::new(),
         routes: Index::new(),
     };
     let mut message = None;
@@ -863,6 +925,26 @@ fn read_process(text: &str, decl: &ProcessFile, profile: Profile) -> Checked<Pro
                     &["timerEventDefinition", "incoming", "outgoing"],
                 )?;
                 Kind::Wait
+            }
+            "boundaryEvent"
+                if profile != Profile::Legacy
+                    && children(n)
+                        .any(|c| c.has_tag_name((BPMN, "conditionalEventDefinition"))) =>
+            {
+                profile.shape(
+                    n,
+                    &["id", "name", "attachedToRef", "cancelActivity"],
+                    &[
+                        "extensionElements",
+                        "conditionalEventDefinition",
+                        "outgoing",
+                    ],
+                )?;
+                if n.attribute("cancelActivity").is_some_and(|v| v != "true") {
+                    return Err(reject(n));
+                }
+                recheck(n, lang, &mut p)?;
+                Kind::Recheck
             }
             "boundaryEvent" => {
                 profile.shape(
@@ -976,7 +1058,13 @@ fn read_process(text: &str, decl: &ProcessFile, profile: Profile) -> Checked<Pro
         }
         if !matches!(
             kind,
-            Kind::Merge | Kind::Split | Kind::Timer | Kind::Callable | Kind::Wait | Kind::Call
+            Kind::Merge
+                | Kind::Split
+                | Kind::Timer
+                | Kind::Recheck
+                | Kind::Callable
+                | Kind::Wait
+                | Kind::Call
         ) && (!matches!(kind, Kind::End)
             || children(n).any(|c| c.tag_name().name() == "extensionElements"))
         {

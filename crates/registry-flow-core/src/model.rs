@@ -504,6 +504,10 @@ pub struct Process {
     pub steps: Index<Step>,
     pub routes: Index<Route>,
     pub timers: Index<Timer>,
+    /// What is read again while a step waits, by the waiting step.
+    #[serde(default, skip_serializing_if = "Index::is_empty")]
+    #[cfg_attr(feature = "schema", schemars(skip))]
+    pub rechecks: Index<Recheck>,
     pub input: Fields,
 }
 #[derive(Debug, Clone, Serialize)]
@@ -618,7 +622,38 @@ impl Step {
     }
 }
 
+impl Operation {
+    /// A read that changes nothing at its owner and answers at once.
+    pub fn plain_read(&self) -> bool {
+        self.recovery.method == Method::Read
+            && matches!(
+                self.activity,
+                Activity::ReadRecord
+                    | Activity::CheckEvidence
+                    | Activity::CallExternal
+                    | Activity::HttpRequest
+            )
+    }
+}
+
 impl Process {
+    /// The events on the edge of this step. Each has a path of its own.
+    pub fn events<'a>(&'a self, step: &str) -> impl Iterator<Item = &'a String> + 'a {
+        self.timers.get(step).map(|t| &t.id).into_iter().chain(
+            self.rechecks
+                .get(step)
+                .into_iter()
+                .flat_map(|r| r.exits.keys()),
+        )
+    }
+
+    /// The step with this event on its edge.
+    pub fn guarded(&self, event: &str) -> Option<&Step> {
+        self.steps
+            .values()
+            .find(|step| self.events(&step.id).any(|id| id == event))
+    }
+
     /// The argument scope of a callable is always named start. Its
     /// BPMN none start need not have that XML ID.
     pub(crate) fn source_step(&self, id: &str) -> Option<&Step> {
@@ -685,6 +720,8 @@ pub enum Kind {
     End,
     Timer,
     #[cfg_attr(feature = "schema", schemars(skip))]
+    Recheck,
+    #[cfg_attr(feature = "schema", schemars(skip))]
     Callable,
     #[cfg_attr(feature = "schema", schemars(skip))]
     Call,
@@ -710,6 +747,44 @@ pub struct Timer {
     #[cfg_attr(feature = "schema", schemars(with = "BoundedU32<1,31536000>"))]
     pub seconds: u64,
 }
+/// A read that is repeated while another step waits. Only a listed answer
+/// ends the wait. No answer, a refusal and any other answer leave it open.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct Recheck {
+    /// The shortest time between two reads.
+    #[cfg_attr(feature = "schema", schemars(with = "BoundedU32<1,31536000>"))]
+    pub seconds: u64,
+    /// The events and their conditions, all on one field of one read.
+    pub exits: Index<Condition>,
+    /// Codes without an event. The step stays open on them.
+    pub open: Vec<String>,
+}
+
+impl Recheck {
+    /// The usual time between two reads.
+    pub const SECONDS: u64 = 300;
+
+    /// The code to compare, as `step.field` of the read to repeat.
+    pub fn field(&self) -> &str {
+        self.exits.values().next().map_or("", |c| &c.field)
+    }
+
+    /// The read to repeat.
+    pub fn step(&self) -> &str {
+        self.field().split_once('.').map_or("", |(step, _)| step)
+    }
+
+    /// The event for this answer. Without one, the wait goes on.
+    pub fn event(&self, output: &Value) -> Option<&str> {
+        self.exits
+            .iter()
+            .find(|(_, condition)| condition.holds(|field| output.get(field.split_once('.')?.1)))
+            .map(|(event, _)| event.as_str())
+    }
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase")]
@@ -722,11 +797,18 @@ pub struct Route {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub condition: Option<Condition>,
 }
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub struct Condition {
     pub field: String,
     pub code: String,
+}
+
+impl Condition {
+    /// The one place that decides a condition, for a gateway and for an event.
+    pub fn holds<'a>(&self, value: impl FnOnce(&str) -> Option<&'a Value>) -> bool {
+        value(&self.field).and_then(Value::as_str) == Some(self.code.as_str())
+    }
 }
 #[derive(Debug, Clone, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]

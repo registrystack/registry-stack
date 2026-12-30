@@ -461,3 +461,28 @@ fn the_starter_identifies_its_example_and_the_next_command() {
         assert!(help.contains(term), "{term} missing in {help}");
     }
 }
+
+#[path = "../../registry-flow-core/tests/support/recheck.rs"]
+mod recheck;
+
+#[test]
+fn check_names_the_values_that_end_no_wait_and_still_succeeds() {
+    let dir = tempfile::tempdir().unwrap();
+    let event = recheck::event("withdrawn", r#"filing.state = "withdrawn""#, None);
+    for (name, data) in recheck::project(&event) {
+        let path = dir.path().join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, data).unwrap();
+    }
+    let (out, err) = flow(dir.path(), &["check", "."], 0);
+    assert!(err.is_empty(), "{err}");
+    assert!(
+        out.contains("case/review stays open when filing.state is current or replaced."),
+        "{out}"
+    );
+    let result = report(dir.path(), &["check", "."], 0);
+    assert_eq!(
+        result["plan"]["processes"]["case"]["rechecks"]["review"]["open"],
+        json!(["current", "replaced"])
+    );
+}

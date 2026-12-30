@@ -1149,6 +1149,15 @@ impl Plan {
                 ));
             }
         }
+        let mut open = Index::new();
+        for (id, recheck) in &p.rechecks {
+            open.insert(id.clone(), self.check_recheck(p, id, recheck)?);
+        }
+        for (id, codes) in open {
+            if let Some(recheck) = p.rechecks.get_mut(&id) {
+                recheck.open = codes;
+            }
+        }
         // Only a direct office question carries a private answer into the
         // next pass. repeat_authority checks exclusivity and owner permission.
         let question = if repeat_ends.is_empty() {
@@ -1182,7 +1191,7 @@ impl Plan {
             let incoming = step.incoming.len();
             let outgoing = step.outgoing.len();
             let valid = match step.kind {
-                Kind::Callable | Kind::Event | Kind::Request | Kind::Timer => {
+                Kind::Callable | Kind::Event | Kind::Request | Kind::Timer | Kind::Recheck => {
                     incoming == 0 && outgoing == 1
                 }
                 Kind::Fork | Kind::Split => incoming == 1 && outgoing >= 2,
@@ -1215,9 +1224,14 @@ impl Plan {
                     evidence = checked.evidence;
                     roles = checked.roles;
                     let fields = checked.fields;
-                    if let Some(timer) = p.timers.get(&id) {
-                        regions.insert(timer.id.clone(), path.clone());
-                        queue.push_back((timer.id.clone(), state.clone()));
+                    if let Some(recheck) = p.rechecks.get(&id) {
+                        if !state.contains_key(recheck.field()) {
+                            return Err(recheck_read(&id, recheck));
+                        }
+                    }
+                    for event in p.events(&id) {
+                        regions.insert(event.clone(), path.clone());
+                        queue.push_back((event.clone(), state.clone()));
                     }
                     if fields["status"].codes.len() > 1 {
                         let next = &p.steps[&p.routes[&step.outgoing[0]].target];
@@ -1259,7 +1273,12 @@ impl Plan {
                     }
                     self.check_end(p, step, &state)?
                 }
-                Kind::Fork | Kind::Join | Kind::Split | Kind::Merge | Kind::Timer => Fields::new(),
+                Kind::Fork
+                | Kind::Join
+                | Kind::Split
+                | Kind::Merge
+                | Kind::Timer
+                | Kind::Recheck => Fields::new(),
             };
             if self.capability_version.is_some() {
                 costs
@@ -1403,6 +1422,77 @@ impl Plan {
         scopes.finish(query, self, p);
         Ok(())
     }
+
+    /// Returns the codes that no event names. They are no error.
+    fn check_recheck(
+        &self,
+        p: &Process,
+        id: &str,
+        recheck: &crate::Recheck,
+    ) -> Checked<Vec<String>> {
+        let step = p.steps.get(id).ok_or_else(|| graph(id))?;
+        if step.kind != Kind::User && self.operation(step).is_none_or(|op| op.wait.is_none()) {
+            return Err(problem(
+                "recheck.step",
+                id,
+                "This step cannot be left by a condition.",
+                "Attach the condition event to a step that asks an office or a person, or waits for a reviewed change.",
+            ));
+        }
+        let read = p
+            .steps
+            .get(recheck.step())
+            .and_then(|read| self.operation(read))
+            .filter(|op| op.plain_read())
+            .ok_or_else(|| recheck_read(id, recheck))?;
+        let (name, field) = recheck
+            .field()
+            .split_once('.')
+            .and_then(|(_, name)| Some((name, read.outputs.get(name)?)))
+            .filter(|(_, field)| field.kind == Type::Code)
+            .ok_or_else(|| recheck_read(id, recheck))?;
+        for (event, crate::Condition { code, .. }) in &recheck.exits {
+            if !field.codes.iter().any(|c| c.as_str() == code) {
+                return Err(problem(
+                    "recheck.code",
+                    event,
+                    &format!("{} never answers {code}.", recheck.field()),
+                    &format!(
+                        "Use one of its codes: {}.",
+                        field
+                            .codes
+                            .iter()
+                            .map(|c| c.as_str())
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    ),
+                ));
+            }
+            if name == "status" && read.http.as_ref().is_some_and(|http| !http.states(code)) {
+                return Err(problem(
+                    "recheck.unclear",
+                    event,
+                    &format!("{code} is no clear answer of the other system. A 404 can also mean that a right is missing, and no answer says nothing."),
+                    "Use the status of an answer 200 to 299 or 410, or compare a code from the answer itself.",
+                ));
+            }
+        }
+        Ok(field
+            .codes
+            .iter()
+            .map(|code| code.to_string())
+            .filter(|code| recheck.exits.values().all(|c| c.code != *code))
+            .collect())
+    }
+}
+
+fn recheck_read(id: &str, recheck: &crate::Recheck) -> Diagnostic {
+    problem(
+        "recheck.read",
+        id,
+        &format!("{} is not a code that an earlier read of this process returned on every path to {id}.", recheck.field()),
+        "Compare a code of a step before this one that reads a record or asks another system without changing anything. The flow repeats that read while this step waits.",
+    )
 }
 
 pub(crate) fn available<'f>(state: &'f Fields, key: &str) -> Option<&'f Field> {

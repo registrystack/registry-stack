@@ -348,6 +348,15 @@ fn guard(o: &Origin) -> String {
     text
 }
 
+fn exits(recheck: &crate::Recheck) -> String {
+    list(
+        recheck
+            .exits
+            .iter()
+            .map(|(event, c)| format!("{event} if {} is {}", c.field, c.code)),
+    )
+}
+
 fn deadline_terms(seconds: Option<u64>, op: &Operation) -> String {
     let check = if op.wait.is_some() {
         "kept by the flow"
@@ -434,6 +443,20 @@ fn delivery(plan: &Plan, p: &Process, s: &Step, out: &mut Vec<String>) {
         } else {
             format!("The deadline is {}. Take {} only if the owner confirms expiry. Elapsed time alone does not settle the task.",deadline_terms(Some(timer.seconds),op),timer.id)
         });
+    }
+    if let Some(recheck) = p.rechecks.get(&s.id) {
+        out.push(format!(
+            "While {at} waits, the flow repeats {}.{} at most every {} and sends the same fields again. It goes on at {}. No answer, a refusal or any other answer leaves {at} open. {} If a decision came first, the decision counts.",
+            p.id,
+            recheck.step(),
+            duration(recheck.seconds),
+            exits(recheck),
+            if op.wait.is_some() {
+                "The change stays open in the register.".to_owned()
+            } else {
+                format!("The flow ends the open work at {} before it goes on.", op.recipient)
+            }
+        ));
     }
     let publishable = op
         .outputs
@@ -709,15 +732,14 @@ fn describe(plan: &Plan, p: &Process, section: &mut ProcessSummary) {
             | Kind::Callable
             | Kind::Split
             | Kind::Merge
-            | Kind::Timer => {}
+            | Kind::Timer
+            | Kind::Recheck => {}
         }
         for edge in &s.outgoing {
             out.push(route(p, s, edge));
             todo.push_back(&p.routes[edge].target);
         }
-        if let Some(t) = p.timers.get(id) {
-            todo.push_back(&t.id);
-        }
+        todo.extend(p.events(id));
     }
     // Put escaped, explicitly attributed labels after all checked facts.
     for (id, label) in p
@@ -949,6 +971,22 @@ impl Changes {
         self.safeguards(&context, a, b, left, right);
         let deadline = |p: &Process, s: &Step| p.timers.get(&s.id).map(|t| t.seconds);
         self.timing(&context, deadline(p, a), deadline(q, b), left, right);
+        let (before, now) = (p.rechecks.get(&a.id), q.rechecks.get(&b.id));
+        if before != now {
+            let terms = |r: Option<&crate::Recheck>| {
+                r.map_or("nothing ends the wait early".to_owned(), |r| {
+                    format!("{}, read every {}", exits(r), duration(r.seconds))
+                })
+            };
+            self.note(
+                true,
+                format!(
+                    "{context} changes what ends the wait. Previously {}. Now {}.",
+                    terms(before),
+                    terms(now)
+                ),
+            );
+        }
         self.results(&context, left, right);
     }
 

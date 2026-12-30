@@ -166,8 +166,10 @@ impl Coverage {
                         ));
                     }
                 }
-                // A timed task has two alternatives even without a gateway.
-                if p.timers.contains_key(&step.id) || step.kind == Kind::Timer {
+                // A task with an event has two alternatives even without a gateway.
+                if p.events(&step.id).next().is_some()
+                    || matches!(step.kind, Kind::Timer | Kind::Recheck)
+                {
                     inventory
                         .untested
                         .insert(alternative(p, step, Some(&step.outgoing[0]), None));
@@ -189,14 +191,14 @@ impl Progress {
         observed: &Index<serde_json::Value>,
     ) {
         let code = match step.kind {
-            Kind::End | Kind::Timer => None,
+            Kind::End | Kind::Timer | Kind::Recheck => None,
             Kind::Split => step
                 .outgoing
                 .iter()
                 .find_map(|route| p.routes[route].condition.as_ref())
                 .and_then(|c| observed.get(&c.field))
                 .and_then(serde_json::Value::as_str),
-            _ if edge.is_some() && p.timers.contains_key(&step.id) => None,
+            _ if edge.is_some() && p.events(&step.id).next().is_some() => None,
             _ => return,
         };
         self.exercised.insert(alternative(p, step, edge, code));
@@ -259,6 +261,12 @@ pub fn empty_diagnostic(project: &Project) -> Option<Diagnostic> {
                     if op.wait.is_none() {
                         action.push_str(" Elapsed time alone does not confirm expiry.");
                     }
+                }
+                if let Some(recheck) = process.rechecks.get(&step.id) {
+                    action.push_str(&format!(
+                        " For the condition exit, supply an answer of the repeated read at {path}/{}.",
+                        recheck.step()
+                    ));
                 }
             }
         }

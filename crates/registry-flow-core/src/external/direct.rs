@@ -189,6 +189,24 @@ impl Http {
             Self::Direct(mapping) => mapping.after_budget.as_ref(),
         }
     }
+
+    /// Whether this status is a clear statement of the other system. A 404
+    /// also hides what the caller may not see, and nobody made the statement
+    /// that is recorded after the last attempt.
+    pub fn states(&self, status: &str) -> bool {
+        let clear = |code: &str| code.starts_with('2') || matches!(code, "default" | "410");
+        let stated = match self {
+            Self::Fixed(read) => read
+                .responses
+                .iter()
+                .all(|(code, r)| r.status.as_str() != status || clear(code)),
+            Self::Direct(mapping) => mapping
+                .responses
+                .iter()
+                .all(|(code, r)| r.status.as_str() != status || r.when.is_some() || clear(code)),
+        };
+        stated && self.after_budget().is_none_or(|s| s.as_str() != status)
+    }
 }
 impl crate::Operation {
     pub fn direct_http(&self) -> Option<&HttpMapping> {

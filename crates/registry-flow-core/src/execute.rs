@@ -279,9 +279,10 @@ impl Plan {
                             .outgoing
                             .iter()
                             .find(|edge| {
-                                p.routes[*edge].condition.as_ref().is_some_and(|c| {
-                                    observed.get(&c.field).and_then(Value::as_str) == Some(&c.code)
-                                })
+                                p.routes[*edge]
+                                    .condition
+                                    .as_ref()
+                                    .is_some_and(|c| c.holds(|field| observed.get(field)))
                             })
                             .or(step.default.as_ref());
                         if selected.is_none() {
@@ -290,9 +291,12 @@ impl Plan {
                         None
                     }
                     Kind::Merge | Kind::Timer => None,
-                    Kind::Fork | Kind::Join | Kind::Callable | Kind::Call | Kind::Wait => {
-                        return Err(invalid(current))
-                    }
+                    Kind::Fork
+                    | Kind::Join
+                    | Kind::Callable
+                    | Kind::Call
+                    | Kind::Wait
+                    | Kind::Recheck => return Err(invalid(current)),
                     Kind::End => {
                         result.output = json!(project(step, &observed, None)?);
                         result.end = Some(step.id.clone());

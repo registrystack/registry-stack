@@ -53,14 +53,9 @@ fn regions<'a>(p: &'a Process, mut step: &'a Step) -> (Vec<(&'a str, &'a str, bo
             step = &p.steps[&step.reference];
             continue;
         }
-        if step.kind == Kind::Timer {
+        if matches!(step.kind, Kind::Timer | Kind::Recheck) {
             direct = false;
-            let (source, _) = p
-                .timers
-                .iter()
-                .find(|(_, timer)| timer.id == step.id)
-                .unwrap();
-            step = &p.steps[source];
+            step = p.guarded(&step.id).unwrap();
             continue;
         }
         let edge = &p.routes[&step.incoming[0]];
@@ -68,7 +63,7 @@ fn regions<'a>(p: &'a Process, mut step: &'a Step) -> (Vec<(&'a str, &'a str, bo
         if step.kind == Kind::Fork {
             arms.push((step.id.as_str(), edge.id.as_str(), direct));
         }
-        if step.kind == Kind::Split || p.timers.contains_key(&step.id) {
+        if step.kind == Kind::Split || p.events(&step.id).next().is_some() {
             direct = false;
         }
     }
