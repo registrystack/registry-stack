@@ -181,6 +181,14 @@ roles in `service.yaml`. Put local settings, including audiences, test people
 and the path to the journeys file, in `dev.yaml`. Existing projects can keep
 `products` in `dev.yaml` as long as only one file declares it.
 
+`rstack service plan service.yaml` can inspect an already paired Casework
+provider that declares `task-grant-context`. The BReg Action needs distinct
+service profiles for `get-review-status` on its review authority and
+`get-task-grant-context`. The planner checks the retained export and the
+Casework production package inputs, then omits `reviewWiring`. Configure
+the task reader and task authority in Casework's runtime. Automatic
+development wiring supplies only the status reader and refuses this provider.
+
 The Evidence-only starter needs neither PostgreSQL nor Docker.
 If the project needs PostgreSQL, `rstack` requires Docker to run its own server
 unless you supply an administrator URL with `--database-url` or `RSTACK_DEV_DATABASE_URL`.

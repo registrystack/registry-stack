@@ -56,7 +56,11 @@ set -euo pipefail
 case "$3" in
     explain) cat -- "$4/explanation.json" ;;
     check)
-        [[ "$5" == --review-package-provider ]]
+        if [[ -f "$(dirname -- "$0")/require-closure" ]]; then
+            [[ "$5" == --require-package-closure && "$6" == --posture && "$7" == production ]]
+        else
+            [[ "$5" == --review-package-provider ]]
+        fi
         if [[ -f "$(dirname -- "$0")/native-package-check" ]]; then
             if [[ -n "${REGISTRY_CARGO_RUNTIME_LIBRARY_PATH:-}" ]]; then
                 export DYLD_FALLBACK_LIBRARY_PATH="$REGISTRY_CARGO_RUNTIME_LIBRARY_PATH"
@@ -418,6 +422,8 @@ impl ReviewFixture {
             self.write_json("casework/package-check.json", &json!({
                 "apiVersion": value["apiVersion"], "kind": value["kind"], "version": value["version"],
                 "command": "check", "status": "complete", "ok": true,
+                "posture": {"value": "production"},
+                "policyBindings": [value["reviewPolicies"][0]["binding"]],
             }));
         }
     }
