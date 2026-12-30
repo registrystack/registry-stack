@@ -10,7 +10,7 @@ FROM alpine:3.24.4@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0
 # Keep the signed package inventory and distribution identity for scanners.
 RUN apk --root /runtime --initdb --no-scripts --no-cache \
       --keys-dir /etc/apk/keys --repositories-file /etc/apk/repositories add \
-      musl=1.2.6-r3 libgcc=15.2.0-r5 libstdc++=15.2.0-r5 ca-certificates-bundle=20261020-r0 \
+      musl=1.2.6-r5 libgcc=15.2.0-r5 libstdc++=15.2.0-r5 ca-certificates-bundle=20261020-r0 \
     && cp /etc/os-release /runtime/etc/os-release \
     && printf '%s\n' 'registry-host:x:65532:65532:Registry host:/nonexistent:/nonexistent' > /runtime/etc/passwd \
     && printf '%s\n' 'registry-host:x:65532:' > /runtime/etc/group
