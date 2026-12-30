@@ -251,6 +251,7 @@
   alone. It starts no product tool, so it works while a project has a fault or a
   tool is missing. Its JSON report has `"projectsChecked": false` and leaves out
   the review connections. Without the option nothing changes.
+  `rstack service capabilities` names the option under `planOptions`.
 - A diagnostic in a report can have `advisory: true`. It marks a warning that a
   correct project can keep, and `--deny-warnings` does not fail on it. The
   member is left out of every other diagnostic. Only the checking command sets

@@ -161,6 +161,7 @@ fn reports_service_capabilities_without_an_installation_or_project() {
         report,
         json!({
             "accessReportVersion": 1,
+            "planOptions": ["declaration-only"],
             "planVersion": "v1alpha1",
             "serviceApiVersion": "id.registrystack.org/formats/rstack/service/v1alpha1",
             "serviceKind": "RStackService",

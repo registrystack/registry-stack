@@ -237,9 +237,12 @@ enum Command {
     Product(Vec<OsString>),
 }
 
+/// Options of `service plan` that a program reading its report can ask for.
+const PLAN_OPTIONS: [&str; 1] = ["declaration-only"];
+
 #[derive(Subcommand)]
 enum ServiceCommand {
-    /// Show the supported service file, plan and function access report versions.
+    /// Show the supported service file, plan and function access report versions, and the plan options.
     Capabilities,
     /// Report the access declared for each function of a service.
     AccessReport(access_report::Args),
@@ -1279,16 +1282,18 @@ fn execute(cli: Cli, format_supplied: bool, forward_junit: bool) -> Result<(), C
             command: ServiceCommand::Capabilities,
         }) => match format {
             ReportFormat::Human => reportln!(
-                "{} plan {} ({})\nFunction access report {}",
+                "{} plan {} ({})\nPlan options: {}\nFunction access report {}",
                 service_plan::SERVICE_FORMAT.kind,
                 service_plan::SERVICE_PLAN_VERSION,
                 service_plan::SERVICE_API_VERSION,
+                PLAN_OPTIONS.join(", "),
                 service_plan::access_report::REPORT_VERSION,
             ),
             ReportFormat::Json => reportln!(
                 "{}",
                 json!({
                     "planVersion": service_plan::SERVICE_PLAN_VERSION,
+                    "planOptions": PLAN_OPTIONS,
                     "serviceApiVersion": service_plan::SERVICE_API_VERSION,
                     "serviceKind": service_plan::SERVICE_FORMAT.kind,
                     "accessReportVersion": service_plan::access_report::REPORT_VERSION,
