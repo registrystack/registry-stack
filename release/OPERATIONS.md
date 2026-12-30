@@ -2034,7 +2034,8 @@ Publication:
    check. Then it installs the highest stable release below the tag and
    asks its `rstack` for a dry run of the update to this release. `rstack` checks
    signatures from v0.63.0 on. An earlier one compares only checksums.
-   v0.63.0 supports new installations only.
+   v0.63.0 supports new installations only. When the update crosses the v0.63.0
+   boundary, require the [specific refusal](#the-check-of-the-previous-rstack-fails).
 5. Downloads the bound draft again and checks every name, size and digest
    against the final inventory, including both bundles. Checks `SHA256SUMS`
    and candidate expiry before promoting any image. An absent final tag is
@@ -2233,6 +2234,18 @@ mismatched final image tag. Exact partial state is retryable; incompatible
 immutable state requires a new version.
 
 ### The check of the previous rstack fails
+
+**Unexpected update result.** When the latest stable release is older
+than v0.63.0 and the candidate is v0.63.0 or later, the old launcher must
+refuse the dry run with exit 3 and the exact unknown-field diagnostic for
+`oldest_release_to_update_from`. Check that field in the signed component
+manifest and compare the launcher output with `check-previous-rstack.sh`.
+Acceptance, another refusal or a stopped installer blocks publication.
+A publisher exception cannot replace this proof.
+
+The job reports `new-installation` even if an unpublished v0.63.0 draft
+made v0.63.1 the first release across the boundary. On the same side of
+the boundary, expect the previous launcher to accept the update.
 
 The job `check-previous-rstack` runs after signing and before public image
 promotion, npm, PyPI and the release page. It asks the new `rstack` first,

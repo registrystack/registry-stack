@@ -181,7 +181,9 @@ class CheckPreviousRstackTest(unittest.TestCase):
         for name, text in {
             f"rstack-{tag}-install.sh": INSTALLER.replace("@TAG@", tag),
             f"rstack-{tag}-linux-amd64": RSTACK.replace("@TAG@", tag),
-            f"registry-stack-{tag}-release-manifest.json": "{}",
+            f"registry-stack-{tag}-release-manifest.json": json.dumps(
+                {"components": {"oldest_release_to_update_from": "v0.63.0"}} if tag in (TAG, PREVIOUS, "v0.63.1") else {}
+            ),
         }.items():
             (directory / name).write_text(text, encoding="utf-8")
         self.write_list(directory)
@@ -252,6 +254,41 @@ class CheckPreviousRstackTest(unittest.TestCase):
     def assert_not_started(self, tag: str) -> None:
         for name in ("installer", "rstack"):
             self.assertEqual([], [line for line in self.log(name) if line.startswith(tag)])
+
+    def test_only_the_expected_manifest_refusal_allows_a_fresh_installation(self) -> None:
+        self.doctor(PREVIOUS)
+        self.write_release(self.signed, PREVIOUS)
+        self.publish_release("v0.62.0")
+        self.releases([release("v0.62.0")])
+        refusal = (
+            "rstack: cannot parse release manifest: unknown field `oldest_release_to_update_from`, "
+            "expected one of `schema_version`, `release`, `launcher`, `components`"
+        )
+        self.answer(refusal, 3)
+        self.assert_result(0, "new-installation", self.run_script(tag=PREVIOUS))
+        self.doctor("v0.63.1")
+        self.write_release(self.signed, "v0.63.1")
+        self.assert_result(0, "new-installation", self.run_script(tag="v0.63.1"))
+        self.doctor(PREVIOUS)
+        for text, code in (("accepted", 0), (refusal, 1), (refusal.replace("oldest", "other"), 3),
+                           ("cannot confirm who published v0.63.0", 3)):
+            with self.subTest(text=text, code=code):
+                self.answer(text, code)
+                result = self.run_script(tag=PREVIOUS, reason=REASON)
+                self.assert_result(1, "", result)
+                self.assertNotIn("This says nothing about", result.stdout)
+                self.assertIn("oldest_release_to_update_from", result.stdout)
+        self.stop_installer("v0.62.0")
+        self.assert_result(1, "", self.run_script(tag=PREVIOUS, reason=REASON))
+
+    def test_a_patch_on_either_side_requires_acceptance(self) -> None:
+        self.publish_release("v0.62.0")
+        for previous, tag in (("v0.62.0", "v0.62.1"), ("v0.63.0", "v0.63.1")):
+            with self.subTest(previous=previous, tag=tag):
+                self.doctor(tag)
+                self.write_release(self.signed, tag)
+                self.releases([release(previous)])
+                self.assert_result(0, "accepted", self.run_script(tag=tag))
 
     def test_an_accepted_release_passes(self) -> None:
         result = self.run_script()

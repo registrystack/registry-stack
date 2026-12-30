@@ -1329,6 +1329,7 @@ jobs:
             # An output can get lost, so do not read an empty one as consent.
             if [[ "${{ needs.verify.outputs.unit }}" == stack &&
                   "${RSTACK_ANSWER}" != accepted &&
+                  "${RSTACK_ANSWER}" != new-installation &&
                   ("${RSTACK_ANSWER}" != refused || -z "${BREAK_REASON}") ]]; then
               echo "The answer of the previous rstack or the announced reason is missing." >&2
               exit 1
