@@ -3738,14 +3738,8 @@ jobs:
       - name: Test Linux Python client release build helper
         run: python3 -m unittest release/scripts/test_build_linux_python_client.py
 
-      - name: Test Zig glibc compiler wrapper
-        run: python3 -m unittest release/scripts/test_zig_glibc_compiler.py
-
       - name: Test canonical release binary shard merge
         run: python3 -m unittest release/scripts/test_merge_release_binary_shards.py
-
-      - name: Test native release platform build and merge
-        run: python3 -m unittest release/scripts/test_release_native_platform.py
 
       - name: Test macOS FIPS packaging
         run: python3 -m unittest release/scripts/test_macos_fips_packaging.py
@@ -3825,6 +3819,27 @@ jobs:
       - name: Audit import map
         run: uv run --no-project --with PyYAML==6.0.2 python3 release/scripts/registry-release audit release/manifests/import-map-2026-06-24.yaml
 
+  release-tool-native:
+    name: Native release tooling checks
+    needs:
+      - changes
+      - rust-policy
+    if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.release_tool == 'true' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          submodules: false
+
+      - name: Test Zig glibc compiler wrapper
+        run: python3 -m unittest release/scripts/test_zig_glibc_compiler.py
+
+      - name: Test native release platform build and merge
+        run: python3 -m unittest release/scripts/test_release_native_platform.py
+
   release-tool-required:
     # Branch protection requires this exact context. Keep it successful for
     # irrelevant changes without running the release-tooling suite.
@@ -3832,6 +3847,7 @@ jobs:
     needs:
       - changes
       - release-tool
+      - release-tool-native
     if: ${{ always() }}
     runs-on: ubuntu-slim
     timeout-minutes: 5
@@ -3841,17 +3857,19 @@ jobs:
           CHANGES_RESULT: ${{ needs.changes.result }}
           REQUIRED: ${{ needs.changes.outputs.release_tool }}
           RESULT: ${{ needs.release-tool.result }}
+          NATIVE_RESULT: ${{ needs.release-tool-native.result }}
         shell: bash
         run: |
           set -euo pipefail
-          case "${CHANGES_RESULT}:${REQUIRED}:${RESULT}" in
-            success:true:success|success:false:skipped)
-              ;;
-            *)
-              echo "Release tooling path gate did not complete safely: changes=${CHANGES_RESULT} required=${REQUIRED} result=${RESULT}" >&2
-              exit 1
-              ;;
-          esac
+          for suite in "$RESULT" "$NATIVE_RESULT"; do
+            case "${CHANGES_RESULT}:${REQUIRED}:${suite}" in
+              success:true:success | success:false:skipped) ;;
+              *)
+                echo "Release tooling path gate did not complete safely: changes=${CHANGES_RESULT} required=${REQUIRED} result=${RESULT} native=${NATIVE_RESULT}" >&2
+                exit 1
+                ;;
+            esac
+          done
 
   release-source-proof:
     name: Release source proof checks
@@ -6370,6 +6388,7 @@ jobs:
       - config-conformance
       - config-schemas
       - release-tool
+      - release-tool-native
       - release-source-proof
       - evidence-tutorials
       - tutorial-runner
