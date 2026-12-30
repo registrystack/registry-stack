@@ -1673,6 +1673,10 @@ fn a_project_whose_shared_declarations_expand_past_the_bound_is_refused() {
     assert_eq!(mistakes(&report), [("yaml.too-large", "")], "{report}");
     let message = &report.diagnostics()[0].message;
     assert!(message.contains("rowBoundarySets"), "{message}");
+    assert!(
+        message.contains("Nothing else in this file was checked"),
+        "{message}"
+    );
 
     large["extra"] = json!(1);
     large["recordTypes"]["directory-entry"]["fields"][0]["typeRef"] = json!("missing");
