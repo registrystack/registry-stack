@@ -66,7 +66,7 @@ Scaffold a bundle:
 registry-document-generation init document-generation-work/bundle
 ```
 
-The bundle holds `document-generation.yaml` (declaring one document type, `letter`), a Typst template, a JSON Schema for its data, an English label table, fonts and a fixture.
+The bundle holds `document-generation.yaml` (declaring one document type, `letter`), a Typst template, a JSON Schema for its data, an English label table, fonts, a fixture and an `AGENTS.md` for AI coding agents.
 Render the fixture offline with a fixed issuance time:
 
 ```sh
@@ -104,7 +104,7 @@ registry-document-generation check --bundle document-generation-work/package
 ```text test-expect
 packaged document-generation-work/package as sha256:<package-digest>
 document letter           v1  entry templates/letter.typ  labels [en]  pdf plain
-bundle document-generation-work/package v1 hash <digest-prefix> (19 fonts, 1 documents, 9 governed files)
+bundle document-generation-work/package v1 hash <digest-prefix> (19 fonts, 1 documents, 10 governed files)
 0 errors, 0 warnings in 3 files
 ```
 
