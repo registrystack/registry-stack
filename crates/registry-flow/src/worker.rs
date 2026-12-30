@@ -887,15 +887,17 @@ impl Flow {
             Observation::NotDispatched
                 if a.acceptance.is_none() && a.mode != Mode::ResumeUpload =>
             {
+                // Nothing left, so nothing is spent. The recovery time alone
+                // ends the tries.
+                let unspent = i16::from(a.mode == Mode::Dispatch);
                 tx.execute(
-                    "UPDATE flow_effects SET phase='unsent' WHERE run_id=$1 AND step=$2",
-                    &[&run, &step],
+                    "UPDATE flow_effects SET phase='unsent',attempts=attempts-$3
+                     WHERE run_id=$1 AND step=$2",
+                    &[&run, &step, &unspent],
                 )
                 .await?;
                 if stopping {
                     delay = 0;
-                } else if a.attempts >= policy.maximum_attempts {
-                    return block(tx, ticket, "attempts-exhausted").await;
                 } else {
                     delay = policy
                         .retry

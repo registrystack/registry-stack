@@ -103,7 +103,9 @@ pub enum Observation {
         evidence: Value,
     },
     Pending,
-    /// Definitive proof that no send happened or can still succeed.
+    /// Definitive proof that no send happened or can still succeed. The
+    /// dispatch costs no attempt, and the next one follows after the usual
+    /// delay until the recovery time ends.
     NotDispatched,
     /// A predecessor release could not be verified before sending a
     /// correction. This attempt never submitted the successor.
