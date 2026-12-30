@@ -2368,8 +2368,9 @@ async fn real_postgres_an_operator_reference_is_recorded_only_as_its_keyed_hash(
         )
         .await
         .expect("the activation's ledger row reads");
-    let expected = AuditProfile::production_from_secret_bytes(vec![7; 32].into())
-        .expect("the activation audit key is valid")
+    let expected = database
+        .activation_audit()
+        .profile()
         .key_hasher()
         .audit_reference_hash(
             "breg-activation-operator-reference-v1",
@@ -2551,8 +2552,9 @@ async fn real_postgres_a_resumed_activation_keeps_its_roles_and_records_its_oper
         .rev()
         .find(|(phase, record)| phase == "response" && record["outcome"] == "applied")
         .expect("the resumed attempt audits its applied response");
-    let resumed_hash = AuditProfile::production_from_secret_bytes(vec![7; 32].into())
-        .expect("the activation audit key is valid")
+    let resumed_hash = database
+        .activation_audit()
+        .profile()
         .key_hasher()
         .audit_reference_hash(
             "breg-activation-operator-reference-v1",
@@ -2870,8 +2872,9 @@ async fn real_postgres_each_activation_audits_its_request_and_its_applied_respon
     .await
     .expect("serving with one role is its own activation");
 
-    let reference_hash = AuditProfile::production_from_secret_bytes(vec![7; 32].into())
-        .expect("the activation audit key is valid")
+    let reference_hash = database
+        .activation_audit()
+        .profile()
         .key_hasher()
         .audit_reference_hash(
             "breg-activation-operator-reference-v1",
