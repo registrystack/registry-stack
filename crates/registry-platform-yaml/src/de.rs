@@ -19,6 +19,7 @@ use serde::de::{self, DeserializeSeed, Visitor};
 use serde::forward_to_deserialize_any;
 
 use crate::diagnostic::Diagnostic;
+use crate::document::MAXIMUM_DIAGNOSTICS_PER_FILE;
 use crate::messages::{self, Found, NullPlace, Problem, Problems, EXPECT_DATA_LITERAL};
 use crate::node::{
     escape_pointer_segment, Entry, Node, NodeValue, Position, ScalarStyle, Span, Unrepresentable,
@@ -422,7 +423,8 @@ impl de::Error for Error {
 pub(crate) struct Ctx {
     /// Every problem found so far.
     sink: RefCell<Problems>,
-    /// Where each problem found before decoding is, and its fix.
+    /// Where each problem found before decoding is, and its fix, sorted. Each
+    /// pointer ends with `/`, so it starts with another only from a node below.
     known: Vec<(String, String)>,
     /// Pointers the decode leaves out: keys reported as removed or unknown,
     /// and the nodes in `refused`.
@@ -444,15 +446,17 @@ pub(crate) struct Ctx {
 
 impl Ctx {
     pub(crate) fn new(removed: Vec<Problem>, found: &[Diagnostic]) -> Ctx {
-        let known = removed
+        let mut known: Vec<(String, String)> = removed
             .iter()
-            .map(|problem| (problem.pointer.clone(), problem.action.clone()))
+            .map(|problem| (&problem.pointer, &problem.action))
             .chain(
                 found
                     .iter()
-                    .map(|found| (found.path.clone(), found.suggested_action.clone())),
+                    .map(|found| (&found.path, &found.suggested_action)),
             )
+            .map(|(pointer, action)| (format!("{pointer}/"), action.clone()))
             .collect();
+        known.sort_unstable();
         Ctx {
             known,
             aside: RefCell::new(
@@ -477,35 +481,50 @@ impl Ctx {
         self.sink.into_inner()
     }
 
-    /// How many problems have been found so far.
-    pub(crate) fn found(&self) -> usize {
-        self.sink.borrow().found()
+    /// Whether more problems were found than a report shows, before decoding or
+    /// by it. No pass follows then.
+    pub(crate) fn is_full(&self) -> bool {
+        self.known.len().max(self.sink.borrow().found()) > MAXIMUM_DIAGNOSTICS_PER_FILE
     }
 
     pub(crate) fn is_clean(&self) -> bool {
         self.sink.borrow().is_empty()
     }
 
-    /// Report an unknown key and leave it out from here on.
-    fn record_unknown(&self, problem: Problem) {
-        self.aside.borrow_mut().insert(problem.pointer.clone());
-        if !self.is_known(&problem) {
+    /// Report an unknown key and leave it out from here on. False when it was
+    /// already reported before decoding.
+    fn record_unknown(&self, problem: Problem) -> bool {
+        // Only a later pass reads the pointer, and it can be as long as the file.
+        if !self.is_full() {
+            self.aside.borrow_mut().insert(problem.pointer.clone());
+        }
+        let reported = !self.is_known(&problem);
+        if reported {
             self.sink.borrow_mut().push(problem);
         }
+        reported
     }
 
     /// Whether `problem` repeats one found before decoding: one at the same
     /// path, or one at a key below it whose fix also fixes `problem`.
     fn is_known(&self, problem: &Problem) -> bool {
-        self.known.iter().any(|(pointer, action)| {
-            pointer
-                .strip_prefix(problem.pointer.as_str())
-                .is_some_and(|below| match below.matches('/').count() {
-                    0 => below.is_empty(),
+        self.known_from(&problem.pointer)
+            .iter()
+            .any(|(pointer, action)| {
+                match pointer[problem.pointer.len() + 1..].matches('/').count() {
+                    0 => true,
                     1 => messages::adds_missing_member(action, problem),
                     _ => messages::changes_list_to_mapping(action, problem),
-                })
-        })
+                }
+            })
+    }
+
+    /// The problems found before decoding at the node `pointer` names and below.
+    fn known_from(&self, pointer: &str) -> &[(String, String)] {
+        let pointer = format!("{pointer}/");
+        let first = self.known.partition_point(|(known, _)| *known < pointer);
+        let known = &self.known[first..];
+        &known[..known.partition_point(|(known, _)| known.starts_with(&pointer))]
     }
 
     /// Report the error that ended a pass over the node at `base`, and set the
@@ -1796,6 +1815,7 @@ impl<'p, 'a> StructAccess<'p, 'a> {
             accepted.extend(blocks.fields.borrow().iter().copied());
         }
         accepted.extend(self.fields.iter().copied());
+        let mut lists_the_keys = false;
         let text = if self.parent.site.place == Place::Root && entry.key.starts_with("x-") {
             messages::extension_key(&entry.key)
         } else if messages::names_a_close_key(&entry.key, &accepted) || accepted.is_empty() {
@@ -1803,15 +1823,18 @@ impl<'p, 'a> StructAccess<'p, 'a> {
         } else if let Some(line) = self.listed_at.get() {
             messages::unknown_key_listed_above(&entry.key, line)
         } else {
-            self.listed_at.set(Some(entry.key_span.start.line));
+            lists_the_keys = true;
             messages::unknown_key(&entry.key, Some(&accepted))
         };
-        self.parent.ctx.record_unknown(Problem::error(
+        let reported = self.parent.ctx.record_unknown(Problem::error(
             "config.unknown-key",
             path,
             Some(entry.key_span.start),
             text,
         ));
+        if reported && lists_the_keys {
+            self.listed_at.set(Some(entry.key_span.start.line));
+        }
     }
 
     /// Place the errors a struct's own visitor raises about its members.
@@ -2487,6 +2510,7 @@ mod tests {
 
     use super::{safe_expected, Ctx, NodeDe, Place};
     use crate::document::MAXIMUM_DIAGNOSTICS_PER_FILE;
+    use crate::messages::{self, Problem};
 
     #[derive(Debug, Deserialize)]
     #[allow(dead_code)]
@@ -2504,10 +2528,25 @@ mod tests {
         let ctx = Ctx::new(Vec::new(), &[]);
         let de = NodeDe::new(&root, String::new(), None, None, Place::Root, &ctx);
         Listener::deserialize(de).expect("unknown keys are recorded, not returned");
+        assert_eq!(ctx.aside.borrow().len(), MAXIMUM_DIAGNOSTICS_PER_FILE + 1);
         assert_eq!(
             ctx.into_problems().kept().len(),
             MAXIMUM_DIAGNOSTICS_PER_FILE
         );
+    }
+
+    #[test]
+    fn cfg_diag_5_only_what_was_found_at_a_node_or_below_it_is_compared() {
+        let removed = |pointer: String| {
+            Problem::error("config.removed-key", pointer, None, messages::not_utf8())
+        };
+        let known = ["/a", "/a/b", "/a-b", "/ab", "/ab/c", "/~1"];
+        let known = known.map(str::to_owned).into_iter();
+        let many = (0..2000).map(|index| format!("/list/{index}/id"));
+        let ctx = Ctx::new(known.chain(many).map(removed).collect(), &[]);
+        for (pointer, expected) in [("/a", 2), ("/ab", 2), ("/list/1", 1), ("/z", 0), ("", 2006)] {
+            assert_eq!(ctx.known_from(pointer).len(), expected, "{pointer}");
+        }
     }
 
     #[test]

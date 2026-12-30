@@ -124,12 +124,15 @@ bracketed value.
 
 What a read reports together (CFG-DIAG-5): every structural problem (YAML
 subset, duplicate keys, ambiguous numbers, hook refusals) and every envelope
-problem, without decoding. When the structure is sound, decoding reports
-every removed key, every unknown key, and every value it refuses. It sets a
-refused value aside and decodes the rest again, so one mistake does not hide
-another. A rule over a whole mapping or list, such as unique ids, is checked
-once every part of it decodes, so a mistake inside it adds no second
-diagnostic. An entry whose key is refused is left out with its value. A size, encoding, or syntax error stops the read alone.
+problem, without decoding. A number too large to represent also stops the
+read. When the structure is sound, decoding reports every removed key, every
+unknown key, and every value it refuses. It sets a refused value aside and
+decodes the rest again. Some mistakes in a mapping or list are still reported
+only after another one there is corrected. A rule over a whole mapping or
+list, such as unique ids, is checked once every part of it decodes, so a
+mistake inside it adds no second diagnostic. An entry whose key is refused is
+left out with its value. A size, encoding, or syntax error stops the read
+alone.
 
 ### Codes
 
