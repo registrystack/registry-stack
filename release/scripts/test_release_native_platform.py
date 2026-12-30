@@ -197,6 +197,8 @@ binaries = {
     "registry-bregctl": "bregctl",
     "registry-breg-mcp": "breg-mcp",
     "registry-breg-review": "breg-review",
+    "registry-mcp": "registry-mcp",
+    "registry-confirmation": "confirmation",
     "registry-casework": "casework",
     "registry-caseworkctl": "caseworkctl",
     "registry-schedulingctl": "schedulingctl",
@@ -373,6 +375,8 @@ os.execv({sys.executable!r}, [{sys.executable!r}, *args])
                 "bregctl",
                 "breg-mcp",
                 "breg-review",
+                "registry-mcp",
+                "confirmation",
                 "casework",
                 "caseworkctl",
                 "booking",
@@ -1318,6 +1322,21 @@ os.execv({sys.executable!r}, [{sys.executable!r}, *args])
         self.assertNotEqual(0, failed.returncode)
         self.assertEqual([BREGCTL_ARGS], failed_calls)
         self.assertFalse(failed_output.exists())
+
+    def test_breg_services_build_under_their_new_names_from_v0_63_0(self) -> None:
+        result, output, calls = self.build("bregctl", version="0.63.0")
+        self.assertEqual(0, result.returncode, result.stderr)
+        expected = [
+            "bregctl-v0.63.0-macos-arm64.tar.gz",
+            "registry-mcp-v0.63.0-macos-arm64.tar.gz",
+            "confirmation-v0.63.0-macos-arm64.tar.gz",
+        ]
+        self.assertEqual(expected, MODULE.rosters("0.63.0")["bregctl"])
+        self.assertEqual(set(expected), {path.name for path in (output / "platform").iterdir()})
+        self.assertEqual(
+            ["registry-bregctl", "registry-mcp", "registry-confirmation"],
+            [call[call.index("-p") + 1] for call in calls],
+        )
 
     def test_merge_rejects_invalid_inputs_before_exposing_output(self) -> None:
         mutations = {

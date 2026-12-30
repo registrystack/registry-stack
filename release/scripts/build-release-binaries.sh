@@ -44,7 +44,7 @@ if [[ ! "${version}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ||
   exit 2
 fi
 names="$(python3 "${script_dir}/release_roster.py" product-names "${version}")"
-read -r booking notifications generation <<<"${names}"
+read -r booking notifications generation gateway confirmation <<<"${names}"
 case "${group}" in
   booking | scheduling) [[ "${group}" == "${booking}" ]] || exit 2 ;;
   notifications | messaging) [[ "${group}" == "${notifications}" ]] || exit 2 ;;
@@ -572,14 +572,23 @@ build_payload() {
       cp target/release/bregctl dist/image-bin/bregctl
     fi
     if [[ "${include_breg_services}" -eq 1 ]]; then
-      cargo build --release --locked \
-        -p registry-breg-mcp --bin breg-mcp
-      cargo build --release --locked \
-        -p registry-breg-review --bin breg-review
-      cp target/release/breg-mcp "dist/bin/breg-mcp-${RELEASE_TAG}-linux-amd64"
-      cp target/release/breg-review "dist/bin/breg-review-${RELEASE_TAG}-linux-amd64"
-      cp target/release/breg-mcp dist/image-bin/breg-mcp
-      cp target/release/breg-review dist/image-bin/breg-review
+      if [[ "${gateway}" == registry-mcp ]]; then
+        cargo build --release --locked \
+          -p registry-mcp --bin registry-mcp
+        cargo build --release --locked \
+          -p registry-confirmation --bin confirmation
+        cp target/release/registry-mcp dist/image-bin/registry-mcp
+        cp target/release/confirmation dist/image-bin/confirmation
+      else
+        cargo build --release --locked \
+          -p registry-breg-mcp --bin breg-mcp
+        cargo build --release --locked \
+          -p registry-breg-review --bin breg-review
+        cp target/release/breg-mcp dist/image-bin/breg-mcp
+        cp target/release/breg-review dist/image-bin/breg-review
+      fi
+      cp "target/release/${gateway}" "dist/bin/${gateway}-${RELEASE_TAG}-linux-amd64"
+      cp "target/release/${confirmation}" "dist/bin/${confirmation}-${RELEASE_TAG}-linux-amd64"
     fi
   fi
 
@@ -857,10 +866,10 @@ if [[ ("${group}" == all || "${group}" == breg) && "${include_breg}" -eq 1 ]]; t
   fi
   if [[ "${include_breg_services}" -eq 1 ]]; then
     bin_assets+=(
-      "breg-mcp-${tag}-linux-amd64"
-      "breg-review-${tag}-linux-amd64"
+      "${gateway}-${tag}-linux-amd64"
+      "${confirmation}-${tag}-linux-amd64"
     )
-    image_bin_binaries+=(breg-mcp breg-review)
+    image_bin_binaries+=("${gateway}" "${confirmation}")
   fi
 fi
 if [[ ("${group}" == all || "${group}" == casework) && "${include_casework}" -eq 1 ]]; then

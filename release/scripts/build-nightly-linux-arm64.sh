@@ -53,8 +53,8 @@ if [[ "${rstack_in_release}" == true ]]; then
 fi
 breg_services_in_release="$(python3 release/scripts/release_roster.py breg-services-in-release "${version}")"
 if [[ "${breg_services_in_release}" == true ]]; then
-  cargo build --release --locked -p registry-breg-mcp --bin breg-mcp --target "${target}"
-  cargo build --release --locked -p registry-breg-review --bin breg-review --target "${target}"
+  cargo build --release --locked -p registry-mcp --bin registry-mcp --target "${target}"
+  cargo build --release --locked -p registry-confirmation --bin confirmation --target "${target}"
 fi
 mkdir platform
 bash release/scripts/build-additional-platform-binaries.sh "${version}" "${tag}" "${target}" platform

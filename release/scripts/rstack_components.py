@@ -27,7 +27,7 @@ PRODUCTS = {
     "breg": {
         "entrypoint": "bregctl",
         "baseline": ("bregctl", "breg"),
-        "optional": ("breg-mcp", "breg-review"),
+        "optional": ("registry-mcp", "confirmation"),
         "runtime": "breg",
     },
     "casework": {
@@ -110,6 +110,8 @@ PRODUCTS = {
     },
 }
 
+# The citizen services beside breg before they took their own names.
+PREVIOUS_BREG_OPTIONAL = ("breg-mcp", "breg-review")
 PREVIOUS_PRODUCTS = {
     "messaging": {
         "entrypoint": "messagingctl",
@@ -138,6 +140,7 @@ def products_for_version(version: tuple[int, int, int]) -> dict:
     products = PRODUCTS.copy()
     for name in PREVIOUS_PRODUCTS:
         del products[release_roster.PRODUCT_NAMES[name]]
+    products["breg"] = PRODUCTS["breg"] | {"optional": PREVIOUS_BREG_OPTIONAL}
     return products | PREVIOUS_PRODUCTS
 
 

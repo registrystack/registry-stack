@@ -2610,6 +2610,8 @@ class RegistryReleaseTest(TestCase):
             "messaging-installer": "notifications-installer",
             "registry-render": "registry-document-generation",
             "registry-render-installer": "registry-document-generation-installer",
+            "breg-mcp": "registry-mcp", "breg-mcp-installer": "registry-mcp-installer",
+            "breg-review": "confirmation", "breg-review-installer": "confirmation-installer",
         }
         current = {renamed.get(name, name): "0.63.0" for name in previous if name not in retired}
         self.assertEqual([], module.artifact_inventory_errors("0.63.0", current))
@@ -3306,7 +3308,7 @@ class RegistryReleaseTest(TestCase):
             0, check("registry-document-generation", f"registry-document-generation 0.38.0 (typst {pin})")
         )
         self.assertNotEqual(0, check("registry-document-generation", "registry-document-generation 0.38.0"))
-        for name in ("relay", "evidence-oid4vci", "breg-mcp", "notifications"):
+        for name in ("relay", "evidence-oid4vci", "registry-mcp", "notifications"):
             self.assertEqual(0, check(name, f"{name} 0.38.0"))
             self.assertNotEqual(0, check(name, f"{name} 0.38.0 (typst {pin})"))
 
@@ -3518,8 +3520,6 @@ class RegistryReleaseTest(TestCase):
             "discovery",
             "evidence",
             "breg",
-            "breg-mcp",
-            "breg-review",
             "casework",
             "booking",
             "notifications",
@@ -4473,11 +4473,11 @@ class RegistryReleaseTest(TestCase):
         recipe = (ROOT / "release/scripts/build-release-binaries.sh").read_text(
             encoding="utf-8"
         )
-        self.assertIn("-p registry-breg-mcp --bin breg-mcp", recipe)
-        self.assertIn("-p registry-breg-review --bin breg-review", recipe)
-        self.assertIn('"breg-mcp-${tag}-linux-amd64"', recipe)
-        self.assertIn('"breg-review-${tag}-linux-amd64"', recipe)
-        self.assertIn("image_bin_binaries+=(breg-mcp breg-review)", recipe)
+        self.assertIn("-p registry-mcp --bin registry-mcp", recipe)
+        self.assertIn("-p registry-confirmation --bin confirmation", recipe)
+        self.assertIn('"${gateway}-${tag}-linux-amd64"', recipe)
+        self.assertIn('"${confirmation}-${tag}-linux-amd64"', recipe)
+        self.assertIn('image_bin_binaries+=("${gateway}" "${confirmation}")', recipe)
 
     def test_breg_service_images_run_serve_over_an_owner_controlled_data_directory(
         self,

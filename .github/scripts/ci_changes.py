@@ -75,7 +75,7 @@ SHARDS = {
         "registry-breg-client-node",
         "registry-breg-client-py",
         "registry-breg-mcp",
-        "registry-breg-review",
+        "registry-confirmation",
         "registry-bregctl",
         "registry-linkml",
     ),
@@ -338,8 +338,7 @@ JOURNEY_PACKAGES = frozenset(
         "registry-adapter-job",
         "registry-adapterctl",
         "registry-breg",
-        "registry-breg-mcp",
-        "registry-breg-review",
+        "registry-confirmation",
         "registry-bregctl",
         "registry-casework",
         "registry-caseworkctl",
@@ -415,7 +414,7 @@ TOKEN_FIXTURE_PACKAGES = frozenset(
         "registry-platform-testing",
         "registry-adapter",
         "registry-breg",
-        "registry-breg-review",
+        "registry-confirmation",
         "registry-casework",
         "registry-documents",
         "registry-evidence",
@@ -439,7 +438,9 @@ CONFIG_CONFORMANCE_PACKAGES = frozenset(
         "registry-adapterctl",
         "registry-breg",
         "registry-breg-mcp",
-        "registry-breg-review",
+        "registry-mcp",
+        "registry-mcp-edge",
+        "registry-confirmation",
         "registry-session",
         "registry-casework",
         "registry-discovery",
@@ -459,8 +460,7 @@ CONFIG_CONFORMANCE_PACKAGES = frozenset(
 CONFIG_CHECK_PACKAGES = frozenset(
     {
         "registry-adapterctl",
-        "registry-breg-mcp",
-        "registry-breg-review",
+        "registry-confirmation",
         "registry-session",
         "registry-bregctl",
         "registry-caseworkctl",
@@ -488,8 +488,7 @@ CONFIG_CONFORMANCE_INPUTS = (
     "products/platform/examples/connections/*",
     "products/platform/examples/service-previews/business-registration/*",
     "products/breg/generated/runtime/*",
-    "products/breg/generated/mcp-runtime/*",
-    "products/breg/generated/review-runtime/*",
+    "products/breg/generated/confirmation-runtime/*",
     "products/casework/generated/runtime/*",
     "products/booking/generated/runtime/*",
     "products/notifications/generated/runtime/*",
@@ -1245,8 +1244,7 @@ PRODUCT_FILE_READERS: tuple[tuple[tuple[str, ...], frozenset[str]], ...] = (
         ("products/platform/generated/runtime-config-blocks.schema.json",),
         frozenset(
             {
-                "registry-breg-mcp",
-                "registry-breg-review",
+                "registry-confirmation",
                 "registry-discoveryctl",
                 "registry-mcp",
                 "registry-document-generation",
@@ -2392,6 +2390,7 @@ def classify(
             # The BReg configuration generator publishes the `rstack dev`
             # schemas, and the vocabulary check reads the convention's table.
             "products/platform/generated/dev/*",
+            "products/platform/generated/mcp-runtime/*",
             "products/platform/CONFIG-CONVENTIONS.md",
             # The Casework configure and operate pages render tables generated
             # from these schemas.
@@ -2459,7 +2458,7 @@ def classify(
             # scripts/release-notes-drift.test.mjs
             "products/manifest/CHANGELOG.md",
             # scripts/reader-yaml.test.mjs
-            "crates/registry-breg-review/README.md",
+            "crates/registry-confirmation/README.md",
             "products/evidence/reference/request-adapter/deployment-projects/CONFIG.md",
         }
         for path in paths

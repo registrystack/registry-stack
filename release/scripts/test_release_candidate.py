@@ -1468,6 +1468,7 @@ class ReleaseCandidateTest(TestCase):
                     )
                     if version == "1.0.0":
                         rename = self.module.release_roster.PRODUCT_NAMES
+                        expected_images -= {"breg-mcp", "breg-review"}
                         expected_images = {rename.get(item, item) for item in expected_images}
                         expected_tools = {rename.get(key, key): rename.get(value, value)
                                           for key, value in expected_tools.items()}
@@ -2131,7 +2132,7 @@ class ReleaseCandidateTest(TestCase):
         before = self.module._candidate_image_names("0.62.0")
         after = self.module._candidate_image_names("0.63.0")
         self.assertIn("coordinator", before)
-        removed = {"coordinator", "scheduling", "messaging", "registry-render"}
+        removed = {"coordinator", "scheduling", "messaging", "registry-render", "breg-mcp", "breg-review"}
         added = {"booking", "notifications", "registry-document-generation"}
         self.assertEqual(after, before - removed | added)
         files = self.module._security_evidence_required_files
@@ -2141,6 +2142,18 @@ class ReleaseCandidateTest(TestCase):
         for version, count in (("0.62.0", 8), ("0.63.0", 0)):
             inventory = self.module._release_payload_inventory(version)
             self.assertEqual(sum(name.startswith("coordinator") for name in inventory), count)
+        # The programs still ship, under their new names and without an image.
+        earlier, later = (
+            {name.replace(f"v{version}", "TAG") for name in self.module._release_payload_inventory(version)}
+            for version in ("0.62.0", "0.63.0")
+        )
+        for old, new in (("breg-mcp", "registry-mcp"), ("breg-review", "confirmation")):
+            shipped = {name for name in earlier if name.startswith(f"{old}-")}
+            self.assertTrue(shipped)
+            self.assertEqual({name.replace(old, new, 1) for name in shipped},
+                             {name for name in later if name.startswith(f"{new}-")})
+            self.assertFalse(any(name.startswith(f"{old}-") for name in later))
+            self.assertNotIn(new, after)
 
     def test_breg_services_onboarding_stays_closed_until_external_setup(
         self,

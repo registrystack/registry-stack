@@ -226,6 +226,9 @@ def _candidate_image_names(version: str) -> set[str]:
         image_names = image_names | DOCUMENTS_RUNTIME_IMAGE_NAMES
     if not release_roster.relay_in_release(parsed):
         image_names = image_names - {"relay"}
+    if parsed >= release_roster.PRODUCT_NAMES_FIRST_RELEASE:
+        # Under their new names the two citizen services have no image of their own.
+        image_names = image_names - {"breg-mcp", "breg-review"}
     return {release_roster.release_name(parsed, name) for name in image_names}
 
 
@@ -545,9 +548,11 @@ def _release_payload_inventory(version: str, *, nightly: bool = False) -> dict[s
         inventory[f"breg-{tag}-install.sh"] = "installer"
         inventory["breg-install.sh"] = "installer"
     if release_roster.breg_services_in_release(version_tuple):
+        gateway = release_roster.release_name(version_tuple, "breg-mcp")
+        confirmation = release_roster.release_name(version_tuple, "breg-review")
         for platform in ("linux-amd64", "linux-arm64", "macos-arm64"):
-            inventory[f"breg-mcp-{tag}-{platform}"] = "binary"
-            inventory[f"breg-review-{tag}-{platform}"] = "binary"
+            inventory[f"{gateway}-{tag}-{platform}"] = "binary"
+            inventory[f"{confirmation}-{tag}-{platform}"] = "binary"
     if version_tuple >= CASEWORK_RELEASE_MINIMUM_VERSION:
         for platform in ("linux-amd64", "linux-arm64", "macos-arm64"):
             inventory[f"casework-{tag}-{platform}"] = "binary"

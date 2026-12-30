@@ -2765,11 +2765,11 @@ jobs:
         env:
           BREG_BIN: ${{ github.workspace }}/target/debug/breg
           BREGCTL_BIN: ${{ github.workspace }}/target/debug/bregctl
-          BREG_REVIEW_NATIVE_BIN: ${{ github.workspace }}/target/debug/breg-review
+          CONFIRMATION_NATIVE_BIN: ${{ github.workspace }}/target/debug/confirmation
         run: |
-          cargo build --locked -p registry-breg -p registry-bregctl -p registry-breg-review \
-            --features registry-breg/postgres-test --bin breg --bin bregctl --bin breg-review
-          cargo test --locked -p registry-breg-mcp --test native_citizen \
+          cargo build --locked -p registry-breg -p registry-bregctl -p registry-confirmation \
+            --features registry-breg/postgres-test --bin breg --bin bregctl --bin confirmation
+          cargo test --locked -p registry-mcp --test native_citizen \
             -- --ignored --exact native_citizen_gateway_and_review_share_engine_owned_authority --test-threads=1 \
             | tee "${RUNNER_TEMP}/breg-native-citizen.log"
           grep -q 'test result: ok\. 1 passed' "${RUNNER_TEMP}/breg-native-citizen.log" || { echo "::error::expected one passing native citizen authority journey"; exit 1; }
@@ -3385,7 +3385,7 @@ jobs:
           -p registry-notificationsctl -p registry-discoveryctl -p registry-document-generation
           -p registry-documentsctl -p registry-adapterctl
           -p registry-evidence -p registry-evidencectl -p registry-manifest-cli
-          -p registry-breg-mcp -p registry-breg-review -p registry-evidence-oid4vci -p registry-mcp
+          -p registry-confirmation -p registry-evidence-oid4vci -p registry-mcp
           -p registry-evidence-oid4vp -p registry-session
 
       # The installed host and runtime resolve their engine in a separate workspace.
@@ -3458,8 +3458,8 @@ jobs:
       - name: Check the deployment connection schemas
         run: cargo test --locked -p registry-platform-config --features schema --lib generated_connections_schemas_match
 
-      - name: Check BReg citizen service runtime schemas
-        run: cargo test --locked -p registry-breg-mcp -p registry-breg-review --features registry-breg-mcp/schema,registry-breg-review/schema --lib schema::tests
+      - name: Check the Registry Confirmation runtime schema
+        run: cargo test --locked -p registry-confirmation --features schema --lib schema::tests
 
       - name: Install uv
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
@@ -4865,7 +4865,7 @@ jobs:
         run: >-
           cargo build --locked
           -p registry-adapter -p registry-adapter-job -p registry-adapterctl
-          -p registry-breg -p registry-breg-mcp -p registry-breg-review -p registry-bregctl
+          -p registry-breg -p registry-bregctl -p registry-confirmation
           -p registry-casework -p registry-caseworkctl
           -p registry-discovery -p registry-discoveryctl
           -p registry-documents -p registry-documentsctl

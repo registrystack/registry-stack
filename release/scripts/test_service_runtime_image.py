@@ -37,7 +37,7 @@ class StandardServiceTests(unittest.TestCase):
             "messaging", "registry-compact", "registry-render", "registry-service-runtime",
             "registry-session", "scheduling",
         }
-        prior = (old - {"messaging", "scheduling", "registry-render"}) | {
+        prior = (old - {"messaging", "scheduling", "registry-render", "breg-mcp", "breg-review"}) | {
             "notifications", "booking", "registry-document-generation",
         }
         pair = {NAME, "registry-service-tools"}
@@ -76,7 +76,11 @@ class StandardServiceTests(unittest.TestCase):
             tag = f"v{version}-nightly.20261229.{REVISION}"
             roster = nightly.current_roster(version, tag)
             frozen = nightly.frozen_roster(nightly.V2_11_ROSTER_PROFILE, tag)
-            expected = set(frozen["payloads"])
+            renamed = {"breg-mcp": "registry-mcp", "breg-review": "confirmation"}
+            def rename(asset):
+                stem, separator, rest = asset.partition(f"-{tag}")
+                return renamed.get(stem, stem) + separator + rest
+            expected = {rename(name) for name in frozen["payloads"]}
             if version == "0.64.0":
                 expected.update(name.replace("vVERSION", tag) for name in flow_assets)
                 broken = dict(
@@ -85,10 +89,10 @@ class StandardServiceTests(unittest.TestCase):
                 with self.assertRaisesRegex(nightly.NightlyError, "frozen profile"):
                     nightly.validate_v2_roster(broken, tag)
             self.assertEqual(roster["payloads"], sorted(expected))
-            self.assertEqual(roster["installers"], frozen["installers"])
-            self.assertEqual(set(roster["images"]), set(nightly.V2_11_IMAGES) |
+            self.assertEqual(roster["installers"], sorted(map(rename, frozen["installers"])))
+            self.assertEqual(set(roster["images"]), set(nightly.V2_11_IMAGES) - renamed.keys() |
                              (pair if version == "0.64.0" else set()))
-            profile = "v2.13" if version == "0.64.0" else "v2.11"
+            profile = "v2.15" if version == "0.64.0" else "v2.14"
             self.assertEqual(roster["profile"], "registry-stack.nightly-roster." + profile)
             self.assertEqual(roster, nightly.validate_v2_roster(roster, tag))
             self.assertEqual(roster["images"], nightly.image_names(version))
