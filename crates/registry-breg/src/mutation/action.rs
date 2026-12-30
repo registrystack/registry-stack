@@ -305,6 +305,8 @@ impl MutationTransaction {
                 Some(authority),
                 &[],
                 None,
+                #[cfg(all(test, feature = "postgres-test"))]
+                None,
                 &mut attempt,
             )
             .await;
@@ -714,6 +716,8 @@ impl MutationTransaction {
                     None,
                     &attachments,
                     staging_pool,
+                    #[cfg(all(test, feature = "postgres-test"))]
+                    None,
                     &mut attempt,
                 )
                 .await;
@@ -1539,6 +1543,8 @@ impl MutationTransaction {
                     None,
                     &[],
                     None,
+                    #[cfg(all(test, feature = "postgres-test"))]
+                    None,
                     &mut attempt,
                 )
                 .await;
@@ -1763,6 +1769,9 @@ impl MutationTransaction {
         timer_authority: Option<&TimerActionAuthority>,
         attachments: &[ActionRequestAttachment],
         staging_pool: Option<&crate::postgres::RuntimePool>,
+        #[cfg(all(test, feature = "postgres-test"))]
+        // The private installation test is the only source of an owner decision.
+        posting: Option<&association::store::Posting<'_>>,
         attempt: &mut Option<AuditRequest>,
     ) -> Result<ImmediateActionExecutionOutcome, MutationError> {
         if tokio::time::Instant::now() >= deadline {
@@ -1878,6 +1887,12 @@ impl MutationTransaction {
         }
         if let Some(refusal) = input_refusal {
             return Err(refusal.clone());
+        }
+        #[cfg(all(test, feature = "postgres-test"))]
+        if let Some(posting) = posting {
+            posting
+                .before_write(&mut transaction, claims, binding)
+                .await?;
         }
         let mut locked_timer_targets = if let Some(timer) = timer_authority {
             transaction
@@ -2601,6 +2616,20 @@ impl MutationTransaction {
             verify_action_commit_evidence(action, input_values, frozen)?;
         }
 
+        #[cfg(all(test, feature = "postgres-test"))]
+        if let Some(posting) = posting {
+            posting
+                .after_write(
+                    &mut transaction,
+                    claims,
+                    binding,
+                    &held,
+                    &timer_rows,
+                    &entry,
+                    self.audit.profile(),
+                )
+                .await?;
+        }
         if let Some(decision) = decision {
             decision.verify_fresh()?;
         }
@@ -5413,6 +5442,8 @@ impl MutationTransaction {
                     None,
                     None,
                     &[],
+                    None,
+                    #[cfg(all(test, feature = "postgres-test"))]
                     None,
                     &mut prepared.attempt,
                 )

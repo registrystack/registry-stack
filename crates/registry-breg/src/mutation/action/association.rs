@@ -8,6 +8,7 @@ use super::*;
 use crate::idempotency::{sha256_reference, ResolvedIdempotencyBinding};
 use serde::{Deserialize, Serialize};
 
+mod schema;
 pub(super) mod store;
 #[cfg(test)]
 mod tests;
@@ -36,6 +37,17 @@ pub(super) struct Plan {
     pub subject_field: String,
     pub scope_field: String,
     pub changes: BTreeMap<String, (String, Uuid, i64)>,
+}
+
+impl Plan {
+    // The native receipt exposes exactly the selected results. A partial
+    // disclosure cannot establish every affected record and revision.
+    fn covered_by(&self, claims: &ActionClaimContext) -> bool {
+        let results = claims.result_effects();
+        results.len() == self.changes.len() + 1
+            && results.contains(&self.link)
+            && self.changes.keys().all(|effect| results.contains(effect))
+    }
 }
 
 pub(super) struct Attempt {
@@ -194,6 +206,7 @@ impl Attempt {
             || activation.is_empty()
             || native.caller.scope != "mutation"
             || native.caller.subject != claims.principal()
+            || !plan.covered_by(claims)
             || plan.link.is_empty()
             || plan.entity.is_empty()
             || !plan.changes.contains_key(&plan.subject_effect)
