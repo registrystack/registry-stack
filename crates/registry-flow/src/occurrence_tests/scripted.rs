@@ -57,6 +57,11 @@ impl Owner for Scripted {
         self.calls.lock().unwrap().push(mode);
         let answer = self.answers.lock().unwrap().pop_front();
         match answer.expect("no further call to the owner") {
+            // An owner closes a key by its name.
+            Some(Observation::Closed { mut evidence }) => {
+                evidence["key"] = json!(request.operation_key);
+                Observation::Closed { evidence }
+            }
             Some(answer) => answer,
             None => {
                 self.left.notify_one();

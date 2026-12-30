@@ -411,7 +411,14 @@ impl Action {
         require(prepared.scope == self.scope(host, request, &command, &prepared.command)?)?;
         let frozen = BRegPreparedAction::from_slice(prepared.command.as_bytes())
             .map_err(|_invalid_prepared_action| Error::Invalid)?;
-        let binding = self.grant(host).await?;
+        let binding = match self.grant(host).await {
+            // The contract could not be read, so the action was never invoked.
+            // What follows the invocation proves nothing of the kind.
+            Err(Error::Unavailable) if mode == Mode::Dispatch => {
+                return Ok(Observation::NotDispatched)
+            }
+            binding => binding?,
+        };
         let response = match mode {
             Mode::Dispatch => {
                 let invocation = host

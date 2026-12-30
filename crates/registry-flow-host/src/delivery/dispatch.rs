@@ -251,13 +251,11 @@ impl Delivery {
         accepted: Option<&Acceptance>,
     ) -> Result<Observation> {
         let close = mode == Mode::Close
-            && matches!(
-                self.task,
-                Task::Message {
-                    notice: Some(_),
-                    ..
-                }
-            );
+            && match &self.task {
+                Task::Message { settles, .. } => *settles,
+                Task::Render { .. } => true,
+                _ => false,
+            };
         require(
             r.protected.get("prepared").is_some()
                 && (matches!(mode, Mode::Dispatch | Mode::Lookup) || close)
@@ -271,7 +269,13 @@ impl Delivery {
                             }
                         )),
         )?;
-        let (trace, bearer, message) = self.binding(r).await?;
+        let (trace, bearer, message) = match self.binding(r).await {
+            // No credential, so nothing was sent to anyone.
+            Err(Error::Unavailable) if mode == Mode::Dispatch => {
+                return Ok(Observation::NotDispatched)
+            }
+            bound => bound?,
+        };
         let client = self
             .database
             .as_ref()
@@ -313,12 +317,36 @@ impl Delivery {
                         .await
                         .map_err(failure)?;
                 }
-                let content = match journal.render(&render, client, &bearer, exchange).await {
-                    Ok(content) => content,
-                    // Rendering has no durable mutation. The protected staging
-                    // table is the authoritative receipt for this operation.
-                    Err(Failure::Unknown) if !first => return Ok(Observation::NoReceipt),
-                    Err(error) => return Err(failure(error)),
+                let content = if close {
+                    // A worker that died before its first render has not
+                    // registered the key that is closed here.
+                    journal
+                        .attach(&trace.key, &[render.key()])
+                        .await
+                        .map_err(failure)?;
+                    let Some(content) = journal.close_render(&render).await.map_err(failure)?
+                    else {
+                        return Ok(Observation::Closed {
+                            evidence: json!({"prevented":true, "key":trace.key,
+                                "documentKey":render.key(), "requestDigest":render.digest()}),
+                        });
+                    };
+                    content
+                } else {
+                    match journal.render(&render, client, &bearer, exchange).await {
+                        Ok(content) => content,
+                        // Rendering has no durable mutation. The protected staging
+                        // table is the authoritative receipt for this operation.
+                        Err(Failure::NoReceipt) => return Ok(Observation::NoReceipt),
+                        Err(Failure::Refused) => return Ok(Observation::Refused),
+                        Err(Failure::NotSent) => return Ok(Observation::NotDispatched),
+                        Err(Failure::Busy(retry_after_seconds)) => {
+                            return Ok(Observation::Busy {
+                                retry_after_seconds,
+                            })
+                        }
+                        Err(error) => return Err(failure(error)),
+                    }
                 };
                 if !consumed {
                     journal
@@ -476,7 +504,10 @@ impl Delivery {
                     )
                     .map_err(failure)?;
                 let reader = if let Some(a) = access {
-                    Some(token(&a.connection.token).await?)
+                    match token(&a.connection.token).await {
+                        Err(Error::Unavailable) if first => return Ok(Observation::NotDispatched),
+                        reader => Some(reader?),
+                    }
                 } else {
                     None
                 };
@@ -484,24 +515,35 @@ impl Delivery {
                     .as_ref()
                     .zip(reader.as_ref())
                     .map(|(a, t)| (&a.store, t));
-                if first {
-                    journal
-                        .attach(&trace.key, &[&trace.key, notice.key()])
+                // The worker dispatches again only after Notifications itself
+                // answered that it holds no receipt for this key.
+                let exchange =
+                    dispatch_mode(&journal, &trace.key, &[&trace.key, notice.key()], exchange)
+                        .await?;
+                let recorded = [
+                    (trace.key.as_str(), trace.request.as_str()),
+                    (notice.key(), notice.digest()),
+                ];
+                match exchange {
+                    Exchange::First => journal
+                        .begin(recorded[0], recorded[1], budget)
                         .await
-                        .map_err(failure)?;
-                    journal
-                        .attempt(&trace.key, &trace.request, exchange, budget)
-                        .await
-                        .map_err(failure)?;
-                    journal
-                        .attempt(notice.key(), notice.digest(), exchange, budget)
-                        .await
-                        .map_err(failure)?;
+                        .map_err(failure)?,
+                    // The same two rows, unchanged and still inside the window.
+                    Exchange::Repeat => {
+                        for (key, binding) in recorded {
+                            journal
+                                .attempt(key, binding, exchange, budget)
+                                .await
+                                .map_err(failure)?;
+                        }
+                    }
+                    Exchange::Lookup => (),
                 }
                 // A submission receipt can expire while the message is
                 // still readable. Its ID is durable even if the first
                 // status read failed before the worker saved acceptance.
-                let saved = if !first {
+                let saved = if exchange != Exchange::First {
                     journal
                         .receipt(notice.key(), notice.digest())
                         .await
@@ -531,10 +573,20 @@ impl Delivery {
                         require(accepted.is_none_or(|a| a.binding["receipt"] == json!(receipt)))?;
                         receipt
                     } else {
-                        sender
-                            .exchange(&notice, &bearer, exchange, check)
-                            .await
-                            .map_err(failure)?
+                        match sender.exchange(&notice, &bearer, exchange, check).await {
+                            Ok(receipt) => receipt,
+                            Err(Failure::NoReceipt) if accepted.is_none() => {
+                                return Ok(Observation::NoReceipt)
+                            }
+                            Err(Failure::Refused) => return Ok(Observation::Refused),
+                            Err(Failure::NotSent) => return Ok(Observation::NotDispatched),
+                            Err(Failure::Busy(retry_after_seconds)) => {
+                                return Ok(Observation::Busy {
+                                    retry_after_seconds,
+                                })
+                            }
+                            Err(error) => return Err(failure(error)),
+                        }
                     };
                     journal
                         .record(notice.key(), notice.digest(), &receipt)
@@ -602,6 +654,7 @@ impl Delivery {
     }
 }
 
+/// The first request of a key, or the same one again.
 async fn dispatch_mode(
     journal: &Handoff<'_>,
     parent: &str,
@@ -679,8 +732,7 @@ impl Owner for Delivery {
         mode: Mode,
         accepted: Option<&Acceptance>,
     ) -> Observation {
-        self.attempt(r, mode, accepted)
-            .await
-            .unwrap_or_else(crate::failed_attempt)
+        let answer = self.attempt(r, mode, accepted).await;
+        crate::known_to_format(self.v2, answer.unwrap_or_else(crate::failed_attempt))
     }
 }

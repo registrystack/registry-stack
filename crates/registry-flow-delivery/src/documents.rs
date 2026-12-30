@@ -7,7 +7,7 @@ use std::collections::BTreeSet;
 
 use base64::{engine::general_purpose::STANDARD, Engine};
 use chrono::{DateTime, TimeDelta, Utc};
-use registry_document_generation_client::DocumentGenerationClient;
+use registry_document_generation_client::{DocumentGenerationClient, TransportKind};
 use registry_documents_client::{
     ActorKind, CustodianRef, DocumentGrantView, DocumentLabel, DocumentStatus, DocumentView,
     DocumentsClient, DocumentsClientError, GrantState, GranteeRef, IssueGrantRequest, PageRequest,
@@ -211,6 +211,11 @@ impl Render<'_> {
             .map_err(|e| match e.status {
                 Some(401 | 403) => Failure::Denied,
                 _ if e.kind == "protocol" => Failure::InvalidEvidence,
+                // The same request would be refused again. The code shows that
+                // Document Generation itself answered.
+                Some(400 | 404 | 405 | 413 | 415 | 422) if e.code.is_some() => Failure::Refused,
+                Some(429) => Failure::Busy(None),
+                _ if e.transport_kind == Some(TransportKind::Connect) => Failure::NotSent,
                 _ => Failure::Unavailable,
             })?;
         if !document.warnings.is_empty() {

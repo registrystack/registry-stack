@@ -107,12 +107,21 @@ pub enum Observation {
     /// dispatch costs no attempt, and the next one follows after the usual
     /// delay until the recovery time ends.
     NotDispatched,
+    /// The receiver, or something in front of it, asked to wait. The dispatch
+    /// costs no attempt and the same request follows under the same key. It
+    /// is no proof that nothing was taken, so stopping asks the owner.
+    Busy {
+        retry_after_seconds: Option<u64>,
+    },
     /// A predecessor release could not be verified before sending a
     /// correction. This attempt never submitted the successor.
     ReturnUnavailable,
     /// An authenticated lookup for the exact saved request and key found
     /// no receipt. A delayed original may still be in flight.
     NoReceipt,
+    /// The owner refused this request itself, before it took anything. It
+    /// speaks for this dispatch alone: an earlier one may have been taken.
+    Refused,
     /// The owner rejected a guarded write on this dispatch. This is
     /// neither a receipt nor proof that a previous send did not commit.
     ConditionRefused,
