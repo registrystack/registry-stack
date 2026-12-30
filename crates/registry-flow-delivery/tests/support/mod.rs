@@ -38,6 +38,10 @@ pub use verifier::Verifier;
 const PEER: PeerPolicy = PeerPolicy::AcceptDevelopmentPeer;
 const ISSUER: &str = "https://issuer.example.test";
 
+pub fn documents_client(origin: &str) -> DocumentsClient {
+    DocumentsClient::new(DocumentsClientConfig::new(origin.parse().unwrap(), PEER)).unwrap()
+}
+
 pub struct Issuer(PrivateJwk);
 
 impl Issuer {
@@ -333,11 +337,7 @@ impl Deployment {
     }
 
     pub fn documents_client(&self) -> DocumentsClient {
-        DocumentsClient::new(DocumentsClientConfig::new(
-            self.port.origin().parse().unwrap(),
-            PEER,
-        ))
-        .unwrap()
+        documents_client(&self.port.origin())
     }
 
     pub fn policy(&self) -> PolicyBinding {

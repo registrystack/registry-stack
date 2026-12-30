@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! A cancel while the answer of Document Store is missing. Every case loses
-//! the answer between the owner's commit and Flow's journal.
+//! A cancel while the answer of Document Store is missing, and a Document Store
+//! that is away. A lost answer is lost between the owner's commit and Flow's
+//! journal.
 use super::*;
 use registry_documents_client::{ActorKind, ExternalId, GrantState, GranteeRef};
 use registry_flow_delivery::documents::{
@@ -144,11 +145,89 @@ pub(super) async fn check_cancelled_steps() {
     };
     let ready = cancelled_store(&case).await;
     cancelled_access(&case, &ready).await;
+    owner_away(&case).await;
 
     db.batch_execute(&format!("DROP SCHEMA {schema} CASCADE"))
         .await
         .unwrap();
     docs.finish().await;
+}
+
+/// Document Store is away. A request that never left is asked again under the
+/// same key once it is back. After the reservation that is no longer so.
+async fn owner_away(case: &Case<'_>) {
+    let away = |hours| {
+        Store::independent(
+            support::documents_client(&support::closed_origin()),
+            "documents.municipal",
+            "city-office",
+            case.docs.policy(),
+            hours,
+        )
+        .unwrap()
+    };
+    let documents = case.docs.count("documents_documents").await;
+    let grants = case.docs.count("documents_grants").await;
+    let (storing, granting) = (away(None), away(Some(48)));
+    let staged = case.staged("away").await;
+    let (source, request) = &staged;
+    let archive = |store, mode| {
+        case.journal
+            .archive(source, request, store, &case.token, mode, case.budget)
+    };
+    assert_eq!(
+        archive(&storing, Mode::First).await.err(),
+        Some(Failure::NotSent)
+    );
+    assert_eq!(
+        archive(&storing, Mode::Repeat).await.err(),
+        Some(Failure::NotSent)
+    );
+    // A lookup never says so. An earlier request may have been taken.
+    assert_eq!(
+        archive(&storing, Mode::Lookup).await.err(),
+        Some(Failure::Unavailable)
+    );
+    assert_eq!(case.docs.count("documents_documents").await, documents);
+
+    // The reservation was made and its answer was lost. Read it back, and then
+    // lose the connection before the upload.
+    case.lose(archive(&case.storing, Mode::Repeat)).await;
+    assert!(matches!(
+        archive(&case.storing, Mode::Lookup).await,
+        Ok(Some(Status::AwaitingContent))
+    ));
+    assert_eq!(
+        archive(&storing, Mode::Repeat).await.err(),
+        Some(Failure::Unavailable)
+    );
+    let ready = tokio::time::timeout(Duration::from_secs(30), async {
+        loop {
+            match archive(&case.storing, Mode::Repeat).await.unwrap() {
+                Some(Status::Ready(ready)) => break ready,
+                _ => sleep(Duration::from_millis(100)).await,
+            }
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(case.docs.count("documents_documents").await, documents + 1);
+
+    let access = case.access("away", &ready);
+    let release = |store, mode| {
+        case.journal
+            .release(&access, store, &case.token, mode, case.budget)
+    };
+    for mode in [Mode::First, Mode::Repeat] {
+        assert_eq!(release(&granting, mode).await.err(), Some(Failure::NotSent));
+    }
+    assert_eq!(
+        release(&granting, Mode::Lookup).await.err(),
+        Some(Failure::Unavailable)
+    );
+    let given = release(&case.granting, Mode::Repeat).await.unwrap();
+    assert_eq!(given.unwrap().recipient(), "reader");
+    assert_eq!(case.docs.count("documents_grants").await, grants + 1);
 }
 
 async fn cancelled_store(case: &Case<'_>) -> Ready {

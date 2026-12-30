@@ -7,11 +7,12 @@ use std::collections::BTreeSet;
 
 use base64::{engine::general_purpose::STANDARD, Engine};
 use chrono::{DateTime, TimeDelta, Utc};
-use registry_document_generation_client::{DocumentGenerationClient, TransportKind};
+use registry_document_generation_client::DocumentGenerationClient;
 use registry_documents_client::{
     ActorKind, CustodianRef, DocumentGrantView, DocumentLabel, DocumentStatus, DocumentView,
     DocumentsClient, DocumentsClientError, GrantState, GranteeRef, IssueGrantRequest, PageRequest,
-    PolicyBinding, Receipt, ReservationView, ReserveDocumentRequest, Settlement, MAXIMUM_PAGE_SIZE,
+    PolicyBinding, Receipt, ReservationView, ReserveDocumentRequest, Settlement, TransportKind,
+    MAXIMUM_PAGE_SIZE,
 };
 use registry_platform_httputil::client::BearerToken;
 use registry_platform_yaml::{Digest, ExternalId, LocalId};
@@ -700,7 +701,7 @@ impl Store {
             .client
             .reserve_document(token, request.key(), &request.request)
             .await
-            .map_err(failure)?
+            .map_err(write_failure)?
             .value;
         self.reservation(request, receipt)
     }
@@ -1031,7 +1032,7 @@ impl Store {
                 &request.request,
             )
             .await
-            .map_err(failure)?
+            .map_err(write_failure)?
             .value;
         self.issued(request, receipt)
     }
@@ -1187,6 +1188,26 @@ impl Store {
             page.cursor = Some(next);
         }
         Err(Failure::Unknown)
+    }
+}
+
+/// The first write of a step. A refused connection carried nothing. An answer
+/// with an error can come from something in between, so it proves no such thing.
+fn write_failure(error: DocumentsClientError) -> Failure {
+    match error {
+        DocumentsClientError::Transport {
+            kind: TransportKind::Connect,
+        } => Failure::NotSent,
+        error => failure(error),
+    }
+}
+
+/// A read that failed before the first write of a dispatch. This dispatch
+/// changed nothing, whatever became of the read.
+pub(crate) fn unwritten(error: Failure) -> Failure {
+    match error {
+        Failure::Unavailable | Failure::Unknown => Failure::NotSent,
+        error => error,
     }
 }
 

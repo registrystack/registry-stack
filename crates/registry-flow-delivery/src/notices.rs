@@ -21,7 +21,7 @@ use serde_json::{json, Value};
 use crate::{
     delivery::{identifier, instant, local, valid_id, Application, Approval, Refusal, ResultKind},
     digest,
-    documents::{Grant, Store},
+    documents::{unwritten, Grant, Store},
     Effect, Failure, Mode,
 };
 
@@ -353,10 +353,7 @@ impl Sender {
                     store
                         .check_access(grant, authority)
                         .await
-                        .map_err(|error| match error {
-                            Failure::Unavailable | Failure::Unknown => Failure::NotSent,
-                            error => error,
-                        })?;
+                        .map_err(unwritten)?;
                 }
                 self.client
                     .submit(token, notice.key(), notice.request())
