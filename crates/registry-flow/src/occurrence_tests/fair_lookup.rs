@@ -516,8 +516,8 @@ async fn stored_completion_can_unblock_a_successor_once_without_a_second_lookup(
         }
         let checks = owner.checks.lock().unwrap()["question"];
         command(&flow, &caller, run, Action::Reconcile).await;
-        let next = step(&flow, run, 4, false).await;
-        assert_eq!(json!(next), json!(step(&flow, run, 4, false).await));
+        let next = recorded(&flow, run, 4, false).await;
+        assert_eq!(json!(next), json!(recorded(&flow, run, 4, false).await));
         match case {
             "live" => {
                 assert!(matches!(next, Turn::Continue));
@@ -529,7 +529,7 @@ async fn stored_completion_can_unblock_a_successor_once_without_a_second_lookup(
                 assert_eq!(owner.issued.lock().unwrap().len(), 2);
             }
             "stopped" => assert!(matches!(next, Turn::Finalize)),
-            _ => assert!(matches!(next, Turn::Wait(_))),
+            _ => assert!(matches!(next, Turn::Until(_))),
         }
         assert_eq!(owner.checks.lock().unwrap()["question"], checks);
         assert_eq!(

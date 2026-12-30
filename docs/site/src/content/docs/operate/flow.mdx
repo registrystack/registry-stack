@@ -240,6 +240,11 @@ Open runs then go on by themselves.
 
 You can also stop the worker for longer than `maximumDelaySeconds`.
 At the next start the log gives the number of late runs and the longest delay.
+A check that became due during the stop runs at the start, and a later one keeps its time.
+A stop waits up to five seconds for a call to an owner that is under way.
+If the call takes longer, its outcome is open. After the next start Flow looks up a write and may repeat a plain read.
+It first waits until four times the `attemptTimeoutMilliseconds` of the operation have passed since the call began.
+Until then the status may say `running` for up to 30 seconds, then `waiting`.
 Flow looks up each write whose reply was lost and does not send it again without an answer from its owner.
 It may repeat a plain read.
 A call that was sent has its own recovery time. If the stop outlasts it, the run is blocked and you need to [recover it](#recover-a-run).

@@ -43,8 +43,13 @@ impl Wait {
     }
 
     async fn with(desk_of: Desk) -> Self {
+        Self::every(HOUR, desk_of).await
+    }
+
+    /// The desk is asked again after so many seconds.
+    async fn every(seconds: u32, desk_of: Desk) -> Self {
         let owner = Arc::new(desk_of);
-        let (flow, caller, _dir) = desk(owner.clone(), HOUR).await;
+        let (flow, caller, _dir) = desk(owner.clone(), seconds).await;
         let engine = Self::engine(&flow).await;
         let db = flow.db.protected_session().await.unwrap();
         Self {
@@ -125,9 +130,8 @@ impl Wait {
         self.finished(run, turns + 2).await;
     }
 
-    /// A wake without a due check is one activity.
-    async fn turn(&self, run: Uuid) {
-        let turns = self.turns(run).await;
+    /// Record a wake that makes no check due.
+    async fn nudge(&self, run: Uuid) {
         let current = "SELECT generation FROM flow_runs WHERE run_id=$1";
         let generation = self.number(current, run).await;
         let mut client = self.flow.db.client().await.unwrap();
@@ -135,7 +139,98 @@ impl Wait {
         let part = format!("wake:{generation}:{}", Uuid::new_v4());
         intent(&tx, run, &part).await.unwrap();
         tx.commit().await.unwrap();
+    }
+
+    /// A wake without a due check is one activity.
+    async fn turn(&self, run: Uuid) {
+        let turns = self.turns(run).await;
+        self.nudge(run).await;
         self.finished(run, turns + 1).await;
+    }
+
+    /// The messages of this kind that the engine has for a run.
+    async fn messages(&self, run: Uuid, kind: &str) -> i64 {
+        let sql = format!(
+            "SELECT count(*) FROM registry_flow_engine.orchestrator_queue
+             WHERE instance_id=$1::uuid::text AND work_item LIKE '%{kind}%'"
+        );
+        self.number(&sql, run).await
+    }
+
+    /// Stop the worker when a step has recorded the wait for the desk and the
+    /// engine has not set the timer for it. Returns the time of the check.
+    async fn stop_before_the_timer(&self, run: Uuid) -> chrono::DateTime<Utc> {
+        // The engine sets the first timer shortly after the recorded wait.
+        let began = Instant::now();
+        while self.messages(run, "TimerFired").await == 0 {
+            assert!(began.elapsed() < LIMIT);
+            sleep(StdDuration::from_millis(20)).await;
+        }
+        self.nudge(run).await;
+        // The next step waits for this lock until the engine is stopping.
+        let mut holder = self.flow.db.protected_session().await.unwrap();
+        let held = holder.transaction().await.unwrap();
+        held.batch_execute("SET LOCAL idle_in_transaction_session_timeout=0")
+            .await
+            .unwrap();
+        held.execute(
+            "SELECT 1 FROM flow_runs WHERE run_id=$1 FOR UPDATE",
+            &[&run],
+        )
+        .await
+        .unwrap();
+        self.engine.sweep().await.unwrap();
+        let held_up = "SELECT count(*) FROM pg_stat_activity
+             WHERE datname=current_database() AND wait_event_type='Lock'";
+        let began = Instant::now();
+        while self
+            .db
+            .query_one(held_up, &[])
+            .await
+            .unwrap()
+            .get::<_, i64>(0)
+            == 0
+        {
+            assert!(began.elapsed() < StdDuration::from_secs(5));
+            sleep(StdDuration::from_millis(20)).await;
+        }
+        let (stopped, ()) = tokio::join!(self.engine.stop(), async {
+            sleep(StdDuration::from_millis(500)).await;
+            held.rollback().await.unwrap();
+        });
+        stopped.unwrap();
+        assert_eq!(self.messages(run, "ActivityCompleted").await, 1);
+        assert_eq!(self.owner.modes(run), [Mode::Dispatch, Mode::Lookup]);
+        self.status(run).await.check_expected_at.unwrap()
+    }
+
+    /// The desk has its answer. Start the worker at this time and return the
+    /// time at which it asks the desk.
+    async fn start_at(&mut self, run: Uuid, at: chrono::DateTime<Utc>) -> chrono::DateTime<Utc> {
+        self.owner.answered.store(true, Ordering::SeqCst);
+        sleep((at - Utc::now()).to_std().unwrap()).await;
+        self.engine = Self::engine(&self.flow).await;
+        let began = Instant::now();
+        while self.owner.modes(run).len() < 3 {
+            let status = self.status(run).await;
+            assert!(began.elapsed() < LIMIT * 2, "{status:?}");
+            sleep(StdDuration::from_millis(20)).await;
+        }
+        Utc::now()
+    }
+
+    /// The run goes on with the answer to one more question, in its first
+    /// execution.
+    async fn answered_at_once(&self, run: Uuid) {
+        let end = ["blocked", "completed"];
+        let status = reach(&self.flow, &self.engine, &self.caller, run, &end, 30).await;
+        assert!(went_on(&status), "{status:?}");
+        assert_eq!(
+            self.owner.modes(run),
+            [Mode::Dispatch, Mode::Lookup, Mode::Lookup]
+        );
+        let generation = "SELECT generation FROM flow_runs WHERE run_id=$1";
+        assert_eq!(self.number(generation, run).await, 1);
     }
 
     async fn turn_until(&self, run: Uuid, turns: i64) {
@@ -509,6 +604,46 @@ async fn an_appointment_crosses_the_change_and_retention_removes_every_history()
         assert!(began.elapsed() < LIMIT);
         sleep(StdDuration::from_millis(50)).await;
     }
+    wait.engine.stop().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_wait_that_ends_during_a_stop_ends_with_the_next_start() {
+    let mut wait = Wait::every(30, Desk::default()).await;
+    let run = wait.run("a").await;
+    let due = wait.stop_before_the_timer(run).await;
+    let start = due + Duration::seconds(3);
+    let asked = wait.start_at(run, start).await;
+    assert!(asked < start + Duration::seconds(10), "{start} {asked}");
+    wait.answered_at_once(run).await;
+    wait.engine.stop().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_wait_that_goes_on_after_a_stop_ends_at_its_time() {
+    let mut wait = Wait::every(30, Desk::default()).await;
+    let run = wait.run("a").await;
+    let due = wait.stop_before_the_timer(run).await;
+    let asked = wait.start_at(run, due - Duration::seconds(8)).await;
+    assert!(
+        due - Duration::seconds(1) < asked && asked < due + Duration::seconds(6),
+        "{due} {asked}"
+    );
+    wait.answered_at_once(run).await;
+    wait.engine.stop().await.unwrap();
+}
+
+/// The desk answers for 45 seconds. A wait of 30 seconds from the start on
+/// would end after that.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_stop_during_a_wait_leaves_time_for_the_answer() {
+    let desk_of = Desk::default();
+    desk_of.available_seconds.store(45, Ordering::SeqCst);
+    let mut wait = Wait::every(30, desk_of).await;
+    let run = wait.run("a").await;
+    let due = wait.stop_before_the_timer(run).await;
+    wait.start_at(run, due + Duration::seconds(3)).await;
+    wait.answered_at_once(run).await;
     wait.engine.stop().await.unwrap();
 }
 

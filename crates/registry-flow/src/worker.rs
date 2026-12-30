@@ -102,7 +102,25 @@ pub(crate) async fn advance_checks(tx: &Transaction<'_>, run: Uuid) -> Result<()
     Ok(())
 }
 
+/// Record a wait with the time at which it ends. Neither a stop before the
+/// engine sets its timer nor a repeated delivery then makes the wait longer.
+/// The engine compares its timers with the clock of this host, not with that
+/// of the database.
 async fn commit(
+    tx: deadpool_postgres::Transaction<'_>,
+    ticket: Ticket,
+    turn: Turn,
+) -> Result<Turn> {
+    let turn = match turn {
+        Turn::Wait(ms) => Turn::Until(Utc::now().timestamp_millis().saturating_add_unsigned(ms)),
+        turn => turn,
+    };
+    commit_receipt(tx, ticket, turn).await
+}
+
+/// Record a turn as it is. The first interpreter waits for a duration, and
+/// its recorded histories keep that form.
+async fn commit_receipt(
     tx: deadpool_postgres::Transaction<'_>,
     ticket: Ticket,
     turn: Turn,
@@ -1051,7 +1069,7 @@ impl Flow {
             json!({"step":step,"reason":reason}),
         )
         .await?;
-        commit(
+        commit_receipt(
             tx,
             ticket,
             if delay == 0 {

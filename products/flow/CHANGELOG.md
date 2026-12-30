@@ -28,11 +28,13 @@
   within ten seconds.
 - A v2 run goes on after a pause longer than `maximumDelaySeconds`. Before,
   each run whose next check fell into the pause was blocked and needed
-  `reconcile`. Flow looks up a write whose reply was lost and does not send it
-  again without an answer of the owner. A plain read may be repeated. A pause
-  longer than the recovery time of a call that was sent still leaves that call
-  to an operator. The log gives the number of late runs and the longest delay.
-  The metric `flow_late_checks_total` counts late checks.
+  `reconcile`. A check that became due while the worker was stopped runs at
+  the next start, and a later one keeps its time. Flow looks up a write whose
+  reply was lost and does not send it again without an answer of the owner. A
+  plain read may be repeated. A pause longer than the recovery time of a call
+  that was sent still leaves that call to an operator. The log gives the
+  number of late runs and the longest delay. The metric
+  `flow_late_checks_total` counts late checks.
 - A lost database connection no longer blocks a v2 run. A step repeats its
   work for up to a minute. If the engine ends an execution all the same, the
   recovery sweep starts a new one, which continues from the ledger. After

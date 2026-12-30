@@ -129,15 +129,19 @@ impl Ticket {
 #[derive(Clone, Copy, Serialize, Deserialize)]
 pub(crate) enum Turn {
     Continue,
+    /// Milliseconds from now. Only the first interpreter records this form.
     Wait(u64),
+    /// The end of the wait in milliseconds of the Unix time of this host.
+    Until(i64),
     Blocked,
     Finalize,
     Done(Uuid),
     Fenced,
 }
 
-// Replay contains only opaque IDs, control outcomes and elapsed durations.
-// Do not read a clock, package, mutable configuration or database here.
+// Replay contains only opaque IDs, control outcomes, elapsed durations and
+// the times at which waits end. Do not read a package, mutable configuration
+// or database here, and let no decision depend on a clock.
 // The ledger holds everything a run needs, so a new history starts from the
 // ticket alone. Unread wakes move along with it.
 async fn orchestrate(
@@ -167,17 +171,12 @@ async fn orchestrate(
         activity = ACTIVITY;
         match turn {
             Turn::Continue => {}
-            Turn::Wait(ms) => {
-                // Both nudges only schedule a fresh read of the ledger.
-                match ctx
-                    .select2(
-                        ctx.dequeue_event(WAKE),
-                        ctx.schedule_timer(Duration::from_millis(ms)),
-                    )
-                    .await
-                {
-                    duroxide::Either2::First(_) | duroxide::Either2::Second(()) => continue,
-                }
+            Turn::Wait(ms) => wait(&ctx, ms).await,
+            // The engine adds the delay to the same clock at once. A replay
+            // keeps the recorded timer and ignores the delay.
+            Turn::Until(end) => {
+                let left = end.saturating_sub(chrono::Utc::now().timestamp_millis());
+                wait(&ctx, left.max(0) as u64).await;
             }
             Turn::Blocked => {
                 ctx.dequeue_event(WAKE).await;
@@ -186,6 +185,19 @@ async fn orchestrate(
             Turn::Done(receipt) => return Ok(Some(receipt)),
             Turn::Fenced => return Ok(None),
         }
+    }
+}
+
+/// Both nudges only schedule a fresh read of the ledger.
+async fn wait(ctx: &OrchestrationContext, ms: u64) {
+    match ctx
+        .select2(
+            ctx.dequeue_event(WAKE),
+            ctx.schedule_timer(Duration::from_millis(ms)),
+        )
+        .await
+    {
+        duroxide::Either2::First(_) | duroxide::Either2::Second(()) => {}
     }
 }
 

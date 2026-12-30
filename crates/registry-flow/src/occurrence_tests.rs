@@ -271,7 +271,11 @@ async fn waiting_child_is_private_and_due_time_survives_redelivery() {
         .tick(ticket(1), false, 5000, INTERPRETER_VERSION_V2)
         .await
         .unwrap();
-    assert!(matches!(wait, Turn::Wait(1_209_590_000..=1_209_600_000)));
+    let Turn::Until(end) = wait else {
+        panic!("must wait for the deadline of the process")
+    };
+    let left = end - Utc::now().timestamp_millis();
+    assert!((1_209_590_000..=1_209_600_000).contains(&left), "{left}");
     assert_eq!(
         json!(flow
             .tick(ticket(1), false, 5000, INTERPRETER_VERSION_V2)
@@ -289,7 +293,7 @@ async fn waiting_child_is_private_and_due_time_survives_redelivery() {
         flow.tick(ticket(2), false, 5000, INTERPRETER_VERSION_V2)
             .await
             .unwrap(),
-        Turn::Wait(_)
+        Turn::Until(_)
     ));
     let second = client.query_one(query, &[&run]).await.unwrap();
     assert_eq!(load(&first)["scopes"], load(&second)["scopes"]);
@@ -553,7 +557,8 @@ async fn customer_run(owner: Arc<Controlled>) -> (Flow, Principal, uuid::Uuid, t
     (flow, caller, run, dir)
 }
 
-async fn step(flow: &Flow, run: uuid::Uuid, invocation: i64, finalize: bool) -> Turn {
+/// One activity of the second interpreter, with the turn that it records.
+async fn recorded(flow: &Flow, run: uuid::Uuid, invocation: i64, finalize: bool) -> Turn {
     flow.tick(
         Ticket {
             run,
@@ -566,6 +571,14 @@ async fn step(flow: &Flow, run: uuid::Uuid, invocation: i64, finalize: bool) -> 
     )
     .await
     .unwrap()
+}
+
+/// The same, with a wait given as the time that is left.
+async fn step(flow: &Flow, run: uuid::Uuid, invocation: i64, finalize: bool) -> Turn {
+    match recorded(flow, run, invocation, finalize).await {
+        Turn::Until(end) => Turn::Wait((end - Utc::now().timestamp_millis()).max(0) as u64),
+        turn => turn,
+    }
 }
 
 async fn command(flow: &Flow, who: &Principal, run: uuid::Uuid, action: Action) {
