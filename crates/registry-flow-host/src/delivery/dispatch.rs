@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 use super::*;
+use registry_flow_core::recovery::NO_RECIPIENT;
 use registry_flow_delivery::{
     documents::Status,
     notices::{Notice, Progress},
@@ -175,11 +176,15 @@ impl Delivery {
         let values = call["values"].as_object().ok_or(Error::Invalid)?;
         require(
             call == r.call
-                && values.len() == self.fields.len()
                 && values
                     .iter()
-                    .all(|(k, v)| self.fields.get(k).is_some_and(|field| field.accepts(v))),
+                    .all(|(k, v)| self.fields.get(k).is_some_and(|field| field.accepts(v)))
+                && self
+                    .fields
+                    .iter()
+                    .all(|(k, field)| field.optional || values.contains_key(k)),
         )?;
+        let none = Value::Null;
         let origin = match (r.protected.get("caller"), r.protected.get("producer")) {
             (Some(c), None) => {
                 let _: registry_flow::VerifiedCaller = serde_json::from_value(c.clone())?;
@@ -189,6 +194,19 @@ impl Delivery {
                 let _: registry_flow::VerifiedEvent = serde_json::from_value(event.clone())?;
                 event
             }
+            // A date started this run. Only a list of recipients asks who did.
+            (None, None)
+                if matches!(
+                    self.task,
+                    Task::Render { .. }
+                        | Task::Message {
+                            to: To::Address | To::Office(..),
+                            ..
+                        }
+                ) =>
+            {
+                &none
+            }
             _ => return Err(Error::Denied),
         };
         let message = match &self.task {
@@ -197,7 +215,7 @@ impl Delivery {
                 None
             }
             Task::Message {
-                directory,
+                to: To::Entry(directory),
                 data,
                 notice,
                 ..
@@ -208,6 +226,7 @@ impl Delivery {
                     None => project(data, &r.call["values"], &["application"])?,
                 })
             }
+            Task::Message { data, .. } => Some(project(data, &r.call["values"], &["to"])?),
             _ => None,
         };
         let bearer = token(&self.token).await?;
@@ -483,17 +502,43 @@ impl Delivery {
             Task::Message {
                 template,
                 sender,
-                directory,
+                to,
                 access,
                 evidence,
                 ..
             } => {
-                let target = directory.resolve(self, r)?;
-                let grant = access
-                    .as_ref()
-                    .map(|a| a.grant(r, &trace.scope, &target, &self.settings["selector"]))
-                    .transpose()?;
-                let address = target.address.ok_or(Error::Denied)?;
+                let (address, grant) = match to {
+                    To::Entry(directory) => {
+                        let target = directory.resolve(self, r)?;
+                        let grant = access
+                            .as_ref()
+                            .map(|a| a.grant(r, &trace.scope, &target, &self.settings["selector"]))
+                            .transpose()?;
+                        (target.address.ok_or(Error::Denied)?, grant)
+                    }
+                    To::Office(directory, name) => (
+                        directory.office(&self.resolver, name, template.transport())?,
+                        None,
+                    ),
+                    To::Address => {
+                        let given = values.get("to").and_then(Value::as_str);
+                        let found = given
+                            .and_then(directory::address)
+                            .filter(|to| directory::carries(template.transport(), to));
+                        let Some(address) = found else {
+                            // Nothing was sent, and nothing can be, so the
+                            // key needs no closing at Notifications.
+                            if close {
+                                return Ok(Observation::Closed {
+                                    evidence: json!({"prevented":true, "key":trace.key}),
+                                });
+                            }
+                            let output = json!({"status":NO_RECIPIENT});
+                            return trace.confirm(&output.clone(), output);
+                        };
+                        (address, None)
+                    }
+                };
                 let notice = template
                     .message(
                         effect,
@@ -700,16 +745,18 @@ impl Owner for Delivery {
                     store.check_policy(&bearer).await.map_err(failure)?;
                 }
             }
-            Task::Message {
-                template,
-                directory,
-                ..
-            } => directory.check(
-                &self.resolver,
-                &self.process,
-                &self.settings["selector"],
-                Some(template.transport()),
-            )?,
+            Task::Message { template, to, .. } => match to {
+                To::Entry(directory) => directory.check(
+                    &self.resolver,
+                    &self.process,
+                    &self.settings["selector"],
+                    Some(template.transport()),
+                )?,
+                To::Office(directory, name) => {
+                    directory.office(&self.resolver, name, template.transport())?;
+                }
+                To::Address => (),
+            },
             Task::Render {
                 client, template, ..
             } => template.preflight(client, &bearer).await.map_err(failure)?,

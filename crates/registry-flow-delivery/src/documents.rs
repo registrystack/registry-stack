@@ -84,7 +84,7 @@ impl DocumentTemplate {
                 return Err(Failure::Binding);
             }
         }
-        if name.contains('_') || version == 0 || projection.is_empty() || projection.len() > 64 {
+        if name.contains('_') || version == 0 || projection.len() > 128 {
             return Err(Failure::Binding);
         }
         Ok(Self {

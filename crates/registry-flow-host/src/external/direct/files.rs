@@ -135,6 +135,7 @@ impl Files {
                     "business",
                 )
                 .map_err(|_invalid_file_release_key| Error::Invalid)?;
+            let none = Value::Null;
             let principal = match (r.protected.get("caller"), r.protected.get("producer")) {
                 (Some(v), None) => {
                     let _: registry_flow::VerifiedCaller = serde_json::from_value(v.clone())?;
@@ -144,7 +145,9 @@ impl Files {
                     let _: registry_flow::VerifiedEvent = serde_json::from_value(v.clone())?;
                     v
                 }
-                _ => return Err(Error::Denied),
+                // A date started this run, as for the step that stored it.
+                (None, None) => &none,
+                (Some(_), Some(_)) => return Err(Error::Denied),
             };
             let scope = digest(&(
                 "delivery-scope-v2",
