@@ -16,16 +16,16 @@ struct Service {
 
 const MCP: Service = Service {
     command: "mcp",
-    binary: "breg-mcp",
-    unmanaged_env: "BREG_MCP_BIN",
-    managed_env: "RSTACK_BREG_MCP_BIN",
+    binary: "registry-mcp",
+    unmanaged_env: "REGISTRY_MCP_BIN",
+    managed_env: "RSTACK_MCP_BIN",
 };
 
-const REVIEW: Service = Service {
-    command: "review",
-    binary: "breg-review",
-    unmanaged_env: "BREG_REVIEW_BIN",
-    managed_env: "RSTACK_BREG_REVIEW_BIN",
+const CONFIRMATION: Service = Service {
+    command: "confirmation",
+    binary: "confirmation",
+    unmanaged_env: "CONFIRMATION_BIN",
+    managed_env: "RSTACK_CONFIRMATION_BIN",
 };
 
 /// Write an executable that this test process never holds open for writing.
@@ -75,7 +75,7 @@ fn run(service: Service, binary: &Path, capture: &Path, arguments: &[&str]) -> O
 
 #[test]
 fn unmanaged_service_serve_preserves_arguments_streams_process_status_and_lease() {
-    for service in [MCP, REVIEW] {
+    for service in [MCP, CONFIRMATION] {
         let temp = tempfile::tempdir().unwrap();
         let binary = runtime(temp.path(), service.binary, 17);
         let capture = temp.path().join("capture");
@@ -128,7 +128,7 @@ fn unmanaged_service_serve_preserves_arguments_streams_process_status_and_lease(
 
 #[test]
 fn unmanaged_service_serve_falls_back_to_path() {
-    for service in [MCP, REVIEW] {
+    for service in [MCP, CONFIRMATION] {
         let temp = tempfile::tempdir().unwrap();
         runtime(temp.path(), service.binary, 21);
         let capture = temp.path().join("capture");
@@ -165,7 +165,7 @@ fn unmanaged_service_serve_falls_back_to_path() {
 
 #[test]
 fn managed_service_serve_uses_the_selected_generation_instead_of_path() {
-    for service in [MCP, REVIEW] {
+    for service in [MCP, CONFIRMATION] {
         let temp = tempfile::tempdir().unwrap();
         let generation = temp.path().join("generation");
         let selected_directory = generation.join("components/breg").join(service.binary);
@@ -210,7 +210,7 @@ fn managed_service_serve_uses_the_selected_generation_instead_of_path() {
 
 #[test]
 fn managed_service_does_not_fall_back_when_the_optional_binary_is_absent() {
-    for service in [MCP, REVIEW] {
+    for service in [MCP, CONFIRMATION] {
         let temp = tempfile::tempdir().unwrap();
         let generation = temp.path().join("generation");
         fs::create_dir(&generation).unwrap();
@@ -249,7 +249,7 @@ fn managed_service_does_not_fall_back_when_the_optional_binary_is_absent() {
 
 #[test]
 fn managed_service_refuses_a_same_version_unmanaged_override() {
-    for service in [MCP, REVIEW] {
+    for service in [MCP, CONFIRMATION] {
         let temp = tempfile::tempdir().unwrap();
         let generation = temp.path().join("generation");
         let selected_directory = generation.join("components/breg").join(service.binary);
@@ -284,7 +284,7 @@ fn managed_service_refuses_a_same_version_unmanaged_override() {
 
 #[test]
 fn service_check_forwards_report_format_and_check_options() {
-    for service in [MCP, REVIEW] {
+    for service in [MCP, CONFIRMATION] {
         let temp = tempfile::tempdir().unwrap();
         let binary = runtime(temp.path(), service.binary, 23);
         let capture = temp.path().join("capture");
@@ -326,7 +326,7 @@ fn service_check_forwards_report_format_and_check_options() {
 
 #[test]
 fn service_serve_rejects_explicit_json_report_format_before_launch() {
-    for service in [MCP, REVIEW] {
+    for service in [MCP, CONFIRMATION] {
         let temp = tempfile::tempdir().unwrap();
         let binary = runtime(temp.path(), service.binary, 0);
         let capture = temp.path().join("capture");
@@ -355,7 +355,7 @@ fn service_serve_rejects_explicit_json_report_format_before_launch() {
 
 #[test]
 fn service_serve_rejects_explicit_human_report_format_before_launch() {
-    for service in [MCP, REVIEW] {
+    for service in [MCP, CONFIRMATION] {
         let temp = tempfile::tempdir().unwrap();
         let binary = runtime(temp.path(), service.binary, 0);
         let capture = temp.path().join("capture");
@@ -389,7 +389,7 @@ fn service_wrappers_forward_the_resolved_posture() {
         "#!/bin/sh\nprintf '%s\\n' \"${REGISTRY_STACK_POSTURE-unset}\"\n",
     );
 
-    for service in [MCP, REVIEW] {
+    for service in [MCP, CONFIRMATION] {
         for action in ["check", "serve"] {
             for (flag, environment, expected) in [
                 (Some("production"), None, "production"),
