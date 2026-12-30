@@ -261,10 +261,13 @@ test('an uncertain decision or inconsistent retained evidence never causes anoth
 
 test('Casework recovery discards the page reply and uses only reads after reload', async t => {
   const origin = 'https://app.example.test'
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const diagnostic = t.mock.method(console, 'error', () => {})
   for (const fault of ['none', 'key', 'revision', 'body', 'refused', 'unfinished', 'duplicate',
-    'reload', 'redirect', 'sign-in', 'subject', 'receipt']) {
+    'reload', 'redirect', 'sign-in', 'subject', 'receipt', 'failed', 'failed-after-headers', 'stalled']) {
     const { input, replies, calls, send } = reviewScript()
     const page = new EventEmitter()
+    const completion = Promise.withResolvers()
     let reloaded = false
     let posted
     let matches
@@ -296,10 +299,18 @@ test('Casework recovery discards the page reply and uses only reads after reload
         postData: () => fault === 'body' ? '{}' : options.body }
       page.emit('request', posted)
       calls.push({ path: route, ...options })
-      const observed = { request: () => posted, url: posted.url, status: () => fault === 'refused' ? 409 : 204,
-        finished: async () => fault === 'unfinished' ? new Error('no completion') : null }
+      const finished = async () => {
+        if (fault === 'failed-after-headers') page.emit('requestfailed', posted)
+        if (['failed', 'failed-after-headers', 'stalled'].includes(fault)) return completion.promise
+        return fault === 'unfinished' ? new Error('no completion') : null
+      }
+      const observed = { request: () => posted, url: posted.url, status: () => fault === 'refused' ? 409 : 204, finished }
       assert.ok(matches(observed))
-      response.resolve(observed)
+      if (fault === 'failed') page.emit('requestfailed', posted)
+      else {
+        response.resolve(observed)
+        page.emit('requestfailed', { ...posted, method: () => 'GET' })
+      }
       // Only Playwright sees the response. No decision acknowledgement reaches page code.
       return { then: () => assert.fail('page waited for an acknowledgement') }
     })
@@ -313,15 +324,47 @@ test('Casework recovery discards the page reply and uses only reads after reload
     }, input)
     try {
       if (fault === 'none') assert.deepEqual(await run(), casework.review)
-      else await assert.rejects(run, undefined, fault)
+      else if (['failed', 'failed-after-headers', 'stalled'].includes(fault)) {
+        const outcome = run().then(() => 'passed', error => error.message)
+        await new Promise(resolve => setImmediate(resolve))
+        if (fault === 'stalled') t.mock.timers.tick(15_000)
+        const message = await Promise.race([outcome, new Promise(resolve => setImmediate(resolve, 'pending'))])
+        assert.equal(message, fault === 'stalled' ? 'Timed out during decision completion.' : 'Decision request failed.')
+        const phase = fault === 'failed' ? 'decision dispatch' : 'decision completion'
+        assert.deepEqual(diagnostic.mock.calls.at(-1).arguments, ['Reference review stopped during ' + phase + '.'])
+        completion.resolve(null)
+        await new Promise(resolve => setImmediate(resolve))
+        assert.equal(reloaded, false)
+      } else await assert.rejects(run, undefined, fault)
       assert.equal(fetch.mock.callCount(), 1)
       assert.equal(calls.filter(c => c.method === 'POST').length, 2)
       if (!['none', 'receipt', 'duplicate'].includes(fault)) assert.equal(calls.length, 3)
       assert.equal(page.listenerCount('request'), 0)
+      assert.equal(page.listenerCount('requestfailed'), 0)
     } finally {
       fetch.mock.restore()
     }
   }
+})
+
+test('Casework recovery stops on a stalled claim even if the held task arrives late', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const diagnostic = t.mock.method(console, 'error', () => {})
+  const { input, calls, send } = reviewScript()
+  const heldTask = Promise.withResolvers()
+  const outcome = reviewSeededTask(async (...args) => {
+    const result = await send(...args)
+    if (calls.length === 1) await heldTask.promise
+    return result
+  }, input).then(() => 'passed', error => error.message)
+  await new Promise(resolve => setImmediate(resolve))
+  t.mock.timers.tick(15_000)
+  const message = await Promise.race([outcome, new Promise(resolve => setImmediate(resolve, 'pending'))])
+  assert.equal(message, 'Timed out during task claim.')
+  assert.deepEqual(diagnostic.mock.calls[0].arguments, ['Reference review stopped during task claim.'])
+  heldTask.resolve()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(calls.length, 1)
 })
 
 test('Casework recovery refuses an absent or unrelated discovery before reading a task', async () => {

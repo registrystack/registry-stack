@@ -7,7 +7,7 @@ import { isAbsolute, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { BrowserAuthorizationError, BrowserAuthorizationEvidence, browserStages, logoutCheckpoints, readBrowserAuthorizationRecords, requestFrameForDiagnostics, withIssuerLogoutCallback } from './browser-authorization.mjs'
 import { browserEvidenceFilename, browserEvidenceHeader, maxBrowserEvidenceRows } from './browser-edge.mjs'
-import { checkReviewResult, reviewAfterReload } from './browser-review.mjs'
+import { checkReviewResult, reviewAfterReload, reviewStep } from './browser-review.mjs'
 import { registerBusiness } from './browser-registration.mjs'
 import { assertReceipt } from './receipt.mjs'
 
@@ -377,8 +377,9 @@ async function checkCasework() {
   const review = await reviewAfterReload({ page, origin, sessionIdentity }, send, {
     task: read.body, submission, decision, reviewer: { issuer, subject: reviewerSubject }, accepted,
   })
-  const caseworkSubject = (await sessionIdentity(page)).claims?.sub
-  const lastCookie = (await reviewer.context.cookies(origin)).find(cookie => cookie.name === cookieName)
+  const caseworkSubject = (await reviewStep('final reviewer read', sessionIdentity(page))).claims?.sub
+  const cookies = await reviewStep('session cookie check', reviewer.context.cookies(origin))
+  const lastCookie = cookies.find(cookie => cookie.name === cookieName)
   assert.ok(lastCookie?.value === firstCookie.value)
   assert.equal(reviewer.authorizations.size, 2)
 
