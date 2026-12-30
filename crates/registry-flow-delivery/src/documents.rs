@@ -25,6 +25,9 @@ use crate::{
 };
 
 const PDF: &str = "application/pdf";
+/// How long after its deadline an upload counts as lapsed. The clocks of Flow
+/// and the owner can differ, and an upload that began in time can end late.
+const LAPSE_MARGIN: TimeDelta = TimeDelta::minutes(5);
 
 /// Frozen at the initial reservation, including if its response never arrives.
 /// Document Store permanently spends the key and replays its original
@@ -385,6 +388,10 @@ impl Reserved {
     pub fn upload_expiry(&self) -> Result<DateTime<Utc>, Failure> {
         instant(&self.receipt.upload_expires_at)
     }
+    /// Without content by now, this reservation can never get any.
+    pub(crate) fn lapsed(&self) -> Result<bool, Failure> {
+        Ok(self.upload_expiry()? + LAPSE_MARGIN <= Utc::now())
+    }
 }
 
 pub enum Status {
@@ -466,6 +473,9 @@ impl Grant {
         self.covers(&self.ready)
             && self.receipt.state == GrantState::Active
             && self.receipt.revoked_at.is_none()
+    }
+    pub fn state(&self) -> GrantState {
+        self.receipt.state
     }
     pub fn recipient(&self) -> &str {
         self.receipt.grantee.subject.as_str()
@@ -1053,8 +1063,10 @@ impl Store {
         Ok(())
     }
 
-    /// `None` is final, as for a reservation. Settling revokes nothing.
-    pub(crate) async fn settle_grant(
+    /// Settle the key of a cancelled access step. `None` is final, as for a
+    /// reservation. Settling revokes nothing: a grant that was already issued
+    /// is reported in the state it has now.
+    pub async fn settle_grant(
         &self,
         request: &AccessRequest,
         token: &BearerToken,
@@ -1073,12 +1085,7 @@ impl Store {
             .value
         {
             Settlement::Closed => Ok(None),
-            Settlement::Found(mut receipt) => {
-                // Record the access as it was given, also if it has ended since.
-                receipt.state = GrantState::Active;
-                receipt.revoked_at = None;
-                self.issued(request, receipt).map(Some)
-            }
+            Settlement::Found(receipt) => self.recorded(request, receipt).map(Some),
         }
     }
 
@@ -1087,12 +1094,23 @@ impl Store {
         request: &AccessRequest,
         receipt: DocumentGrantView,
     ) -> Result<Grant, Failure> {
+        if receipt.state != GrantState::Active {
+            return Err(Failure::InvalidEvidence);
+        }
+        self.recorded(request, receipt)
+    }
+
+    /// The grant that answers this request, in whatever state it is.
+    fn recorded(
+        &self,
+        request: &AccessRequest,
+        receipt: DocumentGrantView,
+    ) -> Result<Grant, Failure> {
         if !valid_id(&receipt.id)
             || receipt.document_id != request.ready.document
             || receipt.version_id != request.ready.version
             || !request.names(&receipt.grantee)
-            || receipt.state != GrantState::Active
-            || receipt.revoked_at.is_some()
+            || receipt.revoked_at.is_some() != (receipt.state == GrantState::Revoked)
             || instant(&receipt.expires_at)? - instant(&receipt.issued_at)?
                 != TimeDelta::hours(i64::from(self.expiry_hours))
         {
