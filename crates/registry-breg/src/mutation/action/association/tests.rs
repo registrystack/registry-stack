@@ -599,6 +599,12 @@ fn settlement_needs_the_original_binding_and_exact_native_response_journal_entry
     }
 }
 
+fn owner_audit_profile() -> AuditProfile {
+    let mut key = zeroize::Zeroizing::new(vec![0; 32]);
+    getrandom::fill(key.as_mut_slice()).expect("generate an audit key for this owner fixture");
+    AuditProfile::production_from_secret_bytes(key).expect("valid keyed owner audit profile")
+}
+
 #[cfg(feature = "postgres-test")]
 #[path = "postgres.rs"]
 mod postgres;
@@ -666,17 +672,11 @@ async fn only_a_retained_exact_pair_can_recover_publication() {
     let first = begin(request.clone());
     let last = end(terminal.clone());
     let fact = a.stop_fact(Reason::Cancelled, &last).unwrap();
-    let owner = |writer| {
-        RegistryAudit::new(
-            AuditProfile::production_from_secret_bytes(vec![7; 32].into()).unwrap(),
-            writer,
-        )
-    };
     let posture = Posture::Production;
-    let memory = owner(AuditWriter::from_line_sink(
-        Box::new(std::io::sink()),
-        posture,
-    ));
+    let memory = RegistryAudit::new(
+        owner_audit_profile(),
+        AuditWriter::from_line_sink(Box::new(std::io::sink()), posture),
+    );
     memory.writer().append(first.clone()).await.unwrap();
     memory.writer().append(last.clone()).await.unwrap();
     assert!(recovery::accepted(&a, fact.clone(), &memory, posture)
@@ -702,7 +702,10 @@ async fn only_a_retained_exact_pair_can_recover_publication() {
             writer.append(entry).await.unwrap();
         }
         drop(writer);
-        let journal = owner(AuditWriter::open(file, posture).await.unwrap());
+        let journal = RegistryAudit::new(
+            owner_audit_profile(),
+            AuditWriter::open(file, posture).await.unwrap(),
+        );
         assert!(recovery::accepted(&a, fact.clone(), &journal, posture)
             .await
             .is_err());
@@ -717,7 +720,11 @@ async fn only_a_retained_exact_pair_can_recover_publication() {
             .with_rotate_bytes(MIN_AUDIT_ROTATE_BYTES)
             .unwrap(),
     );
-    let journal = owner(AuditWriter::open(file.clone(), posture).await.unwrap());
+    let profile = owner_audit_profile();
+    let journal = RegistryAudit::new(
+        profile.clone(),
+        AuditWriter::open(file.clone(), posture).await.unwrap(),
+    );
     journal.writer().append(first).await.unwrap();
     for n in [65, 66] {
         journal
@@ -736,7 +743,7 @@ async fn only_a_retained_exact_pair_can_recover_publication() {
         .is_err());
     drop(journal);
     assert_eq!(AuditSegments::new(&path).sealed(2).unwrap().len(), 1);
-    let journal = owner(AuditWriter::open(file, posture).await.unwrap());
+    let journal = RegistryAudit::new(profile, AuditWriter::open(file, posture).await.unwrap());
     assert!(
         recovery::accepted(&a, fact.clone(), &journal, Posture::Development)
             .await
