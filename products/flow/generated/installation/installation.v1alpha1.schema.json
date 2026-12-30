@@ -1677,6 +1677,17 @@
     "RegisterRead": {
       "additionalProperties": false,
       "properties": {
+        "changed": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LocalId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Status when the register has a later revision of the exact record. No\nother output is given then. Omit to refuse such an answer."
+        },
         "dataset": {
           "$ref": "#/$defs/LocalId"
         },

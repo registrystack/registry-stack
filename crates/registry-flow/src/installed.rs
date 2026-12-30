@@ -354,7 +354,7 @@ impl Plan for InstalledPlan {
                 break;
             };
             let route = &process.routes[edge];
-            if route.condition.is_some() || process.timers.contains_key(&current.id) {
+            if route.condition.is_some() || process.events(&current.id).next().is_some() {
                 break;
             }
             let next = &process.steps[&route.target];
