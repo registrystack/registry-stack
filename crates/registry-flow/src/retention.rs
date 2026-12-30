@@ -24,9 +24,9 @@ async fn erase_instance(engine: &Client, run: Uuid, generation: i64) -> Result<b
 }
 
 impl Database {
-    pub(crate) async fn expire(&self, engine: &Client) -> Result<()> {
+    pub(crate) async fn expire(&self, engine: &Client, kept: &mut Vec<Uuid>) -> Result<()> {
         self.expire_payloads().await?;
-        self.expire_history(engine).await?;
+        self.expire_history(engine, kept).await?;
         self.client().await?.execute(
             "DELETE FROM flow_audit_intents WHERE event_id IN (
                 SELECT a.event_id FROM flow_audit_intents a
@@ -149,23 +149,43 @@ impl Database {
         Ok(())
     }
 
-    async fn expire_history(&self, engine: &Client) -> Result<()> {
+    /// `kept` lists the ended runs that the engine still calls running, the
+    /// one tried last at the end. They come after all others, so they keep no
+    /// other run from its turn, and each of them gets its own turn again.
+    async fn expire_history(&self, engine: &Client, kept: &mut Vec<Uuid>) -> Result<()> {
         let due=self.client().await?.query(
             "SELECT r.run_id,r.generation FROM flow_runs r JOIN flow_retention p USING(activation_id)
              WHERE r.ended_at IS NOT NULL AND r.history_erased_at IS NULL
                AND r.reason IS DISTINCT FROM 'delivery-unknown'
                AND greatest(r.ended_at,r.checked_at)+p.history_seconds*interval '1 second'<=clock_timestamp()
-             ORDER BY r.ended_at LIMIT 16", &[]
+             ORDER BY array_position($1::uuid[],r.run_id) NULLS FIRST,r.ended_at LIMIT 16",
+            &[&*kept]
         ).await?;
-        'runs: for row in due {
+        for row in due {
             let run: Uuid = row.get(0);
             // Never force deletion of an active engine execution. No Flow
             // transaction spans a provider call. Retrying a partial purge
             // treats a previously erased generation as already accounted for.
+            let mut running = None;
             for generation in 1..=row.get::<_, i64>(1) {
                 if !erase_instance(engine, run, generation).await? {
-                    continue 'runs;
+                    running.get_or_insert(generation);
                 }
+            }
+            let known = kept.iter().position(|id| *id == run);
+            if let Some(place) = known {
+                kept.remove(place);
+            }
+            if let Some(generation) = running {
+                kept.push(run);
+                if known.is_none() {
+                    tracing::warn!(
+                        %run,
+                        generation,
+                        "The history of an ended run stays, because the engine still calls this execution running"
+                    );
+                }
+                continue;
             }
             let mut conn = self.client().await?;
             let tx = conn.transaction().await?;

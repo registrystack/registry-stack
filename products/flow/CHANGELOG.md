@@ -48,6 +48,9 @@
   names each one.
 - The history of a v2 run stays small however long it waits. Before, each
   check made the history longer until the run failed.
+- An ended run that the engine still calls running no longer keeps the
+  history of other ended runs from erasure. The metric `flow_kept_histories`
+  counts such runs, and the log names each one.
 - A hint that arrives while a check is running makes the next check due at
   once. Before, the run waited for its usual interval.
 - BREAKING: The interpreter for v2 is now `2.1.0` and cannot continue a run of
