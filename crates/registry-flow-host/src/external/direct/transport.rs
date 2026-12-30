@@ -298,9 +298,10 @@ impl Direct {
     pub(super) async fn exchange(
         &self,
         command: Command,
-        key: &str,
+        r: &Invocation,
         mode: Mode,
-    ) -> Result<Response> {
+    ) -> Result<Option<Response>> {
+        let key = &r.operation_key;
         self.config.take_slot(self.limits.per_minute)?;
         // Authorize file release before touching Documents. Fetch the live
         // credential for the recipient again immediately before dispatch.
@@ -374,8 +375,14 @@ impl Direct {
                 self.config.take_slot(self.limits.per_minute)?;
             }
             let (client, pin) = self.client(&url).await?;
-            if let Some(token) = self.bearer().await? {
-                headers.insert(header::AUTHORIZATION, token.authorization_header_value());
+            if let Some(caller) = self.bearer().await?.map(Caller::of) {
+                if caller.changed(r) {
+                    return Ok(None);
+                }
+                headers.insert(
+                    header::AUTHORIZATION,
+                    caller.token.authorization_header_value(),
+                );
             }
             let size = headers
                 .iter()
@@ -461,11 +468,11 @@ impl Direct {
                     http::BoundedReadError::Transport(_) => Error::Unavailable,
                     _ => Error::Invalid,
                 })?;
-            return Ok(Response {
+            return Ok(Some(Response {
                 status,
                 headers,
                 body: Zeroizing::new(body),
-            });
+            }));
         }
         Err(Error::Invalid)
     }

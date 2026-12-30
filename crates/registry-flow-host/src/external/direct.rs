@@ -2,6 +2,7 @@
 //! A direct operation is scoped to one installed variant. Only the worker
 //! decides when to dispatch, look up an uncertain effect, or settle a key.
 type Context<'a> = crate::binding::Context<'a, Option<Url>, Option<Arc<dyn TokenProvider>>>;
+use crate::caller::Caller;
 use registry_flow::{
     Acceptance, Binding, Error, Invocation, Kind, Mode, Observation, Owner, Result,
 };
@@ -184,6 +185,15 @@ impl Command {
     fn prepared(&self) -> Value {
         json!({"requestDigest":self.digest})
     }
+
+    /// Whether this is the prepared request, whatever account it names.
+    fn matches(&self, saved: &Value) -> bool {
+        let mut saved = saved.clone();
+        if let Some(saved) = saved.as_object_mut() {
+            saved.remove("caller");
+        }
+        saved == self.prepared()
+    }
 }
 
 impl Direct {
@@ -245,7 +255,7 @@ impl Direct {
         };
         if r.protected
             .get("prepared")
-            .is_some_and(|s| *s != command.prepared())
+            .is_some_and(|s| !command.matches(s))
         {
             return Err(Error::Denied);
         }
@@ -271,7 +281,7 @@ impl Direct {
         accepted: Option<&Acceptance>,
     ) -> Result<Observation> {
         let command = self.command(r)?;
-        if r.protected.get("prepared") != Some(&command.prepared()) {
+        if r.protected.get("prepared").is_none() {
             return Err(Error::Denied);
         }
         let attempt = r.protected.get("dispatchAttempt").and_then(Value::as_u64);
@@ -301,7 +311,9 @@ impl Direct {
             accepted,
         };
         proof.check_prior(self)?;
-        let response = self.exchange(command, &r.operation_key, mode).await?;
+        let Some(response) = self.exchange(command, r, mode).await? else {
+            return Ok(Observation::OtherAccount);
+        };
         proof.observe(self, response)
     }
 }
@@ -323,7 +335,16 @@ impl Owner for Direct {
     }
 
     async fn prepare(&self, r: &Invocation) -> Result<Option<Value>> {
-        Ok(Some(self.command(r)?.prepared()))
+        let mut prepared = self.command(r)?.prepared();
+        if self.mapping.effect == Effect::Write {
+            // The recipient can use tokens that name nobody. Such a request
+            // names no account, and its answers count for any token.
+            let caller = self.bearer().await?.map(Caller::of);
+            if let Some(id) = caller.as_ref().and_then(Caller::id) {
+                prepared["caller"] = json!(id);
+            }
+        }
+        Ok(Some(prepared))
     }
 
     async fn observe(

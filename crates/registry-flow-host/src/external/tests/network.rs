@@ -2,6 +2,7 @@
 //! Disposable private listeners only. An explicit local interface selection
 //! and a freshly issued certificate for it are prerequisites to network tests.
 use super::*;
+use crate::caller::tokens::{FLOW, OTHER, RENEWED};
 use crate::{binding::Context, external::install};
 use registry_flow::{Acceptance, Binding, Invocation, Kind, Mode, Observation, Owner, Package};
 use registry_flow_core::{external::Effect, Occurrence, Operation, Protection};
@@ -41,6 +42,9 @@ impl TokenProvider for Credential {
         match self.0.load(Ordering::SeqCst) {
             0 => http::BearerToken::new("synthetic-one"),
             1 => http::BearerToken::new("synthetic-two"),
+            3 => http::BearerToken::new(FLOW),
+            4 => http::BearerToken::new(RENEWED),
+            5 => http::BearerToken::new(OTHER),
             _ => Err(http::TokenError::Invalid {
                 reason: "access revoked",
             }),
@@ -554,12 +558,9 @@ impl Partner {
             let (socket, _) = listener.accept().await.unwrap();
             let mut socket = tls().accept(socket).await.unwrap();
             let packet = serve(&mut socket, None).await;
-            let auth = if f.token.0.load(Ordering::SeqCst) == 0 {
-                "Bearer synthetic-one"
-            } else {
-                "Bearer synthetic-two"
-            };
-            assert!(packet.header("authorization") == Some(auth));
+            let token = f.token.bearer_token().await.unwrap();
+            let auth = format!("Bearer {}", token.expose());
+            assert!(packet.header("authorization") == Some(auth.as_str()));
             let committed = json!({"requestKey":key,"id":"confirmed"});
             let response = match mode {
                 Mode::Dispatch => {
@@ -647,6 +648,48 @@ async fn protected_booking_rotates_credentials_and_settles_without_replay() {
     assert!(timeout(Duration::from_millis(30), l.accept())
         .await
         .is_err());
+}
+
+#[tokio::test]
+#[ignore = "requires disposable TLS fixture"]
+async fn a_lost_booking_is_looked_up_only_with_the_account_that_sent_it() {
+    let l = listener(LOCAL).await;
+    let mut f = protected_booking(&l, false).await;
+    f.token.0.store(3, Ordering::SeqCst);
+    f.request
+        .protected
+        .as_object_mut()
+        .unwrap()
+        .remove("prepared");
+    f.prepare().await;
+    assert!(f.request.protected["prepared"].get("caller").is_some());
+    let mut partner = Partner {
+        drop_send: true,
+        ..Partner::default()
+    };
+    assert!(matches!(
+        partner.attempt(&f, &l, Mode::Dispatch).await,
+        Observation::Unknown
+    ));
+    // Neither another account nor a token that names nobody asks this partner.
+    // It could answer them that it has no such key, or that the key is closed.
+    for token in [5, 0] {
+        f.token.0.store(token, Ordering::SeqCst);
+        assert!(f.owner.permits(&f.request).await);
+        for mode in [Mode::Dispatch, Mode::Lookup, Mode::Close] {
+            assert!(matches!(
+                f.owner.observe(&f.request, mode, None).await,
+                Observation::OtherAccount
+            ));
+        }
+    }
+    assert!(timeout(Duration::from_millis(30), l.accept())
+        .await
+        .is_err());
+    f.token.0.store(4, Ordering::SeqCst);
+    confirmed(partner.attempt(&f, &l, Mode::Lookup).await);
+    confirmed(partner.attempt(&f, &l, Mode::Close).await);
+    assert_eq!(partner.mutations, 1);
 }
 
 #[tokio::test]
