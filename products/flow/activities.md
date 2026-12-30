@@ -253,6 +253,11 @@ each code in the process:
   be waiting, or its change can have been refused. A message on this
   path that somebody else changed the record can be wrong.
 
+Flow reads a record again before it sends the change. If somebody else changed
+the record since the run read it, Flow sends nothing and takes the `conflict`
+path. The business key is then free for another filing. Without that path the
+run stops with `condition-refused`.
+
 A `conflict` path can tell the person who files that such a record exists.
 Say only what that person may know. A refused filing also uses up its
 business key. If the key holds only values that the person typed, such as a

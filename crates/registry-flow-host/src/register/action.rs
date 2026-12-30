@@ -10,6 +10,7 @@ use registry_breg_client::{
     BRegActionTargetConditionsRequest, BRegIdempotencyKey, BRegPreparedAction, BRegProblemCode,
     TransportKind,
 };
+use std::cmp::Ordering;
 
 fn refused(mode: Mode, status: Option<u16>, code: Option<BRegProblemCode>) -> bool {
     mode == Mode::Dispatch
@@ -38,6 +39,19 @@ fn check_supporting(instant: bool, native: Option<&Value>, projected: &Value) ->
         require(project_instant(native)? == *projected)
     } else {
         require(native == projected)
+    }
+}
+
+/// A later revision means that somebody else changed the record after the run
+/// read it. That is a conflict with the register, not a fault of the binding.
+fn check_unchanged(found: &str, expected: u64) -> Result<()> {
+    let found: u64 = found
+        .parse()
+        .map_err(|_revision_without_a_number| Error::Invalid)?;
+    match found.cmp(&expected) {
+        Ordering::Equal => Ok(()),
+        Ordering::Greater => Err(Error::Conflict),
+        Ordering::Less => Err(Error::Invalid),
     }
 }
 
@@ -350,9 +364,9 @@ impl Action {
                         && row.meta.dataset_id == target.dataset.as_str()
                         && row.meta.record_type_id == target.record_type.as_str()
                         && row.data.record_id == *id
-                        && row.data.revision_id == revision.to_string()
                         && row.data.domain_data.len() == 1,
                 )?;
+                check_unchanged(&row.data.revision_id, *revision)?;
                 if let Some(projected) = command.supporting.get(api.as_str()) {
                     check_supporting(
                         instants.contains(api.as_str()),
@@ -550,6 +564,15 @@ impl Action {
             }) if mode == Mode::Dispatch => Ok(Observation::NotDispatched),
             Err(error) => Ok(crate::failed_attempt(breg_error(error))),
         }
+    }
+}
+
+#[test]
+fn a_later_revision_is_a_conflict_and_an_earlier_one_is_a_fault() {
+    check_unchanged("4", 4).unwrap();
+    assert!(matches!(check_unchanged("5", 4), Err(Error::Conflict)));
+    for wrong in ["3", "", "4a"] {
+        assert!(matches!(check_unchanged(wrong, 4), Err(Error::Invalid)));
     }
 }
 

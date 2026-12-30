@@ -48,6 +48,10 @@
   the process, if the action declares `conflict`. Nothing is sent to the
   register. The run stopped for an operator before. Without the path it still
   stops with `duplicate-business-key`.
+- A register action also takes its `conflict` path when somebody else changed
+  the record after the run read it. Nothing is sent and the business key stays
+  free. Without the path the run stops with `condition-refused`. It stopped
+  with `binding-invalid` before.
 - A command with an unknown `reasonCode` is refused with the name of the field
   and the four reasons. The OpenAPI document lists them.
 - `flow export` names the owner command that creates the report it needs, when it

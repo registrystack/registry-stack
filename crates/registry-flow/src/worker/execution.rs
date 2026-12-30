@@ -254,28 +254,41 @@ async fn freeze(
     if taken {
         // Another occurrence holds this key. The author drew a path for that,
         // so the step ends here and nothing reaches the register.
-        tx.execute(
-            "UPDATE flow_effects SET phase='confirmed',disposition='committed',
-            evidence=$3,output=$4,confirmed_at=clock_timestamp(),next_check=NULL
-            WHERE run_id=$1 AND step=$2",
-            &[
-                &run,
-                &key,
-                &json!({"businessKeyHeld":true}),
-                &json!({"status":"conflict"}),
-            ],
-        )
-        .await?;
-        audit(
-            tx,
-            run,
-            "business-key-held",
-            "worker",
-            json!({"key":key,"operation":request.operation}),
-        )
-        .await?;
+        let evidence = json!({"businessKeyHeld":true});
+        take_conflict_path(tx, &request, "business-key-held", &evidence).await?;
     }
     Ok(())
+}
+
+/// End a register action on the path that its author drew for a conflict.
+/// The caller has checked that nothing of this request was ever sent.
+async fn take_conflict_path(
+    tx: &Transaction<'_>,
+    request: &Invocation,
+    event: &str,
+    evidence: &Value,
+) -> Result<()> {
+    tx.execute(
+        "UPDATE flow_effects SET phase='confirmed',disposition='committed',
+        evidence=$3,output=$4,confirmed_at=clock_timestamp(),next_check=NULL,
+        leased_until=NULL,reason=NULL
+        WHERE run_id=$1 AND step=$2",
+        &[
+            &request.run,
+            &request.step,
+            evidence,
+            &json!({"status":"conflict"}),
+        ],
+    )
+    .await?;
+    audit(
+        tx,
+        request.run,
+        event,
+        "worker",
+        json!({"key":request.step,"operation":request.operation}),
+    )
+    .await
 }
 
 async fn suppress(tx: &Transaction<'_>, run: Uuid) -> Result<()> {
@@ -1153,6 +1166,34 @@ impl Flow {
             return commit(tx, ticket, Turn::Continue).await;
         }
         if let Err(e) = access {
+            let unsent = current
+                .get::<_, Option<DateTime<Utc>>>("first_handed_at")
+                .is_none();
+            if matches!(e, Error::Conflict)
+                && mode == Mode::Dispatch
+                && unsent
+                && operation.routes_conflict()
+            {
+                // Somebody else changed the record after this run read it.
+                // Nothing was sent, so the key is free for another filing.
+                if clear_access_hold(&mut state, &key) {
+                    save(&tx, run, &state).await?;
+                }
+                tx.execute(
+                    "DELETE FROM flow_business_identities WHERE run_id=$1 AND step=$2",
+                    &[&run, &key],
+                )
+                .await?;
+                let evidence = json!({"recordChanged":true});
+                take_conflict_path(&tx, &request, "record-changed", &evidence).await?;
+                tx.execute(
+                    "UPDATE flow_runs SET last_step=$2,revision=revision+1,checked_at=clock_timestamp()
+                    WHERE run_id=$1",
+                    &[&run, &key],
+                )
+                .await?;
+                return commit(tx, ticket, Turn::Continue).await;
+            }
             let reason = match e {
                 Error::Unavailable => "owner-unavailable",
                 Error::Denied | Error::Unauthenticated => "authority-denied",

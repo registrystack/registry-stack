@@ -2,13 +2,18 @@
 //! A register action with and without a business key. Each test owns a
 //! disposable loopback ledger.
 use super::*;
-use std::sync::Mutex;
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Mutex,
+};
 use uuid::Uuid;
 
 /// Saves a change on its first request and loses the reply. A lookup finds
 /// the saved change by the key of the request.
 #[derive(Default)]
 struct Shelf {
+    /// Somebody else changes the record after the run has found it.
+    moved: AtomicBool,
     changes: Mutex<Vec<(Uuid, String)>>,
     lookups: Mutex<Vec<String>>,
 }
@@ -17,6 +22,12 @@ struct Shelf {
 impl Owner for Shelf {
     async fn permits(&self, _: &Invocation) -> bool {
         true
+    }
+    async fn prepare(&self, _: &Invocation) -> Result<Option<Value>> {
+        if self.moved.load(Ordering::SeqCst) {
+            return Err(Error::Conflict);
+        }
+        Ok(Some(json!({"command":"open"})))
     }
     async fn observe(
         &self,
@@ -262,6 +273,52 @@ async fn a_held_business_key_takes_the_drawn_path_and_sends_nothing() {
         .await
         .unwrap();
     assert_eq!(holder.get::<_, Uuid>(0), first);
+}
+
+#[tokio::test]
+async fn a_record_that_changed_before_the_send_takes_the_drawn_path() {
+    let owner = Arc::new(Shelf::default());
+    owner.moved.store(true, Ordering::SeqCst);
+    let codes = ["committed", "refused", "conflict"];
+    let (flow, caller, _dir) = fixture(&owner, project(Some("serial"), &codes)).await;
+    let (first, status) = file(&flow, &caller, "first").await;
+    assert_eq!(status.outcome.as_deref(), Some("already-there"));
+    assert_eq!((status.state.as_str(), status.reason), ("completed", None));
+    assert!(owner.changes.lock().unwrap().is_empty());
+    let db = flow.db.protected_session().await.unwrap();
+    let effect = db
+        .query_one(
+            "SELECT attempts,first_handed_at IS NULL,output,evidence FROM flow_effects WHERE run_id=$1",
+            &[&first],
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        (effect.get::<_, i16>(0), effect.get::<_, bool>(1)),
+        (0, true)
+    );
+    assert_eq!(effect.get::<_, Value>(2), json!({"status":"conflict"}));
+    assert_eq!(effect.get::<_, Value>(3), json!({"recordChanged":true}));
+    // Nothing was sent, so a new filing for the same case can use the key.
+    owner.moved.store(false, Ordering::SeqCst);
+    let (second, status) = file(&flow, &caller, "second").await;
+    assert_eq!(status.outcome.as_deref(), Some("opened"));
+    let changes = owner.changes.lock().unwrap().clone();
+    assert_eq!(
+        changes.iter().map(|(run, _)| *run).collect::<Vec<_>>(),
+        [second]
+    );
+}
+
+#[tokio::test]
+async fn a_changed_record_without_a_path_stops_the_run_and_says_why() {
+    let owner = Arc::new(Shelf::default());
+    owner.moved.store(true, Ordering::SeqCst);
+    let (flow, caller, _dir) = fixture(&owner, project(None, &["committed"])).await;
+    let (_, status) = file(&flow, &caller, "first").await;
+    assert_eq!(status.outcome, None);
+    assert_eq!(status.reason.as_deref(), Some("condition-refused"));
+    assert!(owner.changes.lock().unwrap().is_empty());
 }
 
 /// Two arms open two shelves at once. Each has a path for a held key.

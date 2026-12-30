@@ -100,11 +100,11 @@ def mapping():
     change = dict(contract=dict(
         activity="run-registry-action", recipient="inventory", purpose="correction",
         settings=dict(action="correct_village"), inputs={}, origins=origins, exclusiveKey="change",
-        outputs=dict(status=dict(type="code", codes=["committed"], basis="confirmed"),
-                     changed=dict(type="reference", basis="confirmed", publish=True),
+        outputs=dict(status=dict(type="code", codes=["committed", "conflict"], basis="confirmed"),
+                     changed=dict(type="reference", basis="confirmed", publish=True, on=["committed"]),
                      version=dict(type="integer", minimum=1, maximum=9007199254740991,
-                                  basis="confirmed", publish=True)),
-        recovery=dict(recovery, method="lookup", protection="business-key")),
+                                  basis="confirmed", publish=True, on=["committed"])),
+        recovery=dict(recovery, method="lookup", protection="business-key", settlement="by-key")),
         inputs=dict(well="wellId", village="village", change="change"), outputs={}, effects=["well"])
     return dict(apiVersion=f"{FORMAT}/mapping/v1alpha2", kind="FlowMapping", provider=OWNER, version="1",
                 owner=dict(product="breg", project="inventory"), operations=dict(find=[find], change=[change]))
@@ -130,6 +130,8 @@ PROCESS = """<definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL"
       <flow:output name="well" from="correct.changed"/>
       <flow:output name="version" from="correct.version"/>
     </extensionElements></endEvent>
+    <exclusiveGateway id="saved" gatewayDirection="Diverging"/>
+    <endEvent id="overtaken"/>
     <endEvent id="unknown"/>
     <endEvent id="unclear"/>
     <sequenceFlow id="a" sourceRef="start" targetRef="find"/>
@@ -143,7 +145,13 @@ PROCESS = """<definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL"
     <sequenceFlow id="e" sourceRef="result" targetRef="unclear">
       <conditionExpression xsi:type="bpmn:tFormalExpression">find.status = "several"</conditionExpression>
     </sequenceFlow>
-    <sequenceFlow id="f" sourceRef="correct" targetRef="corrected"/>
+    <sequenceFlow id="f" sourceRef="correct" targetRef="saved"/>
+    <sequenceFlow id="g" sourceRef="saved" targetRef="corrected">
+      <conditionExpression xsi:type="bpmn:tFormalExpression">correct.status = "committed"</conditionExpression>
+    </sequenceFlow>
+    <sequenceFlow id="h" sourceRef="saved" targetRef="overtaken">
+      <conditionExpression xsi:type="bpmn:tFormalExpression">correct.status = "conflict"</conditionExpression>
+    </sequenceFlow>
   </process>
 </definitions>
 """
@@ -408,10 +416,12 @@ def exercise(host, ca, wells, ids, state):
     # The record changes after the search. The action must not overwrite it.
     state.found = lambda: wells.move(found, "Southfield")
     admission = submit(host, "W-0104", "Lakeside")
-    status = wait_for(lambda: (lambda s: s if s["state"] == "blocked" else None)(host.status(admission)), 90)
-    print("Changed since the search:", status["state"], status["reason"], flush=True)
+    host.completed(admission, "overtaken", None)
+    assert effects(host, ca, admission)["correct"] == (
+        "confirmed", dict(status="conflict"), dict(recordChanged=True))
     revision, data = wells.row(found)
     assert (revision, data["village"]) == (5, "Southfield")
+    print("Changed since the search: the drawn path was taken and nothing was sent", flush=True)
 
 
 def run(binaries, postgres, *, owner_only=False):
