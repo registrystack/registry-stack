@@ -5,6 +5,7 @@
 use super::desk::{admit, desk, reach, went_on, Desk};
 use super::*;
 use crate::engine::Engine;
+use duroxide::{AppErrorKind, ErrorDetails, Event, EventKind};
 use std::{
     sync::atomic::{AtomicBool, Ordering},
     time::{Duration as StdDuration, Instant},
@@ -18,14 +19,51 @@ async fn start(flow: &Flow) -> Engine {
         .unwrap()
 }
 
-/// Leave behind what the engine records after a commit that it cannot repeat.
+/// Leave behind what the engine records after a commit that it cannot repeat:
+/// the status and, at the end of the history, the event. The engine goes on
+/// with an execution whose history has no such end.
 async fn end_execution(db: &tokio_postgres::Client, run: Uuid) {
+    let row = db
+        .query_one(
+            "SELECT e.instance_id,e.execution_id,max(h.event_id)
+             FROM flow_runs r
+             JOIN registry_flow_engine.executions e ON e.status='Running' AND e.instance_id=
+               r.run_id::text||CASE WHEN r.generation=1 THEN '' ELSE '-'||r.generation END
+             JOIN registry_flow_engine.history h USING(instance_id,execution_id)
+             WHERE r.run_id=$1 GROUP BY 1,2",
+            &[&run],
+        )
+        .await
+        .unwrap();
+    let (instance, execution, last): (String, i64, i64) = (row.get(0), row.get(1), row.get(2));
+    let details = ErrorDetails::Application {
+        kind: AppErrorKind::OrchestrationFailed,
+        message: "ended by the test".into(),
+        retryable: false,
+    };
+    let event = Event::with_event_id(
+        last as u64 + 1,
+        &instance,
+        execution as u64,
+        None,
+        EventKind::OrchestrationFailed { details },
+    );
     let ended = db
         .execute(
-            "UPDATE registry_flow_engine.executions e SET status='Failed',completed_at=clock_timestamp()
-             FROM flow_runs r WHERE r.run_id=$1 AND e.status='Running' AND e.instance_id=
-               r.run_id::text||CASE WHEN r.generation=1 THEN '' ELSE '-'||r.generation END",
-            &[&run],
+            "WITH ended AS (
+               UPDATE registry_flow_engine.executions
+               SET status='Failed',completed_at=clock_timestamp()
+               WHERE instance_id=$1 AND execution_id=$2 AND status='Running'
+               RETURNING completed_at)
+             INSERT INTO registry_flow_engine.history
+               (instance_id,execution_id,event_id,event_type,event_data,created_at)
+             SELECT $1,$2,$3,'Event',$4,completed_at FROM ended",
+            &[
+                &instance,
+                &execution,
+                &(last + 1),
+                &serde_json::to_string(&event).unwrap(),
+            ],
         )
         .await
         .unwrap();
