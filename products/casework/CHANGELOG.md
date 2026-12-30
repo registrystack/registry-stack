@@ -7,8 +7,10 @@
   change. Both commands now name the new `caseworkctl provider refresh`. It lists
   the fields that reviewers gain and lose, and the fields whose definition,
   source or classification changes. With `--apply` it writes the context pins,
-  the display schema file and the retained export, all of them or none, and
-  keeps every other byte of `casework.yaml`. It warns when the policy keeps its
+  the display schema file and the retained export, and keeps every other byte of
+  `casework.yaml`. If a write fails, it puts the old files back. If the command
+  itself is stopped while it writes, restore the files from version control and
+  run it again. It warns when the policy keeps its
   version, and when the BReg project selects the policy by an exact digest that
   must change too. It refuses to change a schema file that another policy
   shows, and it says that activating the package blocks the open reviews of

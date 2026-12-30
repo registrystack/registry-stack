@@ -656,9 +656,12 @@ caseworkctl provider refresh ./review --provider-id correct-address-context \
 ```
 
 The first command lists the fields that reviewers gain and lose, and the fields
-whose definition, source or classification changes. It writes nothing. `--apply` writes the context pins, the display schema file and the
-retained export, all of them or none, and keeps every other byte of
-`casework.yaml`. Stages, outcomes, queues, producers and people never change.
+whose definition, source or classification changes. It writes nothing. `--apply`
+writes the context pins, the display schema file and the retained export, and
+keeps every other byte of `casework.yaml`. If a write fails, it puts the old
+files back. If the command itself is stopped while it writes, the project can be
+left with files that do not match: restore them from version control and run the
+command again. Stages, outcomes, queues, producers and people never change.
 The report warns when the policy keeps its version and when the BReg project
 selects the policy by an exact digest that must change too.
 
