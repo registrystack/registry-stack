@@ -1,0 +1,370 @@
+// SPDX-License-Identifier: Apache-2.0
+use super::*;
+use crate::{
+    bootstrap::{carry, Deployment, Dispatch, Runtime, Site},
+    caller::Caller,
+};
+use registry_flow::{Error, Invocation, Mode, Observation, Owner, Plan, Standalone};
+use registry_platform_config::SecretProvider;
+use registry_platform_testing::{
+    fixtures, CapturedDiagnosticLogs, TestAuthorizationServer, TestClient,
+};
+use serde_json::{json, Value};
+use std::{
+    fs,
+    path::Path,
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        OnceLock,
+    },
+};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::TcpListener,
+};
+
+const CLIENT: &str = "flow-worker";
+const RESOURCE: &str = "urn:example:office";
+
+/// Answers every request on loopback with the same status and body, slowly
+/// enough that requests which are not serialised overlap.
+struct Peer {
+    origin: String,
+    asked: Arc<AtomicUsize>,
+    answer: Arc<Mutex<(u16, Value)>>,
+}
+
+impl Peer {
+    async fn start(status: u16, body: Value) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let asked = Arc::new(AtomicUsize::new(0));
+        let answer = Arc::new(Mutex::new((status, body)));
+        let (count, reply) = (asked.clone(), answer.clone());
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let (count, reply) = (count.clone(), reply.clone());
+                tokio::spawn(async move {
+                    let mut request = Vec::new();
+                    while !complete(&request) {
+                        if stream.read_buf(&mut request).await.unwrap() == 0 {
+                            return;
+                        }
+                    }
+                    count.fetch_add(1, Ordering::SeqCst);
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                    let (status, body) = reply.lock().unwrap().clone();
+                    let body = body.to_string();
+                    let head = format!(
+                        "HTTP/1.1 {status} Answer\r\nContent-Type: application/json\r\nCache-Control: no-store\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    );
+                    // The caller may have given up.
+                    let _ = stream.write_all((head + &body).as_bytes()).await;
+                });
+            }
+        });
+        Self {
+            origin,
+            asked,
+            answer,
+        }
+    }
+
+    fn answers(&self, status: u16, body: Value) {
+        *self.answer.lock().unwrap() = (status, body);
+    }
+
+    fn asked(&self) -> usize {
+        self.asked.load(Ordering::SeqCst)
+    }
+}
+
+fn complete(request: &[u8]) -> bool {
+    let text = String::from_utf8_lossy(request);
+    let Some((head, body)) = text.split_once("\r\n\r\n") else {
+        return false;
+    };
+    let length = head
+        .lines()
+        .filter_map(|line| line.split_once(':'))
+        .find(|(name, _)| name.eq_ignore_ascii_case("content-length"))
+        .map_or(0, |(_, value)| value.trim().parse().unwrap());
+    body.len() >= length
+}
+
+fn granted(token: &str) -> Value {
+    json!({"access_token":token,"token_type":"Bearer","expires_in":300})
+}
+
+fn secret(root: &Path, name: &str, text: &str) {
+    let path = root.join(name);
+    fs::write(&path, text).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
+    }
+}
+
+fn block(endpoint: &str, audience: &str) -> Value {
+    json!({"tokenEndpoint":endpoint,"clientIdRef":"secret:file/client",
+        "clientAssertionKeyRef":"secret:file/key","clientAssertionAudience":audience,
+        "resource":RESOURCE})
+}
+
+/// The client as an installation names it, with its secrets in private files.
+fn account(endpoint: &str, audience: &str) -> (tempfile::TempDir, Account) {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    secret(&root, "client", CLIENT);
+    secret(&root, "key", fixtures::ED25519_PRIVATE_JWK);
+    let resolver = SecretResolver::new([SecretProvider::File], root).unwrap();
+    let settings = serde_json::from_value(block(endpoint, audience)).unwrap();
+    let account = Accounts::default().get(&settings, &Arc::new(resolver));
+    (dir, account)
+}
+
+/// Let the pause after a failure end now.
+async fn end_the_pause(account: &Account) {
+    account.0.state.lock().await.paused_until = None;
+}
+
+/// A service that checks the signature, the audience and the single use of
+/// each client assertion.
+async fn sign_in_service(subject: &str, lifetime: u64) -> TestAuthorizationServer {
+    let client = TestClient::new(CLIENT)
+        .with_public_jwk(fixtures::ed25519_pair().1)
+        .with_resource(RESOURCE)
+        .with_service_subject(subject)
+        .with_token_lifetime(Duration::from_secs(lifetime));
+    TestAuthorizationServer::builder()
+        .client(client)
+        .start()
+        .await
+}
+
+async fn all(account: &Account, steps: usize) -> Vec<Result<BearerToken, TokenError>> {
+    let steps: Vec<_> = (0..steps)
+        .map(|_| {
+            let account = account.clone();
+            tokio::spawn(async move { account.bearer_token().await })
+        })
+        .collect();
+    let mut answers = Vec::new();
+    for step in steps {
+        answers.push(step.await.unwrap());
+    }
+    answers
+}
+
+#[tokio::test]
+async fn all_steps_share_one_request_and_its_token() {
+    let issuer = Peer::start(200, granted("first")).await;
+    let (_dir, account) = account(&issuer.origin, "https://issuer.test");
+    assert!(all(&account, 16).await.iter().all(Result::is_ok));
+    assert_eq!(issuer.asked(), 1);
+}
+
+#[tokio::test]
+async fn an_absent_sign_in_service_gets_no_storm_of_requests() {
+    let issuer = Peer::start(503, json!({})).await;
+    let (_dir, account) = account(&issuer.origin, "https://issuer.test");
+    for answer in all(&account, 16).await {
+        assert_eq!(answer.unwrap_err(), TokenError::Unavailable);
+    }
+    assert_eq!(issuer.asked(), 1);
+    // It is back. The first step that asks brings the token for all.
+    issuer.answers(200, granted("second"));
+    end_the_pause(&account).await;
+    assert!(all(&account, 16).await.iter().all(Result::is_ok));
+    assert_eq!(issuer.asked(), 2);
+}
+
+#[tokio::test]
+async fn a_step_that_gives_up_leaves_the_request_to_the_others() {
+    let issuer = Peer::start(200, granted("first")).await;
+    let (_dir, account) = account(&issuer.origin, "https://issuer.test");
+    let hurried = tokio::time::timeout(Duration::from_millis(50), account.bearer_token()).await;
+    assert!(hurried.is_err());
+    account.bearer_token().await.unwrap();
+    assert_eq!(issuer.asked(), 1);
+}
+
+#[tokio::test]
+async fn a_refused_client_is_reported_once_and_goes_on_after_its_repair() {
+    let logs = CapturedDiagnosticLogs::default();
+    // Holds for this thread, and with it for the request in its own task.
+    let _guard = tracing::dispatcher::set_default(&logs.subscriber());
+    let issuer = sign_in_service("flow", 300).await;
+    let (dir, account) = account(&issuer.token_endpoint(), &issuer.issuer());
+    secret(dir.path(), "key", fixtures::ED25519_ROTATED_PRIVATE_JWK);
+    for _ in 0..3 {
+        // For a step this is an absence, and never a refusal that holds it.
+        let answer = account.bearer_token().await;
+        assert_eq!(answer.unwrap_err(), TokenError::Unavailable);
+        end_the_pause(&account).await;
+    }
+    let text = logs.text();
+    assert_eq!(text.matches("Flow gets no token").count(), 1, "{text}");
+    assert!(text.contains("WARN") && text.contains(&issuer.token_endpoint()));
+    for private in [CLIENT, "secret:file", "eyJ", "f4QIxnAyRWzhuBOmNRgv"] {
+        assert!(!text.contains(private), "{text}");
+    }
+    secret(dir.path(), "key", fixtures::ED25519_PRIVATE_JWK);
+    account.bearer_token().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_renewed_token_names_the_same_account() {
+    // After one second less than the margin of 30 seconds is left.
+    let issuer = sign_in_service("flow", 31).await;
+    let (_dir, flow) = account(&issuer.token_endpoint(), &issuer.issuer());
+    let mut request = request();
+    let mut seen = Vec::new();
+    for _ in 0..3 {
+        let token = flow.bearer_token().await.unwrap();
+        seen.push(token.authorization_header_value());
+        let caller = Caller::of(token);
+        if seen.len() == 1 {
+            request.protected["prepared"] = json!({"caller":caller.id().unwrap()});
+        }
+        assert!(!caller.changed(&request));
+        tokio::time::sleep(Duration::from_millis(1100)).await;
+    }
+    seen.dedup();
+    assert_eq!(seen.len(), 3);
+    // Another service knows the same client as somebody else.
+    let elsewhere = sign_in_service("somebody-else", 300).await;
+    let (_dir, other) = account(&elsewhere.token_endpoint(), &elsewhere.issuer());
+    let caller = Caller::of(other.bearer_token().await.unwrap());
+    assert!(caller.changed(&request));
+}
+
+#[tokio::test]
+async fn a_token_that_an_owner_refuses_is_replaced_once() {
+    let issuer = Peer::start(200, granted("first")).await;
+    let (_dir, account) = account(&issuer.origin, "https://issuer.test");
+    let started = Instant::now();
+    account.bearer_token().await.unwrap();
+    assert!(account.renew(started).await);
+    account.bearer_token().await.unwrap();
+    assert_eq!(issuer.asked(), 2);
+    // A step that began before gets the fresh token without a new request.
+    assert!(account.renew(started).await);
+    account.bearer_token().await.unwrap();
+    assert_eq!(issuer.asked(), 2);
+    // The fresh token was refused too.
+    assert!(!account.renew(Instant::now()).await);
+}
+
+#[test]
+fn only_the_same_client_and_grant_share_a_token() {
+    let settings = |change: &dyn Fn(&mut Value)| {
+        let mut block = block("https://issuer.test/token", "https://issuer.test");
+        change(&mut block);
+        serde_json::from_value::<PrivateKeyJwtClient>(block).unwrap()
+    };
+    let resolver = Arc::new(SecretResolver::disabled());
+    let accounts = Accounts::default();
+    let first = accounts.get(&settings(&|_| {}), &resolver);
+    let shared = accounts.clone().get(&settings(&|_| {}), &resolver);
+    assert!(Arc::ptr_eq(&first.0, &shared.0));
+    for (field, value) in [
+        ("scopes", json!(["write"])),
+        ("resource", json!("urn:example:archive")),
+        ("clientIdRef", json!("secret:file/another")),
+    ] {
+        let other = accounts.get(&settings(&|block| block[field] = value.clone()), &resolver);
+        assert!(!Arc::ptr_eq(&first.0, &other.0), "{field}");
+    }
+}
+
+fn request() -> Invocation {
+    Invocation {
+        run: uuid::Uuid::from_u128(1),
+        step: String::new(),
+        operation: "receiver.notify".into(),
+        operation_key: "request-42".into(),
+        destination: "partner.local_office".into(),
+        audience: "urn:office".into(),
+        service_role: "address-notifier".into(),
+        binding_revision: String::new(),
+        call: json!({}),
+        protected: json!({"steps":{}}),
+        deadline_seconds: None,
+    }
+}
+
+/// The installed host with one operation at `office` that signs in at `issuer`.
+fn host(root: &Path, office: &Peer, issuer: &Peer) -> (Dispatch, Invocation) {
+    let (runtime, installation) = carry::deployment(root, "1", false);
+    secret(root, "client", CLIENT);
+    secret(root, "key", fixtures::ED25519_PRIVATE_JWK);
+    let mut document: Value = serde_json::from_slice(&fs::read(&installation).unwrap()).unwrap();
+    let receiver = &mut document["providers"]["receiver"];
+    receiver["endpoint"] = json!(office.origin);
+    let grant = receiver["operations"]["notify"].as_object_mut().unwrap();
+    grant.remove("tokenRef");
+    grant.insert(
+        "privateKeyJwt".into(),
+        block(&issuer.origin, "https://issuer.test"),
+    );
+    fs::write(&installation, document.to_string()).unwrap();
+    let posture = registry_platform_posture::declared_from(Some("development"), None).unwrap();
+    let site = Site::load(&installation, posture, &mut None).unwrap();
+    let runtime = Runtime::load(
+        &runtime,
+        Some("development"),
+        site.providers(Arc::new(Standalone)).unwrap(),
+    )
+    .unwrap();
+    let bound = site.bind(&runtime, None, Deployment::Current).unwrap();
+    let plan = runtime.plan.checked();
+    let input = json!({"eventId":"change-42","recordRef":"resident-7"});
+    let progress = plan.advance("notify", &input, &BTreeMap::new()).unwrap();
+    let call = progress.next.unwrap();
+    let mut request = request();
+    request.call = plan.invocation("notify", &call).unwrap();
+    request.step = call.step;
+    request.binding_revision = runtime.plan.package().binding_revision().unwrap();
+    let by_revision = OnceLock::new();
+    let owners = BTreeMap::from([(request.binding_revision.clone(), bound)]);
+    assert!(by_revision.set(owners).is_ok());
+    (Dispatch { site, by_revision }, request)
+}
+
+#[tokio::test]
+async fn an_operation_without_a_token_waits_before_its_owner_is_asked() {
+    let dir = carry::fixture();
+    let root = dir.path().canonicalize().unwrap();
+    let office = Peer::start(401, json!({})).await;
+    let issuer = Peer::start(503, json!({})).await;
+    let (host, request) = host(&root, &office, &issuer);
+    let account = host.site.account(&request.operation).unwrap();
+    assert_eq!(host.access(&request).await, Err(Error::NoToken));
+    // A client that the sign-in service refuses is no refusal of the owner.
+    issuer.answers(401, json!({"error":"invalid_client"}));
+    end_the_pause(&account).await;
+    assert_eq!(host.access(&request).await, Err(Error::NoToken));
+    issuer.answers(200, granted("first"));
+    end_the_pause(&account).await;
+    assert_eq!(host.access(&request).await, Ok(()));
+    assert_eq!(office.asked(), 0);
+}
+
+#[tokio::test]
+async fn an_owner_that_refuses_the_token_gets_one_fresh_token() {
+    let dir = carry::fixture();
+    let root = dir.path().canonicalize().unwrap();
+    let office = Peer::start(401, json!({})).await;
+    let issuer = Peer::start(200, granted("first")).await;
+    let (host, mut request) = host(&root, &office, &issuer);
+    host.access(&request).await.unwrap();
+    request.protected["prepared"] = host.prepare(&request).await.unwrap().unwrap();
+    for (mode, asked) in [(Mode::Dispatch, 2), (Mode::Dispatch, 3), (Mode::Lookup, 4)] {
+        let answer = host.observe(&request, mode, None).await;
+        assert!(matches!(answer, Observation::Denied));
+        assert_eq!((office.asked(), issuer.asked()), (asked, 2));
+    }
+}

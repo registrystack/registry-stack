@@ -677,7 +677,9 @@ impl IntoResponse for Error {
             Error::Denied => StatusCode::FORBIDDEN,
             Error::Missing => StatusCode::NOT_FOUND,
             Error::Conflict => StatusCode::CONFLICT,
-            Error::Incompatible | Error::Unavailable => StatusCode::SERVICE_UNAVAILABLE,
+            Error::Incompatible | Error::Unavailable | Error::NoToken => {
+                StatusCode::SERVICE_UNAVAILABLE
+            }
         };
         let code = self.to_string();
         let trace = http::TraceContext::server_created();

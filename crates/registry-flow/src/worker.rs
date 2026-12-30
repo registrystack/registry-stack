@@ -642,6 +642,7 @@ impl Flow {
         if let Err(error) = access {
             let reason = match error {
                 Error::Unavailable => "owner-unavailable",
+                Error::NoToken => "token-unavailable",
                 Error::Denied | Error::Unauthenticated => "authority-denied",
                 _ => "binding-invalid",
             };

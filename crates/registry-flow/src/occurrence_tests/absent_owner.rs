@@ -82,6 +82,42 @@ async fn a_change_waits_for_a_register_that_is_away() {
 }
 
 #[tokio::test]
+async fn a_change_waits_for_a_token_and_is_then_sent_once() {
+    let owner = register([known()]);
+    *owner.signed_out.lock().unwrap() = true;
+    owner.absent(WRITE, usize::MAX);
+    // The sign-in service is away for longer than the recovery time.
+    let (flow, caller, run, _dir) = write_once(owner.clone(), Kind::Exclusive, 2).await;
+    let mut at = 1;
+    let started = Instant::now();
+    while started.elapsed() < std::time::Duration::from_secs(4) {
+        until_waiting(&flow, run, &mut at).await;
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    let status = flow.status(&caller, run).await.unwrap();
+    assert_eq!(status.state, "waiting");
+    assert_eq!(status.reason.as_deref(), Some("token-unavailable"));
+    assert_eq!(status.next_action.as_deref(), Some("await-owner"));
+    let db = flow.db.protected_session().await.unwrap();
+    let untouched: bool = db
+        .query_one(
+            "SELECT attempts=0 AND first_handed_at IS NULL FROM flow_effects WHERE run_id=$1",
+            &[&run],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert!(untouched);
+    assert!(owner.modes().is_empty());
+    assert_eq!(owner.preparations(), 0);
+    owner.absent(WRITE, 0);
+    work(&flow, run, &mut at).await;
+    assert_eq!(owner.modes(), [Mode::Dispatch]);
+    assert_eq!(attempts(&flow, run).await, 1);
+    assert_eq!(disposition(&flow, run).await, "committed");
+}
+
+#[tokio::test]
 async fn many_runs_outlast_a_long_absence_and_nobody_releases_them() {
     const RUNS: usize = 12;
     let owner = register((0..RUNS).map(|_| known()));

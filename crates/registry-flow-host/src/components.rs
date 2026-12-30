@@ -275,7 +275,7 @@ impl Grant {
     }
 
     pub(crate) fn valid_token(&self) -> bool {
-        let present = self.token_ref.is_some();
+        let present = self.token_ref.is_some() || self.private_key_jwt.is_some();
         if self.external() {
             return !present;
         }

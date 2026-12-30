@@ -32,6 +32,9 @@ pub enum Error {
     Incompatible,
     #[error("flow.runtime.unavailable")]
     Unavailable,
+    /// No credential for the owner, so nobody was asked.
+    #[error("flow.token.unavailable")]
+    NoToken,
 }
 
 pub type Result<T> = std::result::Result<T, Error>;

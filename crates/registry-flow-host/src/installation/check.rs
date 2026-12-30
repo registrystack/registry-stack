@@ -2,12 +2,16 @@
 //! Structural installation checks. Only startup may resolve credentials or
 //! open providers. The version and the typed read share one admitted file.
 use super::{
-    selectors, Grant, Installation, Provider, ENVELOPE, ENVELOPE_V2, MAXIMUM_EXTERNAL_TIMEOUT_MS,
+    selectors, Grant, Installation, PrivateKeyJwtClient, Provider, ENVELOPE, ENVELOPE_V2,
+    MAXIMUM_EXTERNAL_TIMEOUT_MS,
 };
 use crate::delivery::Config as Delivery;
 use registry_flow::Error;
 use registry_flow_core::target::MAXIMUM_HOOKS;
 use registry_platform_config as cfg;
+use registry_platform_httputil::client::{
+    valid_resource_uri, validate_requested_scopes, PrivateKeyJwtConfig,
+};
 use registry_platform_posture::{DeclaredPosture, Posture};
 use registry_platform_yaml::{Diagnostic, Reader, Refusal, Report, ScalarHook, ScalarSite};
 use std::{collections::BTreeMap, path::Path};
@@ -293,14 +297,27 @@ fn structural(
                     }
                 }
             }
-            if !grant.valid_token() {
-                let token = format!("{path}/tokenRef");
+            if grant.token_ref.is_some() && grant.private_key_jwt.is_some() {
                 errors.push(check.error_at(
                     ENVELOPE.kind,
                     "config.invalid-value",
-                    if grant.token_ref.is_some() { &token } else { &path },
-                    "The operation's tokenRef does not match its selected components.",
-                    "Use a tokenRef for product and bearer operations. Omit it for external reads and unauthenticated direct HTTP.",
+                    &format!("{path}/privateKeyJwt"),
+                    "The operation names both tokenRef and privateKeyJwt.",
+                    "Keep privateKeyJwt to let the host fetch its own tokens, or tokenRef for a token that somebody else renews.",
+                ));
+            } else if !grant.valid_token() {
+                let token = format!("{path}/tokenRef");
+                let client = format!("{path}/privateKeyJwt");
+                errors.push(check.error_at(
+                    ENVELOPE.kind,
+                    "config.invalid-value",
+                    match (&grant.token_ref, &grant.private_key_jwt) {
+                        (Some(_), _) => &token,
+                        (None, Some(_)) => &client,
+                        (None, None) => &path,
+                    },
+                    "The operation's credential does not match its selected components.",
+                    "Use one of privateKeyJwt and tokenRef for product and bearer operations. Omit both for external reads and unauthenticated direct HTTP.",
                 ));
             }
         }
@@ -346,6 +363,74 @@ fn service_endpoint(
     Ok(())
 }
 
+/// The first fault in how the host would ask for its token.
+fn sign_in(
+    check: &cfg::RuntimeFileCheck<Installation>,
+    path: &str,
+    client: &PrivateKeyJwtClient,
+    posture: Posture,
+) -> Option<(Error, Diagnostic)> {
+    let refuse = |field: &str, message: &str, action: &str| {
+        let path = format!("{path}/{field}");
+        (!check.defers_within(&path)).then(|| {
+            (
+                Error::Invalid,
+                check.error_at(
+                    ENVELOPE.kind,
+                    "config.invalid-value",
+                    &path,
+                    message,
+                    action,
+                ),
+            )
+        })
+    };
+    if client.client_assertion_audience.as_str().trim().is_empty() {
+        return refuse(
+            "clientAssertionAudience",
+            "The audience of the client assertion is empty.",
+            "Name the issuer identifier of the sign-in service.",
+        );
+    }
+    let endpoint = format!("{path}/tokenEndpoint");
+    let identity = PrivateKeyJwtConfig::check_identity(
+        &client.token_endpoint.to_url(),
+        "offline-check",
+        client.client_assertion_audience.as_str(),
+    );
+    if (identity.is_err() || posture == Posture::Production && !client.token_endpoint.is_https())
+        && !check.defers(&endpoint)
+    {
+        return Some((
+            Error::Denied,
+            check.error_at(
+                ENVELOPE.kind,
+                "flow.runtime.insecure-url",
+                &endpoint,
+                "The token endpoint does not meet the transport policy.",
+                "Use HTTPS without credentials or a fragment. HTTP is for loopback in development.",
+            ),
+        ));
+    }
+    if client
+        .resource
+        .as_deref()
+        .is_some_and(|resource| !valid_resource_uri(resource))
+    {
+        return refuse(
+            "resource",
+            "The resource is not an absolute URI.",
+            "Name the resource as the sign-in service knows it, without a fragment.",
+        );
+    }
+    let scopes = client.scopes.as_deref().map(validate_requested_scopes)?;
+    refuse(
+        "scopes",
+        &scopes.err()?.to_string(),
+        "List each scope once, and leave scopes out to ask for none.",
+    )
+}
+
 // These checks cover declarations only. Resolving a reference and opening a
 // connection still require the installed site and its runtime permissions.
 fn connections(
@@ -386,6 +471,15 @@ fn connections(
             let operation = format!("{path}/operations/{name}");
             if let Some(token) = &grant.token_ref {
                 reference(&operation, "tokenRef", token);
+            }
+            if let Some(client) = &grant.private_key_jwt {
+                let path = format!("{operation}/privateKeyJwt");
+                reference(&path, "clientIdRef", &client.client_id_ref);
+                reference(
+                    &path,
+                    "clientAssertionKeyRef",
+                    &client.client_assertion_key_ref,
+                );
             }
             for (index, variant) in grant.variants.iter().flatten().enumerate() {
                 let selection = format!("{operation}/variants/{index}");
@@ -453,6 +547,12 @@ fn connections(
             }
         }
         for (name, grant) in &provider.operations {
+            if let Some(client) = &grant.private_key_jwt {
+                let path = format!("{path}/operations/{name}/privateKeyJwt");
+                if let Some((error, problem)) = sign_in(check, &path, client, posture.posture) {
+                    report(error, problem);
+                }
+            }
             for (index, variant) in grant.variants.iter().flatten().enumerate() {
                 if posture.posture == Posture::Production
                     && variant

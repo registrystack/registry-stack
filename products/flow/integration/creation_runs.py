@@ -186,8 +186,11 @@ def launch(root, source, binaries, postgres):
             PLATFORM["nothing_left_behind"](state)
 
 
-def install(root, binaries, db, service, draft, digest, endpoint, *, vault=None, commands=()):
-    """Activate the package. With a vault the owner's credential lies in a file that can be replaced."""
+def install(root, binaries, db, service, draft, digest, endpoint, *, vault=None, client=None, commands=()):
+    """Activate the package. With a vault the owner's credential lies in a file that can be replaced.
+
+    With a client as well, the host fetches its own tokens and the vault holds the key.
+    """
     metadata = service.request("breg", "/v1/registry?accessProfile=" + PROFILE, "write-worker")[1]
     action, = metadata["actions"]
     assert metadata["id"] == "inventory" and action["id"] == ACTION
@@ -216,6 +219,9 @@ def install(root, binaries, db, service, draft, digest, endpoint, *, vault=None,
     if vault:
         grant["tokenRef"] = "secret:file/create-token"
         secret_providers["file"] = dict(root=str(vault))
+        if client:
+            del grant["tokenRef"]
+            grant["privateKeyJwt"] = client
     else:
         env["CREATE_TOKEN"] = service.token("write-worker")["Authorization"].split(" ", 1)[1]
     providers["register"].update(endpoint=endpoint, audience="urn:example:inventory", operations=dict(open=grant))

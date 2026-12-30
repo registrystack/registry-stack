@@ -43,8 +43,15 @@
   reason `account-changed` and goes on by itself once the account is back. A
   new token or secret of the same account changes nothing. Let open requests
   finish [before you change an account](https://docs.registrystack.org/dev/operate/flow/#change-the-account-of-flow-at-an-owner).
-- An upgrade that still serves earlier runs says which token reference it has
-  to keep.
+- An upgrade that still serves earlier runs says which token reference or client
+  it has to keep.
+- The host can fetch and renew its own tokens. Name a client as `privateKeyJwt`
+  in an operation of the installation, in place of `tokenRef`. A token behind
+  `tokenRef` still needs somebody to renew it. An operation with both is refused.
+- A run without a token for its owner waits with the reason `token-unavailable`,
+  uses up no attempt and goes on by itself. A client that the sign-in service
+  refuses is reported once as a warning. Before, a missing token had the reason
+  `owner-unavailable`, or it held the run.
 - A call that certainly never left the host uses up no attempt. The next try
   follows after a pause. Before, such a call counted, so an operation with one
   attempt was never made. In format v1alpha2, an answer to a message or

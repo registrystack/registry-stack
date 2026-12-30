@@ -931,8 +931,17 @@
       "additionalProperties": false,
       "else": {
         "else": {
-          "required": [
-            "tokenRef"
+          "anyOf": [
+            {
+              "required": [
+                "tokenRef"
+              ]
+            },
+            {
+              "required": [
+                "privateKeyJwt"
+              ]
+            }
           ]
         },
         "if": {
@@ -965,8 +974,17 @@
             }
           },
           "if": {
-            "required": [
-              "tokenRef"
+            "anyOf": [
+              {
+                "required": [
+                  "tokenRef"
+                ]
+              },
+              {
+                "required": [
+                  "privateKeyJwt"
+                ]
+              }
             ]
           },
           "properties": {
@@ -1008,6 +1026,12 @@
           }
         }
       },
+      "not": {
+        "required": [
+          "tokenRef",
+          "privateKeyJwt"
+        ]
+      },
       "properties": {
         "attemptTimeoutMilliseconds": {
           "format": "uint32",
@@ -1019,6 +1043,9 @@
           "maximum": 256,
           "minimum": 1,
           "type": "integer"
+        },
+        "privateKeyJwt": {
+          "$ref": "#/$defs/PrivateKeyJwtClient"
         },
         "profile": {
           "$ref": "#/$defs/LocalId"
@@ -1049,8 +1076,17 @@
       ],
       "then": {
         "not": {
-          "required": [
-            "tokenRef"
+          "anyOf": [
+            {
+              "required": [
+                "tokenRef"
+              ]
+            },
+            {
+              "required": [
+                "privateKeyJwt"
+              ]
+            }
           ]
         },
         "properties": {
@@ -1565,6 +1601,50 @@
         "id",
         "version",
         "digest"
+      ],
+      "type": "object"
+    },
+    "PrivateKeyJwtClient": {
+      "additionalProperties": false,
+      "description": "The client of Flow at the sign-in service. The host proves with its key who\nit is, and renews its token before the old one ends.",
+      "properties": {
+        "clientAssertionAudience": {
+          "$ref": "#/$defs/ExternalId",
+          "description": "The issuer identifier of the sign-in service, exactly as it publishes it."
+        },
+        "clientAssertionKeyRef": {
+          "$ref": "#/$defs/SecretReference",
+          "description": "A private JSON Web Key with a key identifier."
+        },
+        "clientIdRef": {
+          "$ref": "#/$defs/SecretReference"
+        },
+        "resource": {
+          "description": "The resource that the token is for, as an absolute URI.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "scopes": {
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "tokenEndpoint": {
+          "$ref": "#/$defs/Url",
+          "description": "Use HTTPS, or HTTP on loopback in development."
+        }
+      },
+      "required": [
+        "tokenEndpoint",
+        "clientIdRef",
+        "clientAssertionKeyRef",
+        "clientAssertionAudience"
       ],
       "type": "object"
     },

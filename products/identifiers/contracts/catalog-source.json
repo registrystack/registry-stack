@@ -1298,6 +1298,22 @@
       }
     },
     {
+      "uri": "https://id.registrystack.org/problems/flow/flow.token.unavailable",
+      "kind": "problem",
+      "owner": "flow",
+      "status": "active",
+      "compatibilityLine": "v1",
+      "title": "Service Unavailable",
+      "description": "Check the sign-in service and the client of the host. Work that waits goes on by itself.",
+      "sourcePath": "crates/registry-flow/src/model.rs",
+      "problem": {
+        "code": "flow.token.unavailable",
+        "httpStatuses": [
+          503
+        ]
+      }
+    },
+    {
       "uri": "https://id.registrystack.org/problems/flow/idempotency.key-invalid",
       "kind": "problem",
       "owner": "flow",

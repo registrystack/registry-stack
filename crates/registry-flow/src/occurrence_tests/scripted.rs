@@ -13,6 +13,8 @@ pub(super) struct Scripted {
     prepared: Option<Value>,
     preparations: Mutex<usize>,
     absent: Mutex<BTreeMap<String, usize>>,
+    /// The checks without an answer lack a token for the owner.
+    pub(super) signed_out: Mutex<bool>,
     pub(super) left: tokio::sync::Notify,
     /// Make the next check wait for `go`, after it said so on `checking`.
     pub(super) pause: Mutex<bool>,
@@ -35,6 +37,7 @@ impl Scripted {
             prepared,
             preparations: Mutex::default(),
             absent: Mutex::default(),
+            signed_out: Mutex::default(),
             left: tokio::sync::Notify::new(),
             pause: Mutex::default(),
             checking: tokio::sync::Notify::new(),
@@ -69,7 +72,10 @@ impl Owner for Scripted {
         match self.absent.lock().unwrap().get_mut(step) {
             Some(left) if *left > 0 => {
                 *left -= 1;
-                Err(Error::Unavailable)
+                Err(match *self.signed_out.lock().unwrap() {
+                    true => Error::NoToken,
+                    false => Error::Unavailable,
+                })
             }
             _ => Ok(()),
         }

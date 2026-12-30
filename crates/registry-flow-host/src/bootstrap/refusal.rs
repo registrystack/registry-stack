@@ -194,11 +194,15 @@ impl Site {
 
     /// Open requests are asked for with the credential that sent them.
     pub(super) fn refuse_credential(&self, alias: &str, name: &str) -> Error {
+        let field = match self.account(&format!("{alias}.{name}")) {
+            Some(_) => "privateKeyJwt",
+            None => "tokenRef",
+        };
         self.refuse(
             Error::Denied,
-            format!("/providers/{alias}/operations/{name}/tokenRef"),
-            &format!("{alias}.{name} has another token reference than the earlier installation."),
-            "For a new token or secret of the same account, keep the reference and put the new value behind it. For another account, let the open requests finish first and then change it. If it changes earlier, those runs wait with account-changed until the earlier account is back.",
+            format!("/providers/{alias}/operations/{name}/{field}"),
+            &format!("{alias}.{name} signs in with another tokenRef or client than the earlier installation."),
+            "For a new token or secret of the same account, keep the reference and put the new value behind it. For another account, or to change between tokenRef and privateKeyJwt, let the open requests finish first and then change it. If the account changes earlier, those runs wait with account-changed until the earlier account is back.",
         )
     }
 

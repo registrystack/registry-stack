@@ -3,6 +3,7 @@
 //! Each plan (including an older, still runnable plan) gets its own adapter
 //! set. Neither the process nor an event supplies a URL, role or token.
 
+mod account;
 #[cfg(test)]
 mod carry;
 mod certificates;
@@ -19,8 +20,8 @@ use async_trait::async_trait;
 use registry_flow::{
     cli::{run_loaded, Cli, Operation},
     runtime::{Providers, Runtime},
-    Acceptance, Database, Error, HookField, HookSource, HookSubject, Invocation, Mode, Observation,
-    Owner, Plan, Result,
+    Acceptance, Database, Error, HookField, HookSource, HookSubject, Invocation, Kind, Mode,
+    Observation, Owner, Plan, Result,
 };
 use registry_flow_core::Activity;
 use registry_platform_config::{self as cfg, SecretReference, SecretResolver};
@@ -36,6 +37,7 @@ use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
     sync::{Arc, OnceLock},
+    time::{Duration, Instant},
 };
 
 struct Credential {
@@ -149,6 +151,7 @@ struct Site {
     revision: String,
     config: Installation,
     resolver: Arc<SecretResolver>,
+    accounts: account::Accounts,
     /// Why this installation was refused, for the operator's command only.
     refusal: OnceLock<Diagnostic>,
 }
@@ -208,6 +211,7 @@ impl Site {
             revision: loaded.effective_digest,
             config: loaded.config,
             resolver,
+            accounts: Default::default(),
             refusal: OnceLock::new(),
         })
     }
@@ -285,6 +289,9 @@ impl Site {
     }
 
     fn token(&self, operation: &str) -> Result<Arc<dyn TokenProvider>> {
+        if let Some(account) = self.account(operation) {
+            return Ok(Arc::new(account));
+        }
         Ok(Arc::new(Credential {
             resolver: self.resolver.clone(),
             reference: self
@@ -293,6 +300,43 @@ impl Site {
                 .clone()
                 .ok_or(Error::Denied)?,
         }))
+    }
+
+    /// The client with which the host fetches the tokens of this operation.
+    fn account(&self, operation: &str) -> Option<account::Account> {
+        let client = self.grant(operation).ok()?.private_key_jwt.as_ref()?;
+        Some(self.accounts.get(client, &self.resolver))
+    }
+
+    /// Whether this operation can sign in now. Asked before a request is
+    /// reserved, so an absent sign-in service uses up nothing of it.
+    async fn signed_in(&self, operation: &str) -> Result<()> {
+        // An operation without a credential has nothing to wait for.
+        let (Ok(grant), Ok(token)) = (self.grant(operation), self.token(operation)) else {
+            return Ok(());
+        };
+        // Leaves the check enough time to say what it waited for.
+        let budget = Duration::from_millis(grant.attempt_timeout_milliseconds.get().into()) / 2;
+        match tokio::time::timeout(budget, token.bearer_token()).await {
+            Ok(Ok(_token)) => Ok(()),
+            Ok(Err(error)) if crate::no_token(error) == Error::Denied => Err(Error::Denied),
+            Ok(Err(_)) | Err(_) => Err(Error::NoToken),
+        }
+    }
+
+    /// An earlier installation signs in with the present key, scopes and
+    /// resource of the same client.
+    fn adopt_clients(&mut self, active: &Site) {
+        for (alias, provider) in &mut self.config.providers {
+            for (name, grant) in &mut provider.operations {
+                if grant.private_key_jwt.is_some() {
+                    grant.private_key_jwt = active
+                        .grant(&format!("{alias}.{name}"))
+                        .ok()
+                        .and_then(|present| present.private_key_jwt.clone());
+                }
+            }
+        }
     }
 
     fn endpoint(&self, alias: &str) -> Result<url::Url> {
@@ -640,6 +684,32 @@ impl Dispatch {
         }
         Ok((&bound.owner, selected))
     }
+
+    /// Whether another try can bring a fresh token. Only a client of the host
+    /// can fetch one, and an account does so at most twice a minute.
+    async fn renewed(&self, request: &Invocation, since: Instant) -> bool {
+        match self.site.account(&request.operation) {
+            Some(account) => account.renew(since).await,
+            None => false,
+        }
+    }
+
+    /// A refusal took nothing. The same call may follow once more, unless its
+    /// receiver could not recognise it as the same.
+    fn repeatable(&self, request: &Invocation, mode: Mode) -> bool {
+        let binding = self
+            .by_revision
+            .get()
+            .and_then(|b| b.get(&request.binding_revision))
+            .and_then(|bound| bound.plan.package().bindings.get(&request.operation));
+        match mode {
+            Mode::Lookup | Mode::Close => true,
+            Mode::Dispatch => {
+                binding.is_some_and(|b| b.business_uniqueness || b.kind == Kind::Read)
+            }
+            Mode::ResumeUpload => false,
+        }
+    }
 }
 
 #[async_trait]
@@ -690,7 +760,14 @@ impl Owner for Dispatch {
 
     async fn access(&self, request: &Invocation) -> Result<()> {
         let (owner, selected) = self.owner(request)?;
-        owner.access(&selected).await
+        self.site.signed_in(&request.operation).await?;
+        let since = Instant::now();
+        match owner.access(&selected).await {
+            Err(Error::Denied) if self.renewed(request, since).await => {
+                owner.access(&selected).await
+            }
+            answer => answer,
+        }
     }
 
     async fn permits(&self, request: &Invocation) -> bool {
@@ -731,7 +808,15 @@ impl Owner for Dispatch {
                         return Observation::Invalid;
                     }
                 }
-                owner.observe(&selected, mode, accepted).await
+                let since = Instant::now();
+                let answer = owner.observe(&selected, mode, accepted).await;
+                if matches!(answer, Observation::Denied | Observation::Refused)
+                    && self.renewed(request, since).await
+                    && self.repeatable(request, mode)
+                {
+                    return owner.observe(&selected, mode, accepted).await;
+                }
+                answer
             }
             Err(Error::Unavailable) => Observation::Unknown,
             Err(_no_authorized_route) => Observation::Denied,
@@ -769,9 +854,14 @@ fn check_prior(active: &Site, old: &Site, current: &Runtime, prior: &Runtime) ->
             {
                 return Err(Error::Denied);
             }
-            if grant.token_ref.as_ref().map(|r| r.as_str())
-                != present.token_ref.as_ref().map(|r| r.as_str())
-            {
+            let account = |grant: &Grant| {
+                let client = grant.private_key_jwt.as_ref();
+                (
+                    grant.token_ref.clone(),
+                    client.map(|c| (c.token_endpoint.clone(), c.client_id_ref.clone())),
+                )
+            };
+            if account(grant) != account(present) {
                 return Err(active.refuse_credential(alias.as_str(), name.as_str()));
             }
         }
@@ -916,6 +1006,7 @@ async fn run_installed(
             .transpose()?;
         if let Some(site) = &mut old {
             site.resolver = dispatch.site.resolver.clone();
+            site.accounts = dispatch.site.accounts.clone();
         }
         let site = old.as_ref().unwrap_or(&dispatch.site);
         let prior = Runtime::load(
@@ -923,12 +1014,17 @@ async fn run_installed(
             cli.posture.as_deref(),
             site.providers(dispatch.clone())?,
         )?;
-        if old.is_some() {
+        if let Some(site) = &mut old {
             check_prior(&dispatch.site, site, &runtime, &prior)?;
+            site.adopt_clients(&dispatch.site);
         } else {
-            site.config
-                .validate_deployment(prior.plan.checked(), runtime.service_roles(), true)?;
+            dispatch.site.config.validate_deployment(
+                prior.plan.checked(),
+                runtime.service_roles(),
+                true,
+            )?;
         }
+        let site = old.as_ref().unwrap_or(&dispatch.site);
         let revision = prior.plan.package().binding_revision()?;
         let mut bound = site
             .bind(&prior, database.as_ref(), Deployment::Prior)
