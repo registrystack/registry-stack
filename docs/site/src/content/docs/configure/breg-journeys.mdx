@@ -24,7 +24,7 @@ You can inspect the rules offline before you test them against PostgreSQL.
 
 Open `facility/tests/journeys.yaml`.
 The `register-facility` [journey](../../reference/glossary/#journey) registers a facility in `zone-a` and reads it back.
-Its last step asks Base Registry Engine (BReg) for the same Record as a reader in `zone-b`.
+The step `conceal-foreign-facility` asks Base Registry Engine (BReg) for the same Record as a reader in `zone-b`.
 
 ```yaml title="facility/tests/journeys.yaml" test-excerpt="facility/tests/journeys.yaml"
       - id: conceal-foreign-facility
@@ -72,7 +72,7 @@ Only a [schema test](#run-a-schema-test) sends requests.
 ### Choose the refusal to expect
 
 `bregctl check` refuses a step if its access profile does not permit the request.
-Keep the person's profile and try a Record or value from another district, or invoke an Action at the wrong time.
+Keep the person's profile and try a Record or value from another district, or invoke an Action at the wrong time. In the facility project, test this with operators, which `operator-editor` can create, read and change.
 To test a profile the person does not hold, [use `dev-journeys.yaml`](../run-a-project-with-rstack-dev/#authored-journey-file) and expect `403` for `?accessProfile=ID`.
 
 | What the request does | Status and problem code |
