@@ -142,17 +142,27 @@ async fn a_problem_with_a_code_that_the_register_does_not_have_decides_nothing()
     }
 }
 
-/// Session gives each call of a function a number. That is its mark.
+/// Session gives each call of a function a number. A function that is gone gets
+/// no call, so its refusal has the marker of Session instead.
 #[tokio::test]
-async fn session_refuses_a_function_only_with_the_number_of_the_call() {
-    let page = Page {
-        media: "application/problem+json",
-        body: json!({"code":"session.denied"}).to_string(),
-        headers: "registry-call-id: 0123456789abcdef0123456789abcdef\r\n",
-    };
-    let origin = proxy(403, page).await;
-    let seen = function::call(origin.port().unwrap(), None).await;
-    assert!(matches!(seen, Observation::Denied));
+async fn session_refuses_a_function_only_with_a_mark_of_its_own() {
+    for (status, code, headers) in [
+        (
+            403,
+            "session.denied",
+            "registry-call-id: 0123456789abcdef0123456789abcdef\r\n",
+        ),
+        (404, "session.not-found", "registry-session-answer: 1\r\n"),
+    ] {
+        let page = Page {
+            media: "application/problem+json",
+            body: json!({"code":code}).to_string(),
+            headers,
+        };
+        let origin = proxy(status, page).await;
+        let seen = function::call(origin.port().unwrap(), None).await;
+        assert!(matches!(seen, Observation::Denied), "{code}");
+    }
 }
 
 fn register_client(origin: &Url) -> BaseRegistryClient {

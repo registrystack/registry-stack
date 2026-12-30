@@ -2,7 +2,7 @@
 //! The trusted installation supplies a separate credential source for each
 //! product and purpose. Process inputs never select these connections.
 
-use registry_flow::{Error, Observation};
+use registry_flow::{Error, Invocation, Observation};
 use registry_platform_httputil::client::{TokenError, TokenProvider};
 use std::sync::Arc;
 
@@ -75,10 +75,45 @@ fn no_token(error: TokenError) -> Error {
 }
 
 // The answer is not in the form of the owner, so something in front of it can
-// have given it. The operator sees the status and nothing else of the answer.
+// have given it. The log says to which call it came. Of the answer itself it
+// shows the status and nothing else.
 fn foreign_answer(status: u16) -> Error {
-    tracing::warn!(status, "foreign answer");
+    let call = CALL.try_with(Clone::clone).ok();
+    let (connection, operation) = call
+        .as_ref()
+        .and_then(|call| call.operation.split_once('.'))
+        .unzip();
+    let run = call.as_ref().map(|call| call.run.as_str());
+    tracing::warn!(status, connection, operation, run, "foreign answer");
     Error::Unavailable
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Call {
+    operation: String,
+    run: String,
+}
+
+tokio::task_local! {
+    static CALL: Call;
+}
+
+// Everything that this exchange logs belongs to this request.
+async fn on_behalf<T>(request: &Invocation, exchange: impl std::future::Future<Output = T>) -> T {
+    let call = Call {
+        operation: request.operation.clone(),
+        run: request.run.to_string(),
+    };
+    CALL.scope(call, exchange).await
+}
+
+#[tokio::test]
+async fn a_logged_answer_names_the_call_it_came_to() {
+    let request = adapter::tests::invocation(7, "licence-1");
+    let call = on_behalf(&request, async { CALL.with(Clone::clone) }).await;
+    assert_eq!(call.operation, request.operation);
+    assert_eq!(call.run, request.run.to_string());
+    assert!(CALL.try_with(Clone::clone).is_err());
 }
 
 #[test]

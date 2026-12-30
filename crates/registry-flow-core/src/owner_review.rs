@@ -309,13 +309,8 @@ fn recovery(op: &Operation) -> String {
             text.push_str(" A missing reply after the retry budget stops progress for review.");
         }
     }
-    let unproven = op.unproven_refusals();
-    if !unproven.is_empty() {
-        text.push_str(&format!(
-            " The answer {} counts without any proof that the partner gave it. {}",
-            unproven.join(" and "),
-            crate::external::UNPROVEN_REFUSAL
-        ));
+    if let Some(note) = op.unproven_note() {
+        text.push_str(&format!(" Note that {note}"));
     }
     if let Some(t) = r.reconciliation_interval_seconds {
         text.push_str(&format!(" Recheck every {}.", duration(t.get().into())));

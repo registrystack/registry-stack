@@ -587,7 +587,12 @@ fn a_bare_404_is_allowed_and_told_to_the_author_and_the_approver() {
     }
     contains(
         &proposal(&project, None).unwrap().text(),
-        &["The answer 404 counts without any proof", "wrong address"],
+        &["the answer 404 counts without any proof", "wrong address"],
+    );
+    let summary = serde_json::to_string(&project.plan.owner_summary(None)).unwrap();
+    contains(
+        &summary,
+        &["lookup, the answer 404 counts without any proof"],
     );
     assert!(example("district-hours").plan.warnings().is_empty());
 }

@@ -490,17 +490,20 @@ def search(args, root, stack, partner, origin):
             outcome = "listed" if replies[-1] == 200 else "unavailable"
             key, _ = completed(host, ledger, plan, admission, "search", values, outcome, len(replies))
             expected.extend((key, origin, "SEARCH", item, code) for code in replies)
-        for item in ("oversize", "missing", "mislabeled", "x" * 1025):
+        # Anything in front of the partner can give such an answer, so the search is sent again.
+        for item in ("oversize", "missing", "mislabeled"):
             values = dict(item=item)
-            admission = admit(host, "search", item[:12], values)
-            held(host, admission)
-            key, _, disposition, output, evidence = effect(ledger, plan, admission, "search", values, 1)
-            assert (disposition, output, evidence) == (None, None, None)
-            if len(item) <= 1024:
-                expected.append((key, origin, "SEARCH", item, 200))
+            admission = admit(host, "search", item, values)
+            key, _ = completed(host, ledger, plan, admission, "search", values, "unavailable", 2)
+            expected.extend([(key, origin, "SEARCH", item, 200)] * 2)
+        values = dict(item="x" * 1025)
+        admission = admit(host, "search", "too-long", values)
+        held(host, admission)
+        _, _, disposition, output, evidence = effect(ledger, plan, admission, "search", values, 1)
+        assert (disposition, output, evidence) == (None, None, None)
     assert len({row[0] for row in expected}) == 6
     assert Partner(partner.path).calls() == prior + expected and not partner.rejected
-    print("Read sends", len(expected), "exhausted reads 1, invalid replies 3, oversized request sends 0", flush=True)
+    print("Read sends", len(expected), "exhausted reads 4, invalid replies 3, oversized request sends 0", flush=True)
 
 
 def exercise(args):

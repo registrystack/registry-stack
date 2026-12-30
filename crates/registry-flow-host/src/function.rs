@@ -189,8 +189,11 @@ impl Function {
                 .transpose()
         };
         // Session gives each call a number, and the request does not carry it.
-        // An answer without one is a page of something in front of Session.
-        let Some(call_id) = header("registry-call-id")
+        // A refusal before the call, for example for a function that is gone,
+        // has the marker of Session instead. The gateway takes this marker off
+        // the answers of others. An answer with neither is a page of something
+        // in front of Session.
+        let call_id = header("registry-call-id")
             .ok()
             .flatten()
             .filter(|s| {
@@ -198,10 +201,10 @@ impl Function {
                     && s.bytes()
                         .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
             })
-            .map(str::to_owned)
-        else {
+            .map(str::to_owned);
+        if call_id.is_none() && header("registry-session-answer").ok().flatten() != Some("1") {
             return Err(crate::foreign_answer(status));
-        };
+        }
         match status {
             200 => (),
             401 | 403 | 404 | 412 => return Err(Error::Denied),
@@ -211,9 +214,11 @@ impl Function {
         if header("registry-function-outcome")?.is_some() {
             return Err(Error::Unavailable);
         }
-        if header("idempotency-key")? != Some(req.operation_key.as_str()) {
+        let Some(call_id) =
+            call_id.filter(|_| header("idempotency-key") == Ok(Some(req.operation_key.as_str())))
+        else {
             return Err(crate::foreign_answer(status));
-        }
+        };
         if header("etag")? != Some(tag.as_str())
             || header("content-encoding")?.is_some_and(|s| !s.eq_ignore_ascii_case("identity"))
             || !header("content-type")?.is_some_and(|s| s.eq_ignore_ascii_case("application/json"))

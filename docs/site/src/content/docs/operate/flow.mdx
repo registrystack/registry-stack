@@ -233,6 +233,13 @@ If you lost the command reply, repeat the original command with the same ID and 
 After the recovery window closes, Flow can still accept a verified result for the original request.
 Do not submit a second renewal.
 
+If a run waits although the owner is up, look for `foreign answer` in the log of the host.
+The line gives the HTTP status, the connection, the operation and the run.
+It means that a proxy answered instead of the owner, or that the address is wrong.
+Correct the route or the address. Flow asks again by itself.
+
+{/* Evidence: crates/registry-flow-host/src/lib.rs foreign_answer a_logged_answer_names_the_call_it_came_to */}
+
 A run that stops with `not-sent` made no document and sent no message, because the owner refused the first request.
 Correct the cause, for example a withdrawn template, and reconcile, or cancel the run.
 With `unknown`, nobody knows yet whether the message left. Reconcile first.

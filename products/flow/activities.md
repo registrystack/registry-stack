@@ -189,6 +189,8 @@ The [search](integration/http_requests/search/flow.yaml) example sends
 multipart data and maps a bounded JSON response. Its read budget can end
 in `not-checked`. The [submission](integration/http_requests/submit/flow.yaml)
 example maps a URL, method and JSON fields. Its manual write gets one send.
+Any answer that the mapping does not know leaves it `unknown`, a `401` or `403`
+too, because the request may have arrived before something refused it.
 Both examples return proposed values. A remote field called `approval`
 cannot authorize a registry change. For an unresolved write, follow the
 [officer procedure](README.md#close-an-unverified-write).

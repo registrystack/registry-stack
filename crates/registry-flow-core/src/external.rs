@@ -447,6 +447,17 @@ pub const UNPROVEN_REFUSAL: &str =
     "A server in between, or a wrong address, can give the same answer. The step then takes the mapped status for true.";
 
 impl crate::Operation {
+    /// What the approver has to know about the refusals of a read.
+    pub fn unproven_note(&self) -> Option<String> {
+        let codes = self.unproven_refusals();
+        (!codes.is_empty()).then(|| {
+            format!(
+                "the answer {} counts without any proof that the partner gave it. {UNPROVEN_REFUSAL}",
+                codes.join(" and ")
+            )
+        })
+    }
+
     /// The refusals, for example a 404, that a read takes for a fact although
     /// nothing in the answer has to come from the partner.
     pub fn unproven_refusals(&self) -> Vec<&str> {

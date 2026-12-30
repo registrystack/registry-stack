@@ -39,13 +39,18 @@
 - BREAKING: A partner of a direct HTTP write that Flow can look up must repeat
   the `requestKey` in a `401`, `403` or `451` too. Without the key, Flow asks
   again later. A `407` never refuses, because only a proxy answers it.
-- A function is refused only by an answer of Session with its call number.
+- A function is refused only by an answer of Session, with the call number or
+  with the marker that Session puts on its own answers.
+- BREAKING: A manual HTTP write that gets an answer outside its mapping is
+  `unknown`. Before, a `401` or `403` said `authority-denied` and other answers
+  said `invalid-evidence`, although the request may have arrived.
 - A limit (`429`) in a permit or certificate step means later. Before, it stopped
   the run with `invalid-evidence`.
 - A token issuer refuses only with an OAuth error code. While it restarts, the
   permit, certificate and partner steps wait too.
-- The log of the host shows `foreign answer` with the HTTP status when an
-  answer did not have the form of the owner.
+- The log of the host shows `foreign answer` with the HTTP status, the connection,
+  the operation and the run when an answer did not have the form of the owner. A
+  read that ends as `not-checked` after its attempts has a line of its own.
 - BREAKING: A partner of a direct HTTP write that does not know a key must repeat the
   `requestKey` in its `404` answer. Any other `404` decides nothing, and Flow
   asks again.

@@ -446,7 +446,7 @@ impl Direct {
         let status = response.status().as_u16();
         self.reply(response, follow)
             .await
-            .map_err(|e| self.unread(e, status))
+            .map_err(|e| crate::external::unread(e, status))
     }
 
     async fn reply(&self, response: reqwest::Response, follow: Option<&Url>) -> Result<Reply> {
@@ -466,8 +466,9 @@ impl Direct {
             return Err(Error::Invalid);
         }
         match status {
-            // A partner with a protocol repeats the key in a refusal too.
-            401 | 403 | 451 if self.config.protocol.is_none() => return Err(Error::Denied),
+            // A read can go again after a refusal. A write may have arrived
+            // although something in front of the partner refused it.
+            401 | 403 | 451 if self.mapping.effect == Effect::Read => return Err(Error::Denied),
             // Only a proxy answers 407.
             407 | 408 | 425 | 429 | 500..=599 => return Err(Error::Unavailable),
             301 | 302 | 303 | 307 | 308 => {

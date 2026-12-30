@@ -690,19 +690,19 @@ impl Owner for Dispatch {
 
     async fn access(&self, request: &Invocation) -> Result<()> {
         let (owner, selected) = self.owner(request)?;
-        owner.access(&selected).await
+        crate::on_behalf(request, owner.access(&selected)).await
     }
 
     async fn permits(&self, request: &Invocation) -> bool {
         match self.owner(request) {
-            Ok((owner, selected)) => owner.permits(&selected).await,
+            Ok((owner, selected)) => crate::on_behalf(request, owner.permits(&selected)).await,
             Err(_no_verified_owner) => false,
         }
     }
 
     async fn prepare(&self, request: &Invocation) -> Result<Option<Value>> {
         let (owner, selected) = self.owner(request)?;
-        owner.prepare(&selected).await
+        crate::on_behalf(request, owner.prepare(&selected)).await
     }
 
     async fn observe(
@@ -731,7 +731,7 @@ impl Owner for Dispatch {
                         return Observation::Invalid;
                     }
                 }
-                owner.observe(&selected, mode, accepted).await
+                crate::on_behalf(request, owner.observe(&selected, mode, accepted)).await
             }
             Err(Error::Unavailable) => Observation::Unknown,
             Err(_no_authorized_route) => Observation::Denied,

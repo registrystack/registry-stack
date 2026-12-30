@@ -418,8 +418,8 @@ async fn refused_before_network_for_unapproved_peers_bindings_and_limits() {
     assert!(matches!(f.dispatch().await, Observation::Denied));
 }
 
-/// A write that Flow can look up believes only an answer with its key. A plain
-/// read believes only the approved form.
+/// A write that Flow can look up believes only an answer with its key. Any other
+/// write and a plain read believe only the approved form.
 #[tokio::test]
 async fn a_page_of_something_in_front_of_a_partner_decides_nothing() {
     let mut booking = fixture(
@@ -431,6 +431,11 @@ async fn a_page_of_something_in_front_of_a_partner_decides_nothing() {
     )
     .unwrap();
     booking.prepare().await;
+    let (spec, config) = manual();
+    let origin = Some("http://10.20.30.5".into());
+    let values = json!({"item":"a","verb":"PATCH"});
+    let mut manual = fixture(spec, config, origin, false, values).unwrap();
+    manual.prepare().await;
     let mut spec = dynamic();
     spec["responses"]["404"] =
         json!({"status":"absent","when":{"pointer":"/code","equals":"unknown"}});
@@ -443,6 +448,12 @@ async fn a_page_of_something_in_front_of_a_partner_decides_nothing() {
             let seen = booking.owner.answered(&booking.request, mode, page).await;
             assert_eq!(observed(seen), Open, "write: {name}");
         }
+        let page = received(status, page.clone()).await;
+        let seen = manual
+            .owner
+            .answered(&manual.request, Mode::Dispatch, page)
+            .await;
+        assert_eq!(observed(seen), Open, "manual write: {name}");
         let page = received(status, page).await;
         let seen = read
             .owner

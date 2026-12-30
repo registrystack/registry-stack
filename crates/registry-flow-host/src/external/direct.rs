@@ -320,23 +320,14 @@ impl Direct {
         response: transport::Response,
     ) -> Result<Observation> {
         let status = response.status;
-        proof
-            .observe(self, response)
-            .map_err(|e| match self.mapping.effect {
-                Effect::Read => self.unread(e, status),
-                Effect::Write => e,
-            })
-    }
-
-    /// A read goes again, and Flow can ask about a write by its key. Both
-    /// believe an answer only in the approved form, because any other can come
-    /// from something in front of the partner.
-    fn unread(&self, error: Error, status: u16) -> Error {
-        if self.mapping.effect == Effect::Read || self.config.protocol.is_some() {
-            super::unread(error, status)
-        } else {
-            error
-        }
+        proof.observe(self, response).map_err(|e| {
+            if self.config.protocol.is_some() {
+                // The partner repeated the key, so these are its own words.
+                e
+            } else {
+                super::unread(e, status)
+            }
+        })
     }
 
     /// What one answer says about a first send or a question, without a connection.

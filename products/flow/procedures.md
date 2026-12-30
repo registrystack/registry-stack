@@ -182,9 +182,15 @@ name. An empty 404 proves less. A server in between, or a wrong address, can
 answer 404 too. Then the step takes "does not exist" for true. If the partner
 names the thing in its answer, compare it. A mapped 404 or 410 without `when`
 and without a required field from the body is allowed, but `flow check` warns with
-`flow.external.unproven-refusal`, and the review tells the approver. An answer
-in any other form, for example an HTML page, a redirect or a compressed or
-oversized body, decides nothing. Flow reads again until the attempts are spent.
+`flow.external.unproven-refusal`, and the review and the summary tell the
+approver. If the partner can only send an empty 404, accept the warning with a
+reason in `check-acceptances.yaml`. Then `--deny-warnings` passes.
+
+An answer in any other form, for example an HTML page, a redirect or a compressed
+or oversized body, decides nothing. Flow reads again until the attempts are spent.
+Then it takes `http.afterBudget`, and the log of the host names the connection,
+the operation and the run. Many such lines for one connection mean that the partner
+changed its answers or that the address is wrong.
 
 The read can disclose both inputs on each attempt. A failed reply cannot
 establish that the recipient saw nothing. Count up to two attempts for
