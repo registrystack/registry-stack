@@ -20,6 +20,7 @@ use registry_platform_crypto::{
 use serde_json::{Map, Value};
 use thiserror::Error;
 
+use super::validation::DirectPageCalls;
 use super::verification::{
     is_valid_kid, is_valid_trust_domain, CALL_CONTEXT_ALGORITHMS, CALL_CONTEXT_JWS_LIMITS,
 };
@@ -227,6 +228,11 @@ pub enum CallContextCall {
         person: CallContextPerson,
         acting_for: ActingForContext,
     },
+    /// Direct page call of a person who has chosen no party
+    /// (`rctx.callerKind = person`, `rctx.via = page`, no function claims, no
+    /// `tctx.serviceRole`, no `tctx.actingFor`). Only a verifier built with
+    /// `CallContextVerifier::accept_direct_page_without_party` accepts it.
+    DirectPage { person: CallContextPerson },
     /// Function call initiated by a signed-in person (`rctx.callerKind = person`,
     /// `rctx.via = page`).
     PersonFunction {
@@ -308,6 +314,7 @@ impl CallContextSigningInput {
         };
 
         match &self.call {
+            CallContextCall::DirectPage { person } => apply_person(&mut claims, person),
             CallContextCall::DirectPageParty { person, acting_for } => {
                 apply_person(&mut claims, person);
                 claims.tctx.acting_for = Some(acting_for.clone());
@@ -643,7 +650,12 @@ impl CallContextSigner {
             issued_at,
             expires_at,
         );
-        claims.validate_structure()?;
+        claims.validate_structure_with(match input.call {
+            CallContextCall::DirectPage { .. } => DirectPageCalls::WithOrWithoutParty,
+            CallContextCall::DirectPageParty { .. }
+            | CallContextCall::PersonFunction { .. }
+            | CallContextCall::ServiceFunction { .. } => DirectPageCalls::WithParty,
+        })?;
 
         let payload =
             serde_json::to_vec(&claims).map_err(|_| CallContextSigningError::SigningFailed)?;

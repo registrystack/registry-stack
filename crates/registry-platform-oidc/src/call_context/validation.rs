@@ -143,6 +143,15 @@ const fn exceeds_by_more_than_leeway(lhs: i64, rhs: i64) -> bool {
     }
 }
 
+/// Whether a direct page call may come without a chosen party. Every signer
+/// and verifier asks for a party until it states otherwise.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(super) enum DirectPageCalls {
+    #[default]
+    WithParty,
+    WithOrWithoutParty,
+}
+
 impl CallContextClaims {
     /// Validate the structural, cross-field, and claim-pair lifetime rules for
     /// a call context.
@@ -151,8 +160,15 @@ impl CallContextClaims {
     /// `exp - iat` is positive and at most [`MAX_CALL_CONTEXT_LIFETIME_SECS`]
     /// seconds. It does not verify cryptographic signatures, clock-based expiry
     /// against a wall clock, audiences, bearer hashes, destination rules, or
-    /// caller access.
+    /// caller access. A direct page call must name its chosen party.
     pub fn validate_structure(&self) -> Result<(), CallContextValidationError> {
+        self.validate_structure_with(DirectPageCalls::WithParty)
+    }
+
+    pub(super) fn validate_structure_with(
+        &self,
+        direct: DirectPageCalls,
+    ) -> Result<(), CallContextValidationError> {
         require_non_blank_text(&self.txn, "txn")?;
         require_non_blank_text(&self.sub, "sub")?;
         require_non_blank_text(&self.aud, "aud")?;
@@ -166,7 +182,7 @@ impl CallContextClaims {
                     return Err(CallContextValidationError::DisallowedCallerKindViaPair);
                 }
                 let is_function = self.validate_function_claims()?;
-                self.validate_person_page(is_function)
+                self.validate_person_page(is_function, direct)
             }
             CallContextCallerKind::Service => {
                 if self.rctx.via == CallVia::Page {
@@ -192,7 +208,15 @@ impl CallContextClaims {
     /// Passing this check does not verify cryptographic signatures, audiences,
     /// bearer hashes, destination rules, or caller access.
     pub fn validate_at(&self, now: i64) -> Result<(), CallContextValidationError> {
-        self.validate_structure()?;
+        self.validate_at_with(now, DirectPageCalls::WithParty)
+    }
+
+    pub(super) fn validate_at_with(
+        &self,
+        now: i64,
+        direct: DirectPageCalls,
+    ) -> Result<(), CallContextValidationError> {
+        self.validate_structure_with(direct)?;
         if exceeds_by_more_than_leeway(now, self.exp) {
             return Err(CallContextValidationError::Expired);
         }
@@ -228,7 +252,11 @@ impl CallContextClaims {
         }
     }
 
-    fn validate_person_page(&self, is_function: bool) -> Result<(), CallContextValidationError> {
+    fn validate_person_page(
+        &self,
+        is_function: bool,
+        direct: DirectPageCalls,
+    ) -> Result<(), CallContextValidationError> {
         let sign_in = self.rctx.sign_in.as_deref().ok_or(
             CallContextValidationError::MissingRequiredClaim("rctx.signIn"),
         )?;
@@ -252,10 +280,13 @@ impl CallContextClaims {
             Ok(())
         } else {
             forbid_present(&self.tctx.service_role, "tctx.serviceRole")?;
-            let acting_for = self.tctx.acting_for.as_ref().ok_or(
-                CallContextValidationError::MissingRequiredClaim("tctx.actingFor"),
-            )?;
-            acting_for.validate_structure()
+            match (self.tctx.acting_for.as_ref(), direct) {
+                (Some(acting_for), _) => acting_for.validate_structure(),
+                (None, DirectPageCalls::WithOrWithoutParty) => Ok(()),
+                (None, DirectPageCalls::WithParty) => Err(
+                    CallContextValidationError::MissingRequiredClaim("tctx.actingFor"),
+                ),
+            }
         }
     }
 

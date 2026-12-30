@@ -286,6 +286,39 @@ fn direct_page_with_party_exact_json_shape_records_call_id_and_omits_function_an
 }
 
 #[test]
+fn a_direct_page_call_without_a_party_records_no_party() {
+    let hasher = keyed_hasher();
+    let person = || synthetic_person("citizen");
+    let keyed =
+        CallContextAudit::direct_page_without_party(Some(&hasher), SYNTHETIC_CALL_ID, person())
+            .expect("direct page without a party");
+    assert_eq!(
+        serde_json::to_value(&keyed).expect("serializes"),
+        json!({
+            "callerKind": "person",
+            "via": "page",
+            "callId": SYNTHETIC_CALL_ID,
+            "principalPseudonym": derive_principal_pseudonym(
+                &hasher, SYNTHETIC_ISSUER_A, SYNTHETIC_PERSON_SUB
+            ).unwrap(),
+            "signIn": "citizen",
+        })
+    );
+    let keyless =
+        CallContextAudit::direct_page_without_party(None, SYNTHETIC_CALL_ID, person()).unwrap();
+    assert_eq!(
+        serde_json::to_value(&keyless).expect("serializes"),
+        json!({
+            "callerKind": "person",
+            "via": "page",
+            "callId": SYNTHETIC_CALL_ID,
+            "signIn": "citizen",
+        })
+    );
+    assert!(CallContextAudit::direct_page_without_party(Some(&hasher), " ", person()).is_err());
+}
+
+#[test]
 fn person_function_exact_json_shapes_preserve_optional_acting_for_and_service_role() {
     let hasher = keyed_hasher();
     let expected_principal =
