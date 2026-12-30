@@ -2,6 +2,31 @@
 
 ## Unreleased
 
+- BREAKING: A function in `service.yaml` can reach Flow. List `flow` in its
+  `asService.products` when the service has one Flow project, or the project ID
+  when it has several, and give the role a `flow` access profile. A public
+  function still reaches only BReg and Booking. The generated client has a
+  `flow` member, so `flow` is now a reserved name. This affects services with a
+  BReg project or an additional Evidence project called `flow`, and with a Flow
+  project whose name is reserved or gives the same client member as another
+  project.
+  - Migration: give the project another ID in `service.yaml` and use it in the
+    function lists, in role access profiles and in `dev.yaml`.
+  - Confirm: `rstack service check service.yaml` passes.
+  - Before:
+    ```yaml
+    products:
+      breg:
+        projects:
+          flow: {path: registry}
+    ```
+    After:
+    ```yaml
+    products:
+      breg:
+        projects:
+          river-flow: {path: registry}
+    ```
 - BREAKING: Use `booking`, `document-generation` and `notifications` for
   components, Session products and local IDs. In `service.yaml` and
   `dev.yaml`, replace the fixed fields `products.scheduling`,
