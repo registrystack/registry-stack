@@ -345,8 +345,8 @@ async fn nothing_leaves_without_its_audit_entry() {
     until_waiting(&flow, run, &mut at).await;
     assert!(owner.modes().is_empty());
     // Without the journal nobody can ask for the status either.
-    let db = flow.db.protected_session().await.unwrap();
-    let row = db
+    let session = flow.db.protected_session().await.unwrap();
+    let row = session
         .query_one(
             "SELECT state,reason FROM flow_runs WHERE run_id=$1",
             &[&run],
@@ -356,6 +356,8 @@ async fn nothing_leaves_without_its_audit_entry() {
     assert_eq!(row.get::<_, &str>(0), "waiting");
     assert_eq!(row.get::<_, &str>(1), "audit-unavailable");
     // The host starts again with a journal that takes entries.
+    let (db, plan) = (flow.db.clone(), flow.plans[&flow.active].clone());
+    drop(flow);
     let journal = AuditWriter::open(
         AuditDestination::File(FileDestination::new(dir.path().join("journal")).unwrap()),
         Posture::Development,
@@ -365,18 +367,9 @@ async fn nothing_leaves_without_its_audit_entry() {
     let keys = AuditProfile::production_from_secret_bytes(Zeroizing::new(vec![8; 32]))
         .unwrap()
         .key_hasher();
-    let plan = flow.plans[&flow.active].clone();
-    let flow = Flow::open(
-        flow.db.clone(),
-        "fixture",
-        plan,
-        vec![],
-        owner.clone(),
-        journal,
-        keys,
-    )
-    .await
-    .unwrap();
+    let flow = Flow::open(db, "fixture", plan, vec![], owner.clone(), journal, keys)
+        .await
+        .unwrap();
     work(&flow, run, &mut at).await;
     assert_eq!(owner.modes(), [Mode::Dispatch]);
     assert_eq!(disposition(&flow, run).await, "committed");
