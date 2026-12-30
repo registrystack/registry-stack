@@ -134,12 +134,7 @@ impl Template {
             _ => return Err(Failure::Binding),
         }
         let object = data.as_object().ok_or(Failure::Binding)?;
-        if object.is_empty()
-            || object.len() > 64
-            || !object
-                .values()
-                .all(|v| matches!(v, Value::String(_) | Value::Bool(_) | Value::Number(_)))
-        {
+        if object.len() > 128 || object.values().any(|v| v.is_null() || v.is_object()) {
             return Err(Failure::Binding);
         }
         self.project(effect, contact, subject, grant, data)
@@ -583,6 +578,47 @@ mod tests {
         // The lookup after either of them is what permits the same request.
         let absent = answer(409, ProblemCode::ReceiptUnresolved);
         assert_eq!(lookup_failure(absent), Failure::NoReceipt);
+    }
+
+    #[test]
+    fn a_template_takes_lists_and_as_many_values_as_a_form_gives() {
+        let template = Template::new(
+            "desk",
+            "reminder",
+            "1",
+            "en",
+            ResultKind::Independent,
+            Transport::Smtp,
+            Evidence::Accepted,
+        )
+        .unwrap();
+        let accepts = |data: Value| {
+            let effect = Effect {
+                institution: "city",
+                run: "run-1",
+                element: "notify",
+                operation: "send",
+                destination: "messaging.counter",
+            };
+            let to = registry_notifications_client::Recipient::Email("a@example.test".into());
+            template
+                .message(
+                    effect,
+                    &format!("sha256:{}", "1".repeat(64)),
+                    &to,
+                    data,
+                    None,
+                )
+                .is_ok()
+        };
+        let many =
+            |count: usize| Value::Object((0..count).map(|i| (format!("v{i}"), json!(i))).collect());
+        assert!(accepts(json!({})));
+        assert!(accepts(
+            json!({"visits":[{"day":"Monday"},{"day":"Tuesday"}]})
+        ));
+        assert!(accepts(many(128)) && !accepts(many(129)));
+        assert!(!accepts(json!({"visits":null})));
     }
 
     #[test]
