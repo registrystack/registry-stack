@@ -774,8 +774,12 @@ the private upstream namespace with its own database roles and package.
 The browser checks that a reviewer can read a newly registered business and
 the exact seeded review task through one Session sign-in. The reviewer
 claims that task, checks its submitted context and records the decision from
-the standalone starter journey. The retained receipt must match on the task
-and in the reviewer's own decisions. The browser compares the Session subject
+the standalone starter journey. The page sends one decision and discards
+the reply. Playwright checks the exact POST and its HTTP 204 independently.
+After reloading the page, the same signed-in reviewer finds the task through
+their own decisions. Its retained receipt must match the task readback.
+This checks recovery after losing page state. A service restart or a missing
+server response requires separate evidence. The browser compares the Session subject
 and cookie across those calls, requires Casework to refuse
 the reviewer on an administrator route and the BReg-only citizen on a staff
 route, and checks browser requests for Authorization headers. A separate

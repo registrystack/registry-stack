@@ -22,6 +22,7 @@ export function assertReceipt(profile, receipt) {
     assert.equal(receipt.producerRead, 200)
     assert.deepEqual(receipt.review, {
       claim: 200, context: 200, decision: 204, task: 200, ownDecisions: 200, sameReceipt: true,
+      recoveredAfterReload: true, decisionPosts: 1,
     })
     assert.deepEqual(receipt.reviewerAdminRefusal, refusal)
     assert.deepEqual(receipt.citizenCaseworkRefusal, refusal)
