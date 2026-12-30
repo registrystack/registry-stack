@@ -253,6 +253,14 @@ test('the custodian comes from the call, then the instance', async () => {
   assert.deepEqual(body(instance.seen).custodian, { subject: 'person-1' })
 })
 
+test('a function names where the person who will hold the document signs in', async () => {
+  const caller = { subject: 'person-2', issuer: 'https://provider.example.test', signInKind: 'citizen', claims: { name: 'Person Two' } }
+  const { commands, seen } = server(uploadRoutes())
+  await commands.upload(pdf(), { policy: 'licence-evidence', custodian: caller })
+  const body = JSON.parse(posts(seen)[0]!.body) as Record<string, unknown>
+  assert.deepEqual(body.custodian, { signInIssuer: 'https://provider.example.test', subject: 'person-2' })
+})
+
 test('upload sends no custodian member when none is set, so the register uses the caller', async () => {
   const { documents, seen } = server(uploadRoutes())
   await documentCommands(documents).upload(pdf(), { policy: 'licence-evidence' })

@@ -128,7 +128,10 @@ await documents.call('listDocumentPolicies')   // every other operation stays re
 - **`upload`** checks the policy's types and size before sending, computes the digest, reserves
   the document and sends the bytes. Only the upload id is taken from the reserved upload path: the
   bytes and the token never go to a host or path from the answer. A person may leave out the
-  custodian: the Document Store then holds the document for the person.
+  custodian: the Document Store then holds the document for the person. A function that places a
+  document for the person who called it passes `custodian: ctx.caller.person`. The request then
+  also names the issuer that the person signs in with, which a Document Store that verifies call
+  contexts requires.
 - **Keys.** `upload` and `share` use one key per request, or the one passed in `idempotencyKey`.
   After a failure whose outcome is unknown, the same request again reuses the key, so a
   reservation or a grant is not made twice. After a success, or a definite refusal, the next call
