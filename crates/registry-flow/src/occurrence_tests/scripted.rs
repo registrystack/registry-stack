@@ -13,6 +13,10 @@ pub(super) struct Scripted {
     prepared: Option<Value>,
     absent: Mutex<BTreeMap<String, usize>>,
     pub(super) left: tokio::sync::Notify,
+    /// Make the next check wait for `go`, after it said so on `checking`.
+    pub(super) pause: Mutex<bool>,
+    pub(super) checking: tokio::sync::Notify,
+    pub(super) go: tokio::sync::Notify,
 }
 
 impl Scripted {
@@ -30,6 +34,9 @@ impl Scripted {
             prepared,
             absent: Mutex::default(),
             left: tokio::sync::Notify::new(),
+            pause: Mutex::default(),
+            checking: tokio::sync::Notify::new(),
+            go: tokio::sync::Notify::new(),
         })
     }
 
@@ -46,6 +53,11 @@ impl Scripted {
 #[async_trait]
 impl Owner for Scripted {
     async fn access(&self, request: &Invocation) -> Result<()> {
+        let pause = std::mem::take(&mut *self.pause.lock().unwrap());
+        if pause {
+            self.checking.notify_one();
+            self.go.notified().await;
+        }
         let step = request.protected["step"].as_str().unwrap_or_default();
         match self.absent.lock().unwrap().get_mut(step) {
             Some(left) if *left > 0 => {

@@ -230,6 +230,75 @@ async fn a_stopped_run_asks_an_absent_owner_again_without_spinning() {
     assert_eq!(flow.status(&caller, run).await.unwrap().state, "cancelled");
 }
 
+/// Put the end of the run into the past, as if it had waited until then.
+async fn pass_the_deadline(flow: &Flow, run: Uuid) {
+    let db = flow.db.protected_session().await.unwrap();
+    let mut state: Value = db
+        .query_one("SELECT state FROM flow_execution WHERE run_id=$1", &[&run])
+        .await
+        .unwrap()
+        .get(0);
+    let past = (Utc::now() - Duration::seconds(1)).timestamp_millis();
+    state["deadline"] = json!(past);
+    let deadline = chrono::DateTime::from_timestamp_millis(past).unwrap();
+    db.execute(
+        "UPDATE flow_execution SET state=$2,state_digest=$3,deadline=$4 WHERE run_id=$1",
+        &[&run, &state, &digest(&state).unwrap(), &deadline],
+    )
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn a_call_that_never_left_stays_here_after_its_run_ends() {
+    // No answer is scripted, so any call that leaves fails the test.
+    let owner = register([]);
+    owner.absent(WRITE, usize::MAX);
+    let (flow, caller, first, _dir) = write_once(owner.clone(), Kind::Exclusive, 60).await;
+    let mut runs = vec![(first, 1)];
+    for n in 2..=4 {
+        let input = json!({"finding":"clear","record":format!("fixture:record-{n}")});
+        let run = flow
+            .admit(&caller, "accept", &format!("root-{n}"), input, None)
+            .await
+            .unwrap()
+            .run;
+        runs.push((run, 1));
+    }
+    for (run, at) in &mut runs {
+        until_waiting(&flow, *run, at).await;
+    }
+    // Every repeat is due and the register is back when the runs end.
+    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+    command(&flow, &caller, runs[0].0, Action::Cancel).await;
+    command(&flow, &caller, runs[1].0, Action::Withdraw).await;
+    pass_the_deadline(&flow, runs[2].0).await;
+    owner.absent(WRITE, 0);
+    for (run, at) in &mut runs[..3] {
+        assert!(matches!(work(&flow, *run, at).await, Turn::Done(_)));
+    }
+    // The last run is stopped while the register answers its check.
+    *owner.pause.lock().unwrap() = true;
+    let (run, at) = &mut runs[3];
+    let stop = async {
+        tokio::time::timeout(
+            std::time::Duration::from_secs(30),
+            owner.checking.notified(),
+        )
+        .await
+        .unwrap();
+        command(&flow, &caller, *run, Action::Cancel).await;
+        owner.go.notify_one();
+    };
+    let (turn, ()) = tokio::join!(work(&flow, *run, at), stop);
+    assert!(matches!(turn, Turn::Done(_)));
+    for (run, _) in &runs {
+        assert_eq!(flow.status(&caller, *run).await.unwrap().state, "cancelled");
+        assert_eq!(attempts(&flow, *run).await, 0);
+    }
+    assert!(owner.modes().is_empty());
+}
+
 #[tokio::test]
 async fn a_branch_goes_on_while_the_owner_of_another_is_away() {
     let owner = Scripted::new([known(), known()]);
