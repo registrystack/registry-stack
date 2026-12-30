@@ -236,11 +236,18 @@ async fn freeze(
         binding.recovery_seconds,
         binding.retry_delay_seconds,
     );
+    // A wait has the time that its author set. Every other call has the time
+    // of the whole run until something of it may have left.
+    let limit = match op.wait {
+        Some(_) => None,
+        None => Some(timestamp(state.deadline)?),
+    };
     tx.execute("INSERT INTO flow_effects
         (run_id,step,occurrence_id,operation_key,request_digest,request,kind,phase,attempts,recovery_until,next_check)
-        VALUES ($1,$2,$2,$3,$4,$5,$6,'unsent',0,clock_timestamp()+$7::bigint*interval '1 second',clock_timestamp())",
+        VALUES ($1,$2,$2,$3,$4,$5,$6,'unsent',0,
+            coalesce($8::timestamptz,clock_timestamp()+$7::bigint*interval '1 second'),clock_timestamp())",
         &[&run,&key,&request.operation_key,&digest(&request_value)?,&request_value,&kind.as_str().ok_or(Error::Invalid)?,
-            &window]).await?;
+            &window,&limit]).await?;
     audit(
         tx,
         run,
@@ -313,20 +320,46 @@ fn polling(
 /// or the end of the time that the operation has.
 fn next_check(
     now: DateTime<Utc>,
-    seconds: i64,
+    wait: chrono::Duration,
     cutoff: DateTime<Utc>,
     acceptance: Option<&Acceptance>,
 ) -> DateTime<Utc> {
-    let next = (now + chrono::Duration::seconds(seconds)).min(cutoff);
+    let next = (now + wait).min(cutoff);
     acceptance
         .and_then(|a| a.due_at)
         .filter(|due| *due > now)
         .map_or(next, |due| next.min(due))
 }
 
+/// The time until an owner that gave no answer is asked again: as long as it
+/// has been away, at least the usual delay and at most five minutes. The random
+/// part keeps the runs that wait for the same owner apart.
+fn pause(away: chrono::Duration, usual_seconds: i64, random: u64) -> chrono::Duration {
+    let usual = usual_seconds * 1000;
+    let base = away.num_milliseconds().clamp(usual, usual.max(240_000));
+    chrono::Duration::milliseconds(base + (random % (base as u64 / 4 + 1)) as i64)
+}
+
+#[test]
+fn the_pause_grows_with_the_absence_and_spreads_the_runs() {
+    let away = |seconds, usual, random| {
+        pause(chrono::Duration::seconds(seconds), usual, random).num_milliseconds()
+    };
+    assert_eq!(away(0, 5, 0), 5_000);
+    assert_eq!(away(3, 5, 0), 5_000);
+    assert_eq!(away(60, 5, 0), 60_000);
+    assert_eq!(away(86_400, 5, 0), 240_000);
+    // A reviewed delay is never shortened.
+    assert_eq!(away(86_400, 3_600, 0), 3_600_000);
+    // The random part covers a whole minute and never passes five minutes.
+    assert_eq!(away(86_400, 5, 60_000), 300_000);
+    assert_eq!(away(86_400, 5, 60_001), 240_000);
+}
+
 #[test]
 fn a_repeated_check_never_passes_a_due_time() {
     let now = Utc::now();
+    let wait = chrono::Duration::seconds(30);
     let after = |seconds| now + chrono::Duration::seconds(seconds);
     let accepted = |due| Acceptance {
         binding: json!({}),
@@ -334,13 +367,13 @@ fn a_repeated_check_never_passes_a_due_time() {
         due_at: Some(due),
         available_until: after(90),
     };
-    assert_eq!(next_check(now, 30, after(90), None), after(30));
-    assert_eq!(next_check(now, 30, after(20), None), after(20));
+    assert_eq!(next_check(now, wait, after(90), None), after(30));
+    assert_eq!(next_check(now, wait, after(20), None), after(20));
     let due = accepted(after(10));
-    assert_eq!(next_check(now, 30, after(90), Some(&due)), after(10));
+    assert_eq!(next_check(now, wait, after(90), Some(&due)), after(10));
     // A time that has passed no longer schedules anything.
     let passed = accepted(after(-10));
-    assert_eq!(next_check(now, 30, after(90), Some(&passed)), after(30));
+    assert_eq!(next_check(now, wait, after(90), Some(&passed)), after(30));
 }
 
 #[test]
@@ -444,13 +477,32 @@ fn absence(reason: &str) -> bool {
 }
 
 // A repeated check is scheduled, so its reason holds nothing. The effect
-// keeps it for the status, apart from the reasons that fence the run.
+// keeps it for the status with the second in which the absence began, apart
+// from the reasons that fence the run.
 const REPEATING: &str = "repeating:";
 
-fn repeating(effect: &Row) -> Option<&str> {
-    effect
+fn repeating(effect: &Row) -> Option<(&str, DateTime<Utc>)> {
+    let (reason, since) = effect
         .get::<_, Option<&str>>("reason")?
-        .strip_prefix(REPEATING)
+        .strip_prefix(REPEATING)?
+        .split_once(':')?;
+    Some((reason, DateTime::from_timestamp(since.parse().ok()?, 0)?))
+}
+
+/// The mark of a repeated check, and the time until the next one.
+fn repeat(
+    effect: &Row,
+    reason: &str,
+    now: DateTime<Utc>,
+    usual: i64,
+) -> (String, chrono::Duration) {
+    let since = repeating(effect)
+        .filter(|(earlier, _)| *earlier == reason)
+        .map_or(now, |(_, since)| since);
+    (
+        format!("{REPEATING}{reason}:{}", since.timestamp()),
+        pause(now - since, usual, Uuid::new_v4().as_u64_pair().1),
+    )
 }
 
 fn awaits(reason: &str) -> bool {
@@ -560,7 +612,7 @@ pub(crate) async fn mark_rechecks(
             }
             // The last check got no answer, so it sent nothing. The operator
             // who asks again gives the call its reviewed recovery time again.
-            if absent {
+            if absent && expired {
                 let binding = plan
                     .package()
                     .bindings
@@ -655,6 +707,20 @@ async fn independent_reads(
     Ok(count == state.holds.len() as i64)
 }
 
+// An owner that took the work may have finished it while nobody asked, for
+// example while this host was stopped. It is asked once more before a hold.
+fn taken(e: &Row, run: Uuid, plan: &dyn Plan) -> Result<bool> {
+    if e.get::<_, Option<Value>>("acceptance").is_some() {
+        return Ok(true);
+    }
+    let waits = checked_request(e, run)?
+        .selected(plan)
+        .is_some_and(|op| op.wait.is_some());
+    Ok(waits
+        && e.get::<_, Option<DateTime<Utc>>>("first_handed_at")
+            .is_some())
+}
+
 fn can_dispatch(e: &Row, state: &Execution, independent: bool) -> bool {
     let key: &str = e.get("step");
     state.holds.is_empty()
@@ -671,13 +737,14 @@ fn choose(
     now: DateTime<Utc>,
     state: &Execution,
     independent: bool,
+    last_look: bool,
 ) -> Option<(DateTime<Utc>, Mode)> {
     let phase: &str = e.get("phase");
     let cutoff: DateTime<Utc> = e.get("recovery_until");
     let due = e.get::<_, Option<DateTime<Utc>>>("next_check");
     let recheck = marked(e);
     let expired = now >= cutoff;
-    if !recheck && (expired || due.is_none()) {
+    if !recheck && (expired && !last_look || due.is_none()) {
         return None;
     }
     let mode = if state.stopping {
@@ -954,16 +1021,20 @@ impl Flow {
                 next = Some(next.map_or(lease, |n| n.min(lease)));
                 continue;
             }
-            if (!marked(e)
-                || e.get::<_, Option<DateTime<Utc>>>("first_handed_at")
-                    .is_none()
-                || e.get::<_, &str>("kind") == "read" && e.get::<_, &str>("phase") == "retryable")
+            let expired = now >= e.get::<_, DateTime<Utc>>("recovery_until");
+            let last_look = expired && taken(e, run, plan)?;
+            if expired
+                && !last_look
+                && (!marked(e)
+                    || e.get::<_, Option<DateTime<Utc>>>("first_handed_at")
+                        .is_none()
+                    || e.get::<_, &str>("kind") == "read"
+                        && e.get::<_, &str>("phase") == "retryable")
                 && (marked(e) || e.get::<_, Option<DateTime<Utc>>>("next_check").is_some())
-                && now >= e.get::<_, DateTime<Utc>>("recovery_until")
             {
                 return hold(tx, ticket, key, "recovery-expired").await;
             }
-            let Some((at, mode)) = choose(e, now, &state, independent) else {
+            let Some((at, mode)) = choose(e, now, &state, independent, last_look) else {
                 continue;
             };
             if at > now {
@@ -1030,6 +1101,7 @@ impl Flow {
                 .iter()
                 .filter(|e| scheduled.contains(e.get::<_, &str>("step")))
                 .find_map(repeating)
+                .map(|(reason, _)| reason)
         });
         let phase = if blocked { "blocked" } else { "waiting" };
         tx.execute(
@@ -1188,8 +1260,16 @@ impl Flow {
             .await?;
             return commit(tx, ticket, Turn::Continue).await;
         }
+        let never_handed = current
+            .get::<_, Option<DateTime<Utc>>>("first_handed_at")
+            .is_none();
+        // Nothing of the call left, or it only asks. An absent owner uses up
+        // no time of it.
+        let patient = mode == Mode::Dispatch
+            && operation.wait.is_none()
+            && (never_handed || plain_read(operation));
         if let Err(e) = access {
-            let reason = match e {
+            let mut reason = match e {
                 Error::Unavailable if !audited => "audit-unavailable",
                 Error::Unavailable => "owner-unavailable",
                 Error::Denied | Error::Unauthenticated => "authority-denied",
@@ -1197,40 +1277,51 @@ impl Flow {
                 _ => "binding-invalid",
             };
             let sending = mode == Mode::Dispatch;
+            let limit = if patient {
+                timestamp(state.deadline)?
+            } else {
+                deadline
+            };
+            let (mut waiting, wait) =
+                repeat(&current, reason, observed, binding.retry_delay_seconds);
             let next = next_check(
                 observed,
                 if sending {
-                    binding.retry_delay_seconds
+                    wait
                 } else {
-                    reconciliation
+                    chrono::Duration::seconds(reconciliation)
                 },
-                deadline,
+                limit,
                 accepted.as_ref(),
             );
+            if !sending && !recheck && absence(reason) && observed >= limit {
+                reason = "recovery-expired";
+            }
             // An operator who asked for this check gets its answer. A send
-            // needs another check before its recovery time ends.
-            if recheck || !absence(reason) || sending && next >= deadline {
+            // that may have left needs another check before its time ends.
+            if recheck || !absence(reason) || sending && !patient && next >= limit {
                 return hold(tx, ticket, &key, reason).await;
             }
-            let waiting = if state.stopping {
-                "settling".to_owned()
-            } else {
-                format!("{REPEATING}{reason}")
-            };
+            if state.stopping {
+                waiting = "settling".to_owned();
+            }
             tx.execute(
-                "UPDATE flow_effects SET reason=$3,leased_until=NULL,next_check=$4
+                "UPDATE flow_effects SET reason=$3,leased_until=NULL,next_check=$4,recovery_until=$5
                 WHERE run_id=$1 AND step=$2",
-                &[&run, &key, &waiting, &next],
+                &[&run, &key, &waiting, &next, &limit],
             )
             .await?;
-            audit(
-                &tx,
-                run,
-                "owner-check-repeated",
-                "worker",
-                json!({"key":key,"reason":reason}),
-            )
-            .await?;
+            // One entry for each absence, however long it lasts.
+            if current.get::<_, Option<&str>>("reason") != Some(waiting.as_str()) {
+                audit(
+                    &tx,
+                    run,
+                    "owner-check-repeated",
+                    "worker",
+                    json!({"key":key,"reason":reason}),
+                )
+                .await?;
+            }
             return commit(tx, ticket, Turn::Continue).await;
         }
         // Access alone cannot settle the original uncertainty. Evaluate a
@@ -1264,9 +1355,6 @@ impl Flow {
             .await?;
             return commit(tx, ticket, Turn::Continue).await;
         }
-        let never_handed = current
-            .get::<_, Option<DateTime<Utc>>>("first_handed_at")
-            .is_none();
         let handed = mode == Mode::Dispatch;
         if handed && returns::expired(&request, observed) {
             let reason = if never_handed {
@@ -1307,6 +1395,13 @@ impl Flow {
                 };
             }
         }
+        // The recovery time begins when something may leave for the first time.
+        // A read that waited for an absent owner gets it again.
+        let deadline = if patient && (never_handed || repeating(&current).is_some()) {
+            observed + chrono::Duration::seconds(binding.recovery_seconds)
+        } else {
+            deadline
+        };
         let value = serde_json::to_value(&request)?;
         if !first && digest(&value)? != current.get::<_, String>("request_digest") {
             return block(tx, ticket, "request-mismatch").await;
@@ -1315,8 +1410,9 @@ impl Flow {
             attempts=attempts+CASE WHEN $5 THEN 1 ELSE 0 END,
             phase=CASE WHEN $5 THEN 'reserved' ELSE phase END,
             first_handed_at=CASE WHEN $5 THEN coalesce(first_handed_at,clock_timestamp()) ELSE first_handed_at END,
-            reason=CASE WHEN starts_with(reason,$6) THEN NULL ELSE reason END,
-            next_check=leased_until WHERE run_id=$1 AND step=$2",&[&run,&key,&value,&digest(&value)?,&handed,&REPEATING]).await?;
+            reason=CASE WHEN NOT $5 AND starts_with(reason,$6) THEN NULL ELSE reason END,
+            recovery_until=$7,
+            next_check=leased_until WHERE run_id=$1 AND step=$2",&[&run,&key,&value,&digest(&value)?,&handed,&REPEATING,&deadline]).await?;
         tx.execute(
             "UPDATE flow_runs SET revision=revision+1,state='running',reason=NULL WHERE run_id=$1",
             &[&run],
@@ -1577,11 +1673,14 @@ impl Flow {
         let human = matches!(a.binding.kind, Kind::Review | Kind::Answer);
         let mut cutoff = a.recovery_until;
         let mut phase = e.get::<_, &str>("phase");
-        let mut delay = if proposal_wait || acceptance.is_some() || a.mode == Mode::Close {
-            reconciliation
-        } else {
-            a.binding.retry_delay_seconds
-        };
+        let mut delay = chrono::Duration::seconds(
+            if proposal_wait || acceptance.is_some() || a.mode == Mode::Close {
+                reconciliation
+            } else {
+                a.binding.retry_delay_seconds
+            },
+        );
+        let absent_since;
         let mut reason = None;
         let mut terminal = None;
         match observation {
@@ -1594,7 +1693,7 @@ impl Flow {
                 }
                 acceptance = Some(value);
                 phase = "accepted";
-                delay = if recheck { reconciliation } else { 0 };
+                delay = chrono::Duration::seconds(if recheck { reconciliation } else { 0 });
             }
             Observation::Confirmed {
                 output,
@@ -1694,6 +1793,12 @@ impl Flow {
                     // An earlier request may still have left. Stopping asks
                     // its owner instead of counting this one.
                     phase = if stopping { "unknown" } else { "unsent" };
+                    if a.first && !proposal_wait {
+                        cutoff = timestamp(load(&tx, run).await?.deadline)?;
+                    }
+                    (absent_since, delay) =
+                        repeat(&e, "owner-unavailable", now, a.binding.retry_delay_seconds);
+                    reason = Some(absent_since.as_str());
                 }
             }
             Observation::ConditionRefused

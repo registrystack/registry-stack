@@ -8,7 +8,7 @@ use registry_casework_client::{
 };
 use registry_flow::{Acceptance, Binding, Error, Invocation, Mode, Observation, Owner, Result};
 use registry_flow_core::{Activity, Basis, Field, Mapping, Operation, Type};
-use registry_platform_httputil::client::{TokenError, TokenProvider, TransportKind};
+use registry_platform_httputil::client::{TokenProvider, TransportKind};
 use registry_platform_yaml::{Digest, DisplayText, ExternalId, LocalId, Url};
 use registry_review_protocol::{
     canonical_bytes, submission_digest, timed_submission_digest, work_submission_digest,
