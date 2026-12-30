@@ -17,12 +17,13 @@
 //! too. A hook without a principal only informs and is left out, as are the
 //! relationships other types declare.
 //!
-//! An immediate Action may also gain optional inputs that only fill fields. A
-//! call without them writes and checks what it did before.
+//! An immediate Action may also gain optional inputs that only fill fields
+//! nothing reads. A call without them writes and checks what it did before.
 //!
 //! An earlier revision stays on the list while every later step continues the
-//! Action too. The fields added since then are kept with it, because a field
-//! nothing reads today may get a reader in another Record type later.
+//! Action too. The fields added since then, and those that added inputs fill,
+//! are kept with it, because a field nothing reads today may get a reader in
+//! another Record type or Action later.
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
@@ -33,7 +34,8 @@ use tokio_postgres::GenericClient;
 use crate::immediate_actions::definition_revision;
 use crate::model::{
     CompiledAction, CompiledActionExecution, CompiledActionInput, CompiledActionPermission,
-    CompiledEntity, CompiledEventDelivery, CompiledEventDeliveryInventory, CompiledRegistry,
+    CompiledEntity, CompiledEventDelivery, CompiledEventDeliveryInventory, CompiledPlanMutation,
+    CompiledRegistry,
 };
 use crate::package::VerifiedPredecessorPackage;
 use crate::plan::optional_input_index;
@@ -60,7 +62,7 @@ pub(crate) struct ActionContinuation {
     registry_revision: String,
     action_revision: String,
     /// The fields every step since that revision added to the Record types
-    /// the Action names.
+    /// the Action names, and those the inputs it gained since then fill.
     added_fields: AddedFields,
 }
 
@@ -121,8 +123,9 @@ struct ActivationStep<'a> {
     added: AddedFields,
     /// The Actions whose revision is the predecessor's without `added`.
     unchanged_actions: BTreeSet<&'a str>,
-    /// Those, and the Actions that only gained inputs a call may leave out.
-    continued_actions: BTreeSet<&'a str>,
+    /// Those, and the Actions that only gained inputs a call may leave out,
+    /// with the fields such inputs fill.
+    continued_actions: BTreeMap<&'a str, AddedFields>,
 }
 
 impl<'a> ActivationStep<'a> {
@@ -148,18 +151,19 @@ impl<'a> ActivationStep<'a> {
             }
         }
         let mut unchanged_actions = BTreeSet::new();
-        let mut continued_actions = BTreeSet::new();
+        let mut continued_actions = BTreeMap::new();
         for action in candidate.actions {
             let Some(before) = predecessor.action(&action.id) else {
                 continue;
             };
             if before.definition_revision == definition_revision(action, &entities) {
                 unchanged_actions.insert(action.id.as_str());
-                continued_actions.insert(action.id.as_str());
-            } else if without_added_inputs(before, action, candidate.entities).is_some_and(
-                |earlier| before.definition_revision == definition_revision(&earlier, &entities),
-            ) {
-                continued_actions.insert(action.id.as_str());
+                continued_actions.insert(action.id.as_str(), AddedFields::new());
+            } else if let Some((earlier, filled)) = without_added_inputs(before, action, candidate)
+            {
+                if before.definition_revision == definition_revision(&earlier, &entities) {
+                    continued_actions.insert(action.id.as_str(), filled);
+                }
             }
         }
         Self {
@@ -217,13 +221,7 @@ impl<'a> ActivationStep<'a> {
                         .take(MAX_CONTINUATIONS)
                         .map(|entry| {
                             let mut entry = entry.clone();
-                            for (record_type, fields) in &added {
-                                entry
-                                    .added_fields
-                                    .entry(record_type.clone())
-                                    .or_default()
-                                    .extend(fields.iter().cloned());
-                            }
+                            extend_fields(&mut entry.added_fields, &added);
                             entry
                         }),
                 );
@@ -232,27 +230,29 @@ impl<'a> ActivationStep<'a> {
         continuations
     }
 
-    /// The predecessor's Action and the fields this step adds to its Record
-    /// types, when a call prepared for it means the same now.
+    /// The predecessor's Action, and the fields this step adds to its Record
+    /// types or lets an added input fill, when a call prepared for it means the
+    /// same now.
     fn continues(
         &self,
         action: &CompiledAction,
         permission: &CompiledActionPermission,
     ) -> Option<(&'a CompiledAction, AddedFields)> {
         let before = self.predecessor.action(&action.id)?;
+        let filled = self.continued_actions.get(action.id.as_str())?;
         if !before.permissions.contains(permission)
-            || !self.continued_actions.contains(action.id.as_str())
             || !self.keeps_rules_around(action, &permission.profile_id)
         {
             return None;
         }
         let record_types = record_types_of(action);
-        let added = self
+        let mut added = self
             .added
             .iter()
             .filter(|(record_type, _)| record_types.contains(record_type))
             .map(|(record_type, fields)| (record_type.clone(), fields.clone()))
-            .collect();
+            .collect::<AddedFields>();
+        extend_fields(&mut added, filled);
         Some((before, added))
     }
 
@@ -423,14 +423,17 @@ pub(crate) fn grants_no_more(
 }
 
 /// An immediate `action` without the optional inputs that `before` lacks, and
-/// without the values they fill in. Whatever else uses such an input stays, so
-/// the result differs from `before` then. `None` for a Proposal Action, whose
-/// reviewer saw the inputs, and for a function, which gets every input.
+/// without the values they fill in, with the fields those values fill. Whatever
+/// else uses such an input stays, so the result differs from `before` then.
+/// `None` for a Proposal Action, whose reviewer saw the inputs, for a function,
+/// which gets every input, and when a rule reads a field that such an input
+/// fills: its answer rests on a question the call never asked, however long the
+/// field exists.
 fn without_added_inputs(
     before: &CompiledAction,
     action: &CompiledAction,
-    entities: &BTreeMap<String, CompiledEntity>,
-) -> Option<CompiledAction> {
+    rules: &WriteRules<'_>,
+) -> Option<(CompiledAction, AddedFields)> {
     if action.execution != CompiledActionExecution::Immediate || action.handler.is_some() {
         return None;
     }
@@ -444,14 +447,34 @@ fn without_added_inputs(
     };
     let mut earlier = action.clone();
     earlier.inputs.retain(|input| !added(input));
+    let mut filled = AddedFields::new();
     for effect in &mut earlier.effects {
-        let entity = entities.get(&effect.target.entity_id)?;
+        let record_type = &effect.target.entity_id;
+        let entity = rules.entities.get(record_type)?;
         effect.mutations.retain(|mutation| {
-            !optional_input_index(action, entity, mutation)
-                .is_some_and(|index| added(&action.inputs[index]))
+            let fills = optional_input_index(action, entity, mutation)
+                .is_some_and(|index| added(&action.inputs[index]));
+            if let (true, CompiledPlanMutation::Set { field, .. }) = (fills, mutation) {
+                filled
+                    .entry(record_type.clone())
+                    .or_default()
+                    .insert(field.clone());
+            }
+            !fills
         });
     }
-    Some(earlier)
+    fields_of(&filled)
+        .all(|(record_type, field)| changes_no_write(rules, record_type, field))
+        .then_some((earlier, filled))
+}
+
+fn extend_fields(fields: &mut AddedFields, more: &AddedFields) {
+    for (record_type, ids) in more {
+        fields
+            .entry(record_type.clone())
+            .or_default()
+            .extend(ids.iter().cloned());
+    }
 }
 
 /// The Record types `action` writes or checks. The compiler lists the type of
@@ -1096,6 +1119,86 @@ pub(crate) mod tests {
             let chain = activate(&[("A", &first), ("B", &second), ("C", &checking)]);
             assert_eq!(revisions_of(&chain, "register-site"), ["B"]);
             assert!(revisions_of(&chain, "correct-site").is_empty());
+        }
+    }
+
+    /// The field stands in the first register and nothing fills it. A call from
+    /// there never got the question, so the check would pass on an empty note.
+    #[test]
+    fn a_check_reads_a_field_older_than_the_question_that_fills_it() {
+        let noted = with_field(with_correction(project()), "note");
+        let first = compile(&noted);
+        let asked = with_input(noted, "note");
+        let second = compile(&asked);
+        let checking = compile(&with_check_of_the_correction(asked));
+        let step = activate(&[("A", &first), ("B", &second)]);
+        assert_eq!(revisions_of(&step, "register-site"), ["A"]);
+        let step = activate(&[("A", &first), ("B", &checking)]);
+        assert!(revisions_of(&step, "register-site").is_empty(), "{step:?}");
+        let chain = activate(&[("A", &first), ("B", &second), ("C", &checking)]);
+        assert_eq!(revisions_of(&chain, "register-site"), ["B"]);
+    }
+
+    /// The field, the question and the check come in one step each. The last
+    /// step moves nothing of the Action itself.
+    #[test]
+    fn a_check_ends_the_list_of_a_question_from_an_earlier_step() {
+        let plain = with_correction(project());
+        let noted = with_field(plain.clone(), "note");
+        let asked = with_input(noted.clone(), "note");
+        let checking = with_check_of_the_correction(asked.clone());
+        let steps = [plain, noted, asked, checking].map(|project| compile(&project));
+        let named = ["A", "B", "C", "D"]
+            .into_iter()
+            .zip(&steps)
+            .collect::<Vec<_>>();
+        assert_eq!(
+            revisions_of(&activate(&named[..3]), "register-site"),
+            ["B", "A"]
+        );
+        assert_eq!(revisions_of(&activate(&named), "register-site"), ["C"]);
+    }
+
+    /// A Proposal Action beside the clerk's own one. Its officer applies only
+    /// the renamings that a boundary on the note leaves.
+    #[test]
+    fn a_boundary_on_who_handles_a_proposal_reads_the_field() {
+        let mut plain = project();
+        plain["actions"]["rename-site"] = json!({
+            "execution": {"mode": "proposal", "proposal": {"review": {"type": "none"},
+                "application": {"mode": "manual"}, "retention": {"mode": "retain"}}},
+            "inputs": [
+                {"id": "site", "type": "reference", "target": "site", "required": true,
+                    "classification": "internal"},
+                {"id": "name", "type": "string", "maximumLength": 40, "required": true,
+                    "classification": "internal"}
+            ],
+            "plan": {"type": "fixed", "effects": [{"id": "renamed",
+                "target": {"fromInput": "site"}, "operation": "patch",
+                "set": {"name": {"fromInput": "name"}}}]}});
+        let targets = json!([{"recordType": "site", "rowBoundaries": "unrestricted"}]);
+        let clerk = &mut plain["accessProfiles"]["clerk"]["permissions"];
+        push(
+            &mut clerk["actions"],
+            json!({"action": "rename-site", "operations": ["start"], "targets": targets.clone()}),
+        );
+        clerk["proposals"] = json!([{"action": "rename-site", "party": "owner",
+            "operations": ["get", "edit", "submit", "cancel"],
+            "readableInputs": ["site", "name"], "targets": targets.clone()}]);
+        plain["accessProfiles"]["officer"] = json!({"principalClaim": "sub",
+            "requiredScopes": ["sites:apply"], "permissions": {
+                "records": [{"recordType": "site", "operations": ["get"],
+                    "readableFields": ["name"], "rowBoundaries": "unrestricted"}],
+                "proposals": [{"action": "rename-site", "operations": ["get", "apply"],
+                    "targets": targets}]}});
+        let asked = with_input(with_field(plain.clone(), "note"), "note");
+        let mut bounded = asked.clone();
+        bounded["accessProfiles"]["officer"]["permissions"]["proposals"][0]["targets"][0]
+            ["rowBoundaries"] = json!([{"field": "note", "claim": "note", "operator": "equals"}]);
+        let first = compile(&plain);
+        for (project, expected) in [(asked, &["A"][..]), (bounded, &[][..])] {
+            let list = activate(&[("A", &first), ("B", &compile(&project))]);
+            assert_eq!(revisions_of(&list, "register-site"), expected);
         }
     }
 

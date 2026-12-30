@@ -396,9 +396,11 @@
   that only sets optional fields nothing reads. A call prepared before leaves it
   out and writes what it wrote then. An input with a condition, with
   `onMissing: clear`, or that a check uses ends the list.
-- A check of any Action, a boundary on its targets and a value that it hands to
-  Evidence count as readers of a field. An added field with such a reader ends
-  `continuesFrom` and blocks an open submitted Proposal.
+- A check of any Action, a boundary on its targets or in a grant on its
+  Proposals, the Record that an approval covers and a value handed to Evidence
+  count as readers of a field. An added field with such a reader ends
+  `continuesFrom` and blocks an open submitted Proposal. A reader of an older
+  field that an added input fills ends `continuesFrom` too.
 - Fixed: `bregctl apply` of a successor gives back `USAGE` on the schema
   `registry_internal`, and `SELECT` on its tables `registry_state`,
   `registry_field_encryption_keys`, `registry_field_encryption_flips` and

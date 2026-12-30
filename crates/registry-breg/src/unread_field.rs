@@ -12,10 +12,9 @@ use std::collections::BTreeMap;
 
 use serde_json::{Map, Value};
 
+use crate::contract::Operation;
 use crate::derived_sql::{compiled_source_columns, derived_sql_source_columns};
-use crate::model::{
-    CompiledAction, CompiledCommitEvidenceSelector, CompiledEntity, CompiledStoredField,
-};
+use crate::model::{CompiledAction, CompiledActionExecution, CompiledEntity, CompiledStoredField};
 
 /// Whether `entity` itself reads its stored `field`. Its declaration, the
 /// module it came from, indexes, relationships and the field lists of access
@@ -82,27 +81,33 @@ pub(crate) fn other_record_type_reads_field(
         })
 }
 
-/// Whether `action` reads the stored `field` of `record_type` to decide about a
-/// write: a commit guard, a boundary on its targets, or a value it hands to
-/// Evidence. What it writes to the field is no reader. An Evidence value names
-/// no Record type, so a field of the same name counts.
+/// Whether `action` reads the stored `field` of `record_type`: a commit guard, a
+/// boundary on its targets or on those of a grant on its Proposals, or a Record
+/// it reads. The compiler lists the fields of such a Record as a Get target:
+/// those an approval covers, those Evidence gets, the subject of a Proposal and
+/// what its reviewer sees. What the Action writes to the field is no reader.
 pub(crate) fn action_reads_field(
     action: &CompiledAction,
     record_type: &str,
     field: &CompiledStoredField,
 ) -> bool {
-    let checks = serde_json::to_value((&action.requires, &action.permissions))
+    let reads = action
+        .target_uses
+        .iter()
+        .filter(|target| target.operation == Operation::Get)
+        .any(|target| target.entity_id == record_type && target.fields.contains(&field.logical.id));
+    let handling = match &action.execution {
+        CompiledActionExecution::Immediate => None,
+        CompiledActionExecution::Proposal { proposal } => Some(&proposal.permissions),
+    };
+    let boundaries = handling
+        .into_iter()
+        .flatten()
+        .map(|grant| &grant.targets)
+        .collect::<Vec<_>>();
+    let checks = serde_json::to_value((&action.requires, &action.permissions, boundaries))
         .expect("the checks of a compiled Action serialize");
-    rule_on_record_type_mentions(&checks, record_type, &names(field))
-        || action
-            .commit_evidence
-            .iter()
-            .flat_map(|evidence| evidence.subjects.values())
-            .flat_map(|subject| subject.selectors.values())
-            .any(|selector| {
-                matches!(selector, CompiledCommitEvidenceSelector::TargetField { field: read, .. }
-                    if *read == field.logical.id)
-            })
+    reads || rule_on_record_type_mentions(&checks, record_type, &names(field))
 }
 
 /// The spellings under which the compiled model names one field.
@@ -455,5 +460,41 @@ mod tests {
         assert!(read_by_another_type(&registry, "site", FIELD));
         assert!(!read_by_another_type(&registry, "site", "name"));
         assert!(!read_by_own_type(&registry, "site", FIELD));
+    }
+
+    #[test]
+    fn an_action_reads_what_its_approval_covers() {
+        let project = parse_project_yaml(include_bytes!(
+            "../../../products/breg/examples/event-permits/registry.yaml"
+        ))
+        .expect("the example parses");
+        let registry = compile_project_with_assets(&project, &[], &[], CompileProfile::Authoring)
+            .expect("the example compiles");
+        let application = &registry.entities()["application"];
+        let action = |id: &str| {
+            registry
+                .actions()
+                .actions
+                .iter()
+                .find(|action| action.id == id)
+                .expect("the Action")
+        };
+        for (name, field, expected) in [
+            ("issue_permit", "venue", true),
+            ("issue_permit", "first-submitted-at", true),
+            ("issue_permit", "replaces-revision", false),
+            // It only writes them.
+            ("submit_application", "venue", false),
+            ("submit_application", "first-submitted-at", false),
+        ] {
+            assert_eq!(
+                action_reads_field(action(name), "application", stored(application, field)),
+                expected,
+                "{name} {field}"
+            );
+        }
+        // The permit has a type of its own.
+        let band = stored(&registry.entities()["permit"], "band");
+        assert!(!action_reads_field(action("issue_permit"), "permit", band));
     }
 }
