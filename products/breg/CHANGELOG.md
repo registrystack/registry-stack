@@ -61,11 +61,9 @@
 
 - BREAKING: `bregctl check` refuses three mistakes in a project that it let pass
   before. BReg did not start with the first one, and the other two granted or
-  wrote something that did nothing or failed. Run `bregctl check PROJECT` of the
-  new release and correct what it reports. This release does not start on a
-  package of an earlier one, so you build the project again for the upgrade in
-  any case. The active package stays valid as the starting point of that
-  migration, also when it holds one of these mistakes.
+  wrote something that did nothing or failed. If you bring a project from an
+  earlier release, run `bregctl check PROJECT` and correct what it reports before
+  you build it.
 
   - `breg.access.claim-shape-conflict`: two row boundaries or lookups compare
     one claim with fields whose type, limits or operator differ. Give both
