@@ -640,6 +640,29 @@ pub(crate) fn fixed_value_issue(plan: &Plan, step: &Step) -> Option<Issue> {
     )
 }
 
+/// A step that may leave only once, although its owner would recognise the
+/// request by its key. A lost answer then needs a person without any reason.
+pub(crate) fn sent_once(op: &Operation, name: &str) -> Option<Issue> {
+    let fix = match op.activity {
+        Activity::RenderDocument
+        | Activity::StoreDocument
+        | Activity::GrantDocumentAccess
+        | Activity::SendMessage => {
+            "Leave out recovery in the contract. The product fills in one hour of careful retries."
+        }
+        Activity::AskAnOffice | Activity::RequestDecision => {
+            "In the mapping of this office, set protection to business-key and maximumAttempts to 3. Export the contract again and approve its new bytes."
+        }
+        _ => return None,
+    };
+    (op.recovery.protection == Protection::None).then_some(())?;
+    issue(
+        "/recovery",
+        format!("\"{name}\" is sent only once. If its answer is lost, the run waits for a person, although a repeated request would be recognised."),
+        fix,
+    )
+}
+
 /// The rules that need the whole flow. The check and the host both ask them
 /// for every delivery step.
 pub fn step_issue(plan: &Plan, process: &Process, step: &Step) -> Option<Issue> {
