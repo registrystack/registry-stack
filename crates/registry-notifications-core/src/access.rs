@@ -144,8 +144,9 @@ pub struct AccessProfile {
     )]
     pub maximum_messages_per_day: Option<u32>,
     /// The most messages the profile may submit to one address in any 24
-    /// hours, all its templates together. An address that the caller marks
-    /// as fixed is not counted.
+    /// hours with one template, all its versions and languages together.
+    /// Messages without a template count together. An address that the
+    /// caller marks as fixed is not counted.
     #[serde(
         default = "default_messages_per_recipient",
         deserialize_with = "crate::typed::bounded_u32::<_, 1, MAXIMUM_MESSAGES_PER_DAY>"

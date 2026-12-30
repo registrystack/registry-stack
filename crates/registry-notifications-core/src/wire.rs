@@ -46,11 +46,13 @@ impl Recipient {
     }
 
     /// Whether the contact is well formed for its kind: one address for
-    /// email, E.164 for a phone. No carrier or region lookup is made.
+    /// email, E.164 for a phone. No carrier or region lookup is made. An
+    /// email address has no quote and no backslash, because with them one
+    /// mailbox has several spellings and each would get a limit of its own.
     #[must_use]
     pub fn is_well_formed(&self) -> bool {
         match self {
-            Self::Email(address) => valid_email_sender(address),
+            Self::Email(address) => valid_email_sender(address) && !address.contains(['"', '\\']),
             Self::Phone(number) => valid_e164(number),
         }
     }
@@ -565,6 +567,11 @@ mod tests {
                 body.as_object_mut().unwrap().remove("template");
             },
             |body: &mut serde_json::Value| body["to"] = json!({"email": "not-an-address"}),
+            |body: &mut serde_json::Value| body["to"] = json!({"email": "\"person\"@example.org"}),
+            |body: &mut serde_json::Value| {
+                body["to"] = json!({"email": "\"\\person\"@example.org"})
+            },
+            |body: &mut serde_json::Value| body["to"] = json!({"email": "\\person@example.org"}),
             |body: &mut serde_json::Value| body["to"] = json!({"phone": "5551234567"}),
             |body: &mut serde_json::Value| body["correlationId"] = json!("c".repeat(129)),
             |body: &mut serde_json::Value| body["correlationId"] = json!(""),

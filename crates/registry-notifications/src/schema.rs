@@ -416,10 +416,10 @@ pub fn openapi_documents() -> Result<BTreeMap<&'static str, String>, serde_json:
                                 "type": "string",
                                 "minLength": 3,
                                 "maxLength": MAXIMUM_SENDER_BYTES,
-                                "pattern": "^[\\x21-\\x7e]+$",
-                                "description": "One address, local@domain, of visible ASCII, \
-                                                so its bound counts bytes and characters \
-                                                alike."
+                                "pattern": "^[\\x21\\x23-\\x5b\\x5d-\\x7e]+$",
+                                "description": "One address, local@domain, of visible ASCII \
+                                                without a quote or backslash, so its bound \
+                                                counts bytes and characters alike."
                             }}
                         },
                         {
@@ -1454,7 +1454,7 @@ mod tests {
             .unwrap()
             .contains("UTF-8 bytes"));
         let email = &schemas["Recipient"]["oneOf"][0]["properties"]["email"];
-        assert_eq!(email["pattern"], "^[\\x21-\\x7e]+$");
+        assert_eq!(email["pattern"], "^[\\x21\\x23-\\x5b\\x5d-\\x7e]+$");
         assert!(email["description"].as_str().unwrap().contains("bytes"));
     }
 

@@ -84,6 +84,8 @@ fn an_address_is_one_mailbox_or_one_number_of_the_right_channel() {
         "licensing-office",
         "0555 550 100",
         "one@example.test,two@example.test",
+        "\"person\"@example.test",
+        "\\person@example.test",
         "one@example.test two@example.test",
         "person@example.test\r\nBcc: other@example.test",
     ] {

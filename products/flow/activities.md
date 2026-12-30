@@ -369,8 +369,10 @@ left-out `evidence` means `accepted`. Give the address as the input `to`:
   address of each name, `{"licensing-office": "office@example.test"}`, and pins it as the
   `directory` of the message.
 
-Notifications limits the messages to one address in 24 hours. It counts each
-address from a value of the run, and does not count one that is written in the step.
+Notifications limits the messages with one template to one address in 24 hours.
+Give a public form a template of its own, so that its messages cannot hold up
+those of another step or flow. Notifications counts each address from a value of
+the run, and does not count one that is written in the step.
 
 An address that is missing, or that is none for this channel, gives the status
 `no-recipient`. Nothing is sent then. The `message` exists only in the other outcomes.

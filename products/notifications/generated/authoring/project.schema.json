@@ -209,7 +209,7 @@
           },
           "maximumMessagesPerRecipientPerDay": {
             "default": 100,
-            "description": "The most messages the profile may submit to one address in any 24\nhours, all its templates together. An address that the caller marks\nas fixed is not counted.",
+            "description": "The most messages the profile may submit to one address in any 24\nhours with one template, all its versions and languages together.\nMessages without a template count together. An address that the\ncaller marks as fixed is not counted.",
             "format": "uint32",
             "maximum": 10000000,
             "minimum": 1,
