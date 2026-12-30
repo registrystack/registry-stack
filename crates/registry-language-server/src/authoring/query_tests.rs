@@ -259,3 +259,33 @@ fn standalone_and_service_questions_cannot_claim_a_different_service() {
     req.target = Some(target);
     assert_eq!(req.check_target(&input), Ok(()));
 }
+
+/// The entry's file name decides the product before any provider reads it.
+#[test]
+fn a_project_without_native_references_answers_unavailable_with_nothing_in_it() {
+    for (entry, text) in [
+        ("documents.yaml", "kind: DocumentsProject\n"),
+        ("adapter.yaml", "kind: AdapterProject\n"),
+        ("project.yaml", "kind: AdapterProject\n"),
+        ("project.yaml", "kind: Manifest\n"),
+    ] {
+        let mut request = request();
+        request.operation = Operation::Definition;
+        request.position = Some(Cursor {
+            file: entry.into(),
+            line: 0,
+            character: 0,
+            version: 0,
+        });
+        let capture = Snapshot {
+            selection: entry.into(),
+            basis: Basis::Saved,
+            files: vec![File::source(entry.into(), text, 0)],
+        };
+        let answer = query(&request, capture).unwrap();
+        assert_eq!(answer.coverage.status, Status::Unavailable, "{entry}");
+        assert!(!answer.coverage.reasons.is_empty(), "{entry}");
+        assert!(answer.enabled.is_empty() && answer.target.is_none());
+        assert!(answer.locations.is_empty() && answer.facts.is_empty());
+    }
+}

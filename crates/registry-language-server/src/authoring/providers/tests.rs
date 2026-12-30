@@ -95,22 +95,6 @@ fn version_facts_belong_to_the_selected_owner_and_declaration_only() {
     }
 }
 
-const UNSUPPORTED: [(&str, &str); 2] = [
-    ("documents.yaml", "kind: DocumentsProject"),
-    ("project.yaml", "kind: AdapterProject"),
-];
-
-#[test]
-fn unsupported_projects_have_no_inferred_links() {
-    for (project, text) in UNSUPPORTED {
-        let (snapshot, mut response) = answer(project, text, "kind");
-        annotate(&snapshot, &mut response).unwrap();
-        assert_eq!(response.coverage.status, Status::Unavailable);
-        assert!(!response.coverage.reasons.is_empty());
-        assert!(response.locations.is_empty());
-    }
-}
-
 fn mail(needle: &str) -> (Snapshot, Response) {
     let project = "mail/notifications.yaml";
     let (snapshot, mut response) = answer(project, MAIL, needle);
@@ -183,18 +167,6 @@ fn a_family_identity_without_a_version_does_not_select_the_first_location() {
 }
 
 #[test]
-fn unsupported_selections_clear_preexisting_navigation() {
-    for (project, text) in UNSUPPORTED {
-        let (mut snapshot, mut response) = mail("note]");
-        snapshot.selection = project.into();
-        snapshot.files.push(File::source(project.into(), text, 1));
-        annotate(&snapshot, &mut response).unwrap();
-        assert_eq!(response.coverage.status, Status::Unavailable);
-        assert!(response.locations.is_empty() && response.target.is_none());
-    }
-}
-
-#[test]
 fn a_notifications_keyed_map_is_not_a_template_sequence() {
     let (mut snapshot, mut response) = mail("note]");
     let input = r#"apiVersion: id.registrystack.org/formats/notifications/project/v1alpha1
@@ -206,15 +178,4 @@ templates: {note: {version: '1'}}
     response.position.as_mut().unwrap().character = 12;
     annotate(&snapshot, &mut response).unwrap();
     assert!(response.facts.is_empty());
-}
-
-#[test]
-fn another_explicitly_marked_project_keeps_its_own_navigation() {
-    let (mut snapshot, mut response) = mail("note, version: '2'");
-    snapshot.selection = "project.yaml".into();
-    snapshot
-        .files
-        .push(File::source("project.yaml".into(), "kind: Manifest", 1));
-    annotate(&snapshot, &mut response).unwrap();
-    assert!(response.target.is_some());
 }

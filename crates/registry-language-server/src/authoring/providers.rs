@@ -125,25 +125,6 @@ pub(super) fn annotate(snapshot: &Snapshot, response: &mut Response) -> Result<(
     if matches!(response.coverage.status, Status::Stale | Status::Ambiguous) {
         return Ok(());
     }
-    let unsupported = match snapshot.selection.rsplit('/').next() {
-        Some("documents.yaml" | "adapter.yaml") => true,
-        // Other editor projects can use an explicitly selected project.yaml.
-        Some("project.yaml") => snapshot
-            .files
-            .iter()
-            .find(|f| f.role == Role::Source && f.path == snapshot.selection)
-            .and_then(|f| f.text().ok())
-            .is_some_and(|s| document(&s, "AdapterProject").is_some()),
-        _ => false,
-    };
-    if unsupported {
-        refuse(
-            response,
-            Status::Unavailable,
-            "Native references are unavailable for Registry Adapter and Document Store.",
-        );
-        return Ok(());
-    }
     let Some(target) = &response.target else {
         return Ok(());
     };
@@ -204,12 +185,10 @@ pub(super) fn annotate(snapshot: &Snapshot, response: &mut Response) -> Result<(
             .filter(|(id, _)| id.value == target.key)
             .nth(1)
             .is_some()
-        && (matches!(
-            target.kind.as_str(),
-            "template" | "Notifications template" | "notifications-template"
-        ) || rows
-            .iter()
-            .any(|(id, _)| id.value == target.key && selected(response, &file.path, id.range)));
+        && (target.kind == "template"
+            || rows
+                .iter()
+                .any(|(id, _)| id.value == target.key && selected(response, &file.path, id.range)));
     if family
         && !rows.iter().any(|(id, value)| {
             id.value == target.key
