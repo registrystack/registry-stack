@@ -236,6 +236,12 @@ async fn freeze(
         binding.recovery_seconds,
         binding.retry_delay_seconds,
     );
+    // The last read of a wait starts at its deadline. An unreachable register
+    // can still answer it within the ordinary window.
+    let window = match (&op.wait, request.deadline_seconds) {
+        (Some(_), Some(deadline)) => window.checked_add(deadline).ok_or(Error::Invalid)?,
+        _ => window,
+    };
     tx.execute("INSERT INTO flow_effects
         (run_id,step,occurrence_id,operation_key,request_digest,request,kind,phase,attempts,recovery_until,next_check)
         VALUES ($1,$2,$2,$3,$4,$5,$6,'unsent',0,clock_timestamp()+$7::bigint*interval '1 second',clock_timestamp())",
@@ -293,6 +299,14 @@ async fn suppress(tx: &Transaction<'_>, run: Uuid) -> Result<()> {
         .await?;
     }
     Ok(())
+}
+
+fn lease_time(binding: &Binding) -> Result<chrono::Duration> {
+    Ok(
+        chrono::Duration::from_std(binding.policy()?.attempt_timeout)
+            .map_err(|_attempt_timeout_overflow| Error::Invalid)?
+            * 4,
+    )
 }
 
 fn polling(
@@ -1031,10 +1045,7 @@ impl Flow {
             .map(serde_json::from_value::<Acceptance>)
             .transpose()?;
         let key = request.step.clone();
-        let lease_until = now
-            + chrono::Duration::from_std(policy.attempt_timeout)
-                .map_err(|_attempt_timeout_overflow| Error::Invalid)?
-                * 4;
+        let lease_until = now + lease_time(&binding)?;
         tx.execute(
             "UPDATE flow_effects SET lease_epoch=lease_epoch+1,leased_until=$3,
             reason=CASE WHEN reason='recheck' THEN 'recheck:' || lease_epoch ELSE reason END
@@ -1460,6 +1471,12 @@ impl Flow {
         };
         let mut reason = None;
         let mut terminal = None;
+        // The author limits this wait. Only a read that starts at or after the
+        // deadline may end it, so a decision made in time is never missed.
+        let deadline = (proposal_wait && !stopping)
+            .then_some(a.request.deadline_seconds)
+            .flatten()
+            .map(|s| e.get::<_, DateTime<Utc>>("reserved_at") + chrono::Duration::seconds(s));
         match observation {
             Observation::Accepted(value) => {
                 if a.binding.kind == Kind::Read || !a.accepts(&value, now) {
@@ -1595,6 +1612,22 @@ impl Flow {
                         save(&tx, run, &state).await?;
                     }
                 }
+                if let Some(deadline) = deadline.filter(|d| *d <= now) {
+                    let started = e
+                        .get::<_, Option<DateTime<Utc>>>("leased_until")
+                        .map(|until| Ok::<_, Error>(until - lease_time(&a.binding)?))
+                        .transpose()?;
+                    if started.is_some_and(|at| at >= deadline) {
+                        terminal = Some((
+                            "confirmed",
+                            "committed",
+                            json!({"status":"pending","deadline":deadline}),
+                            json!({"status":"expired"}),
+                        ));
+                    } else {
+                        delay = 0;
+                    }
+                }
             }
             Observation::Unknown if proposal_wait && a.binding.kind == Kind::Read => {
                 if recheck && a.mode != Mode::Dispatch {
@@ -1704,6 +1737,8 @@ impl Flow {
                 run,
                 if disposition == "not-checked" {
                     "read-exhausted"
+                } else if proposal_wait && output["status"] == "expired" {
+                    "wait-expired"
                 } else {
                     "owner-confirmed"
                 },
@@ -1724,6 +1759,7 @@ impl Flow {
             if let Some(d) = acceptance
                 .as_ref()
                 .and_then(|a| a.due_at)
+                .or(deadline)
                 .filter(|d| *d > now)
             {
                 next = next.min(d)

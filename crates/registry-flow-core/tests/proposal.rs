@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
-use registry_flow_core::verify_provider;
+use registry_flow_core::{
+    load, load_sources, owner_review::proposal, verify_provider, Index, Stimulus,
+};
 use registry_platform_config::sha256_uri;
 use serde_json::{json, Value};
 
@@ -200,4 +202,116 @@ fn existing_current_read_can_supply_a_renamed_handle_only_as_one_group() {
     assert!(accepts(&p));
     p["operations"]["step"][0]["origins"]["revision"]["settings"] = json!({"projection":"other"});
     assert!(!accepts(&p));
+}
+
+const REGISTER: &str = "contracts/providers/breg.registry.json";
+const CHANGE: &str = "processes/change.bpmn";
+
+/// The author limits the wait for a reviewed change and withdraws it afterwards.
+fn waits_at_most(duration: &str, step: &str) -> Index<Vec<u8>> {
+    let mut files = load("../registry-flowctl/tests/fixtures/proposal")
+        .unwrap()
+        .sources()
+        .clone();
+    let mut register: Value = serde_json::from_slice(&files[REGISTER]).unwrap();
+    let mut cancel = register["operations"]["apply"][0].clone();
+    cancel["proposal"] = json!({"command":"cancel"});
+    cancel["origins"] = register["operations"]["eligible"][0]["origins"].clone();
+    register["operations"]["cancel"] = json!([cancel]);
+    files.insert(REGISTER.into(), serde_json::to_vec(&register).unwrap());
+    let bpmn = String::from_utf8(files[CHANGE].clone()).unwrap().replace(
+        "</process>",
+        &format!(
+            r#"<boundaryEvent id="late" attachedToRef="{step}" cancelActivity="true">
+      <timerEventDefinition><timeDuration>{duration}</timeDuration></timerEventDefinition>
+    </boundaryEvent>
+    <serviceTask id="withdraw"><extensionElements><flow:call ref="register.cancel" action="change-address" version="R2">
+      <flow:input name="proposalId" from="current.proposalId"/>
+      <flow:input name="revision" from="current.revision"/>
+      <flow:input name="submissionVersion" from="current.submissionVersion"/>
+    </flow:call></extensionElements></serviceTask>
+    <exclusiveGateway id="withdrawn"/>
+    <endEvent id="no_answer"/>
+    <endEvent id="still_open"/>
+    <endEvent id="changed"/>
+    <sequenceFlow id="t1" sourceRef="late" targetRef="withdraw"/>
+    <sequenceFlow id="t2" sourceRef="withdraw" targetRef="withdrawn"/>
+    <sequenceFlow id="t3" sourceRef="withdrawn" targetRef="no_answer"><conditionExpression xsi:type="bpmn:tFormalExpression">withdraw.status = "committed"</conditionExpression></sequenceFlow>
+    <sequenceFlow id="t4" sourceRef="withdrawn" targetRef="still_open"><conditionExpression xsi:type="bpmn:tFormalExpression">withdraw.status = "refused"</conditionExpression></sequenceFlow>
+    <sequenceFlow id="t5" sourceRef="withdrawn" targetRef="changed"><conditionExpression xsi:type="bpmn:tFormalExpression">withdraw.status = "conflict"</conditionExpression></sequenceFlow>
+  </process>"#
+        ),
+    );
+    files.insert(CHANGE.into(), bpmn.into_bytes());
+    files
+}
+
+#[test]
+fn an_author_can_draw_a_path_for_no_answer_in_time() {
+    let project = load_sources(waits_at_most("PT12H", "eligible")).unwrap();
+    let plan = &project.plan;
+    let handle = json!({"proposalId":"change-7","revision":2,"submissionVersion":1});
+    let start = plan
+        .begin(
+            "one",
+            "address_change",
+            &json!({"proposalId":"change-7","revision":2}),
+            0,
+        )
+        .unwrap();
+    let first = plan.decide(&start, 0, Stimulus::Wake).unwrap();
+    let mut read = handle.clone();
+    read["status"] = json!("loaded");
+    read["state"] = json!("submitted");
+    let answer = |change: &registry_flow_core::Change, now, output: Value| {
+        plan.decide(
+            &change.state,
+            now,
+            Stimulus::Verified {
+                key: change.intents[0].occurrence.key().unwrap(),
+                output,
+                receipt: format!("receipt-{now}"),
+            },
+        )
+        .unwrap()
+    };
+    let waiting = answer(&first, 1, read);
+    assert_eq!(waiting.intents[0].call.step, "eligible");
+    assert_eq!(waiting.intents[0].call.deadline_seconds, Some(43_200));
+    let late = answer(&waiting, 2, json!({"status":"expired"}));
+    assert_eq!(late.intents[0].call.step, "withdraw");
+    assert_eq!(late.intents[0].call.values, handle);
+    assert!(
+        late.trace
+            .iter()
+            .any(|line| line.contains("The change was still open at the deadline")),
+        "{:?}",
+        late.trace
+    );
+    let text = proposal(&project, None).unwrap().text();
+    assert!(
+        text.contains("The change stays open in the register."),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_deadline_needs_a_step_that_can_keep_it() {
+    let refused = |duration, step| {
+        let errors = load_sources(waits_at_most(duration, step)).unwrap_err();
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        errors[0].render_human()
+    };
+    let text = refused("P2D", "eligible");
+    assert!(
+        text.contains("Shorten the timer to at most 86400 seconds"),
+        "{text}"
+    );
+    let text = refused("PT1H", "apply");
+    assert!(
+        text.contains(
+            "Attach the timer to a step that asks an office or waits for a reviewed change."
+        ),
+        "{text}"
+    );
 }

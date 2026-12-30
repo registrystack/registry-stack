@@ -445,6 +445,24 @@ fn the_owner_must_confirm_the_disposition_for_this_version() {
 }
 
 #[test]
+fn an_approval_that_nobody_used_in_time_asks_for_a_new_submission() {
+    let mut expired = submission();
+    expired["review"] = json!({"state":"expired","resultId":ASK});
+    let candidate = classify_pair(selection(), current(), expired).unwrap();
+    assert_eq!(candidate, Resolution::Blocked);
+    assert_eq!(
+        wait::reconcile(
+            selection(),
+            candidate,
+            registry_breg_client::BRegProposalDisposition::NeedsResubmission,
+            None
+        )
+        .unwrap(),
+        Resolution::Done("needs-resubmission", None)
+    );
+}
+
+#[test]
 fn the_locked_owner_revision_and_exact_submission_gate_manual_apply() {
     use registry_breg_client::BRegProposalObservation;
     let item = parsed(current());

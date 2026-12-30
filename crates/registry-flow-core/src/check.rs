@@ -130,17 +130,22 @@ fn valid_origin(o: &Origin, depth: usize) -> bool {
 fn valid_answer(op: &Operation, versioned: bool) -> bool {
     if versioned {
         // The owner projection binds the exact result codes and disclosure.
-        return op.correlates.iter().any(|(out, input)| {
-            op.origins.contains_key(input)
-                && op
-                    .inputs
-                    .get(input)
-                    .is_some_and(|f| f.kind == Type::Reference && f.basis == Basis::Confirmed)
-                && op
-                    .outputs
-                    .get(out)
-                    .is_some_and(|f| f.kind == Type::Reference && !f.optional)
-        }) && op.outputs.values().all(|f| f.basis == Basis::Confirmed);
+        // Without a filed record the case is the run, and the office checks
+        // the answer against that case. There is no reference to compare.
+        let unfiled = op.initiator.is_none() && op.correlates.is_empty();
+        return (unfiled
+            || op.correlates.iter().any(|(out, input)| {
+                op.origins.contains_key(input)
+                    && op
+                        .inputs
+                        .get(input)
+                        .is_some_and(|f| f.kind == Type::Reference && f.basis == Basis::Confirmed)
+                    && op
+                        .outputs
+                        .get(out)
+                        .is_some_and(|f| f.kind == Type::Reference && !f.optional)
+            }))
+            && op.outputs.values().all(|f| f.basis == Basis::Confirmed);
     }
     let reference =
         |field: &Field| field.kind == Type::Reference && !field.optional && field.on.is_empty();
@@ -830,6 +835,7 @@ impl Plan {
                 let (_, child, producer) = self.finding_path(call, name, code).ok_or_else(fail)?;
                 let op = self.operation(producer).ok_or_else(fail)?;
                 if op.activity != Activity::AskAnOffice
+                    || op.initiator.is_none()
                     || rule.procedure.as_str() != child.id
                     || rule.step.as_str() != producer.id
                     || op.settings.get("policy").map(String::as_str)
@@ -867,7 +873,17 @@ impl Plan {
             return Err(missing(id));
         }
         if let Some(timer) = p.timers.get(id) {
-            if !op.enforces_expiry {
+            if let Some(wait) = &op.wait {
+                let longest = u64::from(wait.maximum_wait_seconds.get());
+                if timer.seconds > longest {
+                    return Err(problem(
+                        "timer.selection",
+                        &timer.id,
+                        &format!("The deadline is longer than this step may wait, which is {longest} seconds."),
+                        &format!("Shorten the timer to at most {longest} seconds, or raise maximumProposalWaitSeconds in the register's contract."),
+                    ));
+                }
+            } else if !op.enforces_expiry {
                 return Err(problem(
                     "timer.capability",
                     &timer.id,
@@ -1121,8 +1137,16 @@ impl Plan {
             }
         }
         for id in p.timers.keys() {
-            if p.steps.get(id).is_none_or(|s| s.kind != Kind::User) {
+            let Some(step) = p.steps.get(id) else {
                 return Err(graph(id));
+            };
+            if step.kind != Kind::User && self.operation(step).is_none_or(|op| op.wait.is_none()) {
+                return Err(problem(
+                    "timer.step",
+                    id,
+                    "This step cannot have a deadline.",
+                    "Attach the timer to a step that asks an office or waits for a reviewed change.",
+                ));
             }
         }
         // Only a direct office question carries a private answer into the

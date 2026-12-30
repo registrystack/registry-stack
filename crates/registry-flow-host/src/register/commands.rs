@@ -211,6 +211,8 @@ struct Commands {
     client: BaseRegistryClient,
     token: Arc<dyn registry_platform_httputil::client::TokenProvider>,
     producer: Option<Producer>,
+    /// Seconds after which the author stops this wait. Only a wait has one.
+    deadline: Option<i64>,
 }
 
 pub(crate) fn install(config: &Config, ctx: Context<'_>) -> Result<Arc<dyn Owner>> {
@@ -223,6 +225,13 @@ pub(crate) fn install(config: &Config, ctx: Context<'_>) -> Result<Arc<dyn Owner
             && !ctx.binding.role.is_empty(),
     )?;
     let producer = Producer::install(&ctx)?;
+    let deadline = ctx
+        .process
+        .timers
+        .get(&ctx.step.id)
+        .map(|t| i64::try_from(t.seconds).map_err(|_| Error::Incompatible))
+        .transpose()?;
+    require(deadline.is_none() || ctx.operation.wait.is_some())?;
     let client = BaseRegistryClient::new(
         BaseRegistryClientConfig::new(ctx.endpoint, ctx.peer)
             .with_token_provider(ctx.token.clone())
@@ -240,6 +249,7 @@ pub(crate) fn install(config: &Config, ctx: Context<'_>) -> Result<Arc<dyn Owner
         client,
         token: ctx.token,
         producer,
+        deadline,
     }))
 }
 
@@ -258,7 +268,7 @@ impl Commands {
                 && request.service_role == self.binding.role
                 && request.destination == self.binding.destination
                 && request.audience == self.binding.audience
-                && request.deadline_seconds.is_none()
+                && request.deadline_seconds == self.deadline
                 && !request.binding_revision.is_empty()
                 && !request.operation_key.is_empty(),
         )?;

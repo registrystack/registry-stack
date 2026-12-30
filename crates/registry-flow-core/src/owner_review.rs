@@ -349,7 +349,9 @@ fn guard(o: &Origin) -> String {
 }
 
 fn deadline_terms(seconds: Option<u64>, op: &Operation) -> String {
-    let check = if op.deadline_required {
+    let check = if op.wait.is_some() {
+        "kept by the flow"
+    } else if op.deadline_required {
         "required"
     } else if op.enforces_expiry {
         "optional"
@@ -397,6 +399,8 @@ fn delivery(plan: &Plan, p: &Process, s: &Step, out: &mut Vec<String>) {
         if op.activity == Activity::RequestDecision && op.native.is_some() {
             out.push("The installed Casework policy must exclude the verified initiator from deciding at every stage. Confirm staff eligibility, grounds for refusal and who can withdraw or replace a filing with the office.".into());
         }
+    } else if op.activity.human() && op.native.is_some() {
+        out.push("The office gets a case of this run, without a filed record. The case names nobody who asked, so the policy cannot keep that person away from the decision.".into());
     }
     if op.activity == Activity::RunRegistryAction {
         out.push("The register checks the request before committing. Confirm which fields may change and which revision it will accept. Returned fields alone do not establish the changes.".into());
@@ -425,7 +429,11 @@ fn delivery(plan: &Plan, p: &Process, s: &Step, out: &mut Vec<String>) {
         out.push(format!("Safeguards at {at} — {}.", list(guards)));
     }
     if let Some(timer) = p.timers.get(&s.id) {
-        out.push(format!("The deadline is {}. Take {} only if the owner confirms expiry. Elapsed time alone does not settle the task.",deadline_terms(Some(timer.seconds),op),timer.id));
+        out.push(if op.wait.is_some() {
+            format!("The deadline is {}. At the deadline the flow reads the change once more. Take {} only if the register then answers that it is still open. The change stays open in the register.",deadline_terms(Some(timer.seconds),op),timer.id)
+        } else {
+            format!("The deadline is {}. Take {} only if the owner confirms expiry. Elapsed time alone does not settle the task.",deadline_terms(Some(timer.seconds),op),timer.id)
+        });
     }
     let publishable = op
         .outputs

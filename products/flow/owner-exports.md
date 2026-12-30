@@ -45,6 +45,11 @@ initiator, status and other protocol fields from the approved contract.
 For example, the question shows `registrationNumber`. The office receives
 the protected subject separately. A `no-visit` outcome discloses no finding.
 
+For a flow without a filed record, leave `inputs`, `origins`, `requires` and
+`initiator` empty or out of the office contract. The case is then
+[the run itself](activities.md#ask-an-office-or-request-a-decision), and the
+second map alone says what the office sees.
+
 ## Choose the mapping version
 
 `flow export` uses the mapping's `apiVersion` for the provider document.

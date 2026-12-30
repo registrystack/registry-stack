@@ -80,10 +80,41 @@ fn display_accepts(schema: &Value, field: &Field) -> bool {
 }
 
 impl Config {
+    /// A return opens the next round of a filed record. Without that record
+    /// changes-requested ends the case like every other outcome.
     pub(super) fn formal_return(&self) -> bool {
-        self.outcomes
-            .values()
-            .any(|o| o.settlement == Settlement::ChangesRequested)
+        self.subject.is_some()
+            && self
+                .outcomes
+                .values()
+                .any(|o| o.settlement == Settlement::ChangesRequested)
+    }
+
+    /// The step and the settings name the same filed record, or neither names
+    /// one. Every answer the office checks again is a required finding.
+    pub(crate) fn check_case(&self, op: &Operation) -> Result<()> {
+        let subject = self
+            .filed()?
+            .map(|f| {
+                op.origins
+                    .get(f.subject.as_str())
+                    .ok_or(Error::Incompatible)
+            })
+            .transpose()?;
+        let same = match (subject, &op.initiator) {
+            (Some(subject), Some(initiator)) => subject.group == initiator.group,
+            (None, None) => true,
+            _ => false,
+        };
+        if !same
+            || self
+                .answers
+                .values()
+                .any(|group| !op.requires.iter().any(|o| o.group == *group))
+        {
+            return Err(Error::Incompatible);
+        }
+        Ok(())
     }
 
     fn check_return(&self, op: &Operation) -> Result<()> {
@@ -136,15 +167,23 @@ impl Config {
         self.check_return(op)?;
         let binding = self.binding()?;
         let answer = op.activity == Activity::AskAnOffice;
-        let mut inputs = BTreeSet::from([self.subject.as_str()]);
+        let filed = self.filed()?;
+        let mut inputs = filed
+            .iter()
+            .map(|f| f.subject.as_str())
+            .collect::<BTreeSet<_>>();
         let mut outputs = BTreeSet::from(["status"]);
         let incompatible = || Error::Incompatible;
         let field = |key: &str| op.outputs.get(key).ok_or_else(incompatible);
         if op.settings.get("policy") != Some(&binding.id)
             || op.settings.get("version") != Some(&binding.version)
-            || op.inputs.get(self.subject.as_str()).is_none_or(|f| {
-                f.kind != Type::Reference || f.basis != Basis::Confirmed || f.optional
-            })
+            || match &filed {
+                Some(filed) => op.inputs.get(filed.subject.as_str()).is_none_or(|f| {
+                    f.kind != Type::Reference || f.basis != Basis::Confirmed || f.optional
+                }),
+                // Casework checks an earlier answer against the filed record.
+                None => !self.answers.is_empty(),
+            }
             || self.display.values().any(|v| !inputs.insert(v.as_str()))
             || self.shown_files.iter().any(|(target, shown)| {
                 self.display.contains_key(target)
@@ -277,7 +316,9 @@ impl Config {
         }
         if status == ReviewResultStatus::ChangesRequested {
             require(mapped.code.as_str() == Settlement::RETURN_CODE)?;
-            return Ok(output);
+            if self.formal_return() {
+                return Ok(output);
+            }
         }
         if status == ReviewResultStatus::Approved {
             if let Some(name) = &self.receipt {
@@ -312,6 +353,7 @@ impl Config {
 impl Office {
     pub(super) fn check_policy(&self, policy: &ReviewPolicyClosure) -> Result<()> {
         let conf = &self.config;
+        let filed = conf.filed()?;
         let purpose = if self.operation.activity == Activity::AskAnOffice {
             ReviewPurpose::Answer
         } else {
@@ -323,16 +365,21 @@ impl Office {
             || policy.purpose != purpose
             || policy.context != ReviewContextPolicy::Submitted
             || policy.stages.is_empty()
-            || policy.stages.iter().any(|s| !s.exclude_initiator)
+            || policy
+                .stages
+                .iter()
+                .any(|s| s.exclude_initiator != filed.is_some())
             || !policy.dependencies.trusted_producers.iter().any(|p| {
                 p.id == conf.producer_id.as_str()
                     && p.profile == self.profile
                     && p.source_namespaces
                         .iter()
                         .any(|name| name == conf.source.as_str())
-                    && p.trusted_initiator_issuer.as_deref() == Some(conf.initiator_issuer.as_str())
-                    && p.trusted_initiator_principal_claim.as_deref()
-                        == Some(conf.initiator_claim.as_str())
+                    && filed.as_ref().is_none_or(|filed| {
+                        p.trusted_initiator_issuer.as_deref() == Some(filed.issuer.as_str())
+                            && p.trusted_initiator_principal_claim.as_deref()
+                                == Some(filed.claim.as_str())
+                    })
                     && p.review_policies.contains(&policy.identity.id)
                     && self.binding.receipt_seconds
                         <= i64::from(p.retention.receipt_retention_days) * 86400

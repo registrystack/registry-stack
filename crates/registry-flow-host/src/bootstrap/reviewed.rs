@@ -123,6 +123,8 @@ impl Site {
             .human
             .as_ref()
             .ok_or(Error::Incompatible)?;
+        // The register compares the decision with the filed record.
+        let subject = office.subject.as_ref().ok_or(Error::Incompatible)?;
         let (read_step, _) = source(process, step, guard.subject.as_str())?;
         let read = self
             .choice(plan, read_step)?
@@ -155,7 +157,7 @@ impl Site {
                     .all(|n| guard.context_files.contains(n))
                 && office.approval_form
                     == (!guard.result_fields.is_empty() || !guard.result_files.is_empty())
-                && from(process, decision, office.subject.as_str())?
+                && from(process, decision, subject.as_str())?
                     == from(process, step, guard.subject.as_str())?,
         )?;
         for (api, name) in &office.display {
