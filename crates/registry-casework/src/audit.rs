@@ -78,11 +78,8 @@ impl CaseworkAudit {
     pub(crate) async fn append(
         &self,
         entry: registry_platform_audit::AuditEntry,
-    ) -> Result<(), StoreError> {
-        self.writer
-            .append(entry)
-            .await
-            .map_err(|_| StoreError::AuditUnavailable)
+    ) -> Result<(), registry_platform_audit::AuditUnavailable> {
+        self.writer.append(entry).await
     }
 
     /// Append the `request` entry of one audited operation. The caller opens
