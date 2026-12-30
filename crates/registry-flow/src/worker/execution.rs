@@ -2119,6 +2119,15 @@ impl Flow {
                 phase = "unknown";
                 reason = Some("unknown");
             }
+            // The file has arrived and is still being checked. Only a lookup
+            // follows, soon, because such a check takes seconds.
+            Observation::Pending
+                if operation.activity == registry_flow_core::Activity::StoreDocument =>
+            {
+                phase = "unknown";
+                reason = Some("unknown");
+                delay = delay.min(chrono::Duration::seconds(5));
+            }
             Observation::Denied => return hold(tx, ticket, key, "authority-denied").await,
             _ => return hold(tx, ticket, key, "invalid-evidence").await,
         }

@@ -98,12 +98,13 @@ def check_recipient(rows, event_id, record):
     assert key and acknowledgement
 
 
-def operator(*, documents=False, recovery=False, reconcile=False, cancel=False, wake=False):
+def operator(*, documents=False, recovery=False, reconcile=False, cancel=False, wake=False,
+             audience="registry-flow"):
     key = ec.generate_private_key(ec.SECP256R1())
     public = json.loads(jwt.algorithms.ECAlgorithm.to_jwk(key.public_key()))
     public.update(kid="operator-key", use="sig", alg="ES256")
     now = int(time.time())
-    claims = dict(iss=ISSUER, aud="registry-flow", sub="supervisor", client_id="supervisor",
+    claims = dict(iss=ISSUER, aud=audience, sub="supervisor", client_id="supervisor",
                   scope="flow:inspect", iat=now, exp=now+900, jti=str(uuid.uuid4()), actor_kind="service")
     token = jwt.encode(claims, key, algorithm="ES256", headers={"typ": "at+jwt", "kid": "operator-key"})
     # Give only the explicit results probe access to terminal outputs.

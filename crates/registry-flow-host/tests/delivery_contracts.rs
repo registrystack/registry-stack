@@ -52,15 +52,38 @@ fn install(
     operation: &Value,
     transport: &str,
 ) -> Result<registry_flow::Binding, Error> {
-    let bytes = provider(name, operation);
     let digest = format!("sha256:{}", "a".repeat(64));
     let data: BTreeMap<&str, &str> = BTreeMap::from([("notice", "notice")]);
-    let delivery = if operation["activity"] == "render-document" {
-        json!({"type":"render","packageDigest":digest,"data":data})
-    } else {
-        json!({"type":"message","transport":transport,"data":data,
-            "directory":{"entriesRef":"secret:file/recipients","entriesDigest":digest}})
+    let policy = json!({"id":"permits","version":"1","digest":digest});
+    let delivery = match operation["activity"].as_str().unwrap() {
+        "render-document" => json!({"type":"render","packageDigest":digest,"data":data}),
+        "store-document" => json!({"type":"store","policy":policy,"custodian":"office",
+            "contentRole":"rendered"}),
+        "grant-document-access" => {
+            let mut grant = json!({"type":"grant","policy":policy,"custodian":"office",
+                "documentRole":"archived"});
+            if operation["settings"]["selector"] != "initiator" {
+                grant["directory"] = people();
+            }
+            grant
+        }
+        _ => json!({"type":"message","transport":transport,"data":data,
+            "directory":people()}),
     };
+    install_as(name, operation, &delivery)
+}
+
+/// A protected list of the operator.
+fn people() -> Value {
+    json!({"entriesRef":"secret:file/recipients","entriesDigest":format!("sha256:{}", "a".repeat(64))})
+}
+
+fn install_as(
+    name: &str,
+    operation: &Value,
+    delivery: &Value,
+) -> Result<registry_flow::Binding, Error> {
+    let bytes = provider(name, operation);
     let site: Installation = serde_json::from_value(json!({
         "capabilityVersion":2,"secretProviders":{"environment":{}},"hooks":{},
         "providers":{"owner":{"provider":name,"contractRef":"secret:env/CONTRACT",
@@ -131,16 +154,217 @@ fn a_letter_cannot_claim_that_its_owner_closes_a_key() {
     assert!(decode_export(&bytes, "document-generation.document", &sha256_uri(&bytes)).is_err());
 }
 
+fn stored(field: &str) -> Value {
+    json!({"group":"archived","field":field,"provider":"documents.archive","operation":"keep",
+        "settings":{"policy":"permits","custodian":"office"}})
+}
+
+fn keep() -> Value {
+    json!({"activity":"store-document","settings":{"policy":"permits","custodian":"office"},
+        "recipient":"archive","purpose":"keep-permit",
+        "inputs":{"application":{"type":"reference","basis":"confirmed"},
+            "content":{"type":"reference","basis":"confirmed"}},
+        "origins":{"application":start("application"),
+            "content":{"group":"rendered","field":"content","provider":"document-generation.document",
+                "operation":"make","settings":{"documentType":"letter","version":"1","locale":"en"}}}})
+}
+
+fn open() -> Value {
+    json!({"activity":"grant-document-access",
+        "settings":{"policy":"permits","selector":"initiator","expiryHours":"720","granteeKind":"human"},
+        "recipient":"archive","purpose":"open-permit",
+        "inputs":{"application":{"type":"reference","basis":"confirmed"},
+            "document":{"type":"reference","basis":"confirmed"},
+            "version":{"type":"reference","basis":"confirmed"}},
+        "origins":{"application":start("application"),
+            "document":stored("document"),"version":stored("version")}})
+}
+
+/// One flow makes a letter, stores it and opens it for a person.
+fn permit(keep: &Value, open: &Value, changed: &[(&str, &str)]) -> Vec<String> {
+    checked(permit_files(keep, open, changed))
+}
+
+fn checked(files: BTreeMap<String, Vec<u8>>) -> Vec<String> {
+    match registry_flow_core::load_sources(files.into_iter().collect()) {
+        Ok(_) => Vec::new(),
+        Err(problems) => problems
+            .iter()
+            .map(|p| format!("{} {}", p.message, p.suggested_action))
+            .collect(),
+    }
+}
+
+fn permit_files(keep: &Value, open: &Value, changed: &[(&str, &str)]) -> BTreeMap<String, Vec<u8>> {
+    let export = |name: &str, operations: Value| {
+        serde_json::to_vec(&json!({
+            "apiVersion":"id.registrystack.org/formats/flow/provider/v1alpha2","kind":"FlowProvider",
+            "provider":name,"version":"1","operations":operations
+        }))
+        .unwrap()
+    };
+    let reference = json!({"type":"reference","basis":"confirmed"});
+    let form = json!({"apiVersion":"id.registrystack.org/formats/flow/provider/v1alpha2",
+        "kind":"FlowProvider","provider":"service.letter","version":"1",
+        "requests":{"submit":{"version":"1","fields":{"notice":text(),
+            "issuedAt":{"type":"instant","basis":"confirmed"},
+            "application":reference,"other":reference}}}});
+    let mut process = r#"<definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL" xmlns:flow="urn:registry:flow:1" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL" targetNamespace="urn:example:permit" expressionLanguage="urn:registry:flow:condition:1"><process id="service" name="Service" isExecutable="true">
+<startEvent id="start" name="Request received"><extensionElements><flow:request ref="form.submit"/></extensionElements></startEvent><sequenceFlow id="a" sourceRef="start" targetRef="letter"/>
+<serviceTask id="letter" name="Make the permit"><extensionElements><flow:call ref="letters.make" documentType="letter" version="1" locale="en"><flow:input name="notice" from="start.notice"/><flow:input name="issuedAt" from="start.issuedAt"/></flow:call></extensionElements></serviceTask><sequenceFlow id="b" sourceRef="letter" targetRef="store"/>
+<serviceTask id="store" name="Keep the permit"><extensionElements><flow:call ref="archive.keep" policy="permits" custodian="office"><flow:input name="application" from="start.application"/><flow:input name="content" from="letter.content"/></flow:call></extensionElements></serviceTask><sequenceFlow id="c" sourceRef="store" targetRef="kept"/>
+<exclusiveGateway id="kept" name="Kept?"/><sequenceFlow id="d" sourceRef="kept" targetRef="refused"><conditionExpression xsi:type="bpmn:tFormalExpression">store.status = "rejected"</conditionExpression></sequenceFlow><endEvent id="refused" name="Not kept"/>
+<sequenceFlow id="e" sourceRef="kept" targetRef="allow"><conditionExpression xsi:type="bpmn:tFormalExpression">store.status = "ready"</conditionExpression></sequenceFlow>
+<serviceTask id="allow" name="Open the permit"><extensionElements><flow:call ref="archive.open" policy="permits" selector="initiator" expiryHours="720" granteeKind="human"><flow:input name="application" from="start.application"/><flow:input name="document" from="store.document"/><flow:input name="version" from="store.version"/></flow:call></extensionElements></serviceTask><sequenceFlow id="f" sourceRef="allow" targetRef="end"/><endEvent id="end" name="Finished"/></process></definitions>"#
+        .to_owned();
+    for (from, to) in changed {
+        assert!(process.contains(from), "{from}");
+        process = process.replace(from, to);
+    }
+    let flow = "apiVersion: id.registrystack.org/formats/flow/project/v1alpha2\nkind: FlowProject\nproject: {id: permit, version: \"1\"}\nconnections: {form: service.letter, letters: document-generation.document, archive: documents.archive}\nprocesses:\n  service:\n    file: processes/service.bpmn\n    callers: {machine: {roles: [intake]}}\n    asService: {role: worker, products: [letters, archive]}\n";
+    let files = [
+        ("flow.yaml", flow.as_bytes().to_vec()),
+        ("processes/service.bpmn", process.into_bytes()),
+        (
+            "contracts/providers/service.letter.json",
+            serde_json::to_vec(&form).unwrap(),
+        ),
+        (
+            "contracts/providers/document-generation.document.json",
+            export("document-generation.document", json!({"make":[letter()]})),
+        ),
+        (
+            "contracts/providers/documents.archive.json",
+            export("documents.archive", json!({"keep":[keep],"open":[open]})),
+        ),
+    ];
+    files.map(|(name, bytes)| (name.to_owned(), bytes)).into()
+}
+
 #[test]
-fn store_and_grant_stay_refused_until_documents_can_close_a_key() {
-    for activity in ["store-document", "grant-document-access"] {
-        let mut operation = letter();
-        operation["activity"] = json!(activity);
-        let bytes = provider("documents.archive", &operation);
-        assert!(
-            decode_export(&bytes, "documents.archive", &sha256_uri(&bytes)).is_err(),
-            "{activity}"
+fn a_flow_stores_its_letter_and_opens_it_for_the_person_who_applied() {
+    assert_eq!(permit(&keep(), &open(), &[]), Vec::<String>::new());
+    for (operation, codes, fields) in [
+        (
+            keep(),
+            &["ready", "rejected"][..],
+            &["document", "version"][..],
+        ),
+        (open(), &["active"], &["expiry", "grant"]),
+    ] {
+        let binding = install("documents.archive", &operation, "").unwrap();
+        assert!(binding.business_uniqueness);
+        assert_eq!(
+            (
+                binding.maximum_attempts,
+                binding.retry_delay_seconds,
+                binding.recovery_seconds
+            ),
+            (10, 120, 3600)
         );
+        let op = decoded("documents.archive", &operation);
+        let statuses = op.outputs["status"].codes.iter().map(|c| c.as_str());
+        assert!(statuses.eq(codes.iter().copied()));
+        for field in fields {
+            assert!(op.outputs[*field].publish, "{field}");
+        }
+        assert_eq!(op.outputs.len(), fields.len() + 1);
+    }
+}
+
+/// The same flow, started by an event of the desk instead of a request.
+#[test]
+fn an_event_names_no_person_who_applied() {
+    let by_event = |open: &Value, changed: &[(&str, &str)]| {
+        let mut files = permit_files(&keep(), open, changed);
+        for (from, to) in [
+            (r#""request":"submit""#, r#""event":"filed""#),
+            (r#""requests":{"submit""#, r#""events":{"filed""#),
+            (
+                r#"<flow:request ref="form.submit"/></extensionElements>"#,
+                r#"<flow:event ref="form.filed" version="1"/></extensionElements><messageEventDefinition messageRef="filed"/>"#,
+            ),
+            (
+                r#"<process id="service""#,
+                r#"<message id="filed" name="Filed"/><process id="service""#,
+            ),
+            ("    callers: {machine: {roles: [intake]}}\n", ""),
+        ] {
+            let mut found = false;
+            for bytes in files.values_mut() {
+                let text = String::from_utf8(bytes.clone()).unwrap();
+                found |= text.contains(from);
+                *bytes = text.replace(from, to).into_bytes();
+            }
+            assert!(found, "{from}");
+        }
+        checked(files)
+    };
+    let said = by_event(&open(), &[]).join("\n");
+    assert!(
+        said.contains(
+            "\"Open the permit\" gives access to the person who applied, in a flow that an event starts"
+        ),
+        "{said}"
+    );
+    let mut lawyer = open();
+    lawyer["settings"]["selector"] = json!("lawyer");
+    let other = [(r#"selector="initiator""#, r#"selector="lawyer""#)];
+    assert_eq!(by_event(&lawyer, &other), Vec::<String>::new());
+}
+
+/// The applicant comes from the sign-in, everybody else from the operator's
+/// list. A flow opens only what it stored itself.
+#[test]
+fn an_access_names_its_reader_and_opens_only_what_the_flow_stored() {
+    let mut lawyer = open();
+    lawyer["settings"]["selector"] = json!("lawyer");
+    let other = [(r#"selector="initiator""#, r#"selector="lawyer""#)];
+    assert_eq!(permit(&keep(), &lawyer, &other), Vec::<String>::new());
+
+    let mut unnamed = open();
+    unnamed["settings"]
+        .as_object_mut()
+        .unwrap()
+        .remove("selector");
+    let said = permit(&keep(), &unnamed, &[(r#" selector="initiator""#, "")]).join("\n");
+    assert!(
+        said.contains("\"Open the permit\"") && said.contains("selector"),
+        "{said}"
+    );
+    let mut any = open();
+    any["origins"]["document"] = start("other");
+    let said = permit(
+        &keep(),
+        &any,
+        &[(r#"from="store.document""#, r#"from="start.other""#)],
+    )
+    .join("\n");
+    assert!(
+        said.contains(
+            "\"Open the permit\" gives access to a document that no step of this flow stored"
+        ),
+        "{said}"
+    );
+
+    type Change = fn(&mut Value);
+    let changes: [Change; 7] = [
+        |op| op["settings"]["contact"] = json!("office"),
+        |op| op["settings"]["granteeKind"] = json!("service"),
+        |op| op["settings"]["expiryHours"] = json!("0"),
+        |op| op["settings"]["expiryHours"] = json!("8761"),
+        |op| op["inputs"]["document"]["basis"] = json!("proposed"),
+        |op| op["inputs"]["document"]["optional"] = json!(true),
+        |op| {
+            op["inputs"]["subject"] = text();
+            op["origins"]["subject"] = start("notice");
+        },
+    ];
+    for (i, change) in changes.iter().enumerate() {
+        let mut operation = open();
+        change(&mut operation);
+        assert!(install("documents.archive", &operation, "").is_err(), "{i}");
+        assert!(!permit(&keep(), &operation, &[]).is_empty(), "{i}");
     }
 }
 

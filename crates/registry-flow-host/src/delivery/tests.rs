@@ -165,6 +165,60 @@ fn a_list_of_readers_says_where_each_of_them_signs_in() {
     check(json!([known, second]), "lawyer").unwrap();
 }
 
+/// The applicant comes from the sign-in, so a list beside it would name other
+/// people. Everybody else stands in the list.
+#[test]
+fn the_variant_of_an_access_fits_the_reader_that_the_step_names() {
+    let given = |field: &str| {
+        json!({"group":"kept","field":field,"provider":"documents.archive","operation":"keep",
+            "settings":{"policy":"permits","custodian":"archive"}})
+    };
+    let case = json!({"group":"request","field":"application","start":true,
+        "trigger":{"provider":"service.desk","request":"submit","version":"1"}});
+    let field = json!({"type":"reference","basis":"confirmed"});
+    let step = |selector: &str| {
+        let provider = json!({"apiVersion":"id.registrystack.org/formats/flow/provider/v1alpha2",
+            "kind":"FlowProvider","provider":"documents.archive","version":"1",
+            "operations":{"open":[{"activity":"grant-document-access",
+                "settings":{"policy":"permits","selector":selector,"expiryHours":"720","granteeKind":"human"},
+                "recipient":"archive","purpose":"open-permit",
+                "inputs":{"application":field,"document":field,"version":field},
+                "origins":{"application":case,"document":given("document"),"version":given("version")}}]}});
+        let bytes = serde_json::to_vec(&provider).unwrap();
+        let digest = registry_platform_config::sha256_uri(&bytes);
+        crate::installation::decode_export(&bytes, "documents.archive", &digest)
+            .unwrap()
+            .operations["open"][0]
+            .clone()
+    };
+    let applicant = json!({"type":"grant","custodian":"office","documentRole":"kept",
+        "policy":{"id":"permits","version":"1","digest":pin()}});
+    let mut listed = applicant.clone();
+    listed["directory"] = json!({"entriesRef":"secret:file/people","entriesDigest":pin()});
+    let mut unlinked = applicant.clone();
+    unlinked.as_object_mut().unwrap().remove("documentRole");
+    for (selector, variant, problem) in [
+        ("initiator", &applicant, None),
+        ("initiator", &listed, Some("Remove directory")),
+        ("initiator", &unlinked, Some("Write in documentRole")),
+        ("lawyer", &listed, None),
+        ("lawyer", &applicant, Some("Add directory")),
+    ] {
+        let config: Config = serde_json::from_value(variant.clone()).unwrap();
+        let op = step(selector);
+        assert_eq!(
+            check_operation(&config, &op).is_ok(),
+            problem.is_none(),
+            "{selector} {variant}"
+        );
+        let fix = config.reader_problem(&op).map(|(_, fix)| fix);
+        assert_eq!(fix.is_some(), problem.is_some());
+        assert!(fix
+            .unwrap_or_default()
+            .contains(problem.unwrap_or_default()));
+    }
+}
+
 /// Neither the service that filed nor the owner of an event stands in for the
 /// person who applied.
 #[test]
