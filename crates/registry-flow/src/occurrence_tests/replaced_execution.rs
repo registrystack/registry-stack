@@ -507,6 +507,50 @@ async fn started(flow: &Flow, engine: &Engine, caller: &Principal, run: Uuid) {
     reach(flow, engine, caller, run, &["waiting"], 30).await;
 }
 
+/// The engine calls the first execution running for good. Its successors take
+/// each other's place all the same.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_earlier_execution_that_stays_running_holds_up_no_replacement() {
+    let (flow, caller, _dir) = desk(Arc::new(Desk::default()), 3600).await;
+    let engine = start(&flow).await;
+    let db = flow.db.protected_session().await.unwrap();
+    let run = admit(&flow, &caller, "a", "clear").await;
+    started(&flow, &engine, &caller, run).await;
+    end_after_progress(&db, run).await;
+    assert_eq!(engine.sweep().await.unwrap().replaced, 1);
+    started(&flow, &engine, &caller, run).await;
+    let first = "SELECT status FROM registry_flow_engine.executions WHERE instance_id=$1";
+    let name = run.to_string();
+    let began = Instant::now();
+    while db
+        .query_one(first, &[&name])
+        .await
+        .unwrap()
+        .get::<_, String>(0)
+        != "Completed"
+    {
+        assert!(began.elapsed() < StdDuration::from_secs(30));
+        sleep(StdDuration::from_millis(50)).await;
+    }
+    db.execute(
+        "UPDATE registry_flow_engine.executions SET status='Running',completed_at=NULL
+         WHERE instance_id=$1",
+        &[&name],
+    )
+    .await
+    .unwrap();
+    end_after_progress(&db, run).await;
+    assert_eq!(engine.sweep().await.unwrap().replaced, 1);
+    started(&flow, &engine, &caller, run).await;
+    assert_eq!(engine.sweep().await.unwrap().unavailable, 0);
+    let pending = "SELECT count(*) FROM flow_outbox WHERE run_id=$1 AND state='pending'";
+    let pending: i64 = db.query_one(pending, &[&run]).await.unwrap().get(0);
+    assert_eq!(pending, 0);
+    let status: String = db.query_one(first, &[&name]).await.unwrap().get(0);
+    assert_eq!(status, "Running");
+    engine.stop().await.unwrap();
+}
+
 /// Engine instances, history events, receipts and outbox rows of one run.
 async fn left_behind(db: &tokio_postgres::Client, run: Uuid) -> [i64; 4] {
     let row = db

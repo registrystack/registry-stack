@@ -222,7 +222,7 @@ pub struct Sweep {
     pub unsettled: usize,
     /// Runs that were restarted often within a day.
     pub restarted: usize,
-    /// Ended runs that the engine still calls running, so their history stays.
+    /// Ended runs whose history is due but could not be erased.
     pub kept: usize,
     #[serde(skip)]
     lost: u8,
@@ -769,23 +769,70 @@ impl Engine {
         if let Some(n) = report.step(self.flow.export_audit()).await? {
             report.audit_exported = n;
         }
-        let mut kept = self
-            .kept
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone();
-        let expired = report
-            .step(self.flow.db.expire(&self.client, &mut kept))
-            .await;
-        report.kept = kept.len();
-        *self.kept.lock().unwrap_or_else(PoisonError::into_inner) = kept;
-        expired?;
+        report.step(self.flow.db.expire()).await?;
+        self.erase_histories(&mut report).await?;
         *self
             .flow
             .swept
             .lock()
             .unwrap_or_else(PoisonError::into_inner) = (Instant::now(), report);
         Ok(report)
+    }
+
+    /// Each ended run is a step of its own, so one that fails keeps no other
+    /// from its turn. If all of them fail, the cause is not in the runs: the
+    /// pass counts as one failed step and names none.
+    async fn erase_histories(&self, report: &mut Sweep) -> Result<()> {
+        let mut kept = self
+            .kept
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        let due = report.step(self.flow.db.due_histories(&mut kept)).await?;
+        let mut pass = Sweep::default();
+        let mut left = Vec::new();
+        let mut answered = false;
+        for (run, generations) in due.unwrap_or_default() {
+            let erasure = self.flow.db.erase_history(&self.client, run, generations);
+            match pass.step(erasure).await? {
+                Some(None) => {
+                    answered = true;
+                    kept.retain(|id| *id != run);
+                }
+                Some(running) => {
+                    answered = true;
+                    left.push((run, running));
+                }
+                None => left.push((run, None)),
+            }
+            if pass.slow >= LOST_STEPS {
+                break;
+            }
+        }
+        if answered {
+            for (run, running) in left {
+                let known = kept.contains(&run);
+                kept.retain(|id| *id != run);
+                kept.push(run);
+                match running {
+                    _ if known => {}
+                    Some(generation) => tracing::warn!(
+                        %run,
+                        generation,
+                        "The history of an ended run stays, because the engine still calls this execution running"
+                    ),
+                    None => tracing::warn!(
+                        %run,
+                        "The history of an ended run stays, because its erasure failed. The database log has the cause"
+                    ),
+                }
+            }
+        } else if !left.is_empty() {
+            report.unavailable += 1;
+        }
+        report.kept = kept.len();
+        *self.kept.lock().unwrap_or_else(PoisonError::into_inner) = kept;
+        Ok(())
     }
 
     async fn restarted(&self) -> Result<usize> {

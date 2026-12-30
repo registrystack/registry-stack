@@ -5,7 +5,13 @@
 use crate::{db::audit, engine::Ticket, model::digest, Database, Result};
 use duroxide::{Client, ClientError};
 use serde_json::{json, Value};
+use std::collections::HashSet;
 use uuid::Uuid;
+
+const DUE_HISTORIES: &str = "flow_runs r JOIN flow_retention p USING(activation_id)
+     WHERE r.ended_at IS NOT NULL AND r.history_erased_at IS NULL
+       AND r.reason IS DISTINCT FROM 'delivery-unknown'
+       AND greatest(r.ended_at,r.checked_at)+p.history_seconds*interval '1 second'<=clock_timestamp()";
 
 /// Return whether the engine holds nothing of this execution any more. A
 /// running one stays.
@@ -19,14 +25,15 @@ async fn erase_instance(engine: &Client, run: Uuid, generation: i64) -> Result<b
     match engine.delete_instance(&instance, false).await {
         Ok(_) | Err(ClientError::InstanceNotFound { .. }) => Ok(true),
         Err(ClientError::InstanceStillRunning { .. }) => Ok(false),
+        // The PostgreSQL provider says so only in the text of its error.
+        Err(ClientError::Provider(error)) if error.message.contains("is Running") => Ok(false),
         Err(error) => Err(crate::engine::provider_unavailable(error)),
     }
 }
 
 impl Database {
-    pub(crate) async fn expire(&self, engine: &Client, kept: &mut Vec<Uuid>) -> Result<()> {
+    pub(crate) async fn expire(&self) -> Result<()> {
         self.expire_payloads().await?;
-        self.expire_history(engine, kept).await?;
         self.client().await?.execute(
             "DELETE FROM flow_audit_intents WHERE event_id IN (
                 SELECT a.event_id FROM flow_audit_intents a
@@ -149,66 +156,79 @@ impl Database {
         Ok(())
     }
 
-    /// `kept` lists the ended runs that the engine still calls running, the
-    /// one tried last at the end. They come after all others, so they keep no
-    /// other run from its turn, and each of them gets its own turn again.
-    async fn expire_history(&self, engine: &Client, kept: &mut Vec<Uuid>) -> Result<()> {
-        let due=self.client().await?.query(
-            "SELECT r.run_id,r.generation FROM flow_runs r JOIN flow_retention p USING(activation_id)
-             WHERE r.ended_at IS NOT NULL AND r.history_erased_at IS NULL
-               AND r.reason IS DISTINCT FROM 'delivery-unknown'
-               AND greatest(r.ended_at,r.checked_at)+p.history_seconds*interval '1 second'<=clock_timestamp()
-             ORDER BY array_position($1::uuid[],r.run_id) NULLS FIRST,r.ended_at LIMIT 16",
-            &[&*kept]
-        ).await?;
-        for row in due {
-            let run: Uuid = row.get(0);
-            // Never force deletion of an active engine execution. No Flow
-            // transaction spans a provider call. Retrying a partial purge
-            // treats a previously erased generation as already accounted for.
-            let mut running = None;
-            for generation in 1..=row.get::<_, i64>(1) {
-                if !erase_instance(engine, run, generation).await? {
-                    running.get_or_insert(generation);
-                }
+    /// The next ended runs with a history to erase, and their generations.
+    /// `kept` lists those where that failed, the one tried last at the end.
+    /// They come after all others, so they keep no other run from its turn,
+    /// and each of them gets its own turn again. A run leaves the list when
+    /// its history is no longer due.
+    pub(crate) async fn due_histories(&self, kept: &mut Vec<Uuid>) -> Result<Vec<(Uuid, i64)>> {
+        let client = self.client().await?;
+        let due: HashSet<Uuid> = client
+            .query(
+                &format!("SELECT r.run_id FROM {DUE_HISTORIES} AND r.run_id=ANY($1)"),
+                &[&*kept],
+            )
+            .await?
+            .iter()
+            .map(|row| row.get(0))
+            .collect();
+        kept.retain(|run| due.contains(run));
+        let next = client
+            .query(
+                &format!(
+                    "SELECT r.run_id,r.generation FROM {DUE_HISTORIES}
+                     ORDER BY array_position($1::uuid[],r.run_id) NULLS FIRST,r.ended_at LIMIT 16"
+                ),
+                &[&*kept],
+            )
+            .await?;
+        Ok(next.iter().map(|row| (row.get(0), row.get(1))).collect())
+    }
+
+    /// Return the first generation that the engine still calls running. The
+    /// history of the run then stays.
+    pub(crate) async fn erase_history(
+        &self,
+        engine: &Client,
+        run: Uuid,
+        generations: i64,
+    ) -> Result<Option<i64>> {
+        // Never force deletion of an active engine execution. Its activity
+        // can hold a late answer of an owner that contradicts the outcome of
+        // the run. Such an answer is stored before the fence, and a forced
+        // deletion would cancel the activity and lose it. No Flow
+        // transaction spans a provider call. Retrying a partial purge
+        // treats a previously erased generation as already accounted for.
+        let mut running = None;
+        for generation in 1..=generations {
+            if !erase_instance(engine, run, generation).await? {
+                running.get_or_insert(generation);
             }
-            let known = kept.iter().position(|id| *id == run);
-            if let Some(place) = known {
-                kept.remove(place);
-            }
-            if let Some(generation) = running {
-                kept.push(run);
-                if known.is_none() {
-                    tracing::warn!(
-                        %run,
-                        generation,
-                        "The history of an ended run stays, because the engine still calls this execution running"
-                    );
-                }
-                continue;
-            }
-            let mut conn = self.client().await?;
-            let tx = conn.transaction().await?;
-            if tx
-                .execute(
-                    "UPDATE flow_runs SET history_erased_at=clock_timestamp()
-                WHERE run_id=$1 AND ended_at IS NOT NULL AND history_erased_at IS NULL",
-                    &[&run],
-                )
-                .await?
-                == 1
-            {
-                tx.execute(
-                    "DELETE FROM flow_activity_receipts WHERE run_id=$1",
-                    &[&run],
-                )
-                .await?;
-                tx.execute("DELETE FROM flow_signals WHERE run_id=$1", &[&run])
-                    .await?;
-                audit(&tx, run, "history-expired", "maintenance", json!({})).await?;
-            }
-            tx.commit().await?;
         }
-        Ok(())
+        if running.is_some() {
+            return Ok(running);
+        }
+        let mut conn = self.client().await?;
+        let tx = conn.transaction().await?;
+        if tx
+            .execute(
+                "UPDATE flow_runs SET history_erased_at=clock_timestamp()
+                WHERE run_id=$1 AND ended_at IS NOT NULL AND history_erased_at IS NULL",
+                &[&run],
+            )
+            .await?
+            == 1
+        {
+            tx.execute(
+                "DELETE FROM flow_activity_receipts WHERE run_id=$1",
+                &[&run],
+            )
+            .await?;
+            tx.execute("DELETE FROM flow_signals WHERE run_id=$1", &[&run])
+                .await?;
+            audit(&tx, run, "history-expired", "maintenance", json!({})).await?;
+        }
+        tx.commit().await?;
+        Ok(None)
     }
 }

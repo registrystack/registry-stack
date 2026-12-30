@@ -780,7 +780,7 @@ async fn metrics(State(api): State<Arc<Api>>, headers: HeaderMap) -> Result<impl
         ),
         (
             "flow_kept_histories",
-            "Ended runs whose history stays because the engine still calls them running",
+            "Ended runs whose history is due for erasure but could not be erased",
             MetricKind::Gauge,
             i64::try_from(sweep.kept),
         ),
