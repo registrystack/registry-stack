@@ -5,7 +5,7 @@ use super::*;
 use registry_platform_canonical_json::{parse_json_strict, parse_json_strict_within, ParseLimits};
 use registry_platform_httputil::{
     client::{build_client, OutboundOptions},
-    read_bounded, validate_response_headers,
+    read_bounded, validate_response_headers, ResponseHeaderError,
 };
 use std::time::Duration;
 
@@ -109,15 +109,20 @@ impl Adapter {
             .await
             .map_err(|_adapter_exchange_failed| Error::Unavailable)?;
         let headers = response.headers();
-        validate_response_headers(headers, self.peer)
-            .map_err(|_invalid_adapter_headers| Error::Invalid)?;
+        let status = response.status().as_u16();
+        validate_response_headers(headers, self.peer).map_err(|e| {
+            if e == ResponseHeaderError::DevelopmentPeer {
+                Error::Invalid
+            } else {
+                crate::foreign_answer(status)
+            }
+        })?;
         // The Adapter numbers each of its answers. A page without a number comes
         // from something in front of it, and says nothing about a request that
         // may have arrived.
         if !headers.contains_key(REQUEST) {
-            return Err(Error::Unavailable);
+            return Err(crate::foreign_answer(status));
         }
-        let status = response.status().as_u16();
         let one = |name: &str| {
             let mut values = headers.get_all(name).iter();
             let value = values.next()?.to_str().ok()?;
@@ -139,14 +144,14 @@ impl Adapter {
                     .await
                     .map_err(|_unreadable_bounded_problem| Error::Unavailable)?;
                 if !parse_json_strict(&problem).is_ok_and(|p| p["code"].is_string()) {
-                    return Err(Error::Unavailable);
+                    return Err(crate::foreign_answer(status));
                 }
                 return match status {
                     401 | 403 | 412 => Err(Error::Denied),
                     _ => Ok((status, Value::Null)),
                 };
             }
-            _ => return Err(Error::Unavailable),
+            _ => return Err(crate::foreign_answer(status)),
         }
         let limit = if path == DISCOVER {
             let retention = one(RETENTION)

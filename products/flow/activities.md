@@ -203,6 +203,10 @@ request again. An API gateway also answers an unknown route with `404`, so a
 asks again later. The [test partner](integration/direct_booking.py) gives
 these answers.
 
+A `401` or `403` with the `requestKey` stops the run as `authority-denied`.
+Repair the sign-in, then reconcile the run. Flow asks the partner about the
+key first, so a write that arrived is not sent twice.
+
 ## Notify a system
 
 `notify-a-system` has no settings. Bind `eventRef` and `record` directly

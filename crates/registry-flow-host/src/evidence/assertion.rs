@@ -13,10 +13,12 @@ pub(crate) fn failure(error: EvidenceClientError) -> Error {
         Token(missing) => crate::no_token(missing),
         // Without a code of the owner the answer can come from something in
         // front of it, and decides nothing.
+        Protocol {
+            status, code: None, ..
+        } => crate::foreign_answer(status),
         Transport { .. }
         | Unavailable { .. }
         | Denied { status: 429, .. }
-        | Protocol { code: None, .. }
         | Protocol {
             status: 429 | 500..=599,
             ..

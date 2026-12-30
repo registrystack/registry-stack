@@ -174,6 +174,7 @@ pub(crate) fn office_error(e: CaseworkClientError) -> Error {
         CaseworkClientError::Problem {
             status: 401 | 403, ..
         } => Error::Denied,
+        CaseworkClientError::Protocol { status, .. } => crate::foreign_answer(status),
         _ if e.is_outcome_unknown() || matches!(e, CaseworkClientError::Transport { .. }) => {
             Error::Unavailable
         }

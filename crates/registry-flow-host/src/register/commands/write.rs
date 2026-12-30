@@ -317,7 +317,7 @@ pub(super) enum SendError {
 }
 impl SendError {
     fn from_client(error: registry_breg_client::BaseRegistryClientError) -> Self {
-        if error.is_outcome_unknown() || crate::register::foreign(&error) {
+        if crate::register::foreign(&error) || error.is_outcome_unknown() {
             return Self::Unknown;
         }
         if matches!(error.status(), Some(401 | 403)) {

@@ -141,6 +141,12 @@ pub(super) struct Response {
     pub body: Zeroizing<Vec<u8>>,
 }
 
+pub(super) enum Reply {
+    Answer(Response),
+    /// Another address at the same origin.
+    Redirect(Url),
+}
+
 pub(super) fn single<'a>(headers: &'a HeaderMap, name: &str) -> Result<Option<&'a str>> {
     let mut iter = headers.get_all(name).iter();
     let first = iter.next();
@@ -414,60 +420,82 @@ impl Direct {
                     .remote_addr()
                     .is_some_and(|a| pin.addresses.contains(&a)),
             )?;
-            http::validate_response_headers(response.headers(), self.peer).map_err(|e| {
-                if e == http::ResponseHeaderError::DevelopmentPeer {
-                    Error::Denied
-                } else {
-                    Error::Invalid
-                }
-            })?;
-            let status = response.status().as_u16();
-            let headers_received = response.headers();
-            if headers_received.contains_key(header::UPGRADE)
-                || single(headers_received, "content-encoding")?
-                    .is_some_and(|v| !v.eq_ignore_ascii_case("identity"))
-            {
-                return Err(Error::Invalid);
-            }
-            match status {
-                401 | 403 | 407 | 451 => return Err(Error::Denied),
-                408 | 425 | 429 | 500..=599 => return Err(Error::Unavailable),
-                301 | 302 | 303 | 307 | 308 if hop < self.limits.redirects => {
-                    let location = single(headers_received, "location")?.ok_or(Error::Invalid)?;
-                    checked(
-                        !location.contains('\\') && !location.chars().any(char::is_whitespace),
-                    )?;
-                    let next = url
-                        .join(location)
-                        .map_err(|_invalid_redirect_location| Error::Invalid)?;
-                    checked(
-                        next.origin() == url.origin()
-                            && self.token.is_none()
-                            && mode == Mode::Dispatch
-                            && self.mapping.effect == Effect::Read
-                            && matches!(method.as_str(), "GET" | "HEAD"),
-                    )?;
+            let follow = hop < self.limits.redirects
+                && self.token.is_none()
+                && mode == Mode::Dispatch
+                && self.mapping.effect == Effect::Read
+                && matches!(method.as_str(), "GET" | "HEAD");
+            match self.receive(response, follow.then_some(&url)).await? {
+                Reply::Answer(response) => return Ok(response),
+                Reply::Redirect(next) => {
                     self.config.select(&next)?;
                     url = next;
-                    continue;
                 }
-                200..=299 | 400..=499 => {}
-                _ => return Err(Error::Invalid),
             }
-            let headers = headers_received.clone();
-            let body = http::read_bounded(response, self.limits.response as u64)
-                .await
-                .map_err(|e| match e {
-                    http::BoundedReadError::Transport(_) => Error::Unavailable,
-                    _ => Error::Invalid,
-                })?;
-            return Ok(Response {
-                status,
-                headers,
-                body: Zeroizing::new(body),
-            });
         }
         Err(Error::Invalid)
+    }
+
+    /// Receive one answer. Only a read that may follow a redirect names the
+    /// address that it came from.
+    pub(super) async fn receive(
+        &self,
+        response: reqwest::Response,
+        follow: Option<&Url>,
+    ) -> Result<Reply> {
+        let status = response.status().as_u16();
+        self.reply(response, follow)
+            .await
+            .map_err(|e| self.unread(e, status))
+    }
+
+    async fn reply(&self, response: reqwest::Response, follow: Option<&Url>) -> Result<Reply> {
+        http::validate_response_headers(response.headers(), self.peer).map_err(|e| {
+            if e == http::ResponseHeaderError::DevelopmentPeer {
+                Error::Denied
+            } else {
+                Error::Invalid
+            }
+        })?;
+        let status = response.status().as_u16();
+        let headers = response.headers().clone();
+        if headers.contains_key(header::UPGRADE)
+            || single(&headers, "content-encoding")?
+                .is_some_and(|v| !v.eq_ignore_ascii_case("identity"))
+        {
+            return Err(Error::Invalid);
+        }
+        match status {
+            // A partner with a protocol repeats the key in a refusal too.
+            401 | 403 | 451 if self.config.protocol.is_none() => return Err(Error::Denied),
+            // Only a proxy answers 407.
+            407 | 408 | 425 | 429 | 500..=599 => return Err(Error::Unavailable),
+            301 | 302 | 303 | 307 | 308 => {
+                let url = follow.ok_or(Error::Invalid)?;
+                let location = single(&headers, "location")?
+                    .filter(|l| !l.contains('\\') && !l.chars().any(char::is_whitespace))
+                    .ok_or(Error::Invalid)?;
+                return url
+                    .join(location)
+                    .ok()
+                    .filter(|next| next.origin() == url.origin())
+                    .map(Reply::Redirect)
+                    .ok_or(Error::Invalid);
+            }
+            200..=299 | 400..=499 => {}
+            _ => return Err(Error::Invalid),
+        }
+        let body = http::read_bounded(response, self.limits.response as u64)
+            .await
+            .map_err(|e| match e {
+                http::BoundedReadError::Transport(_) => Error::Unavailable,
+                _ => Error::Invalid,
+            })?;
+        Ok(Reply::Answer(Response {
+            status,
+            headers,
+            body: Zeroizing::new(body),
+        }))
     }
 }
 

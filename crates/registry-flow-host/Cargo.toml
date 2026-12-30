@@ -33,6 +33,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal", "net"] }
 url = "2"
+tracing = "0.1"
 uuid = { version = "1", features = ["serde", "v4"] }
 zeroize = "1"
 registry-document-generation-client = { path = "../registry-document-generation-client" }

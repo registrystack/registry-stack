@@ -204,11 +204,7 @@ impl Files {
         if file.media_type != media {
             return Err(Error::Denied);
         }
-        let token = reader
-            .token
-            .bearer_token()
-            .await
-            .map_err(|_no_file_credential| Error::Denied)?;
+        let token = reader.token.bearer_token().await.map_err(crate::no_token)?;
         let content = reader
             .client
             .download_content(&token, &file.document, &file.version, &file.digest)
@@ -231,8 +227,8 @@ pub(crate) fn unreadable(error: DocumentsClientError) -> Error {
             status: 408 | 429 | 500..=599,
             ..
         }
-        | DocumentsClientError::Protocol { .. }
         | DocumentsClientError::Transport { .. } => Error::Unavailable,
+        DocumentsClientError::Protocol { status, .. } => crate::foreign_answer(status),
         DocumentsClientError::Problem { .. } | DocumentsClientError::DevelopmentPeer => {
             Error::Denied
         }

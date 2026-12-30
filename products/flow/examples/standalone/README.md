@@ -58,8 +58,8 @@ Each case checks the route, individual rule selections, paid count and output.
 
 The [provider contract](catalogue-check/contracts/providers/partner.catalogue.json)
 defines a fixed `GET /titles/{title}`. A 200 supplies `availability` at the
-JSON pointer `/availability`. A 404 means `absent`. Exhausting the read budget
-means `not-checked`. The example supplies the mapped response directly.
+JSON pointer `/availability`. A 404 with the code `title-unknown` means
+`absent`. Exhausting the read budget means `not-checked`. The example supplies the mapped response directly.
 
 Copy `catalogue-check` to a scratch directory. In
 [available.json](catalogue-check/examples/available.json), change only

@@ -10,7 +10,7 @@ use registry_platform_config::{
     identity_facts::{ActorKind, IdentityFacts},
     service_roles::{assign_roles, derive_roles, RoleAuthority, ServiceRoles},
 };
-use registry_platform_yaml::{LocalId, UniqueList};
+use registry_platform_yaml::{Diagnostic as Finding, LocalId, UniqueList};
 use std::collections::{BTreeSet, VecDeque};
 
 fn invalid(at: &str) -> Diagnostic {
@@ -471,6 +471,36 @@ impl Plan {
 
     /// Resolve an exact installed selection. Neither aliases nor settings
     /// are looked up against a mutable global catalogue during replay.
+    /// Choices that are allowed, but that the author should know about.
+    pub fn warnings(&self) -> crate::Errors {
+        let mut found = Vec::new();
+        for process in self.processes.values() {
+            for step in process.steps.values() {
+                let codes = self
+                    .operation(step)
+                    .map(Operation::unproven_refusals)
+                    .unwrap_or_default();
+                if codes.is_empty() {
+                    continue;
+                }
+                let mut d = Diagnostic::from(Finding::warning(
+                    "flow.external.unproven-refusal",
+                    "/http/responses",
+                    format!(
+                        "Nothing in the mapped answer {} has to come from the partner. {}",
+                        codes.join(" and "),
+                        crate::external::UNPROVEN_REFUSAL
+                    ),
+                    "If the partner names the missing thing in its answer, compare it. For example, add \"when\": {\"pointer\": \"/code\", \"equals\": \"title-unknown\"} to the mapped answer.",
+                ));
+                d.object_id = step.id.clone();
+                d.field = "http.responses".into();
+                found.push(d.at(&process.definition.file));
+            }
+        }
+        found
+    }
+
     pub fn operation(&self, step: &Step) -> Option<&Operation> {
         let (alias, name) = step.reference.split_once('.')?;
         self.contracts

@@ -28,7 +28,7 @@ fn never_left(mode: Mode, error: &BaseRegistryClientError) -> bool {
 
 #[test]
 fn only_a_missing_connection_or_token_proves_that_nothing_left() {
-    use registry_platform_httputil::client::TokenError;
+    use registry_platform_httputil::client::{OAuthErrorCode, TokenError};
     let error = |status| BaseRegistryClientError::Token(TokenError::Protocol { status });
     let transport = |kind| BaseRegistryClientError::Transport { kind };
     assert!(never_left(Mode::Dispatch, &error(503)));
@@ -37,7 +37,12 @@ fn only_a_missing_connection_or_token_proves_that_nothing_left() {
         &transport(TransportKind::Connect)
     ));
     assert!(!never_left(Mode::Lookup, &error(503)));
-    assert!(!never_left(Mode::Dispatch, &error(401)));
+    // Only a code of the issuer refuses.
+    assert!(never_left(Mode::Dispatch, &error(401)));
+    let refused = BaseRegistryClientError::Token(TokenError::Refused {
+        code: OAuthErrorCode::InvalidClient,
+    });
+    assert!(!never_left(Mode::Dispatch, &refused));
     assert!(!never_left(
         Mode::Dispatch,
         &transport(TransportKind::Timeout)

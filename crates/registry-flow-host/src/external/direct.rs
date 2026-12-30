@@ -42,7 +42,7 @@ fn require(condition: bool) -> Result<()> {
     condition.then_some(()).ok_or(Error::Incompatible)
 }
 
-struct Direct {
+pub(super) struct Direct {
     named: bool,
     config: Config,
     limits: Limits,
@@ -106,6 +106,14 @@ pub(crate) fn install(
     package: &registry_flow::Package,
     ctx: Context<'_>,
 ) -> Result<Arc<dyn Owner>> {
+    Ok(Arc::new(build(config, package, ctx)?))
+}
+
+pub(super) fn build(
+    config: &Config,
+    package: &registry_flow::Package,
+    ctx: Context<'_>,
+) -> Result<Direct> {
     let op = ctx.operation;
     let mapping = op.direct_http().ok_or(Error::Incompatible)?;
     let named = op.activity == Activity::CallExternal;
@@ -150,7 +158,7 @@ pub(crate) fn install(
         &op.outputs,
         r,
     ))?;
-    Ok(Arc::new(Direct {
+    Ok(Direct {
         named,
         config: config.clone(),
         limits,
@@ -172,7 +180,7 @@ pub(crate) fn install(
         roots,
         policy_digest,
         files,
-    }))
+    })
 }
 
 struct Command {
@@ -258,12 +266,11 @@ impl Direct {
         let Some(token) = &self.token else {
             return Ok(None);
         };
-        token.bearer_token().await.map(Some).map_err(|e| match e {
-            http::TokenError::Unavailable | http::TokenError::Transport { .. } => {
-                Error::Unavailable
-            }
-            _ => Error::Denied,
-        })
+        token
+            .bearer_token()
+            .await
+            .map(Some)
+            .map_err(crate::no_token)
     }
 
     async fn attempt(
@@ -304,7 +311,66 @@ impl Direct {
         };
         proof.check_prior(self)?;
         let response = self.exchange(command, &r.operation_key, mode).await?;
-        proof.observe(self, response)
+        self.judge(&proof, response)
+    }
+
+    fn judge(
+        &self,
+        proof: &protocol::Proof<'_>,
+        response: transport::Response,
+    ) -> Result<Observation> {
+        let status = response.status;
+        proof
+            .observe(self, response)
+            .map_err(|e| match self.mapping.effect {
+                Effect::Read => self.unread(e, status),
+                Effect::Write => e,
+            })
+    }
+
+    /// A read goes again, and Flow can ask about a write by its key. Both
+    /// believe an answer only in the approved form, because any other can come
+    /// from something in front of the partner.
+    fn unread(&self, error: Error, status: u16) -> Error {
+        if self.mapping.effect == Effect::Read || self.config.protocol.is_some() {
+            super::unread(error, status)
+        } else {
+            error
+        }
+    }
+
+    /// What one answer says about a first send or a question, without a connection.
+    #[cfg(test)]
+    pub(super) async fn answered(
+        &self,
+        r: &Invocation,
+        mode: Mode,
+        answer: reqwest::Response,
+    ) -> Observation {
+        let digest = r.protected["prepared"]["requestDigest"].as_str().unwrap();
+        let proof = protocol::Proof {
+            key: &r.operation_key,
+            digest: digest.to_owned(),
+            mode,
+            first: true,
+            accepted: None,
+        };
+        let read = async {
+            match self.receive(answer, None).await? {
+                transport::Reply::Answer(response) => self.judge(&proof, response),
+                transport::Reply::Redirect(_) => Err(Error::Invalid),
+            }
+        };
+        observation(read.await)
+    }
+}
+
+fn observation(result: Result<Observation>) -> Observation {
+    match result {
+        Ok(value) => value,
+        Err(Error::Denied | Error::Unauthenticated) => Observation::Denied,
+        Err(Error::Unavailable) => Observation::Unknown,
+        Err(_) => Observation::Invalid,
     }
 }
 
@@ -334,11 +400,8 @@ impl Owner for Direct {
         mode: Mode,
         accepted: Option<&Acceptance>,
     ) -> Observation {
-        match tokio::time::timeout(self.limits.attempt, self.attempt(r, mode, accepted)).await {
-            Ok(Ok(value)) => value,
-            Ok(Err(Error::Denied | Error::Unauthenticated)) => Observation::Denied,
-            Ok(Err(Error::Unavailable)) | Err(_) => Observation::Unknown,
-            Ok(Err(_)) => Observation::Invalid,
-        }
+        tokio::time::timeout(self.limits.attempt, self.attempt(r, mode, accepted))
+            .await
+            .map_or(Observation::Unknown, observation)
     }
 }

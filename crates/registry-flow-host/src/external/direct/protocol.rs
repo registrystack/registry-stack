@@ -158,7 +158,9 @@ impl Proof<'_> {
         let text = rule.is_some_and(|r| r.fields.values().any(|f| f.body.is_some()));
         let data = match response.data(text) {
             // A page of something in front of the partner.
-            Err(_unreadable) if owner.config.protocol.is_some() => return Ok(Observation::Unknown),
+            Err(_unreadable) if owner.config.protocol.is_some() => {
+                return Err(crate::foreign_answer(status))
+            }
             data => data?,
         };
         if let Some(p) = &owner.config.protocol {
@@ -170,7 +172,7 @@ impl Proof<'_> {
                 .get("requestKey")
                 .is_none_or(|key| missing && key != self.key)
             {
-                return Ok(Observation::Unknown);
+                return Err(crate::foreign_answer(status));
             }
             if missing {
                 valid(data.get("requestDigest").is_none_or(|v| v == &self.digest))?;
@@ -184,6 +186,9 @@ impl Proof<'_> {
                 data["requestKey"] == self.key
                     && data.get("requestDigest").is_none_or(|v| v == &self.digest),
             )?;
+            if matches!(status, 401 | 403 | 451) {
+                return Err(Error::Denied);
+            }
             if let Some(prior) = self.accepted {
                 valid(
                     prior.binding["acceptanceDigest"]

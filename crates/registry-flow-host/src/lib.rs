@@ -63,17 +63,22 @@ fn invalid_action(_rejected_command: registry_breg_client::BRegActionError) -> E
     Error::Invalid
 }
 
-// An issuer that gave no answer, or that is restarting or overloaded, has
-// refused nothing. Every other failure means that there is no authority.
+// Only an OAuth error code is a refusal of the issuer. An issuer that gave no
+// answer has refused nothing, and any other answer can come from something in
+// front of it. The other failures mean that there is no authority.
 fn no_token(error: TokenError) -> Error {
     match error {
-        TokenError::Unavailable
-        | TokenError::Transport { .. }
-        | TokenError::Protocol {
-            status: 408 | 429 | 500..=599,
-        } => Error::Unavailable,
+        TokenError::Unavailable | TokenError::Transport { .. } => Error::Unavailable,
+        TokenError::Protocol { status } => foreign_answer(status),
         _ => Error::Denied,
     }
+}
+
+// The answer is not in the form of the owner, so something in front of it can
+// have given it. The operator sees the status and nothing else of the answer.
+fn foreign_answer(status: u16) -> Error {
+    tracing::warn!(status, "foreign answer");
+    Error::Unavailable
 }
 
 #[test]
@@ -85,14 +90,11 @@ fn only_an_answer_of_the_token_issuer_is_a_refusal() {
         no_token(TokenError::Transport { kind: connect }),
         Error::Unavailable
     );
-    for status in [408, 429, 500, 502, 503, 504] {
+    for status in [200, 400, 401, 403, 404, 408, 429, 500, 502, 503, 504] {
         assert_eq!(
             no_token(TokenError::Protocol { status }),
             Error::Unavailable
         );
-    }
-    for status in [200, 400, 401, 403, 404] {
-        assert_eq!(no_token(TokenError::Protocol { status }), Error::Denied);
     }
     assert_eq!(no_token(TokenError::ScopeNarrowed), Error::Denied);
     let code = OAuthErrorCode::InvalidClient;

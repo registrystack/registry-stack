@@ -95,7 +95,7 @@ impl TokenProvider for Issuer {
     }
 }
 
-async fn call(port: u16, missing: Option<http::client::TokenError>) -> Observation {
+pub(crate) async fn call(port: u16, missing: Option<http::client::TokenError>) -> Observation {
     let function = Function {
         target: gateway(format!("http://127.0.0.1:{port}").parse().unwrap(), &pin()).unwrap(),
         process: "quote".into(),
@@ -143,11 +143,13 @@ async fn a_gateway_that_is_away_costs_no_attempt() {
     let port = gone.local_addr().unwrap().port();
     drop(gone);
     assert!(matches!(call(port, None).await, Observation::NotDispatched));
-    for status in [429, 502, 503, 504] {
+    for status in [401, 429, 502, 503, 504] {
         let away = Some(TokenError::Protocol { status });
         assert!(matches!(call(port, away).await, Observation::NotDispatched));
     }
-    let refused = Some(TokenError::Protocol { status: 401 });
+    let refused = Some(TokenError::Refused {
+        code: http::client::OAuthErrorCode::InvalidClient,
+    });
     assert!(matches!(call(port, refused).await, Observation::Denied));
 }
 

@@ -254,10 +254,7 @@ impl DocumentOwner {
 }
 
 async fn token(source: &Arc<dyn TokenProvider>) -> Result<BearerToken> {
-    source
-        .bearer_token()
-        .await
-        .map_err(|_no_authorizing_token| Error::Denied)
+    source.bearer_token().await.map_err(crate::no_token)
 }
 
 fn failure(error: Failure) -> Error {

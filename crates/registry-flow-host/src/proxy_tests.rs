@@ -3,7 +3,7 @@
 //! while the owner restarts. Such a page does not carry the mark of the owner,
 //! a problem with a code that its client knows. Whatever the status and the
 //! headers of the page say, it is no word of the owner.
-use crate::{adapter, delivery, documents, evidence, external, human, permit, register};
+use crate::{adapter, delivery, documents, evidence, external, function, human, permit, register};
 use chrono::{TimeDelta, Utc};
 use registry_breg_client::{BaseRegistryClient, BaseRegistryClientConfig};
 use registry_casework_client::{
@@ -23,11 +23,11 @@ use registry_flow_delivery::{
 };
 use registry_notifications_client::{NotificationsClientConfig, Recipient};
 use registry_platform_httputil::{
-    client::{BearerToken, StaticToken},
+    client::{build_client, BearerToken, OutboundOptions, StaticToken},
     PeerPolicy,
 };
 use serde_json::json;
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::{TcpListener, TcpStream},
@@ -35,16 +35,78 @@ use tokio::{
 use url::Url;
 use uuid::Uuid;
 
-struct Page {
+#[derive(Clone)]
+pub(crate) struct Page {
     media: &'static str,
-    body: &'static str,
-    /// A gateway often adds a trace, or sends the trace of the request back.
-    traced: bool,
+    body: String,
+    /// More header lines, each with its end.
+    headers: &'static str,
+}
+
+impl Page {
+    pub(crate) fn json(body: &serde_json::Value) -> Self {
+        Self {
+            media: "application/json",
+            body: body.to_string(),
+            headers: "",
+        }
+    }
+}
+
+/// A gateway often adds a trace, or sends the trace of the request back.
+const TRACE: &str = "traceparent: 00-11111111111111111111111111111111-2222222222222222-01\r\n";
+
+/// Every page with every status, and a name for the message of a test.
+pub(crate) fn pages() -> Vec<(String, u16, Page)> {
+    let html = "<html><body>The proxy speaks for itself.</body></html>";
+    let json = r#"{"message":"no Route matched with those values"}"#;
+    let large = json!({"message":"x".repeat(20 * 1024)}).to_string();
+    let page = |media, body: &str, headers| Page {
+        media,
+        body: body.to_owned(),
+        headers,
+    };
+    let kinds = [
+        ("HTML", page("text/html", html, "")),
+        ("JSON", page("application/json", json, "")),
+        ("HTML with a trace", page("text/html", html, TRACE)),
+        ("JSON with a trace", page("application/json", json, TRACE)),
+        (
+            "gzip",
+            page("application/json", json, "Content-Encoding: gzip\r\n"),
+        ),
+        ("too large", page("application/json", &large, "")),
+    ];
+    let mut pages = Vec::new();
+    for status in [
+        200, 302, 400, 401, 403, 404, 405, 409, 410, 429, 502, 503, 504,
+    ] {
+        for (name, page) in &kinds {
+            pages.push((format!("{status} {name}"), status, page.clone()));
+        }
+    }
+    pages
+}
+
+/// Receive a page as the host receives it.
+pub(crate) async fn received(status: u16, page: Page) -> reqwest::Response {
+    let wait = Duration::from_secs(4);
+    build_client(OutboundOptions {
+        request_timeout: wait,
+        connect_timeout: wait,
+        user_agent: None,
+        trusted_root_certificates: None,
+    })
+    .unwrap()
+    .get(proxy(status, page).await)
+    .send()
+    .await
+    .unwrap()
 }
 
 /// What the worker makes of an answer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Answer {
+pub(crate) enum Answer {
     /// Nothing is decided. A read or a PDF simply goes again. After a write the
     /// worker first asks the owner by its key, because it may have arrived.
     Open,
@@ -53,29 +115,11 @@ enum Answer {
 }
 use Answer::{Decided, Open};
 
-const HTML: (&str, &str) = (
-    "text/html",
-    "<html><body>The proxy speaks for itself.</body></html>",
-);
-const JSON: (&str, &str) = (
-    "application/json",
-    r#"{"message":"no Route matched with those values"}"#,
-);
-
 #[tokio::test]
 async fn a_page_of_a_proxy_is_never_taken_for_the_word_of_an_owner() {
-    for status in [200, 401, 403, 404, 409, 410, 429, 502, 503, 504] {
-        for (media, body) in [HTML, JSON] {
-            for traced in [false, true] {
-                let page = Page {
-                    media,
-                    body,
-                    traced,
-                };
-                for (owner, answer) in answers(&proxy(status, page).await).await {
-                    assert_eq!(answer, Open, "{owner}: {status} {media} traced {traced}");
-                }
-            }
+    for (name, status, page) in pages() {
+        for (owner, answer) in answers(&proxy(status, page).await).await {
+            assert_eq!(answer, Open, "{owner}: {name}");
         }
     }
 }
@@ -85,8 +129,8 @@ async fn a_page_of_a_proxy_is_never_taken_for_the_word_of_an_owner() {
 async fn a_problem_with_a_code_that_the_register_does_not_have_decides_nothing() {
     let page = Page {
         media: "application/problem+json",
-        body: r#"{"type":"https://id.registrystack.org/problems/registry-breg/gateway/refused","title":"Forbidden","status":403,"detail":"The gateway refused the request.","code":"gateway.refused","traceId":"11111111111111111111111111111111"}"#,
-        traced: true,
+        body: r#"{"type":"https://id.registrystack.org/problems/registry-breg/gateway/refused","title":"Forbidden","status":403,"detail":"The gateway refused the request.","code":"gateway.refused","traceId":"11111111111111111111111111111111"}"#.to_owned(),
+        headers: TRACE,
     };
     let client = register_client(&proxy(403, page).await);
     let error = || async { refused(client.registry_metadata(Some("worker")).await) };
@@ -96,6 +140,19 @@ async fn a_problem_with_a_code_that_the_register_does_not_have_decides_nothing()
     for mode in [Mode::Dispatch, Mode::Lookup] {
         assert_eq!(observed(permit::failure(&error().await, mode)), Open);
     }
+}
+
+/// Session gives each call of a function a number. That is its mark.
+#[tokio::test]
+async fn session_refuses_a_function_only_with_the_number_of_the_call() {
+    let page = Page {
+        media: "application/problem+json",
+        body: json!({"code":"session.denied"}).to_string(),
+        headers: "registry-call-id: 0123456789abcdef0123456789abcdef\r\n",
+    };
+    let origin = proxy(403, page).await;
+    let seen = function::call(origin.port().unwrap(), None).await;
+    assert!(matches!(seen, Observation::Denied));
 }
 
 fn register_client(origin: &Url) -> BaseRegistryClient {
@@ -115,6 +172,8 @@ async fn answers(origin: &Url) -> Vec<(&'static str, Answer)> {
     seen.extend(casework(origin, &token).await);
     seen.extend(registers(origin).await);
     seen.extend(booking(origin).await);
+    let calculation = function::call(origin.port().unwrap(), None).await;
+    seen.push(("Function", observed(calculation)));
     seen
 }
 
@@ -350,19 +409,19 @@ async fn answer(mut peer: TcpStream, status: u16, page: &Page) {
         .find_map(|line| line.strip_prefix("content-length:"))
         .map_or(0, |length| length.trim().parse().unwrap());
     peer.read_exact(&mut vec![0; length]).await.unwrap();
-    let trace = if page.traced {
-        "traceparent: 00-11111111111111111111111111111111-2222222222222222-01\r\n"
-    } else {
-        ""
-    };
-    let Page { media, body, .. } = page;
+    let Page {
+        media,
+        body,
+        headers,
+    } = page;
     let length = body.len();
     let reply = format!(
         "HTTP/1.1 {status} Page\r\nContent-Type: {media}\r\nContent-Length: {length}\r\n\
-         {trace}Cache-Control: no-store\r\nConnection: close\r\n\r\n{body}"
+         {headers}Cache-Control: no-store\r\nConnection: close\r\n\r\n{body}"
     );
-    peer.write_all(reply.as_bytes()).await.unwrap();
-    peer.shutdown().await.unwrap();
+    // A reader may hang up on a page that is too large.
+    let _hung_up = peer.write_all(reply.as_bytes()).await;
+    let _hung_up = peer.shutdown().await;
 }
 
 fn refused<T, E>(answer: Result<T, E>) -> E {
@@ -380,7 +439,7 @@ fn asked(error: Error) -> Answer {
     observed(crate::failed_attempt(error))
 }
 
-fn observed(observation: Observation) -> Answer {
+pub(crate) fn observed(observation: Observation) -> Answer {
     match observation {
         Observation::Unknown | Observation::Pending => Open,
         _ => Decided,

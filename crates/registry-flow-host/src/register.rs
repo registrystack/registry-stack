@@ -59,11 +59,14 @@ fn digest(value: &impl Serialize) -> Result<ContentDigest> {
 /// can come from something in front of it, which may add a trace too. It says
 /// nothing about a request that may have arrived.
 pub(crate) fn foreign(error: &BaseRegistryClientError) -> bool {
-    matches!(
-        error,
-        BaseRegistryClientError::Protocol { .. }
-            | BaseRegistryClientError::UnrecognizedProblem { .. }
-    )
+    match error {
+        BaseRegistryClientError::Protocol { status, .. }
+        | BaseRegistryClientError::UnrecognizedProblem { status, .. } => {
+            crate::foreign_answer(*status);
+            true
+        }
+        _ => false,
+    }
 }
 
 pub(crate) fn breg_error(error: BaseRegistryClientError) -> Error {

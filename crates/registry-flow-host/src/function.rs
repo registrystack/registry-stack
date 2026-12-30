@@ -170,14 +170,14 @@ impl Function {
             }
             Err(_gateway_exchange_failed) => return Err(Error::Unavailable),
         };
-        http::validate_response_headers(reply.headers(), self.peer)
-            .map_err(|_untrusted_gateway_headers| Error::Denied)?;
-        match reply.status().as_u16() {
-            200 => (),
-            401 | 403 | 404 | 412 => return Err(Error::Denied),
-            408 | 425 | 429 | 500..=599 => return Err(Error::Unavailable),
-            _ => return Err(Error::Invalid),
-        }
+        let status = reply.status().as_u16();
+        http::validate_response_headers(reply.headers(), self.peer).map_err(|e| {
+            if e == http::ResponseHeaderError::DevelopmentPeer {
+                Error::Denied
+            } else {
+                crate::foreign_answer(status)
+            }
+        })?;
         let header = |name: &str| -> Result<Option<&str>> {
             let mut entries = reply.headers().get_all(name).iter();
             let first = entries.next();
@@ -188,24 +188,38 @@ impl Function {
                 .map(|v| v.to_str().map_err(|_non_text_reply_header| Error::Invalid))
                 .transpose()
         };
-        if header("registry-function-outcome")?.is_some() {
-            return Err(Error::Unavailable);
-        }
-        if header("etag")? != Some(tag.as_str())
-            || header("idempotency-key")? != Some(req.operation_key.as_str())
-            || header("content-encoding")?.is_some_and(|s| !s.eq_ignore_ascii_case("identity"))
-            || !header("content-type")?.is_some_and(|s| s.eq_ignore_ascii_case("application/json"))
-        {
-            return Err(Error::Invalid);
-        }
-        let call_id = header("registry-call-id")?
+        // Session gives each call a number, and the request does not carry it.
+        // An answer without one is a page of something in front of Session.
+        let Some(call_id) = header("registry-call-id")
+            .ok()
+            .flatten()
             .filter(|s| {
                 s.len() == 32
                     && s.bytes()
                         .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
             })
-            .ok_or(Error::Invalid)?
-            .to_owned();
+            .map(str::to_owned)
+        else {
+            return Err(crate::foreign_answer(status));
+        };
+        match status {
+            200 => (),
+            401 | 403 | 404 | 412 => return Err(Error::Denied),
+            408 | 425 | 429 | 500..=599 => return Err(Error::Unavailable),
+            _ => return Err(Error::Invalid),
+        }
+        if header("registry-function-outcome")?.is_some() {
+            return Err(Error::Unavailable);
+        }
+        if header("idempotency-key")? != Some(req.operation_key.as_str()) {
+            return Err(crate::foreign_answer(status));
+        }
+        if header("etag")? != Some(tag.as_str())
+            || header("content-encoding")?.is_some_and(|s| !s.eq_ignore_ascii_case("identity"))
+            || !header("content-type")?.is_some_and(|s| s.eq_ignore_ascii_case("application/json"))
+        {
+            return Err(Error::Invalid);
+        }
         let data = http::read_bounded(reply, LIMIT as u64)
             .await
             .map_err(|e| match e {
@@ -247,3 +261,5 @@ impl Owner for Function {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+pub(crate) use tests::call;

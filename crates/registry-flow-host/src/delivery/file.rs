@@ -108,6 +108,7 @@ pub(crate) fn unreadable(error: CaseworkClientError) -> Error {
             ..
         } => Error::Denied,
         CaseworkClientError::InvalidRequest { .. } => Error::Invalid,
+        CaseworkClientError::Protocol { status, .. } => crate::foreign_answer(status),
         _ => Error::Unavailable,
     }
 }

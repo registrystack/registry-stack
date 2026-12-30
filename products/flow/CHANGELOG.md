@@ -27,6 +27,23 @@
   with a code of the service refuses for good. Before, such a page could stop a
   run with `invalid-evidence` or `authority-denied`. A `404` of a proxy in front
   of an adapter counted as an unknown key, and Flow sent the order again.
+- An HTTP read of a partner believes an answer only in the approved form. An HTML
+  page, a redirect, or a compressed or oversized body is read again. Before, it
+  stopped the run with `invalid-evidence`, which `reconcile` cannot lift.
+- A fixed read can compare a fact in the answer with `when`, like a direct read.
+  It also accepts `application/problem+json`. `flow check` warns with
+  `flow.external.unproven-refusal` about a mapped 4xx that nothing in the answer
+  proves. The mapping stays allowed. `--deny-warnings` refuses it.
+- BREAKING: A partner of a direct HTTP write that Flow can look up must repeat
+  the `requestKey` in a `401`, `403` or `451` too. Without the key, Flow asks
+  again later. A `407` never refuses, because only a proxy answers it.
+- A function is refused only by an answer of Session with its call number.
+- A limit (`429`) in a permit or certificate step means later. Before, it stopped
+  the run with `invalid-evidence`.
+- A token issuer refuses only with an OAuth error code. While it restarts, the
+  permit, certificate and partner steps wait too.
+- The log of the host shows `foreign answer` with the HTTP status when an
+  answer did not have the form of the owner.
 - BREAKING: A partner of a direct HTTP write that does not know a key must repeat the
   `requestKey` in its `404` answer. Any other `404` decides nothing, and Flow
   asks again.

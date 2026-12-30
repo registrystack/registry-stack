@@ -1564,6 +1564,10 @@
         },
         "status": {
           "$ref": "#/$defs/LocalId"
+        },
+        "when": {
+          "$ref": "#/$defs/HttpWhen",
+          "description": "A fact in the JSON body that shows that the partner itself answered."
         }
       },
       "required": [

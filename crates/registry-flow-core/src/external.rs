@@ -107,6 +107,13 @@ pub enum Parameter {
 #[serde(deny_unknown_fields)]
 pub struct ReadResponse {
     pub status: LocalId,
+    /// A fact in the JSON body that shows that the partner itself answered.
+    #[serde(
+        default,
+        deserialize_with = "present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub when: Option<HttpWhen>,
     #[serde(default)]
     pub fields: Index<MappedField>,
 }
@@ -398,7 +405,10 @@ impl ReadResponse {
         }
         let mut headers = BTreeSet::new();
         let mut text = false;
-        let mut json = false;
+        let mut json = self.when.is_some();
+        if self.when.as_ref().is_some_and(|w| !w.valid()) {
+            return Err(error());
+        }
         for (name, mapped) in &self.fields {
             let field = outputs.get(name).ok_or_else(error)?;
             if name == "status"
@@ -429,6 +439,47 @@ impl ReadResponse {
             return Err(error());
         }
         Ok(())
+    }
+}
+
+/// Told to the author of a mapping and to its approver.
+pub const UNPROVEN_REFUSAL: &str =
+    "A server in between, or a wrong address, can give the same answer. The step then takes the mapped status for true.";
+
+impl crate::Operation {
+    /// The refusals, for example a 404, that a read takes for a fact although
+    /// nothing in the answer has to come from the partner.
+    pub fn unproven_refusals(&self) -> Vec<&str> {
+        let refusal = |code: &str| code.starts_with('4');
+        let required = |name: &str| self.outputs.get(name).is_some_and(|f| !f.optional);
+        match self.http.as_ref() {
+            Some(Http::Fixed(read)) => read
+                .responses
+                .iter()
+                .filter(|(code, r)| {
+                    refusal(code)
+                        && r.when.is_none()
+                        && !r.fields.iter().any(|(name, f)| {
+                            (f.pointer.is_some() || f.body.is_some()) && required(name)
+                        })
+                })
+                .map(|(code, _)| code.as_str())
+                .collect(),
+            Some(Http::Direct(mapping)) if mapping.effect == Effect::Read => mapping
+                .responses
+                .iter()
+                .filter(|(code, r)| {
+                    refusal(code)
+                        && r.when.is_none()
+                        && !r
+                            .fields
+                            .values()
+                            .any(|f| (f.pointer.is_some() || f.body.is_some()) && !f.optional)
+                })
+                .map(|(code, _)| code.as_str())
+                .collect(),
+            _ => Vec::new(),
+        }
     }
 }
 

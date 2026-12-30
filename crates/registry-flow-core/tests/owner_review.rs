@@ -563,4 +563,31 @@ fn an_external_read_may_disclose_inputs_even_without_a_reply() {
         ],
     );
     assert!(!report.contains("legacy export"));
+    assert!(!report.contains("without any proof"));
+}
+
+#[test]
+fn a_bare_404_is_allowed_and_told_to_the_author_and_the_approver() {
+    let mut files = registry_flow_core::load("../../products/flow/examples/district-hours")
+        .unwrap()
+        .sources()
+        .clone();
+    let name = "contracts/providers/partner.hours.json";
+    let mut export: serde_json::Value = serde_json::from_slice(&files[name]).unwrap();
+    let missing = &mut export["operations"]["hours"][0]["http"]["responses"]["404"];
+    missing.as_object_mut().unwrap().remove("when");
+    files.insert(name.into(), serde_json::to_vec(&export).unwrap());
+    let project = registry_flow_core::load_sources(files).unwrap();
+    let warnings = project.plan.warnings();
+    assert_eq!(warnings.len(), 1);
+    assert_eq!(warnings[0].code, "flow.external.unproven-refusal");
+    assert_eq!(warnings[0].object_id, "lookup");
+    for words in ["404", "wrong address"] {
+        assert!(warnings[0].message.contains(words));
+    }
+    contains(
+        &proposal(&project, None).unwrap().text(),
+        &["The answer 404 counts without any proof", "wrong address"],
+    );
+    assert!(example("district-hours").plan.warnings().is_empty());
 }

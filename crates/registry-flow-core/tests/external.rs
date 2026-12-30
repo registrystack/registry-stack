@@ -74,6 +74,10 @@ fn no_unreviewed_request_or_business_outcome() {
         ("/responses/200/fields", json!({})),
         (
             "/responses/404",
+            json!({"status":"absent","when":{"pointer":"code","equals":"unknown"}}),
+        ),
+        (
+            "/responses/404",
             json!({"status":"absent","fields":{"open":{"type":"boolean","pointer":"/available"}}}),
         ),
     ] {

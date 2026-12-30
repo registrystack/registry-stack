@@ -33,7 +33,7 @@ fn projection() -> Value {
 
 #[test]
 fn only_a_refusal_denies_authority() {
-    use registry_platform_httputil::client::{TokenError, TransportKind};
+    use registry_platform_httputil::client::{OAuthErrorCode, TokenError, TransportKind};
     let code = |error: BaseRegistryClientError| breg_error(error).to_string();
     let absent = Error::Unavailable.to_string();
     let timeout = TransportKind::Timeout;
@@ -41,6 +41,10 @@ fn only_a_refusal_denies_authority() {
         BaseRegistryClientError::Transport { kind: timeout },
         TokenError::Transport { kind: timeout }.into(),
         TokenError::Unavailable.into(),
+        // Without a code of the issuer, a proxy can have answered.
+        TokenError::Protocol { status: 400 }.into(),
+        TokenError::Protocol { status: 401 }.into(),
+        TokenError::Protocol { status: 403 }.into(),
         TokenError::Protocol { status: 429 }.into(),
         TokenError::Protocol { status: 502 }.into(),
         TokenError::Protocol { status: 503 }.into(),
@@ -53,9 +57,10 @@ fn only_a_refusal_denies_authority() {
     let denied = Error::Denied.to_string();
     for error in [
         TokenError::ScopeNarrowed.into(),
-        TokenError::Protocol { status: 400 }.into(),
-        TokenError::Protocol { status: 401 }.into(),
-        TokenError::Protocol { status: 403 }.into(),
+        TokenError::Refused {
+            code: OAuthErrorCode::InvalidClient,
+        }
+        .into(),
         BaseRegistryClientError::GatewayAnswer { status: 401 },
         BaseRegistryClientError::GatewayAnswer { status: 403 },
     ] {
