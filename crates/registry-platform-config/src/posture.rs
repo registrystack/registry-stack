@@ -99,6 +99,7 @@
 //! ```
 
 use std::cell::RefCell;
+use std::collections::HashSet;
 use std::fmt;
 use std::marker::PhantomData;
 use std::path::Path;
@@ -561,29 +562,14 @@ pub struct CollectedSettings {
 /// outer collector, also on a panic.
 pub fn collect_posture_settings<R>(decode: impl FnOnce() -> R) -> (R, CollectedSettings) {
     let guard = CollectorGuard {
-        previous: COLLECTOR
-            .with(|collector| collector.borrow_mut().replace(CollectedSettings::default())),
+        previous: COLLECTOR.with(|collector| collector.borrow_mut().replace(Collector::default())),
     };
     let result = decode();
-    let mut found = COLLECTOR
+    let collector = COLLECTOR
         .with(|collector| collector.borrow_mut().take())
         .unwrap_or_default();
     drop(guard);
-    // The reader decodes a refused document more than once.
-    let mut seen = Vec::new();
-    let mut first = |code: &'static str, position: &Option<Position>| {
-        let site = (code, *position);
-        let repeated = position.is_some() && seen.contains(&site);
-        seen.push(site);
-        !repeated
-    };
-    found
-        .development
-        .retain(|found| first(found.setting.code, &found.position));
-    found
-        .explicit
-        .retain(|found| first(found.setting.code, &found.position));
-    (result, found)
+    (result, collector.settings)
 }
 
 /// [`collect_posture_settings`] for a caller that reads only the
@@ -594,12 +580,27 @@ pub fn collect_development_settings<R>(decode: impl FnOnce() -> R) -> (R, Vec<Fo
 }
 
 thread_local! {
-    static COLLECTOR: RefCell<Option<CollectedSettings>> = const { RefCell::new(None) };
+    static COLLECTOR: RefCell<Option<Collector>> = const { RefCell::new(None) };
+}
+
+/// The settings found so far, each once.
+#[derive(Default)]
+struct Collector {
+    settings: CollectedSettings,
+    seen: HashSet<(&'static str, Position)>,
+}
+
+impl Collector {
+    /// Whether this is the first setting of `code` at `position`. The reader
+    /// decodes a refused document more than once.
+    fn is_first(&mut self, code: &'static str, position: Option<Position>) -> bool {
+        position.is_none_or(|position| self.seen.insert((code, position)))
+    }
 }
 
 /// Restores the collector that was installed before this one, also on a panic.
 struct CollectorGuard {
-    previous: Option<CollectedSettings>,
+    previous: Option<Collector>,
 }
 
 impl Drop for CollectorGuard {
@@ -612,8 +613,10 @@ impl Drop for CollectorGuard {
 /// recorded, and a development value stays unreadable without a witness.
 fn record(found: FoundSetting) {
     COLLECTOR.with(|collector| {
-        if let Some(found_so_far) = collector.borrow_mut().as_mut() {
-            found_so_far.development.push(found);
+        if let Some(collector) = collector.borrow_mut().as_mut() {
+            if collector.is_first(found.setting.code, found.position) {
+                collector.settings.development.push(found);
+            }
         }
     });
 }
@@ -622,8 +625,10 @@ fn record(found: FoundSetting) {
 /// recorded.
 fn record_explicit(found: FoundExplicitSetting) {
     COLLECTOR.with(|collector| {
-        if let Some(found_so_far) = collector.borrow_mut().as_mut() {
-            found_so_far.explicit.push(found);
+        if let Some(collector) = collector.borrow_mut().as_mut() {
+            if collector.is_first(found.setting.code, found.position) {
+                collector.settings.explicit.push(found);
+            }
         }
     });
 }
