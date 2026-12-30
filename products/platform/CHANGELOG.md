@@ -146,7 +146,7 @@
 - `registry-language-server` answers a question about one function, role or
   profile whatever the size of its service. Before, a service with more than
   512 links was refused. An answer that is too wide is cut, with the status
-  `partial` and a reason. A selection can hold at most 8,192 files, and each
+  `partial` and a reason. A selection can hold at most 8,192 files and 16 MiB, and each
   project at most 1,024 documents. A deeply nested Flow process no longer
   stops the language server.
 - `rstack dev` runs a service that also names Flow projects. It starts the
