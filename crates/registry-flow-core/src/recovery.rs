@@ -223,7 +223,7 @@ pub(crate) fn settlement_issue(op: &Operation, name: &str) -> Option<Issue> {
             format!("\"{name}\" sends the words of a returned decision, and it does not say how."),
             "Send them by SMS with delivery reports and write recovery as one attempt.",
         ),
-        Activity::SendMessage => {
+        Activity::StoreDocument | Activity::GrantDocumentAccess | Activity::SendMessage => {
             (recovery.settlement != Some(Settlement::ByKey) || recovery.method != Method::Lookup)
                 .then_some(())?;
             issue(
@@ -232,16 +232,6 @@ pub(crate) fn settlement_issue(op: &Operation, name: &str) -> Option<Issue> {
                 "Leave out recovery. The product fills in one hour of careful retries.",
             )
         }
-        Activity::StoreDocument => issue(
-            "/activity",
-            format!("\"{name}\" stores a document. A flow of format v1alpha2 cannot do that yet."),
-            "Remove the step.",
-        ),
-        Activity::GrantDocumentAccess => issue(
-            "/activity",
-            format!("\"{name}\" gives access to a document. A flow of format v1alpha2 cannot do that yet."),
-            "Remove the step.",
-        ),
         Activity::NotifyASystem => issue(
             "/activity",
             format!(

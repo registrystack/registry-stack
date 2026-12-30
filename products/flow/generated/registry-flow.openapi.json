@@ -220,6 +220,27 @@
         "pattern": "^[^\\u0000-\\u001F\\u007F-\\u009F]+$",
         "type": "string"
       },
+      "GivenAccess": {
+        "additionalProperties": false,
+        "description": "The ids of Document Store. They name no person.",
+        "properties": {
+          "document": {
+            "type": "string"
+          },
+          "expiry": {
+            "type": "string"
+          },
+          "grant": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "document",
+          "grant",
+          "expiry"
+        ],
+        "type": "object"
+      },
       "HistorySlot": {
         "additionalProperties": false,
         "properties": {
@@ -568,6 +589,17 @@
       "OccurrenceStatus": {
         "additionalProperties": false,
         "properties": {
+          "access": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/GivenAccess"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The access to a document that this step gave. A cancel or the end of\nthe run does not take it back."
+          },
           "cutoff": {
             "description": "End of the current recovery window, or of the run for a request that has\nnot left. Only the owner can prove expiry.",
             "format": "date-time",

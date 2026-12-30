@@ -427,8 +427,12 @@ impl Flow {
             let step = plan.and_then(|p| {
                 let process = p.processes.get(effect.procedure.as_ref()?)?;
                 let step = process.steps.get(effect.local.as_ref()?)?;
-                (effect.operation.as_ref()? == &step.reference).then(|| step.id.clone())
+                (effect.operation.as_ref()? == &step.reference).then_some((p, step))
             });
+            let gives_access = step
+                .and_then(|(plan, step)| plan.operation(step))
+                .is_some_and(|op| op.activity == registry_flow_core::Activity::GrantDocumentAccess);
+            let step = step.map(|(_, step)| step.id.clone());
             let correlation =
                 self.pseudonym("occurrence-status-v1", &format!("{run}/{}", effect.key))?;
             let connection = step
@@ -440,11 +444,13 @@ impl Flow {
                 let first = summary.unanswered.entry(connection.into()).or_insert(since);
                 *first = since.min(*first);
             }
+            let next_action = effect.next_action(row, caller);
             let entry = OccurrenceStatus {
                 step,
                 state: effect.state,
                 disposition: effect.disposition,
-                next_action: effect.next_action(row, caller),
+                next_action,
+                access: effect.access.filter(|_| gives_access),
                 cutoff: effect.disposition.is_none().then_some(effect.cutoff),
             };
             *summary.by_state.entry(entry.state).or_default() += 1;
@@ -879,6 +885,7 @@ struct EffectView {
     rechecking: bool,
     handed: bool,
     unanswered: Option<i64>,
+    access: Option<GivenAccess>,
     cutoff: chrono::DateTime<chrono::Utc>,
 }
 
@@ -923,6 +930,7 @@ fn select(inspect: bool) -> String {
     // A single statement reads the run and its effects at one revision. Keep
     // lists, command receipts and ordinary caller responses compact. Never
     // project input, item path, evidence, operation key or owner acceptance.
+    // The ids of a given access are shown, because it outlives the run.
     let effects = if inspect {
         ",(SELECT coalesce(jsonb_agg(jsonb_build_object(
             'key',e.step,'state',e.phase,'disposition',e.disposition,
@@ -935,6 +943,11 @@ fn select(inspect: bool) -> String {
             'rechecking',coalesce(e.reason='recheck' OR e.reason LIKE 'recheck:%',false),
             'unanswered',CASE WHEN e.reason LIKE 'repeating:owner-unavailable:%'
                 THEN split_part(e.reason,':',3)::bigint END,
+            'access',CASE WHEN e.disposition='committed' AND e.output ->> 'status'='active'
+                AND e.output ? 'grant' AND e.output ? 'expiry'
+                AND e.request #>> '{call,values,document}' IS NOT NULL THEN jsonb_build_object(
+                'document',e.request #>> '{call,values,document}',
+                'grant',e.output ->> 'grant','expiry',e.output ->> 'expiry') END,
             'cutoff',e.recovery_until)), '[]'::jsonb)
             FROM flow_effects e WHERE e.run_id=r.run_id AND e.occurrence_id IS NOT NULL) AS effects"
     } else {
