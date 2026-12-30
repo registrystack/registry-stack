@@ -203,11 +203,10 @@ async fn a_history_stays_bounded_over_many_checks() {
     }
     assert_eq!((early.executions, early.receipts), (2, 2 * TURNS));
     assert_eq!((late.executions, late.receipts), (2, 2 * TURNS));
-    // Dates and numbers in an event differ in length, their number does not.
-    assert!(
-        late.events <= early.events && late.events <= 300,
-        "{late:?}"
-    );
+    // A measurement can meet the last turn before or after its commit, so
+    // both numbers vary a little. A growing history would be four times larger.
+    assert!(late.events <= early.events + 10, "{early:?} {late:?}");
+    assert!(late.events <= 300, "{late:?}");
     assert!(
         late.bytes <= early.bytes + early.bytes / 20,
         "{early:?} {late:?}"
@@ -444,9 +443,15 @@ async fn a_hint_during_a_running_check_makes_the_next_check_due() {
     tokio::time::timeout(LIMIT, wait.owner.in_flight.notified())
         .await
         .unwrap();
+    // The desk has read its record for this check, and the check has not
+    // committed yet. Its own appointment is an hour away.
+    let leased =
+        "SELECT count(*) FROM flow_effects WHERE run_id=$1 AND leased_until>clock_timestamp()";
+    assert_eq!(wait.number(leased, run).await, 1);
     wait.owner.answered.store(true, Ordering::SeqCst);
     wait.flow.wake(&wait.caller, run, "second").await.unwrap();
     wait.engine.sweep().await.unwrap();
+    assert_eq!(wait.number(leased, run).await, 1);
     wait.owner.release.notify_one();
     let status = reach(
         &wait.flow,

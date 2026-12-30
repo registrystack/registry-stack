@@ -705,43 +705,47 @@ impl Engine {
                 &[],
             )
             .await?;
+        let mut known = self
+            .unsettled
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         let mut found = HashSet::new();
         for effect in effects {
             let run: Uuid = effect.get("run_id");
             let Some(plan) = self.flow.plans.get(&effect.get::<_, Uuid>("activation_id")) else {
                 continue;
             };
-            let request = checked_request(&effect, run)?;
-            if !request.selected(plan.as_ref()).is_some_and(|operation| {
-                operation.recovery.settlement == Some(registry_flow_core::Settlement::Manual)
-            }) {
+            let request = checked_request(&effect, run);
+            let manual = |request: &crate::Invocation| {
+                request.selected(plan.as_ref()).is_some_and(|operation| {
+                    operation.recovery.settlement == Some(registry_flow_core::Settlement::Manual)
+                })
+            };
+            if request.as_ref().is_ok_and(|request| !manual(request)) {
                 continue;
             }
-            let step = format!("{run}/{}", request.step);
+            let step = format!("{run}/{}", effect.get::<_, &str>("step"));
             let occurrence = self.flow.pseudonym("occurrence-status-v1", &step)?;
-            if !self
-                .unsettled
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .contains(&occurrence)
-            {
-                tracing::warn!(
+            match request {
+                _ if known.contains(&occurrence) => {}
+                Ok(request) => tracing::warn!(
                     %run,
                     occurrence,
                     operation = request.operation,
                     destination = request.destination,
                     sent_at = %effect.get::<_, chrono::DateTime<chrono::Utc>>("first_handed_at"),
                     "A request may have arrived, but its reply was lost. Check at the destination. Flow does not send it again."
-                );
+                ),
+                Err(_damaged_request) => tracing::warn!(
+                    %run,
+                    occurrence,
+                    "A request may have arrived, but its record cannot be read. Check the run."
+                ),
             }
             found.insert(occurrence);
         }
-        let number = found.len();
-        *self
-            .unsettled
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = found;
-        Ok(number)
+        *known = found;
+        Ok(known.len())
     }
 
     /// The runs of the second interpreter that stand still although the
