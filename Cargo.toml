@@ -353,7 +353,7 @@ reqwest = { version = "0.12", default-features = false, features = ["json", "rus
 rmcp = { version = "3.9.0", default-features = false }
 # Keep Rhai strings off smartstring's reported unsound conversion path.
 # Keep the unstable Rhai API fixed to the reviewed release.
-rhai = { version = "=1.27.0", features = ["sync", "serde", "compact_str", "internals"] }
+rhai = { version = "=1.28.0", features = ["sync", "serde", "compact_str", "internals"] }
 # One TLS backend, AWS-LC, for the whole workspace. `prefer-post-quantum`
 # offers the hybrid X25519MLKEM768 group first, so even a config built without
 # `registry_platform_crypto::tls` offers it first.
@@ -372,7 +372,7 @@ rustls-pki-types = { version = "1" }
 rustls-webpki = { version = "0.103.16", default-features = false, features = ["std", "aws-lc-rs"] }
 ryu-js = { version = "=1.0.4" }
 # The 0.4 reader accepts a tab after a colon before a plain scalar (CFG-YAML-8).
-saphyr-parser = { version = "=0.3.4" }
+saphyr-parser = { version = "=0.5.0" }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1" }
 schemars = { version = "=1.2.3" }
