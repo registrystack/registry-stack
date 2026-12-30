@@ -3,6 +3,7 @@
 #![deny(unsafe_code)]
 pub mod adapter;
 pub mod casework;
+pub mod check;
 pub mod cli;
 pub mod config;
 pub mod runtime;

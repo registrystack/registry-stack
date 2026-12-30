@@ -13,7 +13,7 @@ There is no generic URL, SQL, connector-authoring or arbitrary product-action to
 
 | Provider | Executable scope |
 |---|---|
-| BReg | The seven existing citizen tools, with the same caller-derived targets, Proposal drafts, revisions, retry identity and browser review boundary |
+| BReg | The seven citizen tools of [`registry-breg-mcp`](../registry-breg-mcp/README.md), with the same caller-derived targets, Proposal drafts, revisions, retry identity and browser review boundary |
 | Adapter (experimental) | Configured GET and read-only POST operations from a pinned effective contract, using a machine connection and an unchecked operator data classification |
 | Casework | Two assigned-work reads through the dedicated delegated-reader API; the backend must explicitly admit the configured gateway and staff subject |
 
@@ -59,39 +59,59 @@ Secret references remain explicit `secret:file/` or `secret:env/` references und
 An offline pass does not prove that credentials resolve, the issuer accepts an exchange, the audit directory is writable, or the adapter journal is ready.
 Startup and the actual call establish those conditions.
 
-## Operator choice and optional BReg configuration conversion
+## Citizen gateway over the Base Registry Engine
 
-Keep `breg-mcp` for existing BReg citizen deployments. It is the released path;
-`registry-mcp` requires building from source and is useful when its explicit
-provider bindings are needed. See [Configure the MCP gateway](https://docs.registrystack.org/configure/breg-mcp/).
+A binding with `type: breg` lets a chat host act for the signed-in citizen. The
+gateway's instructions name each such binding's service and say that the citizen
+is always the signed-in user and that an application is submitted only on the
+review page `prepare_review` returns. The tools prepare drafts and never submit
+them. `service.reviewBaseUrl` names the origin of Registry Confirmation, where
+the citizen reviews and submits in a browser.
 
-Existing `breg-mcp` configuration and CLI remain supported by their compatibility wrapper.
-It uses the shared edge and the same BReg provider.
-Its audit identity, subject hashing, seven tools and product behavior remain unchanged.
+Retain the institution's issuer and exact task-authority provisioning/status
+requirements. Token exchange does not supply missing task grants. Use a
+downstream audience distinct from the gateway resource and an exchange client
+distinct from every admitted inbound client.
 
-To opt into the source-built service, change `apiVersion` to
-`id.registrystack.org/formats/platform/mcp-runtime/v1alpha1` and `kind` to
-`PlatformMcpRuntimeConfig`. Retain `resourceServer`, listener, secrets, audit and
-limits, then give the deployment a `name`.
-Move the existing `registry`, `exchange` and `service` blocks under a binding's `provider` with `type: breg`.
-Name the binding and list the intended tools explicitly.
-Rename the generic rate bucket from `perCitizen` to `perPrincipal`; the BReg compatibility file still uses `perCitizen`.
-Use a downstream audience distinct from the gateway resource and an exchange client distinct from every admitted inbound client.
+`registry-mcp` replaces the `breg-mcp` program. A file written for it is
+refused with the members to change: write `apiVersion`
+`id.registrystack.org/formats/platform/mcp-runtime/v1alpha1` and `kind`
+`PlatformMcpRuntimeConfig`, give the deployment a `name`, move `registry`,
+`exchange` and `service` under `provider` of one entry of `bindings` with the
+binding's `name`, `type: breg` and its list of `tools`, and rename
+`rateLimits.perCitizen` to `rateLimits.perPrincipal`. `logLevel` in the file
+selects the log level; `BREG_MCP_LOG` is not read. A refused startup is written
+to standard error as text.
 
-The generic service uses audit schema `registry-mcp.tool-call/v1`, event
-`mcp.tool_call` and pseudonym namespaces `mcp.principal` and `mcp.client`.
-Allow optional `record.traceId` on both `request` and `response` in
-[both gateways' journals](https://docs.registrystack.org/configure/breg-mcp/#trace-ids-in-the-audit-journal).
-Audit searches spanning the conversion must account for both namespaces. Keep
-the same audit hash key and BReg service/provider identities to preserve retry
-correlation. `BREG_MCP_LOG` applies only to the compatibility binary; use
-`logLevel` here. Generic gateway instructions replace the citizen wrapper's
-instructions; the BReg tools still enforce browser submission.
+## Refusals and audit
 
-Keep the review service as the origin serving the citizen's browser review and submission.
-The MCP tools prepare drafts and never submit them.
-Retain the institution's issuer and exact task-authority provisioning/status requirements.
-Token exchange does not supply missing task grants.
+A request refused outside MCP gets an RFC 9457 problem document
+(`application/problem+json`, type `about:blank`) with fixed text and a stable
+`code`: `unauthorized`, `invalid-token`, or `platform.task-grant.development-assertion`
+(when production refuses a development-marked token) with `401`, `insufficient-scope` or
+`forbidden` with `403`, `not-found` with `404`, `rate-limited` with `429`, and
+`temporarily-unavailable` with `503`. A `401` and an `insufficient-scope`
+refusal keep their RFC 6750 `WWW-Authenticate` challenge. In development
+posture, pre-tool refusal bodies also include a `failedCheck` member naming the
+check that refused the request; production omits it. Requests whose `Host` is
+not the resource's authority, and any request carrying an `Origin` header, are
+refused with `403` before the token is verified or a rate limit is charged.
+
+Each tool call is audited twice, before any token exchange or product call and
+before its result is released. The `request` and `response` entries share one
+`correlation` and carry the tool, keyed pseudonyms of the caller
+(`principalPseudonym`) and the chat-host client (`clientPseudonym`), and the
+outcome: `ok`, `refused` for a failure that had no effect, or `unfinished` when
+a create or patch was sent and its effect is unknown. A failed call also
+records its tool error code as `reason`. A call whose request entry cannot be
+accepted performs no protected I/O, and a result whose response entry cannot be
+accepted is withheld. Argument values, prompts and tokens are never logged or
+audited.
+
+The audit schema is `registry-mcp.tool-call/v1`, the event `mcp.tool_call`, and
+the pseudonyms are derived under the classes `mcp.principal` and `mcp.client`.
+Allow optional `record.traceId` on both entries, and pair them by `correlation`
+even when a tool error carries a provider's own `traceId`.
 
 ## Experimental Adapter binding
 

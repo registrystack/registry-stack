@@ -1,26 +1,25 @@
-# Base Registry Engine MCP gateway
+# Base Registry Engine binding of the MCP gateway
 
-`breg-mcp` and its paired `breg-review` page are experimental supporting
+`registry-breg-mcp` is the library behind a `type: breg` binding of the
+[`registry-mcp`](../registry-mcp/README.md) gateway: the tools that let a chat
+host act for one verified citizen against one Base Registry Engine deployment.
+The citizen reads their own record, drafts and edits an application to change
+it, and gets a link to Registry Confirmation, where the citizen reviews and
+submits the application. The chat host never submits anything.
+
+The gateway and its paired confirmation page are experimental supporting
 services, outside Registry Stack's 1.0 compatibility and deployment promise.
 Maintained citizen task-authority provisioning is deferred until after 1.0.
 
-`registry-breg-mcp` builds the `breg-mcp` binary: a Model Context Protocol
-server that lets a chat host act for one verified citizen against one Base
-Registry Engine deployment. The citizen reads their own record, drafts and
-edits an application to change it, and gets a link to the registry's own review
-page, where the application is reviewed and submitted. The chat host never
-submits anything.
-
-It is a supporting service beside the Base Registry Engine, not a runtime
-product of its own, in the same way `registry-evidence-oid4vci` sits beside
-Evidence. It adds no registry semantics: every decision about what the citizen
+It adds no registry semantics: every decision about what the citizen
 may see or change is the registry's, made under the registry's agent access
-profile. No product crate depends on it, and it depends on the engine only
+profile. Only `registry-mcp` depends on it, and it depends on the engine only
 through `registry-breg-client`. The gateway has no runtime dependency on the engine.
 
 ## Two halves that share nothing
 
-The inbound half is an OAuth 2.0 protected resource. It verifies the chat
+The inbound half belongs to `registry-mcp`. It is an OAuth 2.0 protected
+resource: it verifies the chat
 host's access token with `registry-platform-oidc` (`IssuerSet`, defaulting to
 `at+jwt` with explicit `JWT` opt-in per issuer, exact audience, allowed
 clients, required scopes, bounded lifetime) and publishes RFC 9728 metadata at
@@ -48,7 +47,8 @@ token even so, because the configuration keeps the gateway's own client out of
 `resourceServer.issuers.<id>.allowedClients`.
 
 The halves share no code path and no configuration section:
-`resourceServer` configures the first, `registry` and `exchange` the second.
+`resourceServer` configures the first, `registry` and `exchange` of the binding's
+`provider` the second.
 
 ## Tools
 
@@ -131,8 +131,8 @@ An experimental deployment must supply an external task authority integrated
 with its issuer and token exchange. That authority must track the Proposals it
 authorizes for each citizen, issue current grants for each exact
 `proposal:<uuid>` and permitted operation once the locator is known, and answer
-the registry's configured task-grant status checks. Neither `breg-mcp` nor
-`breg-review` provides this authority or provisions those grants. Token exchange
+the registry's configured task-grant status checks. Neither the gateway nor
+Registry Confirmation provides this authority or provisions those grants. Token exchange
 alone does not create per-Proposal authority, and a Start grant does not grant
 later Get, List or Edit access.
 
@@ -142,159 +142,19 @@ use a conforming synthetic issuer and fixture-owned grant inventory. They prove
 the protocol under those supplied grants, not a maintained task-authority
 deployment. Real issuer pairing remains a separate deployment integration.
 
-## Run it
+## Settings
 
-```bash
-breg-mcp --runtime-config /etc/breg-mcp/runtime.yaml check
-breg-mcp --runtime-config /etc/breg-mcp/runtime.yaml serve
-```
+This crate owns three blocks of a binding: `registry`, the deployment and the
+agent access profile; `exchange`, the gateway's own client identity at the
+authorization server; and `service`, what a citizen is told and the registry
+entities the tools work over. `registry.scopes` holds 1 to 128 distinct items,
+and `registry.attemptTimeoutMilliseconds` is 100 to 120000 (default 10000).
+Publishing a plain-http `service.reviewBaseUrl` requires development posture.
 
-`check` reads the document offline, as `serve` reads it, and reports its
-findings in the shared diagnostic shape: human lines by default, or one
-`BRegMcpCtlReport` JSON document with `--format json`. It resolves no secret,
-opens no socket, and writes no audit file. It exits 0 when the file is
-accepted, 1 when something is refused (or a warning is reported under
-`--deny-warnings`), 2 on a usage error, and 3 when the file cannot be read. A
-`${NAME}` expression is checked by syntax and position only, unless
-`--environment` substitutes it from the environment first.
-
-`serve` refuses a file `check` would refuse, with the same lines on standard
-error, then resolves every secret before it listens, and answers until
-`SIGINT` or `SIGTERM`. Logs are JSON lines on standard output from the gateway
-alone. `BREG_MCP_LOG` selects the level when set, otherwise the runtime file's
-top-level `logLevel` applies, with `info` as its default. Both sources accept
-only `error`, `warn`, or `info`; any other value, including a filter directive,
-is refused. `check` validates `logLevel`, reads no environment override, and
-emits no operational log.
-
-The runtime file below is
-[`products/breg/examples/mcp-runtime/runtime.yaml`](../../products/breg/examples/mcp-runtime/runtime.yaml);
-its JSON Schema is
-[`products/breg/generated/mcp-runtime/mcp-runtime.schema.json`](../../products/breg/generated/mcp-runtime/mcp-runtime.schema.json).
-
-```yaml
-apiVersion: id.registrystack.org/formats/breg/mcp-runtime/v1alpha1
-kind: BRegMcpRuntimeConfig
-listener:
-  bind: 127.0.0.1:8110
-  tlsTermination: operator-controlled-upstream
-secretProviders:
-  file:
-    root: /run/secrets/breg-mcp
-resourceServer:
-  resource: https://gateway.example.test/mcp
-  requiredScopes: [address-correction:self]
-  issuers:
-    main:
-      issuer: https://login.example.test
-      audience: https://gateway.example.test/mcp
-      jwksSource:
-        type: uri
-        uri: https://login.example.test/jwks.json
-      algorithms: [EdDSA, ES256]
-      allowedClients: [chat-host]
-      maximumTokenLifetimeSeconds: 3600
-registry:
-  baseUrl: https://registry.example.test/
-  accessProfile: citizen-agent
-  audience: urn:breg:citizen-address-correction
-  scopes: [address-correction:self]
-exchange:
-  tokenEndpoint: https://login.example.test/token
-  clientId: citizen-gateway
-  privateKeyRef: secret:file/gateway-key
-  assertionAudience: https://login.example.test
-service:
-  name: Address correction
-  description: Correct the postal address the registry holds for you.
-  disclosure: The assistant you use will see your current address and the correction you request.
-  details:
-    recordType: person-address
-  application:
-    action: correct-address
-    targetInput: address
-  reviewBaseUrl: https://review.example.test
-audit:
-  hashKeyRef: secret:file/audit-key
-  destination: file
-  path: /var/lib/breg-mcp/audit/audit.jsonl
-  retentionDays: 90
-rateLimits:
-  perCitizen:
-    requestsPerMinute: 30
-    burst: 10
-  perClient:
-    requestsPerMinute: 600
-    burst: 100
-limits:
-  maximumRequestBytes: 65536
-```
-
-Secrets are references (`secret:file/<name>` or `secret:env/<name>`), never
-inline values; `serve` refuses a secret file others can read. The gateway's
-private key is a private JWK. Each list of `algorithms`, `requiredScopes`, and
-`registry.scopes` holds 1 to 128 distinct items, `allowedClients` holds at least
-one distinct item, and every
-number has the bound its schema states: `maximumTokenLifetimeSeconds` 1 to
-86400 (default 3600), `attemptTimeoutMilliseconds` 100 to 120000 (default
-10000), `requestsPerMinute` and `burst` 1 to 1000000, and `limits.maximumRequestBytes` 1 to 1048576
-(default 65536). The gateway defaults to production. For laptop runs, use
-`rstack dev`, set `REGISTRY_STACK_POSTURE=development`, or pass `--posture development`.
-Plain HTTP transport to a loopback endpoint works in either posture. Publishing an HTTP
-`resourceServer.resource`, `resourceServer.issuers.<id>.issuer` or `service.reviewBaseUrl`, setting
-`resourceServer.issuers.<id>.allowInsecureHttp: true`, a `test-issuer` key source, and
-`audit.hashKeyCustody: development-generated` each require development.
-`tlsTermination: loopback-plaintext` binds on loopback behind a TLS proxy on the same host.
-Production sends HSTS on every listener, including that one. Only development on a loopback
-listener omits it.
-`jwksSource` defaults to OIDC discovery. Use `type: static` with a `documentRef` secret
-for issuer keys that the gateway cannot fetch over its permitted network paths.
-
-The endpoint is served at `/mcp` over streamable HTTP, stateless, with JSON
-responses. Requests whose `Host` is not the resource's authority, and any
-request carrying an `Origin` header, are refused with `403` before the token
-is verified or a rate limit is charged. A `Host` that omits the port names the
-scheme's default one, so for `https://gateway.example.test/mcp` both
-`gateway.example.test` and `gateway.example.test:443` are accepted, and the
-same host on another port is not. `/health` answers
-`{"status":"alive"}` while the process is up; `/ready` reports whether the
-audit log is writable.
-
-A request refused outside MCP gets an RFC 9457 problem document
-(`application/problem+json`, type `about:blank`) with fixed text and a stable
-`code`: `unauthorized`, `invalid-token`, or `platform.task-grant.development-assertion`
-(when production refuses a development-marked token) with `401`, `insufficient-scope` or
-`forbidden` with `403`, `not-found` with `404`, `rate-limited` with `429`, and
-`temporarily-unavailable` with `503`. A `401` and an `insufficient-scope`
-refusal keep their RFC 6750 `WWW-Authenticate` challenge, whose `error`
-values are the RFC's own `invalid_token` and `insufficient_scope`. In
-development posture (`--posture development` or
-`REGISTRY_STACK_POSTURE=development`), pre-tool refusal bodies also include a
-`failedCheck` member naming the check that refused the request; production
-omits `failedCheck`.
-
-Each tool call is audited twice, before any token exchange or registry call
-and before its result is released. The shared writer emits `request` and
-`response` JSON Lines entries with one `correlation`, the tool,
-keyed pseudonyms of the citizen (`principalPseudonym`) and the chat-host client
-(`clientPseudonym`), and the outcome: `ok`, `refused` for a failure that had
-no registry effect, or `unfinished` when a create or patch was sent and its
-effect is unknown, as after a transport failure, a server error, or a response
-the gateway cannot use. A failed call also records its tool error code as
-`reason`. A cancelled call emits an `unfinished` response. The pseudonyms
-are the shared audit reference hashes of `[issuer, subject]` and `[issuer, client_id]` under the
-classes `breg-mcp-principal-v1` and `breg-mcp-client-v1`: named as BReg's
-authorization audit names them, and derived as the citizen review page derives
-its own. A call whose request entry cannot be accepted performs no protected
-I/O, and a result whose response entry cannot be accepted is withheld. Argument values,
-prompts, and tokens are never logged or audited.
-
-For `registry-breg-mcp.tool-call/v1` (`breg_mcp.tool_call`), allow optional
-`record.traceId` on both entries. Pair them by `correlation` even when a tool
-error carries BReg's own `traceId`. See [Trace IDs in the audit journal](https://docs.registrystack.org/configure/breg-mcp/#trace-ids-in-the-audit-journal).
-
-Rate limits apply per citizen and per chat-host client; a request over either
-gets `429` with `Retry-After`.
+The rest of the runtime file, its commands and its audit journal are described
+in the [`registry-mcp` README](../registry-mcp/README.md). A complete file with
+a citizen binding is
+[`runtime.example.yaml`](../../products/platform/examples/mcp-runtime/runtime.example.yaml).
 
 ## Boundary
 
@@ -314,12 +174,13 @@ with one probe per shape to prove it still refuses each and still allows a read.
 
 ```bash
 cargo test --locked -p registry-breg-mcp
+cargo test --locked -p registry-mcp --test citizen_gateway
 cargo clippy --locked -p registry-breg-mcp --all-targets --all-features -- -D warnings
 products/breg/scripts/check-mcp-gateway-boundary.sh
 ```
 
-The protocol suite runs the complete gateway router with the platform test
-authorization server and a native Action/Proposal stand-in. It checks token
-exchange, caller confinement, tool schemas, stale edits, explicit listing and
-audit failure behavior. Database TaskGrant and Proposal guarantees are tested
+The protocol suite is `registry-mcp`'s `citizen_gateway` test. It runs the
+complete gateway router with the platform test authorization server and a native
+Action/Proposal stand-in. It checks token exchange, caller confinement, tool
+schemas, stale edits, explicit listing and audit failure behavior. Database TaskGrant and Proposal guarantees are tested
 in the engine's native PostgreSQL suite.

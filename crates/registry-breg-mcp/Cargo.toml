@@ -4,19 +4,15 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-description = "Citizen-facing MCP gateway that lets a chat host act for one verified citizen against a Base Registry Engine."
+description = "Base Registry Engine binding of the MCP gateway: a chat host acts for one verified citizen."
 repository.workspace = true
 publish = false
-
-[[bin]]
-name = "breg-mcp"
-path = "src/main.rs"
 
 [lints]
 workspace = true
 
 [features]
-# Derives the runtime configuration JSON Schema the generator below writes.
+# Derives the JSON Schema of the binding settings, which registry-mcp embeds.
 schema = [
     "dep:schemars",
     "registry-mcp-edge/schema",
@@ -25,30 +21,17 @@ schema = [
     "registry-platform-yaml/schema",
 ]
 
-
-# Writes the runtime configuration JSON Schema committed under
-# products/breg/generated/mcp-runtime.
-[[example]]
-name = "mcp-runtime-schema"
-path = "examples/mcp-runtime-schema.rs"
-required-features = ["schema"]
-
 [dependencies]
 async-trait.workspace = true
-axum.workspace = true
-clap.workspace = true
 http.workspace = true
-jsonwebtoken.workspace = true
 registry-breg-client.workspace = true
 registry-mcp-edge.workspace = true
 registry-platform-audit.workspace = true
-registry-platform-buildinfo.workspace = true
 registry-platform-canonical-json.workspace = true
 registry-platform-config.workspace = true
 registry-platform-crypto.workspace = true
 registry-platform-httpsec = { workspace = true, features = ["server"] }
 registry-platform-httputil.workspace = true
-registry-platform-oidc.workspace = true
 registry-platform-yaml.workspace = true
 rmcp = { workspace = true, features = ["server", "transport-streamable-http-server"] }
 schemars = { workspace = true, optional = true }
@@ -57,25 +40,14 @@ serde_json.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 tracing.workspace = true
-tracing-subscriber.workspace = true
 url.workspace = true
 uuid.workspace = true
 zeroize.workspace = true
 
 [dev-dependencies]
-chrono.workspace = true
-serde_norway.workspace = true
-tokio-postgres.workspace = true
+axum.workspace = true
 base64.workspace = true
-jsonschema.workspace = true
-# The composed journey test serves the citizen review page beside the gateway;
-# the gateway itself never links the page.
-registry-breg-review.workspace = true
-registry-platform-testing = { workspace = true, features = ["test-authorization-server", "token-fixtures"] }
-reqwest.workspace = true
+chrono.workspace = true
 registry-mcp-edge = { workspace = true, features = ["test-support"] }
-# The test client reaches the gateway over plain loopback HTTP. rmcp's
-# `reqwest` feature would add reqwest's aws-lc-rs rustls provider beside the
-# workspace's ring one, and rustls then refuses to pick either at runtime.
-rmcp = { workspace = true, features = ["client", "transport-streamable-http-client-reqwest"] }
+registry-platform-testing = { workspace = true, features = ["test-authorization-server", "token-fixtures"] }
 tempfile.workspace = true
