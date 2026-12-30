@@ -27,7 +27,7 @@ pub fn access_with(key: &PrivateJwk, scope: &str, overrides: Value) -> String {
     let signature = BASE64.encode(sign(input.as_bytes(), key).unwrap());
     format!("{input}.{signature}")
 }
-pub struct Service(Child);
+pub struct Service(pub Child);
 impl Drop for Service {
     fn drop(&mut self) {
         let _ = self.0.kill();

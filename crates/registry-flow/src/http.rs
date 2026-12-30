@@ -22,7 +22,7 @@ use serde_json::{json, Value};
 use std::{
     collections::BTreeMap,
     sync::Arc,
-    time::{Duration, SystemTime},
+    time::{Duration, Instant, SystemTime},
 };
 
 pub struct Machine {
@@ -398,22 +398,60 @@ impl Api {
         }
         let stop = http::shutdown_signal().map_err(Error::io_unavailable)?;
         let engine = Engine::start(self.flow.clone(), margin).await?;
-        let serve = axum::serve(listener, self.router()).with_graceful_shutdown(stop);
-        let mut serve = std::pin::pin!(std::future::IntoFuture::into_future(serve));
-        let mut sweep = tokio::time::interval(interval);
-        sweep.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-        let result = loop {
-            tokio::select! {
-                outcome = &mut serve => break outcome.map_err(Error::io_unavailable),
-                _ = sweep.tick() => {
-                    if engine.sweep().await.is_err() {
-                        break Err(Error::Unavailable);
-                    }
-                }
+        let (stopping, stopped) = tokio::sync::oneshot::channel();
+        let stop = async move {
+            stop.await;
+            // Without a receiver the worker has already ended.
+            let _ = stopping.send(());
+        };
+        let drained = async {
+            match stopped.await {
+                Ok(()) => tokio::time::sleep(DRAIN).await,
+                Err(_listener_ended) => std::future::pending().await,
             }
+        };
+        let serve = axum::serve(listener, self.router()).with_graceful_shutdown(stop);
+        let result = tokio::select! {
+            outcome = std::future::IntoFuture::into_future(serve) => {
+                outcome.map_err(Error::io_unavailable)
+            }
+            () = drained => Ok(()),
+            never = recover(&engine, interval) => match never {},
         };
         engine.stop().await?;
         result
+    }
+}
+
+/// Requests still open this long after a stop signal lose their connection.
+/// Together with the engine's own grace this stays below ten seconds.
+const DRAIN: Duration = Duration::from_secs(3);
+
+/// Repeats the recovery sweep beside the listener until the service stops.
+/// The next sweep takes up everything that a failed one did not reach.
+async fn recover(engine: &Engine, interval: Duration) -> std::convert::Infallible {
+    const REPEAT: Duration = Duration::from_secs(60);
+    let mut sweep = tokio::time::interval(interval);
+    sweep.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut failing: Option<(Instant, Instant)> = None;
+    loop {
+        sweep.tick().await;
+        match (engine.sweep().await, failing) {
+            (Ok(_), None) => {}
+            (Ok(_), Some((since, _))) => {
+                tracing::warn!(
+                    failed_seconds = since.elapsed().as_secs(),
+                    "The recovery sweep succeeds again"
+                );
+                failing = None;
+            }
+            (Err(_), Some((_, logged))) if logged.elapsed() < REPEAT => {}
+            (Err(error), earlier) => {
+                let now = Instant::now();
+                tracing::warn!(code = %error, "The recovery sweep failed and will be repeated");
+                failing = Some((earlier.map_or(now, |(since, _)| since), now));
+            }
+        }
     }
 }
 
@@ -665,6 +703,18 @@ async fn metrics(State(api): State<Arc<Api>>, headers: HeaderMap) -> Result<impl
         )
         .map_err(|_invalid_metric_sample| Error::Unavailable)?;
     }
+    view.header(
+        "flow_late_checks_total",
+        Some("Checks started later than the permitted delay since this worker started"),
+        MetricKind::Counter,
+    )
+    .map_err(|_invalid_metric_definition| Error::Unavailable)?;
+    view.sample(
+        "flow_late_checks_total",
+        &[],
+        api.flow.late.load(std::sync::atomic::Ordering::Relaxed),
+    )
+    .map_err(|_invalid_metric_sample| Error::Unavailable)?;
     Ok(([(header::CONTENT_TYPE, CONTENT_TYPE)], view.finish()))
 }
 

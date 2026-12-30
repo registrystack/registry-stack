@@ -309,6 +309,8 @@ impl Flow {
         // The worker can beat the sweeper after restart. Check the persisted
         // appointment under the same row lock before consuming the wake. A
         // stale appointment from another revision cannot stop current work.
+        // A late start says nothing about a request at an owner. Under the
+        // second interpreter the recorded phase alone decides what follows.
         let revision = row.get::<_, i64>("revision");
         if row.get::<_, Option<i64>>("wait_revision") == Some(revision)
             && row
@@ -319,9 +321,12 @@ impl Flow {
                         > chrono::TimeDelta::milliseconds(margin_ms)
                 })
         {
-            crate::engine::interrupt(&tx, ticket, revision, true).await?;
-            tx.commit().await?;
-            return Ok(Turn::Fenced);
+            if row.get::<_, &str>("interpreter_version") != INTERPRETER_VERSION_V2 {
+                crate::engine::interrupt(&tx, ticket, revision, true).await?;
+                tx.commit().await?;
+                return Ok(Turn::Fenced);
+            }
+            self.late.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         }
         if row.get::<_, String>("state") == "blocked"
             && row.get::<_, &str>("interpreter_version") != INTERPRETER_VERSION_V2

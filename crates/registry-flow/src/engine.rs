@@ -21,6 +21,10 @@ const ACTIVITY: &str = "flow-advance-v1";
 const FINALIZE: &str = "flow-finalize-v1";
 const WAKE: &str = "flow-wake-v1";
 
+// $1 is the permitted delay in milliseconds.
+const LATE: &str = "COALESCE(wait_revision=revision
+    AND check_expected_at+($1::bigint*interval '1 millisecond')<clock_timestamp(),false)";
+
 // Keep registration, activation and the worker on the same exact pairs.
 // The definition interpreter evolves separately from Duroxide replay.
 const SUPPORTED: &[(&str, &str)] = &[
@@ -160,6 +164,34 @@ pub(crate) async fn interrupt(
     Ok(changed)
 }
 
+/// A stop longer than the permitted delay leaves appointments behind. Their
+/// runs go on with the next check, so say once how many there are.
+async fn report_late(flow: &Flow, margin_ms: i64) -> Result<()> {
+    let row = flow
+        .db
+        .client()
+        .await?
+        .query_one(
+            &format!(
+                "SELECT count(*),
+                COALESCE(max(extract(epoch FROM clock_timestamp()-check_expected_at)),0)::bigint
+                FROM flow_runs WHERE ended_at IS NULL AND NOT interrupted
+                  AND started_at IS NOT NULL AND interpreter_version=$2 AND {LATE}"
+            ),
+            &[&margin_ms, &INTERPRETER_VERSION_V2],
+        )
+        .await?;
+    let runs: i64 = row.get(0);
+    if runs > 0 {
+        tracing::warn!(
+            runs,
+            late_seconds = row.get::<_, i64>(1),
+            "Flow was away for longer than the permitted delay. Waiting runs go on."
+        );
+    }
+    Ok(())
+}
+
 fn startup_unavailable(_engine_not_running: duroxide::runtime::RuntimeStartError) -> Error {
     Error::Unavailable
 }
@@ -193,6 +225,7 @@ impl Engine {
                 }
             });
         }
+        report_late(&flow, margin_ms).await?;
         let registry = registry();
         let runtime = Runtime::prepare(
             provider.clone(),
@@ -223,6 +256,22 @@ impl Engine {
         Ok(())
     }
 
+    /// The recorded state answers without reading the history, whose size
+    /// grows with the length of a wait.
+    async fn running(&self, instance: &str) -> Result<bool> {
+        if let Ok(info) = self.client.get_instance_info(instance).await {
+            return Ok(matches!(info.status.as_str(), "Running" | "ContinuedAsNew"));
+        }
+        // The provider reports a missing instance like any other failure.
+        // Only an empty history confirms it.
+        let status = self
+            .client
+            .get_orchestration_status(instance)
+            .await
+            .map_err(provider_unavailable)?;
+        Ok(matches!(status, OrchestrationStatus::Running { .. }))
+    }
+
     /// The outbox holds only a start or a nudge. Both tolerate redelivery.
     /// No transaction spans a provider call. Pending starts look up the same
     /// instance first, including after a lost enqueue acknowledgement.
@@ -235,13 +284,7 @@ impl Engine {
     ) -> Result<bool> {
         let instance = ticket.instance();
         if obsolete && part.starts_with("retire:") {
-            if matches!(
-                self.client
-                    .get_orchestration_status(&instance)
-                    .await
-                    .map_err(provider_unavailable)?,
-                OrchestrationStatus::Running { .. }
-            ) {
+            if self.running(&instance).await? {
                 self.client
                     .enqueue_event(&instance, WAKE, "")
                     .await
@@ -249,12 +292,12 @@ impl Engine {
             }
         } else if !obsolete {
             let version = version.ok_or(Error::Incompatible)?;
-            let observed = self
-                .client
-                .get_orchestration_status(&instance)
-                .await
-                .map_err(provider_unavailable)?;
             if part.starts_with("start:") {
+                let observed = self
+                    .client
+                    .get_orchestration_status(&instance)
+                    .await
+                    .map_err(provider_unavailable)?;
                 if observed == OrchestrationStatus::NotFound {
                     self.client
                         .start_orchestration_versioned_typed(instance, PROCESS, version, ticket)
@@ -267,7 +310,7 @@ impl Engine {
                     return Ok(false);
                 }
             } else {
-                if observed == OrchestrationStatus::NotFound {
+                if !self.running(&instance).await? {
                     return Ok(false);
                 }
                 self.client
@@ -298,7 +341,8 @@ impl Engine {
     }
 
     /// Invoked on startup and once per recovery interval. Only the engine
-    /// fires process timers. Missing or overdue work is fenced, never advanced.
+    /// fires process timers. Work without an execution is fenced, never
+    /// advanced, and so is overdue work of the first interpreter.
     pub async fn sweep(&self) -> Result<Sweep> {
         crate::schedule::sweep(&self.flow).await?;
         let mut report = Sweep::default();
@@ -342,9 +386,20 @@ impl Engine {
                 Err(_relay_unconfirmed) => report.unavailable += 1,
             }
         }
-        let runs=self.flow.db.client().await?.query("SELECT run_id,generation,revision,
-            wait_revision=revision AND check_expected_at IS NOT NULL AND check_expected_at+($1::bigint*interval '1 millisecond')<clock_timestamp()
-            FROM flow_runs WHERE ended_at IS NULL AND NOT interrupted AND started_at IS NOT NULL",&[&self.margin_ms]).await?;
+        let runs = self
+            .flow
+            .db
+            .client()
+            .await?
+            .query(
+                &format!(
+                    "SELECT run_id,generation,revision,interpreter_version<>$2 AND {LATE}
+                    FROM flow_runs WHERE ended_at IS NULL AND NOT interrupted
+                      AND started_at IS NOT NULL"
+                ),
+                &[&self.margin_ms, &INTERPRETER_VERSION_V2],
+            )
+            .await?;
         for row in runs {
             let ticket = Ticket {
                 run: row.get(0),
@@ -352,36 +407,12 @@ impl Engine {
                 invocation: 1,
             };
             let revision: i64 = row.get(2);
-            let overdue = row.get::<_, Option<bool>>(3).unwrap_or(false);
-            let discrepancy = match self
-                .client
-                .get_orchestration_status(&ticket.instance())
-                .await
-            {
-                Ok(OrchestrationStatus::Running { .. }) => overdue,
-                Ok(_) => true,
-                Err(error) => {
-                    // History can be undecodable even after Duroxide has
-                    // exhausted retries and recorded a terminal execution.
-                    // Management metadata uses an independent read path.
-                    let instance = ticket.instance();
-                    if let Ok(info) = self.client.get_instance_info(&instance).await {
-                        let execution = self
-                            .client
-                            .get_execution_info(&instance, info.current_execution_id)
-                            .await;
-                        let terminal = info.status != "Running"
-                            || execution
-                                .as_ref()
-                                .is_ok_and(|e| e.status != "Running" || e.completed_at.is_some());
-                        if !terminal && error.is_retryable() {
-                            report.unavailable += 1;
-                        }
-                        overdue || terminal || !error.is_retryable()
-                    } else {
-                        report.unavailable += 1;
-                        overdue
-                    }
+            let overdue: bool = row.get(3);
+            let discrepancy = match self.running(&ticket.instance()).await {
+                Ok(running) => !running || overdue,
+                Err(_state_unconfirmed) => {
+                    report.unavailable += 1;
+                    overdue
                 }
             };
             if discrepancy {

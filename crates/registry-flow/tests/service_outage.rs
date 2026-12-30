@@ -1,0 +1,263 @@
+// SPDX-License-Identifier: Apache-2.0
+//! The shipped worker keeps answering while its database waits or is away.
+//! Each test requires its own empty disposable PostgreSQL database.
+
+#[path = "support/machine.rs"]
+mod machine;
+use machine::{access, start, Service};
+use registry_flow::{Admission, Status};
+use registry_platform_crypto::{generate_private_jwk, GeneratedKeyAlgorithm, PrivateJwk};
+use registry_platform_testing::ReservedPort;
+use serde_json::{json, Value};
+use std::{
+    fs::File,
+    path::PathBuf,
+    process::Command,
+    time::{Duration, Instant},
+};
+use tokio::time::sleep;
+use tokio_postgres::NoTls;
+
+struct Office {
+    dir: tempfile::TempDir,
+    key: PrivateJwk,
+    database: String,
+    port: ReservedPort,
+    client: reqwest::Client,
+}
+
+impl Office {
+    /// The quote with a wait of 14 days before its end.
+    fn install() -> Self {
+        registry_platform_crypto::tls::install_default_provider().unwrap();
+        let office = Self {
+            dir: tempfile::tempdir().unwrap(),
+            key: generate_private_jwk(GeneratedKeyAlgorithm::Es256).unwrap(),
+            database: std::env::var("FLOW_TEST_DATABASE_URL")
+                .expect("dedicated fresh PostgreSQL 17 database"),
+            port: ReservedPort::new(),
+            // A probe opens its own connection. A kept one could hide a
+            // listener that accepts nobody.
+            client: registry_platform_httputil::reqwest_client_builder()
+                .no_proxy()
+                .pool_max_idle_per_host(0)
+                .timeout(Duration::from_secs(2))
+                .build()
+                .unwrap(),
+        };
+        let root = office.dir.path();
+        let package = root.join("package");
+        let quote = registry_flow_core::load("../../products/flow/examples/quote").unwrap();
+        let mut files = quote.sources().clone();
+        files.retain(|name, _| !name.starts_with("examples/"));
+        for (name, from, to) in [
+            ("flow.yaml", "/v1alpha1\n", "/v1alpha2\n"),
+            (
+                "processes/quote.bpmn",
+                r#"<sequenceFlow id="s1" sourceRef="fee" targetRef="quoted"/>"#,
+                r#"<intermediateCatchEvent id="held"><timerEventDefinition><timeDuration>P14D</timeDuration></timerEventDefinition></intermediateCatchEvent>
+                <sequenceFlow id="s1" sourceRef="fee" targetRef="held"/><sequenceFlow id="s2" sourceRef="held" targetRef="quoted"/>"#,
+            ),
+        ] {
+            let bytes = files.get_mut(name).unwrap();
+            let text = std::str::from_utf8(bytes).unwrap();
+            assert!(text.contains(from));
+            *bytes = text.replace(from, to).into_bytes();
+        }
+        let digest = registry_flow_core::load_sources(files)
+            .unwrap()
+            .build(&package)
+            .unwrap();
+        let service = root.join("service.yaml");
+        std::fs::write(&service, "apiVersion: id.registrystack.org/formats/rstack/service/v1alpha1\nkind: RStackService\nroles:\n  counter-intake:\n    actorKind: service\n    accessProfiles: {flow: [intake]}\n").unwrap();
+        let config = json!({
+            "apiVersion":"id.registrystack.org/formats/flow/runtime/v1alpha1","kind":"FlowRuntimeConfig",
+            "secretProviders":{"environment":{}},
+            "database":{"runtimeUrlRef":"secret:env/DATABASE","migrationUrlRef":"secret:env/DATABASE","transport":"loopback-plaintext"},
+            "databaseId":"quote-demo","institution":"town","package":{"root":package,"expectedDigest":digest},
+            "service":service,"listener":{"bind":office.port.address().to_string(),"tlsTermination":"development-loopback"},
+            "authentication":{"issuer":"https://issuer.example/flow","audience":"registry-flow","jwksSource":{"type":"static","documentRef":"secret:env/JWKS"}},
+            "clients":{"counter":{"role":"counter-intake","scopes":{"start":"start","read":"read-own"}}},
+            "audit":{"hashKeyRef":"secret:env/AUDIT_KEY"},"auditFile":root.join("audit.jsonl"),
+            "sweepSeconds":1,"maximumDelaySeconds":10,
+            "retention":{"payloadSeconds":3600,"historySeconds":3600,"auditSeconds":86400,"backupSeconds":86400}
+        });
+        std::fs::write(root.join("runtime.yaml"), config.to_string()).unwrap();
+        office.run(&["migrate"]);
+        let plan = office.run(&["plan"]);
+        let approved = plan["planDigest"].as_str().unwrap();
+        office.run(&["apply", "--approved-plan", approved, "--operator", "clerk"]);
+        office
+    }
+
+    fn command(&self) -> Command {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_flow-runtime"));
+        command
+            .env_remove("REGISTRY_STACK_POSTURE")
+            .args(["--posture", "development", "--runtime"])
+            .arg(self.dir.path().join("runtime.yaml"))
+            .env("DATABASE", &self.database)
+            .env("JWKS", json!({"keys":[self.key.public()]}).to_string())
+            .env("AUDIT_KEY", "synthetic-test-audit-key-for-outages");
+        command
+    }
+
+    fn run(&self, args: &[&str]) -> Value {
+        let out = self.command().args(args).output().unwrap();
+        assert!(
+            out.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        serde_json::from_slice(&out.stdout).unwrap()
+    }
+
+    async fn serve(&self) -> (Service, PathBuf) {
+        let log = self.dir.path().join("serve.jsonl");
+        let mut command = self.command();
+        command.stderr(File::create(&log).unwrap());
+        let url = format!("{}/v1/capabilities", self.port.origin());
+        (start(command, &url, &self.client).await, log)
+    }
+
+    async fn probe(&self, path: &str) -> u16 {
+        let url = format!("{}{path}", self.port.origin());
+        self.client.get(url).send().await.unwrap().status().as_u16()
+    }
+
+    fn filing(&self, key: &str) -> reqwest::RequestBuilder {
+        self.client
+            .post(format!("{}/v1/flows/quote/runs", self.port.origin()))
+            .bearer_auth(access(&self.key, "start"))
+            .header("Idempotency-Key", key)
+            .json(&json!({"level":3}))
+    }
+
+    async fn waiting(&self, link: &str) {
+        let began = Instant::now();
+        loop {
+            let status: Status = self
+                .client
+                .get(format!("{}{link}", self.port.origin()))
+                .bearer_auth(access(&self.key, "read"))
+                .send()
+                .await
+                .unwrap()
+                .json()
+                .await
+                .unwrap();
+            if status.state == "waiting" {
+                assert_eq!(status.waiting_for.as_deref(), Some("timer"));
+                return;
+            }
+            assert!(began.elapsed() < Duration::from_secs(30), "{status:?}");
+            sleep(Duration::from_millis(200)).await;
+        }
+    }
+}
+
+async fn connect(url: &str) -> tokio_postgres::Client {
+    let (client, connection) = tokio_postgres::connect(url, NoTls).await.unwrap();
+    tokio::spawn(connection);
+    client
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_waiting_sweep_delays_neither_a_request_nor_the_stop() {
+    let office = Office::install();
+    let (mut service, _log) = office.serve().await;
+    let admin = connect(&office.database).await;
+    admin
+        .batch_execute("BEGIN; LOCK TABLE registry_flow.flow_outbox IN ACCESS EXCLUSIVE MODE")
+        .await
+        .unwrap();
+    // The sweep runs every second and now waits for the table.
+    sleep(Duration::from_millis(1500)).await;
+    for path in ["/health", "/ready"] {
+        assert_eq!(office.probe(path).await, 200, "{path}");
+    }
+    // An admission waits for the same table when the stop signal arrives.
+    let filing = tokio::spawn(
+        office
+            .filing("open")
+            .timeout(Duration::from_secs(30))
+            .send(),
+    );
+    sleep(Duration::from_millis(500)).await;
+    assert!(!filing.is_finished());
+    assert!(Command::new("kill")
+        .args(["-TERM", &service.0.id().to_string()])
+        .status()
+        .unwrap()
+        .success());
+    let stopping = Instant::now();
+    let ended = loop {
+        if let Some(status) = service.0.try_wait().unwrap() {
+            break status;
+        }
+        assert!(stopping.elapsed() < Duration::from_secs(10));
+        sleep(Duration::from_millis(50)).await;
+    };
+    assert!(ended.success());
+    assert!(filing.await.unwrap().is_err());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_worker_goes_on_by_itself_after_the_database_was_away() {
+    let office = Office::install();
+    let (mut service, log) = office.serve().await;
+    let before: Admission = office
+        .filing("before")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    office.waiting(&before.status_link).await;
+
+    // The server refuses this database and ends its sessions, as it does
+    // around a restart. The same server serves the other tests.
+    let mut server = url::Url::parse(&office.database).unwrap();
+    let name = server.path().trim_start_matches('/').to_owned();
+    server.set_path("/postgres");
+    let admin = connect(server.as_str()).await;
+    let accept = |yes: bool| format!("ALTER DATABASE \"{name}\" ALLOW_CONNECTIONS {yes}");
+    admin.batch_execute(&accept(false)).await.unwrap();
+    admin
+        .execute(
+            "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname=$1",
+            &[&name],
+        )
+        .await
+        .unwrap();
+    let away = Instant::now();
+    while away.elapsed() < Duration::from_secs(8) {
+        assert_eq!(office.probe("/health").await, 200);
+        assert_eq!(office.probe("/ready").await, 503);
+        assert!(service.0.try_wait().unwrap().is_none());
+        sleep(Duration::from_millis(250)).await;
+    }
+    admin.batch_execute(&accept(true)).await.unwrap();
+    let back = Instant::now();
+    while office.probe("/ready").await != 200 {
+        assert!(back.elapsed() < Duration::from_secs(15));
+        sleep(Duration::from_millis(250)).await;
+    }
+    office.waiting(&before.status_link).await;
+    // The client repeats a refused submission with the same key.
+    let after: Admission = loop {
+        let response = office.filing("after").send().await.unwrap();
+        if response.status() == 202 {
+            break response.json().await.unwrap();
+        }
+        assert!(back.elapsed() < Duration::from_secs(15));
+        sleep(Duration::from_millis(250)).await;
+    };
+    office.waiting(&after.status_link).await;
+
+    let log = std::fs::read_to_string(log).unwrap();
+    let said = |text: &str| log.lines().filter(|line| line.contains(text)).count();
+    assert_eq!(said("The recovery sweep failed and will be repeated"), 1);
+    assert_eq!(said("The recovery sweep succeeds again"), 1);
+}
