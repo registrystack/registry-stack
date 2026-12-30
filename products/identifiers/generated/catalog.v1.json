@@ -8250,7 +8250,7 @@
       "description": "rstack error report JSON Schema.",
       "source": {
         "path": "crates/registry-rstack/src/cli.rs",
-        "sha256": "3cb7183081214837127c1d1bc48b54531c9253a929d90d45ea363a2dc0d1156f"
+        "sha256": "64611e98588a9c534fb2de52556ce023950f1bd81d3d393d80cc13605bff15e9"
       },
       "artifact": {
         "path": "products/platform/schemas/rstack-dev-error.v1.schema.json",
