@@ -37,7 +37,7 @@ pub struct Handoff<'a> {
 enum Transfer {
     Operation(Mode),
     ResumeUpload,
-    /// A cancel. It starts nothing, but finishes what was reserved.
+    /// A cancel. It only asks, and closes a key that made nothing.
     Close,
 }
 
@@ -420,8 +420,8 @@ impl<'a> Handoff<'a> {
     }
 
     /// Settle the key of a cancelled store step. `None` means that nothing is
-    /// stored under it now or later. A document that was already reserved gets
-    /// its file first, so no empty reservation stays behind.
+    /// stored under it now or later. `Pending` means that a document is
+    /// reserved and an earlier upload can still end. This sends no file.
     pub async fn close_archive(
         &self,
         source_key: &str,
@@ -549,17 +549,14 @@ impl<'a> Handoff<'a> {
                 }
                 return Ok(Some(state));
             }
-            let content = match self.load_staged(source_key, &request.content).await {
-                // Without the bytes the reservation can only lapse.
-                Err(Failure::Expired) if close => return Err(Failure::Unknown),
-                staged => staged?,
-            };
-            // The owner's own deadline ends the upload of a reservation. The
-            // recovery window protects new requests, and a cancel makes none.
-            if !close {
-                self.attempt(request.upload_key(), &upload_binding, Mode::Lookup, budget)
-                    .await?;
+            // A cancel sends nothing. An upload that left before it can still
+            // end, so the reservation stays open until its deadline.
+            if close {
+                return Ok(Some(Status::Pending));
             }
+            let content = self.load_staged(source_key, &request.content).await?;
+            self.attempt(request.upload_key(), &upload_binding, Mode::Lookup, budget)
+                .await?;
             if !store.independent {
                 // Both the original dispatcher and a resumed worker must
                 // win this same claim. A crash after it permits lookup only.
@@ -573,11 +570,7 @@ impl<'a> Handoff<'a> {
                     return Err(Failure::UnsafeRepeat);
                 }
             }
-            match store.upload(&reserved, &content, token).await {
-                // The owner's clock is ahead. Ask again after the margin.
-                Err(Failure::Expired) if close => Status::Pending,
-                uploaded => uploaded?,
-            }
+            store.upload(&reserved, &content, token).await?
         } else {
             state
         };
