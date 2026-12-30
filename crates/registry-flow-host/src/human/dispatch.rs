@@ -465,7 +465,9 @@ pub(super) fn verify_release<S: Copy + Into<TimedReviewResultStatus>>(
         None
     };
     check_result_form(receipt, result, pin)?;
-    if result.status.into() == ReviewResultStatus::ChangesRequested {
+    if result.status.into() == ReviewResultStatus::ChangesRequested
+        && policy.formal_return().is_some()
+    {
         policy
             .validate_return(
                 result.outcome.as_deref(),

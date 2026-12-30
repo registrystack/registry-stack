@@ -594,7 +594,12 @@ impl Execution {
         if expired {
             scope.at = p.timers[&step.id].id.clone();
             trace.push(format!(
-                "The owner reported expiry at {}. Continue to {}.",
+                "{} at {}. Continue to {}.",
+                if op.wait.is_some() {
+                    "The change was still open at the deadline"
+                } else {
+                    "The owner reported expiry"
+                },
                 intent.occurrence.example_path(),
                 scope.occurrence(&self.run).example_path()
             ));

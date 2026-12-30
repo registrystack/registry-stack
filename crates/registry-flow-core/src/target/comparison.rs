@@ -637,12 +637,14 @@ impl Comparison {
                     .and_then(|v| BoundedU32::new(v).ok());
             }
         }
-        if p.timers.get(&s.id).is_some_and(|t| {
-            !v.owner_expiry
-                || v.permitted_deadline_seconds
-                    .as_ref()
-                    .is_some_and(|d| !d.iter().any(|n| u64::from(n.get()) == t.seconds))
-        }) {
+        if op.wait.is_none()
+            && p.timers.get(&s.id).is_some_and(|t| {
+                !v.owner_expiry
+                    || v.permitted_deadline_seconds
+                        .as_ref()
+                        .is_some_and(|d| !d.iter().any(|n| u64::from(n.get()) == t.seconds))
+            })
+        {
             self.mismatch(
                 Requirement::Expiry,
                 Some(&p.id),

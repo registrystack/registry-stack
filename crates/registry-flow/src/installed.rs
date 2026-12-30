@@ -86,7 +86,7 @@ fn check_binding(op: &core::Operation, b: &Binding, timed: bool) -> Result<()> {
     };
     let recovery = &op.recovery;
     if b.kind != kind
-        || timed && !b.owner_expiry
+        || timed && !b.owner_expiry && op.wait.is_none()
         || b.owner_expiry && !op.enforces_expiry
         || b.business_uniqueness != (recovery.protection == core::Protection::BusinessKey)
         || i64::from(recovery.maximum_attempts.get()) != i64::from(b.maximum_attempts)

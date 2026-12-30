@@ -13,8 +13,11 @@ pub(super) fn sources(
         if target.kind != Type::Collection {
             continue;
         }
+        // The author shows this list without naming its origin.
+        let Some(origin) = ctx.operation.origins.get(name) else {
+            continue;
+        };
         let (step, key) = fields.get(name).ok_or(Error::Incompatible)?;
-        let origin = ctx.operation.origins.get(name).ok_or(Error::Incompatible)?;
         let producer = if step == "start" && ctx.plan.callable(&ctx.process.id).is_some() {
             // A callable has no local read. The checked origin and the
             // authenticated ancestor proof identify the same selection.

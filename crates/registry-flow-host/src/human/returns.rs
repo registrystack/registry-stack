@@ -13,9 +13,18 @@ impl Config {
         operation: &str,
     ) -> Option<registry_platform_yaml::Diagnostic> {
         let (alias, name) = operation.split_once('.')?;
+        let path = format!("/providers/{alias}/operations/{name}");
+        if self.subject.is_none() {
+            return Some(registry_platform_yaml::Diagnostic::error(
+                "flow.review.case-unavailable",
+                path,
+                "The host could not verify that the office takes a case that names nobody who asked.",
+                "Ask Casework whether a stage of this policy has excludeInitiator: true. Remove it there, or read a filed record first and name the person who filed it. If no stage has it, ask Casework to check the policy version, the producer's access to this policy and its retention.",
+            ));
+        }
         self.formal_return().then(|| registry_platform_yaml::Diagnostic::error(
             "flow.review.return-unavailable",
-            format!("/providers/{alias}/operations/{name}"),
+            path,
             "The host could not verify the formal return binding.",
             "Ask Casework to check the pinned return policy, producer access and receipt and result retention against this operation's evidence window.",
         ))
