@@ -61,11 +61,12 @@
 - `registry-platform-yaml`: a read reports every format mistake in a document
   at once. Before, it reported every unknown key but only the first value it
   refused, so a file with four wrong values took four runs. A mistake that
-  only follows from another one is not reported. When one mapping misses two
-  members, the second may be reported only after you add the first. A YAML syntax
-  error or a wrong `apiVersion` or `kind` still stops the read, so correct it and
-  check again. A read stops after more than 100 problems and says that there may
-  be more.
+  only follows from another one is not reported. Some mistakes in a mapping or
+  list are reported only after you correct another one there. A YAML syntax
+  error, a wrong `apiVersion` or `kind`, a number too large to represent, or a
+  `${...}` expression where none is allowed still stops the read, so correct it
+  and check again. A read stops after more than 100 problems and says that there
+  may be more.
   `Reader::read_for_rewrite` and `Document::decode_rewritten` give the same
   report for a product that expands shorthand before decoding.
 - `registry-platform-config`: a check without `--environment` reports the

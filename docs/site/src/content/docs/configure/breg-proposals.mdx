@@ -47,7 +47,8 @@ execution:
 - To [issue generated identifiers](../breg/#choose-when-a-proposal-issues-its-identifiers) only when the Records are created, set `allocateIdentifiers: apply`. Omit it to reserve them at Submit.
 
 BReg does not keep the person who submits a Proposal apart from the person who applies it: with `review.type: none` and manual application, someone who holds both grants can approve their own change, and `bregctl check` warns about it (`breg.proposal.initiator-not-excluded`).
-To keep them apart, require a Casework review whose policy sets [`excludeInitiator: true`](../casework/#read-the-review-policy-and-its-producer) at each stage; the setting is off unless the policy writes it.
+To have another person approve, require a Casework review whose policy sets [`excludeInitiator: true`](../casework/#read-the-review-policy-and-its-producer) at each stage; the setting is off unless the policy writes it.
+The person who submits can still apply the approved Proposal if their access profiles allow it.
 
 Runtime metadata exposes only whether review is `none` or `required` and whether application is `manual` or `automatic`.
 See [Actions in metadata](../../reference/breg-api/#actions-in-metadata).

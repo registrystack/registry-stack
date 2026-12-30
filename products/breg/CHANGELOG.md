@@ -105,30 +105,33 @@
 - Added: `bregctl check` warns with `breg.proposal.initiator-not-excluded` when a
   Proposal has `review.type: none`, manual application and a profile that may
   apply it. BReg does not keep the person who submits and the person who applies
-  apart. Require a Casework review whose policy sets `excludeInitiator: true` at
-  each stage, or accept the warning in `check-acceptances.yaml` with a reason.
-  With that policy, the requester's sign-in must state a person. A check with
-  `--deny-warnings` fails until you do one of them.
+  apart. To have another person approve, require a Casework review whose policy
+  sets `excludeInitiator: true` at each stage. The requester's sign-in must then
+  state a person. That person can still apply the approved Proposal if their
+  access profiles allow it. Or accept the warning in `check-acceptances.yaml`
+  with a reason. A check with `--deny-warnings` fails until you do one of them.
 - Added: `bregctl check` warns with
   `breg.access-profile.list-readable-fields-empty` when a profile grants `list`
   on a Record type and names no readable field. BReg refuses every list request
   under that grant, but callers still see the Record type in their metadata. Add
-  `readableFields`, or remove `list`. If the grant serves another purpose, such
-  as a read path or a derived field, accept the warning in
-  `check-acceptances.yaml` with a reason. The check does not warn when the grant
-  serves an external view, names the Record type in a Manifest, or counts what a
-  hierarchy move touched.
+  `readableFields`, or remove `list`. If `list` is the only operation, remove the
+  whole permission. If the grant serves another purpose, such as a read path or a
+  derived field, accept the warning in `check-acceptances.yaml` with a reason.
+  The check does not warn when the grant serves an external view, names the
+  Record type in a Manifest, or counts what a hierarchy move touched.
 - Added: `bregctl check` warns with
   `breg.proposal.submit-boundary-field-changed` when a grant with `submit` bounds
   a Record type by a field that the Proposal Action changes. Submit refuses each
   value outside the caller's claim, or other than a fixed value, with
   `412 precondition.failed`, so nobody can move a Record to another region
   through that grant. Bound the grant by another field, or accept the warning
-  when a move between the caller's own values is what you mean.
+  when a move between the caller's own values is what you mean. Another boundary
+  can let these callers change more Records.
 - Added: `bregctl check` warns with `breg.record-type.lookup-not-unique` when no
   unique constraint covers the fields of a lookup, together with the fields that
   each grant bounds with `equals`. A lookup that finds two Records answers no
-  Record.
+  Record. A unique constraint cannot name an encrypted field: set
+  `lookup.unique: true` on that field, before the registry is first activated.
 - Fixed: `bregctl check PROJECT --runtime-config` refuses a runtime file that
   does not fit the project, where only `breg` refused it before: a missing or
   unused `destinations.hooks` binding, a delivery or classification ceiling
