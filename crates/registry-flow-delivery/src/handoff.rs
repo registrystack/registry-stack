@@ -556,10 +556,13 @@ impl<'a> Handoff<'a> {
         if reserved.content != request.content {
             return Err(Failure::Binding);
         }
+        // Read the clock before the document, so that no upload can end between.
+        let lapsed = reserved.lapsed()?;
         let state = match store.observe(&reserved, token).await {
-            // The upload lapsed, so nothing was stored under this key and
-            // nothing can be.
-            Err(Failure::Expired) if close => return Ok(None),
+            // Past the deadline a cancel waits until no upload can end any
+            // more. Then nothing is stored under this key now or later.
+            Err(Failure::Expired) if close && lapsed => return Ok(None),
+            Err(Failure::Expired) if close => return Ok(Some(Status::Pending)),
             observed => observed?,
         };
         let state = if matches!(state, Status::AwaitingContent) {
@@ -606,7 +609,11 @@ impl<'a> Handoff<'a> {
                     return Err(Failure::UnsafeRepeat);
                 }
             }
-            store.upload(&reserved, &content, token).await?
+            match store.upload(&reserved, &content, token).await {
+                // The owner's clock is ahead. Ask again after the margin.
+                Err(Failure::Expired) if close => Status::Pending,
+                uploaded => uploaded?,
+            }
         } else {
             state
         };
@@ -674,33 +681,6 @@ impl<'a> Handoff<'a> {
             return Err(Failure::InvalidEvidence);
         }
         store.check_access(&grant, token).await?;
-        Ok(Some(grant))
-    }
-
-    /// Settle the key of a cancelled access step. `None` means that the key
-    /// gives no access now or later. Access that was already given stays given
-    /// and is reported, also if it has ended since.
-    pub async fn close_release(
-        &self,
-        request: &AccessRequest,
-        store: &Store,
-        token: &BearerToken,
-    ) -> Result<Option<Grant>, Failure> {
-        let key = request.key();
-        let binding = &custody_binding(request.digest(), token)?;
-        let grant = match self.receipt::<Grant>(key, binding).await? {
-            Some(grant) => grant,
-            None => {
-                let Some(grant) = store.settle_grant(request, token).await? else {
-                    return Ok(None);
-                };
-                self.record(key, binding, &grant).await?;
-                grant
-            }
-        };
-        if !request.accepts(&grant) {
-            return Err(Failure::InvalidEvidence);
-        }
         Ok(Some(grant))
     }
 }

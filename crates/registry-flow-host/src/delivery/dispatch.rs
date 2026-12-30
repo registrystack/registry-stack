@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 use super::*;
-use registry_documents_client::{ActorKind, GranteeRef};
+use registry_documents_client::{ActorKind, GrantState, GranteeRef};
 use registry_flow_delivery::{
     documents::Status,
     notices::{Notice, Progress},
@@ -495,21 +495,22 @@ impl Delivery {
                     .prepare_release(effect, reader, &ready)
                     .map_err(failure)?;
                 let grant = if close {
-                    journal
-                        .attach(&trace.key, &[request.key()])
+                    let grant = store
+                        .settle_grant(&request, &bearer)
                         .await
                         .map_err(failure)?;
-                    let Some(grant) = journal
-                        .close_release(&request, store, &bearer)
-                        .await
-                        .map_err(failure)?
-                    else {
-                        return Ok(Observation::Closed {
-                            evidence: json!({"prevented":true, "key":trace.key,
-                                "grantKey":request.key(), "requestDigest":request.digest()}),
-                        });
-                    };
-                    grant
+                    match grant {
+                        Some(grant) if grant.state() == GrantState::Active => grant,
+                        // Access that ended is never given again. Name it, so
+                        // that nobody reads this as access that never was.
+                        ended => {
+                            return Ok(Observation::Closed {
+                                evidence: json!({"prevented":true, "key":trace.key,
+                                    "grantKey":request.key(), "requestDigest":request.digest(),
+                                    "ended":ended.map(|grant| json!({"grant":grant.id(),"state":grant.state()}))}),
+                            });
+                        }
+                    }
                 } else {
                     let mode =
                         dispatch_mode(&journal, &trace.key, &[request.key()], exchange).await?;

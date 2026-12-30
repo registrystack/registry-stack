@@ -3,7 +3,7 @@
 //! A cancel while the answer of Document Store is missing. Every case loses
 //! the answer between the owner's commit and Flow's journal.
 use super::*;
-use registry_documents_client::{ActorKind, ExternalId, GranteeRef};
+use registry_documents_client::{ActorKind, ExternalId, GrantState, GranteeRef};
 use registry_flow_delivery::documents::{
     AccessRequest, ContentRef, Grant, Ready, Reservation, Store,
 };
@@ -97,9 +97,7 @@ impl Case<'_> {
     }
 
     async fn close_access(&self, request: &AccessRequest) -> Result<Option<Grant>, Failure> {
-        self.journal
-            .close_release(request, &self.granting, &self.token)
-            .await
+        self.granting.settle_grant(request, &self.token).await
     }
 
     /// Dispatch, but let Flow fail before it can write down the answer.
@@ -186,17 +184,52 @@ async fn cancelled_store(case: &Case<'_>) -> Ready {
     assert_eq!(case.docs.count("documents_documents").await, 1);
     assert_eq!(case.docs.count("documents_contents").await, 1);
 
-    // The upload of a lost reservation lapsed before the cancel.
-    let lapsed = case.staged("lapsed").await;
-    case.lose(case.store(&lapsed, Mode::First)).await;
+    // One second past the deadline another worker's upload can still end.
+    let lapsing = case.staged("lapsing").await;
+    case.lose(case.store(&lapsing, Mode::First)).await;
     case.docs
         .set(
             "UPDATE documents_versions SET upload_expires_at = reserved_at + interval '1 second'
              WHERE upload_state = 'reserved'",
         )
         .await;
-    sleep(Duration::from_millis(1100)).await;
+    sleep(Duration::from_millis(2100)).await;
+    assert!(matches!(
+        case.close_store(&lapsing).await,
+        Ok(Some(Status::Pending))
+    ));
+
+    // Well past the deadline nothing can be stored any more.
+    let lapsed = case.staged("lapsed").await;
+    case.lose(case.store(&lapsed, Mode::First)).await;
+    case.docs
+        .set(
+            "UPDATE documents_versions SET reserved_at = reserved_at - interval '1 hour',
+             upload_expires_at = reserved_at - interval '10 minutes'
+             WHERE upload_state = 'reserved'",
+        )
+        .await;
     assert!(matches!(case.close_store(&lapsed).await, Ok(None)));
+
+    // Flow read a later deadline than the owner now applies. The refused
+    // upload is asked again, not reported as an error.
+    let refused = case.staged("refused").await;
+    case.lose(case.store(&refused, Mode::First)).await;
+    assert!(matches!(
+        case.store(&refused, Mode::Lookup).await,
+        Ok(Some(Status::AwaitingContent))
+    ));
+    case.docs
+        .set(
+            "UPDATE documents_versions SET reserved_at = reserved_at - interval '1 hour',
+             upload_expires_at = reserved_at - interval '10 minutes'
+             WHERE upload_state = 'reserved'",
+        )
+        .await;
+    assert!(matches!(
+        case.close_store(&refused).await,
+        Ok(Some(Status::Pending))
+    ));
     assert_eq!(case.docs.count("documents_contents").await, 1);
 
     // The owner made something and no longer keeps the answer. That is never
@@ -227,9 +260,10 @@ async fn cancelled_access(case: &Case<'_>, ready: &Ready) {
         .unwrap()
         .expect("the lost access");
     assert_eq!(given.recipient(), "reader");
+    assert!(given.state() == GrantState::Active);
     assert_eq!(case.docs.count("documents_grants").await, 1);
 
-    // Access that ended before the cancel was still given.
+    // Access that ended before the cancel is reported as ended.
     let ended = case.access("ended", ready);
     case.lose(case.give(&ended)).await;
     case.docs
@@ -238,7 +272,18 @@ async fn cancelled_access(case: &Case<'_>, ready: &Ready) {
              expires_at = expires_at - interval '3 days'",
         )
         .await;
-    assert!(matches!(case.close_access(&ended).await, Ok(Some(_))));
+    let ended = case.close_access(&ended).await.unwrap().unwrap();
+    assert!(ended.state() == GrantState::Expired);
+    let revoked = case.access("revoked", ready);
+    case.lose(case.give(&revoked)).await;
+    let grant = case.close_access(&revoked).await.unwrap().unwrap();
+    case.docs
+        .documents_client()
+        .revoke_grant(&case.token, grant.id())
+        .await
+        .unwrap();
+    let grant = case.close_access(&revoked).await.unwrap().unwrap();
+    assert!(grant.state() == GrantState::Revoked);
 
     let forgotten = case.access("forgotten", ready);
     case.lose(case.give(&forgotten)).await;
