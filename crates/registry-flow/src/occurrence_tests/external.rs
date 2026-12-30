@@ -792,8 +792,22 @@ async fn stopped_manual_booking_without_a_close_operation_parks() {
     for _ in 0..2 {
         assert_eq!(engine.sweep().await.unwrap().unsettled, 1);
     }
+    // A record that cannot be read hides neither itself nor the others.
+    let ledger = flow.db.protected_session().await.unwrap();
+    let second = lose_booking(&flow, &caller, "damaged").await;
+    ledger
+        .execute(
+            "UPDATE flow_effects SET request_digest='sha256:damaged' WHERE run_id=$1",
+            &[&second],
+        )
+        .await
+        .unwrap();
+    for _ in 0..2 {
+        let report = engine.sweep().await.unwrap();
+        assert_eq!((report.unsettled, report.unavailable), (2, 0));
+    }
     engine.stop().await.unwrap();
-    assert_eq!(*owner.calls.lock().unwrap(), [Mode::Dispatch]);
+    assert_eq!(*owner.calls.lock().unwrap(), [Mode::Dispatch; 2]);
     assert!(flow.status(&caller, run).await.unwrap().receipt.is_none());
 }
 

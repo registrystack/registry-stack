@@ -344,7 +344,11 @@ async fn a_stalled_run_continues_in_a_new_execution() {
         owner.modes(run),
         [Mode::Dispatch, Mode::Lookup, Mode::Lookup]
     );
-    // The old execution meets the generation fence and ends.
+    // The old execution wakes up, meets the generation fence and ends. It
+    // asks nobody and records nothing.
+    let done = "SELECT count(*) FROM flow_activity_receipts WHERE run_id=$1 AND generation=1";
+    let before: i64 = db.query_one(done, &[&run]).await.unwrap().get(0);
+    let asked = owner.modes(run).len();
     let began = Instant::now();
     loop {
         engine.sweep().await.unwrap();
@@ -362,6 +366,8 @@ async fn a_stalled_run_continues_in_a_new_execution() {
         assert!(began.elapsed() < StdDuration::from_secs(30), "{state}");
         sleep(StdDuration::from_millis(50)).await;
     }
+    let after: i64 = db.query_one(done, &[&run]).await.unwrap().get(0);
+    assert_eq!((after, owner.modes(run).len()), (before, asked));
     engine.stop().await.unwrap();
 }
 
