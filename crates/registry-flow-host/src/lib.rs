@@ -71,6 +71,24 @@ fn incompatible_delivery(_rejected_binding: registry_flow_delivery::Failure) -> 
     Error::Incompatible
 }
 
+/// Only the v1alpha2 worker keeps an earlier request apart from one that never
+/// left. For v1alpha1 it stays unknown.
+fn known_to_format(v2: bool, observation: Observation) -> Observation {
+    match observation {
+        Observation::NotDispatched if !v2 => Observation::Unknown,
+        observation => observation,
+    }
+}
+
+#[test]
+fn a_request_of_the_v1alpha1_format_that_never_left_stays_unknown() {
+    let answer = |v2| known_to_format(v2, Observation::NotDispatched);
+    assert!(matches!(answer(false), Observation::Unknown));
+    assert!(matches!(answer(true), Observation::NotDispatched));
+    let denied = known_to_format(false, Observation::Denied);
+    assert!(matches!(denied, Observation::Denied));
+}
+
 // Owners handle any more precise evidence about dispatch or lookup first.
 fn failed_attempt(error: Error) -> Observation {
     match error {

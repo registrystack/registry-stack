@@ -86,8 +86,7 @@ impl Recipient {
                 evidence: json!({"receipt":receipt,"key":command.key(),"digest":command.digest()}),
                 completed_at: None,
             },
-            Err(Failure::Unknown | Failure::Unavailable) => Observation::Unknown,
-            Err(Failure::NotSent) => Observation::NotDispatched,
+            Err(Failure::Unknown | Failure::Unavailable | Failure::NotSent) => Observation::Unknown,
             Err(Failure::Denied | Failure::InactiveGrant) => Observation::Denied,
             Err(
                 Failure::Binding

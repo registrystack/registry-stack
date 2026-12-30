@@ -588,5 +588,6 @@ pub(crate) fn install(config: &Config, ctx: Context<'_>) -> Result<Arc<dyn Owner
         resolver: ctx.resolver,
         database: ctx.database.cloned(),
         task,
+        v2: ctx.plan.composition.is_some(),
     }))
 }

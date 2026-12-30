@@ -242,6 +242,7 @@ struct Delivery {
     resolver: Arc<SecretResolver>,
     database: Option<Database>,
     task: Task,
+    v2: bool,
 }
 
 fn require(ok: bool) -> Result<()> {
