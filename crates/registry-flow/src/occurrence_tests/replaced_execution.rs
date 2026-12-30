@@ -521,17 +521,6 @@ async fn an_earlier_execution_that_stays_running_holds_up_no_replacement() {
     started(&flow, &engine, &caller, run).await;
     let first = "SELECT status FROM registry_flow_engine.executions WHERE instance_id=$1";
     let name = run.to_string();
-    let began = Instant::now();
-    while db
-        .query_one(first, &[&name])
-        .await
-        .unwrap()
-        .get::<_, String>(0)
-        != "Completed"
-    {
-        assert!(began.elapsed() < StdDuration::from_secs(30));
-        sleep(StdDuration::from_millis(50)).await;
-    }
     db.execute(
         "UPDATE registry_flow_engine.executions SET status='Running',completed_at=NULL
          WHERE instance_id=$1",

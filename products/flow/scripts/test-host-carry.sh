@@ -226,6 +226,7 @@ long_tests=(
 	occurrence_tests::long_wait::a_history_that_cannot_be_erased_keeps_no_other_from_erasure
 	occurrence_tests::long_wait::a_lost_change_of_history_continues_the_run
 	occurrence_tests::long_wait::a_lost_reply_crosses_the_change_of_history
+	occurrence_tests::long_wait::a_pass_that_erased_no_history_gives_the_next_run_its_turn
 	occurrence_tests::long_wait::a_restart_and_a_flood_of_hints_cross_the_change_of_history
 	occurrence_tests::long_wait::a_run_ends_at_every_place_around_the_change_of_history
 	occurrence_tests::long_wait::a_run_that_another_process_erased_is_no_longer_counted

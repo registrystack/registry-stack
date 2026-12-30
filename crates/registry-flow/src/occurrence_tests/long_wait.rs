@@ -188,6 +188,38 @@ impl Wait {
             .unwrap();
     }
 
+    /// Let the engine refuse to erase the executions of these runs, each time
+    /// after so many seconds.
+    async fn refuse(&self, runs: &[Uuid], seconds: f64) {
+        self.db
+            .batch_execute(
+                "CREATE TABLE public.flow_test_refused (instance_id text, seconds float8);
+                 GRANT SELECT ON public.flow_test_refused TO PUBLIC;
+                 CREATE FUNCTION public.flow_test_refuse() RETURNS trigger LANGUAGE plpgsql AS
+                 $$ DECLARE pause float8; BEGIN
+                   SELECT seconds INTO pause FROM public.flow_test_refused
+                   WHERE instance_id=OLD.instance_id;
+                   IF FOUND THEN
+                     PERFORM pg_sleep(pause);
+                     RAISE EXCEPTION 'refused';
+                   END IF;
+                   RETURN OLD;
+                 END $$;
+                 CREATE TRIGGER flow_test_refuse BEFORE DELETE ON registry_flow_engine.executions
+                 FOR EACH ROW EXECUTE FUNCTION public.flow_test_refuse()",
+            )
+            .await
+            .unwrap();
+        let names: Vec<String> = runs.iter().map(Uuid::to_string).collect();
+        self.db
+            .execute(
+                "INSERT INTO public.flow_test_refused SELECT unnest($1::text[]),$2::float8",
+                &[&names, &seconds],
+            )
+            .await
+            .unwrap();
+    }
+
     /// Sweep once and return the runs left and the steps left.
     async fn sweep(&self) -> (usize, usize) {
         let report = self.engine.sweep().await.unwrap();
@@ -521,24 +553,7 @@ async fn ended_runs_that_the_engine_calls_running_keep_no_other_history_from_era
 async fn a_history_that_cannot_be_erased_keeps_no_other_from_erasure() {
     let wait = Wait::begin().await;
     let runs = wait.ended(2).await;
-    wait.db
-        .batch_execute(
-            "CREATE TABLE public.flow_test_refused AS
-               SELECT instance_id FROM registry_flow_engine.executions;
-             GRANT SELECT ON public.flow_test_refused TO PUBLIC;
-             CREATE FUNCTION public.flow_test_refuse() RETURNS trigger LANGUAGE plpgsql AS
-             $$ BEGIN
-               IF EXISTS (SELECT 1 FROM public.flow_test_refused
-                          WHERE instance_id=OLD.instance_id) THEN
-                 RAISE EXCEPTION 'refused';
-               END IF;
-               RETURN OLD;
-             END $$;
-             CREATE TRIGGER flow_test_refuse BEFORE DELETE ON registry_flow_engine.executions
-             FOR EACH ROW EXECUTE FUNCTION public.flow_test_refuse()",
-        )
-        .await
-        .unwrap();
+    wait.refuse(&runs, 0.0).await;
     assert_eq!(wait.sweep().await, (0, 1));
 
     let accept = "DELETE FROM public.flow_test_refused WHERE instance_id=$1";
@@ -547,13 +562,31 @@ async fn a_history_that_cannot_be_erased_keeps_no_other_from_erasure() {
     assert_eq!(wait.sweep().await, (1, 0));
     assert_eq!(wait.number(ERASED, runs[0]).await, 0);
     assert_eq!(wait.number(ERASED, runs[1]).await, 1);
-    // Alone in its pass, the run stays counted, and the pass has failed.
-    assert_eq!(wait.sweep().await, (1, 1));
+    // The log has named the run, so alone in its pass it is no new failure.
+    assert_eq!(wait.sweep().await, (1, 0));
 
     let name = runs[0].to_string();
     wait.db.execute(accept, &[&name]).await.unwrap();
     assert_eq!(wait.sweep().await, (0, 0));
     assert_eq!(wait.number(ERASED, runs[0]).await, 1);
+    wait.engine.stop().await.unwrap();
+}
+
+/// Three erasures that fail slowly end the pass. The run behind them has its
+/// turn in the next one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_pass_that_erased_no_history_gives_the_next_run_its_turn() {
+    let wait = Wait::begin().await;
+    let runs = wait.ended(4).await;
+    wait.refuse(&runs[..3], 10.5).await;
+    assert_eq!(wait.sweep().await, (0, 1));
+    assert_eq!(wait.number(ERASED, runs[3]).await, 0);
+    wait.db
+        .batch_execute("UPDATE public.flow_test_refused SET seconds=0")
+        .await
+        .unwrap();
+    assert_eq!(wait.sweep().await, (3, 0));
+    assert_eq!(wait.number(ERASED, runs[3]).await, 1);
     wait.engine.stop().await.unwrap();
 }
 
