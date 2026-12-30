@@ -5622,8 +5622,8 @@ pub struct DerivedSource {
     #[serde(deserialize_with = "local_id")]
     #[cfg_attr(feature = "schema", schemars(with = "registry_platform_yaml::LocalId"))]
     pub id: String,
-    /// The file with the SQL query, as a `.sql` path inside the project or module without
-    /// `..`.
+    /// The file with the SQL query, as a `.sql` path without `..` inside the module that
+    /// declares it. A Record type at the project root cannot have one.
     pub sql: String,
     /// The column that says which Record a row belongs to. It must be `id`.
     pub key: String,
