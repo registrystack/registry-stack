@@ -47,7 +47,7 @@ Stop one layout before you start the other.
 | Placement | Products and services |
 | --- | --- |
 | In the shared process | Base Registry Engine (BReg), Casework, Notifications, Evidence, Booking, Document Store, Discovery and the Adapter record facade |
-| In a process of its own, started with `--process` | Document Generation, Session, `breg-mcp`, `registry-mcp`, `breg-review`, `evidence-oid4vci`, `evidence-oid4vp` and, if you choose, Evidence |
+| In a process of its own, started with `--process` | Document Generation, Session, `registry-mcp`, `confirmation`, `evidence-oid4vci`, `evidence-oid4vp` and, if you choose, Evidence |
 | Run it yourself | Adapter payments, the Functions host, and further instances of the same product |
 
 All products from the first row that `service.yaml` declares share the process, including Evidence.
@@ -344,7 +344,7 @@ Repeating the signal does not shorten this.
 | Document Store | Its transfer deadline for the largest document it accepts |
 | Booking, Session | 35 seconds |
 | Document Generation | Twice its shutdown grace, or three times with a metrics listener, plus 5 seconds |
-| `breg-mcp`, `registry-mcp`, `breg-review`, `evidence-oid4vci`, `evidence-oid4vp` | 30 seconds |
+| `registry-mcp`, `confirmation`, `evidence-oid4vci`, `evidence-oid4vp` | 30 seconds |
 | Evidence | No limit |
 
 `registry-compact` cuts off work that takes longer.

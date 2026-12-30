@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import breg from '../src/data/generated/breg-configuration.json' with { type: 'json' };
 import evidence from '../src/data/generated/evidence-configuration.json' with { type: 'json' };
+import { configurationFormatChecks } from '../src/lib/configuration-format-checks.mjs';
 import { expandReferenceEntry, expandReferenceTables } from '../src/lib/reference-tables.mjs';
 
 const sources = {
@@ -92,22 +93,17 @@ test('unknown configuration selections fail visibly instead of publishing unrela
     /configuration format/i);
 });
 
-test('Markdown omits BReg citizen service checks before their docset publishes them', (t) => {
+test('format checks omit the citizen services before their docset publishes them', (t) => {
   const previous = process.env.DOCS_DOCSET;
   t.after(() => {
     if (previous === undefined) delete process.env.DOCS_DOCSET;
     else process.env.DOCS_DOCSET = previous;
   });
-  const id = 'reference/breg-configuration';
-  const tag = "  <ConfigurationFormatChecks\n  product = 'breg'\n/>";
   for (const [docset, published] of [['v0.37.0', false], ['v0.38.0', true]]) {
     process.env.DOCS_DOCSET = docset;
-    const { body } = expandReferenceEntry({ id, body: tag }, () => 'expanded');
-    assert.match(body, /\| Format and files \| Check command \|/);
-    assert.match(body, /bregctl check <project>/);
-    for (const binary of ['breg-mcp', 'breg-review']) {
-      assert.equal(body.includes(`${binary} --runtime-config <file> check`), published);
-    }
+    const checks = configurationFormatChecks('platform').map((format) => format.check);
+    assert.ok(checks.some((check) => check?.startsWith('registry-session ')));
+    assert.equal(checks.includes('registry-mcp --runtime-config <file> check'), published);
   }
 });
 

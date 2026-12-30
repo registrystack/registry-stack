@@ -233,46 +233,45 @@ test('wraps the Registry Flow group of the index in a DocsetProduct region', () 
   assert.doesNotMatch(index.replace(region[0], '\n'), /flow/iu);
 });
 
-test('wraps the Base Registry Engine citizen gateway group of the index in a DocsetProduct region', () => {
+test('wraps the Registry Confirmation group of the index in a DocsetProduct region', () => {
   const index = renderCatalog(fixtureCatalog(), fixtureReviewMetadata()).get('index.mdx');
   const region = index.match(
     /\n<DocsetProduct product="registry-breg-services">\n([\s\S]*?)\n<\/DocsetProduct>\n/u,
   );
-  assert.ok(region, 'the citizen gateway group must sit in a DocsetProduct region');
-  assert.match(region[1], /^## Base Registry Engine citizen gateway$/mu);
-  assert.match(region[1], /\(\.\/breg-mcp\/\)/u);
-  assert.match(region[1], /\(\.\/breg-review\/\)/u);
+  assert.ok(region, 'the Registry Confirmation group must sit in a DocsetProduct region');
+  assert.match(region[1], /^## Registry Confirmation$/mu);
+  assert.match(region[1], /\(\.\/confirmation\/\)/u);
   // The Base Registry Engine group itself stays published in every docset.
   const rest = index.replace(region[0], '\n');
   assert.match(rest, /^## Base Registry Engine$/mu);
-  assert.doesNotMatch(rest, /breg-mcp|breg-review|citizen gateway/iu);
+  assert.doesNotMatch(rest, /confirmation/iu);
 });
 
-test('labels the configurable MCP gateway as source-build-only', () => {
+test('labels a source-build-only binary', () => {
   const catalog = fixtureCatalog();
   assert.ok(
-    catalog.binaries.some((binary) => binary.name === 'registry-mcp'),
-    'registry-mcp must be part of the reviewed CLI catalog inventory',
+    catalog.binaries.some((binary) => binary.name === 'registry-transform'),
+    'registry-transform must be part of the reviewed CLI catalog inventory',
   );
   const metadata = fixtureReviewMetadata({
     status: 'current',
     last_reviewed: '2026-10-31',
-    source_build_only_binaries: ['registry-mcp'],
+    source_build_only_binaries: ['registry-transform'],
   });
 
   const pages = renderCatalog(catalog, metadata);
   const index = pages.get('index.mdx');
-  const page = pages.get('registry-mcp.mdx');
+  const page = pages.get('registry-transform.mdx');
 
-  assert.match(index, /^## Configurable MCP gateway$/mu);
+  assert.match(index, /^## Registry Adapter$/mu);
   assert.match(
     index,
-    /`registry-mcp`[^\n]*Source build only; no numbered-release asset, installer component, `rstack` component, or container image\./u,
+    /`registry-transform`[^\n]*Source build only; no numbered-release asset, installer component, `rstack` component, or container image\./u,
   );
   assert.match(page, /^## Availability$/mu);
   assert.match(
     page,
-    /Build `registry-mcp` from the exact Registry Stack source revision you intend to operate\./u,
+    /Build `registry-transform` from the exact Registry Stack source revision you intend to operate\./u,
   );
   assert.match(
     page,

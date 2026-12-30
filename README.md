@@ -49,10 +49,11 @@ Choose the products you need. Each has its own deployment contract and tools.
   PostgreSQL schema, a REST API, per-profile permissions, revision history, and
   an audit journal.
   Docs: [Base Registry Engine overview](https://docs.registrystack.org/dev/start/breg-quickstart/).
-  Two supporting services run beside it: `breg-mcp`, an MCP gateway a chat
+  Two supporting services run beside it: `registry-mcp`, an MCP gateway a chat
   host uses to read one verified citizen's own data and draft a Proposal,
-  and `breg-review`, the page where that citizen reviews and submits the draft.
-  Docs: [Citizen chat assistant](https://docs.registrystack.org/dev/configure/breg-mcp/).
+  and Registry Confirmation (`confirmation`), the page where that citizen
+  reviews and submits the draft.
+  Docs: [Citizen chat assistant](https://docs.registrystack.org/dev/configure/citizen-chat-assistant/).
 - **Registry Evidence:** signed, minimum-disclosure assertions from fixed
   requests to authoritative sources. Version 1 excludes credential lifecycles,
   documents, federation, and a general policy engine.
@@ -159,7 +160,7 @@ names. For other products and the BReg citizen services, find their installers
 and check binary availability for your platform in the assets for your
 [release tag](https://github.com/registrystack/registry-stack/releases).
 
-Container images for `breg`, `breg-mcp`, `breg-review`, `casework`, `booking`,
+Container images for `breg`, `casework`, `booking`,
 `notifications`, `registry-document-generation`, `evidence`, `evidence-oid4vci`, and `discovery`
 are published as `ghcr.io/registrystack/<name>:<tag>`. See
 [platform support](https://docs.registrystack.org/dev/explanation/known-limitations/#platform-support)
@@ -202,9 +203,9 @@ flowchart LR
   `crates/registry-adapter` (`adapter`) and `crates/registry-adapter-job`
   (`adapter-job`), Registry Document Generation in `crates/registry-document-generation` with one
   `registry-document-generation` binary, and the Document Store in
-  `crates/registry-documents` with one `documents` binary. The Base Registry
-  Engine citizen services live in `crates/registry-breg-mcp` (`breg-mcp`) and
-  `crates/registry-breg-review` (`breg-review`).
+  `crates/registry-documents` with one `documents` binary. The citizen
+  services beside the Base Registry Engine live in `crates/registry-mcp`
+  (`registry-mcp`) and `crates/registry-confirmation` (`confirmation`).
 - `products/`: product-owned docs, examples, Docker inputs, specs, security
   material, scripts, performance harnesses, and fixtures that are not normal
   workspace crates.

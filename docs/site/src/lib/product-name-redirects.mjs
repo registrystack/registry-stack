@@ -164,6 +164,31 @@ const moves = [
       'v1document-types',
     ],
   },
+  {
+    // The citizen services kept their docset product, so the product renamed in
+    // the same release marks the docsets that publish the new names. The
+    // gateway's command pages lead to the guide, because the registry-mcp
+    // command pages stay drafts until their review.
+    product: 'registry-booking',
+    pages: [
+      ['configure/breg-mcp', 'configure/citizen-chat-assistant'],
+      ['reference/cli/breg-mcp', 'configure/citizen-chat-assistant'],
+      ['reference/cli/breg-mcp/check', 'configure/citizen-chat-assistant'],
+      ['reference/cli/breg-mcp/generate', 'configure/citizen-chat-assistant'],
+      ['reference/cli/breg-mcp/generate/identity-facts', 'configure/citizen-chat-assistant'],
+      ['reference/cli/breg-mcp/serve', 'configure/citizen-chat-assistant'],
+    ],
+    binaries: [
+      ['breg-review', 'confirmation', [
+        'check',
+        'serve',
+      ]],
+      ['bregctl/review', 'bregctl/confirmation', [
+        'check',
+        'serve',
+      ]],
+    ],
+  },
 ];
 
 export function productNameRedirects(docset, internalRedirect) {
@@ -181,6 +206,7 @@ export function productNameRedirects(docset, internalRedirect) {
         move('reference/cli/' + from + suffix, 'reference/cli/' + to + suffix);
       }
     }
+    if (!api) continue;
     // Generated OpenAPI pages have no Markdown twin.
     const [from, to] = api.map((slug) => 'reference/apis/' + slug);
     move(from, to, false);

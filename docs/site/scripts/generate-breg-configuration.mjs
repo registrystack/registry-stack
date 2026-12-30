@@ -105,9 +105,13 @@ export const TOOL_CONTRACTS = [...DEV_CONTRACTS, ...BREG_TOOL_CONTRACTS];
 
 // The runtime documents of the supporting services beside the engine.
 export const SERVICE_CONTRACTS = [
-  { id: 'mcp-runtime', title: 'breg-mcp runtime.yaml', file: 'mcp-runtime/mcp-runtime.schema.json' },
-  { id: 'review-runtime', title: 'breg-review runtime.yaml', file: 'review-runtime/review-runtime.schema.json' },
-].map(contract('beta', 'configure/breg-mcp.mdx'));
+  contract('beta', 'configure/citizen-chat-assistant.mdx', 'products/platform/generated/mcp-runtime')(
+    { id: 'mcp-runtime', title: 'registry-mcp runtime.yaml', file: 'mcp-runtime.schema.json' },
+  ),
+  contract('beta', 'configure/citizen-chat-assistant.mdx')(
+    { id: 'confirmation-runtime', title: 'confirmation runtime.yaml', file: 'confirmation-runtime/runtime.schema.json' },
+  ),
+];
 
 export const CLIENT_CAPABILITIES = 'products/breg/contracts/client-capabilities.json';
 const PROPOSAL_QUERY_TYPE = 'BRegProposalQuery.';

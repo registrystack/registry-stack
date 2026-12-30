@@ -14,9 +14,9 @@
  * @type {Readonly<Record<string, readonly string[]>>}
  */
 export const PRODUCT_PAGES = Object.freeze({
-  // The Base Registry Engine citizen services, breg-mcp and breg-review. The
+  // The citizen services beside the Base Registry Engine. The
   // Base Registry Engine itself is published by every docset.
-  'registry-breg-services': Object.freeze(['configure/breg-mcp']),
+  'registry-breg-services': Object.freeze(['configure/citizen-chat-assistant']),
   'registry-booking': Object.freeze([
     'start/booking',
     'tutorials/first-booking',
@@ -83,7 +83,7 @@ export const PRODUCT_PAGES = Object.freeze({
  * @type {Readonly<Record<string, readonly string[]>>}
  */
 export const PRODUCT_CLI_BINARIES = Object.freeze({
-  'registry-breg-services': Object.freeze(['breg-mcp', 'breg-review']),
+  'registry-breg-services': Object.freeze(['confirmation']),
   'registry-booking': Object.freeze(['booking', 'bookingctl']),
   'registry-document-generation': Object.freeze(['registry-document-generation']),
   'registry-notifications': Object.freeze(['notifications', 'notificationsctl']),
