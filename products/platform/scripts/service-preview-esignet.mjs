@@ -454,9 +454,12 @@ export async function stageDocumentsEsignetPreview(project, replaceIn) {
     "  if (ctx.caller.kind !== 'person') return new Response(null, { status: 403 })",
     "  const policies = await ctx.asCaller.documents.call('listDocumentPolicies')",
     '  const listed = await ctx.asCaller.documents.listDocumentsPage()',
+    '  const documents = await Promise.all(listed.items.map(async ({ id }) => ({',
+    '    id, content: await (await ctx.asCaller.documents.download(id)).text(),',
+    '  })))',
     '  return Response.json({',
     '    policies: policies.data.items.map(item => item.id),',
-    '    documents: listed.items,',
+    '    documents,',
     '  })',
     '})',
     '',
@@ -583,6 +586,49 @@ export async function stageDocumentsEsignetPreview(project, replaceIn) {
   await writeFile(join(project, 'session.yaml'), documentsSession)
 }
 
+const placedLetter = '%PDF-1.7 a letter that the applicant placed'
+
+// Sends the page's own calls through Session to the Document Store. Session
+// tells the store where this person signed in.
+async function placeAndReadOnPage(page) {
+  return page.evaluate(async ({ content, digest }) => {
+    const store = async (path, init = {}) => {
+      const response = await fetch('/applicant-documents/' + path, {
+        ...init,
+        headers: { 'Registry-Client': 'page', ...init.headers },
+        redirect: 'error',
+        signal: AbortSignal.timeout(8_000),
+      })
+      if (!response.ok) throw new Error(`${init.method ?? 'GET'} answered ${response.status}`)
+      return response
+    }
+    const bytes = new TextEncoder().encode(content)
+    const reserved = await store('documents', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Idempotency-Key': crypto.randomUUID() },
+      body: JSON.stringify({
+        policyId: 'applicant-upload', mediaType: 'application/pdf',
+        length: bytes.length, expectedDigest: digest,
+      }),
+    })
+    const { document: { id, version }, uploadPath } = await reserved.json()
+    await store(uploadPath.replace(/^\/v1\//u, ''), {
+      method: 'PUT', headers: { 'Content-Type': 'application/pdf' }, body: bytes,
+    })
+    for (let attempt = 0; attempt < 60; attempt += 1) {
+      const view = await (await store('documents/' + id)).json()
+      if (view.version.status === 'ready') break
+      if (attempt === 59) throw new Error(`The document stayed ${view.version.status}.`)
+      await new Promise(resolve => setTimeout(resolve, 250))
+    }
+    const read = await store(`documents/${id}/versions/${version.id}/content`)
+    return { id, content: await read.text() }
+  }, {
+    content: placedLetter,
+    digest: 'sha256:' + createHash('sha256').update(placedLetter).digest('hex'),
+  })
+}
+
 export async function documentsEsignetPreview(browser, project, dev) {
   const run = await dev('start', project, '--ttl', '5m')
   try {
@@ -599,18 +645,26 @@ export async function documentsEsignetPreview(browser, project, dev) {
     await visitExternal(browser, run, 'external-applicant', 'applicant', async page => {
       await page.waitForURL(new URL('/applicant.html', run.application).href)
       await person(page)
-      const answer = await page.evaluate(async () => {
+      const list = () => page.evaluate(async () => {
         const response = await fetch('/api/functions/list-documents', {
           headers: { 'Registry-Client': 'page' },
         })
         return { status: response.status, body: await response.json() }
       })
+      const answer = await list()
       assert.equal(answer.status, 200,
         'Documents must authenticate the exchanged Session cookie through the Session function pass.')
       assert.deepEqual(answer.body, { policies: ['applicant-upload'], documents: [] })
+      // A person of the outside provider places a document on the page. The page,
+      // the function and the list all find it for this same person.
+      const placed = await placeAndReadOnPage(page)
+      assert.equal(placed.content, placedLetter, 'The person must read the document on the page.')
+      assert.deepEqual(await list(), {
+        status: 200, body: { policies: ['applicant-upload'], documents: [placed] },
+      }, 'The function must list and read the document that the person placed on the page.')
     })
   } finally {
     await dev('stop', run.run_id, '--clean')
   }
-  return { checkedDocumentsExchange: true }
+  return { checkedDocumentsExchange: true, checkedOwnDocument: true }
 }
