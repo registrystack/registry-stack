@@ -503,17 +503,26 @@ fn field_difference(before: &Value, after: &Value) -> FieldDifference {
         .filter(|(name, definition)| old.get(*name).is_some_and(|other| other != *definition))
         .map(|(name, _)| name.clone())
         .collect::<BTreeSet<_>>();
+    // Whether a field must be there is written beside it, not in its definition.
+    let (mut old_required, mut new_required) = (BTreeSet::new(), BTreeSet::new());
+    required_fields(before, "", &mut old_required);
+    required_fields(after, "", &mut new_required);
+    changed.extend(
+        old_required
+            .symmetric_difference(&new_required)
+            .filter(|name| !gained.iter().chain(&lost).any(|field| within(name, field)))
+            .cloned(),
+    );
     // A list or group can change its own bounds while its fields stay equal.
     for (name, definition) in before["properties"].as_object().into_iter().flatten() {
-        let within = |field: &String| {
-            field
-                .strip_prefix(name.as_str())
-                .is_some_and(|rest| rest.is_empty() || rest.starts_with(['.', '[']))
-        };
         if after["properties"]
             .get(name)
             .is_some_and(|other| other != definition)
-            && !gained.iter().chain(&lost).chain(&changed).any(within)
+            && !gained
+                .iter()
+                .chain(&lost)
+                .chain(&changed)
+                .any(|field| within(name, field))
         {
             changed.insert(name.clone());
         }
@@ -522,6 +531,37 @@ fn field_difference(before: &Value, after: &Value) -> FieldDifference {
         gained,
         lost,
         changed: changed.into_iter().collect(),
+    }
+}
+
+/// Whether `field` is `name` or lies inside it.
+fn within(name: &str, field: &str) -> bool {
+    field
+        .strip_prefix(name)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with(['.', '[']))
+}
+
+/// The fields a display schema requires, written as `displayed_fields` does.
+fn required_fields(schema: &Value, at: &str, fields: &mut BTreeSet<String>) {
+    let path = |name: &str| {
+        if at.is_empty() {
+            name.to_owned()
+        } else {
+            format!("{at}.{name}")
+        }
+    };
+    let required = schema["required"].as_array().into_iter().flatten();
+    fields.extend(required.filter_map(Value::as_str).map(path));
+    for (name, definition) in schema["properties"].as_object().into_iter().flatten() {
+        required_fields(definition, &path(name), fields);
+    }
+    if schema["items"].is_object() {
+        required_fields(&schema["items"], &format!("{at}[]"), fields);
+    }
+    for alternative in ["anyOf", "oneOf", "allOf"] {
+        for schema in schema[alternative].as_array().into_iter().flatten() {
+            required_fields(schema, at, fields);
+        }
     }
 }
 
