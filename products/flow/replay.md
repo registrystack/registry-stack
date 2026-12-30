@@ -35,6 +35,17 @@ filing time and operation keys. Resolve outstanding owner effects before
 choosing an authorized exit. Review and approve the corrected definition for
 new work. Do not resubmit an affected filing to trigger a second decision.
 
+## Expect a refusal for an earlier interpreter
+
+A new interpreter version means that the form of the history changed. The
+current v2 interpreter is `2.1.0`. It refuses a ledger with a run of `2.0.0`,
+open or ended, before the first write. `migrate`, `plan`, `apply` and `serve`
+report `flow.deployment.history-unsupported`. For a previous writer with that
+version, run the v1 comparison below and leave out the steps for
+`flow_v2_source` and `flow_v2_upgrade`. Finish such work on the previous
+version and start the current one with a new database. The test
+`a_ledger_of_an_earlier_interpreter_is_refused_unchanged` covers the refusal.
+
 ## Prepare the previous writer
 
 Use the repository's Rust toolchain, PostgreSQL 17 tools and Python 3.

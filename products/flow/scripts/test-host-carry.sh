@@ -5,7 +5,7 @@ set -euo pipefail
 image='docker.io/library/postgres:17.11@sha256:67f41722b7a8cbdb868a44a4995c846eddfdc2973bccb291ce937dce88ad5675'
 password="$(openssl rand -hex 24)"
 container="$(POSTGRES_PASSWORD="$password" docker run --detach --rm \
-	--env POSTGRES_PASSWORD --publish 127.0.0.1::5432 "$image")"
+	--env POSTGRES_PASSWORD --publish 127.0.0.1::5432 "$image" -c max_connections=300)"
 trap 'docker stop "$container" >/dev/null' EXIT
 endpoint="$(docker port "$container" 5432/tcp)"
 [[ "$endpoint" =~ ^127\.0\.0\.1:[0-9]+$ ]]
@@ -152,14 +152,14 @@ ledger_tests=(
 	occurrence_tests::lookup::legacy_lookup_includes_metadata_in_the_byte_limit
 	occurrence_tests::lookup::lookup_pages_use_the_last_visible_pair
 	occurrence_tests::lookup::lookup_seeks_into_large_histories
-	occurrence_tests::one_owner_wake_rechecks_a_wait_once_without_dispatch
-	occurrence_tests::reconciliation_is_separate_from_dispatch_and_closure
-	occurrence_tests::revocation_after_preparation_suppresses_the_unsent_request
 	occurrence_tests::not_dispatched::a_call_that_never_leaves_ends_with_the_recovery_time
 	occurrence_tests::not_dispatched::a_lost_answer_after_a_call_that_never_left_sends_nothing_twice
 	occurrence_tests::not_dispatched::a_procedure_of_the_first_interpreter_keeps_its_attempts_too
 	occurrence_tests::not_dispatched::a_register_action_that_never_left_is_tried_again_with_its_only_attempt
 	occurrence_tests::not_dispatched::an_office_question_that_never_left_is_asked_again_with_its_only_attempt
+	occurrence_tests::one_owner_wake_rechecks_a_wait_once_without_dispatch
+	occurrence_tests::reconciliation_is_separate_from_dispatch_and_closure
+	occurrence_tests::revocation_after_preparation_suppresses_the_unsent_request
 	occurrence_tests::status::correlation_survives_settlement_and_erasure_without_leaking_a_private_key
 	occurrence_tests::status::erased_return_directs_the_supervisor_to_casework
 	occurrence_tests::status::lookup_and_command_replay_do_not_disclose_internal_occurrence_addresses
@@ -180,6 +180,56 @@ for i in "${!ledger_tests[@]}"; do
 		awk '{print} /^test result: ok\. 1 passed;/ {passed=1} END {exit !passed}'
 done
 
+# These cases spend most of their time waiting, so several run side by side.
+long_tests=(
+	occurrence_tests::database_faults::a_statement_limit_while_recording_does_not_block_the_run
+	occurrence_tests::database_faults::an_answer_without_a_database_fault_continues_the_run
+	occurrence_tests::database_faults::lost_sessions_during_an_answer_do_not_block_the_run
+	occurrence_tests::database_faults::lost_unused_sessions_block_no_run
+	occurrence_tests::database_faults::sessions_lost_at_any_moment_block_no_run
+	occurrence_tests::database_faults::sessions_lost_in_an_activity_statement_block_no_run
+	occurrence_tests::database_faults::sessions_lost_in_an_engine_commit_block_no_run
+	occurrence_tests::long_wait::a_hint_during_a_running_check_makes_the_next_check_due
+	occurrence_tests::long_wait::a_history_stays_bounded_over_many_checks
+	occurrence_tests::long_wait::a_lost_change_of_history_continues_the_run
+	occurrence_tests::long_wait::a_lost_reply_crosses_the_change_of_history
+	occurrence_tests::long_wait::a_restart_and_a_flood_of_hints_cross_the_change_of_history
+	occurrence_tests::long_wait::a_run_ends_at_every_place_around_the_change_of_history
+	occurrence_tests::long_wait::a_sweep_over_two_hundred_long_histories_takes_less_than_a_second
+	occurrence_tests::long_wait::an_appointment_crosses_the_change_and_retention_removes_every_history
+	occurrence_tests::planned_stop::a_send_cut_by_a_longer_stop_is_looked_up_and_never_repeated
+	occurrence_tests::planned_stop::a_send_cut_by_a_permitted_stop_is_looked_up_and_never_repeated
+	occurrence_tests::planned_stop::an_answer_window_that_ends_in_a_longer_stop_needs_one_reconcile
+	occurrence_tests::planned_stop::an_answer_window_that_ends_in_a_permitted_stop_needs_one_reconcile
+	occurrence_tests::planned_stop::an_unknown_send_after_its_recovery_time_waits_for_an_operator
+	occurrence_tests::planned_stop::an_unknown_send_is_looked_up_after_a_longer_stop
+	occurrence_tests::planned_stop::an_unknown_send_is_looked_up_after_a_permitted_stop
+	occurrence_tests::planned_stop::waiting_runs_go_on_after_a_permitted_stop
+	occurrence_tests::planned_stop::waiting_runs_go_on_after_a_stop_longer_than_permitted
+	occurrence_tests::replaced_execution::a_stalled_run_continues_in_a_new_execution
+	occurrence_tests::replaced_execution::a_stalled_run_that_may_not_be_replaced_is_reported_and_keeps_waiting
+	occurrence_tests::replaced_execution::a_step_that_cannot_finish_leaves_the_other_runs_their_turn
+	occurrence_tests::replaced_execution::a_stop_during_a_lost_connection_ends_in_time_and_repeats_no_send
+	occurrence_tests::replaced_execution::an_ended_execution_is_replaced_three_times_without_progress
+	occurrence_tests::replaced_execution::the_successor_of_a_cancelled_run_closes_its_accepted_question
+	occurrence_tests::replaced_execution::the_successor_of_a_cancelled_run_closes_its_uncertain_question
+	occurrence_tests::replaced_execution::the_successor_of_a_cancelled_run_never_sends_its_unsent_question
+	occurrence_tests::replaced_execution::the_successor_of_an_expired_run_never_sends_its_unsent_question
+)
+run_long() {
+	local database="long_$1" test_path="$2"
+	docker exec "$container" createdb -U postgres "$database"
+	FLOW_TEST_DATABASE_URL="postgresql://postgres:$password@$endpoint/$database" \
+		cargo test --locked --manifest-path crates/registry-flow/Cargo.toml \
+		--features postgres-test --lib "$test_path" -- --exact |
+		awk '{print} /^test result: ok\. 1 passed;/ {passed=1} END {exit !passed}'
+}
+for i in "${!long_tests[@]}"; do
+	if ((i >= 4)); then wait -n; fi
+	run_long "$i" "${long_tests[$i]}" &
+done
+for ((i = 0; i < 4; i++)); do wait -n; done
+
 for target in postgres_upgrade postgres_replay; do
 	docker exec "$container" createdb -U postgres "$target"
 	FLOW_TEST_DATABASE_URL="postgresql://postgres:$password@$endpoint/$target" \
@@ -189,6 +239,7 @@ done
 
 # Each case locks tables or refuses connections of its own database.
 for test_path in \
+	a_ledger_of_an_earlier_interpreter_is_refused_unchanged \
 	a_waiting_sweep_delays_neither_a_request_nor_the_stop \
 	the_worker_goes_on_by_itself_after_the_database_was_away; do
 	database="outage_${test_path:0:12}"

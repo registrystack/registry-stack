@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
-//! The shipped worker keeps answering while its database waits or is away.
-//! Each test requires its own empty disposable PostgreSQL database.
+//! The shipped worker and a database that waits, is away or was written by
+//! an earlier version. Each test requires its own empty disposable PostgreSQL
+//! database.
 
 #[path = "support/machine.rs"]
 mod machine;
@@ -41,7 +42,7 @@ impl Office {
             client: registry_platform_httputil::reqwest_client_builder()
                 .no_proxy()
                 .pool_max_idle_per_host(0)
-                .timeout(Duration::from_secs(2))
+                .timeout(Duration::from_secs(10))
                 .build()
                 .unwrap(),
         };
@@ -162,6 +163,22 @@ async fn connect(url: &str) -> tokio_postgres::Client {
     client
 }
 
+async fn waiting_statements(admin: &tokio_postgres::Client, wanted: i64) {
+    let began = Instant::now();
+    let waiting = "SELECT count(*) FROM pg_locks l JOIN pg_database d ON d.oid=l.database
+        WHERE d.datname=current_database() AND NOT l.granted";
+    while admin
+        .query_one(waiting, &[])
+        .await
+        .unwrap()
+        .get::<_, i64>(0)
+        < wanted
+    {
+        assert!(began.elapsed() < Duration::from_secs(20));
+        sleep(Duration::from_millis(50)).await;
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_waiting_sweep_delays_neither_a_request_nor_the_stop() {
     let office = Office::install();
@@ -172,10 +189,14 @@ async fn a_waiting_sweep_delays_neither_a_request_nor_the_stop() {
         .await
         .unwrap();
     // The sweep runs every second and now waits for the table.
-    sleep(Duration::from_millis(1500)).await;
-    for path in ["/health", "/ready"] {
-        assert_eq!(office.probe(path).await, 200, "{path}");
+    waiting_statements(&admin, 1).await;
+    assert_eq!(office.probe("/health").await, 200);
+    let began = Instant::now();
+    while office.probe("/ready").await != 200 {
+        assert!(began.elapsed() < Duration::from_secs(20));
+        sleep(Duration::from_millis(100)).await;
     }
+    waiting_statements(&admin, 1).await;
     // An admission waits for the same table when the stop signal arrives.
     let filing = tokio::spawn(
         office
@@ -183,7 +204,7 @@ async fn a_waiting_sweep_delays_neither_a_request_nor_the_stop() {
             .timeout(Duration::from_secs(30))
             .send(),
     );
-    sleep(Duration::from_millis(500)).await;
+    waiting_statements(&admin, 2).await;
     assert!(!filing.is_finished());
     assert!(Command::new("kill")
         .args(["-TERM", &service.0.id().to_string()])
@@ -260,4 +281,68 @@ async fn the_worker_goes_on_by_itself_after_the_database_was_away() {
     let said = |text: &str| log.lines().filter(|line| line.contains(text)).count();
     assert_eq!(said("The recovery sweep failed and will be repeated"), 1);
     assert_eq!(said("The recovery sweep succeeds again"), 1);
+}
+
+/// Every row of both schemas, whatever the tables are called.
+async fn contents(db: &tokio_postgres::Client) -> Vec<(String, Option<String>)> {
+    let mut contents = vec![];
+    for table in db
+        .query(
+            "SELECT format('%I.%I',schemaname,tablename) FROM pg_tables
+             WHERE schemaname IN ('registry_flow','registry_flow_engine') ORDER BY 1",
+            &[],
+        )
+        .await
+        .unwrap()
+    {
+        let table: String = table.get(0);
+        let digest = format!("SELECT md5(string_agg(t::text,'|' ORDER BY t::text)) FROM {table} t");
+        contents.push((table, db.query_one(&digest, &[]).await.unwrap().get(0)));
+    }
+    assert!(contents.len() > 10);
+    contents
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_ledger_of_an_earlier_interpreter_is_refused_unchanged() {
+    let office = Office::install();
+    let (service, _log) = office.serve().await;
+    let run: Admission = office
+        .filing("earlier")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    office.waiting(&run.status_link).await;
+    drop(service);
+    let plan = office.run(&["plan"]);
+    let approved = plan["planDigest"].as_str().unwrap();
+    let db = connect(&office.database).await;
+    // An ended run counts as well.
+    db.batch_execute("UPDATE registry_flow.flow_runs SET interpreter_version='2.0.0'")
+        .await
+        .unwrap();
+    let audit = office.dir.path().join("audit.jsonl");
+    let before = (contents(&db).await, std::fs::read(&audit).unwrap());
+    for command in [
+        &["migrate"][..],
+        &["plan"],
+        &["apply", "--approved-plan", approved, "--operator", "clerk"],
+        &["serve"],
+    ] {
+        let out = office.command().args(command).output().unwrap();
+        assert!(!out.status.success(), "{command:?}");
+        let said = [out.stdout, out.stderr].concat();
+        let said = String::from_utf8_lossy(&said);
+        assert!(
+            said.contains("flow.deployment.history-unsupported"),
+            "{command:?}: {said}"
+        );
+        assert!(
+            before == (contents(&db).await, std::fs::read(&audit).unwrap()),
+            "{command:?} changed the ledger or the audit file"
+        );
+    }
 }

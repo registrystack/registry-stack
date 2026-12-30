@@ -213,11 +213,42 @@ rstack flow host --posture production --installation "$INSTALLATION" --runtime "
 Check that `/ready` returns HTTP 200 on the private network before admitting filings.
 
 Before an upgrade, stop admissions and all writers. Back up both schemas together and keep the original binaries or image digests, packages, bindings and audit keys.
+If the new version reports `flow.deployment.history-unsupported`, it has changed nothing.
+The database holds runs of an earlier v2 interpreter, which the new version cannot continue.
+Start the earlier version again and finish or cancel its open runs.
+Then start the new version with a new database, and keep the old one for its records.
 Follow the [upgrade procedure](https://github.com/registrystack/registry-stack/blob/main/crates/registry-flow/README.md#upgrading-an-installation) for open runs.
 If you must [restore a backup](https://github.com/registrystack/registry-stack/blob/main/crates/registry-flow/README.md#if-the-upgrade-fails), keep the other copy offline and reconcile the original requests with their owners before resuming.
 Restoring Flow cannot undo a licence change.
 
 {/* Evidence: crates/registry-flow/src/cli.rs Operation, crates/registry-flow/src/runtime.rs apply, crates/registry-flow/tests/http_runtime.rs production_quote_serves_and_recovers_without_migration_authority, products/flow/README.md inventory.incompatible */}
+
+## After an outage or a long stop
+
+Leave the worker running while its database is away.
+`/health` answers and `/ready` returns HTTP 503 until the database is back.
+Open runs then go on by themselves.
+
+You can also stop the worker for longer than `maximumDelaySeconds`.
+At the next start the log gives the number of late runs and the longest delay.
+Flow looks up each write whose reply was lost and does not send it again without an answer from its owner.
+It may repeat a plain read.
+A call that was sent has its own recovery time. If the stop outlasts it, the run is blocked and you need to [recover it](#recover-a-run).
+
+Watch these metrics with a token that has `read-all`:
+
+| Metric | What to do |
+| --- | --- |
+| `flow_sweep_age_seconds` | The recovery sweep runs every `sweepSeconds`. If the value keeps growing, check the log and the load of the database, then restart the worker. |
+| `flow_sweep_unavailable` | A value above zero once is harmless, because the next sweep tries again. If it stays, check the database, its locks and the audit destination. |
+| `flow_stalled_runs`, `flow_stalled_seconds` | These runs stand still and Flow could not start a new execution for them. Restart the worker. If they remain, `reconcile` each one. |
+| `flow_unsettled_writes` | A write may have arrived, but its reply was lost and Flow cannot ask. The log gives the run, the operation and the destination. Check there, then [close the unverified write](https://github.com/registrystack/registry-stack/blob/main/products/flow/README.md#close-an-unverified-write). This ends the run. Flow never sends the write again. |
+| `flow_late_checks_total` | Late checks since the start. If it grows while the worker runs, the worker or the database is too slow for the load. |
+
+If the engine loses an execution, Flow starts a new one and records `execution-replaced` in the audit log.
+After three new executions without progress the run is blocked with reason `execution-interrupted`.
+
+{/* Evidence: crates/registry-flow/src/engine.rs sweep replace report_late unsettled, crates/registry-flow/src/http.rs recover metrics ready, crates/registry-flow/tests/service_outage.rs the_worker_goes_on_by_itself_after_the_database_was_away, crates/registry-flow/src/occurrence_tests/planned_stop.rs an_unknown_send_is_looked_up_after_a_longer_stop, crates/registry-flow/src/occurrence_tests/replaced_execution.rs an_ended_execution_is_replaced_three_times_without_progress */}
 
 ## Recover a run
 

@@ -69,7 +69,7 @@ def release(args, root, source, owners, environment):
 
 def activate(site, plan, host, version, *options):
     hosted.check_renewal_plan(plan, site.config, site.package, licensing.RenewalBindings(), site.route)
-    assert plan["version"] == version and plan["interpreterVersion"] == version + ".0.0"
+    assert plan["version"] == version and plan["interpreterVersion"] == {"1": "1.0.0", "2": "2.1.0"}[version]
     assert not plan["inventory"]["incompatible"] and not plan.get("openRunConflict")
     site.plan = plan
     site.activation = host.cli("apply", *APPROVE, plan["planDigest"], *options)["activation"]

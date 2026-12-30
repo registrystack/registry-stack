@@ -1022,12 +1022,27 @@ class RustGateInventoryTest(unittest.TestCase):
             if test.kind == "lib" and test.ignored is None
             and any("postgres-test" in condition for condition in test.conditions)
         )
-        for index, name in enumerate(ledger_tests):
+        # Long waits run side by side, so their order is not fixed.
+        waits = tuple(f"occurrence_tests::{module}::" for module in (
+            "database_faults", "long_wait", "planned_stop", "replaced_execution"))
+        long_tests = [name for name in ledger_tests if name.startswith(waits)]
+        expected_long = []
+        for index, name in enumerate(long_tests):
+            expected_long.append(f"createdb -U postgres long_{index}")
+            expected_long.append(f"long_{index} {runtime} --lib {name} -- --exact")
+        for index, name in enumerate(sorted(set(ledger_tests) - set(long_tests))):
             expected.append(f"createdb -U postgres ledger_{index}")
             expected.append(f"ledger_{index} {runtime} --lib {name} -- --exact")
         for target in ("postgres_upgrade", "postgres_replay"):
             expected.append(f"createdb -U postgres {target}")
             expected.append(f"{target} {runtime} --test {target}")
+        outages = sorted(
+            test.path for test in read_crate(root, root / "crates/registry-flow")
+            if test.kind == "test" and test.target == "service_outage"
+        )
+        for name in outages:
+            expected.append(f"createdb -U postgres outage_{name[:12]}")
+            expected.append(f"outage_{name[:12]} {runtime} --test service_outage {name} -- --exact")
         expected.extend([
             "createdb -U postgres assessment",
             "createdb -U postgres library",
@@ -1036,7 +1051,10 @@ class RustGateInventoryTest(unittest.TestCase):
             "createdb -U postgres replay_current",
             f"replay_current {runtime} --lib engine::replay_capture::current_writer -- --ignored --exact",
         ])
-        self.assertEqual(result.stderr.splitlines(), expected)
+        calls = result.stderr.splitlines()
+        beside = [call for call in calls if call.removeprefix("createdb -U postgres ").startswith("long_")]
+        self.assertEqual(sorted(beside), sorted(expected_long))
+        self.assertEqual([call for call in calls if call not in beside], expected)
         # Cargo succeeds when a stale exact filter selects zero tests.
         empty = trace.replace("1 passed", "0 passed")
         result = subprocess.run(["bash", "-c", empty + script], capture_output=True, check=False)

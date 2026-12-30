@@ -250,7 +250,7 @@ def cancel(host, token, admission):
 
 
 def check_plan(plan, release, config):
-    assert plan["interpreterVersion"] == "2.0.0" and plan["packageDigest"] == release.package
+    assert plan["interpreterVersion"] == "2.1.0" and plan["packageDigest"] == release.package
     assert plan["definitions"][release.alias] == release.supplier
     assert plan["eventTriggers"] == ["renewal"] and plan["operations"] == ["offices.review", "register.read"]
     steps = plan["processes"][release.alias]["steps"]

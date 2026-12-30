@@ -3,15 +3,15 @@
 mod posture;
 pub(crate) mod upgrade;
 use crate::{ownership, Error, InstalledPlan, Package, Plan, Result};
-use deadpool_postgres::{Client, Manager, Pool};
+use deadpool_postgres::{Client, Manager, ManagerConfig, Pool, RecyclingMethod};
 use duroxide_pg::{MigrationPolicy, PostgresProvider, ProviderConfig};
 use registry_platform_activation as activation;
 use registry_platform_dispatch::postgres::{enqueue, JobKey, JobTable};
 use registry_platform_postgres as pg;
 use registry_platform_posture::Posture;
 use serde_json::Value;
-use std::{io::Write, sync::Arc, time::Duration};
-use tokio_postgres::{NoTls, Transaction};
+use std::{cell::Cell, future::Future, io::Write, sync::Arc, time::Duration};
+use tokio_postgres::{error::SqlState, NoTls, Transaction};
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
@@ -85,6 +85,48 @@ fn layout() -> activation::Layout {
         true,
     )
     .expect("static SQL names")
+}
+
+tokio::task_local! {
+    /// Set when a statement or a connection attempt of this task failed
+    /// because the server went away.
+    static DISCONNECTED: Cell<bool>;
+}
+
+/// Report whether `work` met a lost connection. The public error of the
+/// ledger stays the same for every cause.
+pub(crate) async fn watch_disconnect<T>(work: impl Future<Output = T>) -> (T, bool) {
+    DISCONNECTED
+        .scope(Cell::new(false), async {
+            let result = work.await;
+            (result, DISCONNECTED.with(Cell::get))
+        })
+        .await
+}
+
+pub(crate) fn note_disconnect(error: &tokio_postgres::Error) {
+    use std::error::Error as _;
+    let lost = match error.code() {
+        Some(code) => {
+            code.code().starts_with("08")
+                || [
+                    SqlState::ADMIN_SHUTDOWN,
+                    SqlState::CRASH_SHUTDOWN,
+                    SqlState::CANNOT_CONNECT_NOW,
+                ]
+                .contains(code)
+        }
+        None => {
+            error.is_closed()
+                || error
+                    .source()
+                    .is_some_and(|cause| cause.is::<std::io::Error>())
+        }
+    };
+    if lost {
+        // Outside a watched activity nobody asks.
+        let _ = DISCONNECTED.try_with(|seen| seen.set(true));
+    }
 }
 
 fn table() -> JobTable {
@@ -222,6 +264,10 @@ impl Database {
         config.options("-c search_path=registry_flow,pg_catalog");
         pg::set_runtime_session_defaults(&mut config);
         let mut certificate = None;
+        // A restart of the server leaves dead sessions in the pool.
+        let recycling = ManagerConfig {
+            recycling_method: RecyclingMethod::Verified,
+        };
         let manager = if verified {
             use tokio_postgres_rustls::MakeRustlsConnect;
             let tls = if let Some(ca) = ca {
@@ -248,13 +294,14 @@ impl Database {
                     .map_err(|_native_trust_store_unreadable| Error::Invalid)?
                     .0
             };
-            Manager::new(config, tls)
+            Manager::from_config(config, tls, recycling)
         } else {
-            Manager::new(config, NoTls)
+            Manager::from_config(config, NoTls, recycling)
         };
         let pool = Pool::builder(manager)
             .max_size(8)
             .wait_timeout(Some(Duration::from_secs(5)))
+            .recycle_timeout(Some(Duration::from_secs(5)))
             .runtime(deadpool_postgres::Runtime::Tokio1)
             .build()
             .map_err(|_pool_setup_failed| Error::Unavailable)?;
@@ -274,7 +321,17 @@ impl Database {
         self.pool
             .get()
             .await
-            .map_err(|_may_include_connection_detail| Error::Unavailable)
+            .map_err(|_may_include_connection_detail| {
+                let _ = DISCONNECTED.try_with(|seen| seen.set(true));
+                Error::Unavailable
+            })
+    }
+
+    /// Before any write and before the schema check: a run of a retired
+    /// history form can neither be replayed nor repaired by this version.
+    pub(crate) async fn refuse_retired_history(&self) -> Result<()> {
+        self.require_connection(false)?;
+        upgrade::refuse_retired(&**self.client().await?).await
     }
 
     pub(crate) async fn provider(&self, migrate: bool) -> Result<Arc<PostgresProvider>> {
@@ -396,6 +453,7 @@ impl Database {
         let schema = activation::schema_state(&*tx, &layout(), SCHEMA_VERSIONS)
             .await
             .map_err(unverified_ledger)?;
+        upgrade::refuse_retired(&*tx).await?;
         if !SCHEMA_VERSIONS.starts_with(&schema.applied) {
             return Err(Error::Incompatible);
         }
@@ -525,6 +583,7 @@ impl Database {
         current: Option<Arc<dyn Plan>>,
         priors: &[Arc<dyn Plan>],
     ) -> Result<Inventory> {
+        self.refuse_retired_history().await?;
         self.provider(false).await?;
         let mut client = self.client().await?;
         let tx = client
@@ -625,8 +684,9 @@ impl Database {
         let policy = self.retention.as_ref().ok_or(Error::Incompatible)?;
         policy.check(&package.bindings)?;
         let verified = Arc::new(InstalledPlan::restore(package)?);
-        self.open_provider(false).await?;
         let mut client = self.client().await?;
+        upgrade::refuse_retired(&**client).await?;
+        self.open_provider(false).await?;
         let tx = client.transaction().await?;
         // Fence admissions (FOR SHARE on flow_packages) before the first
         // snapshot, so even repeatable read sees every admission we waited for.

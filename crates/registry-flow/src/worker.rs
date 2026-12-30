@@ -69,6 +69,34 @@ async fn cached(tx: &Transaction<'_>, ticket: Ticket) -> Result<Option<Turn>> {
         .transpose()
 }
 
+/// The history of a run is trimmed together with its older receipts. An
+/// activity whose successor has finished must not begin again without one.
+async fn superseded(tx: &Transaction<'_>, ticket: Ticket) -> Result<bool> {
+    Ok(tx
+        .query_one(
+            "SELECT EXISTS(SELECT 1 FROM flow_activity_receipts
+            WHERE run_id=$1 AND generation=$2 AND invocation>$3)",
+            &[&ticket.run, &ticket.generation, &ticket.invocation],
+        )
+        .await?
+        .get(0))
+}
+
+/// Make the scheduled lookups of a run due. This never shortens a retry,
+/// resets a cutoff or bypasses an operator hold.
+pub(crate) async fn advance_checks(tx: &Transaction<'_>, run: Uuid) -> Result<()> {
+    tx.execute(
+        "UPDATE flow_effects SET next_check=clock_timestamp()
+        WHERE run_id=$1 AND occurrence_id IS NOT NULL
+        AND (phase='accepted' OR (phase='reserved' AND kind='read'))
+        AND disposition IS NULL AND leased_until IS NULL AND next_check IS NOT NULL
+        AND recovery_until>clock_timestamp() AND reason IS NULL",
+        &[&run],
+    )
+    .await?;
+    Ok(())
+}
+
 async fn commit(
     tx: deadpool_postgres::Transaction<'_>,
     ticket: Ticket,
@@ -306,6 +334,9 @@ impl Flow {
         if let Some(t) = cached(&tx, ticket).await? {
             return Ok(t);
         }
+        if superseded(&tx, ticket).await? {
+            return Ok(Turn::Fenced);
+        }
         // The worker can beat the sweeper after restart. Check the persisted
         // appointment under the same row lock before consuming the wake. A
         // stale appointment from another revision cannot stop current work.
@@ -350,6 +381,15 @@ impl Flow {
         )
         .await?;
         if plan.execution().is_some() {
+            // A wait stores its appointment with a revision. One without a
+            // revision comes from a hint that arrived during a check.
+            if row
+                .get::<_, Option<DateTime<Utc>>>("check_expected_at")
+                .is_some()
+                && row.get::<_, Option<i64>>("wait_revision").is_none()
+            {
+                advance_checks(&tx, run).await?;
+            }
             return self
                 .tick_v2(tx, ticket, &row, plan.as_ref(), finalizing)
                 .await;

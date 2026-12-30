@@ -173,6 +173,11 @@ the current workers finish the affected runs and reconcile unresolved
 deliveries. Complete that work on the original version before shutdown.
 Rebuild and approve the replacement package for new work separately.
 
+A ledger with a v2 run of interpreter `2.0.0`, open or ended, cannot be
+upgraded. Every command that opens it for the new version reports
+`flow.deployment.history-unsupported` and changes nothing. Finish its open
+runs on the original version and start the new one with a new database.
+
 Pause admissions and automatic restarts. Stop **every** worker and writer
 for the ledger and wait for shutdown. Take a consistent backup as described
 below. Keep the previous binaries or image digests, packages, installations, credentials, policy revisions,
@@ -314,5 +319,5 @@ cargo test --locked --manifest-path crates/registry-flow/Cargo.toml --features p
 | Formal corrections | One successor can claim a verified return. Cleanup preserves only the bounded lookup. Casework rechecks eligibility and decides the new round. | Return migration and competing claim test, renamed step and release checks, hosted formal return after erasure |
 | Disclosure | Callers require a separate result permission. Provider history and audit logs exclude business payloads and credentials. | Restricted HTTP status, audit and history inspection |
 | Reference lookup | Each request requires run visibility. Scope the query before paging. Summaries omit results and occurrence details. Mark status and lookup responses `no-store`. | `occurrence_tests::lookup` covers denial, byte and row limits, both index plans and typed page traversal. `tests/contracts.rs` checks the wire contract. |
-| Recovery | Recovery keeps the original identities, retry limits and cutoffs. A failed execution cannot authorize more dispatches. Each explicit recheck settles once or remains leased. | Provider poison, overdue wait, snapshot, `occurrence_tests::{fair_lookup,independent,external}` and `notification` tests |
+| Recovery | Recovery keeps the original identities, retry limits and cutoffs. A failed execution cannot authorize more dispatches. A new execution continues from the ledger alone: it looks up or closes a request that may have left, and a write that only a person can settle gets none. Each explicit recheck settles once or remains leased. | Provider poison, overdue wait, snapshot, `occurrence_tests::{fair_lookup,independent,external,planned_stop,replaced_execution,database_faults}` and `notification` tests |
 | Cancellation | A confirmed register write stands. An unknown write requires reconciliation. Only an authorised operator may retire an unresolved notification after a final lookup at the recovery limit. | Interrupted stop, late acceptance and hosted issuance with revoked access |

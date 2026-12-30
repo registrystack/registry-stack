@@ -100,7 +100,7 @@ def check_step(actual, expected, contract, digest, pins):
 
 def check_plan(plan, tested, config, pins):
     checked = tested["plan"]
-    assert plan["packageDigest"] == tested["digest"] and plan["interpreterVersion"] == "2.0.0"
+    assert plan["packageDigest"] == tested["digest"] and plan["interpreterVersion"] == "2.1.0"
     assert plan["eventTriggers"] == ["renewal"] and config["hooks"]["renewal"]["provider"] == "register"
     assert set(plan["operations"]) == {"register.read", "register.action", "offices.ask", "offices.review"}
     assert plan["processes"].keys() == checked["processes"].keys()

@@ -420,7 +420,7 @@ def prepare(args, root, stack, channel, loss, *, capture=False, sms=None):
         check_return_preflight(host, owners)
     plan = host.cli("plan")
     assert plan["reviewReturns"]["offices.review"]["owner"] == "Casework"
-    assert plan["packageDigest"] == digest and plan["interpreterVersion"] == "2.0.0"
+    assert plan["packageDigest"] == digest and plan["interpreterVersion"] == "2.1.0"
     assert set(plan["operations"]) == {"register.read", "offices.review", "register.action", "outbox.deliver"}
     steps = plan["processes"]["renewal"]["steps"]
     checked = tested["plan"]

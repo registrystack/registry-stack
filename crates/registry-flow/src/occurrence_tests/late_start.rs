@@ -138,8 +138,7 @@ async fn a_read_without_an_answer_is_tried_again_after_a_long_pause() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn waiting_runs_go_on_when_the_worker_was_away_longer_than_permitted() {
     let owner = Scripted::new([accepted(), Some(Observation::Pending), known()]);
-    let (flow, caller, run, _dir) = question(owner.clone(), Kind::Review, 3).await;
-    let permitted = StdDuration::from_secs(1);
+    let (flow, caller, run, _dir) = question(owner.clone(), Kind::Review, 3600).await;
     let waits = async |engine: &Engine, asked: usize| {
         let began = Instant::now();
         loop {
@@ -153,11 +152,16 @@ async fn waiting_runs_go_on_when_the_worker_was_away_longer_than_permitted() {
             tokio::time::sleep(StdDuration::from_millis(50)).await;
         }
     };
-    let engine = Engine::start(flow.clone(), permitted).await.unwrap();
+    let start = || Engine::start(flow.clone(), StdDuration::from_secs(1200));
+    let engine = start().await.unwrap();
     waits(&engine, 2).await;
     engine.stop().await.unwrap();
-    tokio::time::sleep(StdDuration::from_secs(6)).await;
-    let engine = Engine::start(flow.clone(), permitted).await.unwrap();
+    pause(&flow, run).await;
+    // The timer of the engine is not due, so a hint takes its place.
+    let db = flow.db.protected_session().await.unwrap();
+    let due = "UPDATE registry_flow_engine.orchestrator_queue SET visible_at=clock_timestamp()";
+    assert_eq!(db.execute(due, &[]).await.unwrap(), 1);
+    let engine = start().await.unwrap();
     waits(&engine, 3).await;
     engine.stop().await.unwrap();
     assert_eq!(owner.modes(), [Mode::Dispatch, Mode::Lookup, Mode::Lookup]);

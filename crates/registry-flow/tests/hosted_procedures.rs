@@ -138,7 +138,7 @@ async fn exercise(root: &Path, project: Project, db: &str, digest: &str, name: &
         serde_json::from_slice::<Value>(&out.stdout).unwrap()
     };
     let capabilities = run(&["capabilities"]);
-    assert_eq!(capabilities["interpreterVersion"], "2.0.0");
+    assert_eq!(capabilities["interpreterVersion"], "2.1.0");
     assert_eq!(
         capabilities["requirements"][name]["features"],
         json!(project.plan.composition.as_ref().unwrap().requirements[name].features)

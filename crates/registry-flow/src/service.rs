@@ -10,7 +10,8 @@ use registry_platform_audit::{AuditEntry, AuditKeyHasher, AuditWriter};
 use serde_json::{json, Value};
 use std::{
     collections::{BTreeMap, HashMap},
-    sync::{atomic::AtomicU64, Arc},
+    sync::{atomic::AtomicU64, Arc, Mutex},
+    time::Instant,
 };
 use tokio_postgres::Row;
 use uuid::Uuid;
@@ -27,6 +28,9 @@ pub struct Flow {
     pub(crate) active: Uuid,
     /// Checks that started later than the permitted delay.
     pub(crate) late: Arc<AtomicU64>,
+    /// The last completed recovery sweep. Before the first one, the time is
+    /// that of the start.
+    pub(crate) swept: Arc<Mutex<(Instant, engine::Sweep)>>,
     scopes: BTreeMap<String, String>,
     journal: AuditWriter,
     hasher: AuditKeyHasher,
@@ -61,6 +65,7 @@ impl Flow {
         if !engine::supported(ENGINE_VERSION, current.interpreter_version()) {
             return Err(Error::Incompatible);
         }
+        db.refuse_retired_history().await?;
         let active = db.verify(current.package(), database_id).await?;
         let scopes = ownership::read(&db, active, current.package()).await?;
         let mut client = db.client().await?;
@@ -73,6 +78,7 @@ impl Flow {
             owner,
             active,
             late: Arc::default(),
+            swept: Arc::new(Mutex::new((Instant::now(), engine::Sweep::default()))),
             scopes,
             journal,
             hasher,
@@ -439,12 +445,14 @@ impl Flow {
             // The verified hint advances an eligible lookup only. The run
             // lock and signal identity make duplicate hints inert. Never
             // shorten a retry, reset a cutoff or bypass an operator hold.
+            worker::advance_checks(&tx, run).await?;
+            // A check that runs now can have read the state before the hint.
+            // Record an appointment, so that its successor asks once more.
             tx.execute(
-                "UPDATE flow_effects SET next_check=clock_timestamp()
-                WHERE run_id=$1 AND occurrence_id IS NOT NULL
-                AND (phase='accepted' OR (phase='reserved' AND kind='read'))
-                AND disposition IS NULL AND leased_until IS NULL AND next_check IS NOT NULL
-                AND recovery_until>clock_timestamp() AND reason IS NULL",
+                "UPDATE flow_runs SET check_expected_at=clock_timestamp(),wait_revision=NULL
+                WHERE run_id=$1 AND EXISTS(SELECT 1 FROM flow_effects WHERE run_id=$1
+                  AND occurrence_id IS NOT NULL AND disposition IS NULL
+                  AND leased_until IS NOT NULL)",
                 &[&run],
             )
             .await?;

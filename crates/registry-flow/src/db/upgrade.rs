@@ -40,6 +40,25 @@ pub(super) struct Assessment {
     pub blocked: Vec<BlockedRun>,
 }
 
+/// One run of a retired history form refuses the whole ledger, open or ended.
+/// The caller has written nothing yet, so its data stays as it is.
+pub(super) async fn refuse_retired(client: &impl GenericClient) -> Result<()> {
+    let ledger = "SELECT to_regclass('registry_flow.flow_runs') IS NOT NULL";
+    if client.query_one(ledger, &[]).await?.get(0)
+        && client
+            .query_one(
+                "SELECT EXISTS(SELECT 1 FROM registry_flow.flow_runs
+                 WHERE interpreter_version=ANY($1))",
+                &[&engine::RETIRED],
+            )
+            .await?
+            .get(0)
+    {
+        return Err(Error::HistoryUnsupported);
+    }
+    Ok(())
+}
+
 /// Resolve each immutable deployment once. An unmatched deployment never
 /// acquires the candidate's role, trigger or product binding.
 pub(crate) async fn deployments(

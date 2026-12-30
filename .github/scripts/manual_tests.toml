@@ -280,6 +280,14 @@ tests = [
 ]
 
 [[manual]]
+file = "crates/registry-flow/src/occurrence_tests/database_faults.rs"
+reason = "Gap: each test restarts the database container named in FLOW_TEST_RESTART_CONTAINER, which the Flow job shares between its tests. The other tests in the file end every session of their own database instead."
+tests = [
+    "a_database_restart_during_an_answer_does_not_block_the_run",
+    "database_restarts_block_no_run",
+]
+
+[[manual]]
 file = "crates/registry-flow/src/schedule/postgres.rs"
 reason = "Gap: needs a dedicated TLS PostgreSQL cluster with the services.database test clock and FLOW_TEST_SCHEDULE_CLOCK."
 tests = [
