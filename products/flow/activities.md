@@ -330,9 +330,11 @@ where each message takes its address from.
 All other inputs of the step are values for the template. They can be fixed,
 perhaps missing, lists, or texts that a person wrote.
 
-A message of format v1alpha1, and the SMS of a formal return in v1alpha2 with
-one attempt and delivery reports, select `sender`, `template`, `version`,
-`locale`, `selector` and `evidence`. Supply the application and approved template
+A message of format v1alpha1, and the SMS with delivery reports about a formal
+return or an applied change in v1alpha2, select `sender`, `template`, `version`,
+`locale`, `selector` and `evidence`. That SMS can leave out `recovery` too, or
+name `"protection": "business-key"` and more than one attempt, because
+Notifications keeps the key. Supply the application and approved template
 fields. A protected directory resolves the address. It binds the
 recipient to the authenticated caller or event scope. A document notice
 also requires the exact document and grant roles, custodian, policy and

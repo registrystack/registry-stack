@@ -259,21 +259,26 @@ fn the_check_names_the_step_and_the_remedy_for_what_the_host_refuses() {
 
     let mut listed = email();
     listed["settings"]["selector"] = json!("applicant");
-    let said = project(
-        "notifications.email",
-        &listed,
-        &email_form(),
-        EMAIL_CALL,
-        DONE,
-    )
-    .join("\n");
-    assert!(
-        said.contains("Make the letter")
-            && said.contains("Remove selector")
-            && said.contains("Add the value to"),
-        "{said}"
-    );
-    assert!(install("notifications.email", &listed, "smtp").is_err());
+    let mut reported = listed.clone();
+    reported["settings"]["evidence"] = json!("delivered");
+    reported["recovery"] = one_attempt();
+    for (operation, transport) in [(listed, "smtp"), (reported, "sms-reports")] {
+        let said = project(
+            "notifications.email",
+            &operation,
+            &email_form(),
+            EMAIL_CALL,
+            DONE,
+        )
+        .join("\n");
+        assert!(
+            said.contains("Make the letter")
+                && said.contains("Remove selector")
+                && said.contains("Add the value to"),
+            "{said}"
+        );
+        assert!(install("notifications.email", &operation, transport).is_err());
+    }
 }
 
 /// One path and one end for each outcome.
@@ -555,15 +560,54 @@ fn two_contracts_of_one_operation_share_their_retries() {
     assert!(said.contains("different retries"), "{said}");
 }
 
-/// The one-attempt SMS of a formal return keeps its list of recipients. What
-/// any other message says about a decision is its author's own choice.
+/// The SMS about a formal return keeps the operator's list of recipients.
+fn returned() -> Value {
+    let reference = json!({"type":"reference","basis":"confirmed"});
+    json!({"activity":"send-message","recipient":"initiator","purpose":"correction",
+        "settings":{"sender":"office","template":"returned","version":"1","locale":"en",
+            "selector":"initiator","evidence":"delivered"},
+        "inputs":{"application":reference,
+            "reason":{"type":"string","basis":"confirmed","maximumLength":128}},
+        "origins":{"application":{"provider":"breg.stock","operation":"read","group":"filing",
+                "field":"order"},
+            "reason":{"provider":"casework.stock","operation":"review","group":"returned",
+                "field":"publicReason"}}})
+}
+
 #[test]
-fn only_a_message_from_the_list_needs_its_own_recovery() {
+fn the_message_about_a_formal_return_may_leave_as_often_as_its_key_allows() {
+    let op = decoded("notifications.mobile", &returned());
+    assert_eq!(op.recovery.maximum_attempts.get(), 10);
+    assert!(op.recovery.settlement.is_some());
+    let mut kept = one_attempt();
+    kept["protection"] = json!("business-key");
+    kept["maximumAttempts"] = json!(3);
+    for (recovery, attempts) in [(one_attempt(), 1), (kept, 3)] {
+        let mut operation = returned();
+        operation["recovery"] = recovery;
+        let op = decoded("notifications.mobile", &operation);
+        assert_eq!(op.recovery.maximum_attempts.get(), attempts);
+    }
+    let mut twice = returned();
+    twice["recovery"] = one_attempt();
+    twice["recovery"]["maximumAttempts"] = json!(2);
+    let bytes = provider("notifications.mobile", &twice);
+    assert!(decode_export(&bytes, "notifications.mobile", &sha256_uri(&bytes)).is_err());
+}
+
+/// What any other message says about a decision is its author's own choice. It
+/// takes its address from the flow, so the check refuses what the host refuses.
+#[test]
+fn only_the_message_about_a_case_takes_its_recipient_from_the_list() {
     let mut operation = email();
     operation["purpose"] = json!("correction");
     operation["origins"]["notice"]["field"] = json!("publicReason");
     install("notifications.email", &operation, "smtp").unwrap();
     operation["settings"]["selector"] = json!("applicant");
-    let bytes = provider("notifications.email", &operation);
-    assert!(decode_export(&bytes, "notifications.email", &sha256_uri(&bytes)).is_err());
+    let mut proposed = returned();
+    proposed["origins"]["reason"]["field"] = json!("reviewerNote");
+    for operation in [operation, proposed] {
+        let bytes = provider("notifications.email", &operation);
+        assert!(decode_export(&bytes, "notifications.email", &sha256_uri(&bytes)).is_err());
+    }
 }
