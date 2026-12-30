@@ -4,11 +4,12 @@ use crate::{
     Plan, Result,
 };
 use clap::{Parser, Subcommand};
+use registry_platform_yaml::Diagnostic;
 use serde_json::{json, Value};
 use std::{path::PathBuf, sync::Arc};
 
 mod check;
-pub use check::Check;
+pub use check::{Check, Findings};
 
 #[derive(Parser)]
 #[command(name = "flow-runtime", version = registry_platform_buildinfo::DISPLAY_VERSION, about)]
@@ -134,13 +135,16 @@ pub(crate) async fn lookup(
     })
 }
 
+/// `diagnostic` keeps why a runtime file was refused, for the operator only.
 pub async fn run_with_provider(
     cli: Cli,
     providers: Providers,
     previous: Vec<Arc<dyn Plan>>,
+    diagnostic: &mut Option<Diagnostic>,
 ) -> Result<Value> {
-    let runtime = Runtime::load(&cli.runtime, cli.posture.as_deref(), providers)?;
-    run_loaded(cli.command, runtime, previous).await
+    let runtime =
+        Runtime::load_with_diagnostic(&cli.runtime, cli.posture.as_deref(), providers, diagnostic)?;
+    run_loaded(cli.command, runtime, previous, diagnostic).await
 }
 
 /// Compose product adapters after installation checks, without reopening
@@ -150,6 +154,7 @@ pub async fn run_loaded(
     mut command: Operation,
     runtime: Runtime,
     mut previous: Vec<Arc<dyn Plan>>,
+    diagnostic: &mut Option<Diagnostic>,
 ) -> Result<Value> {
     if let Operation::Call { token_ref, request } = &command {
         let (client, token) = runtime.caller(token_ref)?;
@@ -174,10 +179,11 @@ pub async fn run_loaded(
     }
     for path in command.take_prior() {
         previous.push(
-            Runtime::load(
+            Runtime::load_with_diagnostic(
                 &path,
                 Some(runtime.posture().as_str()),
                 Providers::standalone(),
+                diagnostic,
             )?
             .plan,
         );

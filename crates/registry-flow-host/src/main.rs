@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 use clap::{Parser, Subcommand};
 use registry_flow::cli::{Check, Cli, Operation};
-use registry_flow_host::installation::{Installation, ENVELOPE};
+use registry_flow_host::installation::check_files;
 use std::{path::PathBuf, process::ExitCode};
 
 #[cfg(test)]
@@ -25,7 +25,7 @@ struct Arguments {
     /// Select production or development for this invocation.
     #[arg(long)]
     posture: Option<String>,
-    /// Path to the runtime configuration for worker operations.
+    /// Path to the runtime configuration for worker operations and check.
     #[arg(long)]
     runtime: Option<PathBuf>,
     #[command(subcommand)]
@@ -34,7 +34,8 @@ struct Arguments {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Check the installation file's shape offline without a runtime or credentials.
+    /// Check the installation file offline without credentials. With --runtime,
+    /// also check the runtime file and compare the package it names.
     Check(Check),
     /// Export approved authoring choices before creating a process.
     Catalogue {
@@ -78,16 +79,14 @@ async fn main() -> ExitCode {
     }
     let mut diagnostic = None;
     let result = match (cli.command, cli.runtime) {
-        (Command::Check(check), None) => {
-            return check.run_with(
+        (Command::Check(check), runtime) => {
+            return check.run(
                 env!("CARGO_BIN_NAME"),
-                ENVELOPE.kind,
                 cli.posture.as_deref(),
                 local_id_map,
                 |posture, environment| {
-                    Installation::check_offline(&cli.installation, posture, environment)
+                    check_files(&cli.installation, runtime.as_deref(), posture, environment)
                 },
-                |_| Vec::new(),
             )
         }
         (

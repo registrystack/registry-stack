@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 use clap::{Parser, Subcommand};
 use registry_flow::{
-    cli::{run_with_provider, Check, Cli, Operation},
-    runtime::{Providers, RuntimeConfig, ENVELOPE},
+    cli::{run_with_provider, Check, Cli, Findings, Operation},
+    runtime::{self, Providers, ENVELOPE},
 };
 use serde_json::json;
 use std::process::ExitCode;
@@ -33,13 +33,18 @@ async fn main() -> ExitCode {
     } = Cli::<Command>::parse();
     let command = match command {
         Command::Check(check) => {
-            return check.run::<RuntimeConfig>(
+            return check.run(
                 env!("CARGO_BIN_NAME"),
-                ENVELOPE,
-                &runtime,
                 posture.as_deref(),
                 |_| false,
-                registry_flow::runtime::check,
+                |posture, environment| {
+                    let file = runtime::inspect(&runtime, posture, environment);
+                    Findings {
+                        report: file.report_with(ENVELOPE.kind, runtime::check(&file)),
+                        unavailable: file.unavailable,
+                        note: None,
+                    }
+                },
             )
         }
         Command::Worker(command) => command,
@@ -49,13 +54,18 @@ async fn main() -> ExitCode {
         runtime,
         command,
     };
-    match run_with_provider(cli, Providers::standalone(), Vec::new()).await {
+    let mut diagnostic = None;
+    match run_with_provider(cli, Providers::standalone(), Vec::new(), &mut diagnostic).await {
         Ok(report) => {
             println!("{report}");
             ExitCode::SUCCESS
         }
         Err(e) => {
-            eprintln!("{}", json!({"code":e.to_string()}));
+            let mut problem = json!({"code":e.to_string()});
+            if let Some(diagnostic) = diagnostic {
+                problem["diagnostic"] = json!(diagnostic);
+            }
+            eprintln!("{problem}");
             ExitCode::FAILURE
         }
     }
