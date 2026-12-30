@@ -810,6 +810,7 @@ pub fn has_denied_warnings(diagnostics: &[Diagnostic]) -> bool {
     diagnostics.iter().any(|diagnostic| {
         diagnostic.severity == Severity::Warning
             && diagnostic.accepted_reason.is_none()
+            && !diagnostic.is_advisory()
             && !is_posture_code(&diagnostic.code)
     })
 }

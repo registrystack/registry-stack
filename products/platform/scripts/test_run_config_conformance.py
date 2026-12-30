@@ -1172,7 +1172,10 @@ class ReportTest(unittest.TestCase):
         )
 
     def test_cfg_diag_1_shape_problems(self) -> None:
+        self.assertEqual(runner.shape_problems(diagnostic(severity="warning", advisory=True), None), [])
         cases = [
+            (diagnostic(advisory=True), "advisory is not true on a warning"),
+            (diagnostic(severity="warning", advisory=False), "advisory is not true on a warning"),
             (diagnostic(severity="fatal"), "severity is not error or warning"),
             (diagnostic(extra=1), "unknown member `extra`"),
             (diagnostic(path="a/b"), "path is not a JSON pointer"),
