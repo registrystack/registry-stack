@@ -747,7 +747,11 @@ fn a_missing_owner_tool_is_a_warning_that_can_be_denied() {
         let human = run(&[]);
         assert!(human.status.success(), "{human:?}");
         let warning = String::from_utf8(human.stderr).unwrap();
-        assert!(warning.contains("Run rstack install flow"), "{warning}");
+        assert!(
+            warning.contains("RSTACK_FLOW_BIN names a file that does not exist"),
+            "{warning}"
+        );
+        assert!(!warning.contains("not installed"), "{warning}");
     }
 }
 

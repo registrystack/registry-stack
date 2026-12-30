@@ -290,6 +290,38 @@ fn a_tool_that_is_not_installed_is_a_warning_that_says_how_to_get_it() {
 }
 
 #[test]
+fn a_wrong_tool_path_is_named_as_the_cause() {
+    let mut service = Service::new(TWO_REGISTERS);
+    service.answer("steps", "check", Err(ReviewToolFailure::OverrideNotFound));
+    let [finding] = &service.findings()[..] else {
+        panic!("expected one finding");
+    };
+    assert_eq!(finding.code, PROJECT_NOT_CHECKED);
+    assert_eq!(finding.severity, Severity::Warning);
+    assert_eq!(
+        finding.message,
+        "Project steps was not checked, because RSTACK_FLOW_BIN names a file that does not exist."
+    );
+    assert!(finding.suggested_action.contains("Correct RSTACK_FLOW_BIN"));
+}
+
+#[test]
+fn a_slow_tool_is_reported_as_slow() {
+    let mut service = Service::new(TWO_REGISTERS);
+    service.answer("land", "check", Err(ReviewToolFailure::TimedOut));
+    let report = service.check().findings;
+    let [finding] = report.diagnostics() else {
+        panic!("expected one finding");
+    };
+    assert_eq!(finding.code, PROJECT_CHECK_FAILED);
+    assert_eq!(
+        finding.message,
+        "bregctl did not finish the check of project land in time."
+    );
+    assert!(!finding.suggested_action.contains("release"), "{finding:?}");
+}
+
+#[test]
 fn an_incompatible_report_is_an_operational_error() {
     let mut service = Service::new(TWO_REGISTERS);
     service.answer("land", "check", Ok(complete("breg", "explain", json!({}))));
@@ -1065,6 +1097,16 @@ fn a_flow_beside_a_run_is_checked_and_named_as_not_started() {
             Err(ReviewToolFailure::Unavailable),
             FlowCheck::NotChecked,
             "Run rstack install flow",
+        ),
+        (
+            Err(ReviewToolFailure::OverrideNotFound),
+            FlowCheck::NotChecked,
+            "RSTACK_FLOW_BIN names a file that does not exist",
+        ),
+        (
+            Err(ReviewToolFailure::TimedOut),
+            FlowCheck::NotChecked,
+            "did not finish in time",
         ),
         (
             Err(ReviewToolFailure::Failed),
