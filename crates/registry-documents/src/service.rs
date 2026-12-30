@@ -289,6 +289,7 @@ impl RefusalCode {
             | ProblemCode::DocumentVersionNotReleasable
             | ProblemCode::DocumentContentTypeNotAllowed
             | ProblemCode::DocumentTooLarge
+            | ProblemCode::IdempotencyClosingLimitExceeded
             | ProblemCode::IdempotencyExpired
             | ProblemCode::IdempotencyKeyInvalid
             | ProblemCode::IdempotencyKeyReused

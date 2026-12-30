@@ -120,7 +120,7 @@ pub(super) fn problems(
     }
     if let Some(context) = &config.authentication.call_context {
         let field = "authentication.callContext.jwksSource.documentRef";
-        if let Err(error) = secrets.check_reference(field, context.document_ref()) {
+        if let Err(error) = secrets.check_reference(field, context.document_ref().as_str()) {
             found.push(Problem::block(&error));
         }
     }
