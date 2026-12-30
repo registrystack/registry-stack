@@ -130,7 +130,7 @@ test('the facility guide uses the generated registration journey before the sepa
   const [starter, transfer] = configurationGuide.split('## Optional transfer example');
   assert.ok(starter.includes('rstack breg init --template facility-registry facility'));
   assert.ok(starter.includes('rstack breg check facility'));
-  assert.match(starter, /passes without warnings/);
+  assert.match(starter, /passes with no open warnings/);
   assert.doesNotMatch(starter, /operator-administrator|transfer-facility/);
   const journeys = parse(read('../../../products/breg/examples/facility/tests/journeys.yaml')).journeys;
   const { steps } = journeys.find(({ id }) => id === 'register-facility');
