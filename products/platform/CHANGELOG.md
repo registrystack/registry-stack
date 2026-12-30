@@ -124,6 +124,10 @@
   decide it, so `--deny-warnings` does not fail on this warning. When a project
   cannot be explained, `rstack.service.review-policies-not-compared` names it,
   and `--deny-warnings` fails on that one.
+- Fixed: `rstack service check` and `rstack service plan` no longer warn about a
+  role that names a system outside the service, under `partner` or under the name
+  of its connection in a Flow project. Flow needs this entry. Any other name
+  that is not a project of the service still gives the warning.
 - Fixed: when an `RSTACK_..._BIN` variable names a file that does not exist,
   `rstack service check`, `rstack service plan` and `rstack dev` name the
   variable instead of saying that the tool is not installed. When an owning tool
