@@ -228,6 +228,7 @@ impl Cursor {
                         reference: None,
                         producer: None,
                         person: None,
+                        passed_over: None,
                         admitted_at: Some(now),
                     },
                 )

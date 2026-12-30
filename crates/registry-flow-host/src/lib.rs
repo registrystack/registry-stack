@@ -151,6 +151,7 @@ fn failed_attempt(error: Error) -> Observation {
         | Error::PersonNotAllowed
         | Error::PersonActingFor
         | Error::PersonExternal
+        | Error::ContextUsed
         | Error::Incompatible => Observation::Invalid,
     }
 }

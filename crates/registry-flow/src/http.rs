@@ -310,10 +310,7 @@ impl Api {
                 .map_err(|_private_verification_detail| Error::CallContextInvalid)?,
             None => None,
         };
-        Ok(admission::Applicant::judge(
-            found.machine.may_name_person,
-            context.as_ref(),
-        ))
+        admission::Applicant::judge(found.machine.may_name_person, context.as_ref())
     }
 
     async fn authenticate<'a>(&'a self, headers: &'a HeaderMap) -> Result<Authenticated<'a>> {
@@ -724,7 +721,7 @@ impl Error {
             | Error::PersonActingFor
             | Error::PersonExternal => StatusCode::FORBIDDEN,
             Error::Missing => StatusCode::NOT_FOUND,
-            Error::Conflict => StatusCode::CONFLICT,
+            Error::Conflict | Error::ContextUsed => StatusCode::CONFLICT,
             Error::Incompatible | Error::Unavailable => StatusCode::SERVICE_UNAVAILABLE,
         }
     }
@@ -734,7 +731,7 @@ impl Error {
     fn start_detail(&self) -> Option<&'static str> {
         Some(match self {
             Error::CallContextInvalid => {
-                "The Txn-Token does not belong to this call. Compare Session's origin, keys and audience for Flow with authentication.callContext and authentication.audience, and check both clocks."
+                "The Txn-Token does not belong to this call. Compare Session's origin, keys and audience for Flow with authentication.callContext and authentication.audience, and check both clocks. A context that names a person needs an identifier of its own (jti)."
             }
             Error::PersonRequired => {
                 "This flow gives something to the person who applied, and the call names nobody. Start it from a page function of a signed-in person."
@@ -747,6 +744,9 @@ impl Error {
             }
             Error::PersonExternal => {
                 "This flow gives something to the person who applied, and this person signed in at an outside provider. Their documents are stored under another name, so they could not open them."
+            }
+            Error::ContextUsed => {
+                "The Txn-Token of this call already started a case. Start another case with a new call through Session, or repeat the first start with its own Idempotency-Key."
             }
             _ => return None,
         })

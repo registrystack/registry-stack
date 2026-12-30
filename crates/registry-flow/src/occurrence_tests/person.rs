@@ -181,6 +181,18 @@ impl Portal {
             .get(0)
     }
 
+    async fn admitted(&self, admission: &Value) -> Value {
+        let run: Uuid = serde_json::from_value(admission["run"].clone()).unwrap();
+        let db = self.flow.db.protected_session().await.unwrap();
+        db.query_one(
+            "SELECT detail FROM flow_audit_intents WHERE run_id=$1 AND action='admitted'",
+            &[&run],
+        )
+        .await
+        .unwrap()
+        .get(0)
+    }
+
     async fn producer(&self, admission: &Value) -> Value {
         let run: Uuid = serde_json::from_value(admission["run"].clone()).unwrap();
         let db = self.flow.db.protected_session().await.unwrap();
@@ -242,15 +254,9 @@ async fn a_start_keeps_the_person_of_its_own_call_until_the_data_is_erased() {
     // Audit and status carry a keyed reference, never the person.
     let run: Uuid = serde_json::from_value(admission["run"].clone()).unwrap();
     let db = portal.flow.db.protected_session().await.unwrap();
-    let detail: Value = db
-        .query_one(
-            "SELECT detail FROM flow_audit_intents WHERE run_id=$1 AND action='admitted'",
-            &[&run],
-        )
-        .await
-        .unwrap()
-        .get(0);
+    let detail = portal.admitted(&admission).await;
     assert!(detail["person"].is_string());
+    assert!(detail.get("personNotKept").is_none());
     let status = portal
         .http
         .get(format!("{}/v1/runs/{run}", portal.root))
@@ -362,6 +368,118 @@ async fn a_context_of_another_call_refuses_every_start() {
     }
 }
 
+/// The other signature that verifies over the same bytes: (r, n - s).
+/// Anyone can compute it without the key.
+fn twin(context: &str) -> String {
+    use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+    const N: [u8; 32] = [
+        0xff, 0xff, 0xff, 0xff, 0x00, 0x00, 0x00, 0x00, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+        0xff, 0xbc, 0xe6, 0xfa, 0xad, 0xa7, 0x17, 0x9e, 0x84, 0xf3, 0xb9, 0xca, 0xc2, 0xfc, 0x63,
+        0x25, 0x51,
+    ];
+    let (signed, signature) = context.rsplit_once('.').unwrap();
+    let mut signature = URL_SAFE_NO_PAD.decode(signature).unwrap();
+    assert_eq!(signature.len(), 64);
+    let mut borrow = 0;
+    for i in (0..32).rev() {
+        let difference = i16::from(N[i]) - i16::from(signature[32 + i]) - borrow;
+        borrow = i16::from(difference < 0);
+        signature[32 + i] = u8::try_from(difference + 256 * borrow).unwrap();
+    }
+    format!("{signed}.{}", URL_SAFE_NO_PAD.encode(signature))
+}
+
+#[tokio::test]
+async fn a_context_starts_one_case() {
+    let portal = Portal::open(true).await;
+    let bearer = portal.bearer("portal");
+    let context = portal.sign(&claims("person-1", &bearer));
+    let (status, first) = portal.start("one", &bearer, &[&context]).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{first}");
+    // An honest repeat finds its own case, also with the same context.
+    let (status, again) = portal.start("one", &bearer, &[&context]).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{again}");
+    assert_eq!(again["run"], first["run"]);
+    let other = twin(&context);
+    assert_ne!(other, context);
+    for (key, copy) in [("copied", &context), ("copied-twin", &other)] {
+        portal
+            .refused(key, &bearer, &[copy], "flow.start.context-used")
+            .await;
+    }
+
+    // One function call may start two cases. Session signs a context for each.
+    let mut second = claims("person-1", &bearer);
+    assert_eq!(second["txn"], "call-1");
+    let signed = portal.sign(&second);
+    let (status, two) = portal.start("two", &bearer, &[&signed]).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{two}");
+    assert_ne!(two["run"], first["run"]);
+
+    // Two starts race with one context. The ledger admits one of them.
+    let raced = portal.sign(&claims("person-1", &bearer));
+    let raced = [raced.as_str()];
+    let before = portal.runs().await;
+    let (left, right) = tokio::join!(
+        portal.start("left", &bearer, &raced),
+        portal.start("right", &bearer, &raced)
+    );
+    let mut answers = [left.0.as_u16(), right.0.as_u16()];
+    answers.sort_unstable();
+    assert_eq!(answers, [202, 409], "{} {}", left.1, right.1);
+    assert_eq!(portal.runs().await, before + 1);
+
+    // Session signs a context without an identifier for a person's own page
+    // call. No start may take the person from it.
+    second.as_object_mut().unwrap().remove("jti");
+    let unnumbered = portal.sign(&second);
+    portal
+        .refused("no-jti", &bearer, &[&unnumbered], "call-context.invalid")
+        .await;
+    let open = Portal::open(false).await;
+    let bearer = open.bearer("portal");
+    let mut unnumbered = claims("person-1", &bearer);
+    unnumbered.as_object_mut().unwrap().remove("jti");
+    let unnumbered = open.sign(&unnumbered);
+    open.refused("no-jti", &bearer, &[&unnumbered], "call-context.invalid")
+        .await;
+}
+
+#[tokio::test]
+async fn a_failed_start_leaves_its_context_unused() {
+    let portal = Portal::open(true).await;
+    let bearer = portal.bearer("portal");
+    let context = portal.sign(&claims("person-1", &bearer));
+    let db = portal.flow.db.protected_session().await.unwrap();
+    // The last write of the admission fails, after the context was recorded.
+    db.batch_execute(
+        "ALTER TABLE flow_audit_intents ADD CONSTRAINT dropped_audit CHECK (action<>'admitted')",
+    )
+    .await
+    .unwrap();
+    let (status, _) = portal.start("one", &bearer, &[&context]).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(portal.runs().await, 0);
+    db.batch_execute("ALTER TABLE flow_audit_intents DROP CONSTRAINT dropped_audit")
+        .await
+        .unwrap();
+    let (status, first) = portal.start("one", &bearer, &[&context]).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{first}");
+
+    // The clean-up keeps a context that could still verify.
+    let used = "SELECT count(*) FROM flow_used_contexts";
+    portal.flow.db.expire_contexts().await.unwrap();
+    assert_eq!(db.query_one(used, &[]).await.unwrap().get::<_, i64>(0), 1);
+    db.execute(
+        "UPDATE flow_used_contexts SET expires_at=expires_at-interval '2 hours'",
+        &[],
+    )
+    .await
+    .unwrap();
+    portal.flow.db.expire_contexts().await.unwrap();
+    assert_eq!(db.query_one(used, &[]).await.unwrap().get::<_, i64>(0), 0);
+}
+
 #[tokio::test]
 async fn a_flow_that_needs_the_person_says_at_once_why_it_cannot_start() {
     let portal = Portal::open(true).await;
@@ -395,12 +513,34 @@ async fn a_flow_that_needs_nobody_starts_without_keeping_an_unproven_person() {
         assert_eq!(status, StatusCode::ACCEPTED, "{case} {admission}");
         let producer = portal.producer(&admission).await;
         assert!(producer.get("person").is_none(), "{case} {producer}");
+        let detail = portal.admitted(&admission).await;
+        let expected = match case {
+            "nobody" | "machine" => Value::Null,
+            "acting" => json!("acting-for"),
+            _ => json!("external-sign-in"),
+        };
+        assert_eq!(detail["personNotKept"], expected, "{case}");
+        assert!(!detail.to_string().contains("person-1"));
     }
+    // The operator learns that the portal named somebody it may not name.
     let bearer = portal.bearer("office");
     let context = portal.sign(&claims("person-1", &bearer));
-    let (status, admission) = portal.start("office", &bearer, &[&context]).await;
-    assert_eq!(status, StatusCode::ACCEPTED, "{admission}");
-    assert!(portal.producer(&admission).await.get("person").is_none());
+    for (key, contexts, expected) in [
+        (
+            "office",
+            vec![context.as_str()],
+            json!("service-may-not-name"),
+        ),
+        ("office-alone", vec![], Value::Null),
+    ] {
+        let (status, admission) = portal.start(key, &bearer, &contexts).await;
+        assert_eq!(status, StatusCode::ACCEPTED, "{admission}");
+        assert!(portal.producer(&admission).await.get("person").is_none());
+        let detail = portal.admitted(&admission).await;
+        assert_eq!(detail["personNotKept"], expected);
+        assert!(detail.get("person").is_none());
+        assert!(!detail.to_string().contains("person-1"));
+    }
 }
 
 /// Contexts that verify and still do not prove who may receive something.

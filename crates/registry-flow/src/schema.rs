@@ -228,6 +228,7 @@ fn openapi() -> serde_json::Result<Value> {
             ));
         }
         if path == START {
+            op["responses"]["202"]["description"] = json!("Durable admission. A run keeps a person only when a verified Txn-Token names one and mayNamePerson allows it for the calling service. Otherwise the run has no applicant, and the audit record of the start says why a named person was not kept.");
             op["responses"]["400"]["description"] = json!(format!(
                 "A missing, repeated or invalid Idempotency-Key returns {}. Malformed JSON returns {}. A Txn-Token that does not verify for this call returns {}.",
                 crate::Error::IdempotencyKeyInvalid,
@@ -241,6 +242,11 @@ fn openapi() -> serde_json::Result<Value> {
                 crate::Error::PersonNotAllowed,
                 crate::Error::PersonActingFor,
                 crate::Error::PersonExternal,
+            ));
+            op["responses"]["409"]["description"] = json!(format!(
+                "Other content or another person under the same Idempotency-Key returns {}. A Txn-Token that already started another run returns {}.",
+                crate::Error::Conflict,
+                crate::Error::ContextUsed,
             ));
         }
         let method = if body.is_some() { "post" } else { "get" };

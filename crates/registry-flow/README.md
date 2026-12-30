@@ -73,7 +73,8 @@ clients:
 Flow checks the signature, the times, its own audience and the exact bearer
 token of the call. The run then keeps the person's issuer and subject from its
 start to its erasure. A repeat of the start under the same key must name the
-same person. Without `callContext`, Flow ignores the header.
+same person. Each context has an identifier of its own (`jti`) and starts one
+run. Without `callContext`, Flow ignores the header.
 
 The keys belong to the deployment bindings. Changing them needs a new plan and
 its approval.
@@ -347,7 +348,7 @@ cargo test --locked --manifest-path crates/registry-flow/Cargo.toml --features p
 | Database authority | Migration fixes the ledger posture. Older ledgers remain development only. In production the owner migrates and activates the approved plan. The worker verifies both schemas, uses a separate login and cannot change the approved package, activation or migration history. | `postgres_posture` checks both drivers, grants, delivery and role drift. `postgres_upgrade` checks the legacy ledger. `production_quote_serves_and_recovers_without_migration_authority` exercises the binary without the owner login. |
 | Installed providers | The host checks trusted installation paths, secret providers and the transport allowed for each operation. Product bearers require HTTPS or numeric loopback. Evidence and Adapter require HTTPS in production. Prior installations remain subject to current grants. | The host's `installed_posture` tests cover offline checks, catalogue export, file permissions, destination restrictions and prior bindings. |
 | Admission | A signed source or scoped machine identity supplies an exact typed input. Repeated keys cannot bind different content. | Signed event, HTTP refusal and duplicate admission tests |
-| Person who applied | Only Session's signature establishes the person, and only for a service that the operator allows to name one. The person grants no permission and never replaces the caller. A flow that needs the person refuses a start without proof before it stores anything. Audit and logs carry a keyed reference. | `occurrence_tests::person` checks the audience, times, token binding, repeats, refused services, contexts that prove no applicant, and erasure |
+| Person who applied | Only Session's signature establishes the person, and only for a service that the operator allows to name one. The person grants no permission and never replaces the caller. A flow that needs the person refuses a start without proof before it stores anything. Audit and logs carry a keyed reference. | `occurrence_tests::person` checks the audience, times, token binding, repeats, refused services, contexts that prove no applicant, a second use of one context, and erasure |
 | Activation | The ledger, package digest, roles and bindings are pinned. Plan, activation after the admission fence and startup require exact deployment bytes for open runs and cancelled runs awaiting delivery reconciliation. The installed host checks current grants for each prior. | Host carry, PostgreSQL recovery and late receipt tests |
 | Dispatch | The runtime records the exact protected preparation and operation identity under the same lock as withdrawal before any remote mutation. | Reservation race and response loss tests |
 | Human decisions | Only the owner proves completion or expiry. An office answer conveys no approval authority. | Bound acceptance and strict deadline tests |

@@ -38,6 +38,8 @@ pub enum Error {
     PersonActingFor,
     #[error("flow.start.person-external")]
     PersonExternal,
+    #[error("flow.start.context-used")]
+    ContextUsed,
     #[error("flow.deployment.incompatible")]
     Incompatible,
     #[error("flow.runtime.unavailable")]
@@ -50,12 +52,13 @@ pub type Result<T> = std::result::Result<T, Error>;
 // durable activity results. An unconfirmed audit write blocks the action.
 impl Error {
     /// Refusals that only a start gives, because of the call context.
-    pub(crate) const START: [Self; 5] = [
+    pub(crate) const START: [Self; 6] = [
         Self::CallContextInvalid,
         Self::PersonRequired,
         Self::PersonNotAllowed,
         Self::PersonActingFor,
         Self::PersonExternal,
+        Self::ContextUsed,
     ];
 
     pub(crate) fn io_unavailable(_may_include_private_path: std::io::Error) -> Self {

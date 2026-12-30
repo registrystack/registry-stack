@@ -120,12 +120,16 @@ async fn a_refused_person_reaches_the_client_with_its_own_reason() {
             (Error::PersonNotAllowed, 403),
             (Error::PersonActingFor, 403),
             (Error::PersonExternal, 403),
+            (Error::ContextUsed, 409),
         ]
     };
-    let general = Error::Denied.into_response();
-    let general: Value =
-        serde_json::from_slice(&to_bytes(general.into_body(), 8192).await.unwrap()).unwrap();
-    let mut details = BTreeSet::from([general["detail"].as_str().unwrap().to_owned()]);
+    let mut details = BTreeSet::new();
+    for general in [Error::Malformed, Error::Denied, Error::Conflict] {
+        let general = general.into_response();
+        let general: Value =
+            serde_json::from_slice(&to_bytes(general.into_body(), 8192).await.unwrap()).unwrap();
+        details.insert(general["detail"].as_str().unwrap().to_owned());
+    }
     for (error, status) in refusals() {
         let code = error.to_string();
         let response = error.into_response();

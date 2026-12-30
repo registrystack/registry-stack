@@ -43,6 +43,8 @@ pub(crate) struct AuthorizedStart<'a> {
     pub producer: Option<admission::Producer>,
     /// Keyed reference of the proven person, for the audit trail.
     pub person: Option<&'a str>,
+    /// Why a named person is not kept, for the audit trail.
+    pub passed_over: Option<&'static str>,
     pub admitted_at: Option<DateTime<Utc>>,
 }
 
@@ -286,6 +288,21 @@ impl Flow {
                 }
             }
         }
+        if let admission::Applicant::Proven { context, .. } = &applicant {
+            // A concurrent start waits here. It goes on only when this one
+            // does not commit.
+            if tx
+                .execute(
+                    "INSERT INTO flow_used_contexts(trust_domain,context_id,expires_at)
+                     VALUES ($1,$2,$3) ON CONFLICT DO NOTHING",
+                    &[&context.trust_domain, &context.id, &context.expires_at],
+                )
+                .await?
+                == 0
+            {
+                return Err(Error::ContextUsed);
+            }
+        }
         let accepted = self
             .insert_run(
                 &tx,
@@ -299,6 +316,7 @@ impl Flow {
                     reference,
                     producer,
                     person: person.as_deref(),
+                    passed_over: applicant.passed_over(),
                     admitted_at: None,
                 },
             )
@@ -322,6 +340,7 @@ impl Flow {
             reference,
             producer,
             person,
+            passed_over,
             admitted_at,
         } = start;
         let current = &self.plans[&self.active];
@@ -346,6 +365,9 @@ impl Flow {
         let mut detail = json!({"version":p.version,"role":role});
         if let Some(person) = person {
             detail["person"] = person.into();
+        }
+        if let Some(reason) = passed_over {
+            detail["personNotKept"] = reason.into();
         }
         audit(tx, run, "admitted", actor, detail).await?;
         Ok(admission(run, receipt, p.version.clone()))

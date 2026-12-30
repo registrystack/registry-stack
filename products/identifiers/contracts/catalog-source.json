@@ -1304,12 +1304,28 @@
       "status": "active",
       "compatibilityLine": "v1",
       "title": "Bad Request",
-      "description": "The Txn-Token does not belong to this call. Compare Session's origin, keys and audience for Flow with authentication.callContext and authentication.audience, and check both clocks.",
+      "description": "The Txn-Token does not belong to this call. Compare Session's origin, keys and audience for Flow with authentication.callContext and authentication.audience, and check both clocks. A context that names a person needs an identifier of its own (jti).",
       "sourcePath": "crates/registry-flow/src/model.rs",
       "problem": {
         "code": "call-context.invalid",
         "httpStatuses": [
           400
+        ]
+      }
+    },
+    {
+      "uri": "https://id.registrystack.org/problems/flow/flow.start.context-used",
+      "kind": "problem",
+      "owner": "flow",
+      "status": "active",
+      "compatibilityLine": "v1",
+      "title": "Conflict",
+      "description": "The Txn-Token of this call already started a case. Start another case with a new call through Session, or repeat the first start with its own Idempotency-Key.",
+      "sourcePath": "crates/registry-flow/src/model.rs",
+      "problem": {
+        "code": "flow.start.context-used",
+        "httpStatuses": [
+          409
         ]
       }
     },

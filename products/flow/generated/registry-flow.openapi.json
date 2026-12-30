@@ -1330,7 +1330,7 @@
                 }
               }
             },
-            "description": "Durable admission"
+            "description": "Durable admission. A run keeps a person only when a verified Txn-Token names one and mayNamePerson allows it for the calling service. Otherwise the run has no applicant, and the audit record of the start says why a named person was not kept."
           },
           "400": {
             "content": {
@@ -1380,7 +1380,7 @@
                 }
               }
             },
-            "description": "Request refused"
+            "description": "Other content or another person under the same Idempotency-Key returns flow.request.conflict. A Txn-Token that already started another run returns flow.start.context-used."
           },
           "422": {
             "content": {

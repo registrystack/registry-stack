@@ -220,11 +220,14 @@ Do this if a flow gives something to the person who applied, such as access to a
 | `403 flow.start.person-not-allowed` | Set `mayNamePerson` for this service if you trust it to name the applicant. |
 | `403 flow.start.person-acting-for` | The context names a party. The person must start without a chosen party. |
 | `403 flow.start.person-external` | The person signed in at a separate provider. [Flow cannot serve them yet](../../security/flow/#how-flow-knows-who-applied). |
+| `409 flow.start.context-used` | This context already started another case. The portal must make a new call through Session. |
 
 Only a flow that needs the person returns the four `403` answers.
+Any other flow starts, and its case has no applicant. Nothing can add one later.
+The `admitted` audit record then gives the reason in `personNotKept`: `service-may-not-name`, `acting-for` or `external-sign-in`.
 `plan` and `serve` refuse such a flow when none of the services that may start it has `mayNamePerson`.
 
-{/* Evidence: crates/registry-flow/src/runtime.rs AuthenticationConfig, ClientAccess, check_person; crates/registry-flow/src/runtime/rules.rs problems; crates/registry-flow/src/http.rs start_detail; crates/registry-flow/tests/offline_check.rs runtime_check_refuses_what_startup_refuses */}
+{/* Evidence: crates/registry-flow/src/runtime.rs AuthenticationConfig, ClientAccess, check_person; crates/registry-flow/src/runtime/rules.rs problems; crates/registry-flow/src/http.rs start_detail; crates/registry-flow/src/admission.rs passed_over; crates/registry-flow/tests/offline_check.rs runtime_check_refuses_what_startup_refuses */}
 
 ### Start the first worker
 

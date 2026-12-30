@@ -3,7 +3,8 @@
 //! through an orchestration input, signal or activity receipt.
 
 use crate::{model::digest, Error, Result};
-use registry_platform_oidc::call_context::VerifiedCallContext;
+use chrono::{DateTime, TimeDelta, Utc};
+use registry_platform_oidc::call_context::{VerifiedCallContext, CALL_CONTEXT_CLOCK_LEEWAY_SECS};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
@@ -32,45 +33,84 @@ pub(crate) enum Applicant {
     /// Nobody is named: a machine, a hook, a calendar or a public page.
     Unnamed,
     /// The operator does not let this service name a person.
-    NotAllowed,
+    NotAllowed { named: bool },
     /// The person acts for somebody else, who may be the one concerned.
     ActingFor,
     /// The names come from an outside sign-in provider, or their origin was
     /// not stated. No product token carries them.
     External,
-    Proven(VerifiedPerson),
+    Proven {
+        person: VerifiedPerson,
+        context: ContextOnce,
+    },
+}
+
+/// The identity of the context itself. The ledger admits one run for it.
+pub(crate) struct ContextOnce {
+    pub trust_domain: String,
+    pub id: String,
+    /// The last moment at which this context can still verify.
+    pub expires_at: DateTime<Utc>,
+}
+
+impl ContextOnce {
+    fn of(context: &VerifiedCallContext) -> Option<Self> {
+        Some(Self {
+            trust_domain: context.trust_domain.clone(),
+            id: context.context_id.clone()?,
+            expires_at: DateTime::from_timestamp(context.expires_at, 0)?
+                .checked_add_signed(TimeDelta::seconds(CALL_CONTEXT_CLOCK_LEEWAY_SECS))?,
+        })
+    }
 }
 
 impl Applicant {
     /// Judge a context after its signature, times, audience and token binding
     /// were verified. `allowed` is the operator's setting for this service.
-    pub(crate) fn judge(allowed: bool, context: Option<&VerifiedCallContext>) -> Self {
+    pub(crate) fn judge(allowed: bool, context: Option<&VerifiedCallContext>) -> Result<Self> {
+        let named = context.and_then(|c| Some((c, c.person()?)));
         if !allowed {
-            return Self::NotAllowed;
+            return Ok(Self::NotAllowed {
+                named: named.is_some(),
+            });
         }
-        let Some((context, person)) = context.and_then(|c| Some((c, c.person()?))) else {
-            return Self::Unnamed;
+        let Some((context, person)) = named else {
+            return Ok(Self::Unnamed);
         };
         if context.acting_for.is_some() {
-            return Self::ActingFor;
+            return Ok(Self::ActingFor);
         }
         if person.sign_in_external != Some(false) {
-            return Self::External;
+            return Ok(Self::External);
         }
-        Self::Proven(VerifiedPerson {
-            issuer: person.sign_in_issuer.clone(),
-            subject: person.subject.clone(),
+        Ok(Self::Proven {
+            person: VerifiedPerson {
+                issuer: person.sign_in_issuer.clone(),
+                subject: person.subject.clone(),
+            },
+            context: ContextOnce::of(context).ok_or(Error::CallContextInvalid)?,
         })
     }
 
     /// The person, or the reason why a flow that needs one cannot start.
     pub(crate) fn require(&self) -> Result<&VerifiedPerson> {
         match self {
-            Self::Proven(person) => Ok(person),
+            Self::Proven { person, .. } => Ok(person),
             Self::Unnamed => Err(Error::PersonRequired),
-            Self::NotAllowed => Err(Error::PersonNotAllowed),
+            Self::NotAllowed { .. } => Err(Error::PersonNotAllowed),
             Self::ActingFor => Err(Error::PersonActingFor),
             Self::External => Err(Error::PersonExternal),
+        }
+    }
+
+    /// Why the run keeps nobody although the context named a person. For the
+    /// audit trail of a flow that starts without one.
+    pub(crate) fn passed_over(&self) -> Option<&'static str> {
+        match self {
+            Self::NotAllowed { named: true } => Some("service-may-not-name"),
+            Self::ActingFor => Some("acting-for"),
+            Self::External => Some("external-sign-in"),
+            Self::NotAllowed { named: false } | Self::Unnamed | Self::Proven { .. } => None,
         }
     }
 }

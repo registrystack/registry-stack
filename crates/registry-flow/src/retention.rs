@@ -19,6 +19,19 @@ impl Database {
                   AND a.exported_at IS NOT NULL AND a.recorded_at+p.audit_seconds*interval '1 second'<=clock_timestamp()
                 ORDER BY a.recorded_at LIMIT 128)", &[]
         ).await?;
+        self.expire_contexts().await
+    }
+
+    /// An expired context no longer verifies, so its row has no more use. The
+    /// hour covers a difference between the worker's and the database's clock.
+    pub(crate) async fn expire_contexts(&self) -> Result<()> {
+        self.client()
+            .await?
+            .execute(
+                "DELETE FROM flow_used_contexts WHERE expires_at<clock_timestamp()-interval '1 hour'",
+                &[],
+            )
+            .await?;
         Ok(())
     }
 

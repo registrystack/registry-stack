@@ -11,7 +11,7 @@ WITH permissions AS (
                 THEN ',INSERT,UPDATE,DELETE'
             WHEN c.relname IN ('flow_runs','flow_effects','flow_review_returns') THEN ',INSERT,UPDATE'
             WHEN c.relname IN ('flow_business_identities','flow_activity_receipts','flow_signals',
-                               'flow_audit_intents') THEN ',INSERT,DELETE'
+                               'flow_audit_intents','flow_used_contexts') THEN ',INSERT,DELETE'
             WHEN c.relname IN ('flow_commands','flow_schedule_slots','flow_effect_conflicts',
                                'flow_delivery_attempts','flow_delivery_content','flow_delivery_children')
                 THEN ',INSERT'
