@@ -976,6 +976,7 @@ impl Query {
             } else {
                 match candidates.as_slice(){
                     [only]=>format!("Use {only} for {port}. Replace the mapping with <flow:input name=\"{name}\" from=\"{only}\"/> and run flow check again."),
+                    [] if original.suggested_action == crate::check::OUTSIDE_FIX=>original.suggested_action.clone(),
                     []=>"No one-field substitution passes the call. Check the upstream route, required proof and common filing revision.".into(),
                     _=>format!("Choose one verified source for {port} and run flow check again. Choices include {preview}{more}."),
                 }

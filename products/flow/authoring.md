@@ -200,6 +200,8 @@ For another service, start from its owners' reviewed exports and grants.
 
 Check each field's `basis`, the outcomes on which it exists and any required `origins`.
 A proposed value cannot establish a confirmed fact.
+In a `v1alpha2` provider contract, an input with `basis: proposed` and no origin takes any answer from outside, such as a field of an HTTP reply.
+For a project request, write `basis: proposed` in `flow.yaml` and in the provider contract.
 To test this receipt rule, change only the `approval` input in `issue` to `from="read.application"`.
 Run `flow check permits`. The `flow.mapping.origin` diagnostic points to the consuming input.
 Restore `from="review.receipt"` and check again. When multiple verified sources remain, choose the correct record and version with the owner.
