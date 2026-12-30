@@ -114,6 +114,8 @@ pub struct Analysis {
     pub authoring: Authoring,
     /// Selection errors never turn a valid graph into an invalid project.
     pub findings: Errors,
+    /// Advice about a valid project. It refuses nothing by itself.
+    pub warnings: Errors,
 }
 
 #[derive(Default)]
@@ -144,10 +146,14 @@ pub fn analyze(path: &Path, point: Option<(&str, &str)>, scaffold: Option<&str>)
                 ..Authoring::default()
             },
             findings: vec![],
+            warnings: vec![],
         },
     };
     match &mut result.project {
-        Ok(p) => p.source_root = root.canonicalize().ok(),
+        Ok(p) => {
+            p.source_root = root.canonicalize().ok();
+            result.warnings = native::warnings(p, root);
+        }
         Err(errors) => {
             for d in errors {
                 for related in &mut d.finding.related {
@@ -376,6 +382,7 @@ pub fn analyze_sources(
         project,
         authoring: facts,
         findings,
+        warnings: vec![],
     }
 }
 

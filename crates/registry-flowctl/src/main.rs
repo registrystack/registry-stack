@@ -7,7 +7,7 @@ use registry_cli_report::{install_panic_hook, json_requested, Identity, Report};
 use registry_flow_core::{load, load_sources, verify, Diagnostic, Project};
 use registry_flowctl::{command, Action, Cli, Format, Procedure, STARTERS};
 use registry_platform_buildinfo::DISPLAY_VERSION;
-use registry_platform_yaml::Diagnostic as Finding;
+use registry_platform_yaml::{Diagnostic as Finding, Severity};
 use serde_json::{json, Value};
 use std::{
     io::{self, Write},
@@ -310,6 +310,7 @@ fn main() -> ExitCode {
         Action::Verify { .. } => "verify",
         Action::Review { .. } => "review",
     };
+    let deny_warnings = args.deny_warnings;
     let mut body = json!({});
     let diagnostics = match &args.action {
         Action::Check { project, .. }
@@ -317,10 +318,13 @@ fn main() -> ExitCode {
         | Action::Test { project, .. } => guidance::inspect(&args.action, project, &mut body),
         _ => run(args.action, &mut body, args.format != Format::Json).unwrap_or_else(|d| d),
     };
-    let exit = if diagnostics.iter().any(guidance::operational) {
-        3
-    } else {
-        u8::from(!diagnostics.is_empty())
-    };
+    let exit =
+        if diagnostics.iter().any(guidance::operational) {
+            3
+        } else {
+            u8::from(diagnostics.iter().any(|d| {
+                d.severity == Severity::Error || deny_warnings && d.accepted_reason.is_none()
+            }))
+        };
     output(args.format == Format::Json, name, body, diagnostics, exit)
 }

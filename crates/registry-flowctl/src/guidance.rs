@@ -109,6 +109,7 @@ pub(super) fn inspect(action: &Action, root: &Path, body: &mut Value) -> Errors 
     if let Action::Check { target, .. } = action {
         let plan = result.project.as_ref().ok().map(|p| &p.plan);
         findings.extend(target::check(plan, target.as_deref(), body));
+        findings.extend(result.warnings);
     }
     let p = match result.project {
         Ok(p) => p,
