@@ -7197,6 +7197,65 @@ fn dev_check_binds_each_review_pair_to_an_identity_of_its_own() {
 }
 
 #[test]
+fn dev_check_names_a_reviewed_action_that_no_office_of_the_service_decides() {
+    let scratch = tempfile::tempdir().unwrap();
+    let project = scratch.path().join("project");
+    let state = scratch.path().join("state");
+    two_reviewed_actions(&project);
+    let set = |file: &str, pointer: &str, value| set_value(&project.join(file), pointer, value);
+    let registry = "registry/registry.yaml";
+    let casework = "casework/casework.yaml";
+    let null = || serde_json::Value::Null;
+    set(
+        registry,
+        "/reviewAuthorities/other-office",
+        serde_json::json!({"protocol": "id.registrystack.org/protocols/review/v1"}),
+    );
+    set(
+        registry,
+        "/actions/correct-label/execution/proposal/review/authority",
+        "other-office".into(),
+    );
+    set(
+        registry,
+        "/accessProfiles/label-review-status/permissions/proposals",
+        serde_json::json!([{"action": "correct-label", "operations": ["get-review-status"],
+            "reviewAuthority": "other-office"}]),
+    );
+    set(casework, "/reviewPolicies/label-review", null());
+    set(casework, "/contextProviders/labels", null());
+    set(
+        casework,
+        "/trustedProducers/registry/reviewPolicies",
+        serde_json::json!(["status-review"]),
+    );
+    set(
+        "dev.yaml",
+        "/bindings/caseworkContextProviders/labels",
+        null(),
+    );
+    let checked = rstack_dev(&state, true)
+        .args(["check", utf8(&project)])
+        .env("RSTACK_CASEWORKCTL_BIN", host("caseworkctl"))
+        .output()
+        .unwrap();
+    assert!(checked.status.success(), "{checked:?}");
+    let report: serde_json::Value = serde_json::from_slice(&checked.stdout).unwrap();
+    let found = report["diagnostics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|item| item["code"] == "rstack.service.review-policy-elsewhere")
+        .collect::<Vec<_>>();
+    assert_eq!(found.len(), 1, "{report}");
+    let message = found[0]["message"].as_str().unwrap();
+    assert!(
+        message.contains("label-review") && message.contains("correct-label"),
+        "{message}"
+    );
+}
+
+#[test]
 #[ignore = "requires Docker, Node.js 24, built BReg, Casework and Session binaries and an npm-installed local package (RSTACK_TEST_CLIENT_PACKAGE)"]
 fn two_reviewed_actions_keep_each_reviewer_to_their_own_cases() {
     let scratch = tempfile::tempdir().unwrap();

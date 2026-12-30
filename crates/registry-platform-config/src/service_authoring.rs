@@ -18,7 +18,7 @@ use rustix::{
 };
 use serde::{Deserialize, Deserializer};
 use serde_json::Value;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
 use std::fs::File;
 use std::io::{self, ErrorKind, Read};
@@ -228,28 +228,7 @@ pub fn inspect_review(
         let breg_facts = breg_explanation(&run, breg)
             .map_err(|failure| inspection_error(service, breg, failure))?;
         let facts = &breg_facts.explanation;
-        let actions = facts
-            .actions
-            .iter()
-            .filter_map(|action| {
-                let Execution::Proposal { proposal } = &action.execution else {
-                    return None;
-                };
-                let Review::Required {
-                    authority,
-                    source,
-                    policy,
-                } = &proposal.review
-                else {
-                    return None;
-                };
-                facts
-                    .review_authorities
-                    .iter()
-                    .any(|entry| &entry.id == authority && entry.protocol == REVIEW_PROTOCOL)
-                    .then_some((&action.id, authority, source, policy, proposal))
-            })
-            .collect::<Vec<_>>();
+        let actions = required_reviews(facts).collect::<Vec<_>>();
         if actions.is_empty() {
             continue;
         }
@@ -438,6 +417,102 @@ pub fn inspect_review(
         }
     }
     Ok(wirings)
+}
+
+/// The Actions whose proposals an office reviews: the Action, its review
+/// authority, source namespace and policy, and the proposal.
+fn required_reviews(
+    facts: &BregExplanation,
+) -> impl Iterator<Item = (&LocalId, &LocalId, &ExternalId, &PolicySelection, &Proposal)> + '_ {
+    facts.actions.iter().filter_map(|action| {
+        let Execution::Proposal { proposal } = &action.execution else {
+            return None;
+        };
+        let Review::Required {
+            authority,
+            source,
+            policy,
+        } = &proposal.review
+        else {
+            return None;
+        };
+        facts
+            .review_authorities
+            .iter()
+            .any(|entry| &entry.id == authority && entry.protocol == REVIEW_PROTOCOL)
+            .then_some((&action.id, authority, source, policy, proposal))
+    })
+}
+
+/// Warn about each reviewed Action whose policy no Casework project of the
+/// service declares. Another office can decide it, so this is no error.
+pub fn review_policies_elsewhere(
+    service: &Document,
+    products: &[Product],
+    run: &impl Fn(&str, &[&OsStr]) -> Result<ReviewToolOutput, ReviewToolFailure>,
+) -> Result<Vec<Diagnostic>, Report> {
+    let of = |kind: &'static str| {
+        products
+            .iter()
+            .filter(move |product| product.product == kind)
+    };
+    let not_compared = |product: &Product, failure| {
+        match failure {
+        ReviewToolFailure::Interrupted => Err(inspection_error(service, product, failure)),
+        _ => Ok(vec![service.diagnostic_at_value(
+            Severity::Warning,
+            "rstack.service.review-policies-not-compared",
+            product.source_pointer(),
+            &format!(
+                "The review policies that BReg Actions select were not compared with the Casework projects, because project {} could not be explained.",
+                product.id.as_str(),
+            ),
+            "Check that bregctl and caseworkctl are from the same release as rstack, then run the command again.",
+        )]),
+    }
+    };
+    let mut reviews = Vec::new();
+    if of("casework").next().is_some() {
+        for breg in of("breg") {
+            if !has_review_authority(service, breg)? {
+                continue;
+            }
+            let report = match breg_explanation(run, breg) {
+                Ok(report) => report,
+                Err(failure) => return not_compared(breg, failure),
+            };
+            reviews.extend(
+                required_reviews(&report.explanation)
+                    .map(|(action, _, _, policy, _)| (breg, action.clone(), policy.id.clone())),
+            );
+        }
+    }
+    if reviews.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut declared = BTreeSet::new();
+    for office in of("casework") {
+        match casework_explanation(run, office) {
+            Ok(report) => declared.extend(
+                report
+                    .review_policies
+                    .into_iter()
+                    .map(|policy| policy.binding.id.as_str().to_owned()),
+            ),
+            Err(failure) => return not_compared(office, failure),
+        }
+    }
+    Ok(reviews
+        .into_iter()
+        .filter(|(_, _, policy)| !declared.contains(policy.as_str()))
+        .map(|(breg, action, policy)| service.diagnostic_at_value(
+            Severity::Warning,
+            "rstack.service.review-policy-elsewhere",
+            breg.source_pointer(),
+            &format!("No Casework project of this service declares review policy {policy}, which decides BReg Action {action}."),
+            "If an office outside this service decides these reviews, nothing is missing here. Otherwise declare the policy in a Casework project of the service, or correct the policy ID in the BReg Action.",
+        ))
+        .collect())
 }
 
 /// Check that native pairing can write the descriptions of these pairs into
