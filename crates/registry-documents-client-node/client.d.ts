@@ -42,7 +42,7 @@ export interface DocumentPolicyView {
   maximumGrantExpiryHours: SafeInteger
 }
 
-export interface CustodianRef { subject: string }
+export interface CustodianRef { signInIssuer?: string; subject: string }
 export interface PolicyBinding { id: string; version: string; digest: string }
 export interface ReserveDocumentRequest {
   policyId: string
@@ -82,7 +82,7 @@ export interface DocumentVersionView {
 export interface DocumentContent { mediaType: string; bytes: Buffer }
 
 export type ActorKind = 'service' | 'human'
-export interface GranteeRef { subject: string; kind: ActorKind }
+export interface GranteeRef { signInIssuer?: string; subject: string; kind: ActorKind }
 export interface IssueGrantRequest { versionId: string; grantee: GranteeRef; expiryHours?: SafeInteger }
 export type GrantState = 'active' | 'expired' | 'revoked'
 export interface DocumentGrantView {

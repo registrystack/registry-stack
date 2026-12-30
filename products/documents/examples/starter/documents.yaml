@@ -68,6 +68,8 @@ documentPolicies:
     personGrants: permitted
     # Who holds a document placed for a named person: person makes that person
     # its custodian; institution keeps it with the reserving system.
+    # For people of an outside sign-in provider choose institution, and give
+    # each one access with a document grant that names signInIssuer.
     custodian: person
     # Profiles a document grant may name as its recipient (named persons only).
     recipientProfiles: [reader]

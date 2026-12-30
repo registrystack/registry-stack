@@ -1531,3 +1531,29 @@ invariants:
     negativeTest:
       path: crates/registry-documents/tests/postgres_operator.rs
       name: a_package_that_drops_or_renames_a_policy_with_documents_is_refused_by_plan_and_apply
+  - id: DOCUMENTS-SEC-74
+    state: enforced
+    threat: >-
+      A document or a grant opens for a person other than the one it names.
+    enforcementPoint: >-
+      A grant may name the issuer its recipient signs in with. Download and
+      the list of received grants compare it, inside the query, with the
+      issuer that a verified call context names. The context counts only when
+      it names a person whose subject is the bearer's principal, carries no
+      service role and names no party. A grant without a sign-in issuer stays
+      closed for a caller whose context names another issuer than the token. A
+      document keeps the same issuer for its custodian and for the person who
+      reserved it. Reading, listing, uploading, granting, removing, the quota
+      and an Idempotency-Key compare it, and a document without one is held by
+      a person of the token's issuer. A service that places a document in a
+      person's custody names that issuer, wherever authentication.callContext
+      is configured.
+    refusal: >-
+      Answer 404 resource.not-found, equal to the answer for a missing
+      document, and leave the document or grant out of the list and out of its
+      paging. Answer 422 request.unprocessable to a service that names no
+      sign-in issuer for a person's custody, and to a grant that names one for
+      a service.
+    negativeTest:
+      path: crates/registry-documents/tests/postgres_signed_in_reader.rs
+      name: the_documents_a_person_holds_open_for_that_person_alone

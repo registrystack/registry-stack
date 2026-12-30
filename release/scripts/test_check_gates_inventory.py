@@ -1298,7 +1298,7 @@ class GateInventoryTest(unittest.TestCase):
                 "Document Store product checkpoint wrapper",
             ),
             (
-                "cargo test --locked -p registry-documents --features postgres-test --test postgres_startup --test postgres_operator --test postgres_operator_reads --test postgres_operator_actions --test postgres_documents --test postgres_s3",
+                "cargo test --locked -p registry-documents --features postgres-test --test postgres_startup --test postgres_operator --test postgres_operator_reads --test postgres_operator_actions --test postgres_documents --test postgres_signed_in_reader --test postgres_s3",
                 "Document Store runtime PostgreSQL suites",
             ),
             (

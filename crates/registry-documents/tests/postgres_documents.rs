@@ -40,9 +40,10 @@ use registry_platform_testing::CapturedDiagnosticLogs;
 use registry_platform_yaml::LocalId;
 use serde_json::json;
 use support::{
-    access_project, pdf, reservation, reservation_body, sha256, Api, Deployment, FakeVerifier, APP,
-    APPROVE, CITIZEN, CITIZEN_AS_READER, DATABASE_STORAGE, DISABLED_VERIFIER, OTHER_APP,
-    OTHER_CITIZEN, PARTNER_SERVICE, READER, REJECT, STAFF, STARTER_PROJECT, STRANGER, UNAVAILABLE,
+    access_project, pdf, reservation, reservation_body, sha256, signed_in_here, Api, Deployment,
+    FakeVerifier, APP, APPROVE, CITIZEN, CITIZEN_AS_READER, DATABASE_STORAGE, DISABLED_VERIFIER,
+    OTHER_APP, OTHER_CITIZEN, PARTNER_SERVICE, READER, REJECT, STAFF, STARTER_PROJECT, STRANGER,
+    UNAVAILABLE,
 };
 use tracing::instrument::WithSubscriber as _;
 use uuid::Uuid;
@@ -69,9 +70,15 @@ async fn start(deployment: &Deployment, verifier: &Arc<FakeVerifier>) -> (Prepar
 /// Reserve and upload `content` for the citizen and return the document
 /// and version ids.
 async fn upload(api: &Api, content: &[u8]) -> (String, String) {
-    let reserved = api
-        .reserve(APP, "citizen-delivery", CITIZEN.subject, content, PDF)
-        .await;
+    let body = reservation_body(
+        "citizen-delivery",
+        CITIZEN.subject,
+        &sha256(content),
+        content.len() as u64,
+        PDF,
+    );
+    let key = Uuid::new_v4().to_string();
+    let reserved = api.reserve_body(APP, &key, &signed_in_here(body)).await;
     let (document, version, path) = reservation(&reserved);
     let put = api.put(APP, &path, PDF, Body::from(content.to_vec())).await;
     assert_eq!(put.status, 200, "{}", String::from_utf8_lossy(&put.body));
@@ -428,13 +435,13 @@ async fn document_writes_record_call_context_on_request_phase_only() {
     };
 
     let content = pdf(600, 45);
-    let body = reservation_body(
+    let body = signed_in_here(reservation_body(
         POLICY_A,
         CITIZEN.subject,
         &sha256(&content),
         content.len() as u64,
         PDF,
-    );
+    ));
     // OTHER_APP has the custody profile, but its subject differs from the logged profile id.
     let reserved = send(OTHER_APP, "upload-reservation", post("/v1/documents", body)).await;
     assert_eq!(reserved.status, 201);
@@ -2112,13 +2119,13 @@ async fn ready_for_party_under(
     party: &str,
     content: &[u8],
 ) -> (String, String) {
-    let mut body = reservation_body(
+    let mut body = signed_in_here(reservation_body(
         policy,
         CITIZEN.subject,
         &sha256(content),
         content.len() as u64,
         PDF,
-    );
+    ));
     body["party"] = json!(party);
     let reserved = api
         .reserve_body(APP, &Uuid::new_v4().to_string(), &body)
@@ -3166,7 +3173,13 @@ async fn only_a_service_sets_a_party_at_reservation_and_only_under_a_policy_with
     let (_prepared, api) = start(&deployment, &FakeVerifier::new("binding-a", APPROVE)).await;
 
     let digest = sha256(&pdf(512, 40));
-    let mut body = reservation_body("named-share", CITIZEN.subject, &digest, 512, PDF);
+    let mut body = signed_in_here(reservation_body(
+        "named-share",
+        CITIZEN.subject,
+        &digest,
+        512,
+        PDF,
+    ));
     for caller in [APP, CITIZEN] {
         let plain = api.reserve_body(caller, "without-party", &body).await;
         reservation(&plain);
@@ -3228,7 +3241,13 @@ async fn a_party_stays_bound_to_its_register_and_private_to_the_reserving_servic
     let (prepared, api) = start(&deployment, &FakeVerifier::new("binding-a", APPROVE)).await;
     let content = pdf(512, 41);
     let party = Uuid::new_v4();
-    let mut body = reservation_body("named-share", CITIZEN.subject, &sha256(&content), 512, PDF);
+    let mut body = signed_in_here(reservation_body(
+        "named-share",
+        CITIZEN.subject,
+        &sha256(&content),
+        512,
+        PDF,
+    ));
     body["party"] = json!(party.to_string());
     let reserved = api.reserve_body(APP, "assigned", &body).await;
     let (document, version, path) = reservation(&reserved);
@@ -3438,7 +3457,12 @@ async fn ready_under(
     named: &str,
     content: &[u8],
 ) -> (String, String) {
-    let reserved = api.reserve(APP, policy, named, content, PDF).await;
+    let mut body = reservation_body(policy, named, &sha256(content), content.len() as u64, PDF);
+    if policy != "institutional-custody" {
+        body = signed_in_here(body);
+    }
+    let key = Uuid::new_v4().to_string();
+    let reserved = api.reserve_body(APP, &key, &body).await;
     let (document, version, path) = reservation(&reserved);
     let put = api.put(APP, &path, PDF, Body::from(content.to_vec())).await;
     assert_eq!(put.status, 200, "{}", String::from_utf8_lossy(&put.body));

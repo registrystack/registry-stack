@@ -25,9 +25,9 @@ use registry_documents_core::{
     admit_reservation, allowed_actions, check_custodian_quota, place_custody, standing, ActorKind,
     Caller, ContentType, CustodianRef, Custody, CustodyAsk, DocumentAction, DocumentPage,
     DocumentPolicy, DocumentPolicyList, DocumentPolicyView, DocumentStatus, DocumentVersionView,
-    DocumentView, DocumentsProject, Eligibility, ErasureState, PolicyBinding, ProblemCode, Receipt,
-    ReservationAsk, ReservationView, ReserveDocumentRequest, Reserver, Standing, UploadState,
-    VerificationState, MAXIMUM_PAGE_SIZE, UPLOAD_CONTENT_PATH,
+    DocumentView, DocumentsProject, Eligibility, ErasureState, PolicyBinding, Principal,
+    ProblemCode, Receipt, ReservationAsk, ReservationView, ReserveDocumentRequest, Standing,
+    UploadState, VerificationState, MAXIMUM_PAGE_SIZE, UPLOAD_CONTENT_PATH,
 };
 use registry_platform_audit::CallContextAudit;
 use registry_platform_authcommon::FailedCheck;
@@ -181,6 +181,9 @@ fn next_cursor<T>(rows: &[T], limit: u32, position: impl Fn(&T) -> Cursor) -> Op
 pub struct ServiceSettings {
     /// Audiences to freeze for parties named under each local register id.
     pub register_audiences: Arc<BTreeMap<LocalId, ExternalId>>,
+    /// Whether `authentication.callContext` is configured, so a person may sign
+    /// in at another issuer than the one of their token.
+    pub verifies_call_contexts: bool,
     /// The binding digest of the active content verifier.
     pub verifier_binding: String,
     /// The deployment ceiling, `storage.maximumDocumentBytes`.
@@ -452,14 +455,15 @@ fn timestamp(value: DateTime<Utc>) -> String {
 
 /// The columns [`Record::from_row`] reads, by name.
 const RECORD_COLUMNS: &str = "document.document_id, document.policy_id, document.policy_version,
-    document.policy_digest, document.custodian_issuer, document.custodian_subject,
-    document.custodian_kind, document.represented_principal_subject, document.label,
+    document.policy_digest, document.custodian_issuer, document.custodian_sign_in_issuer,
+    document.custodian_subject, document.custodian_kind,
+    document.represented_principal_subject, document.label,
     document.party_register, document.party,
     document.created_at, version.version_id, version.upload_id, version.upload_state,
     version.upload_expires_at, version.upload_expires_at <= now() AS upload_lapsed,
     version.verification_state, version.eligibility, version.media_type,
     version.expected_digest, version.length, version.reserved_at, version.finalized_at,
-    version.actor_issuer, version.actor_subject, version.actor_kind,
+    version.actor_issuer, version.actor_sign_in_issuer, version.actor_subject, version.actor_kind,
     version.verified_binding_digest,
     version.verified_digest, version.verified_media_type, version.computed_digest,
     version.object_id, version.erasure_state";
@@ -524,6 +528,7 @@ struct Record {
     reserved_at: DateTime<Utc>,
     finalized_at: Option<DateTime<Utc>>,
     reserver_issuer: String,
+    reserver_sign_in_issuer: Option<String>,
     reserver_subject: String,
     reserver_kind: ActorKind,
     verified_binding: Option<String>,
@@ -561,6 +566,7 @@ impl Record {
             },
             custody: Custody {
                 issuer: text("custodian_issuer")?,
+                sign_in_issuer: get(row, "custodian_sign_in_issuer")?,
                 subject: text("custodian_subject")?,
                 kind: ActorKind::from_str_exact(&text("custodian_kind")?)
                     .ok_or("an unknown custodian kind")?,
@@ -582,6 +588,7 @@ impl Record {
             reserved_at: get(row, "reserved_at")?,
             finalized_at: get(row, "finalized_at")?,
             reserver_issuer: text("actor_issuer")?,
+            reserver_sign_in_issuer: get(row, "actor_sign_in_issuer")?,
             reserver_subject: text("actor_subject")?,
             reserver_kind: ActorKind::from_str_exact(&text("actor_kind")?)
                 .ok_or("an unknown reserving actor kind")?,
@@ -593,18 +600,17 @@ impl Record {
         })
     }
 
-    fn reserver(&self) -> Reserver<'_> {
-        Reserver {
+    fn reserver(&self) -> Principal<'_> {
+        Principal {
             issuer: &self.reserver_issuer,
+            sign_in_issuer: self.reserver_sign_in_issuer.as_deref(),
             subject: &self.reserver_subject,
             kind: self.reserver_kind,
         }
     }
 
     fn reserved_by(&self, caller: &Caller) -> bool {
-        self.reserver_issuer == caller.issuer
-            && self.reserver_subject == caller.subject
-            && self.reserver_kind == caller.kind
+        caller.is_principal(self.reserver())
     }
 
     fn cursor(&self) -> Cursor {
@@ -631,6 +637,13 @@ impl Record {
             id: self.document_id.to_string(),
             policy: self.policy.clone(),
             custodian: CustodianRef {
+                sign_in_issuer: self
+                    .custody
+                    .sign_in_issuer
+                    .clone()
+                    .map(ExternalId::new)
+                    .transpose()
+                    .map_err(|error| error.to_string())?,
                 subject: ExternalId::new(self.custody.subject.clone())
                     .map_err(|error| error.to_string())?,
             },
@@ -724,16 +737,18 @@ impl Access {
 }
 
 /// The digest an idempotency key is stored under: the key scoped to the
-/// caller's issuer, subject and actor kind and to the operation.
+/// caller's issuer, subject and actor kind and to the operation, and to the
+/// issuer a person signs in with when the token names another one.
 fn key_digest(caller: &Caller, operation: &str, key: &str) -> String {
     let mut hasher = Sha256::new();
-    for part in [
+    let parts = [
         caller.issuer.as_str(),
         caller.subject.as_str(),
         caller.kind.as_str(),
         operation,
         key,
-    ] {
+    ];
+    for part in parts.into_iter().chain(caller.other_sign_in_issuer()) {
         hasher.update(part.as_bytes());
         hasher.update([0]);
     }
@@ -1029,12 +1044,16 @@ impl DocumentService {
                 "SELECT EXISTS (
                      SELECT 1 FROM documents_grants
                       WHERE version_id = $1 AND grantee_issuer = $2 AND grantee_subject = $3
-                        AND grantee_kind = $4 AND revoked_at IS NULL AND expires_at > now())",
+                        AND grantee_kind = $4 AND revoked_at IS NULL AND expires_at > now()
+                        AND (grantee_sign_in_issuer = $5
+                             OR (grantee_sign_in_issuer IS NULL AND $6)))",
                 &[
                     &version_id,
                     &caller.issuer,
                     &caller.subject,
                     &caller.kind.as_str(),
+                    &caller.sign_in_issuer(),
+                    &caller.opens_grant_without_sign_in_issuer(),
                 ],
             )
             .await
@@ -1232,6 +1251,12 @@ impl DocumentService {
                     .custodian
                     .as_ref()
                     .map(|custodian| custodian.subject.as_str()),
+                sign_in_issuer: request
+                    .custodian
+                    .as_ref()
+                    .and_then(|custodian| custodian.sign_in_issuer.as_ref())
+                    .map(ExternalId::as_str),
+                sign_in_issuer_required: self.settings.verifies_call_contexts,
                 issuing_institution: request.issuing_institution.as_ref().map(ExternalId::as_str),
             },
         )
@@ -1283,8 +1308,9 @@ impl DocumentService {
             return Ok(Receipt::Absent);
         }
         let lock = format!(
-            "{}\n{}\n{}\n{}",
+            "{}\n{}\n{}\n{}\n{}",
             custody.issuer,
+            custody.sign_in_issuer.as_deref().unwrap_or_default(),
             custody.kind.as_str(),
             custody.subject,
             admitted.policy_id.as_str()
@@ -1307,6 +1333,7 @@ impl DocumentService {
                      ON document.document_id = version.document_id
                   WHERE document.custodian_issuer = $1 AND document.custodian_kind = $2
                     AND document.custodian_subject = $3 AND document.policy_id = $4
+                    AND document.custodian_sign_in_issuer IS NOT DISTINCT FROM $5
                     AND version.erasure_state <> 'erased'
                     AND (version.upload_state = 'finalized'
                          OR (version.upload_state = 'reserved'
@@ -1319,6 +1346,7 @@ impl DocumentService {
                     &custody.kind.as_str(),
                     &custody.subject,
                     &admitted.policy_id.as_str(),
+                    &custody.sign_in_issuer,
                 ],
             )
             .await
@@ -1338,8 +1366,9 @@ impl DocumentService {
                 "INSERT INTO documents_documents
                      (document_id, policy_id, policy_version, policy_digest, custodian_issuer,
                       custodian_subject, custodian_kind, represented_principal_subject, label,
-                      party_register, party, created_at)
-                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, transaction_timestamp())",
+                      party_register, party, custodian_sign_in_issuer, created_at)
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12,
+                         transaction_timestamp())",
                 &[
                     &document_id,
                     &binding.id.as_str(),
@@ -1352,6 +1381,7 @@ impl DocumentService {
                     &label,
                     &party_register,
                     &party,
+                    &custody.sign_in_issuer,
                 ],
             )
             .await
@@ -1363,10 +1393,11 @@ impl DocumentService {
                      (version_id, document_id, upload_id, upload_state, verification_state,
                       eligibility, media_type, expected_digest, length, actor_issuer,
                       actor_subject, actor_kind, client_id, access_profile_id,
-                      issuing_institution, reserved_at, upload_expires_at)
+                      issuing_institution, actor_sign_in_issuer, reserved_at,
+                      upload_expires_at)
                  VALUES ($1, $2, $3, 'reserved', 'pending', 'suspended', $4, $5, $6, $7, $8,
-                         $9, $10, $11, $12, transaction_timestamp(),
-                         transaction_timestamp() + make_interval(hours => $13))",
+                         $9, $10, $11, $12, $13, transaction_timestamp(),
+                         transaction_timestamp() + make_interval(hours => $14))",
                 &[
                     &version_id,
                     &document_id,
@@ -1380,6 +1411,7 @@ impl DocumentService {
                     &caller.client_id,
                     &caller.profile_id.as_str(),
                     &institution,
+                    &caller.other_sign_in_issuer(),
                     &grace,
                 ],
             )
@@ -1930,52 +1962,57 @@ impl DocumentService {
         caller: &Caller,
         page: &PageRequest,
     ) -> Result<DocumentPage, ServiceError> {
+        if self.representative.is_none() && !caller.may_hold_documents() {
+            return Ok(DocumentPage {
+                items: Vec::new(),
+                next_cursor: None,
+            });
+        }
         let fetch = page.fetch();
         let client = self.client().await?;
         // Select one scope before pagination, including the lookahead row.
         let kind = caller.kind.as_str();
-        let (visibility, [first, second, third]): (&str, [&(dyn ToSql + Sync); 3]) =
+        let sign_in_issuer = caller.other_sign_in_issuer();
+        let (visibility, mut parameters): (&str, Vec<&(dyn ToSql + Sync)>) =
             match &self.representative {
                 Some((scope, _)) => (
                     "document.party_register = $1 AND document.party = $2
                      AND document.policy_id = ANY($3)",
-                    [&scope.register, &scope.party, &scope.policies],
+                    vec![&scope.register, &scope.party, &scope.policies],
                 ),
                 None => (
                     "((document.custodian_issuer = $1 AND document.custodian_subject = $2
-                       AND document.custodian_kind = $3)
+                       AND document.custodian_kind = $3
+                       AND document.custodian_sign_in_issuer IS NOT DISTINCT FROM $4)
                       OR (version.actor_issuer = $1 AND version.actor_subject = $2
-                          AND version.actor_kind = $3))",
-                    [&caller.issuer, &caller.subject, &kind],
+                          AND version.actor_kind = $3
+                          AND version.actor_sign_in_issuer IS NOT DISTINCT FROM $4))",
+                    vec![&caller.issuer, &caller.subject, &kind, &sign_in_issuer],
                 ),
             };
-        let rows = match page.cursor {
-            Some(cursor) => client
-                .query(
-                    &format!(
-                        "SELECT {RECORD_COLUMNS} FROM {RECORD_FROM}
-                          WHERE {visibility}
-                            AND (document.created_at, document.document_id) > ($4, $5)
-                          ORDER BY document.created_at, document.document_id
-                          LIMIT $6"
-                    ),
-                    &[first, second, third, &cursor.at, &cursor.id, &fetch],
-                )
-                .await
-                .map_err(|error| unavailable("document list", &error))?,
-            None => client
-                .query(
-                    &format!(
-                        "SELECT {RECORD_COLUMNS} FROM {RECORD_FROM}
-                          WHERE {visibility}
-                          ORDER BY document.created_at, document.document_id
-                          LIMIT $4"
-                    ),
-                    &[first, second, third, &fetch],
-                )
-                .await
-                .map_err(|error| unavailable("document list", &error))?,
-        };
+        let mut after = String::new();
+        if let Some(cursor) = &page.cursor {
+            parameters.extend([&cursor.at as &(dyn ToSql + Sync), &cursor.id]);
+            let last = parameters.len();
+            after = format!(
+                "AND (document.created_at, document.document_id) > (${}, ${last})",
+                last - 1
+            );
+        }
+        parameters.push(&fetch);
+        let rows = client
+            .query(
+                &format!(
+                    "SELECT {RECORD_COLUMNS} FROM {RECORD_FROM}
+                      WHERE {visibility} {after}
+                      ORDER BY document.created_at, document.document_id
+                      LIMIT ${}",
+                    parameters.len()
+                ),
+                &parameters,
+            )
+            .await
+            .map_err(|error| unavailable("document list", &error))?;
         let records = rows
             .iter()
             .map(Record::from_row)
@@ -2408,6 +2445,7 @@ mod tests {
             profile_id: LocalId::new("custodian-app").unwrap(),
             role: registry_documents_core::ActsAs::Custodian,
             institution: None,
+            sign_in: None,
         }
     }
 
@@ -2423,6 +2461,30 @@ mod tests {
         assert_ne!(key, key_digest(&human, RESERVE_OPERATION, "k-1"));
         assert_ne!(key, key_digest(&caller("app"), "document.grant", "k-1"));
         assert_ne!(key, key_digest(&caller("app"), RESERVE_OPERATION, "k-2"));
+        let signed_in = |caller: Caller, issuer: &str| Caller {
+            sign_in: Some(registry_documents_core::SignIn {
+                issuer: issuer.to_owned(),
+                subject: caller.subject.clone(),
+                for_party: false,
+            }),
+            ..caller
+        };
+        let at = |issuer: &str| {
+            let person = signed_in(human.clone(), issuer);
+            key_digest(&person, RESERVE_OPERATION, "k-1")
+        };
+        assert_eq!(
+            at(&human.issuer),
+            key_digest(&human, RESERVE_OPERATION, "k-1")
+        );
+        assert_ne!(at("https://provider.example.test"), at(&human.issuer));
+        assert_ne!(
+            at("https://provider.example.test"),
+            at("https://other-provider.example.test")
+        );
+        // The person a service works for is no part of the service's keys.
+        let service = signed_in(caller("app"), "https://provider.example.test");
+        assert_eq!(key, key_digest(&service, RESERVE_OPERATION, "k-1"));
         // The parts are separated, so moving a byte between them changes it.
         assert_ne!(
             key_digest(&caller("ap"), RESERVE_OPERATION, "pk-1"),

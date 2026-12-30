@@ -23,6 +23,11 @@ path = "tests/postgres_documents.rs"
 required-features = ["postgres-test"]
 
 [[test]]
+name = "postgres_signed_in_reader"
+path = "tests/postgres_signed_in_reader.rs"
+required-features = ["postgres-test"]
+
+[[test]]
 name = "postgres_s3"
 path = "tests/postgres_s3.rs"
 required-features = ["postgres-test"]

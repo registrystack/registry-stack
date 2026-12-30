@@ -11,7 +11,7 @@ locale: en
 standards_referenced: []
 ---
 
-This page states Document Store's trust boundaries, operator obligations (1 to 16), and accepted residuals (`DOCUMENTS-RES-01` to `DOCUMENTS-RES-23`). Enforced invariants (`DOCUMENTS-SEC-01` to `DOCUMENTS-SEC-73`) live in the [security invariant matrix](https://github.com/registrystack/registry-stack/blob/main/products/documents/contracts/security-invariant-matrix.yaml). See [configuration reference](../../reference/documents-configuration/) and [restore drill](../../operate/documents/#restore-from-a-backup).
+This page states Document Store's trust boundaries, operator obligations (1 to 16), and accepted residuals (`DOCUMENTS-RES-01` to `DOCUMENTS-RES-23`). Enforced invariants (`DOCUMENTS-SEC-01` to `DOCUMENTS-SEC-74`) live in the [security invariant matrix](https://github.com/registrystack/registry-stack/blob/main/products/documents/contracts/security-invariant-matrix.yaml). See [configuration reference](../../reference/documents-configuration/) and [restore drill](../../operate/documents/#restore-from-a-backup).
 
 ## Scope and trust boundaries
 
@@ -127,6 +127,23 @@ Covers `DOCUMENTS-SEC-57` to `DOCUMENTS-SEC-72` for dead-lettered verification j
     crates/registry-documents-core/src/wire.rs, OperatorReasonCode;
     crates/registry-platform-audit/src/operator_reason.rs, OperatorReference and OperatorReason;
     products/documents/contracts/recorded-decisions.yaml, DOCUMENTS-DEC-38, DOCUMENTS-DEC-40 to DOCUMENTS-DEC-44, and DOCUMENTS-DEC-46. */}
+
+## How a person is recognised
+
+A person is known by the `iss` and the principal of their token. When Session's verified `Txn-Token` names another sign-in issuer than that `iss`, the person is also known by this issuer.
+
+- **Documents a person holds**: a document records the sign-in issuer of its custodian, and of the person who reserved it, when it is another one than the `iss`. Reading, listing, uploading, granting, removing, the quota and an `Idempotency-Key` all compare it. A document without a recorded sign-in issuer belongs to a person who signs in at the token's own issuer.
+- **Grants**: a grant with `grantee.signInIssuer` opens only for a person whose context names this issuer and the subject of the token. A grant without it opens for a person of the token's own issuer.
+- **The context**: it must name a person whose subject is the caller's own. For a grant that names a sign-in issuer, a context for a function that calls as a service, or with a selected party, does not count.
+- **Services that place documents**: under `custodian: person` the service names the sign-in issuer in `custodian.signInIssuer`, wherever `authentication.callContext` is configured.
+- **With an outside provider**: give Session a [signing key](../../configure/session/#configure-call-context-signing) and the Document Store `authentication.callContext`. Without a context the store counts each person as one of the token's issuer.
+- **What you still trust**: Session states the sign-in issuer, and each provider keeps its subjects unique.
+
+{/* Evidence: products/documents/contracts/security-invariant-matrix.yaml DOCUMENTS-SEC-74;
+    crates/registry-documents-core/src/access.rs, SignIn, sign_in_issuer, is_principal, may_hold_documents, opens_grant_without_sign_in_issuer;
+    crates/registry-documents/src/auth.rs, a_service_context_a_party_or_another_subject_supplies_no_sign_in_issuer;
+    crates/registry-documents/src/service.rs, holds_grant_in, key_digest, reserve_inner, list;
+    crates/registry-documents/tests/postgres_signed_in_reader.rs. */}
 
 ## Who can read a party's documents
 

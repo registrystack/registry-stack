@@ -14,6 +14,9 @@ import {
 
 const { parse: parseYaml } = createRequire(new URL('../../../clients/typescript/package.json', import.meta.url))('yaml')
 
+// The reader names the issuer of its own token as the one the citizen signs in with.
+const readerToken = `header.${Buffer.from(JSON.stringify({ iss: 'https://identity.example.test' })).toString('base64url')}.signature`
+
 async function stage(t, project) {
   if (!project) {
     project = await mkdtemp(join(tmpdir(), 'guardian-preview-'))
@@ -205,7 +208,7 @@ async function journey(t, overrides = {}) {
     if (overrides.tokens?.[alias]) return overrides.tokens[alias]
     const product = alias === 'reader' ? 'documents' : 'breg'
     const header = join(project, alias)
-    await writeFile(header, 'Authorization: Bearer ' + alias + '\n', { mode: 0o600 })
+    await writeFile(header, 'Authorization: Bearer ' + (alias === 'reader' ? readerToken : alias) + '\n', { mode: 0o600 })
     return { credentials: [{ product, header_file: header }] }
   }
   const page = {
@@ -352,7 +355,7 @@ test('the guardian chooses the child, reads, loses access after revocation and c
   const body = await reserve.json()
   assert.equal(body.policyId, 'citizen-delivery')
   assert.equal(body.party, party)
-  assert.deepEqual(body.custodian, { subject: 'starter-citizen' })
+  assert.deepEqual(body.custodian, { signInIssuer: 'https://identity.example.test', subject: 'starter-citizen' })
   assert.equal(body.mediaType, 'application/pdf')
   assert.ok(body.length > 0)
   assert.match(body.expectedDigest, /^sha256:[0-9a-f]{64}$/u)
@@ -363,7 +366,7 @@ test('the guardian chooses the child, reads, loses access after revocation and c
   const writerKeys = [person, grant, reserve, revoke].map(request => request.headers.get('Idempotency-Key'))
   assert.equal(new Set(writerKeys).size, 4)
   for (const request of [person, grant, reserve, revoke]) {
-    assert.ok(request.headers.get('Authorization') === (request === reserve ? 'Bearer reader' : 'Bearer registrar'))
+    assert.ok(request.headers.get('Authorization') === (request === reserve ? `Bearer ${readerToken}` : 'Bearer registrar'))
     assert.ok(request.headers.has('Idempotency-Key'))
   }
   for (const request of [list, choice, confirmation, firstRead, refused, me, clear]) {

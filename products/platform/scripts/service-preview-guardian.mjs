@@ -165,7 +165,7 @@ async function productAuth(dev, run, loopback, alias, product) {
 
 async function productWriter(dev, run, loopback, alias, product) {
   const { origin, authorization } = await productAuth(dev, run, loopback, alias, product)
-  return async (path, body, etag) => {
+  const write = async (path, body, etag) => {
     const response = await fetch(new URL(path, origin), {
       method: etag ? 'PATCH' : 'POST',
       headers: {
@@ -181,6 +181,13 @@ async function productWriter(dev, run, loopback, alias, product) {
     assert.equal(response.status, etag ? 200 : 201)
     return response
   }
+  return Object.assign(write, { authorization })
+}
+
+function tokenIssuer(authorization) {
+  const { iss } = JSON.parse(Buffer.from(authorization.split('.')[1], 'base64url').toString('utf8'))
+  assert.ok(typeof iss === 'string' && iss)
+  return iss
 }
 
 export async function prepareGuardianDocument(dev, run, loopback) {
@@ -223,7 +230,8 @@ export async function prepareGuardianDocument(dev, run, loopback) {
     const reader = await productWriter(dev, run, loopback, 'reader', 'documents')
     const response = await reader('/v1/documents', {
       // The citizen's sign-in subject and the child's register UUID are separate identifiers.
-      policyId: 'citizen-delivery', custodian: { subject: 'starter-citizen' }, party,
+      policyId: 'citizen-delivery', party,
+      custodian: { signInIssuer: tokenIssuer(reader.authorization), subject: 'starter-citizen' },
       mediaType: 'application/pdf', length: 16, expectedDigest: 'sha256:' + 'a'.repeat(64),
     })
     const { id, party: reservedParty } = (await response.json()).document
