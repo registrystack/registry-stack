@@ -72,10 +72,21 @@ runtime release by default. Follow any wider server compatibility range declared
   process still running the previous package fails readiness until it restarts onto the successor.
   Plan the restart as part of the activation, not after it.
 
+When a country changes its clocks, the change reaches your deployment with a release. Products contain their
+time zone data and never read the server's. Upgrade every replica at the same time: replicas on two
+releases can give two local times for one date. A time that is already calculated and stored stays the
+same. This covers Casework deadlines and reminders, Booking holds and appointments, and Flow starts that
+were already decided. Casework changes a stored deadline only when you recompute it. Opening hours in
+Booking, today's date in BReg, local dates in Evidence and the next Flow start follow the new data.
+
 Check the [state each product can carry forward](../../../reference/api-stability/#upgrades-and-state).
 Keep the original database untouched when a fresh installation is required.
 
 {/* Evidence: Cargo.toml, [workspace.package] version (every crate uses version.workspace);
+    crates/registry-platform-calendar/src/zone.rs, ZONE_DATA_VERSION and Zone;
+    crates/registry-casework/src/review/staffing.rs, calculate_review_clocks;
+    crates/registry-booking/src/service.rs, location_open_intervals;
+    crates/registry-flow/src/schedule.rs, recorded;
     crates/registry-casework-breg/src/lib.rs, BregContextProvider and ReviewContextError::ContractChanged;
     crates/registry-mcp/src/casework.rs, casework_failure and CaseworkFailureClass;
     crates/registry-casework-client/src/client.rs, valid_staffing_page;
