@@ -46,6 +46,8 @@
   `recovery-expired`. An answer given while the host was stopped is found.
 - A token issuer that answers 408, 429 or 5xx counts as absent, like one that
   gives no answer. Its refusal holds at once, also for a proposal command.
+- A function gateway without a connection, or without a token for it, uses up
+  no attempt. A register action without a token is treated the same.
 - Flow defaults to production. [Prepare a fresh database](../../crates/registry-flow/README.md#prepare-a-production-database)
   with distinct migration and serving logins. Existing preview ledgers stay
   in development. Keep using `--posture development` for those ledgers.
