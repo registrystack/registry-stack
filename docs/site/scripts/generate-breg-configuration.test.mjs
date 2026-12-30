@@ -79,7 +79,7 @@ test('BReg covers every committed tool schema, in the order an adopter meets the
 test('BReg tool and service references read the committed schemas they name', async () => {
   const document = await buildBRegConfiguration();
   assert.deepEqual(document.tools.map((entry) => entry.id), TOOL_CONTRACTS.map((entry) => entry.id));
-  assert.deepEqual(document.services.map((entry) => entry.id), ['mcp-runtime', 'review-runtime']);
+  assert.deepEqual(document.services.map((entry) => entry.id), ['mcp-runtime', 'confirmation-runtime']);
   const root = new URL('../../../', import.meta.url);
   for (const entry of [...TOOL_CONTRACTS, ...SERVICE_CONTRACTS]) {
     const schema = JSON.parse(await readFile(new URL(entry.file, root), 'utf8'));
@@ -154,11 +154,11 @@ test('BReg tool and service references read the committed schemas they name', as
     ['ES256', 'ES384', 'EdDSA', 'RS256', 'RS384']);
   assert.deepEqual(gateway.get('resourceServer.issuers.*.accessTokenType').values, ['JWT', 'at+jwt']);
   assert.deepEqual(gateway.get('resourceServer.issuers.*.maximumTokenLifetimeSeconds').defaults, ['3600']);
-  for (const key of ['resourceServer.issuers.*.audience', 'registry.audience', 'exchange.privateKeyRef',
-    'service.reviewBaseUrl']) {
+  for (const key of ['resourceServer.issuers.*.audience', 'bindings[].provider.registry.audience',
+    'bindings[].provider.exchange.privateKeyRef', 'bindings[].provider.service.reviewBaseUrl']) {
     assert.ok(gateway.get(key).description, key);
   }
-  const review = fields('services', 'review-runtime');
+  const review = fields('services', 'confirmation-runtime');
   assert.deepEqual(review.get('session.maximumLifetimeSeconds').defaults, ['3600']);
   assert.ok(review.get('signIn.scopes').constraints.flat().includes('maxItems: 16'));
 });

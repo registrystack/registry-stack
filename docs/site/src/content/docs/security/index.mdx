@@ -195,8 +195,8 @@ Every product validating OIDC access tokens shares one issuer network policy (se
 Services using the shared refusal recorder increment `<product>_request_refusals_total{check}` across 45 closed check labels (published at zero, never carrying caller values) and log at most 5 value-free `request refused` lines per check per minute. Alert on the counter rather than rate-limited logs, and keep metrics private because `ownership` and `visibility` distinguish existing targets from missing ones. In development, JSON refusal bodies also include `failedCheck`.
 
 - `evidence-oid4vci` and `evidence-oid4vp` expose `evidence_oid4vci_request_refusals_total{check}` and `evidence_oid4vp_request_refusals_total{check}` on private metrics listeners.
-- `registry-mcp` and `breg-mcp` keep `mcp_edge_request_refusals_total{check}` in memory (host, origin, auth, scope, key-source, rate-limit, and `act`/`may_act` delegation checks). Investigate via their rate-limited refusal logs.
-- Read-only `discovery`, browser sign-in (`breg-review`), and [Session](session/) do not use the bearer `FailedCheck` vocabulary.
+- `registry-mcp` keeps `mcp_edge_request_refusals_total{check}` in memory (host, origin, auth, scope, key-source, rate-limit, and `act`/`may_act` delegation checks). Investigate via its rate-limited refusal logs.
+- Read-only `discovery`, browser sign-in (`confirmation`), and [Session](session/) do not use the bearer `FailedCheck` vocabulary.
 
 <DocsetProduct product="registry-adapter">
 
@@ -218,28 +218,27 @@ Services using the shared refusal recorder increment `<product>_request_refusals
     crates/registry-mcp-edge/src/inbound.rs, refusal_recorder, Refusal::note, caller();
     crates/registry-mcp-edge/src/inbound/refusal_tests.rs, each_refusal_counts_once_under_its_check,
     every_development_refusal_names_its_failed_check, a_refusal_writes_one_line_with_its_check_and_no_caller_value;
-    crates/registry-breg-mcp/src/runtime.rs, serve(), build_with_posture;
     crates/registry-mcp/src/runtime.rs, serve(), build_with_posture, assemble_router;
     crates/registry-evidence-oid4vci/src/observability.rs, RefusalRecorder::new;
     crates/registry-evidence-oid4vci/src/observability/golden-scrape.txt, evidence_oid4vci_request_refusals_total;
     crates/registry-evidence-oid4vp/src/metrics.rs, evidence_oid4vp_request_refusals_total;
-    crates/registry-discovery/src/server.rs; crates/registry-breg-review/src/signin.rs;
+    crates/registry-discovery/src/server.rs; crates/registry-confirmation/src/signin.rs;
     crates/registry-session/src/check.rs. */}
 
 ### AI assistants acting for a citizen
 
-`breg-mcp` and `breg-review` let an AI chat assistant read a citizen's BReg record and draft a correction while BReg keeps all access and commit authority ([guarantees and enforcement points](../configure/breg-mcp/#what-the-design-guarantees)):
+`registry-mcp` and Registry Confirmation (`confirmation`) let an AI chat assistant read a citizen's BReg record and draft a correction while BReg keeps all access and commit authority ([guarantees and enforcement points](../configure/citizen-chat-assistant/#what-the-design-guarantees)):
 
 - Calls answered without touching BReg (such as `describe_service`) trigger no token exchange.
 - BReg refuses untrusted actors, forbids immediate Actions and statistical publication for standing agents, binds Proposal targets only where the profile declares `targets` row boundaries, and audits calls with keyed pseudonyms for agent, citizen, and client.
-- `breg-review` reads the canonical draft and target directly from BReg and submits it (chat conversation text is outside these controls).
+- `confirmation` reads the canonical draft and target directly from BReg and submits it (chat conversation text is outside these controls).
 - Keep exchanged token lifetimes short at the authorization server because a leaked delegated token stays valid until expiry.
 
 {/* Evidence: crates/registry-breg-mcp/src/gateway.rs; crates/registry-breg-mcp/src/contract.rs;
     crates/registry-breg/src/api/proposals.rs; crates/registry-breg/src/compiler.rs;
     crates/registry-breg/src/postgres/proposal_context.rs, authorizes_snapshot;
     crates/registry-breg/src/postgres/context.rs, snapshot_matches_boundaries;
-    crates/registry-breg-review/src/registry.rs;
+    crates/registry-confirmation/src/registry.rs;
     crates/registry-breg-mcp/clippy.toml; products/breg/scripts/check-mcp-gateway-boundary.sh. */}
 
 ## Continue

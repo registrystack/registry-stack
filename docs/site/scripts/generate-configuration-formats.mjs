@@ -41,6 +41,15 @@ export const PRODUCTS = [
     ],
   },
   {
+    id: 'confirmation',
+    title: 'Registry Confirmation',
+    docsetProduct: 'registry-breg-services',
+    checkPage: 'configure/citizen-chat-assistant',
+    references: [
+      { label: 'Citizen chat assistant', page: 'configure/citizen-chat-assistant' },
+    ],
+  },
+  {
     id: 'rstack',
     title: 'Registry Stack development runner',
     docsetProduct: 'registry-stack',
@@ -152,8 +161,7 @@ export const PRODUCTS = [
 
 // Formats a docset publishes apart from the rest of their product.
 export const FORMAT_DOCSET_PRODUCTS = {
-  'breg/mcp-runtime': 'registry-breg-services',
-  'breg/review-runtime': 'registry-breg-services',
+  'platform/mcp-runtime': 'registry-breg-services',
 };
 
 // The registry writes `none` where a format has no value yet.

@@ -59,7 +59,7 @@ function diffPostimage(lines, fenceIndent) {
 
 const readerFiles = [
   ...markdownFiles(resolve(siteRoot, 'src/content/docs')),
-  resolve(repoRoot, 'crates/registry-breg-review/README.md'),
+  resolve(repoRoot, 'crates/registry-confirmation/README.md'),
   resolve(repoRoot, 'products/evidence/reference/request-adapter/deployment-projects/CONFIG.md'),
 ];
 

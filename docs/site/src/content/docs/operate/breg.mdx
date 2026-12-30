@@ -524,7 +524,7 @@ bregctl serve --runtime-config /etc/breg/runtime.yaml --posture production
 ```
 
 Omitting `--posture` and `REGISTRY_STACK_POSTURE` defaults to production (if both are set, they
-must agree). `bregctl serve`, `bregctl mcp`, and `bregctl review` forward the resolved posture. Use
+must agree). `bregctl serve`, `bregctl mcp`, and `bregctl confirmation` forward the resolved posture. Use
 one posture across the stack: production refuses development task-grant, Evidence, Review, data,
 and statistics peers, and requires Vault Transit rather than local signing key files.
 

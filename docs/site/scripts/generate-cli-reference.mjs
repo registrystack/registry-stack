@@ -28,11 +28,10 @@ export const expectedBinaries = [
   'booking',
   'bookingctl',
   'breg',
-  'breg-mcp',
-  'breg-review',
   'bregctl',
   'casework',
   'caseworkctl',
+  'confirmation',
   'discovery',
   'discoveryctl',
   'documents',
@@ -71,8 +70,8 @@ const groups = [
   // A group with a product is published only by docsets carrying that product
   // (docs/site/src/lib/docset-products.mjs gates its command pages).
   {
-    title: 'Base Registry Engine citizen gateway',
-    binaries: ['breg-mcp', 'breg-review'],
+    title: 'Registry Confirmation',
+    binaries: ['confirmation'],
     product: 'registry-breg-services',
   },
   { title: 'Configurable MCP gateway', binaries: ['registry-mcp'] },

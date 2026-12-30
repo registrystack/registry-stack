@@ -40,7 +40,7 @@ Declare providers under `secretProviders` in `runtime.yaml` (`file: {root: <abso
 ## Runtime and CLI variables
 
 Most binaries take `--runtime-config <FILE>` explicitly and read no path variable (`evidence` refuses the removed `REGISTRY_EVIDENCE_RUNTIME` variable and `--runtime` flag).
-The closed JSON log variables (`BREG_LOG`, `CASEWORK_LOG`<DocsetProduct product="registry-notifications">, `NOTIFICATIONS_LOG`</DocsetProduct><DocsetProduct product="registry-documents">, `DOCUMENTS_LOG`</DocsetProduct><DocsetProduct product="registry-breg-services">, `BREG_MCP_LOG`, `BREG_REVIEW_LOG`</DocsetProduct>) accept only `error`, `warn`, or `info` (default `info`), cover their product crates only, and exit with status `2` on any other value (including `debug` or tracing directives).
+The closed JSON log variables (`BREG_LOG`, `CASEWORK_LOG`<DocsetProduct product="registry-notifications">, `NOTIFICATIONS_LOG`</DocsetProduct><DocsetProduct product="registry-documents">, `DOCUMENTS_LOG`</DocsetProduct><DocsetProduct product="registry-breg-services">, `CONFIRMATION_LOG`</DocsetProduct>) accept only `error`, `warn`, or `info` (default `info`), cover their product crates only, and exit with status `2` on any other value (including `debug` or tracing directives).
 
 | Binary | Variable | Purpose and default |
 | --- | --- | --- |
@@ -77,10 +77,10 @@ The closed JSON log variables (`BREG_LOG`, `CASEWORK_LOG`<DocsetProduct product=
 
 <DocsetProduct product="registry-breg-services">
 
-- **`breg-mcp` (`BREG_MCP_LOG`) and `breg-review` (`BREG_REVIEW_LOG`):** closed enums (`error`, `warn`, `info`) for JSON logs on stdout. Runtime load errors exit `1` on stderr. See [citizen chat assistant](../../configure/breg-mcp/#handle-secrets).
+- **`confirmation` (`CONFIRMATION_LOG`):** a closed enum (`error`, `warn`, `info`) for JSON logs on stdout. Runtime load errors exit `1` on stderr. `registry-mcp` reads no log variable: set `logLevel` in its runtime file. See [citizen chat assistant](../../configure/citizen-chat-assistant/#handle-secrets).
 
-{/* Evidence: crates/registry-breg-mcp/src/config.rs, RuntimeConfigLoader;
-    crates/registry-breg-review/src/config.rs, RuntimeConfigLoader;
+{/* Evidence: crates/registry-mcp/src/main.rs;
+    crates/registry-confirmation/src/config.rs, RuntimeConfigLoader;
     crates/registry-platform-config/src/loader.rs. */}
 
 </DocsetProduct>
