@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 use super::*;
 use registry_flow_core::recovery::{
-    carries_returned_decision, delivery_issue, same_names, step_issue,
+    delivery_issue, from_the_list, names_an_office, same_names, step_issue, MAXIMUM_VALUES,
 };
 
 fn exact<K: Ord + AsRef<str>, V>(map: &BTreeMap<K, V>, expected: &[&str]) -> Result<()> {
@@ -22,8 +22,11 @@ pub(crate) fn check_operation(config: &Config, op: &Operation) -> Result<()> {
         Config::Render { data, .. } if op.activity == Activity::RenderDocument => {
             (data, ("issuedAt", Type::Instant))
         }
-        Config::Message { data, .. } if op.activity == Activity::SendMessage => {
+        Config::Message { data, .. } if from_the_list(op) => {
             (data, ("application", Type::Reference))
+        }
+        Config::Message { data, .. } if op.activity == Activity::SendMessage => {
+            (data, ("to", Type::String))
         }
         _ => return Err(Error::Incompatible),
     };
@@ -97,7 +100,7 @@ fn inputs(op: &Operation, required: &[(&str, Type)], data: Option<&Projection>) 
         )?;
     }
     if let Some(fields) = data {
-        require(!fields.is_empty() && fields.len() <= 64)?;
+        require(fields.len() <= MAXIMUM_VALUES)?;
         for (key, input) in fields {
             let name = key.as_str();
             require(
@@ -113,12 +116,10 @@ fn inputs(op: &Operation, required: &[(&str, Type)], data: Option<&Projection>) 
             if serde_json::to_value(field.kind)? == "collection" {
                 let schema = serde_json::to_value(field)?;
                 require(
-                    op.activity == Activity::RenderDocument
-                        && schema["identity"].as_str().is_some_and(|id| {
-                            schema["items"][id]["type"] == "reference"
-                                && schema["items"][id]["basis"] == "confirmed"
-                        })
-                        && schema["maximumItems"].as_u64().is_some_and(|n| n > 0)
+                    schema["identity"].as_str().is_some_and(|id| {
+                        schema["items"][id]["type"] == "reference"
+                            && schema["items"][id]["basis"] == "confirmed"
+                    }) && schema["maximumItems"].as_u64().is_some_and(|n| n > 0)
                         && schema["maximumBytes"]
                             .as_u64()
                             .is_some_and(|n| n <= 1_048_576),
@@ -128,12 +129,13 @@ fn inputs(op: &Operation, required: &[(&str, Type)], data: Option<&Projection>) 
     }
     require(
         names.len() == op.inputs.len()
-            && op.inputs.iter().all(|(key, f)| {
-                !f.optional
-                    && !f.constant
-                    && f.basis != Basis::Proposed
-                    && op.origins.contains_key(key)
-            }),
+            && (data.is_some()
+                || op.inputs.iter().all(|(key, f)| {
+                    !f.optional
+                        && !f.constant
+                        && f.basis != Basis::Proposed
+                        && op.origins.contains_key(key)
+                })),
     )
 }
 
@@ -461,6 +463,7 @@ impl Config {
                 data,
                 access,
             } => {
+                let listed = from_the_list(op);
                 // Only a key that Notifications can close may be repeated.
                 let settles = op.recovery.settlement.is_some();
                 require((settles || !ctx.binding.business_uniqueness) && fits(self, ctx))?;
@@ -473,21 +476,13 @@ impl Config {
                 let notice = if check_message(self, op).is_ok() {
                     Some(Box::new(returns::Notice::new(ctx)?))
                 } else {
+                    require(!listed || ctx.plan.composition.is_none())?;
                     None
                 };
-                // The words of the office reach only the proven applicant,
-                // whatever stands between the decision and this message.
-                if ctx.plan.composition.is_some()
-                    && carries_returned_decision(ctx.plan, ctx.process, ctx.step)
-                {
-                    require(matches!(
-                        notice.as_deref(),
-                        Some(returns::Notice::Correction(_))
-                    ))?;
-                }
+                require(listed || access.is_none())?;
                 // Omitting the access clause cannot turn an archive notice into
                 // an independent message or expose another stored version.
-                for field in data.values() {
+                for field in data.values().filter(|_| listed) {
                     let Some(Mapping::From(path)) = ctx.step.inputs.get(field.as_str()) else {
                         return Err(Error::Incompatible);
                     };
@@ -570,10 +565,18 @@ impl Config {
                     NotificationsClientConfig::new(ctx.endpoint.clone(), ctx.peer),
                 )
                 .map_err(failure)?;
+                let to = match (ctx.step.inputs.get("to"), directory) {
+                    (_, Some(list)) if listed => To::Entry(list.clone()),
+                    (_, None) if listed => return Err(Error::Incompatible),
+                    (Some(Mapping::Value(name)), list) if names_an_office(name) => {
+                        To::Office(list.clone().ok_or(Error::Incompatible)?, name.to_string())
+                    }
+                    _ => To::Address,
+                };
                 Ok(Task::Message {
                     sender,
                     template,
-                    directory: directory.clone(),
+                    to,
                     data: data.clone(),
                     access: check,
                     notice,

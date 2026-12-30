@@ -118,7 +118,10 @@ pub enum Config {
     },
     Message {
         transport: Channel,
-        directory: Directory,
+        /// The protected list of the operator. A message needs it only if the
+        /// step writes the name of an office into `to`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        directory: Option<Directory>,
         #[cfg_attr(feature = "schema", schemars(transform = crate::installation::external_keys))]
         /// Template fields and the values they get. Leave it out if the step
         /// and the template use the same names.
@@ -229,7 +232,7 @@ enum Task {
     Message {
         sender: Sender,
         template: Template,
-        directory: Directory,
+        to: To,
         data: Projection,
         access: Option<Box<GrantCheck>>,
         notice: Option<Box<returns::Notice>>,
@@ -237,6 +240,16 @@ enum Task {
         settles: bool,
         evidence: Evidence,
     },
+}
+
+/// Where a message goes.
+enum To {
+    /// The value of the step, as the run keeps it. Every repeat has the same.
+    Address,
+    /// An office of the operator's list, written into the step by name.
+    Office(Directory, String),
+    /// The entry for the caller or the event that started the run.
+    Entry(Directory),
 }
 
 struct Delivery {
@@ -287,19 +300,23 @@ fn text<'a>(object: &'a Value, name: &str) -> Result<&'a str> {
         .ok_or(Error::Invalid)
 }
 
+/// Give the template its values. One that the step may leave out and did leave
+/// out is left out here too, and the template decides whether it needs it.
 fn project(data: &Projection, values: &Value, reserved: &[&str]) -> Result<Value> {
     let object = values.as_object().ok_or(Error::Invalid)?;
     require(
-        !data.is_empty()
-            && data.len() <= 64
-            && object.len() == data.len() + reserved.len()
-            && reserved.iter().all(|n| object.contains_key(*n)),
+        data.len() <= registry_flow_core::recovery::MAXIMUM_VALUES
+            && object.keys().all(|name| {
+                reserved.contains(&name.as_str()) || data.values().any(|v| v.as_str() == name)
+            }),
     )?;
     let mut names = BTreeSet::new();
     let mut projected = serde_json::Map::new();
     for (field, source) in data {
         require(names.insert(source) && !reserved.contains(&source.as_str()))?;
-        let value = object.get(source.as_str()).ok_or(Error::Invalid)?;
+        let Some(value) = object.get(source.as_str()) else {
+            continue;
+        };
         require(!value.is_null())?;
         projected.insert(field.to_string(), value.clone());
     }

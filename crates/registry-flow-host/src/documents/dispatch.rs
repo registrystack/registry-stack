@@ -409,13 +409,9 @@ impl Delivery {
         };
         let access = reader.map(|token| (&self.store, token));
         // The worker dispatches again only after a request that never left.
-        let mode = crate::delivery::dispatch_mode(
-            journal,
-            &trace.key,
-            &[&trace.key, notice.key()],
-            mode,
-        )
-        .await?;
+        let mode =
+            crate::delivery::dispatch_mode(journal, &trace.key, &[&trace.key, notice.key()], mode)
+                .await?;
         let saved = if mode != Exchange::Lookup {
             journal
                 .attempt(&trace.key, &trace.digest, mode, self.budget)

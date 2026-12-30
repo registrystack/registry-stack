@@ -1546,14 +1546,25 @@ impl Flow {
                         return hold(tx, ticket, key, "unknown").await;
                     }
                 }
-                if a.first {
+                let route = registry_flow_core::recovery::refusal(operation)
+                    .filter(|_| refused && !stopping);
+                if let Some(status) = route {
+                    // Nothing was taken, and the process has a path for that.
+                    terminal = Some((
+                        "confirmed",
+                        "committed",
+                        json!({"refused":true}),
+                        json!({"status":status}),
+                    ));
+                } else if a.first {
                     tx.execute(
                         "UPDATE flow_effects SET first_handed_at=NULL,phase=CASE WHEN $3 THEN 'unsent' ELSE phase END WHERE run_id=$1 AND step=$2",
                         &[&run, key, &unavailable],
                     )
                     .await?;
                 }
-                if stopping && a.first {
+                if route.is_some() {
+                } else if stopping && a.first {
                     tx.execute(
                         "DELETE FROM flow_business_identities WHERE run_id=$1 AND step=$2",
                         &[&run, key],

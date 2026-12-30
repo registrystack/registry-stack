@@ -258,11 +258,7 @@ fn superseded() -> Option<Observation> {
 
 #[tokio::test]
 async fn a_procedure_of_the_first_interpreter_keeps_its_attempts_too() {
-    let owner = Scripted::new(
-        std::iter::repeat_with(unsent)
-            .take(5)
-            .chain([superseded()]),
-    );
+    let owner = Scripted::new(std::iter::repeat_with(unsent).take(5).chain([superseded()]));
     let (flow, user, run, _dir) = first_interpreter(owner.clone()).await;
     work_first(&flow, &user, run, &mut 1, &owner, usize::MAX).await;
     assert_eq!(owner.modes(), [Mode::Dispatch; 6]);

@@ -20,27 +20,45 @@ async fn limited(
     letter: bool,
     attempts: i16,
 ) -> (Flow, Principal, Uuid, tempfile::TempDir) {
+    drawn(owner, letter, attempts, None).await
+}
+
+/// `refused` is the outcome for which the author drew a path.
+async fn drawn(
+    owner: Arc<Scripted>,
+    letter: bool,
+    attempts: i16,
+    refused: Option<&str>,
+) -> (Flow, Principal, Uuid, tempfile::TempDir) {
     let mut files = recovery::project(false);
     let mut source: Value = serde_json::from_slice(&files[recovery::PROVIDER]).unwrap();
     let (reserved, kind) = if letter {
         ("issuedAt", "instant")
     } else {
-        ("application", "reference")
+        ("to", "string")
     };
-    let field = json!({"type":kind,"basis":"confirmed"});
+    let mut field = json!({"type":kind,"basis":"confirmed"});
+    if !letter {
+        field["maximumLength"] = json!(254);
+    }
     source["requests"]["submit"]["fields"][reserved] = field.clone();
     let op = &mut source["operations"]["check"][0];
     op["inputs"][reserved] = field;
     op["origins"][reserved] = json!({"start":true,"group":"filing","field":reserved});
     let object = op.as_object_mut().unwrap();
     object.remove("outputs");
+    if let Some(refused) = refused {
+        let made = if letter { "rendered" } else { "accepted" };
+        let codes = json!({"status":{"type":"code","basis":"confirmed","codes":[made,refused]}});
+        object.insert("outputs".into(), codes);
+    }
     let settings = if letter {
         object["activity"] = json!("render-document");
         json!({"documentType":"letter","version":"1","locale":"en"})
     } else {
         object["activity"] = json!("send-message");
         json!({"sender":"office","template":"ready","version":"1","locale":"en",
-            "selector":"licensing-office","evidence":"accepted"})
+            "evidence":"accepted"})
     };
     let mut recovery = json!({"method":"lookup","protection":"business-key","maximumAttempts":attempts,
         "retryDelaySeconds":1,"windowSeconds":60,"evidenceSeconds":300});
@@ -96,7 +114,7 @@ async fn limited(
     let value = if letter {
         json!("2027-01-03T08:00:00Z")
     } else {
-        json!("fixture:application-1")
+        json!("person@example.test")
     };
     let run = flow
         .admit(
@@ -124,6 +142,40 @@ async fn a_first_refusal_was_not_sent_and_cancelling_asks_nobody() {
     assert!(matches!(work(&flow, run, &mut at).await, Turn::Done(_)));
     assert_eq!(owner.modes(), [Mode::Dispatch]);
     assert_eq!(disposition(&flow, run).await, "suppressed");
+}
+
+async fn takes_the_path_of_a_refusal(letter: bool, refused: &str) {
+    let owner = Scripted::new([Some(Observation::Refused)]);
+    let (flow, _caller, run, _dir) = drawn(owner.clone(), letter, 3, Some(refused)).await;
+    assert!(matches!(work(&flow, run, &mut 1).await, Turn::Done(_)));
+    assert_eq!(owner.modes(), [Mode::Dispatch]);
+    assert_eq!(disposition(&flow, run).await, "committed");
+}
+
+#[tokio::test]
+async fn a_refused_message_takes_the_path_that_the_author_drew_for_it() {
+    takes_the_path_of_a_refusal(false, "refused").await;
+}
+
+#[tokio::test]
+async fn a_failed_letter_takes_the_path_that_the_author_drew_for_it() {
+    takes_the_path_of_a_refusal(true, "failed").await;
+}
+
+#[tokio::test]
+async fn an_unclear_answer_never_takes_the_path_of_a_refusal() {
+    let owner = Scripted::new([
+        Some(Observation::Unknown),
+        Some(Observation::NoReceipt),
+        Some(Observation::Refused),
+        prevented(),
+    ]);
+    let (flow, caller, run, _dir) = drawn(owner.clone(), false, 3, Some("refused")).await;
+    let mut at = 1;
+    assert!(matches!(work(&flow, run, &mut at).await, Turn::Blocked));
+    command(&flow, &caller, run, Action::Cancel).await;
+    assert!(matches!(work(&flow, run, &mut at).await, Turn::Done(_)));
+    assert_eq!(owner.modes().last(), Some(&Mode::Close));
 }
 
 #[tokio::test]

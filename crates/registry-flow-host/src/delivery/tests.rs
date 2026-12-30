@@ -57,6 +57,40 @@ fn no_raw_address_or_unreviewed_input_can_cross_the_projection() {
 }
 
 #[test]
+fn a_value_that_the_step_left_out_is_left_out_of_the_template() {
+    let map: Projection = serde_json::from_value(json!({"name":"holder","reason":"note"})).unwrap();
+    let data = json!({"to":"person@example.test","holder":"M"});
+    assert_eq!(project(&map, &data, &["to"]).unwrap(), json!({"name":"M"}));
+    let nothing = Projection::new();
+    let only = json!({"to":"person@example.test"});
+    assert_eq!(project(&nothing, &only, &["to"]).unwrap(), json!({}));
+}
+
+#[test]
+fn an_address_is_one_mailbox_or_one_number_of_the_right_channel() {
+    use directory::{address, carries};
+    let email = address("person@example.test").unwrap();
+    let phone = address("+15555550100").unwrap();
+    for channel in [Transport::Smtp, Transport::Email] {
+        assert!(carries(channel, &email) && !carries(channel, &phone));
+    }
+    for channel in [Transport::Sms, Transport::SmsReports] {
+        assert!(carries(channel, &phone) && !carries(channel, &email));
+    }
+    for other in [
+        "",
+        " ",
+        "licensing-office",
+        "0555 550 100",
+        "one@example.test,two@example.test",
+        "one@example.test two@example.test",
+        "person@example.test\r\nBcc: other@example.test",
+    ] {
+        assert!(address(other).is_none(), "{other:?}");
+    }
+}
+
+#[test]
 fn authorized_identity_is_unique_and_grant_only_needs_no_phone() {
     let row = json!({"process":"submit","issuer":"https://issuer.example","subject":"worker","application":"ABC","selector":"attorney","recipient":"rep"});
     let identity = json!({"issuer":"https://issuer.example","subject":"worker"});
