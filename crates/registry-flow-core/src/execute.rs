@@ -175,6 +175,33 @@ impl Plan {
     /// Deterministically replay protected inputs and verified observations to
     /// the first outstanding activity or named end. Missing evidence is a wait.
     /// No local clock, retry, credential lookup or dispatch occurs here.
+    /// The declared field that keeps `input` from starting `process`, as a
+    /// pointer of field names. A field inside a list is named without its row.
+    /// The pointer is empty when no declared field is at fault, for example
+    /// because the input has a field that the process does not declare. The
+    /// name of that field belongs to the caller and is not repeated.
+    pub fn refused_input_field(&self, process: &str, input: &Value) -> Option<String> {
+        let p = self.processes.get(process)?;
+        if validate(&p.input, input, &p.start).is_ok() {
+            return None;
+        }
+        let declared = input
+            .as_object()
+            .map_or_else(serde_json::Map::new, |fields| {
+                fields
+                    .iter()
+                    .filter(|(name, _)| p.input.contains_key(*name))
+                    .map(|(name, value)| (name.clone(), value.clone()))
+                    .collect()
+            });
+        let refused = validate(&p.input, &Value::Object(declared), &p.start).err();
+        Some(
+            refused
+                .and_then(|finding| Some(finding.field.strip_prefix(&*p.start)?.replace('.', "/")))
+                .unwrap_or_default(),
+        )
+    }
+
     pub fn advance(
         &self,
         process: &str,

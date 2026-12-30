@@ -218,6 +218,24 @@ fn authenticated_wake_only_accepts_a_delivery_identifier() {
 }
 
 #[test]
+fn a_refused_start_can_name_the_input_field() {
+    let docs = registry_flow::schema::documents().unwrap();
+    let api: serde_json::Value =
+        serde_json::from_slice(&docs["registry-flow.openapi.json"]).unwrap();
+    let problem = &api["components"]["schemas"]["Problem"];
+    assert_eq!(problem["properties"]["fieldPath"]["type"], "string");
+    assert!(!problem["required"]
+        .as_array()
+        .unwrap()
+        .contains(&"fieldPath".into()));
+    let refused = &api["paths"]["/v1/flows/{flow}/runs"]["post"]["responses"]["422"];
+    assert!(refused["description"]
+        .as_str()
+        .unwrap()
+        .contains("fieldPath"));
+}
+
+#[test]
 fn lookup_offers_complete_arrays_or_bounded_pages_of_status_links() {
     let docs = registry_flow::schema::documents().unwrap();
     let api: serde_json::Value =
