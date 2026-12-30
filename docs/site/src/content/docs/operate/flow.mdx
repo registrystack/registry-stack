@@ -357,10 +357,13 @@ Keep checking the original message with Notifications.
 
 A procedure of format v1alpha2 goes on after a delivered notice, whatever became of the access.
 The person got the message, and holding the case would give nobody the document.
-The entry of that step in `flow status` has `announcedAccess`:
+The entry of that step in `flow status` has `announcedAccess`. Its `state` says what became of the access:
 
 - `ended` means the access had ended when Flow asked. If the outcome of the step is `access-ended`, nobody got the message, and the procedure goes on where its author drew that outcome.
 - `not-confirmed` means the notice arrived and Registry Documents did not answer whether the access was active.
+
+Beside it stand the times that the services gave: `endedAt` for the end of the access, `sentAt` for the sending of the notice and `reportedAt` for its delivery report.
+Compare them to see whether the person had time to open the document. They come from two clocks, so do not rely on a difference of a few seconds.
 
 If the person still needs the document, somebody who [may give access in Registry Documents](../documents/#choose-who-may-grant) gives it again, or the case is started anew.
 Let the author choose an access that lasts longer than a message may wait to be sent, which can be a day.

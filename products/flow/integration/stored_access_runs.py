@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 """Store a letter, open it for the person who applied and for a clerk, and take an access back.
+Tell the clerk about it, also when the access has ended by then.
 
 The flow has format v1alpha2 and runs in the installed host. Its services sign in at one
 issuer and its people at another. A portal starts it with the call context that Session
@@ -25,21 +26,23 @@ import jwt
 import psycopg
 from cryptography.hazmat.primitives.asymmetric import ec
 
+import delivery_outcomes
 import delivery_runs as delivery
 import hosted
-from delivery import ISSUED, NAME, download, reject_leaks
+from delivery import ISSUED, NAME, PHONE, download, message, reject_leaks
 from owner_http import digest, owner_route
 from projects import read, write
 from receiver import wait_for
 from services import database, exchange
 from verifier import verified_store
 
-PROCESS = "membership_permit"
+PROCESS, NOTICE = "membership_permit", "membership_notice"
 FORMAT = "id.registrystack.org/formats/flow/{}/v1alpha2"
 RENDER = dict(documentType="summary", version="1", locale="en")
 STORE = dict(policy=delivery.PIN, custodian="archive")
 ACCESS = dict(policy=delivery.PIN, selector="initiator", expiryHours="1", granteeKind="human")
 CLERK_ACCESS = dict(ACCESS, selector="clerk")
+TOLD = dict(delivery.READY, selector="clerk")
 APPLICANT, CLERK, STRANGER = "starter-staff", "archive-clerk", "other-reader"
 FLOW = "urn:example:flow"
 SESSION = "https://permits.example.test"
@@ -47,14 +50,17 @@ PEOPLE = "https://people.example.test"
 ELSEWHERE = "https://elsewhere.example.test"
 PORTAL = "people-portal"
 CASES = ("case-open", "case-late", "case-dated", "case-elsewhere")
+NOTICES = ("notice-ended", "notice-lost", "notice-late", "notice-unchecked", "notice-queued",
+           "notice-cut-off")
+AGAIN = 20
 TOO_OLD = "cannot close a request for ever"
 NO_ISSUER = "does not say at which sign-in service"
-MODEL = """<definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL"
+OPENING = """<definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL"
     xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
     xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
-    xmlns:flow="urn:registry:flow:1" targetNamespace="urn:example:membership_permit"
+    xmlns:flow="urn:registry:flow:1" targetNamespace="urn:example:{process}"
     expressionLanguage="urn:registry:flow:condition:1">
-  <process id="membership_permit" isExecutable="true">
+  <process id="{process}" isExecutable="true">
     <startEvent id="start"><extensionElements><flow:request ref="intake.request"/></extensionElements></startEvent>
     <sequenceFlow id="a" sourceRef="start" targetRef="compose"/>
     <serviceTask id="compose"><extensionElements><flow:call ref="press.compose" documentType="summary" version="1" locale="en">
@@ -66,25 +72,49 @@ MODEL = """<definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL"
     <exclusiveGateway id="kept"/>
     <sequenceFlow id="d" sourceRef="kept" targetRef="refused"><conditionExpression xsi:type="bpmn:tFormalExpression">keep.status = "rejected"</conditionExpression></sequenceFlow>
     <endEvent id="refused"/>
-    <sequenceFlow id="e" sourceRef="kept" targetRef="allow"><conditionExpression xsi:type="bpmn:tFormalExpression">keep.status = "ready"</conditionExpression></sequenceFlow>
+"""
+INFORM = """    <serviceTask id="inform"><extensionElements><flow:call ref="custody.release" policy="membership_letters" selector="clerk" expiryHours="1" granteeKind="human">
+      <flow:input name="application" from="start.application"/>
+      <flow:input name="document" from="keep.document"/><flow:input name="version" from="keep.version"/></flow:call></extensionElements></serviceTask>
+"""
+READY = '<conditionExpression xsi:type="bpmn:tFormalExpression">keep.status = "ready"</conditionExpression>'
+PERMIT = """    <sequenceFlow id="e" sourceRef="kept" targetRef="allow">""" + READY + """</sequenceFlow>
     <serviceTask id="allow"><extensionElements><flow:call ref="custody.release" policy="membership_letters" selector="initiator" expiryHours="1" granteeKind="human">
       <flow:input name="application" from="start.application"/>
       <flow:input name="document" from="keep.document"/><flow:input name="version" from="keep.version"/></flow:call></extensionElements></serviceTask>
     <sequenceFlow id="f" sourceRef="allow" targetRef="inform"/>
-    <serviceTask id="inform"><extensionElements><flow:call ref="custody.release" policy="membership_letters" selector="clerk" expiryHours="1" granteeKind="human">
-      <flow:input name="application" from="start.application"/>
-      <flow:input name="document" from="keep.document"/><flow:input name="version" from="keep.version"/></flow:call></extensionElements></serviceTask>
-    <sequenceFlow id="h" sourceRef="inform" targetRef="objection"/>
+""" + INFORM + """    <sequenceFlow id="h" sourceRef="inform" targetRef="objection"/>
     <intermediateCatchEvent id="objection"><timerEventDefinition><timeDuration>P14D</timeDuration></timerEventDefinition></intermediateCatchEvent>
     <sequenceFlow id="g" sourceRef="objection" targetRef="completed"/>
     <endEvent id="completed"/>
   </process>
 </definitions>
 """
+# The pause leaves time to take the access back before the message leaves.
+MESSAGE = """    <sequenceFlow id="e" sourceRef="kept" targetRef="inform">""" + READY + """</sequenceFlow>
+""" + INFORM + """    <sequenceFlow id="f" sourceRef="inform" targetRef="pause"/>
+    <intermediateCatchEvent id="pause"><timerEventDefinition><timeDuration>PT10S</timeDuration></timerEventDefinition></intermediateCatchEvent>
+    <sequenceFlow id="g" sourceRef="pause" targetRef="tell"/>
+    <serviceTask id="tell"><extensionElements><flow:call ref="outbox.deliver" sender="mobile" template="ready" version="1" locale="en" evidence="delivered" selector="clerk">
+      <flow:input name="application" from="start.application"/><flow:input name="document" from="keep.document"/>
+      <flow:source role="permission" step="inform"/></flow:call></extensionElements></serviceTask>
+    <sequenceFlow id="h" sourceRef="tell" targetRef="heard"/>
+    <exclusiveGateway id="heard" default="other"/>
+    <sequenceFlow id="i" sourceRef="heard" targetRef="told"><conditionExpression xsi:type="bpmn:tFormalExpression">tell.status = "delivered"</conditionExpression></sequenceFlow>
+    <endEvent id="told"/>
+    <sequenceFlow id="j" sourceRef="heard" targetRef="spared"><conditionExpression xsi:type="bpmn:tFormalExpression">tell.status = "access-ended"</conditionExpression></sequenceFlow>
+    <endEvent id="spared"/>
+    <sequenceFlow id="other" sourceRef="heard" targetRef="undelivered"/>
+    <endEvent id="undelivered"/>
+  </process>
+</definitions>
+"""
+MODELS = {PROCESS: OPENING.format(process=PROCESS) + PERMIT, NOTICE: OPENING.format(process=NOTICE) + MESSAGE}
 
 
 def operations():
-    """The contracts as an author writes them, without recovery and without outputs."""
+    """The contracts as an author writes them, without outputs. Only the message
+    says how to recover, so that the test need not wait two minutes for a retry."""
     text = dict(type="string", maximumLength=120, basis="confirmed", nonblankWithoutControls=True)
     reference, instant = (dict(type=kind, basis="confirmed") for kind in ("reference", "instant"))
 
@@ -108,7 +138,13 @@ def operations():
             release=[step("grant-document-access", settings,
                           dict(kept, application=start("application")),
                           application=reference, document=reference, version=reference)
-                     for settings in (ACCESS, CLERK_ACCESS)]))
+                     for settings in (ACCESS, CLERK_ACCESS)]),
+        outbox=dict(deliver=[dict(
+            step("send-message", TOLD, dict(application=start("application"), document=kept["document"]),
+                 application=reference, document=reference),
+            requires=[delivery.origin("permission", "grant", "custody", "release", CLERK_ACCESS, inputs=kept)],
+            recovery=dict(method="lookup", settlement="by-key", protection="business-key", maximumAttempts=10,
+                          retryDelaySeconds=2, windowSeconds=3600, evidenceSeconds=86400))]))
 
 
 class People:
@@ -139,6 +175,11 @@ class People:
                 profile["requesterClients"].append(PORTAL)
                 self.scope = " ".join(profile["requiredScopes"])
         write(source / "documents/documents.yaml", model)
+        # A message that the gateway turns away waits, and goes again after this time.
+        model = read(source / "notifications/notifications.yaml")
+        model["senderProfiles"][TOLD["sender"]]["retry"] = dict(
+            maximumAttempts=2, initialDelaySeconds=AGAIN, maximumDelaySeconds=AGAIN)
+        write(source / "notifications/notifications.yaml", model)
         return source
 
     def issuers(self, entries, env):
@@ -169,7 +210,8 @@ class People:
 def build_project(root):
     fields, owners = operations()
     (root / "processes").mkdir(parents=True)
-    (root / f"processes/{PROCESS}.bpmn").write_text(MODEL)
+    for process, model in MODELS.items():
+        (root / f"processes/{process}.bpmn").write_text(model)
     connections = dict(intake=delivery.SOURCE)
     exports = {delivery.SOURCE: dict(requests=dict(request=dict(version="1", fields=fields)))}
     for alias, contracts in owners.items():
@@ -179,21 +221,25 @@ def build_project(root):
         write(root / f"contracts/providers/{identity}.json",
               dict(apiVersion=FORMAT.format("provider"), kind="FlowProvider", provider=identity,
                    version="1", **content))
+    products = {PROCESS: ["press", "custody"], NOTICE: list(owners)}
     write(root / "flow.yaml", dict(
         apiVersion=FORMAT.format("project"), kind="FlowProject",
         project=dict(id=PROCESS, version="1"), connections=connections,
-        processes={PROCESS: dict(file=f"processes/{PROCESS}.bpmn",
+        processes={process: dict(file=f"processes/{process}.bpmn",
                                  callers=dict(machine=dict(roles=[delivery.CLIENT])),
-                                 asService=dict(role=delivery.SERVICE, products=list(owners)))}))
+                                 asService=dict(role=delivery.SERVICE, products=products[process]))
+                   for process in MODELS}))
     return owners
 
 
 def clerks(env, **issuer):
     """The operator's list. It names the clerk of each case and never stands in the flow.
     The person who applied stands in no list."""
-    row = dict(issuer=hosted.ISSUER, subject=delivery.CLIENT, process=PROCESS,
-               selector=CLERK_ACCESS["selector"], recipient=CLERK, **issuer)
-    return delivery.prepare_directory(env, "CLERKS", [{**row, "application": case} for case in CASES])
+    row = dict(issuer=hosted.ISSUER, subject=delivery.CLIENT, selector=CLERK_ACCESS["selector"],
+               recipient=CLERK, **issuer)
+    return delivery.prepare_directory(env, "CLERKS", [
+        *({**row, "process": PROCESS, "application": case} for case in CASES),
+        *({**row, "process": NOTICE, "application": case, "address": dict(phone=PHONE)} for case in NOTICES)])
 
 
 def configuration(service, project, env, owners, directory):
@@ -203,7 +249,11 @@ def configuration(service, project, env, owners, directory):
     custody = dict(policy=delivery.policy_binding(service), custodian="office")
     installed = {"render-document": dict(type="render", packageDigest="sha256:" + package),
                  "store-document": dict(type="store", contentRole="rendered", **custody),
-                 "grant-document-access": dict(type="grant", documentRole="archived", **custody)}
+                 "grant-document-access": dict(type="grant", documentRole="archived", **custody),
+                 "send-message": dict(type="message", data=dict(document="document"), directory=directory,
+                                      transport="sms-reports",
+                                      access=dict(custody, grantRole="permission", documentRole="archived",
+                                                  expiryHours=int(CLERK_ACCESS["expiryHours"])))}
 
     def variant(contract):
         chosen = installed[contract["activity"]]
@@ -236,18 +286,21 @@ def configuration(service, project, env, owners, directory):
 
 
 class Road:
-    """The road between Flow and the document store. It can lose a request before
-    the store sees it, and it can stand for a store of an earlier release."""
+    """The road between Flow and one product. It can lose a request before the
+    product sees it, give no answer at all, or stand for an earlier release."""
 
-    def __init__(self):
-        self.losing = threading.Event()
+    def __init__(self, product, carries):
+        self.product, self.carries = product, carries
+        self.losing, self.closed = threading.Event(), threading.Event()
         self.earlier = False
         self.lost = []
+        # What happens as soon as the product has taken a cancel.
+        self.cancelled = lambda: None
 
 
 @contextmanager
 def road(service, state):
-    origin = service.origins["documents"]
+    origin = state.origin = service.origins[state.product]
 
     class Relay(BaseHTTPRequestHandler):
         def log_message(self, *args):
@@ -262,7 +315,10 @@ def road(service, state):
             skip = {"host", "connection", "content-length", "transfer-encoding"}
             headers = {k: v for k, v in self.headers.items() if k.lower() not in skip}
             target = path.geturl()
-            if state.losing.is_set() and self.command == "POST" and target.endswith("/grants"):
+            if state.closed.is_set():
+                self.send_error(503)
+                return
+            if state.losing.is_set() and self.command == "POST" and target.endswith(state.carries):
                 state.lost.append((target, headers, data))
                 self.close_connection = True
                 return
@@ -270,6 +326,8 @@ def road(service, state):
                 target = "/v1/no-such-route"
             status, reply, answered = exchange(origin, target, headers, method=self.command, body=data,
                                                expected=range(200, 600))
+            if self.command == "POST" and path.path.endswith("/cancel"):
+                state.cancelled()
             if not isinstance(reply, bytes):
                 reply = json.dumps(reply).encode()
             self.send_response(status)
@@ -285,11 +343,11 @@ def road(service, state):
     with ThreadingHTTPServer(("127.0.0.1", 0), Relay) as relay:
         thread = threading.Thread(target=relay.serve_forever, daemon=True)
         thread.start()
-        service.origins["documents"] = f"http://127.0.0.1:{relay.server_port}"
+        service.origins[state.product] = f"http://127.0.0.1:{relay.server_port}"
         try:
             yield
         finally:
-            service.origins["documents"] = origin
+            service.origins[state.product] = origin
             relay.shutdown()
             thread.join(timeout=5)
 
@@ -298,19 +356,39 @@ class Runs:
     def __init__(self, host, service, people):
         self.host, self.service, self.people = host, service, people
 
-    def start(self, case, issuer=PEOPLE, *, person=APPLICANT, expected=(202,)):
+    def start(self, case, issuer=PEOPLE, *, process=PROCESS, person=APPLICANT, expected=(202,)):
         body = dict(application=case, name=NAME, issuedAt=ISSUED)
         bearer = self.host.env["INTAKE"]
         headers = {"Authorization": "Bearer " + bearer, "Idempotency-Key": case}
         if person:
             headers["Txn-Token"] = self.people.context(person, issuer, bearer)
-        return exchange(self.host.origin, f"/v1/flows/{PROCESS}/runs", headers, method="POST",
+        return exchange(self.host.origin, f"/v1/flows/{process}/runs", headers, method="POST",
                         body=body, expected=expected)[1]
 
-    def access(self, run):
-        """What the operator sees of the accesses that this run gave, by grant."""
+    def seen(self, run, field):
+        """What the operator sees in this field, for each step that has it."""
         details = self.host.status(run)["occurrences"].get("details", {}).values()
-        return {entry["access"]["grant"]: entry["access"] for entry in details if "access" in entry}
+        return [entry[field] for entry in details if field in entry]
+
+    def access(self, run):
+        """The accesses that this run gave, by grant."""
+        return {access["grant"]: access for access in self.seen(run, "access")}
+
+    def notice(self, case):
+        """A run that will tell the clerk, and the access that it announces."""
+        run = self.start(case, process=NOTICE, person=None)
+        [access] = wait_for(lambda: self.seen(run, "access"), 90)
+        return run, access
+
+    def ended(self, run, outcome, state, *times):
+        """The run went on by itself, and says what became of the access and when."""
+        def poll():
+            status = self.host.status(run)
+            assert status["state"] not in ("blocked", "failed"), status["reason"]
+            return status["state"] == "completed" and status
+        assert wait_for(poll, 90)["outcome"] == outcome
+        [announced] = self.seen(run, "announcedAccess")
+        assert announced.pop("state") == state and set(announced) == set(times), announced
 
     def given(self, run):
         """The document, and the grants of the applicant and of the clerk."""
@@ -380,6 +458,7 @@ def exercise(args):
         stack.enter_context(verified_store(service, root, expected="Membership",
                                            issuers=people.issuers))
         store = service.documents
+        phones = stack.enter_context(delivery_outcomes.provision(service, root, "delivered"))
         letter = delivery.reference_pdf(service, delivery.SUMMARY)
         env = {name: os.environ[name] for name in ("PATH", "HOME", "LD_LIBRARY_PATH", "TMPDIR")
                if name in os.environ}
@@ -389,8 +468,8 @@ def exercise(args):
         report = hosted.run([args.flow_bin_dir / "flow", "build", root / "flow",
                              "--output", root / "package", "--format", "json"], env)
         assert report["ok"]
-        state = Road()
-        with road(service, state):
+        state, post = Road("documents", "/grants"), Road("notifications", "/v1/messages")
+        with road(service, state), road(service, post):
             config, roles = configuration(service, root / "flow", env, owners, clerks(env))
             with socket.socket() as sock:
                 sock.bind(("127.0.0.1", 0))
@@ -424,7 +503,13 @@ def exercise(args):
             plan = host.cli("plan")
             host.cli("apply", "--approved-plan", plan["planDigest"], "--operator", "supervisor")
             with hosted.serving(command, env, host.origin):
-                journeys(Runs(host, service, people), store, state, people, letter)
+                # The road changes only what Flow sends. The people, the custodian
+                # and the gateway ask the products themselves.
+                for way in (state, post):
+                    service.origins[way.product] = way.origin
+                runs = Runs(host, service, people)
+                journeys(runs, store, state, people, letter)
+                notices(runs, state, post, phones)
 
 
 def ledger(service, store):
@@ -433,11 +518,7 @@ def ledger(service, store):
 
 
 def journeys(runs, store, state, people, letter):
-    # The road changes only what Flow sends. The people and the custodian ask
-    # the store itself.
     service = runs.service
-    service.origins["documents"] = store.origin
-
     refused = runs.start("case-nobody", person=None, expected=(403,))
     assert refused["code"] == "flow.start.person-required", refused["code"]
     print("A service that names nobody cannot start this flow", flush=True)
@@ -496,6 +577,82 @@ def journeys(runs, store, state, people, letter):
     states = {entry["grantee"]["subject"]: entry["state"] for entry in runs.grants(document)}
     assert states == {APPLICANT: "expired", CLERK: "active"}
     print("After its hour, and after a restart of the store, the access is over", flush=True)
+
+
+def notices(runs, state, post, phones):
+    service = runs.service
+
+    def handed_over(status):
+        """The message that the gateway got last, once Notifications says this of it."""
+        before = len(phones.requests)
+
+        def arrived():
+            if len(phones.requests) == before:
+                return None
+            [(sent, _)] = phones.requests[before:]
+            return message(service, sent)["status"] == status and sent
+        return lambda: wait_for(arrived, 90)
+
+    run, access = runs.notice("notice-ended")
+    take_back(service, access["grant"])
+    runs.ended(run, "spared", "ended")
+    assert phones.requests == []
+    print("Nobody is told about an access that ended before the message left", flush=True)
+
+    post.losing.set()
+    run, access = runs.notice("notice-lost")
+    wait_for(lambda: post.lost, 90)
+    take_back(service, access["grant"])
+    runs.ended(run, "spared", "ended")
+    post.losing.clear()
+    for path, headers, body in post.lost:
+        reply = exchange(post.origin, path, headers, method="POST", body=body, expected=range(400, 500))[1]
+        assert reply["code"] == "idempotency.expired", reply["code"]
+    assert phones.requests == []
+    print("A message that was lost on its way and arrives after that is refused", flush=True)
+
+    submitted = handed_over("submitted")
+    run, access = runs.notice("notice-late")
+    sent = submitted()
+    take_back(service, access["grant"])
+    delivery_outcomes.callback(service, phones, "delivered")
+    runs.ended(run, "told", "ended", "endedAt", "sentAt", "reportedAt")
+    assert message(service, sent)["status"] == "delivered"
+    print("The run goes on after a message that arrived when the access had ended", flush=True)
+
+    phones.reference = "local-" + secrets.token_hex(16)
+    submitted = handed_over("submitted")
+    run, access = runs.notice("notice-unchecked")
+    submitted()
+    state.closed.set()
+    delivery_outcomes.callback(service, phones, "delivered")
+    runs.ended(run, "told", "not-confirmed", "sentAt", "reportedAt")
+    state.closed.clear()
+    print("The run goes on when the store does not say whether the access was active", flush=True)
+
+    # The gateway now turns each message away, so a first try tells nobody.
+    phones.scenario = "cancelled"
+
+    def withdrawn(case):
+        queued = handed_over("queued")
+        run, access = runs.notice(case)
+        waiting = queued()
+        take_back(service, access["grant"])
+        runs.ended(run, "spared", "ended", "endedAt")
+        assert message(service, waiting)["status"] == "cancelled"
+        return waiting
+
+    waiting = [withdrawn("notice-queued")]
+    print("A message that still waited is cancelled when the access has ended", flush=True)
+    post.cancelled = state.closed.set
+    waiting.append(withdrawn("notice-cut-off"))
+    assert state.closed.is_set()
+    state.closed.clear()
+    print("The same when the store is gone right after the cancel", flush=True)
+    time.sleep(AGAIN + 10)
+    assert [message(service, sent)["status"] for sent in waiting] == ["cancelled"] * 2
+    assert len(phones.requests) == len({sent for sent, _ in phones.requests}) == 4
+    print("No message goes out after its cancel, and none goes out twice", flush=True)
 
 
 if __name__ == "__main__":

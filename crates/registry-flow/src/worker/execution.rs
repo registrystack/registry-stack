@@ -477,6 +477,45 @@ fn same_report(stored: &Value, evidence: &Value) -> bool {
         && stored["receipt"] == evidence["receipt"]
 }
 
+/// Whether two proofs say that one message key is closed for ever. A notice whose
+/// access had ended closes its key, and so does a cancel. Each can be the later one.
+fn same_closing(stored: &Value, evidence: &Value) -> bool {
+    closed_message(stored).is_some_and(|key| closed_message(evidence) == Some(key))
+}
+
+fn closed_message(proof: &Value) -> Option<(&str, &str)> {
+    let proof = proof.get("receipt").unwrap_or(proof);
+    (proof["prevented"] == true).then_some(())?;
+    Some((
+        proof["messageKey"].as_str()?,
+        proof["requestDigest"].as_str()?,
+    ))
+}
+
+#[test]
+fn a_key_closed_twice_is_one_fact() {
+    let cancelled = json!({"prevented":true,"key":"k","messageKey":"m","requestDigest":"d"});
+    let ended = json!({"trace":{"key":"k"},"announcedAccess":{"state":"ended"},
+        "receipt":{"prevented":true,"messageKey":"m","requestDigest":"d"}});
+    assert!(same_closing(&cancelled, &ended));
+    assert!(same_closing(&ended, &cancelled));
+    for (name, value) in [
+        ("messageKey", json!("other")),
+        ("requestDigest", json!("other")),
+        ("prevented", json!(false)),
+    ] {
+        let mut other = ended.clone();
+        other["receipt"][name] = value;
+        assert!(!same_closing(&cancelled, &other), "{name}");
+        assert!(!same_closing(&other, &cancelled), "{name}");
+    }
+    // Without the name of the key nothing is the same.
+    assert!(!same_closing(
+        &json!({"prevented":true}),
+        &json!({"prevented":true})
+    ));
+}
+
 #[test]
 fn an_access_that_ended_does_not_contradict_the_delivery() {
     let before = json!({"trace":1,"receipt":{"status":"delivered"}});
@@ -1599,7 +1638,10 @@ impl Flow {
                 let same = same_report(&stored, evidence)
                     || stored == *evidence
                         && e.get::<_, Option<Value>>("output").as_ref() == Some(&output);
-                if disposition != "abandoned" && (disposition != kind || !same) {
+                if disposition != "abandoned"
+                    && !same_closing(&stored, evidence)
+                    && (disposition != kind || !same)
+                {
                     conflict(
                         &tx,
                         run,

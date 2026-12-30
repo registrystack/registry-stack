@@ -348,11 +348,12 @@ impl FlowClient {
 #[test]
 fn the_status_of_the_largest_run_fits_in_one_reply() {
     use crate::{
-        AnnouncedAccess, GivenAccess, OccurrenceDisposition, OccurrenceState, OccurrenceStatus,
-        OccurrenceSummary,
+        AnnouncedAccess, AnnouncedState, GivenAccess, OccurrenceDisposition, OccurrenceState,
+        OccurrenceStatus, OccurrenceSummary,
     };
     let limit = registry_flow_core::Bounds::LIMITS.requests;
     let id = Uuid::max().to_string();
+    let time = chrono::DateTime::from_timestamp_micros(2_113_944_720_123_456);
     let entry = OccurrenceStatus {
         step: Some("a".repeat(64)),
         state: OccurrenceState::Confirmed,
@@ -364,7 +365,12 @@ fn the_status_of_the_largest_run_fits_in_one_reply() {
             grant: id,
             expiry: "2036-12-27T22:52:00.123456Z".into(),
         }),
-        announced_access: Some(AnnouncedAccess::NotConfirmed),
+        announced_access: Some(AnnouncedAccess {
+            state: AnnouncedState::NotConfirmed,
+            ended_at: time,
+            sent_at: time,
+            reported_at: time,
+        }),
         cutoff: None,
     };
     let summary = OccurrenceSummary {

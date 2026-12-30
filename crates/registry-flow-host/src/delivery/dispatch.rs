@@ -713,6 +713,11 @@ impl Delivery {
                                             announced(&notice, None)?,
                                         );
                                     }
+                                    // Closing sends nothing, so it costs no
+                                    // attempt and is asked again.
+                                    Err(Failure::Unknown | Failure::Unavailable) => {
+                                        Err(Failure::Busy(None))
+                                    }
                                     Err(error) => Err(error),
                                 }
                             }
@@ -760,10 +765,15 @@ impl Delivery {
                     && view.status == MessageStatus::Queued
                     && sender.withdraw(&receipt, &bearer).await.is_ok()
                 {
+                    let ended = view.access_ended_at;
                     view = sender
                         .observe(&notice, &receipt, &bearer, check)
                         .await
                         .map_err(failure)?;
+                    // An access that has ended never comes back, also when
+                    // Document Store gives no answer this time.
+                    view.progress = Progress::InactiveGrant;
+                    view.access_ended_at = view.access_ended_at.or(ended);
                 }
                 let ack = Acceptance {
                     binding,

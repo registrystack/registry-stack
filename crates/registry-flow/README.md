@@ -163,7 +163,7 @@ The adapter returns `Observation::DeliveredAccessInactive` only after checking t
 
 A run of format v1alpha2 goes on instead. The delivery is proven, the access is a later fact of another service, and a hold would give nobody the document. A later step that needs the access says so itself.
 
-- The step is `delivered`. Its evidence has `announcedAccess` with the state `ended` or `not-confirmed`, the grant, and the end of the access and the time of sending where the owners gave them. These times come from two clocks, so nothing compares them. With `read-all`, the status of the step shows the state.
+- The step is `delivered`. Its evidence has `announcedAccess` with the state `ended` or `not-confirmed`, the grant, and the end of the access and the time of sending where the owners gave them. These times come from two clocks, so nothing compares them. With `read-all`, the status of the step shows the state and the times, also when the delivery report arrived.
 - `not-confirmed` stands for a Document Store that did not say whether the access was active.
 - If the access ended before the message left, Flow closes the key of the message at Notifications, or cancels the message that still waits there. The step then has the outcome `access-ended` and names no message. The flow draws what follows, for example a step that gives access again and a second message.
 

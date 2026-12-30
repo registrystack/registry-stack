@@ -13,6 +13,8 @@ pub(super) struct Scripted {
     prepared: Option<Value>,
     absent: Mutex<BTreeMap<String, usize>>,
     pub(super) left: tokio::sync::Notify,
+    /// Make the next answer wait for `go`, after its request said so on `left`.
+    pub(super) late: Mutex<bool>,
     /// Make the next check wait for `go`, after it said so on `checking`.
     pub(super) pause: Mutex<bool>,
     pub(super) checking: tokio::sync::Notify,
@@ -34,6 +36,7 @@ impl Scripted {
             prepared,
             absent: Mutex::default(),
             left: tokio::sync::Notify::new(),
+            late: Mutex::default(),
             pause: Mutex::default(),
             checking: tokio::sync::Notify::new(),
             go: tokio::sync::Notify::new(),
@@ -86,6 +89,11 @@ impl Owner for Scripted {
         assert_eq!(request.protected.get("prepared"), self.prepared.as_ref());
         self.calls.lock().unwrap().push(mode);
         let answer = self.answers.lock().unwrap().pop_front();
+        let late = std::mem::take(&mut *self.late.lock().unwrap());
+        if late {
+            self.left.notify_one();
+            self.go.notified().await;
+        }
         match answer.expect("no further call to the owner") {
             // An owner closes a key by its name.
             Some(Observation::Closed { mut evidence }) => {

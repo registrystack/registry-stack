@@ -37,6 +37,43 @@
         "type": "object"
       },
       "AnnouncedAccess": {
+        "additionalProperties": false,
+        "description": "The times come from two services with their own clocks. They help a person to\njudge, and Flow compares none of them.",
+        "properties": {
+          "endedAt": {
+            "description": "When the access ended, by Document Store.",
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "reportedAt": {
+            "description": "When the delivery report arrived, by Notifications.",
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "sentAt": {
+            "description": "When the message was handed to its provider, by Notifications.",
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "state": {
+            "$ref": "#/components/schemas/AnnouncedState"
+          }
+        },
+        "required": [
+          "state"
+        ],
+        "type": "object"
+      },
+      "AnnouncedState": {
         "description": "`ended`: the access had ended when Flow asked. The message arrived before or\nafter that, or was never sent. `not-confirmed`: the message arrived, and\nDocument Store did not say whether the access was active.",
         "enum": [
           "ended",

@@ -958,8 +958,12 @@ fn select(inspect: bool) -> String {
                 AND e.request #>> '{call,values,document}' IS NOT NULL THEN jsonb_build_object(
                 'document',e.request #>> '{call,values,document}',
                 'grant',e.output ->> 'grant','expiry',e.output ->> 'expiry') END,
-            'announced_access',CASE WHEN e.kind='notification'
-                THEN e.evidence #>> '{announcedAccess,state}' END,
+            'announced_access',CASE WHEN e.kind='notification' AND e.evidence ? 'announcedAccess'
+                THEN jsonb_strip_nulls(jsonb_build_object(
+                'state',e.evidence #>> '{announcedAccess,state}',
+                'endedAt',e.evidence #>> '{announcedAccess,endedAt}',
+                'sentAt',e.evidence #>> '{announcedAccess,sentAt}',
+                'reportedAt',e.evidence #>> '{receipt,reportedAt}')) END,
             'cutoff',e.recovery_until)), '[]'::jsonb)
             FROM flow_effects e WHERE e.run_id=r.run_id AND e.occurrence_id IS NOT NULL) AS effects"
     } else {

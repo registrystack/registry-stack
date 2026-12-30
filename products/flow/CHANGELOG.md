@@ -42,7 +42,8 @@
   back.
 - A v2 run whose document notice arrived after the access had ended goes on. The
   delivery stays as proof, and the status of the step shows `announcedAccess`:
-  `ended`, or `not-confirmed` when Document Store gave no answer. Before, the run
+  `ended`, or `not-confirmed` when Document Store gave no answer, with the times
+  of the end, the sending and the delivery report. Before, the run
   stopped with `invalid-evidence`, nothing could end it, and its content was
   never erased.
 - A document notice of format v1alpha2 has a fifth outcome, `access-ended`: the

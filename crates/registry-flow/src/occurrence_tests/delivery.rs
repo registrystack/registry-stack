@@ -316,12 +316,31 @@ async fn called(flow: &Flow, run: Uuid, at: &mut i64, owner: &Scripted, calls: u
     }
 }
 
+const SENT: &str = "2027-01-03T08:00:00Z";
+const ENDED: &str = "2027-01-03T08:00:05Z";
+const REPORTED: &str = "2027-01-03T08:00:09Z";
+
 /// The report of a delivery, and what became of the access that it announced.
 fn delivered(access: &str) -> Option<Observation> {
+    let mut announced = json!({"state":access,"grant":"fixture:grant-1","sentAt":SENT});
+    if access == "ended" {
+        announced["endedAt"] = json!(ENDED);
+    }
     Some(Observation::Confirmed {
         output: json!({"status":"delivered","message":"fixture:message-1"}),
         evidence: json!({"trace":{"step":"send"},"receipt":{"status":"delivered",
-            "receipt":"private-receipt"},"announcedAccess":{"state":access,"grant":"fixture:grant-1"}}),
+            "receipt":"private-receipt","reportedAt":REPORTED},"announcedAccess":announced}),
+        completed_at: None,
+    })
+}
+
+/// The access had ended before the message left, so its key was closed.
+fn access_ended() -> Option<Observation> {
+    Some(Observation::Confirmed {
+        output: json!({"status":"access-ended"}),
+        evidence: json!({"trace":{"step":"send"},
+            "receipt":{"prevented":true,"messageKey":"fixture:key-1","requestDigest":"fixture:digest-1"},
+            "announcedAccess":{"state":"ended","grant":"fixture:grant-1"}}),
         completed_at: None,
     })
 }
@@ -388,7 +407,12 @@ async fn arrived(access: &str) {
     ended(&flow, &caller, run, &mut at).await;
     assert_eq!(owner.modes(), [Mode::Dispatch]);
     assert_eq!(outcome(&flow, &caller, run).await, "completed");
-    assert_eq!(announced(&flow, &caller, run).await, access);
+    let mut seen = json!({"state":access,"sentAt":SENT,"reportedAt":REPORTED});
+    if access == "ended" {
+        // The operator sees that it had ended before the message arrived.
+        seen["endedAt"] = json!(ENDED);
+    }
+    assert_eq!(announced(&flow, &caller, run).await, seen);
     proven_then_erased(&flow, run).await;
 }
 
@@ -404,18 +428,79 @@ async fn a_message_whose_access_nobody_could_check_goes_on_to_the_end() {
 
 #[tokio::test]
 async fn a_message_whose_access_ended_before_it_left_has_its_own_outcome() {
-    let owner = Scripted::new([Some(Observation::Confirmed {
-        output: json!({"status":"access-ended"}),
-        evidence: json!({"trace":{"step":"send"},"receipt":{"prevented":true},
-            "announcedAccess":{"state":"ended","grant":"fixture:grant-1"}}),
-        completed_at: None,
-    })]);
+    let owner = Scripted::new([access_ended()]);
     let (flow, caller, run, _dir) = sending(owner.clone(), Sends::Notice, 3).await;
     let mut at = 1;
     ended(&flow, &caller, run, &mut at).await;
     assert_eq!(owner.modes(), [Mode::Dispatch]);
     assert_eq!(outcome(&flow, &caller, run).await, "completed");
-    assert_eq!(announced(&flow, &caller, run).await, "ended");
+    assert_eq!(
+        announced(&flow, &caller, run).await,
+        json!({"state":"ended"})
+    );
+}
+
+/// A worker finds the access ended, closes the key and answers slowly. The run
+/// is cancelled, and another worker closes the same key. Both answers are true,
+/// so the run ends, whichever is recorded first.
+async fn one_key_closed_twice(cancel_first: bool, end: &str) {
+    let closed = Some(Observation::Closed {
+        evidence: json!({"prevented":true,"messageKey":"fixture:key-1","requestDigest":"fixture:digest-1"}),
+    });
+    let owner = Scripted::new([access_ended(), closed]);
+    let (flow, caller, run, _dir) = sending(owner.clone(), Sends::Notice, 3).await;
+    *owner.late.lock().unwrap() = true;
+    let mut early = 1;
+    let slow = called(&flow, run, &mut early, &owner, 1);
+    tokio::pin!(slow);
+    tokio::select! {
+        _ = owner.left.notified() => {}
+        _ = &mut slow => panic!("expected a slow answer"),
+    }
+    command(&flow, &caller, run, Action::Cancel).await;
+    // Another worker takes over without the wait for the lease.
+    let db = flow.db.protected_session().await.unwrap();
+    db.execute(
+        "UPDATE flow_effects SET leased_until=clock_timestamp(),next_check=clock_timestamp()
+        WHERE run_id=$1",
+        &[&run],
+    )
+    .await
+    .unwrap();
+    let mut at = 11;
+    if cancel_first {
+        step(&flow, run, at, false).await;
+        owner.go.notify_one();
+        slow.await;
+    } else {
+        *owner.late.lock().unwrap() = true;
+        let closing = step(&flow, run, at, false);
+        tokio::pin!(closing);
+        tokio::select! {
+            _ = owner.left.notified() => {}
+            _ = &mut closing => panic!("expected a slow close"),
+        }
+        // The first one that waits goes on first.
+        owner.go.notify_one();
+        slow.await;
+        owner.go.notify_one();
+        closing.await;
+    }
+    at += 1;
+    ended(&flow, &caller, run, &mut at).await;
+    assert_eq!(owner.modes(), [Mode::Dispatch, Mode::Close]);
+    assert_eq!(disposition(&flow, run).await, end);
+    assert_eq!(outcome(&flow, &caller, run).await, "cancelled");
+}
+
+#[tokio::test]
+async fn a_slow_answer_about_a_key_that_a_cancel_closed_too_ends_the_run() {
+    one_key_closed_twice(true, "prevented").await;
+}
+
+#[tokio::test]
+async fn a_cancel_closes_a_key_that_an_ended_access_closed_and_the_run_ends() {
+    one_key_closed_twice(false, "committed").await;
 }
 
 /// The message had an unclear answer. After the cancel, its owner says that it
@@ -430,7 +515,7 @@ async fn a_cancel_that_learns_of_a_delivery_after_the_access_ended_ends_the_run(
     ended(&flow, &caller, run, &mut at).await;
     assert_eq!(owner.modes(), [Mode::Dispatch, Mode::Close]);
     assert_eq!(outcome(&flow, &caller, run).await, "cancelled");
-    assert_eq!(announced(&flow, &caller, run).await, "ended");
+    assert_eq!(announced(&flow, &caller, run).await["state"], "ended");
     proven_then_erased(&flow, run).await;
 }
 
@@ -444,7 +529,7 @@ async fn a_deadline_that_learns_of_a_delivery_after_the_access_ended_ends_the_ru
     past_deadline(&flow, run).await;
     ended(&flow, &caller, run, &mut at).await;
     assert_eq!(owner.modes(), [Mode::Dispatch, Mode::Close]);
-    assert_eq!(announced(&flow, &caller, run).await, "ended");
+    assert_eq!(announced(&flow, &caller, run).await["state"], "ended");
     proven_then_erased(&flow, run).await;
 }
 

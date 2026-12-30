@@ -435,13 +435,31 @@ pub struct OccurrenceStatus {
     pub cutoff: Option<DateTime<Utc>>,
 }
 
+/// The times come from two services with their own clocks. They help a person to
+/// judge, and Flow compares none of them.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct AnnouncedAccess {
+    pub state: AnnouncedState,
+    /// When the access ended, by Document Store.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ended_at: Option<DateTime<Utc>>,
+    /// When the message was handed to its provider, by Notifications.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sent_at: Option<DateTime<Utc>>,
+    /// When the delivery report arrived, by Notifications.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reported_at: Option<DateTime<Utc>>,
+}
+
 /// `ended`: the access had ended when Flow asked. The message arrived before or
 /// after that, or was never sent. `not-confirmed`: the message arrived, and
 /// Document Store did not say whether the access was active.
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
-pub enum AnnouncedAccess {
+pub enum AnnouncedState {
     Ended,
     NotConfirmed,
 }
