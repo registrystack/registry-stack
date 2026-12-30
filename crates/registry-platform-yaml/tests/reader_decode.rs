@@ -1724,6 +1724,74 @@ fn cfg_diag_5_a_removed_key_covers_the_member_and_the_shape_that_replace_it() {
     );
 }
 
+/// One name that starts another is not above it.
+#[test]
+fn cfg_diag_5_a_removed_key_covers_no_mapping_with_a_shorter_name() {
+    #[derive(Debug, Deserialize)]
+    #[allow(dead_code)]
+    struct Actions {
+        actions: BTreeMap<LocalId, Listener>,
+    }
+    let format = FormatSpec {
+        removed_keys: &[RemovedKey {
+            pointer: "/actions/*/address",
+            replacement: "Rename `address` to `bind`.",
+        }],
+        ..FORMAT
+    };
+    let report = Reader::new(FILE)
+        .decode::<Actions>(
+            with_envelope("actions:\n  pay: {port: 1}\n  payout: {port: 1, address: a}\n")
+                .as_bytes(),
+            &Expect::one(&format),
+        )
+        .unwrap_err();
+    assert_eq!(
+        found(&report),
+        [
+            ("config.missing-key", "/actions/pay"),
+            ("config.removed-key", "/actions/payout/address"),
+        ]
+    );
+}
+
+/// The line named for the accepted keys is the line of a diagnostic that lists
+/// them, not of a key the product had already refused in its own words.
+#[test]
+fn cfg_diag_5_the_accepted_keys_are_listed_where_the_fix_says() {
+    let text = with_envelope("name: a\nport: 1\nregistry: {}\nzzzzzz: 1\nyyyyyy: 1\n");
+    let (document, removed) = Reader::new(FILE)
+        .read_for_rewrite(
+            text.as_bytes(),
+            &Expect::one(&FormatSpec {
+                removed_keys: &[RemovedKey {
+                    pointer: "/registry",
+                    replacement: "Rename `registry` to `listener`.",
+                }],
+                ..FORMAT
+            }),
+        )
+        .unwrap();
+    let report = document
+        .decode_rewritten::<Settings>(&document.to_json_value(), removed)
+        .unwrap_err();
+    let [_, first, second] = report.diagnostics() else {
+        panic!("{report}");
+    };
+    assert_eq!(first.path, "/zzzzzz");
+    assert!(
+        first.suggested_action.contains("the accepted keys are `"),
+        "{report}"
+    );
+    assert_eq!(second.path, "/yyyyyy");
+    assert!(
+        second
+            .suggested_action
+            .contains("the accepted keys are listed at line 6"),
+        "{report}"
+    );
+}
+
 /// A document type with each construct a refused value can sit in.
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -2043,6 +2111,34 @@ fn cfg_diag_5_a_file_with_many_refused_values_is_not_read_to_its_end() {
     );
 }
 
+/// What the product refused before decoding may fill the report on its own.
+#[test]
+fn cfg_diag_5_a_file_with_many_refusals_before_decoding_is_decoded_once() {
+    let text = with_envelope("counts:\n  - wrong\n  - wrong\n  - wrong\n");
+    let document = Reader::new(FILE).read(text.as_bytes(), &EXPECT).unwrap();
+    let passes = |refusals: usize| {
+        PASSES.set(0);
+        let refused = (0..refusals)
+            .map(|index| {
+                document.diagnostic_at_value(
+                    Severity::Error,
+                    "example.refused",
+                    &format!("/refused/{index}"),
+                    "This is refused.",
+                    "Remove it.",
+                )
+            })
+            .collect();
+        document
+            .decode_rewritten::<CountedPasses>(&document.to_json_value(), refused)
+            .unwrap_err();
+        PASSES.get()
+    };
+    assert_eq!(passes(1), 4);
+    assert_eq!(passes(MAXIMUM_DIAGNOSTICS_PER_FILE), 4);
+    assert_eq!(passes(MAXIMUM_DIAGNOSTICS_PER_FILE + 1), 1);
+}
+
 #[test]
 fn cfg_diag_5_refused_values_past_the_bound_say_that_more_may_follow() {
     let refused = |items: usize| {
@@ -2157,6 +2253,35 @@ fn cfg_diag_5_unknown_keys_past_the_bound_are_counted() {
     let rest = &diagnostics[MAXIMUM_DIAGNOSTICS_PER_FILE];
     assert_eq!(rest.code, "config.too-many-problems");
     assert_eq!(rest.message, "20 more problems in this file are not shown");
+}
+
+#[test]
+fn cfg_diag_5_unknown_keys_in_every_construct_are_counted_once() {
+    let keys = |start: usize, indent: &str| -> String {
+        (start..start + 40)
+            .map(|index| format!("{indent}k{index}: 1\n"))
+            .collect()
+    };
+    let report = refusal::<Plan>(&format!(
+        "{PLAN}{}limits:\n  main:\n    seats: 1\n    open: true\n{}sources:\n  - type: none\n{}auth:\n  basic:\n    userRef: a\n{}",
+        keys(0, "    "),
+        keys(40, "    "),
+        keys(80, "    "),
+        keys(120, "    "),
+    ));
+    let last = report.diagnostics().last().unwrap();
+    assert_eq!(
+        last.message, "60 more problems in this file are not shown",
+        "{report}"
+    );
+    let block = refusal::<Package>(&format!(
+        "id: core\nversion: \"1\"\ntitle: a\n{}{}{}",
+        keys(0, ""),
+        keys(40, ""),
+        keys(80, "")
+    ));
+    let last = block.diagnostics().last().unwrap();
+    assert_eq!(last.message, "20 more problems in this file are not shown");
 }
 
 #[test]

@@ -397,7 +397,7 @@ impl Document {
                 stopped = false;
                 break;
             }
-            if ctx.found() > MAXIMUM_DIAGNOSTICS_PER_FILE {
+            if ctx.is_full() {
                 break;
             }
         }
