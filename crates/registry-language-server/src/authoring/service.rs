@@ -565,12 +565,9 @@ impl<'a> Service<'a> {
         Ok((routes, true))
     }
 
-    fn resolve(
-        &self,
-        request: &Request,
-        snapshot: &Snapshot,
-        response: &mut Response,
-    ) -> Result<Option<Identity>, Failure> {
+    /// The name at a position. A role names each project by a key of its own,
+    /// so a token never stands for two names.
+    fn resolve(&self, request: &Request, snapshot: &Snapshot) -> Result<Option<Identity>, Failure> {
         if let Some(position) = &request.position {
             let cursor = Position::new(position.line, position.character);
             let mut hits = vec![];
@@ -588,11 +585,6 @@ impl<'a> Service<'a> {
                         .iter()
                         .any(|f| f.path == id.project && matches!(f.role, Role::Source))
             }) {
-                return Ok(None);
-            }
-            if hits.iter().any(|id| *id != hits[0]) {
-                response.coverage.status = Status::Ambiguous;
-                gap(response, "ambiguous-binding");
                 return Ok(None);
             }
             Ok(hits.into_iter().next())
@@ -1230,27 +1222,7 @@ pub(super) fn references(snapshot: &Snapshot, response: &mut Response) -> Result
         let bindings = projects(entry, &declaration)?;
         let root = syntax(&text)?;
         let service = Service::new(entry, &declaration, &bindings, &root)?;
-        let mut ranges = vec![];
-        service.sites(|site| {
-            if !site.definition && site.is(entry, &target) {
-                ranges.push(site.range);
-            }
-        })?;
-        let span = |range: &Range| (range.start, range.end);
-        let used = ranges.iter().map(span).collect::<BTreeSet<_>>();
-        let mut shared = BTreeSet::new();
-        service.sites(|site| {
-            if used.contains(&span(&site.range)) && !site.is(entry, &target) {
-                shared.insert(span(&site.range));
-            }
-        })?;
-        for range in ranges {
-            if shared.contains(&span(&range)) {
-                gap(response, "ambiguous-binding");
-                continue;
-            }
-            location(response, entry, Some(range), "reference", &target);
-        }
+        service.uses(response, &target)?;
     }
     // A declared binding allows a Function to reach this project. It does
     // not prove a particular call or make the native reference list complete.
@@ -1330,11 +1302,9 @@ pub(super) fn query(
                 }
             });
         }
-        let Some(target) = service.resolve(request, snapshot, response)? else {
-            if !matches!(response.coverage.status, Status::Ambiguous) {
-                response.coverage.status = Status::Unavailable;
-                gap(response, "service-reference-unavailable");
-            }
+        let Some(target) = service.resolve(request, snapshot)? else {
+            response.coverage.status = Status::Unavailable;
+            gap(response, "service-reference-unavailable");
             return Ok(());
         };
         if target.product == "service" {
