@@ -670,6 +670,14 @@ pub(crate) async fn mark_rechecks(
                 reasons.remove("recovery-expired");
             }
             Some("not-sent")
+        } else if reason == Some("invalid-evidence")
+            && op.activity == registry_flow_core::Activity::RenderDocument
+        {
+            // Making the document again is safe whatever the last answer was.
+            if let Some(reasons) = state.holds.get_mut(key) {
+                reasons.remove("invalid-evidence");
+            }
+            Some("unknown")
         } else {
             reason
         };

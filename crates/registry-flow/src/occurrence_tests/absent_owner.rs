@@ -124,8 +124,27 @@ async fn many_runs_outlast_a_long_absence_and_nobody_releases_them() {
     let status = flow.status(&caller, first).await.unwrap();
     assert!(status.occurrences.is_none());
     owner.absent(WRITE, 0);
-    for (run, at) in &mut runs {
-        work(&flow, *run, at).await;
+    // Take turns with every run, because a turn that comes much too late
+    // counts as an interrupted execution. The pause has grown with the absence.
+    let returned = Instant::now();
+    loop {
+        let mut open = 0;
+        for (run, at) in &mut runs {
+            if attempts(&flow, *run).await == 0 {
+                until_waiting(&flow, *run, at).await;
+                open += 1;
+            }
+        }
+        if open == 0 {
+            break;
+        }
+        assert!(
+            returned.elapsed() < std::time::Duration::from_secs(60),
+            "{open} of {RUNS} runs still wait for the register that is back"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    for (run, _) in &runs {
         assert_eq!(attempts(&flow, *run).await, 1);
         assert_eq!(disposition(&flow, *run).await, "committed");
     }
