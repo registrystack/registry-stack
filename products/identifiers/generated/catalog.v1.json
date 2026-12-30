@@ -79,7 +79,7 @@
       "description": "Namespace for Registry Flow HTTP problem types. Each URI ends with the dotted error code.",
       "source": {
         "path": "crates/registry-flow/src/http.rs",
-        "sha256": "4baddd94b1d375fdaa971528c3b784d2df14f6d0c54eca7d89406cd5a66a4fa5"
+        "sha256": "95a43f8422da58b3954c8e21164d12ee5d87e2777500af56efa5a0c093d4759d"
       }
     },
     {
