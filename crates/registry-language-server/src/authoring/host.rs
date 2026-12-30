@@ -389,12 +389,8 @@ fn unclassified_routes(pair: &Pair, possible: &mut Vec<Value>) -> Result<bool, F
                 let Some(previous) = prior.iter().find(|p| p.name == product.name) else {
                     continue;
                 };
-                let project = product.project.as_ref().unwrap_or(&product.name);
-                let rebound = before
-                    .projects
-                    .iter()
-                    .find(|p| p.instance == *project)
-                    .zip(after.projects.iter().find(|p| p.instance == *project))
+                let rebound = service::declared_project(&before, previous)
+                    .zip(service::declared_project(&after, product))
                     .is_some_and(|(old, new)| old.entry != new.entry);
                 if previous != product || rebound {
                     affected(json!([kind, product.name]));
@@ -410,17 +406,21 @@ fn unclassified_routes(pair: &Pair, possible: &mut Vec<Value>) -> Result<bool, F
                         |page: &registry_platform_config::service_compiler::PageCallers| {
                             page.roles.is_empty() || page.roles.iter().any(|id| id.as_str() == role)
                         };
-                    let profiles = |service: &Declaration| {
+                    // The key of the same product can differ between the two sides.
+                    let profiles = |service: &Declaration, product: &ProductRef| {
                         service
                             .roles
                             .get(role)
-                            .and_then(|p| p.get(product.kind.as_str()))
+                            .and_then(|p| p.get(product.role_key()))
                             .into_iter()
                             .flatten()
                             .cloned()
                             .collect::<BTreeSet<_>>()
                     };
-                    if admits(page) && admits(old_page) && profiles(&before) != profiles(&after) {
+                    if admits(page)
+                        && admits(old_page)
+                        && profiles(&before, previous) != profiles(&after, product)
+                    {
                         affected(json!([kind, product.name, role]));
                     }
                 }

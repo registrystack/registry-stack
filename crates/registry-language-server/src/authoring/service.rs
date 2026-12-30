@@ -9,7 +9,7 @@ use super::{
 use crate::yaml::{parse_yaml, YamlValue};
 use registry_breg::contract::{self, BoundaryOperator, EntityPermissionSource, RegistryProject};
 use registry_platform_config::service_compiler::{
-    access_report::{Declaration, DeclaredFunction},
+    access_report::{Declaration, DeclaredFunction, DeclaredProject},
     ProductRef,
 };
 use registry_platform_yaml::LocalId;
@@ -104,6 +104,22 @@ pub(super) fn projects(
 
 pub(super) fn bindings(selection: &str, source: &str) -> Result<Vec<Binding>, Failure> {
     projects(selection, &read(selection, source)?)
+}
+
+/// The declared project a Function's product names. A product of which the
+/// service has one project can be named by its kind alone, whatever ID that
+/// project has.
+pub(super) fn declared_project<'a>(
+    declaration: &'a Declaration,
+    product: &ProductRef,
+) -> Option<&'a DeclaredProject> {
+    declaration.projects.iter().find(|project| {
+        project.product == product.kind.as_str()
+            && product
+                .project
+                .as_ref()
+                .is_none_or(|id| project.instance == *id)
+    })
 }
 
 pub(super) fn functions(
@@ -382,9 +398,11 @@ impl<'a> Service<'a> {
     }
 
     fn binding(&self, product: &ProductRef) -> Result<&'a Binding, Failure> {
-        let project = product.project.as_ref().unwrap_or(&product.name);
-        self.projects
-            .get(&(product.kind.as_str(), project.as_str()))
+        declared_project(self.declaration, product)
+            .and_then(|project| {
+                self.projects
+                    .get(&(project.product, project.instance.as_str()))
+            })
             .copied()
             .ok_or(Failure::Unavailable)
     }
@@ -1217,9 +1235,10 @@ pub(super) fn references(snapshot: &Snapshot, response: &mut Response) -> Result
     for function in &declaration.functions {
         let delegated = function.as_service.iter().flat_map(|s| &s.products);
         let reaches = function.as_caller.iter().chain(delegated).any(|p| {
-            p.kind.as_str() == target.product
-                && Some(p.project.as_ref().unwrap_or(&p.name).as_str())
-                    == target.instance.as_deref()
+            declared_project(&declaration, p).is_some_and(|project| {
+                project.product == target.product
+                    && Some(project.instance.as_str()) == target.instance.as_deref()
+            })
         });
         if reaches {
             match handler(snapshot, function)? {

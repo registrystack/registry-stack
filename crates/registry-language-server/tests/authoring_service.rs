@@ -995,3 +995,136 @@ fn a_register_with_more_lines_than_the_grammar_counts_names_the_limit() {
     );
     assert_eq!(result["coverage"]["reasons"], json!(["limit"]));
 }
+
+const OFFICE: &str = "apiVersion: id.registrystack.org/formats/casework/project/v1
+kind: CaseworkProject
+project: {id: intake, version: '1'}
+queues: {triage: {label: Triage}}
+accessProfiles: {staff: {principalClaim: sub, requiredScopes: [casework:staff], actsAs: staff}}
+reviewPolicies: {}
+";
+
+/// A register beside named Casework projects. The only one is reached by the
+/// product name, each of several by its project ID.
+fn offices(names: &[&str]) -> String {
+    let projects = names
+        .iter()
+        .map(|name| format!("{name}: {{path: ../{name}}}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let product = if names.len() == 1 {
+        "casework"
+    } else {
+        names[0]
+    };
+    format!(
+        "apiVersion: id.registrystack.org/formats/rstack/service/v1alpha1
+kind: RStackService
+service: {{manifest: manifest.yaml, publicService: search-licences}}
+products:
+  breg: {{projects: {{licences: {{path: ../licences}}}}}}
+  casework: {{projects: {{{projects}}}}}
+roles:
+  public-searcher:
+    actorKind: service
+    accessProfiles: {{breg: [public-search]}}
+  clerk:
+    actorKind: human
+    accessProfiles: {{{product}: [staff]}}
+functions:
+  inbox:
+    callers: {{page: {{roles: [clerk]}}}}
+    asCaller: [{product}]
+  search-licences:
+    callers: {{public: {{}}}}
+    asService: {{role: public-searcher, products: [licences]}}
+"
+    )
+}
+
+fn office_query(service: &str, operation: &str, selector: Value) -> Value {
+    query(
+        "app/service.yaml",
+        &[
+            ("app/service.yaml", service),
+            ("licences/registry.yaml", REGISTER),
+            ("north-office/casework.yaml", OFFICE),
+            ("south-office/casework.yaml", OFFICE),
+            ("app/functions/inbox/index.ts", "read();\n"),
+            ("app/functions/search-licences/index.ts", ""),
+        ],
+        operation,
+        selector,
+    )
+}
+
+const OFFICES: [&[&str]; 2] = [&["north-office"], &["north-office", "south-office"]];
+
+#[test]
+fn named_casework_projects_leave_the_rest_of_the_service_answerable() {
+    for names in OFFICES {
+        let service = offices(names);
+        for selector in [
+            position(&service, "search-licences:"),
+            native_target("access-profile", "public-search"),
+        ] {
+            let result = office_query(&service, "access", selector);
+            assert_eq!(count(&result, "facts"), 1, "{names:?} {result}");
+            assert_eq!(result["facts"][0]["function"], "search-licences");
+        }
+        let symbols = office_query(&service, "symbols", json!({}));
+        let declared = symbols["locations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|l| l["target"]["product"] == "service")
+            .map(|l| l["target"]["key"].as_str().unwrap())
+            .collect::<Vec<_>>();
+        for name in ["inbox", "search-licences"].iter().chain(names) {
+            assert!(declared.contains(name), "{name} {symbols}");
+        }
+    }
+}
+
+#[test]
+fn a_function_names_the_casework_project_it_reaches() {
+    for names in OFFICES {
+        let service = offices(names);
+        let office = office_query(
+            &service,
+            "references",
+            service_target("binding", "north-office"),
+        );
+        let uses = office["locations"].as_array().unwrap();
+        // The path of the project and the product the Function lists.
+        assert_eq!(uses.len(), 2, "{names:?} {office}");
+        let line = service
+            .lines()
+            .position(|l| l.contains("asCaller"))
+            .unwrap();
+        assert!(uses.iter().any(|l| l["range"]["start"]["line"] == line));
+
+        let queue = |name: &str| {
+            office_query(
+                &service,
+                "references",
+                json!({"target":{"product":"casework","service":"app/service.yaml",
+                    "instance":name,"project":format!("{name}/casework.yaml"),
+                    "kind":"queue","key":"triage"}}),
+            )
+        };
+        for name in names {
+            let result = queue(name);
+            assert_eq!(result["target"]["key"], "triage", "{result}");
+            let reached = *name == "north-office";
+            assert_eq!(
+                result["coverage"]["reasons"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&json!("code-not-analysed")),
+                reached,
+                "{name} {result}"
+            );
+        }
+    }
+}

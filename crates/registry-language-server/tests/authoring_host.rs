@@ -424,3 +424,40 @@ fn service_removing_a_caller_product_is_narrowing() {
         json!([{"label":"renew","via":["asCaller","licences"]}])
     );
 }
+
+#[test]
+fn a_moved_casework_project_is_a_gap_whichever_way_the_function_names_it() {
+    for (projects, product) in [
+        ("north-office: {path: north}", "casework"),
+        (
+            "north-office: {path: north}, south-office: {path: south}",
+            "north-office",
+        ),
+    ] {
+        let service = format!(
+            "apiVersion: id.registrystack.org/formats/rstack/service/v1alpha1
+kind: RStackService
+service: {{manifest: manifest.yaml, publicService: permits}}
+products: {{casework: {{projects: {{{projects}}}}}}}
+roles: {{clerk: {{actorKind: human, accessProfiles: {{{product}: [staff]}}}}}}
+functions: {{inbox: {{asCaller: [{product}], callers: {{page: {{roles: [clerk]}}}}}}}}
+"
+        );
+        let same = host(REVIEW, pair("service.yaml", &service, &service), true);
+        assert_eq!(same["partial"], false, "{same}");
+        let moved = service.replace("path: north}", "path: archive}");
+        let result = host(REVIEW, pair("service.yaml", &service, &moved), true);
+        assert_eq!(result["partial"], true, "{result}");
+        assert_eq!(
+            result["possible"],
+            json!([{"label":"inbox","via":["asCaller",product]}])
+        );
+        let widened = service.replace("[staff]", "[staff, supervisor]");
+        let result = host(REVIEW, pair("service.yaml", &service, &widened), true);
+        assert_eq!(result["partial"], true, "{result}");
+        assert_eq!(
+            result["possible"],
+            json!([{"label":"inbox","via":["asCaller",product,"clerk"]}])
+        );
+    }
+}
