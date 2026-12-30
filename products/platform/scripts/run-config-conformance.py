@@ -1823,7 +1823,7 @@ def parse_report(stdout: str, *, passive: bool = False) -> tuple[list[Any] | Non
 
 
 REQUIRED_MEMBERS = ("severity", "code", "path", "message", "suggestedAction")
-ALLOWED_MEMBERS = REQUIRED_MEMBERS + ("artifact", "source", "related", "rank", "scope", "acceptedReason")
+ALLOWED_MEMBERS = REQUIRED_MEMBERS + ("artifact", "source", "related", "rank", "scope", "acceptedReason", "advisory")
 RELATED_MEMBERS = ("file", "line", "column", "path", "message")
 FINDING_RANKS = ("widens-access", "performance", "hygiene")
 
@@ -1875,6 +1875,8 @@ def shape_problems(diag: Any, kind: str | None) -> list[str]:
         accepted = diag["acceptedReason"]
         if "scope" not in diag or not isinstance(accepted, str) or not accepted.strip():
             problems.append("acceptedReason requires a scope and nonblank text")
+    if "advisory" in diag and (diag["advisory"] is not True or diag.get("severity") != "warning"):
+        problems.append("advisory is not true on a warning")
     if "source" in diag:
         problems += source_problems(diag["source"])
     if "related" in diag:
