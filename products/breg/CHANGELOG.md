@@ -78,17 +78,19 @@
   - `breg.action.plan-literal-field-undeclared`: a script writes a field that no
     Action using the script names in the `fields` of that write in `plan.writes`,
     so the Action fails when it runs. Correct the name in the script, or add the
-    field to that write. The check reads only what the `plan` function returns
-    directly, not a variable or what another function returns.
+    field to that write. The check reads only effects that the entry function
+    writes in a `return` or as its last expression, not a variable, a result of
+    another function, or the branches of a final `if` or `switch`.
 - Fixed: `bregctl check` reports every format mistake of a project in one run:
   unknown keys, wrong values, missing members, and refused shorthand. Before, it
   stopped at the first wrong value. A YAML syntax error, a wrong `apiVersion` or
-  `kind`, a number too large to represent, or a `${...}` expression where none is
-  allowed still stops the run, so correct it and check again. Some mistakes in a
-  mapping or list are reported only after you correct another one there.
-  After more than 100 mistakes in one file, the check stops and says that there
-  may be more. Mistakes that depend on several files or Record types are still
-  reported once every file has the right format.
+  `kind`, a number too large to represent, a `${...}` expression where none is
+  allowed, or a file above 1 MiB once `valueTypes` and `rowBoundarySets` are
+  copied to every place that names them still stops the run, so correct it and
+  check again. Some mistakes in a mapping or list are reported only after you
+  correct another one there. After more than 100 mistakes in one file, the check
+  stops and says that there may be more. Mistakes that depend on several files
+  or Record types are still reported once every file has the right format.
 - Fixed: `bregctl check PROJECT` reads `examples/scenarios.json`. It refuses a
   file that is not valid, and with `breg.examples.step-not-granted` a step whose
   access profile the project does not grant the operation or the captured result.
@@ -131,7 +133,7 @@
   unique constraint covers the fields of a lookup, together with the fields that
   each grant bounds with `equals`. A lookup that finds two Records answers no
   Record. A unique constraint cannot name an encrypted field: set
-  `lookup.unique: true` on that field, before the registry is first activated.
+  `lookup.unique: true` on that field, before the field is first activated.
 - Fixed: `bregctl check PROJECT --runtime-config` refuses a runtime file that
   does not fit the project, where only `breg` refused it before: a missing or
   unused `destinations.hooks` binding, a delivery or classification ceiling
