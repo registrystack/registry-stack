@@ -94,3 +94,19 @@
   digest. If bindings have changed, finish open runs and reconcile unknown
   deliveries on the active version first. Embedded hosts pass verified plans
   to `Database::activate_with_priors`.
+
+- Fixed: a schedule continues after a release with other time zone data. Before,
+  Flow refused the schedule and its approved package as incompatible. The next
+  start now follows the data of the release. A start that was already decided
+  keeps its time and never runs again. A package keeps the version it was
+  approved with. `capabilities` and `plan` show it as `approvedRulesRevision`,
+  next to the `rulesRevision` that the host calculates with. Upgrade all
+  replicas together. A package with a schedule that was installed before this
+  change is refused once: finish its open runs and apply it again, but not in
+  the hour before a planned start. Export the procedures of a project with a
+  schedule again.
+- Fixed: schedules follow the current clocks. Flow contained the time zone data
+  of March 2025 and now contains IANA 2026f. Starts were one hour wrong in
+  Morocco and Western Sahara since 20 September 2026, in British Columbia,
+  Alberta, the Northwest Territories, Manitoba and Cuba since 1 November 2026,
+  and for one hour on each day that the clocks change in Moldova.

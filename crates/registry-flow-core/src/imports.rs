@@ -22,6 +22,9 @@ use std::{
 struct Supplier {
     format: String,
     project_digest: String,
+    /// Present when the supplier project has a schedule.
+    #[serde(default)]
+    schedule_rules_revision: Option<String>,
     sources: Index<String>,
 }
 
@@ -72,8 +75,11 @@ impl Project {
                 ))
             })
             .collect::<Result<Index<_>, Errors>>()?;
-        let bytes =
-            encode(&json!({"format":FORMAT,"projectDigest":self.digest()?,"sources":sources}))?;
+        let mut package = json!({"format":FORMAT,"projectDigest":self.digest()?,"sources":sources});
+        if let Some(rules) = self.plan.schedule_rules() {
+            package["scheduleRulesRevision"] = json!(rules);
+        }
+        let bytes = encode(&package)?;
         if bytes.len() > MAXIMUM_DOCUMENT_BYTES {
             return Err(fail());
         }
@@ -194,7 +200,8 @@ pub(crate) fn resolve(
             .map(|(k, v)| (k, v.into_bytes()))
             .collect();
         let project = load_nested(sources, depth + 1, budget)?
-            .match_digest(&supplier.project_digest)
+            .with_schedule_rules(supplier.schedule_rules_revision)
+            .and_then(|project| project.match_digest(&supplier.project_digest))
             .map_err(|errors| {
                 errors
                     .into_iter()

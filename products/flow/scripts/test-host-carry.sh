@@ -51,10 +51,11 @@ CREATE ROLE flow_owner LOGIN PASSWORD :'owner_password';
 CREATE ROLE flow_worker LOGIN PASSWORD :'worker_password';
 CREATE DATABASE installed;
 CREATE DATABASE posture;
+CREATE DATABASE calendar;
 CREATE DATABASE production;
 CREATE DATABASE restored;
-GRANT CONNECT ON DATABASE installed, posture, production, restored TO flow_owner, flow_worker;
-GRANT CREATE ON DATABASE installed, posture, production, restored TO flow_owner;
+GRANT CONNECT ON DATABASE installed, posture, calendar, production, restored TO flow_owner, flow_worker;
+GRANT CREATE ON DATABASE installed, posture, calendar, production, restored TO flow_owner;
 SQL
 
 FLOW_TEST_MIGRATION_URL="postgresql://flow_owner:$owner_password@$endpoint/installed" \
@@ -66,6 +67,11 @@ FLOW_TEST_MIGRATION_URL="postgresql://flow_owner:$owner_password@$endpoint/postu
 	FLOW_TEST_DATABASE_URL="postgresql://flow_worker:$worker_password@$endpoint/posture" \
 	cargo test --locked --manifest-path crates/registry-flow/Cargo.toml \
 	--features postgres-test --test postgres_posture migration_pins_production_before_activation_and_limits_both_drivers -- --ignored --exact |
+	awk '{print} /^test result: ok\. 1 passed;/ {passed=1} END {exit !passed}'
+FLOW_TEST_MIGRATION_URL="postgresql://flow_owner:$owner_password@$endpoint/calendar" \
+	FLOW_TEST_DATABASE_URL="postgresql://flow_worker:$worker_password@$endpoint/calendar" \
+	cargo test --locked --manifest-path crates/registry-flow/Cargo.toml \
+	--features postgres-test --lib schedule::postgres::the_production_worker_settles_a_due_date -- --ignored --exact |
 	awk '{print} /^test result: ok\. 1 passed;/ {passed=1} END {exit !passed}'
 # Use the server's own dump and restore tools even on runners with older clients.
 FLOW_TEST_PG_CONTAINER="$container" \
@@ -152,6 +158,7 @@ ledger_tests=(
 	occurrence_tests::v2_ignores_unrelated_completion_field
 	occurrence_tests::v2_refuses_conflicting_bound_completion_field
 	occurrence_tests::waiting_child_is_private_and_due_time_survives_redelivery
+	schedule::postgres::later_zone_data_continues_the_schedule_and_keeps_decided_starts
 	worker::execution::proposal::tests::early_delivery_requires_the_original_receipt_in_the_ledger
 	worker::execution::returns::tests::migrate_verified_returns_and_fence_expired_or_competing_claims
 )

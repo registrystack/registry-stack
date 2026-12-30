@@ -1048,7 +1048,10 @@ impl FlowExample {
         // Only a new example resolves a local date. An admitted run keeps
         // the original fields and never recomputes them during replay.
         let mut now = match plan.schedule(&self.process) {
-            Some(schedule) => schedule.example_start(&self.input, timeline.start)?,
+            Some(schedule) => {
+                let current = plan.schedule_rules() == Some(crate::schedule::RULES_REVISION);
+                schedule.example_start(&self.input, timeline.start, current)?
+            }
             None => timeline.start.unwrap_or_default(),
         };
         let mut state = plan

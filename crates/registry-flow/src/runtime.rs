@@ -317,7 +317,7 @@ impl Runtime {
         let plan = self.plan.checked();
         if let Some(c) = &plan.composition {
             if !self.plan.schedules.is_empty() {
-                report["schedules"] = json!({"state":self.plan.schedules,"definitions":c.schedules,"rulesRevision":c.schedule_rules_revision});
+                report["schedules"] = crate::schedule::report(&self.plan);
             }
             report["requirements"] = json!(c.requirements);
             report["definitions"] = json!(c.definitions);
