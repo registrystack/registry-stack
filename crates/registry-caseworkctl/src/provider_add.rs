@@ -1012,10 +1012,9 @@ fn copied_boundaries_notice(
 /// the task from a reviewer whose rows hold one of the two.
 fn moved_records(
     action_id: &str,
-    profile: &str,
     writes: &[WriteShape],
     context_fields: &Value,
-    boundaries: &[(&str, &Value)],
+    boundaries: &[(&str, &str, &Value)],
 ) -> Vec<ProviderAddMovedRecord> {
     let shown = context_fields
         .as_object()
@@ -1026,15 +1025,19 @@ fn moved_records(
         .collect::<BTreeSet<_>>();
     boundaries
         .iter()
-        .filter(|(record_type, _)| shown.contains(record_type))
-        .flat_map(|(record_type, rows)| {
+        .filter(|(_, record_type, _)| shown.contains(record_type))
+        .flat_map(|(profile, record_type, rows)| {
             rows.as_array()
                 .into_iter()
                 .flatten()
-                .filter_map(|boundary| boundary["field"].as_str())
-                .map(move |field| (*record_type, field))
+                // A membership can compare several fields.
+                .flat_map(|boundary| {
+                    let several = boundary["fields"].as_array().into_iter().flatten();
+                    several.chain([&boundary["field"]]).filter_map(Value::as_str)
+                })
+                .map(move |field| (*record_type, field, *profile))
         })
-        .filter(|(record_type, field)| {
+        .filter(|(record_type, field, _)| {
             writes.iter().any(|write| {
                 write.record_type == *record_type
                     && write.operation != "create"
@@ -1043,12 +1046,12 @@ fn moved_records(
         })
         .collect::<BTreeSet<_>>()
         .into_iter()
-        .map(|(record_type, field)| ProviderAddMovedRecord {
+        .map(|(record_type, field, profile)| ProviderAddMovedRecord {
             record_type: record_type.into(),
             field: field.into(),
             profile: profile.into(),
             explanation: format!(
-                "Action {action_id} changes field {field} of {record_type}, and the row boundaries of profile {profile} compare that field. A reviewer sees a request only when their rows hold the Record both before and after the change. A request that moves the Record out of or into their rows stays out of their queue, without an error. Decide who reviews such a request: if these reviewers do, set wider rowBoundaries for {record_type} in this profile, under permissions.proposals targets and under permissions.records. They then see more Records, so this command does not widen them for you."
+                "Action {action_id} can change field {field} of {record_type}, and the rows of profile {profile} depend on that field. A reviewer sees a request only when their rows hold the Record both before and after the change. A request that moves the Record out of or into their rows stays out of their queue, without an error. Decide who reviews such a request. This command leaves the rows of every profile as they are."
             ),
         })
         .collect()
@@ -1487,13 +1490,18 @@ fn plan(
                 && permission_has(permission, "get-review-context")
         })
         .collect::<Vec<_>>();
-    let complete_human_permission = human_permissions.iter().copied().find(|permission| {
-        let readable = strings(&permission["readableContextFields"]);
-        context_fields.iter().all(|field| readable.contains(field))
-            && permission["profileId"]
-                .as_str()
-                .is_some_and(|profile| record_grants_ready(access, profile, &required_reads))
-    });
+    let complete_human_permissions = human_permissions
+        .iter()
+        .copied()
+        .filter(|permission| {
+            let readable = strings(&permission["readableContextFields"]);
+            context_fields.iter().all(|field| readable.contains(field))
+                && permission["profileId"]
+                    .as_str()
+                    .is_some_and(|profile| record_grants_ready(access, profile, &required_reads))
+        })
+        .collect::<Vec<_>>();
+    let complete_human_permission = complete_human_permissions.first().copied();
     let human_permission = complete_human_permission.or_else(|| human_permissions.first().copied());
     let explicit_human_claim = human_permission
         .and_then(|permission| permission["principalClaim"].as_str())
@@ -1595,37 +1603,32 @@ fn plan(
     } else {
         BTreeMap::new()
     };
-    let reviewer_rows = match complete_human_permission {
-        Some(permission) => {
-            let targets = permission["targets"].as_array().into_iter().flatten();
-            let records = required_reads.keys().filter_map(|record_type| {
-                record_profile(access, record_type, &human_profile)
-                    .map(|profile| (record_type.as_str(), profile))
-            });
-            targets
-                .filter_map(|target| Some((target["recordType"].as_str()?, target)))
-                .chain(records)
-                .flat_map(|(record_type, grant)| {
-                    [
-                        (record_type, &grant["rowBoundaries"]),
-                        (record_type, &grant["membershipBoundaries"]),
-                    ]
-                })
-                .collect::<Vec<_>>()
+    // The proposed rows of a profile that is not complete, and those that each
+    // complete profile has.
+    let mut reviewer_rows = reviewer_boundaries
+        .iter()
+        .chain(&read_boundaries)
+        .map(|(record_type, rows)| (human_profile.as_str(), record_type.as_str(), rows))
+        .collect::<Vec<_>>();
+    for permission in complete_human_permissions {
+        let profile_id = permission["profileId"].as_str().unwrap_or_default();
+        let targets = permission["targets"].as_array().into_iter().flatten();
+        let records = required_reads.keys().filter_map(|record_type| {
+            Some((
+                record_type.as_str(),
+                record_profile(access, record_type, profile_id)?,
+            ))
+        });
+        for (record_type, grant) in targets
+            .filter_map(|target| Some((target["recordType"].as_str()?, target)))
+            .chain(records)
+        {
+            for rows in ["rowBoundaries", "membershipBoundaries"] {
+                reviewer_rows.push((profile_id, record_type, &grant[rows]));
+            }
         }
-        None => reviewer_boundaries
-            .iter()
-            .chain(&read_boundaries)
-            .map(|(record_type, boundaries)| (record_type.as_str(), boundaries))
-            .collect(),
-    };
-    let moved_records = moved_records(
-        action_id,
-        &human_profile,
-        &writes,
-        &effective_context,
-        &reviewer_rows,
-    );
+    }
+    let moved_records = moved_records(action_id, &writes, &effective_context, &reviewer_rows);
     let mut changes = Vec::new();
     if review["type"].as_str() != Some("required") {
         changes.push(ProviderAddChange {
@@ -3100,15 +3103,32 @@ exit 1
             (district.clone(), json!([]), 1),
             (district.clone(), district, 1),
             (json!([]), json!([]), 0),
+            // A membership names the field among others.
+            (
+                json!([]),
+                json!([{"withinHierarchy":"area","fields":["office","address-line"]}]),
+                1,
+            ),
         ] {
             let context = json!({"id":"address-context","fields":{"changes":{"type":"changes","recordType":"facility","fields":["address-line"]}}});
-            let permissions = json!([{"profileId":"officer","actorKind":"human","requesterClients":["review-ui"],"principalClaim":"registry_principal","operations":["get-review-context"],"readableContextFields":["changes"],"targets":[{"recordType":"facility","rowBoundaries":target_rows}]}]);
+            // The first complete profile sees every row, so only the second
+            // can miss a request.
+            let permission = |profile: &str, rows: Value| json!({"profileId":profile,"actorKind":"human","requesterClients":["review-ui"],"principalClaim":"registry_principal","operations":["get-review-context"],"readableContextFields":["changes"],"targets":[{"recordType":"facility","rowBoundaries":rows}]});
+            let permissions = json!([
+                permission("central", json!([])),
+                permission("officer", target_rows)
+            ]);
             let (proposals, actions, mut access) =
                 explanations(action(Value::Null, context, permissions), json!([]));
-            access["recordTypes"][0]["profiles"]
-                .as_array_mut()
-                .unwrap()
-                .push(json!({"id":"officer","operations":["get"],"readableFields":["address-line"],"rowBoundaries":record_rows}));
+            let profiles = access["recordTypes"][0]["profiles"].as_array_mut().unwrap();
+            for (id, rows) in [("central", json!([])), ("officer", record_rows)] {
+                let rows_member = if rows[0]["fields"].is_array() {
+                    "membershipBoundaries"
+                } else {
+                    "rowBoundaries"
+                };
+                profiles.push(json!({"id":id,"operations":["get"],"readableFields":["address-line"],(rows_member):rows}));
+            }
             let planned = plan(
                 "correct-address",
                 "single-reviewer-approval",
@@ -3126,6 +3146,10 @@ exit 1
                 planned.changes
             );
             assert_eq!(planned.moved_records.len(), named);
+            assert!(planned
+                .moved_records
+                .iter()
+                .all(|moved| moved.profile == "officer"));
         }
     }
 

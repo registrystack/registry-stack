@@ -16,10 +16,11 @@
   the caseload preview. It also says that the `path` of an answer document's
   `download` is a path on the source's own origin.
 - `caseworkctl provider add` names each field that the Action changes and that
-  the reviewer's row boundaries compare, in the output and as `movedRecords` in
-  the JSON report. A request that moves a Record out of or into a reviewer's
-  rows never reaches that reviewer's queue, and nothing said so. The proposed
-  rows stay as they are: a person decides whether reviewers may see more.
+  the reviewer's row boundaries compare, when the review shows the change of the
+  Record (`type: changes`). The JSON report lists them as `movedRecords`. A
+  request that moves a Record out of or into a reviewer's rows never reaches
+  that reviewer's queue, and nothing said so. The command names every complete
+  reviewer profile concerned and leaves its rows as they are.
 - Fixed: the Node.js client refuses a revision that is not a whole number, as
   `invalid-request` before any request. Before, it truncated the fraction, so
   `2.5` was sent as revision 2 and `NaN` as revision 0.
@@ -121,7 +122,7 @@
 - `caseworkctl init` writes an `AGENTS.md` that leads an AI coding tool to the
   documentation of the installed version. You can edit or delete it. When a
   `service.yaml` already exists in the parent directory or in the directory
-  given, `init` says how to add the new project to that service.
+  given, `init` links to the steps that add the new project to that service.
 
 ## 0.62.0
 
