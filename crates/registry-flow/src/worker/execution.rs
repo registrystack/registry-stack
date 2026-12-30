@@ -610,16 +610,17 @@ pub(crate) async fn mark_rechecks(
         // A manual write that may have left has no owner observation.
         if !handed || plain_read(op) {
             let spent = i64::from(e.get::<_, i16>("attempts"));
-            let absent = reason.is_some_and(absence);
+            let kept = reason.is_some_and(|r| r == "not-sent" || absence(r));
             if stopping
-                || expired && !absent
+                || expired && !kept
                 || spent >= i64::from(op.recovery.maximum_attempts.get())
             {
                 continue;
             }
-            // The last check got no answer, so it sent nothing. The operator
-            // who asks again gives the call its reviewed recovery time again.
-            if absent && expired {
+            // Nobody has the request: the last check got no answer, or the
+            // owner refused the first try. The operator who asks again gives
+            // the call its reviewed recovery time again.
+            if kept && expired {
                 let binding = plan
                     .package()
                     .bindings

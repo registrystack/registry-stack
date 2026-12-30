@@ -185,6 +185,33 @@ async fn a_refused_first_try_can_be_sent_after_its_cause_was_corrected() {
 }
 
 #[tokio::test]
+async fn a_refused_first_try_can_be_sent_after_its_recovery_time() {
+    let owner = Scripted::new([
+        Some(Observation::Refused),
+        Some(Observation::Confirmed {
+            output: json!({"status":"accepted","message":"fixture:message-1"}),
+            evidence: json!({"kept":true}),
+            completed_at: None,
+        }),
+    ]);
+    let (flow, caller, run, _dir) = started(owner.clone(), false).await;
+    let mut at = 1;
+    stopped(&flow, &caller, run, &mut at, "not-sent").await;
+    // The office needs longer than the recovery time to correct the cause.
+    let db = flow.db.protected_session().await.unwrap();
+    db.execute(
+        "UPDATE flow_effects SET recovery_until=clock_timestamp() WHERE run_id=$1",
+        &[&run],
+    )
+    .await
+    .unwrap();
+    command(&flow, &caller, run, Action::Reconcile).await;
+    ended(&flow, &caller, run, &mut at).await;
+    assert_eq!(owner.modes(), [Mode::Dispatch, Mode::Dispatch]);
+    assert_eq!(disposition(&flow, run).await, "committed");
+}
+
+#[tokio::test]
 async fn a_message_that_never_left_goes_with_its_only_attempt() {
     let owner = Scripted::new([
         Some(Observation::NotDispatched),
