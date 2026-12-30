@@ -168,11 +168,7 @@ pub fn prepare_submission(
     caller: &Caller,
     body: &[u8],
 ) -> Result<PreparedSubmission, ProblemCode> {
-    let value = parse_json_strict(body).map_err(|_| ProblemCode::RequestInvalid)?;
-    let canonical = canonicalize_json(&value).map_err(|_| ProblemCode::RequestUnprocessable)?;
-    let request_hash = idempotency_key(REQUEST_HASH_DOMAIN, &[&canonical]);
-    let request: SubmitMessageRequest =
-        serde_json::from_value(value).map_err(|_| ProblemCode::RequestUnprocessable)?;
+    let (request, request_hash) = read_submission(body)?;
     let not_before = parse_instant(request.not_before.as_deref())?;
     let expires_at = parse_instant(request.expires_at.as_deref())?;
     let content = match request.content()? {
@@ -214,6 +210,17 @@ pub fn prepare_submission(
         not_before,
         expires_at,
     })
+}
+
+/// The closed request shape and the hash its key was accepted under. No
+/// template, sender profile or value rule is consulted, so an earlier request
+/// stays readable after the package has changed.
+fn read_submission(body: &[u8]) -> Result<(SubmitMessageRequest, String), ProblemCode> {
+    let value = parse_json_strict(body).map_err(|_| ProblemCode::RequestInvalid)?;
+    let canonical = canonicalize_json(&value).map_err(|_| ProblemCode::RequestUnprocessable)?;
+    let request_hash = idempotency_key(REQUEST_HASH_DOMAIN, &[&canonical]);
+    let request = serde_json::from_value(value).map_err(|_| ProblemCode::RequestUnprocessable)?;
+    Ok((request, request_hash))
 }
 
 /// Parse an RFC 3339 instant, truncated to the microseconds PostgreSQL
@@ -1176,14 +1183,9 @@ impl MessageService {
             .await
             .map_err(|_| ProblemCode::ServiceUnavailable)?;
         let result = async {
-            let value = parse_json_strict(body).map_err(|_| ProblemCode::RequestInvalid)?;
-            let canonical =
-                canonicalize_json(&value).map_err(|_| ProblemCode::RequestUnprocessable)?;
             // The closed submission shape is checked, but its template is never
             // loaded or rendered during observation.
-            serde_json::from_value::<SubmitMessageRequest>(value)
-                .map_err(|_| ProblemCode::RequestUnprocessable)?;
-            let request_hash = idempotency_key(REQUEST_HASH_DOMAIN, &[&canonical]);
+            let (_, request_hash) = read_submission(body)?;
             let reference = idempotency_key_reference(&caller.identity, SUBMIT_OPERATION, key);
             let mut client = self
                 .messages
@@ -1223,15 +1225,16 @@ impl MessageService {
 
     /// The caller has passed sender admission and the request audit has
     /// succeeded. Compete with submission for the same unique key. A losing
-    /// insert waits for the winner, then reads its committed outcome.
+    /// insert waits for the winner, then reads its committed outcome. The key,
+    /// its sender and the original request are enough: a template, a value rule
+    /// or a sender profile withdrawn since then must not keep the key open.
     pub(crate) async fn settle_message(
         &self,
-        package: &Package,
         caller: &Caller,
         key: &str,
         body: &[u8],
     ) -> Result<MessageSettlement, ProblemCode> {
-        let submission = prepare_submission(package, caller, body)?;
+        let (_, request_hash) = read_submission(body)?;
         let reference = idempotency_key_reference(&caller.identity, SUBMIT_OPERATION, key);
         // Include the original key itself. A reader of the retained key
         // reference alone cannot use it to test guesses about the contact.
@@ -1240,7 +1243,7 @@ impl MessageService {
             &[
                 reference.as_bytes(),
                 key.as_bytes(),
-                submission.request_hash.as_bytes(),
+                request_hash.as_bytes(),
             ],
         );
         let mut client = self
@@ -1285,7 +1288,7 @@ impl MessageService {
             MessageSettlement::Prevented { binding }
         } else {
             let accepted_id = stored.message_id.ok_or(ProblemCode::ReceiptUnresolved)?;
-            let receipt = stored.original_receipt(&submission.request_hash)?;
+            let receipt = stored.original_receipt(&request_hash)?;
             if receipt.status != MessageStatus::Queued
                 || receipt.links != MessageLinks::for_message(&receipt.id)
                 || (accepted_id != message_id

@@ -10,6 +10,11 @@
   Verified installed packages keep their exact bytes and policy. The message
   API stays at `/v1/messages` and callbacks at `/v1/provider-callbacks/{provider}`.
 
+- Fixed: `POST /v1/messages/settle` closes a key after its template, a value rule or
+  the caller's use of the sender profile was withdrawn. Before, the request was
+  checked against the current package first, so the key stayed open and a Flow
+  run that was being cancelled could not end. The key, its sender and the original
+  request are still checked.
 - The Rust, Node.js and Python clients ignore a member of an answer that they do
   not know, as [API stability](../../docs/site/src/content/docs/reference/api-stability.mdx)
   states. Before, a service of a later release that adds one made each such call
