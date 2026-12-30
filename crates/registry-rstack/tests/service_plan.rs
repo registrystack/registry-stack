@@ -1271,6 +1271,8 @@ fn task_context_fixture() -> ReviewFixture {
     let description = "context-providers/job-summary.json";
     fixture.write_provider_description(description, "workshop", "accept-repair", "tool-desk");
     provider["description"] = json!(description);
+    report["reviewPolicies"][0]["dependencies"]["taskTemplates"] =
+        json!([{"subjects": {"bookingManager": "applicationId"}}]);
     fixture.write_casework(report);
 
     let mut breg = fixture.read_json("registry/explanation.json");
@@ -1281,7 +1283,7 @@ fn task_context_fixture() -> ReviewFixture {
             json!({"profileId": "review-status", "actorKind": "service",
                 "operations": ["get-review-status"], "reviewAuthority": "committee"}),
             json!({"profileId": "review-task-reader", "actorKind": "service",
-                "operations": ["get-task-grant-context"], "readableContextFields": ["summary"]}),
+                "operations": ["get-task-grant-context"], "readableContextFields": ["applicationId"]}),
         ]);
     fixture.write_json("registry/explanation.json", &breg);
     fixture
@@ -1377,6 +1379,7 @@ fn task_grant_context_requires_distinct_service_permissions_on_the_paired_action
         (2, "actorKind", json!("human")),
         (2, "profileId", json!("review-status")),
         (2, "operations", json!(["get-review-context"])),
+        (2, "readableContextFields", json!(["tenant"])),
     ] {
         let mut invalid = breg.clone();
         invalid["explanation"]["actions"][0]["execution"]["proposal"]["permissions"][index]
@@ -1386,6 +1389,18 @@ fn task_grant_context_requires_distinct_service_permissions_on_the_paired_action
     }
     fixture.write_json("registry/explanation.json", &breg);
     let casework = fixture.read_json("casework/explanation.json");
+    for templates in [
+        Value::Null,
+        json!([
+            {"subjects": {"bookingManager": "applicationId"}},
+            {"subjects": {"organisation": "tenant"}},
+        ]),
+    ] {
+        let mut report = casework.clone();
+        report["reviewPolicies"][0]["dependencies"]["taskTemplates"] = templates;
+        fixture.write_json("casework/explanation.json", &report);
+        refused();
+    }
     for profiles in [
         json!({"service-status": "review-status"}),
         json!({"service-status": "review-status", "task-grant-context": "review-status"}),
