@@ -561,3 +561,106 @@ fn a_known_value_can_be_used_behind_its_path() {
     let errors = with_output("start.count > 5").expect_err("the note can still be missing");
     assert_ne!(errors[0].code, "flow.condition.missing");
 }
+
+/// The garden of `fixtures/codes` with a table over a text, a decimal and a
+/// date.
+#[test]
+fn a_decision_table_reads_texts_decimals_and_dates_of_the_process() {
+    let folder = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/codes");
+    let read = |file: &str| std::fs::read_to_string(format!("{folder}/{file}")).unwrap();
+    let manifest = read("flow.yaml")
+        .replace(
+            "age: {type: integer, minimum: 0, maximum: 110, basis: confirmed}",
+            "paid: {type: decimal, scale: 2, basis: confirmed}",
+        )
+        .replace(
+            "season: {type: code, codes: [closed, open], optional: true, basis: confirmed}",
+            "area: {type: string, maximumLength: 40, basis: confirmed}\n        day: {type: date, optional: true, basis: confirmed}",
+        );
+    let process = read("processes/visit.bpmn")
+        .replace(r#"name="age" from="start.age""#, r#"name="paid" from="start.paid""#)
+        .replace(
+            r#"<flow:input name="season" from="start.season"/>"#,
+            r#"<flow:input name="area" from="start.area"/><flow:input name="day" from="start.day"/>"#,
+        );
+    let column = |name: &str, ty: &str| {
+        format!(
+            r#"<input id="in_{name}"><inputExpression typeRef="{ty}"><text>{name}</text></inputExpression></input>"#
+        )
+    };
+    let rows = [
+        ("undated", ["-", "-", "null"], "closed"),
+        (
+            "garden",
+            [
+                "\"Rose Garden\"",
+                "&gt;= 1.01",
+                "&lt;= date(\"2026-02-28\")",
+            ],
+            "adult",
+        ),
+        ("others", ["-", "-", "-"], "child"),
+    ]
+    .map(|(id, tests, result)| {
+        let tests = tests.map(|t| format!("<inputEntry><text>{t}</text></inputEntry>"));
+        format!(
+            r#"<rule id="{id}">{}<outputEntry><text>"{result}"</text></outputEntry></rule>"#,
+            tests.concat()
+        )
+    });
+    let table = format!(
+        r#"<definitions xmlns="https://www.omg.org/spec/DMN/20191111/MODEL/" namespace="urn:example:garden"><decision id="admission"><decisionTable id="admission_table" hitPolicy="FIRST">{}{}{}<output id="admission_result" name="category" typeRef="string"><outputValues><text>"child","adult","closed"</text></outputValues></output>{}</decisionTable></decision></definitions>"#,
+        column("area", "string"),
+        column("paid", "number"),
+        column("day", "date"),
+        rows.concat()
+    );
+    let files = |table: &str| {
+        Index::from([
+            ("flow.yaml".to_owned(), manifest.clone().into_bytes()),
+            (
+                "processes/visit.bpmn".to_owned(),
+                process.clone().into_bytes(),
+            ),
+            (
+                "decisions/admission.dmn".to_owned(),
+                table.to_owned().into_bytes(),
+            ),
+        ])
+    };
+    let project = load_sources(files(&table)).unwrap();
+    for (input, end) in [
+        (
+            json!({"area":"Rose Garden","paid":"1.01","day":"2026-02-28"}),
+            "admitted",
+        ),
+        (
+            json!({"area":"Rose Garden","paid":"1.00","day":"2026-02-28"}),
+            "accompanied",
+        ),
+        (
+            json!({"area":"Rose Garden","paid":"1.01","day":"2026-03-01"}),
+            "accompanied",
+        ),
+        (
+            json!({"area":"rose garden","paid":"1.01","day":"2026-02-28"}),
+            "accompanied",
+        ),
+        (json!({"area":"Rose Garden","paid":"1.01"}), "postponed"),
+    ] {
+        let mut state = project.plan.begin("run", "visit", &input, 0).unwrap();
+        for _ in 0..8 {
+            if state.progress.end.is_none() {
+                state = project
+                    .plan
+                    .decide(&state, 0, Stimulus::Wake)
+                    .unwrap()
+                    .state;
+            }
+        }
+        assert_eq!(state.progress.end.as_deref(), Some(end), "{input}");
+    }
+    let errors = load_sources(files(&table.replace(">null<", ">-<"))).unwrap_err();
+    assert_eq!(errors[0].code, "flow.decision.missing");
+    assert_eq!(errors[0].file, "decisions/admission.dmn");
+}

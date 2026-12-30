@@ -735,7 +735,7 @@ fn eligible(
                 }
                 Kind::Decide => {
                     (plan.composition.is_some() || from.basis != crate::Basis::Proposed)
-                        && plan.decisions[&step.reference].inputs.get(name) == Some(&from.kind)
+                        && plan.decisions[&step.reference].takes(name, from.kind)
                         && current
                             .and_then(|k| available(state, k))
                             .is_some_and(|f| f.accepts_type(from))

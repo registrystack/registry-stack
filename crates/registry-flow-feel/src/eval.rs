@@ -112,6 +112,22 @@ impl Condition {
         }
     }
 
+    /// What it costs to answer, one for itself and one for each comparison.
+    pub fn steps(&self) -> usize {
+        self.steps
+    }
+
+    /// Every written value.
+    pub fn literals(&self) -> Vec<&Value> {
+        let mut literals = Vec::new();
+        each_comparison(&self.node, &mut |_, _, with| {
+            if let Operand::Literal(literal) = with {
+                literals.push(literal);
+            }
+        });
+        literals
+    }
+
     /// Whether it asks for `value = null`.
     pub fn asks_missing(&self, name: &str) -> bool {
         let mut asked = false;

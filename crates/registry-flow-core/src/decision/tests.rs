@@ -563,32 +563,348 @@ fn row_column_and_code_bounds_are_inclusive() {
 }
 
 #[test]
-fn refuse_excess_proof_cost_before_visiting_any_cells() {
+fn tables_beyond_the_cell_limit_are_proved_by_the_rows_that_stay() {
     let d = read_v2(FILE, &dimensions(3, 1, 1)).unwrap();
     d.prove_outputs(&domains(&[128, 128, 1])).unwrap();
-    assert_eq!(
-        d.prove_outputs(&domains(&[128, 128, 2])).unwrap_err().code,
-        "flow.decision.limit"
-    );
+    d.prove_outputs(&domains(&[128, 128, 2])).unwrap();
     let tuples = read_v2(FILE, &dimensions(2, 8, 10)).unwrap();
     // Exactly one million tests and literal comparisons.
     tuples.prove_outputs(&domains(&[100, 100])).unwrap();
-    assert_eq!(
-        tuples
-            .prove_outputs(&domains(&[100, 101]))
-            .unwrap_err()
-            .code,
-        "flow.decision.limit"
-    );
+    tuples.prove_outputs(&domains(&[100, 101])).unwrap();
     let sum = read_v2(
         FILE,
         &dimensions(2, 1, 34).replace("ANY", r#"COLLECT" aggregation="SUM"#),
     )
     .unwrap();
-    assert_eq!(
-        sum.prove_outputs(&domains(&[100, 100])).unwrap_err().code,
-        "flow.decision.limit"
+    sum.prove_outputs(&domains(&[100, 100])).unwrap();
+}
+
+fn input(name: &str, ty: &str) -> String {
+    format!(
+        r#"<input id="in_{name}"><inputExpression typeRef="{ty}"><text>{name}</text></inputExpression></input>"#
+    )
+}
+
+/// Eight columns with eight codes each are 16,777,216 cells.
+fn wide(policy: &str, rows: &[(&str, [&str; 8])]) -> Decision {
+    let inputs: String = (0..8).map(|i| input(&format!("c{i}"), "string")).collect();
+    let rows: String = rows
+        .iter()
+        .enumerate()
+        .map(|(i, (id, tests))| row(id, tests, &[&i.to_string()]))
+        .collect();
+    read_v2(FILE, &table(policy, &inputs, POINTS, &rows)).unwrap()
+}
+
+#[test]
+fn a_wide_table_finds_gaps_overlaps_and_hidden_rows() {
+    let any = "-";
+    let v1 = "\"v1\"";
+    let others = "\"v0\",\"v2\",\"v3\",\"v4\",\"v5\",\"v6\",\"v7\"";
+    let fields = domains(&[8; 8]);
+    let both = ("both", [v1, any, any, any, any, any, any, v1]);
+    let first = ("first", [v1, any, any, any, any, any, any, any]);
+    let last = ("last", [any, any, any, any, any, any, any, v1]);
+    let rest = ("rest", [any; 8]);
+    let d = wide("FIRST", &[both, first, last, rest]);
+    let review = d.review(&fields).unwrap();
+    let witnesses = review["witnesses"].as_array().unwrap();
+    assert_eq!(witnesses.len(), 4);
+    for witness in witnesses {
+        let inputs = serde_json::from_value(witness["inputs"].clone()).unwrap();
+        let (_, matched) = d.evaluate_outputs(&inputs).unwrap();
+        assert_eq!(witness["winner"], json!(matched[0]));
+    }
+
+    // Two earlier rows can hide a row together.
+    let e = wide("FIRST", &[first, last, both, rest])
+        .prove_outputs(&fields)
+        .unwrap_err();
+    assert_eq!(e.code, "flow.decision.hidden");
+    assert_eq!(e.object_id, "both");
+    assert_eq!(e.counterexample.unwrap()["winner"], "first");
+
+    let e = wide("UNIQUE", &[first, last])
+        .prove_outputs(&fields)
+        .unwrap_err();
+    assert!(e.counterexample.is_some());
+    let not_first = ("not_first", [others, any, any, any, any, any, any, any]);
+    wide("UNIQUE", &[first, not_first])
+        .prove_outputs(&fields)
+        .unwrap();
+    let e = wide("UNIQUE", &[first, not_first, last])
+        .prove_outputs(&fields)
+        .unwrap_err();
+    assert_eq!(e.code, "flow.decision.overlap");
+    assert_eq!(e.counterexample.unwrap()["inputs"]["c7"], "v1");
+    let e = wide("FIRST", &[first, last])
+        .prove_outputs(&fields)
+        .unwrap_err();
+    assert_eq!(e.code, "flow.decision.gap");
+    let inputs = &e.counterexample.unwrap()["inputs"];
+    assert!(inputs["c0"] != "v1" && inputs["c7"] != "v1");
+}
+
+#[test]
+fn a_table_that_is_too_large_names_its_columns() {
+    // Every combination of the columns leaves other rows.
+    let codes = (0..7).map(|j| format!("\"v{j}\"")).collect::<Vec<_>>();
+    let ids = (0..56).map(|i| format!("r{i}")).collect::<Vec<_>>();
+    let rows = ids
+        .iter()
+        .enumerate()
+        .map(|(i, id)| {
+            let mut tests = ["-"; 8];
+            tests[i / 7] = &codes[i % 7];
+            (id.as_str(), tests)
+        })
+        .collect::<Vec<_>>();
+    let e = wide(r#"COLLECT" aggregation="SUM"#, &rows)
+        .prove_outputs(&domains(&[8, 8, 8, 9, 8, 8, 8, 8]))
+        .unwrap_err();
+    assert_eq!(e.code, "flow.decision.limit");
+    assert!(
+        e.message.contains("c3 (9), c0 (8), c1 (8)"),
+        "{}",
+        e.message
     );
+}
+
+fn one(kind: Value) -> Fields {
+    Fields::from([("x".into(), serde_json::from_value(kind).unwrap())])
+}
+
+/// A table over the column `x`. Row `r0` gives 0, row `r1` gives 1 and so on.
+fn over(policy: &str, ty: &str, tests: &[&str]) -> Checked<Decision> {
+    let rows: String = tests
+        .iter()
+        .enumerate()
+        .map(|(i, test)| {
+            let test = test.replace('<', "&lt;");
+            row(&format!("r{i}"), &[&test], &[&i.to_string()])
+        })
+        .collect();
+    read_v2(FILE, &table(policy, &input("x", ty), POINTS, &rows))
+}
+
+fn gives(d: &Decision, x: Value, rule: usize) {
+    let (_, matched) = d
+        .evaluate_outputs(&Index::from([("x".into(), x.clone())]))
+        .unwrap();
+    assert_eq!(matched, [format!("r{rule}")], "{x}");
+}
+
+#[test]
+fn texts_are_compared_character_by_character() {
+    let place = one(json!({"type":"string","maximumLength":40}));
+    let tests = ["\"North Hill\"", "\"north hill\", \"South\"", "-"];
+    let d = over("FIRST", "string", &tests).unwrap();
+    assert_eq!(json!(d.table)["inputs"][0]["type"], "string");
+    d.prove_outputs(&place).unwrap();
+    for (text, rule) in [
+        ("North Hill", 0),
+        ("north hill", 1),
+        ("South", 1),
+        ("North  Hill", 2),
+        (" North Hill", 2),
+        ("south", 2),
+    ] {
+        gives(&d, json!(text), rule);
+    }
+    let e = over("UNIQUE", "string", &tests[..2])
+        .unwrap()
+        .prove_outputs(&place)
+        .unwrap_err();
+    assert_eq!(e.code, "flow.decision.gap");
+    over(
+        "UNIQUE",
+        "string",
+        &["\"North Hill\"", "not(\"North Hill\")"],
+    )
+    .unwrap()
+    .prove_outputs(&place)
+    .unwrap();
+
+    // A text that looks like a code needs no other column type.
+    let d = over("FIRST", "string", &["\"north\"", "-"]).unwrap();
+    assert_eq!(json!(d.table)["inputs"][0]["type"], "code");
+    d.prove_outputs(&place).unwrap();
+    gives(&d, json!("North"), 1);
+    // A choice still needs codes that it declares.
+    let e = d
+        .prove_outputs(&one(json!({"type":"code","codes":["south"]})))
+        .unwrap_err();
+    assert_eq!(e.code, "flow.decision.domain");
+}
+
+#[test]
+fn decimals_are_compared_exactly() {
+    let amount = one(json!({"type":"decimal","scale":3}));
+    let d = over("UNIQUE", "number", &["< 1.005", "[1.005..1.01)", ">= 1.01"]).unwrap();
+    assert_eq!(json!(d.table)["inputs"][0]["type"], "decimal");
+    d.prove_outputs(&amount).unwrap();
+    for (n, rule) in [
+        ("-7.000", 0),
+        ("1.004", 0),
+        ("1.005", 1),
+        ("1.009", 1),
+        ("1.010", 2),
+        ("123456789012345678901234567890.001", 2),
+    ] {
+        gives(&d, json!(n), rule);
+    }
+    // Whole numbers in the cells leave no hole between them.
+    let d = over("UNIQUE", "number", &["< 1", "[1..5]", "> 5"]).unwrap();
+    d.prove_outputs(&amount).unwrap();
+    for (n, rule) in [("0.999", 0), ("1.000", 1), ("5.000", 1), ("5.001", 2)] {
+        gives(&d, json!(n), rule);
+    }
+    for (last, code, witness) in [("> 5.001", "gap", "5.001"), ("> 4.999", "overlap", "5.000")] {
+        let e = over("UNIQUE", "number", &["< 1", "[1..5]", last])
+            .unwrap()
+            .prove_outputs(&amount)
+            .unwrap_err();
+        assert_eq!(e.code, format!("flow.decision.{code}"));
+        assert_eq!(e.counterexample.unwrap()["inputs"]["x"], witness);
+    }
+}
+
+#[test]
+fn dates_are_days_of_the_calendar() {
+    let day = one(json!({"type":"date"}));
+    let tests = [
+        "< date(\"2024-02-29\")",
+        "[date(\"2024-02-29\")..date(\"2024-03-31\")]",
+        "> date(\"2024-03-31\")",
+    ];
+    let d = over("UNIQUE", "date", &tests).unwrap();
+    d.prove_outputs(&day).unwrap();
+    for (date, rule) in [
+        ("2024-02-28", 0),
+        ("2024-02-29", 1),
+        ("2024-03-31", 1),
+        ("2024-04-01", 2),
+    ] {
+        gives(&d, json!(date), rule);
+    }
+    let e = over("UNIQUE", "date", &tests[..2])
+        .unwrap()
+        .prove_outputs(&day)
+        .unwrap_err();
+    assert_eq!(e.code, "flow.decision.gap");
+    assert_eq!(e.counterexample.unwrap()["inputs"]["x"], "2024-04-01");
+    // A date never becomes the first moment of its day.
+    let e = d
+        .prove_outputs(&one(json!({"type":"instant"})))
+        .unwrap_err();
+    assert_eq!(e.code, "flow.decision.domain");
+    for refused in [
+        "date(\"2026-02-29\")",
+        "date and time(\"2026-02-28T09:00:00Z\")",
+        "\"2026-02-28\"",
+        "> now()",
+        "date(\"2026-02-28\") + 1",
+    ] {
+        let e = over("UNIQUE", "date", &[refused]).unwrap_err();
+        assert_eq!(e.code, "flow.decision.test", "{refused}");
+        assert!(e.message.starts_with("In column x: "), "{}", e.message);
+        assert!(!e.message.contains("2026"), "{}", e.message);
+    }
+}
+
+#[test]
+fn a_missing_text_number_or_date_needs_its_own_row() {
+    for (ty, kind, test, value) in [
+        (
+            "string",
+            json!({"type":"string","maximumLength":9}),
+            "\"A b\"",
+            "A b",
+        ),
+        (
+            "number",
+            json!({"type":"decimal","scale":2}),
+            "> 1.50",
+            "1.51",
+        ),
+        (
+            "date",
+            json!({"type":"date"}),
+            "> date(\"2026-02-28\")",
+            "2026-03-01",
+        ),
+    ] {
+        let mut optional = kind.clone();
+        optional["optional"] = json!(true);
+        let d = over("FIRST", ty, &[test, "-"]).unwrap();
+        d.prove_outputs(&one(kind)).unwrap();
+        let e = d.prove_outputs(&one(optional.clone())).unwrap_err();
+        assert_eq!(e.code, "flow.decision.missing");
+        assert!(e.message.contains("column x"), "{}", e.message);
+        assert!(e.suggested_action.contains("null"));
+
+        let d = over("FIRST", ty, &[test, "null", "-"]).unwrap();
+        d.prove_outputs(&one(optional.clone())).unwrap();
+        gives(&d, json!(value), 0);
+        let (_, matched) = d.evaluate_outputs(&Index::new()).unwrap();
+        assert_eq!(matched, ["r1"]);
+        // A column that no row tests says nothing about a missing value.
+        over("FIRST", ty, &["-"])
+            .unwrap()
+            .prove_outputs(&one(optional))
+            .unwrap();
+    }
+    // Choices, whole numbers and answers keep the row for any value.
+    for (ty, kind, test) in [
+        (
+            "string",
+            json!({"type":"code","codes":["a","b"],"optional":true}),
+            "\"a\"",
+        ),
+        (
+            "number",
+            json!({"type":"integer","minimum":0,"maximum":9,"optional":true}),
+            "> 5",
+        ),
+        ("boolean", json!({"type":"boolean","optional":true}), "true"),
+    ] {
+        over("FIRST", ty, &[test, "-"])
+            .unwrap()
+            .prove_outputs(&one(kind))
+            .unwrap();
+    }
+}
+
+#[test]
+fn a_value_of_a_wrong_type_is_refused_without_its_content() {
+    for (ty, test, value) in [
+        ("string", "\"A b\"", json!(7)),
+        ("number", "> 1.50", json!("seven")),
+        ("number", "> 1.50", json!(7.25)),
+        ("date", "> date(\"2026-02-28\")", json!("2026-02-30")),
+    ] {
+        let e = over("FIRST", ty, &[test, "-"])
+            .unwrap()
+            .evaluate_outputs(&Index::from([("x".into(), value.clone())]))
+            .unwrap_err();
+        assert_eq!(e.code, "flow.decision.input");
+        let text = value.to_string();
+        assert!(!json!(e).to_string().contains(text.trim_matches('"')));
+    }
+}
+
+#[test]
+fn the_cells_of_a_table_share_one_count() {
+    let list = (0..999)
+        .map(|n| n.to_string())
+        .collect::<Vec<_>>()
+        .join(",");
+    over("FIRST", "number", &vec![list.as_str(); 10]).unwrap();
+    let e = over("FIRST", "number", &vec![list.as_str(); 11]).unwrap_err();
+    assert_eq!(e.code, "flow.decision.size");
+    let deep = format!("{}1", "(".repeat(100_000));
+    let e = over("FIRST", "number", &[&deep]).unwrap_err();
+    assert_eq!(e.code, "flow.decision.test");
 }
 
 #[test]

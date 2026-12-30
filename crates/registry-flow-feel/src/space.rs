@@ -78,6 +78,23 @@ pub struct TooLarge {
     pub values: Vec<(String, usize)>,
 }
 
+/// One example for each class of values that these table cells tell apart.
+/// `None` is the missing value.
+pub fn cell_classes(
+    cells: &[&Condition],
+    domain: &Domain,
+) -> Result<Result<Vec<Option<Value>>, TooLarge>, Error> {
+    let written: Vec<_> = cells.iter().flat_map(|cell| cell.literals()).collect();
+    let classes = classes(domain, &written);
+    let steps = cells.iter().map(|cell| cell.steps).sum::<usize>();
+    if classes.len().saturating_mul(steps) > MAX_COMPARISONS {
+        let values = vec![(crate::INPUT.to_owned(), classes.len())];
+        return Ok(Err(TooLarge { values }));
+    }
+    let classes = merged(cells, crate::INPUT, classes)?;
+    Ok(Ok(classes.into_iter().map(|class| class.example).collect()))
+}
+
 struct Class {
     /// `None` is the missing value.
     example: Option<Value>,
@@ -362,10 +379,15 @@ fn members((first, last, step): (i128, i128, i128), cuts: Vec<(i128, bool)>) -> 
         starts.extend(at_or_after(ceiling));
         starts.extend(at_or_after(floor + 1));
     }
-    // The lowest class starts far away. Its last member reads better.
-    if let Some(second) = starts.iter().nth(1).copied() {
+    // The lowest class starts far away. Its last member reads better, and
+    // the one next to zero if there is no other class.
+    let near = match starts.iter().nth(1) {
+        Some(second) => Some(second - step),
+        None => at_or_after(0),
+    };
+    if let Some(near) = near {
         starts.remove(&first);
-        starts.insert(second - step);
+        starts.insert(near);
     }
     starts.into_iter().collect()
 }

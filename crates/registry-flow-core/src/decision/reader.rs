@@ -50,6 +50,47 @@ fn unary(s: &str, ty: Type) -> Option<Test> {
     }
 }
 
+/// Read one input entry. `None` is a cell of no supported form.
+fn cell(text: &str, kind: Type, v2: bool) -> Result<Cell, Option<feel::Error>> {
+    let exact = feel::Condition::parse_cell(text);
+    if let Some(test) = unary(text, kind) {
+        return Ok(Cell {
+            test,
+            exact: exact.map_err(Some)?,
+        });
+    }
+    // A single comparison of whole numbers has its limits in the older form.
+    let numbers = kind == Type::Integer && !text.contains(['.', ',', '!', 'n']);
+    if !v2 || kind == Type::Boolean || numbers {
+        return Err(None);
+    }
+    let exact = exact.map_err(Some)?;
+    let expected = column_type(kind);
+    exact.check(|_| Some(expected), |_, _| true).map_err(Some)?;
+    Ok(Cell {
+        test: Test::Exact,
+        exact,
+    })
+}
+
+/// A column says `string` or `number`. Its cells tell whether it compares
+/// more than codes or whole numbers.
+fn widened(kind: Type, rules: &[Rule], name: &str) -> Type {
+    let beyond = |literal: &feel::Value| match literal {
+        feel::Value::Text(text) => !local(text),
+        feel::Value::Number(number) => number.canonical_string().contains('.'),
+        _ => false,
+    };
+    let wide = rules
+        .iter()
+        .any(|rule| rule.cells[name].exact.literals().into_iter().any(beyond));
+    match kind {
+        Type::Code if wide => Type::String,
+        Type::Integer if wide => Type::Decimal,
+        kind => kind,
+    }
+}
+
 fn entry<'a, 'b>(n: Node<'a, 'b>, attrs: &[&str]) -> Checked<&'a str> {
     shape(n, attrs, &["text"])?;
     let t = one(n, "text")?;
@@ -144,6 +185,7 @@ fn column(n: Node<'_, '_>, input: bool, v2: bool) -> Checked<Column> {
         "string" => Type::Code,
         "boolean" if input || v2 => Type::Boolean,
         "number" | "integer" if input || v2 => Type::Integer,
+        "date" if input && v2 => Type::Date,
         _ => return Err(reject(expr)),
     };
     let label = n.attribute("label").unwrap_or_default();
@@ -244,20 +286,27 @@ fn read_row(row: Node<'_, '_>, table: &Table, v2: bool) -> Checked<Rule> {
         ));
     }
     let mut tests = Index::new();
-    let mut predicates = Index::new();
-    for (col, cell) in table.inputs.iter().zip(cells("inputEntry")) {
-        let text = entry(cell, &["id"])?;
-        let test = unary(text, col.kind).ok_or_else(|| {
-            issue(
+    let mut read = Index::new();
+    for (col, node) in table.inputs.iter().zip(cells("inputEntry")) {
+        let text = entry(node, &["id"])?;
+        let cell = cell(text, col.kind, v2).map_err(|error| match error {
+            Some(error) => issue(
                 v2,
-                cell,
+                node,
+                "decision.test",
+                &format!("In column {}: {}", col.name, error.message()),
+                error.fix(),
+            ),
+            None => issue(
+                v2,
+                node,
                 "decision.test",
                 "The unary test does not match the input type or has invalid bounds.",
                 "Use a typed literal, integer comparison or interval, null for absence, or - for any value.",
-            )
+            ),
         })?;
         tests.insert(col.name.clone(), text.into());
-        predicates.insert(col.name.clone(), test);
+        read.insert(col.name.clone(), cell);
     }
     let mut outputs = Index::new();
     let mut result = String::new();
@@ -283,7 +332,7 @@ fn read_row(row: Node<'_, '_>, table: &Table, v2: bool) -> Checked<Rule> {
         tests,
         result,
         outputs,
-        predicates,
+        cells: read,
     })
 }
 
@@ -371,6 +420,24 @@ fn read_table(file: &str, text: &str, v2: bool) -> Checked<Decision> {
         .into_iter()
         .map(|n| read_row(n, &layout, v2))
         .collect::<Checked<Vec<_>>>()?;
+    let mut budget = feel::Budget::default();
+    if rules
+        .iter()
+        .flat_map(|rule| rule.cells.values())
+        .any(|cell| budget.charge(&cell.exact).is_err())
+    {
+        return Err(issue(
+            v2,
+            table,
+            "decision.size",
+            "The cells of this table need too many comparisons together.",
+            "Use fewer rows or shorter lists, or split the table.",
+        ));
+    }
+    for col in &mut layout.inputs {
+        col.kind = widened(col.kind, &rules, &col.name);
+        inputs.insert(col.name.clone(), col.kind);
+    }
     let projection = layout.projection(&mut rules)?;
     let first = &layout.outputs[0];
     Ok(Decision {

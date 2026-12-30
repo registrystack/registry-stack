@@ -38,7 +38,7 @@ Each entry in `diagnostics` follows the [shared diagnostic format](../../product
 
 - `flow.yaml` contains the project, process files, decisions, connection aliases, allowed machine callers and the service role. Request starts use a closed local JSON Schema under `contracts/requests` or a request from an installed provider. Event starts require authenticated source evidence from the host.
 - `processes/*.bpmn` contains one executable process per file. Use one start, typed tasks, exclusive splits and explicit merges, and named ends. Conditions require the definitions language `urn:registry:flow:condition:1` and BPMN formal expressions such as `review.status = "approved"`. See [Conditions](#conditions). The extension namespace is `urn:registry:flow:1`. The checked graph is acyclic. A single interrupting user-task timer accepts whole elapsed days, hours, minutes and seconds from one second to 365 days. Only verified terminal expiry takes the timer exit.
-- `decisions/*.dmn` contains UNIQUE tables. Each row combines tests by conjunction. Bounded integers, booleans and codes support exact literals, missing values and wildcards. Integers also support comparisons and intervals. Explicit null on the wire fails. Omit an optional field to test a missing value. Use canonical base-10 strings for integer domains extending beyond the interoperable JSON range and strings for fixed-scale decimals.
+- `decisions/*.dmn` contains UNIQUE tables. Each row combines tests by conjunction. Bounded integers, booleans and codes support exact literals, missing values and wildcards. Integers also support comparisons and intervals. Explicit null on the wire fails. Omit an optional field to test a missing value. Use canonical base-10 strings for integer domains extending beyond the interoperable JSON range and strings for fixed-scale decimals. In a v1alpha2 project a table can also compare texts, decimals and dates. See [Tests of a table](#tests-of-a-table).
 - `contracts/providers/*.json` contains the exact reviewed exports. The installer must compare the original bytes with independently trusted digests. An origin group binds one actual producer. Nested origins follow its selected inputs. An optional origin trigger pin names the provider, version and exactly one event or request. An attached reference never grants access.
 - `examples/*.json` supplies input, simulated responses, optional clock advances and independent expectations. Every call, field, named end and public output is checked. Assert intermediate values by qualified name in `expect.values`. Optional `expect.disclosures` compares all recipients, purposes, settings, field names and verified initiator requirements. A simulated clock advance leaves the pending operation outstanding.
 - The worker verifies the package and calls `Plan::advance` with the admitted projection and confirmed observations. `Plan::invocation` formats the next business call. The host retains verified actors, destinations and evidence separately and rechecks authority at each dispatch or lookup. Never publish full replay state, example payloads or credentials in logs or progress responses.
@@ -111,6 +111,27 @@ Camunda in four places: a missing value never takes the default flow silently, a
 comparison of two different types is refused by `flow check`, an error never
 counts as false, and overlapping paths are asked in the listed order.
 
+### Tests of a table
+
+In a v1alpha2 project an input column compares texts or choices with `typeRef`
+`string`, whole numbers or decimals with `number`, days with `date`, and yes or
+no with `boolean`. A cell has the unary tests of FEEL:
+
+| Test | Example |
+| --- | --- |
+| Is one of | `"North Hill"`, or `"North Hill", "South"` |
+| Is not | `not("North Hill")` |
+| Greater, less | `> 1.005`, `<= date("2026-02-28")` |
+| Between | `[1..5]` with both ends, `[1..5)` without the upper end |
+| Is missing | `null` |
+| Any value | `-` |
+
+If a text, a decimal or a date can be missing and a row tests it, one row must
+say `null` in that column. Without it `flow check` reports
+`flow.decision.missing`. For choices, whole numbers and yes or no a row with
+`-` also takes the missing value. All cells of one table have at most 10,000
+comparisons together. A table cannot compare a date and time.
+
 The reader is adapted from [NanoBPM](https://github.com/nanobpm/nano-bpm). See
 the [condition language](../registry-flow-feel/README.md).
 
@@ -145,7 +166,7 @@ domain.
 
 Provider string fields use `maximumLength` for Unicode scalar values. An optional `maximumUtf8Bytes` also limits the decoded string in UTF-8. With `nonblankWithoutControls` set to true, strings must contain a non-whitespace character and no Unicode control characters. This constraint excludes `allowEmpty`. The checker verifies both length limits before accepting a mapping and preserves the original text. The permit starter uses this contract for a refusal reason of up to 2,000 UTF-8 bytes. Review a changed provider export and package independently before activation.
 
-The reader accepts up to 512 files, 1 MiB per source and 24 MiB in total, with at most 64 processes. XML allows 16,384 nodes and depth 32. DTDs, external entities, processing instructions, unknown executable extensions and symbolic links are refused. Each process permits up to 256 steps, 512 routes, 1,024 available fields and 16,384 eligible source choices. A table permits one to eight input columns, up to 256 rows and 128 output codes. Proof checks at most 16,384 domain partitions and one million comparisons per table use. Exact interval boundaries and missing-value cases supply witnesses for a gap or overlap.
+The reader accepts up to 512 files, 1 MiB per source and 24 MiB in total, with at most 64 processes. XML allows 16,384 nodes and depth 32. DTDs, external entities, processing instructions, unknown executable extensions and symbolic links are refused. Each process permits up to 256 steps, 512 routes, 1,024 available fields and 16,384 eligible source choices. A table permits one to eight input columns, up to 256 rows and 128 output codes. Proof checks at most 16,384 domain partitions and one million comparisons per table use. A larger table is proved column by column: cases that leave the same rows are checked together. If that also takes more than one million comparisons, the finding `flow.decision.limit` names the columns with their number of cases. Exact interval boundaries and missing-value cases supply witnesses for a gap or overlap.
 
 ```sh
 cargo test --locked --all-features -p registry-flow-core -p registry-flowctl

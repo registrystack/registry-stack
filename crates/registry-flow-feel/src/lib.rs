@@ -19,7 +19,7 @@ mod value;
 pub use error::{Error, Reason};
 pub use eval::{Answer, Budget, Condition, World};
 pub use gateway::{choose, review, Choice, Example, Exit, Finding, Overlap, Review};
-pub use space::{Domain, Kind, TooLarge};
+pub use space::{cell_classes, Domain, Kind, TooLarge};
 pub use value::{Instant, Type, Value};
 
 /// The input column a table cell compares.

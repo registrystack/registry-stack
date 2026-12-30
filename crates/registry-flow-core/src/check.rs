@@ -1098,7 +1098,7 @@ impl Plan {
                 "Check the decision ID in the process and the decisions list in flow.yaml.",
             )
         })?;
-        for (name, ty) in &d.inputs {
+        for name in d.inputs.keys() {
             let fail = || invalid(&format!("{}.{name}", step.id));
             let source = step
                 .inputs
@@ -1106,7 +1106,8 @@ impl Plan {
                 .and_then(Mapping::source)
                 .and_then(|k| available(fields, k))
                 .ok_or_else(fail)?;
-            if source.kind != *ty || (self.composition.is_none() && source.basis == Basis::Proposed)
+            if !d.takes(name, source.kind)
+                || (self.composition.is_none() && source.basis == Basis::Proposed)
             {
                 return Err(fail());
             }

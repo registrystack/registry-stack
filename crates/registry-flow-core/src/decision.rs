@@ -1,16 +1,18 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Native DMN tables. Rule identity is trace data, never a business field.
 use crate::{
+    condition::{domain, typed},
     fields::{field_name, integer, local},
     problem,
     xml::*,
     Basis, Checked, Field, Fields, Index, Type,
 };
+use registry_flow_feel as feel;
 use registry_platform_yaml::{LocalId, UniqueList};
 use roxmltree::Node;
 use serde::Serialize;
 use serde_json::{json, Value};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 mod proof;
 mod reader;
@@ -113,10 +115,58 @@ pub struct Rule {
     #[cfg_attr(feature = "schema", schemars(skip))]
     pub outputs: Index<Value>,
     #[serde(skip)]
-    predicates: Index<Test>,
+    cells: Index<Cell>,
 }
+
+/// One input entry. `exact` reads the same text as FEEL. It also answers for
+/// texts, decimals and dates, which the older tests do not know.
+#[derive(Debug, Clone)]
+struct Cell {
+    test: Test,
+    exact: feel::Condition,
+}
+
+impl Cell {
+    fn matches(
+        &self,
+        kind: Type,
+        value: Option<&Value>,
+        budget: &mut feel::Budget,
+    ) -> Result<bool, feel::Error> {
+        let whole = value.is_none_or(|v| number(v).is_some());
+        match &self.test {
+            Test::Exact => {}
+            Test::Interval(..) if !whole => {}
+            test => return Ok(test.matches(value)),
+        }
+        let mut world = BTreeMap::new();
+        if let Some(value) = value {
+            let wrong = || feel::Error {
+                reason: feel::Reason::Value,
+                value: None,
+                at: None,
+            };
+            let typed = typed(column_type(kind), value).ok_or_else(wrong)?;
+            world.insert(feel::INPUT.to_owned(), typed);
+        }
+        Ok(self.exact.answer(&world, budget)? == feel::Answer::Yes)
+    }
+}
+
+/// The values that a column of this type compares.
+fn column_type(kind: Type) -> feel::Type {
+    match kind {
+        Type::Integer | Type::Decimal => feel::Type::Number,
+        Type::Boolean => feel::Type::YesNo,
+        Type::Date => feel::Type::Date,
+        _ => feel::Type::Text,
+    }
+}
+
 #[derive(Debug, Clone)]
 enum Test {
+    /// Only FEEL reads this cell.
+    Exact,
     Any,
     Missing,
     Interval(i64, i64),
@@ -126,6 +176,7 @@ enum Test {
 impl Test {
     fn matches(&self, v: Option<&Value>) -> bool {
         match self {
+            Self::Exact => false,
             Self::Any => true,
             Self::Missing => v.is_none(),
             Self::Interval(lo, hi) => v.and_then(number).is_some_and(|x| (*lo..=*hi).contains(&x)),
@@ -148,15 +199,43 @@ fn encoded(n: i64, field: &Field) -> Value {
 }
 
 impl Decision {
-    fn matches<'a: 'b, 'b>(
-        &'a self,
-        values: &'b Index<Value>,
-    ) -> impl Iterator<Item = &'a Rule> + 'b {
-        self.rules.iter().filter(move |rule| {
-            rule.predicates
-                .iter()
-                .all(|(k, t)| t.matches(values.get(k)))
-        })
+    /// Whether a column can read a field of this type. A text column also
+    /// reads codes, and a number column whole numbers and decimals.
+    pub(crate) fn takes(&self, column: &str, source: Type) -> bool {
+        let Some(&kind) = self.inputs.get(column) else {
+            return false;
+        };
+        let text = |t| matches!(t, Type::Code | Type::String);
+        let number = |t| matches!(t, Type::Integer | Type::Decimal);
+        kind == source
+            || self.table.v2 && (text(kind) && text(source) || number(kind) && number(source))
+    }
+
+    fn matches(&self, values: &Index<Value>) -> Checked<Vec<&Rule>> {
+        // The reader has charged all cells of the table to one such budget.
+        let mut budget = feel::Budget::default();
+        let mut matching = Vec::new();
+        for rule in &self.rules {
+            let mut all = true;
+            for (name, cell) in &rule.cells {
+                all = all
+                    && cell
+                        .matches(self.inputs[name], values.get(name), &mut budget)
+                        .map_err(|_a_value_of_a_wrong_type| self.wrong_input())?;
+            }
+            if all {
+                matching.push(rule);
+            }
+        }
+        Ok(matching)
+    }
+
+    fn wrong_input(&self) -> crate::Diagnostic {
+        self.failure(
+            "decision.input",
+            "An input has no matching typed column.",
+            "Omit absent fields and preserve the declared integer encoding.",
+        )
     }
 
     fn failure(&self, code: &str, message: &str, fix: &str) -> crate::Diagnostic {
@@ -181,11 +260,8 @@ impl Decision {
 
     pub(crate) fn evaluate<'a>(&'a self, values: &'a Index<Value>) -> Checked<&'a Rule> {
         self.require_scalar()?;
-        let mut matching = self.matches(values);
-        if let Some(row) = matching.next() {
-            if matching.next().is_none() {
-                return Ok(row);
-            }
+        if let [row] = self.matches(values)?.as_slice() {
+            return Ok(*row);
         }
         Err(problem(
             "decision.invalid",
@@ -320,18 +396,18 @@ impl Decision {
     pub fn evaluate_outputs(&self, inputs: &Index<Value>) -> Checked<(Index<Value>, Vec<String>)> {
         if inputs.iter().any(|(key, v)| !match self.inputs.get(key) {
             Some(Type::Boolean) => v.is_boolean(),
-            Some(Type::Code) => v.as_str().is_some_and(local),
-            Some(Type::Integer) => number(v)
-                .is_some_and(|n| v.is_string() || integer_field(n, n).minimum_text.is_none()),
+            Some(Type::Code | Type::String) => v.is_string(),
+            // A decimal is text, and so is an integer beyond the JSON range.
+            Some(Type::Integer | Type::Decimal) => match v.as_str() {
+                Some(text) => feel::Value::number(text).is_some(),
+                None => number(v).is_some_and(|n| integer_field(n, n).minimum_text.is_none()),
+            },
+            Some(Type::Date) => typed(feel::Type::Date, v).is_some(),
             _ => false,
         }) {
-            return Err(self.failure(
-                "decision.input",
-                "An input has no matching typed column.",
-                "Omit absent fields and preserve the declared integer encoding.",
-            ));
+            return Err(self.wrong_input());
         }
-        let mut rows: Vec<_> = self.matches(inputs).collect();
+        let mut rows = self.matches(inputs)?;
         let aggregate = self.check_matches(&rows)?;
         if self.table.policy == Policy::First {
             rows.truncate(1);

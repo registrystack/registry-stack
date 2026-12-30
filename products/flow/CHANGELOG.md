@@ -15,6 +15,12 @@
   warning `flow.condition.overlap`, which `--deny-warnings` does not refuse.
 - A gateway that compares one choice with one code for each path keeps its
   meaning, its plan and its package digest.
+- A decision table of a v1alpha2 project can compare texts, decimals and dates.
+  Its cells can also list several values and use `not( ... )`. If such a value
+  can be missing and a row tests it, one row must say `null`. Existing tables
+  keep their meaning, their plan and their package digest.
+- `flow check` proves a table with more than 16,384 cells if its rows leave few
+  combinations. If a table is still too large, the finding names the columns.
 - A condition that cannot be read or compared is `flow.condition.invalid` in a
   v1alpha2 project. It was `flow.xml.unsupported`.
 - BREAKING: `flow export` refuses an office mapping that cannot report a

@@ -2,8 +2,8 @@
 //! Hostile text. The first two shapes are adapted from NanoBPM,
 //! engine-core/src/feel/bounds_tests.rs.
 use registry_flow_feel::{
-    choose, review, Budget, Condition, Domain, Finding, Kind, Reason, Value, MAX_DEPTH, MAX_STEPS,
-    MAX_TEXT_BYTES,
+    cell_classes, choose, review, Budget, Condition, Domain, Finding, Kind, Reason, Value,
+    MAX_DEPTH, MAX_STEPS, MAX_TEXT_BYTES,
 };
 use std::collections::BTreeMap;
 
@@ -126,4 +126,23 @@ fn a_check_that_would_take_too_long_names_the_values() {
     // The same numbers in one list are two classes for each value.
     let lists = ["a.x", "a.y", "a.z"].map(|name| Condition::parse(&numbers(name)).unwrap());
     review(&lists.iter().collect::<Vec<_>>(), true, domain).unwrap();
+}
+
+#[test]
+fn a_long_list_in_a_table_cell_is_one_case() {
+    let list = (0..200)
+        .map(|n| n.to_string())
+        .collect::<Vec<_>>()
+        .join(",");
+    let cells = [list.as_str(), "> 500", "null"].map(|cell| Condition::parse_cell(cell).unwrap());
+    let domain = Domain {
+        kind: Kind::decimal(2),
+        optional: true,
+    };
+    let cases = cell_classes(&cells.iter().collect::<Vec<_>>(), &domain)
+        .unwrap()
+        .unwrap();
+    // Missing, listed, above 500 and every other number.
+    assert_eq!(cases.len(), 4);
+    assert_eq!(cases.iter().filter(|case| case.is_none()).count(), 1);
 }

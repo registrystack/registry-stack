@@ -192,21 +192,7 @@ impl Condition {
             let Some(value) = values.get(name).filter(|v| !v.is_null()) else {
                 continue;
             };
-            let text = value.as_str();
-            let typed = match kind {
-                feel::Type::Text | feel::Type::Choice => text.map(feel::Value::text),
-                // Decimals and integers beyond the exact JSON range are text.
-                feel::Type::Number => match text {
-                    Some(text) => feel::Value::number(text),
-                    None => value
-                        .as_i64()
-                        .and_then(|n| feel::Value::number(&n.to_string())),
-                },
-                feel::Type::YesNo => value.as_bool().map(feel::Value::YesNo),
-                feel::Type::Date => text.and_then(feel::Value::date),
-                feel::Type::DateTime => text.and_then(feel::Value::date_time),
-            };
-            let typed = typed.ok_or_else(|| wrong(feel::Reason::Value))?;
+            let typed = typed(*kind, value).ok_or_else(|| wrong(feel::Reason::Value))?;
             world.insert(name.to_owned(), typed);
         }
         Ok(())
@@ -222,7 +208,23 @@ pub(crate) fn refused(step: &str, at: &str, error: &feel::Error) -> Diagnostic {
     )
 }
 
-fn domain(field: &Field) -> Option<feel::Domain> {
+/// A value of a run in the type that its field declares.
+pub(crate) fn typed(kind: feel::Type, value: &Value) -> Option<feel::Value> {
+    let text = value.as_str();
+    match kind {
+        feel::Type::Text | feel::Type::Choice => text.map(feel::Value::text),
+        // Decimals and integers beyond the exact JSON range are text.
+        feel::Type::Number => match text {
+            Some(text) => feel::Value::number(text),
+            None => feel::Value::number(&value.as_i64()?.to_string()),
+        },
+        feel::Type::YesNo => value.as_bool().map(feel::Value::YesNo),
+        feel::Type::Date => text.and_then(feel::Value::date),
+        feel::Type::DateTime => text.and_then(feel::Value::date_time),
+    }
+}
+
+pub(crate) fn domain(field: &Field) -> Option<feel::Domain> {
     let kind = match field.kind {
         Type::String => feel::Kind::Text {
             minimum_chars: field.minimum_chars(),
