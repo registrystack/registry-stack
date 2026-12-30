@@ -35,7 +35,11 @@
   work for up to a minute. If the engine ends an execution all the same, the
   recovery sweep starts a new one, which continues from the ledger. After
   three new executions without progress the run waits for `reconcile`. A write
-  that only a person can settle is never repeated this way.
+  that only a person can settle is never repeated this way. A run that needs
+  six new executions within an hour waits before it goes on, up to an hour. One
+  that needs six within a day gives the reason `execution-restarted-often` in
+  its status and counts in the metric `flow_often_restarted_runs`. A command
+  ends the pause.
 - A v2 run that stands still although the engine calls it running gets a new
   execution too. The metrics `flow_stalled_runs` and `flow_stalled_seconds`
   report the runs where this is not possible. `flow_sweep_age_seconds` and

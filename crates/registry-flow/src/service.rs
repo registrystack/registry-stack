@@ -2,6 +2,7 @@
 
 use crate::{
     db::{audit, intent},
+    engine::{OFTEN, RESTARTS},
     model::{digest, identity},
     *,
 };
@@ -783,6 +784,17 @@ impl Flow {
                         format!("wake:{generation}:{}", Uuid::new_v4())
                     };
                     intent(&tx, run, &part).await?;
+                    // A person does not wait for the pause of a replacement.
+                    // After a reconcile the earlier ones count no more.
+                    tx.execute(
+                        "UPDATE flow_outbox SET
+                          next_attempt_at=CASE WHEN state='pending'
+                            THEN least(next_attempt_at,clock_timestamp()) END,
+                          attempt=CASE WHEN $3 THEN 1 ELSE attempt END
+                        WHERE run_id=$1 AND intent='start:'||$2::bigint",
+                        &[&run, &generation, &(command.action == Action::Reconcile)],
+                    )
+                    .await?;
                 }
             }
             let result = status(&tx.query_one(&select, &[&run]).await?);
@@ -903,7 +915,7 @@ fn select(inspect: bool) -> String {
     r.outcome,r.last_step,r.admitted_at,
     r.checked_at,r.check_expected_at,r.due_at,r.terminal_receipt,r.source_key,r.generation,r.interrupted,
     r.stopping,p.version,p.closed,r.output,r.interpreter_version,
-    ({}) AS upgrade_hold,
+    ({}) AS upgrade_hold,{RESTARTS} AS restarts,
     (SELECT max(confirmed_at) FROM flow_effects e WHERE e.run_id=r.run_id) AS last_confirmed_at,
     (SELECT CASE WHEN r.interpreter_version='{INTERPRETER_VERSION_V2}'
             THEN CASE WHEN bool_and(kind IN ('review','answer')) THEN 'review'
@@ -948,6 +960,11 @@ fn status(row: &Row) -> Status {
     let timer = row.get::<_, &str>("interpreter_version") == INTERPRETER_VERSION_V2
         && row.get::<_, Option<&str>>("pending").is_none()
         && row.get::<_, Option<&str>>("stopping").is_none();
+    // A blocked run names its own reason.
+    let often = state != "blocked"
+        && row
+            .get::<_, Option<i32>>("restarts")
+            .is_some_and(|n| i64::from(n) >= OFTEN);
     let next_action = match state.as_str() {
         "blocked" if row.get::<_, bool>("upgrade_hold") => Some("operator-restore".to_owned()),
         "blocked" if row.get::<_, Option<&str>>("reason") == Some("return-proof-unavailable") => {
@@ -979,7 +996,11 @@ fn status(row: &Row) -> Status {
         revision: row.get("revision"),
         version: row.get("version"),
         state,
-        reason: row.get("reason"),
+        reason: if often {
+            Some("execution-restarted-often".into())
+        } else {
+            row.get("reason")
+        },
         outcome: row.get("outcome"),
         last_confirmed_step: if row.get::<_, &str>("interpreter_version") == INTERPRETER_VERSION {
             row.get("last_step")

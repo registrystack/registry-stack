@@ -42,6 +42,21 @@ const PROGRESS_TURNS: i64 = 8;
 /// The delay of each replacement without progress in between. After the last
 /// one the run waits for an operator.
 const REPLACEMENT_DELAY_SECONDS: [i64; 3] = [0, 60, 300];
+/// This many replacements within an hour make the next ones wait, however
+/// much each execution did. Within a day they make the run call for a person.
+/// Neither blocks it, because a database that is away often looks the same.
+pub(crate) const OFTEN: i64 = 6;
+/// The first pause of a run that is replaced often. Each further one is twice
+/// as long up to an hour, until an execution has lived for an hour.
+const PAUSE_SECONDS: i64 = 300;
+const HOUR_SECONDS: i64 = 3600;
+/// The replacements of run `r` within a day, counted with its last start.
+/// Nothing once a step was confirmed or a day has passed since then.
+pub(crate) const RESTARTS: &str = "(SELECT o.attempt-1 FROM flow_outbox o
+    WHERE o.run_id=r.run_id AND o.intent='start:'||r.generation AND r.ended_at IS NULL
+      AND (o.state='pending' OR o.delivered_at>clock_timestamp()-interval '1 day'
+        AND NOT EXISTS (SELECT 1 FROM flow_effects e
+          WHERE e.run_id=r.run_id AND e.confirmed_at>o.delivered_at)))";
 
 /// A run that has done nothing for this long beyond the permitted delay, and
 /// that this process has seen unchanged for this long, is stalled. A call of
@@ -52,6 +67,9 @@ pub(crate) const STALLED: Duration = Duration::from_secs(600);
 const STEP: Duration = Duration::from_secs(60);
 /// Steps in a row without a database connection that end a sweep early.
 const LOST_STEPS: u8 = 3;
+/// A step that fails only after this long has met a time limit. As many of
+/// them in a row leave the rest of the runs to the next sweep.
+const SLOW: Duration = Duration::from_secs(10);
 
 // $1 is the permitted delay in milliseconds.
 const LATE: &str = "COALESCE(wait_revision=revision
@@ -180,6 +198,9 @@ pub struct Engine {
     pub(crate) overdue: Mutex<HashMap<Uuid, (i64, Instant)>>,
     /// Writes without an answer that this process has already reported.
     unsettled: Mutex<HashSet<String>>,
+    /// Where the next sweep takes up the outbox and the runs, after one that
+    /// met too many time limits.
+    turn: Mutex<[Uuid; 2]>,
 }
 
 #[derive(Clone, Copy, Default, Debug, Serialize)]
@@ -196,8 +217,12 @@ pub struct Sweep {
     pub stalled_seconds: i64,
     /// Writes that may have arrived, where only a person can find out.
     pub unsettled: usize,
+    /// Runs that were restarted often within a day.
+    pub restarted: usize,
     #[serde(skip)]
     lost: u8,
+    #[serde(skip)]
+    slow: u8,
 }
 
 impl Sweep {
@@ -210,7 +235,13 @@ impl Sweep {
                 .await
                 .unwrap_or(Err(Error::Unavailable))
         };
+        let began = Instant::now();
         let (result, lost) = watch_disconnect(limited).await;
+        self.slow = if result.is_err() && began.elapsed() >= SLOW {
+            self.slow + 1
+        } else {
+            0
+        };
         self.lost = if lost && result.is_err() {
             self.lost + 1
         } else {
@@ -227,9 +258,17 @@ impl Sweep {
     }
 }
 
+/// The rows after the one where an earlier sweep stopped come first.
+fn take_up(rows: &mut [tokio_postgres::Row], after: Uuid) {
+    rows.sort_by_key(|row| row.get::<_, Uuid>(0));
+    let first = rows.partition_point(|row| row.get::<_, Uuid>(0) <= after);
+    rows.rotate_left(first);
+}
+
 enum Repair {
     None,
-    Replaced,
+    /// With the number of restarts if the run calls for a person from now on.
+    Replaced(Option<i64>),
     Interrupted,
 }
 
@@ -275,10 +314,13 @@ async fn replace(
 ) -> Result<Option<Repair>> {
     let Some(run) = tx
         .query_opt(
-            "SELECT activation_id,(SELECT count(*) FROM flow_activity_receipts a
-               WHERE a.run_id=r.run_id AND a.generation=r.generation) AS turns
-            FROM flow_runs r WHERE run_id=$1 AND generation=$2 AND revision=$3
-              AND ended_at IS NULL AND NOT interrupted FOR UPDATE",
+            &format!(
+                "SELECT activation_id,(SELECT count(*) FROM flow_activity_receipts a
+                   WHERE a.run_id=r.run_id AND a.generation=r.generation) AS turns,
+                   {RESTARTS} AS restarts
+                FROM flow_runs r WHERE run_id=$1 AND generation=$2 AND revision=$3
+                  AND ended_at IS NULL AND NOT interrupted FOR UPDATE"
+            ),
             &[&ticket.run, &ticket.generation, &revision],
         )
         .await?
@@ -305,17 +347,26 @@ async fn replace(
             return Ok(None);
         }
     }
-    let repeats = if run.get::<_, i64>("turns") >= PROGRESS_TURNS {
-        0
-    } else {
-        tx.query_opt(
-            "SELECT (detail->>'repeats')::bigint FROM flow_audit_intents
-             WHERE run_id=$1 AND action='execution-replaced'
-               AND (detail->>'generation')::bigint=$2",
-            &[&ticket.run, &ticket.generation],
+    // A pause counts as long as the execution after it lived less than an hour.
+    // An operator who reconciles the run starts the count again.
+    let past = tx
+        .query_one(
+            "SELECT count(*) FILTER (WHERE recorded_at>clock_timestamp()-interval '1 hour') AS hour,
+               count(*) FILTER (WHERE recorded_at>clock_timestamp()-interval '1 day') AS day,
+               max((detail->>'repeats')::bigint) FILTER (WHERE last) AS repeats,
+               COALESCE(max(pause) FILTER (WHERE last AND recorded_at
+                 +(pause+$3)*interval '1 second'>clock_timestamp()),0) AS pause
+             FROM (SELECT *,(detail->>'generation')::bigint=$2 AS last,
+                 COALESCE((detail->>'pauseSeconds')::bigint,0) AS pause
+               FROM flow_audit_intents WHERE run_id=$1 AND action='execution-replaced'
+                 AND recorded_at>COALESCE((SELECT max(recorded_at) FROM flow_audit_intents
+                   WHERE run_id=$1 AND action='reconcile'),'-infinity')) a",
+            &[&ticket.run, &ticket.generation, &HOUR_SECONDS],
         )
-        .await?
-        .map_or(0, |row| row.get::<_, i64>(0) + 1)
+        .await?;
+    let repeats = match past.get::<_, Option<i64>>("repeats") {
+        Some(repeats) if run.get::<_, i64>("turns") < PROGRESS_TURNS => repeats + 1,
+        _ => 0,
     };
     let Some(delay) = usize::try_from(repeats)
         .ok()
@@ -323,6 +374,13 @@ async fn replace(
     else {
         return Ok(None);
     };
+    let pause = match past.get::<_, i64>("pause") {
+        0 if past.get::<_, i64>("hour") + 1 < OFTEN => 0,
+        0 => PAUSE_SECONDS,
+        pause => (pause * 2).min(HOUR_SECONDS),
+    };
+    let restarts = past.get::<_, i64>("day") + 1;
+    let known = run.get::<_, Option<i32>>("restarts").unwrap_or(0);
     let generation = ticket.generation + 1;
     tx.execute(
         "UPDATE flow_runs SET generation=$2,started_at=NULL,revision=revision+1,
@@ -335,9 +393,9 @@ async fn replace(
     let start = format!("start:{generation}");
     intent(tx, ticket.run, &start).await?;
     tx.execute(
-        "UPDATE flow_outbox SET next_attempt_at=clock_timestamp()+$3::bigint*interval '1 second'
-        WHERE run_id=$1 AND intent=$2",
-        &[&ticket.run, &start, delay],
+        "UPDATE flow_outbox SET next_attempt_at=clock_timestamp()+$3::bigint*interval '1 second',
+           attempt=least($4::bigint+1,1000) WHERE run_id=$1 AND intent=$2",
+        &[&ticket.run, &start, delay.max(&pause), &restarts],
     )
     .await?;
     audit(
@@ -345,10 +403,11 @@ async fn replace(
         ticket.run,
         "execution-replaced",
         "worker",
-        json!({"generation":generation,"repeats":repeats}),
+        json!({"generation":generation,"repeats":repeats,"pauseSeconds":pause}),
     )
     .await?;
-    Ok(Some(Repair::Replaced))
+    let often = restarts >= OFTEN && i64::from(known) < OFTEN;
+    Ok(Some(Repair::Replaced(often.then_some(restarts))))
 }
 
 /// A stop longer than the permitted delay leaves appointments behind. Their
@@ -489,6 +548,7 @@ impl Engine {
             margin_ms,
             overdue: Mutex::default(),
             unsettled: Mutex::default(),
+            turn: Mutex::default(),
         })
     }
 
@@ -531,6 +591,9 @@ impl Engine {
     ) -> Result<bool> {
         let instance = ticket.instance();
         if obsolete && part.starts_with("retire:") {
+            if version == Some(INTERPRETER_VERSION_V2) {
+                self.flow.db.erase_replaced(&self.client, ticket).await?;
+            }
             if self.running(&instance).await? {
                 self.client
                     .enqueue_event(&instance, WAKE, "")
@@ -578,8 +641,8 @@ impl Engine {
         }
         let changed = tx
             .execute(
-                "UPDATE flow_outbox SET state='delivered',attempt=1,delivered_at=clock_timestamp(),
-            next_attempt_at=NULL WHERE run_id=$1 AND intent=$2 AND state='pending'",
+                "UPDATE flow_outbox SET state='delivered',attempt=greatest(attempt,1),
+            delivered_at=clock_timestamp(),next_attempt_at=NULL WHERE run_id=$1 AND intent=$2 AND state='pending'",
                 &[&ticket.run, &part],
             )
             .await?;
@@ -594,7 +657,7 @@ impl Engine {
     pub async fn sweep(&self) -> Result<Sweep> {
         let mut report = Sweep::default();
         report.step(crate::schedule::sweep(&self.flow)).await?;
-        let pending = self
+        let mut pending = self
             .flow
             .db
             .client()
@@ -608,6 +671,8 @@ impl Engine {
                 &[],
             )
             .await?;
+        let [outbox, turn] = *self.turn.lock().unwrap_or_else(PoisonError::into_inner);
+        take_up(&mut pending, outbox);
         for row in pending {
             let part: String = row.get(1);
             let generation = part
@@ -629,9 +694,15 @@ impl Engine {
                 ))
                 .await?;
             report.delivered += usize::from(relayed == Some(true));
+            if report.slow >= LOST_STEPS {
+                self.turn.lock().unwrap_or_else(PoisonError::into_inner)[0] = ticket.run;
+                break;
+            }
         }
-        // An activity in progress has no appointment, only its start.
-        let runs = self
+        report.slow = 0;
+        // An activity in progress has no appointment, only its start. The
+        // same is left when the engine loses the nudge after a command.
+        let mut runs = self
             .flow
             .db
             .client()
@@ -640,13 +711,14 @@ impl Engine {
                 &format!(
                     "SELECT run_id,generation,revision,interpreter_version,{LATE},
                     extract(epoch FROM clock_timestamp()-COALESCE(check_expected_at,
-                      CASE WHEN state='running' THEN COALESCE(checked_at,started_at) END))::bigint
+                      CASE WHEN state<>'blocked' THEN COALESCE(checked_at,started_at) END))::bigint
                     FROM flow_runs WHERE ended_at IS NULL AND NOT interrupted
                       AND started_at IS NOT NULL"
                 ),
                 &[&self.margin_ms],
             )
             .await?;
+        take_up(&mut runs, turn);
         let stalled = self.stalled(&runs);
         for row in runs {
             let ticket = Ticket {
@@ -664,7 +736,7 @@ impl Engine {
                 .step(self.repair(ticket, row.get(2), second, overdue))
                 .await?;
             match repair {
-                Some(Repair::Replaced) => report.replaced += 1,
+                Some(Repair::Replaced(_)) => report.replaced += 1,
                 Some(Repair::Interrupted) => report.interrupted += 1,
                 Some(Repair::None) | None if second && overdue => {
                     report.stalled += 1;
@@ -672,6 +744,13 @@ impl Engine {
                 }
                 Some(Repair::None) | None => {}
             }
+            if report.slow >= LOST_STEPS {
+                self.turn.lock().unwrap_or_else(PoisonError::into_inner)[1] = ticket.run;
+                break;
+            }
+        }
+        if let Some(n) = report.step(self.restarted()).await? {
+            report.restarted = n;
         }
         if let Some(n) = report.step(self.unsettled()).await? {
             report.unsettled = n;
@@ -686,6 +765,24 @@ impl Engine {
             .lock()
             .unwrap_or_else(PoisonError::into_inner) = (Instant::now(), report);
         Ok(report)
+    }
+
+    async fn restarted(&self) -> Result<usize> {
+        let runs: i64 = self
+            .flow
+            .db
+            .client()
+            .await?
+            .query_one(
+                &format!(
+                    "SELECT count(*) FROM flow_runs r
+                    WHERE ended_at IS NULL AND NOT interrupted AND {RESTARTS}>=$1::bigint"
+                ),
+                &[&OFTEN],
+            )
+            .await?
+            .get(0);
+        usize::try_from(runs).map_err(|_| Error::Invalid)
     }
 
     /// A write with manual settlement whose reply was lost waits for a person.
@@ -808,11 +905,23 @@ impl Engine {
         tx.commit().await?;
         match repair {
             Repair::None => {}
-            Repair::Replaced => tracing::warn!(
-                run = %ticket.run,
-                stalled = running,
-                "The execution of a run ended or stalled. A new one continues the run."
-            ),
+            Repair::Replaced(often) => {
+                let generation = ticket.generation + 1;
+                tracing::warn!(
+                    run = %ticket.run,
+                    generation,
+                    stalled = running,
+                    "The execution of a run ended or stalled. A new one continues the run."
+                );
+                if let Some(restarts) = often {
+                    tracing::warn!(
+                        run = %ticket.run,
+                        generation,
+                        restarts,
+                        "A run was restarted often within a day. It goes on, but a person should look at it."
+                    );
+                }
+            }
             Repair::Interrupted => tracing::warn!(
                 run = %ticket.run,
                 "The execution of a run ended. An operator must reconcile the run."

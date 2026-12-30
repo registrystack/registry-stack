@@ -7,6 +7,22 @@ use duroxide::{Client, ClientError};
 use serde_json::{json, Value};
 use uuid::Uuid;
 
+/// Return whether the engine holds nothing of this execution any more. A
+/// running one stays.
+async fn erase_instance(engine: &Client, run: Uuid, generation: i64) -> Result<bool> {
+    let instance = Ticket {
+        run,
+        generation,
+        invocation: 1,
+    }
+    .instance();
+    match engine.delete_instance(&instance, false).await {
+        Ok(_) | Err(ClientError::InstanceNotFound { .. }) => Ok(true),
+        Err(ClientError::InstanceStillRunning { .. }) => Ok(false),
+        Err(error) => Err(crate::engine::provider_unavailable(error)),
+    }
+}
+
 impl Database {
     pub(crate) async fn expire(&self, engine: &Client) -> Result<()> {
         self.expire_payloads().await?;
@@ -104,6 +120,35 @@ impl Database {
         Ok(())
     }
 
+    /// Remove what the executions before this one left behind. The last ended
+    /// one stays as a trace. A delivered intent tells which still exist.
+    pub(crate) async fn erase_replaced(&self, engine: &Client, ticket: Ticket) -> Result<()> {
+        let mut conn = self.client().await?;
+        let left = conn
+            .query(
+                "SELECT DISTINCT split_part(intent,':',2)::bigint FROM flow_outbox
+                WHERE run_id=$1 AND state='delivered' AND split_part(intent,':',2)::bigint<$2",
+                &[&ticket.run, &ticket.generation],
+            )
+            .await?;
+        for row in left {
+            let generation: i64 = row.get(0);
+            if !erase_instance(engine, ticket.run, generation).await? {
+                continue;
+            }
+            let tx = conn.transaction().await?;
+            for table in [
+                "DELETE FROM flow_activity_receipts WHERE run_id=$1 AND generation=$2",
+                "DELETE FROM flow_outbox WHERE run_id=$1 AND state='delivered'
+                   AND split_part(intent,':',2)::bigint=$2",
+            ] {
+                tx.execute(table, &[&ticket.run, &generation]).await?;
+            }
+            tx.commit().await?;
+        }
+        Ok(())
+    }
+
     async fn expire_history(&self, engine: &Client) -> Result<()> {
         let due=self.client().await?.query(
             "SELECT r.run_id,r.generation FROM flow_runs r JOIN flow_retention p USING(activation_id)
@@ -118,16 +163,8 @@ impl Database {
             // transaction spans a provider call. Retrying a partial purge
             // treats a previously erased generation as already accounted for.
             for generation in 1..=row.get::<_, i64>(1) {
-                let instance = Ticket {
-                    run,
-                    generation,
-                    invocation: 1,
-                }
-                .instance();
-                match engine.delete_instance(&instance, false).await {
-                    Ok(_) | Err(ClientError::InstanceNotFound { .. }) => {}
-                    Err(ClientError::InstanceStillRunning { .. }) => continue 'runs,
-                    Err(error) => return Err(crate::engine::provider_unavailable(error)),
+                if !erase_instance(engine, run, generation).await? {
+                    continue 'runs;
                 }
             }
             let mut conn = self.client().await?;

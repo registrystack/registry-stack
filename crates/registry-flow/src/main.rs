@@ -55,7 +55,11 @@ async fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         Err(e) => {
-            eprintln!("{}", json!({"code":e.to_string()}));
+            let mut problem = json!({"code":e.to_string()});
+            if let Some(remedy) = e.remedy() {
+                problem["remedy"] = json!(remedy);
+            }
+            eprintln!("{problem}");
             ExitCode::FAILURE
         }
     }

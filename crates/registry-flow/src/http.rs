@@ -767,6 +767,12 @@ async fn metrics(State(api): State<Arc<Api>>, headers: HeaderMap) -> Result<impl
             Ok(sweep.stalled_seconds),
         ),
         (
+            "flow_often_restarted_runs",
+            "Runs that were restarted six times or more within a day",
+            MetricKind::Gauge,
+            i64::try_from(sweep.restarted),
+        ),
+        (
             "flow_unsettled_writes",
             "Writes with a lost reply that a person must check at the destination",
             MetricKind::Gauge,
