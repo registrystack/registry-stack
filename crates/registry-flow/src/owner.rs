@@ -161,6 +161,12 @@ pub trait Owner: Send + Sync {
         Ok(())
     }
 
+    /// What the operator can change after `preflight` refused, without the
+    /// file. None when the owner has nothing more to say than the error.
+    async fn preflight_finding(&self) -> Option<registry_platform_yaml::Diagnostic> {
+        None
+    }
+
     /// Keep a temporary outage distinct from a revoked service grant.
     async fn access(&self, request: &Invocation) -> crate::Result<()> {
         if self.permits(request).await {

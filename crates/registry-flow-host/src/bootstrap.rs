@@ -623,16 +623,17 @@ struct BoundOwner {
 }
 
 impl BoundOwner {
-    fn preflight_problem(&self, site: &Site, process: &str, step: &str) -> Option<Diagnostic> {
+    async fn preflight_problem(
+        &self,
+        site: &Site,
+        process: &str,
+        step: &str,
+    ) -> Option<Diagnostic> {
         let site = self.prior.as_deref().unwrap_or(site);
-        let plan = self.plan.checked();
-        let step = plan.processes.get(process)?.steps.get(step)?;
-        let variant = site
-            .grant(&step.reference)
-            .ok()?
-            .selection(plan.operation(step)?)
-            .ok()?;
-        let mut problem = variant.human.as_ref()?.preflight_problem(&step.reference)?;
+        let mut problem = match self.owner.component_finding(process, step).await {
+            Some(finding) => finding,
+            None => self.return_problem(site, process, step)?,
+        };
         problem.artifact = Some(site.envelope.kind.to_owned());
         problem.source = Some(registry_platform_yaml::Source {
             file: site.path.display().to_string(),
@@ -640,6 +641,17 @@ impl BoundOwner {
             column: None,
         });
         Some(problem)
+    }
+
+    fn return_problem(&self, site: &Site, process: &str, step: &str) -> Option<Diagnostic> {
+        let plan = self.plan.checked();
+        let step = plan.processes.get(process)?.steps.get(step)?;
+        let variant = site
+            .grant(&step.reference)
+            .ok()?
+            .selection(plan.operation(step)?)
+            .ok()?;
+        variant.human.as_ref()?.preflight_problem(&step.reference)
     }
 }
 
@@ -956,7 +968,7 @@ pub async fn run_with_prior_diagnostic(
     if proposed || matches!(cli.command, Operation::Serve { .. }) {
         for bound in owners.values() {
             if let Err((process, step, error)) = bound.owner.preflight_components().await {
-                *diagnostic = bound.preflight_problem(&dispatch.site, process, step);
+                *diagnostic = bound.preflight_problem(&dispatch.site, process, step).await;
                 return Err(error);
             }
         }
