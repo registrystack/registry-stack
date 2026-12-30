@@ -296,7 +296,7 @@ and map `document` and `version` from the step that stored the document.
 In this format Flow always sends the issuer with the subject and compares both with
 the answer. The same `subject` at another issuer is another person. If the
 Document Store accepts no sign-in from that issuer, the step stops with
-`not-sent` and nobody gets access.
+`recipient-issuer-unknown` and nobody gets access. The document is stored by then.
 A cancel, or the end of the run, does not take back an access that was already
 given. An access still on its way at that moment never comes into force.
 

@@ -417,6 +417,10 @@ pub struct OccurrenceStatus {
     pub disposition: Option<OccurrenceDisposition>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub next_action: Option<OccurrenceAction>,
+    /// The document that this step stored. A cancel or the end of the run does
+    /// not remove it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub document: Option<String>,
     /// The access to a document that this step gave. A cancel or the end of
     /// the run does not take it back.
     #[serde(default, skip_serializing_if = "Option::is_none")]

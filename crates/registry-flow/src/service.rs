@@ -429,9 +429,11 @@ impl Flow {
                 let step = process.steps.get(effect.local.as_ref()?)?;
                 (effect.operation.as_ref()? == &step.reference).then_some((p, step))
             });
-            let gives_access = step
+            let activity = step
                 .and_then(|(plan, step)| plan.operation(step))
-                .is_some_and(|op| op.activity == registry_flow_core::Activity::GrantDocumentAccess);
+                .map(|op| op.activity);
+            let stores = activity == Some(registry_flow_core::Activity::StoreDocument);
+            let gives_access = activity == Some(registry_flow_core::Activity::GrantDocumentAccess);
             let step = step.map(|(_, step)| step.id.clone());
             let correlation =
                 self.pseudonym("occurrence-status-v1", &format!("{run}/{}", effect.key))?;
@@ -450,6 +452,7 @@ impl Flow {
                 state: effect.state,
                 disposition: effect.disposition,
                 next_action,
+                document: effect.document.filter(|_| stores),
                 access: effect.access.filter(|_| gives_access),
                 cutoff: effect.disposition.is_none().then_some(effect.cutoff),
             };
@@ -885,6 +888,7 @@ struct EffectView {
     rechecking: bool,
     handed: bool,
     unanswered: Option<i64>,
+    document: Option<String>,
     access: Option<GivenAccess>,
     cutoff: chrono::DateTime<chrono::Utc>,
 }
@@ -930,7 +934,8 @@ fn select(inspect: bool) -> String {
     // A single statement reads the run and its effects at one revision. Keep
     // lists, command receipts and ordinary caller responses compact. Never
     // project input, item path, evidence, operation key or owner acceptance.
-    // The ids of a given access are shown, because it outlives the run.
+    // The ids of a stored document and of a given access are shown, because
+    // both outlive the run.
     let effects = if inspect {
         ",(SELECT coalesce(jsonb_agg(jsonb_build_object(
             'key',e.step,'state',e.phase,'disposition',e.disposition,
@@ -943,6 +948,8 @@ fn select(inspect: bool) -> String {
             'rechecking',coalesce(e.reason='recheck' OR e.reason LIKE 'recheck:%',false),
             'unanswered',CASE WHEN e.reason LIKE 'repeating:owner-unavailable:%'
                 THEN split_part(e.reason,':',3)::bigint END,
+            'document',CASE WHEN e.disposition='committed' AND e.output ->> 'status'='ready'
+                THEN e.output ->> 'document' END,
             'access',CASE WHEN e.disposition='committed' AND e.output ->> 'status'='active'
                 AND e.output ? 'grant' AND e.output ? 'expiry'
                 AND e.request #>> '{call,values,document}' IS NOT NULL THEN jsonb_build_object(

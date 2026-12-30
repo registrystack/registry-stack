@@ -908,6 +908,7 @@ impl Flow {
             Observation::Unknown
             | Observation::NoReceipt
             | Observation::Refused
+            | Observation::RecipientIssuerUnknown
             | Observation::Busy { .. } => {
                 let absent = matches!(observation, Observation::NoReceipt);
                 if absent && (a.mode != Mode::Lookup || a.acceptance.is_some()) {

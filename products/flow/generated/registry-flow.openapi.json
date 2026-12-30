@@ -618,6 +618,13 @@
               }
             ]
           },
+          "document": {
+            "description": "The document that this step stored. A cancel or the end of the run does\nnot remove it.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "nextAction": {
             "anyOf": [
               {

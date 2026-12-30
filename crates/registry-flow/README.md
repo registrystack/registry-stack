@@ -157,7 +157,7 @@ disappear. If visibility changes, start again with an empty page object.
 
 ### Delivery after document access ended
 
-A verified delivery can arrive after the document grant has expired or been revoked. With `read-all`, the CLI and HTTP status show `delivered-access-inactive` and `operator-review-access`. The message reached its destination. The receipt gives no evidence that anyone opened the document. The run stays blocked. Check the original grant with the document owner and arrange any remedy through a separate authorised decision. Reconciliation cannot restore access or resend the notice. An authorised cancellation preserves the delivery fact. A receipt found after cancellation leaves the cancellation in place.
+A verified delivery can arrive after the document grant has expired or been revoked. With `read-all`, the CLI and HTTP status show `delivered-access-inactive` and `operator-review-access`. The message reached its destination. The receipt gives no evidence that anyone opened the document. The run stays blocked until it is cancelled or, in format v1alpha2, its deadline ends it. Check the original grant with the document owner and arrange any remedy through a separate authorised decision. Reconciliation cannot restore access or resend the notice. An authorised cancellation preserves the delivery fact. A receipt found after cancellation leaves the cancellation in place.
 
 The adapter returns `Observation::DeliveredAccessInactive` only after checking terminal delivery for the original notification and inactive access for its exact grant. Keep the non-empty receipt in protected evidence. A failed access check alone still reports a denial.
 
@@ -280,6 +280,8 @@ somebody may be waiting for it, so decide soon.
 | Reason | What happened | What to do |
 |---|---|---|
 | `not-sent` | The owner refused the first request. Nothing was sent. | Correct the cause, for example a withdrawn template, and reconcile. Or cancel, which asks nobody. |
+| `recipient-issuer-unknown` | Document Store accepts no sign-in from the issuer of this person. Nobody got the access. The document is already stored. | Add the issuer to the runtime configuration of Document Store, and reconcile. Or cancel, and remove the document there. |
+| `delivered-access-inactive` | The notice arrived after the access had ended. | [Check the grant](#delivery-after-document-access-ended), then cancel. |
 | `unknown`, `recovery-expired`, `attempt-budget` | It is not known whether the message left. | Reconcile. Flow asks the owner with the first key. To give the message up, cancel and reconcile: Flow closes the key, or learns that the message was taken. |
 
 Only exported audit intents are eligible for expiry. Configure the audit destination and backup system to retain their files for the approved periods. They are outside the database sweep.

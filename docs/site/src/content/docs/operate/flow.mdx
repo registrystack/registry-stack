@@ -210,7 +210,10 @@ Do this if a flow gives something to the person who applied, such as access to a
        mayNamePerson: true
    ```
 
-3. Run the offline check, then plan and apply. The keys are part of the approved bindings.
+3. If the flow gives the person access to a document, add the issuer they sign in at to `authentication.oidc.issuers` of [Registry Documents](../documents/#access-tokens).
+   Flow cannot see that list, so `plan` does not check it.
+   Without the entry each case stops after its document is stored, with the reason `recipient-issuer-unknown`.
+4. Run the offline check, then plan and apply. The keys are part of the approved bindings.
    To rotate them, export a set with the current and the next key, and approve a plan with it before Session signs with the next key.
 
 | Answer to a start | What to do |
@@ -279,17 +282,18 @@ If you lost the command reply, repeat the original command with the same ID and 
 After the recovery window closes, Flow can still accept a verified result for the original request.
 Do not submit a second renewal.
 
-A run that stops with `not-sent` made no document and sent no message, because the owner refused the first request.
-Correct the cause, for example a withdrawn template, and reconcile, or cancel the run.
-At a step that gives access to a document, `not-sent` means that nobody got the access.
-The usual cause is a recipient whose sign-in service Registry Documents does not accept.
-Add that issuer to the Registry Documents runtime configuration and reconcile.
-With `unknown`, nobody knows yet whether the message left. Reconcile first.
-To give the message up, cancel the run and reconcile again.
-Flow then asks the owner to close the key of the message, so a late request can no longer arrive.
-Decide soon in both cases, because a person may be waiting.
+If a run is `blocked`, its `reason` says why. A person may be waiting, so decide soon.
 
-{/* Evidence: crates/registry-flow/src/service.rs mark_rechecks, crates/registry-flow/src/worker/execution.rs mark_rechecks, crates/registry-flow/src/occurrence_tests/fair_lookup.rs reconcile_checks_every_held_question_once_then_waits_for_the_last_answer, crates/registry-flow/src/occurrence_tests/external.rs late_booking_proof_clears_only_the_matching_expiry_and_never_resends, crates/registry-flow/src/occurrence_tests/delivery.rs a_refused_first_try_can_be_sent_after_its_cause_was_corrected a_later_refusal_leaves_the_first_try_open_and_cancelling_closes_the_key */}
+| Reason | What happened | What to do |
+| --- | --- | --- |
+| `not-sent` | The owner refused the first request of this step. The step made and sent nothing. Earlier steps stay done. | Correct the cause, for example a withdrawn template, and reconcile. Or cancel the run. |
+| `recipient-issuer-unknown` | Registry Documents accepts no sign-in from the issuer of this person. Nobody got the access. The document is already stored. | Add the issuer to the Registry Documents runtime configuration and reconcile. Or cancel the run and [remove the document](#find-a-document-that-nobody-can-open). |
+| `unknown` | Nobody knows yet whether the request arrived. | Reconcile. To give the request up, cancel the run and reconcile again. Flow then asks the owner to close its key, so a late request can no longer arrive. |
+| `recovery-expired` | The time for this step ended without a certain answer. | The same as for `unknown`. |
+| `authority-denied` | The owner refused the credential or the permission of this connection. | Restore the permission at the owner and reconcile. |
+| `invalid-evidence` | The answer does not fit the request. Flow does not act on it and does not ask again, also not after a reconcile or a cancel. | Look up the original request at the owner. Check that both sides run the approved versions. Then [report the problem](https://github.com/registrystack/registry-stack/issues) without personal data. |
+
+{/* Evidence: crates/registry-flow/src/service.rs mark_rechecks, crates/registry-flow/src/worker/execution.rs mark_rechecks, crates/registry-flow/src/occurrence_tests/fair_lookup.rs reconcile_checks_every_held_question_once_then_waits_for_the_last_answer, crates/registry-flow/src/occurrence_tests/external.rs late_booking_proof_clears_only_the_matching_expiry_and_never_resends, crates/registry-flow/src/occurrence_tests/delivery.rs a_refused_first_try_can_be_sent_after_its_cause_was_corrected a_later_refusal_leaves_the_first_try_open_and_cancelling_closes_the_key, crates/registry-flow/src/occurrence_tests/storing.rs an_unknown_sign_in_issuer_is_named_and_can_be_corrected */}
 
 If you have only the filing reference, [list the matching runs](https://github.com/registrystack/registry-stack/blob/main/crates/registry-flow/README.md#list-runs-for-a-reference).
 If Flow reports `flow.lookup.page-required`, add `"page": {}` to the lookup request.
@@ -324,14 +328,34 @@ A flow that sets no `label` on its document leaves only the date and the policy 
 
 {/* Evidence: crates/registry-flow/src/occurrence_tests/storing.rs after_a_cancel_the_operator_sees_the_access_that_stands, crates/registry-documents-core/src/access.rs standing, crates/registry-documents/src/service/grants.rs revoke_inner document_grants, crates/registry-flow/src/retention.rs, products/flow/integration/stored_access_runs.py take_back */}
 
+### Find a document that nobody can open
+
+A run can end after it stored a document and before it gave anybody access, for example after a cancel.
+The document stays, and it has no end date.
+The run status names it for a caller with `read-all`: look for `document` under `occurrences.details`.
+If no entry has an `access` for that document, this run gave none.
+After the content of the run is erased, find the document in `GET /v1/documents` and check `GET /v1/documents/{documentId}/grants`.
+
+To remove it, use the same credential:
+
+```sh
+curl --fail --request POST --header @"$DOCUMENTS_HEADERS" "$DOCUMENTS_URL/v1/documents/$DOCUMENT/erasure"
+```
+
+This also ends every access to the document. [Registry Documents erases the content](../documents/#removal-and-erasure) after its waiting time.
+
+{/* Evidence: crates/registry-flow/src/occurrence_tests/storing.rs after_a_cancel_the_operator_sees_the_document_that_nobody_can_open, crates/registry-documents/src/http.rs request_erasure */}
+
+### Check a document notice
+
 For a procedure that also sends a document notice, check the reason on the run.
 The deadline for sending a message can pass before the delivery report arrives.
 Keep checking the original message with Notifications.
 
 - `delivery-unknown` means the delivery still needs confirmation. Keep the original connection available for a late receipt, even after cancellation.
-- `delivered-access-inactive` means the notice arrived but access ended. Ask the document owner to check the original grant. The receipt cannot show whether the recipient opened the document.
+- `delivered-access-inactive` means the notice arrived but access ended. This also happens if you take an access back before the delivery report arrives. Ask the document owner to check the original grant. The receipt cannot show whether the recipient opened the document. A reconcile is refused, because there is nothing left to ask. Cancel the run when the matter is settled. The cancelled run keeps the delivery and this reason.
 
 Before replacing an installation, [check the plan for open runs](https://github.com/registrystack/registry-stack/blob/main/crates/registry-flow/README.md#upgrading-an-installation).
 If the new host cannot use the original permissions and connections, pause new submissions and finish that work on the running version.
 
-{/* Evidence: products/flow/README.md Operate a development host and crates/registry-flow/README.md Call the service and Delivery after document access ended */}
+{/* Evidence: products/flow/README.md Operate a development host and crates/registry-flow/README.md Call the service and Delivery after document access ended; crates/registry-flow/src/occurrence_tests/delivery.rs a_message_that_arrived_after_its_access_ended_waits_for_a_cancel */}
