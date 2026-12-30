@@ -267,10 +267,15 @@ impl SwapHandoff<'_> {
 ///
 /// Decided once from the pass holder's admission snapshot, whether the swap
 /// acts under `asService`, and the destination module's declared product.
+/// Flow learns the person from the signed context of a service swap alone, so
+/// that context names the party beside the person.
 #[derive(Clone, Copy)]
 enum SwapParty<'a> {
     /// No party in `tctx.actingFor`, headers, or swap journal.
     None,
+    /// Sign `tctx.actingFor` and record in swap journal like
+    /// [`Self::SignedWithHeader`], without a header (`asService` to `flow`).
+    Signed(&'a ActingForContext),
     /// Sign `tctx.actingFor`, record in swap journal (`ok` and linked
     /// `credentialWithheldFor`), and attach `Registry-Acting-For` (`asCaller`
     /// to `breg` or `documents`).
@@ -291,7 +296,10 @@ impl<'a> SwapParty<'a> {
             return Ok(Self::None);
         };
         if service_swap {
-            Ok(Self::None)
+            Ok(match product {
+                Some(ModuleProduct::Flow) => Self::Signed(acting_for),
+                _ => Self::None,
+            })
         } else if supports_direct_acting_for(product) {
             Ok(Self::SignedWithHeader(acting_for))
         } else {
@@ -302,14 +310,14 @@ impl<'a> SwapParty<'a> {
     const fn signed(self) -> Option<&'a ActingForContext> {
         match self {
             Self::None => None,
-            Self::SignedWithHeader(acting_for) => Some(acting_for),
+            Self::Signed(acting_for) | Self::SignedWithHeader(acting_for) => Some(acting_for),
         }
     }
 
     fn header_party(self) -> Option<&'a str> {
         match self {
             Self::SignedWithHeader(acting_for) => Some(acting_for.party.as_str()),
-            Self::None => None,
+            Self::None | Self::Signed(_) => None,
         }
     }
 }
@@ -4970,6 +4978,7 @@ mod tests {
     const EVIDENCE: &str = "https://evidence.example/api";
     const NOTIFICATIONS: &str = "https://notifications.example/api";
     const DOCUMENT_GENERATION: &str = "https://document-generation.example/api";
+    const FLOW: &str = "urn:example:flow";
     const SERVICE_ROLE: &str = "lookup";
     const SERVICE_CLIENT: &str = "permits-functions-lookup";
     const SECOND_PARTY: &str = "22222222-2222-4222-8222-222222222222";
@@ -5012,8 +5021,13 @@ mod tests {
         DOCUMENT_GENERATION,
         "document-generation",
     );
+    const SWAP_FLOW: SwapTarget = SwapTarget::new(
+        "/pass/products/flow/v1/flows/permit-renewal/runs",
+        FLOW,
+        "flow",
+    );
     const CALLER_SWAP_TARGETS: [SwapTarget; 3] = [SWAP_BREG, SWAP_DOCUMENTS, SWAP_BOOKING];
-    const ALL_SERVICE_SWAP_TARGETS: [SwapTarget; 8] = [
+    const ALL_SERVICE_SWAP_TARGETS: [SwapTarget; 9] = [
         SWAP_BREG,
         SWAP_DOCUMENTS,
         SWAP_CASEWORK,
@@ -5022,6 +5036,7 @@ mod tests {
         SWAP_EVIDENCE,
         SWAP_NOTIFICATIONS,
         SWAP_DOCUMENT_GENERATION,
+        SWAP_FLOW,
     ];
     const PARTY_SIGNING_TARGETS: [(&str, SwapTarget); 2] = [
         (CALLER_AUTHORITY, SWAP_BREG),
@@ -5041,6 +5056,7 @@ mod tests {
             ModuleProduct::Notifications,
             ModuleProduct::DocumentGeneration,
             ModuleProduct::Booking,
+            ModuleProduct::Flow,
         ];
         for kind in all {
             let expected_callable = match kind {
@@ -5051,7 +5067,8 @@ mod tests {
                 | ModuleProduct::Evidence
                 | ModuleProduct::Notifications
                 | ModuleProduct::DocumentGeneration
-                | ModuleProduct::Booking => true,
+                | ModuleProduct::Booking
+                | ModuleProduct::Flow => true,
                 ModuleProduct::EvidenceOid4vp => false,
             };
             assert_eq!(
@@ -5150,6 +5167,11 @@ mod tests {
                 "    prefix: /api/document-generation/\n",
                 "    audience: https://document-generation.example/api\n",
                 "    signIns: [ops]\n",
+                "  - id: flow\n",
+                "    product: flow\n",
+                "    prefix: /api/flow/\n",
+                "    audience: urn:example:flow\n",
+                "    signIns: []\n",
                 "functions:\n",
             ),
         );
@@ -5177,6 +5199,7 @@ mod tests {
                 "          - {product: evidence, module: evidence}\n",
                 "          - {product: notifications, module: notifications}\n",
                 "          - {product: document-generation, module: document-generation}\n",
+                "          - {product: flow, module: flow}\n",
             ),
         );
         assert_ne!(runtime, with_ops, "asService products must be updated");
@@ -6344,7 +6367,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn service_swap_never_carries_party() {
+    async fn service_swap_carries_the_party_to_flow_alone() {
         assert_all_callable_products_covered(&ALL_SERVICE_SWAP_TARGETS);
         let fx = ActingForSwapFixture::with_service_tokens().await;
 
@@ -6363,9 +6386,10 @@ mod tests {
         }
         fx.wait_service_tokens(ALL_SERVICE_SWAP_TARGETS.len()).await;
 
-        // 2. Party-holding pass: every asService product
+        // 2. Party-holding pass: every asService product but Flow
         // (including breg and documents) forwards without a party in context,
-        // headers, or journal.
+        // headers, or journal. Flow gets the party in context and journal,
+        // and no header.
         let choice = direct_party_choice();
         let expected_ref = fx.set_party(&choice);
         let party_pass = fx.admit("party-admit", Some((PERSON, &expected_ref))).await;
@@ -6374,7 +6398,7 @@ mod tests {
                 &format!("party-as-service-{}", target.product),
                 &party_pass,
                 *target,
-                None,
+                (target.product == "flow").then_some((&choice, expected_ref.as_str())),
             )
             .await;
         }
@@ -6395,6 +6419,7 @@ mod tests {
                 "notifications": {"ok": 1, "refused": 0},
                 "document-generation": {"ok": 1, "refused": 0},
                 "booking": {"ok": 1, "refused": 0},
+                "flow": {"ok": 1, "refused": 0},
             })
         );
         assert_eq!(
@@ -6408,6 +6433,7 @@ mod tests {
                 "notifications": {"ok": 1, "refused": 0},
                 "document-generation": {"ok": 1, "refused": 0},
                 "booking": {"ok": 1, "refused": 0},
+                "flow": {"ok": 1, "refused": 0},
             })
         );
         fx.assert_journal_redacted(&[&party_pass, &unchosen_pass], &[DIRECT_PARTY]);
@@ -6422,10 +6448,14 @@ mod tests {
         // on the function-swap allowed audit write rather than service-token.
         let control_pass = fx.admit("control-admit", None).await;
         fx.warm_service_token(&control_pass, SWAP_BREG).await;
+        fx.warm_service_token(&control_pass, SWAP_FLOW).await;
 
         let expected_ref = fx.set_party(&choice);
         let service_breg_pass = fx
             .admit("service-breg-admit", Some((PERSON, &expected_ref)))
+            .await;
+        let service_flow_pass = fx
+            .admit("service-flow-admit", Some((PERSON, &expected_ref)))
             .await;
         let caller_breg_pass = fx
             .admit("caller-breg-admit", Some((PERSON, &expected_ref)))
@@ -6453,6 +6483,14 @@ mod tests {
                 SWAP_BREG,
                 WithholdTrigger::ReleasePass,
                 None,
+            ),
+            (
+                "service-flow-party-pass-released",
+                &service_flow_pass,
+                SERVICE_AUTHORITY,
+                SWAP_FLOW,
+                WithholdTrigger::ReleasePass,
+                party,
             ),
             (
                 "caller-breg-pass-released",
@@ -6489,6 +6527,7 @@ mod tests {
         for (label, admitted) in [
             ("caller-breg-end", &caller_breg_pass),
             ("service-breg-end", &service_breg_pass),
+            ("service-flow-end", &service_flow_pass),
             ("control-end", &control_pass),
             ("session-end", &session_end_pass),
         ] {
@@ -6498,6 +6537,7 @@ mod tests {
             &[
                 &caller_breg_pass,
                 &service_breg_pass,
+                &service_flow_pass,
                 &control_pass,
                 &session_end_pass,
             ],

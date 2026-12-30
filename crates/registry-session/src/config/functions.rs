@@ -2599,7 +2599,7 @@ pub(crate) mod tests {
         use crate::config::ModuleProduct;
 
         // Compact case list: (product kind, project dir, manifest file, function reference).
-        const CALLABLE: [(&str, &str, &str, &str); 8] = [
+        const CALLABLE: [(&str, &str, &str, &str); 9] = [
             ("adapter", "adapter", "project.yaml", "adapter"),
             ("breg", "registry", "registry.yaml", "permits"),
             ("casework", "casework", "casework.yaml", "casework"),
@@ -2618,6 +2618,7 @@ pub(crate) mod tests {
                 "document-generation",
             ),
             ("booking", "booking", "booking.yaml", "booking"),
+            ("flow", "flow", "flow.yaml", "flow"),
         ];
 
         // 1. Real service compiler validator accepts all callable products under
@@ -2661,6 +2662,9 @@ products:
   notifications: {{path: notifications}}
   documentGeneration: {{path: document-generation}}
   booking: {{path: booking}}
+  flow:
+    projects:
+      permit-renewal: {{path: flow}}
 roles:
   worker:
     actorKind: service

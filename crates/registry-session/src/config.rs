@@ -358,6 +358,7 @@ pub enum ModuleProduct {
     #[serde(rename = "document-generation")]
     DocumentGeneration,
     Booking,
+    Flow,
 }
 
 impl ModuleProduct {
@@ -372,6 +373,7 @@ impl ModuleProduct {
             Self::Notifications => "notifications",
             Self::DocumentGeneration => "document-generation",
             Self::Booking => "booking",
+            Self::Flow => "flow",
         }
     }
 
@@ -391,7 +393,8 @@ impl ModuleProduct {
             | Self::Evidence
             | Self::Notifications
             | Self::DocumentGeneration
-            | Self::Booking => self.as_str(),
+            | Self::Booking
+            | Self::Flow => self.as_str(),
         }
     }
 
@@ -411,6 +414,7 @@ impl ModuleProduct {
             Self::Notifications => Some(ProductKind::Notifications),
             Self::DocumentGeneration => Some(ProductKind::DocumentGeneration),
             Self::Booking => Some(ProductKind::Booking),
+            Self::Flow => Some(ProductKind::Flow),
         }
     }
 }
