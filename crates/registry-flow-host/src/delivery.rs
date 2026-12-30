@@ -255,7 +255,9 @@ fn digest(value: &impl Serialize) -> Result<String> {
 fn failure(error: Failure) -> Error {
     match error {
         Failure::Denied | Failure::InactiveGrant => Error::Denied,
-        Failure::Unavailable | Failure::Unknown | Failure::UnsafeRepeat => Error::Unavailable,
+        Failure::Unavailable | Failure::Unknown | Failure::NotSent | Failure::UnsafeRepeat => {
+            Error::Unavailable
+        }
         Failure::Binding | Failure::Expired | Failure::InvalidEvidence => Error::Invalid,
     }
 }

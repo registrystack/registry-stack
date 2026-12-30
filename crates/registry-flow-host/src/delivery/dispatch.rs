@@ -351,7 +351,10 @@ impl Delivery {
                     let key = effect.key("file").map_err(failure)?;
                     if first {
                         journal.attach(&trace.key, &[&key]).await.map_err(failure)?;
-                        let bytes = office.read(id, &file).await?;
+                        let bytes = match office.read(id, &file).await {
+                            Err(Error::Unavailable) => return Ok(Observation::NotDispatched),
+                            bytes => bytes?,
+                        };
                         journal
                             .stage_file(&key, &content, bytes)
                             .await
@@ -401,10 +404,13 @@ impl Delivery {
                     }
                 } else {
                     let mode = dispatch_mode(&journal, &trace.key, &children, exchange).await?;
-                    journal
+                    match journal
                         .archive(&key, &request, store, &bearer, mode, budget)
                         .await
-                        .map_err(failure)?
+                    {
+                        Err(Failure::NotSent) => return Ok(Observation::NotDispatched),
+                        status => status.map_err(failure)?,
+                    }
                 };
                 if matches!(status, Some(Status::Ready(_))) && !reuse_after_ready
                     || matches!(status, Some(Status::Rejected)) && !reuse_after_rejection
@@ -458,8 +464,14 @@ impl Delivery {
                     store
                         .ready(&bearer, doc, version, &trace.scope, prior.as_ref())
                         .await
-                }
-                .map_err(failure)?;
+                };
+                let ready = match ready {
+                    // The document is read before the access is given.
+                    Err(Failure::Unavailable | Failure::Unknown) if first => {
+                        return Ok(Observation::NotDispatched)
+                    }
+                    ready => ready.map_err(failure)?,
+                };
                 let reader = GranteeRef {
                     issuer: None,
                     subject: row.recipient,
@@ -488,11 +500,14 @@ impl Delivery {
                 } else {
                     let mode =
                         dispatch_mode(&journal, &trace.key, &[request.key()], exchange).await?;
-                    let Some(grant) = journal
+                    let grant = match journal
                         .release(&request, store, &bearer, mode, budget)
                         .await
-                        .map_err(failure)?
-                    else {
+                    {
+                        Err(Failure::NotSent) => return Ok(Observation::NotDispatched),
+                        grant => grant.map_err(failure)?,
+                    };
+                    let Some(grant) = grant else {
                         return Ok(Observation::NoReceipt);
                     };
                     grant

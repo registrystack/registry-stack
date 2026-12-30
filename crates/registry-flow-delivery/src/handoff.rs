@@ -15,8 +15,8 @@ use crate::{
     delivery::binding_digest,
     digest,
     documents::{
-        AccessRequest, Content, ContentRef, Grant, RecoveryWindow, Render, Reservation, Reserved,
-        Status, Store,
+        unwritten, AccessRequest, Content, ContentRef, Grant, RecoveryWindow, Render, Reservation,
+        Reserved, Status, Store,
     },
     invalid_binding, invalid_evidence, Failure, Mode,
 };
@@ -457,7 +457,12 @@ impl<'a> Handoff<'a> {
             saved = if close {
                 store.settle_reservation(request, token).await?
             } else {
-                store.reservation_receipt(request, token).await?
+                let found = store.reservation_receipt(request, token).await;
+                if lookup {
+                    found?
+                } else {
+                    found.map_err(unwritten)?
+                }
             };
             if let Some(reserved) = &saved {
                 self.save(key, binding, reserved, !store.independent)
@@ -610,7 +615,12 @@ impl<'a> Handoff<'a> {
         let binding = &custody_binding(request.digest(), token)?;
         let mut saved = self.receipt::<Grant>(key, binding).await?;
         if saved.is_none() && mode != Mode::First {
-            saved = store.grant_receipt(request, token).await?;
+            let found = store.grant_receipt(request, token).await;
+            saved = if mode == Mode::Lookup {
+                found?
+            } else {
+                found.map_err(unwritten)?
+            };
             if let Some(grant) = &saved {
                 self.record(key, binding, grant).await?;
             } else if mode == Mode::Lookup {

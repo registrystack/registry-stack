@@ -38,6 +38,16 @@ pub use verifier::Verifier;
 const PEER: PeerPolicy = PeerPolicy::AcceptDevelopmentPeer;
 const ISSUER: &str = "https://issuer.example.test";
 
+/// An address where nobody listens.
+pub fn closed_origin() -> String {
+    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    format!("http://{}", port.local_addr().unwrap())
+}
+
+pub fn documents_client(origin: &str) -> DocumentsClient {
+    DocumentsClient::new(DocumentsClientConfig::new(origin.parse().unwrap(), PEER)).unwrap()
+}
+
 pub struct Issuer(PrivateJwk);
 
 impl Issuer {
@@ -319,11 +329,7 @@ impl Deployment {
     }
 
     pub fn documents_client(&self) -> DocumentsClient {
-        DocumentsClient::new(DocumentsClientConfig::new(
-            self.port.origin().parse().unwrap(),
-            PEER,
-        ))
-        .unwrap()
+        documents_client(&self.port.origin())
     }
 
     pub fn policy(&self) -> PolicyBinding {
