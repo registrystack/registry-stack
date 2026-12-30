@@ -436,13 +436,6 @@ async fn a_context_starts_one_case() {
     portal
         .refused("no-jti", &bearer, &[&unnumbered], "call-context.invalid")
         .await;
-    let open = Portal::open(false).await;
-    let bearer = open.bearer("portal");
-    let mut unnumbered = claims("person-1", &bearer);
-    unnumbered.as_object_mut().unwrap().remove("jti");
-    let unnumbered = open.sign(&unnumbered);
-    open.refused("no-jti", &bearer, &[&unnumbered], "call-context.invalid")
-        .await;
 }
 
 #[tokio::test]
@@ -522,6 +515,12 @@ async fn a_flow_that_needs_nobody_starts_without_keeping_an_unproven_person() {
         assert_eq!(detail["personNotKept"], expected, "{case}");
         assert!(!detail.to_string().contains("person-1"));
     }
+    let mut unnumbered = claims("person-1", &bearer);
+    unnumbered.as_object_mut().unwrap().remove("jti");
+    let unnumbered = portal.sign(&unnumbered);
+    portal
+        .refused("no-jti", &bearer, &[&unnumbered], "call-context.invalid")
+        .await;
     // The operator learns that the portal named somebody it may not name.
     let bearer = portal.bearer("office");
     let context = portal.sign(&claims("person-1", &bearer));
