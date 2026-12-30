@@ -16,6 +16,8 @@ const HOUR: u32 = 3600;
 const LIMIT: StdDuration = StdDuration::from_secs(30);
 /// A history changes after this many activities.
 const TURNS: i64 = 32;
+const ERASED: &str =
+    "SELECT count(*) FROM flow_runs WHERE run_id=$1 AND history_erased_at IS NOT NULL";
 
 struct Wait {
     owner: Arc<Desk>,
@@ -141,6 +143,55 @@ impl Wait {
             self.turn(run).await;
         }
         assert_eq!(self.turns(run).await, turns);
+    }
+
+    /// Runs that ended two days ago one after the other. Their history is due.
+    async fn ended(&self, count: usize) -> Vec<Uuid> {
+        let mut runs = Vec::new();
+        for key in 0..count {
+            let run = self.run(&key.to_string()).await;
+            command(&self.flow, &self.caller, run, Action::Cancel).await;
+            runs.push(run);
+        }
+        let open =
+            "SELECT (SELECT count(*) FROM registry_flow_engine.executions WHERE status='Running')
+            +(SELECT count(*) FROM flow_runs WHERE ended_at IS NULL)
+            +(SELECT count(*) FROM flow_outbox WHERE state='pending')";
+        let began = Instant::now();
+        while self.db.query_one(open, &[]).await.unwrap().get::<_, i64>(0) > 0 {
+            self.engine.sweep().await.unwrap();
+            assert!(began.elapsed() < LIMIT);
+            sleep(StdDuration::from_millis(20)).await;
+        }
+        self.db
+            .execute(
+                "UPDATE flow_runs SET checked_at=checked_at-interval '2 days',
+                 ended_at=clock_timestamp()-interval '2 days'
+                   +array_position($1::uuid[],run_id)*interval '1 second'",
+                &[&runs],
+            )
+            .await
+            .unwrap();
+        runs
+    }
+
+    /// Let the engine call the ended executions of these runs running again.
+    async fn call_running(&self, runs: &[Uuid]) {
+        let names: Vec<String> = runs.iter().map(Uuid::to_string).collect();
+        self.db
+            .execute(
+                "UPDATE registry_flow_engine.executions SET status='Running',completed_at=NULL
+                 WHERE instance_id=ANY($1)",
+                &[&names],
+            )
+            .await
+            .unwrap();
+    }
+
+    /// Sweep once and return the runs left and the steps left.
+    async fn sweep(&self) -> (usize, usize) {
+        let report = self.engine.sweep().await.unwrap();
+        (report.kept, report.unavailable)
     }
 
     async fn executions(&self, run: Uuid) -> i64 {
@@ -435,51 +486,18 @@ async fn an_appointment_crosses_the_change_and_retention_removes_every_history()
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn ended_runs_that_the_engine_calls_running_keep_no_other_history_from_erasure() {
     let wait = Wait::begin().await;
-    let mut runs = Vec::new();
-    for key in 0..17 {
-        let run = wait.run(&key.to_string()).await;
-        command(&wait.flow, &wait.caller, run, Action::Cancel).await;
-        runs.push(run);
-    }
+    let runs = wait.ended(17).await;
     let healthy = runs[16];
-    let open =
-        "SELECT (SELECT count(*) FROM registry_flow_engine.executions WHERE status='Running')
-        +(SELECT count(*) FROM flow_runs WHERE ended_at IS NULL)
-        +(SELECT count(*) FROM flow_outbox WHERE state='pending')";
+    wait.call_running(&runs[..16]).await;
     let began = Instant::now();
-    while wait.db.query_one(open, &[]).await.unwrap().get::<_, i64>(0) > 0 {
-        wait.engine.sweep().await.unwrap();
-        assert!(began.elapsed() < LIMIT);
-        sleep(StdDuration::from_millis(20)).await;
-    }
-    let names: Vec<String> = runs[..16].iter().map(Uuid::to_string).collect();
-    wait.db
-        .execute(
-            "UPDATE registry_flow_engine.executions SET status='Running',completed_at=NULL
-             WHERE instance_id=ANY($1)",
-            &[&names],
-        )
-        .await
-        .unwrap();
-    wait.db
-        .execute(
-            "UPDATE flow_runs SET checked_at=checked_at-interval '2 days',
-             ended_at=clock_timestamp()-interval '2 days'
-               +array_position($1::uuid[],run_id)*interval '1 second'",
-            &[&runs],
-        )
-        .await
-        .unwrap();
-    let erased = "SELECT count(*) FROM flow_runs WHERE run_id=$1 AND history_erased_at IS NOT NULL";
-    let began = Instant::now();
-    while wait.number(erased, healthy).await == 0 {
+    while wait.number(ERASED, healthy).await == 0 {
         assert_eq!(wait.engine.sweep().await.unwrap().unavailable, 0);
         assert!(began.elapsed() < LIMIT);
     }
     let report = wait.engine.sweep().await.unwrap();
     assert_eq!((report.kept, report.unavailable), (16, 0));
     for run in &runs[..16] {
-        assert_eq!(wait.number(erased, *run).await, 0);
+        assert_eq!(wait.number(ERASED, *run).await, 0);
         assert_eq!(wait.executions(*run).await, 1);
     }
 
@@ -487,13 +505,72 @@ async fn ended_runs_that_the_engine_calls_running_keep_no_other_history_from_era
         .execute(
             "UPDATE registry_flow_engine.executions SET status='Completed',
              completed_at=clock_timestamp() WHERE instance_id=$1",
-            &[&names[0]],
+            &[&runs[0].to_string()],
         )
         .await
         .unwrap();
     let report = wait.engine.sweep().await.unwrap();
     assert_eq!((report.kept, report.unavailable), (15, 0));
-    assert_eq!(wait.number(erased, runs[0]).await, 1);
+    assert_eq!(wait.number(ERASED, runs[0]).await, 1);
+    wait.engine.stop().await.unwrap();
+}
+
+/// The engine refuses to erase one run each time. The run behind it has its
+/// turn. As long as the engine refuses every run, none is singled out.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_history_that_cannot_be_erased_keeps_no_other_from_erasure() {
+    let wait = Wait::begin().await;
+    let runs = wait.ended(2).await;
+    wait.db
+        .batch_execute(
+            "CREATE TABLE public.flow_test_refused AS
+               SELECT instance_id FROM registry_flow_engine.executions;
+             GRANT SELECT ON public.flow_test_refused TO PUBLIC;
+             CREATE FUNCTION public.flow_test_refuse() RETURNS trigger LANGUAGE plpgsql AS
+             $$ BEGIN
+               IF EXISTS (SELECT 1 FROM public.flow_test_refused
+                          WHERE instance_id=OLD.instance_id) THEN
+                 RAISE EXCEPTION 'refused';
+               END IF;
+               RETURN OLD;
+             END $$;
+             CREATE TRIGGER flow_test_refuse BEFORE DELETE ON registry_flow_engine.executions
+             FOR EACH ROW EXECUTE FUNCTION public.flow_test_refuse()",
+        )
+        .await
+        .unwrap();
+    assert_eq!(wait.sweep().await, (0, 1));
+
+    let accept = "DELETE FROM public.flow_test_refused WHERE instance_id=$1";
+    let name = runs[1].to_string();
+    wait.db.execute(accept, &[&name]).await.unwrap();
+    assert_eq!(wait.sweep().await, (1, 0));
+    assert_eq!(wait.number(ERASED, runs[0]).await, 0);
+    assert_eq!(wait.number(ERASED, runs[1]).await, 1);
+    // Alone in its pass, the run stays counted, and the pass has failed.
+    assert_eq!(wait.sweep().await, (1, 1));
+
+    let name = runs[0].to_string();
+    wait.db.execute(accept, &[&name]).await.unwrap();
+    assert_eq!(wait.sweep().await, (0, 0));
+    assert_eq!(wait.number(ERASED, runs[0]).await, 1);
+    wait.engine.stop().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_run_that_another_process_erased_is_no_longer_counted() {
+    let wait = Wait::begin().await;
+    let runs = wait.ended(2).await;
+    wait.call_running(&runs).await;
+    assert_eq!(wait.sweep().await, (2, 0));
+    wait.db
+        .execute(
+            "UPDATE flow_runs SET history_erased_at=clock_timestamp() WHERE run_id=$1",
+            &[&runs[0]],
+        )
+        .await
+        .unwrap();
+    assert_eq!(wait.sweep().await, (1, 0));
     wait.engine.stop().await.unwrap();
 }
 
