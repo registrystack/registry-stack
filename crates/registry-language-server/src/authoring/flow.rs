@@ -4,7 +4,7 @@
 //! a source for an input. Never run an example or process to fill that gap.
 use super::{providers::document, *};
 use crate::yaml::{SourceMap, YamlValue};
-use registry_platform_yaml::LocalId;
+use registry_platform_yaml::{first_xml_element_deeper_than, LocalId};
 use roxmltree::{Document, ParsingOptions};
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
@@ -99,7 +99,10 @@ fn named(path: &str, prefix: &str, extension: &str) -> bool {
 }
 
 fn xml(text: &str) -> Option<Document<'_>> {
-    if text.len() > 1_048_576 || text.contains("<!DOCTYPE") {
+    if text.len() > 1_048_576
+        || text.contains("<!DOCTYPE")
+        || first_xml_element_deeper_than(text, 32).is_some()
+    {
         return None;
     }
     let document = Document::parse_with_options(
