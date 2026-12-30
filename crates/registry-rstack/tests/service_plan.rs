@@ -1261,29 +1261,150 @@ fn refuses_a_retained_provider_at_the_explicit_pairing_destination() {
     }
 }
 
-#[test]
-fn refuses_local_review_wiring_for_a_provider_that_declares_task_grant_context() {
+fn task_context_fixture() -> ReviewFixture {
     let fixture = strict_review_fixture();
-    let casework = fixture.root().join("casework/explanation.json");
-    let mut report: Value = serde_json::from_slice(&fs::read(&casework).unwrap()).unwrap();
+    fs::write(fixture.root().join("require-closure"), "").unwrap();
+    let mut report = fixture.read_json("casework/explanation.json");
     let provider = &mut report["contextProviders"][0];
     provider["capabilities"] = json!(["human-display", "service-status", "task-grant-context"]);
     provider["serviceProfiles"]["task-grant-context"] = json!("review-task-reader");
+    let description = "context-providers/job-summary.json";
+    fixture.write_provider_description(description, "workshop", "accept-repair", "tool-desk");
+    provider["description"] = json!(description);
     fixture.write_casework(report);
 
-    for settings in [&[][..], &["--dev-config", "dev.yaml"][..]] {
+    let mut breg = fixture.read_json("registry/explanation.json");
+    breg["explanation"]["actions"][0]["execution"]["proposal"]["permissions"]
+        .as_array_mut()
+        .unwrap()
+        .extend([
+            json!({"profileId": "review-status", "actorKind": "service",
+                "operations": ["get-review-status"], "reviewAuthority": "committee"}),
+            json!({"profileId": "review-task-reader", "actorKind": "service",
+                "operations": ["get-task-grant-context"], "readableContextFields": ["summary"]}),
+        ]);
+    fixture.write_json("registry/explanation.json", &breg);
+    fixture
+}
+
+#[test]
+fn plans_task_grant_context_without_provisioning_local_authority() {
+    let fixture = task_context_fixture();
+    let output = fixture.run(&[]);
+    assert!(output.status.success(), "{output:?}");
+    let plan: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(plan["products"][0]["id"], "workshop");
+    assert_eq!(plan["products"][1]["id"], "casework");
+    assert!(plan.get("reviewWiring").is_none());
+    assert!(plan.get("devPlan").is_none());
+    assert!(!plan.to_string().contains("review-task-reader"));
+
+    let refusal = assert_refusal(
+        fixture.run(&["--dev-config", "dev.yaml"]),
+        "rstack.service.review-provider-capability",
+        "/products/casework/path",
+    );
+    assert!(refusal.get("devPlan").is_none(), "{refusal}");
+    assert!(first_error(&refusal)["message"]
+        .as_str()
+        .unwrap()
+        .contains("one status-reader identity"));
+    assert!(!refusal.to_string().contains("review-task-reader"));
+}
+
+#[test]
+fn inspection_requires_an_existing_task_pair_and_its_admitted_producer() {
+    let fixture = task_context_fixture();
+    let original = fixture.read_json("casework/explanation.json");
+    let mut unpaired = original.clone();
+    unpaired["contextProviders"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("description");
+    fixture.write_json("casework/explanation.json", &unpaired);
+    assert_refusal(
+        fixture.run(&[]),
+        "rstack.service.review-provider-capability",
+        "/products/casework/path",
+    );
+
+    let mut untrusted = original.clone();
+    untrusted["trustedProducers"][0]["sourceNamespaces"] = json!(["another-source"]);
+    fixture.write_json("casework/explanation.json", &untrusted);
+    assert_refusal(
+        fixture.run(&[]),
+        "rstack.service.review-unresolved",
+        "/products/casework/path",
+    );
+
+    let mut stale = original.clone();
+    stale["reviewPolicies"][0]["binding"]["version"] = json!("3");
+    fixture.write_json("casework/explanation.json", &stale);
+    assert_refusal(
+        fixture.run(&[]),
+        "rstack.service.review-unresolved",
+        "/products/casework/path",
+    );
+
+    fixture.write_json("casework/explanation.json", &original);
+    let mut package = fixture.read_json("casework/package-check.json");
+    package["policyBindings"][0]["version"] = json!("3");
+    fixture.write_json("casework/package-check.json", &package);
+    assert_plan_error(
+        fixture.run(&[]),
+        3,
+        "rstack.service.review-inspection",
+        "/products/casework/path",
+    );
+}
+
+#[test]
+fn task_grant_context_requires_distinct_service_permissions_on_the_paired_action() {
+    let fixture = task_context_fixture();
+    let refused = || {
         let refusal = assert_refusal(
-            fixture.run(settings),
+            fixture.run(&[]),
             "rstack.service.review-provider-capability",
             "/products/casework/path",
         );
         assert!(refusal.get("reviewWiring").is_none(), "{refusal}");
-        assert!(refusal.get("devPlan").is_none(), "{refusal}");
-        assert!(refusal["diagnostics"][0]["message"]
-            .as_str()
-            .unwrap()
-            .contains("one status-reader identity"));
         assert!(!refusal.to_string().contains("review-task-reader"));
+    };
+    let breg = fixture.read_json("registry/explanation.json");
+    for (index, field, wrong) in [
+        (1, "reviewAuthority", json!("elsewhere")),
+        (1, "operations", json!(["get"])),
+        (2, "actorKind", json!("human")),
+        (2, "profileId", json!("review-status")),
+        (2, "operations", json!(["get-review-context"])),
+    ] {
+        let mut invalid = breg.clone();
+        invalid["explanation"]["actions"][0]["execution"]["proposal"]["permissions"][index]
+            [field] = wrong;
+        fixture.write_json("registry/explanation.json", &invalid);
+        refused();
+    }
+    fixture.write_json("registry/explanation.json", &breg);
+    let casework = fixture.read_json("casework/explanation.json");
+    for profiles in [
+        json!({"service-status": "review-status"}),
+        json!({"service-status": "review-status", "task-grant-context": "review-status"}),
+        json!({"service-status": "review-status", "task-grant-context": "undeclared"}),
+    ] {
+        let mut report = casework.clone();
+        report["contextProviders"][0]["serviceProfiles"] = profiles;
+        fixture.write_json("casework/explanation.json", &report);
+        refused();
+    }
+    for capabilities in [
+        json!(["human-display", "task-grant-context"]),
+        json!(["human-display", "service-status"]),
+        json!(["human-display", "service-status", "routing"]),
+    ] {
+        let mut report = casework.clone();
+        report["contextProviders"][0]["capabilities"] = capabilities;
+        fixture.write_json("casework/explanation.json", &report);
+        refused();
     }
 }
 

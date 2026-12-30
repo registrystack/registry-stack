@@ -1389,6 +1389,11 @@ fn execute(cli: Cli, format_supplied: bool, forward_junit: bool) -> Result<(), C
                 },
         }) => {
             let terminate = service_signals()?;
+            let review_use = if dev_config.is_some() {
+                service_plan::ReviewUse::Automatic
+            } else {
+                service_plan::ReviewUse::Standalone
+            };
             let plan = match service_plan::plan(
                 file,
                 service_plan::Options {
@@ -1398,9 +1403,12 @@ fn execute(cli: Cli, format_supplied: bool, forward_junit: bool) -> Result<(), C
                     route_selections: session_route,
                     for_client: false,
                     inspect_review: Some(&|document, products| {
-                        service_plan::inspect_review(document, products, |product, args| {
-                            service_review_tool(&cli, product, args, &terminate)
-                        })
+                        service_plan::inspect_review_for(
+                            document,
+                            products,
+                            review_use,
+                            |product, args| service_review_tool(&cli, product, args, &terminate),
+                        )
                     }),
                 },
             ) {

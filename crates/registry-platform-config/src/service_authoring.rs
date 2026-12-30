@@ -192,6 +192,23 @@ pub fn inspect_review(
     products: &[Product],
     run: impl Fn(&str, &[&OsStr]) -> Result<ReviewToolOutput, ReviewToolFailure>,
 ) -> Result<Option<ReviewWiring>, Report> {
+    inspect_review_for(service, products, ReviewUse::Automatic, run)
+}
+
+/// A standalone plan can verify an already paired provider without
+/// promising that the development runner can provision its credentials.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ReviewUse {
+    Standalone,
+    Automatic,
+}
+
+pub fn inspect_review_for(
+    service: &Document,
+    products: &[Product],
+    purpose: ReviewUse,
+    run: impl Fn(&str, &[&OsStr]) -> Result<ReviewToolOutput, ReviewToolFailure>,
+) -> Result<Option<ReviewWiring>, Report> {
     let Some(casework) = products
         .iter()
         .find(|product| product.product == "casework")
@@ -264,15 +281,33 @@ pub fn inspect_review(
             if breg_facts.version != cases.version {
                 return Err(inspection_error(service, breg, ReviewToolFailure::Failed));
             }
-            // The local runner supplies one status-reader identity. Human
-            // display uses the caller's own source credential.
-            if provider.capabilities.iter().any(|capability| {
-                !matches!(capability.as_str(), "human-display" | "service-status")
-            }) {
+            let task_context = provider
+                .capabilities
+                .iter()
+                .any(|capability| capability == "task-grant-context");
+            // An automatic pair would replace the provider's binding with
+            // the run's single status reader. Never use it for task context.
+            if task_context && purpose == ReviewUse::Automatic {
                 return Err(problem(
                     service, "rstack.service.review-provider-capability", casework.source_pointer(),
-                    "Automatic local review wiring supports only human-display and service-status and supplies one status-reader identity.",
-                    "Use a provider limited to those capabilities for the local pair, or configure the provider and its separate credentials outside automatic wiring.",
+                    "Automatic local review wiring supplies one status-reader identity and cannot configure task-grant-context.",
+                    "Configure the task reader and task authority outside automatic wiring, or use a provider limited to human-display and service-status.",
+                ));
+            }
+            if provider.capabilities.iter().any(|capability| {
+                !matches!(
+                    capability.as_str(),
+                    "human-display" | "service-status" | "task-grant-context"
+                )
+            }) || provider.service_profiles.contains_key("task-grant-context") != task_context
+                || (task_context
+                    && (provider.description.is_none()
+                        || !provider.has_task_readers(proposal, authority)))
+            {
+                return Err(problem(
+                    service, "rstack.service.review-provider-capability", casework.source_pointer(),
+                    "The selected provider has an unsupported capability or lacks a verified task-context pair.",
+                    "For task-grant-context, pair the provider and select distinct service profiles with get-review-status for the review authority and get-task-grant-context for this Action.",
                 ));
             }
             if actions.iter().any(|&(other_action, other_authority, ..)| {
@@ -364,10 +399,29 @@ pub fn inspect_review(
                     .map(|producer| producer.id.clone())
                     .collect(),
             };
-            wiring = Some((pair, provider.description.clone()));
+            if task_context
+                && !policy
+                    .dependencies
+                    .trusted_producers
+                    .iter()
+                    .any(|producer| {
+                        pair.admitted_producer_issuers.get(&producer.id) == Some(&producer.issuer)
+                    })
+            {
+                return Err(problem(
+                    service, "rstack.service.review-unresolved", casework.source_pointer(),
+                    "No trusted producer admits this source for the selected Casework policy.",
+                    "Check the producer, source namespace and policy selection in the paired projects.",
+                ));
+            }
+            wiring = Some((
+                pair,
+                provider.description.clone(),
+                task_context.then(|| policy.binding.clone()),
+            ));
         }
     }
-    let Some((pair, declared_description)) = wiring else {
+    let Some((pair, declared_description, retained_policy)) = wiring else {
         return Ok(None);
     };
     if LocalId::new(pair.deployment_ref.as_str()).is_err() {
@@ -438,6 +492,41 @@ pub fn inspect_review(
                 limits.max_path_bytes, limits.max_depth,
             ),
         ));
+    }
+    if let Some(policy) = retained_policy {
+        // Check the retained export and its complete production inputs.
+        // The prospective pairing check reserves an export to be written later.
+        let checked = owner_report(
+            &run,
+            casework.product,
+            &[
+                "check".as_ref(),
+                casework.project.as_os_str(),
+                "--require-package-closure".as_ref(),
+                "--posture".as_ref(),
+                "production".as_ref(),
+            ],
+        )
+        .map_err(|failure| inspection_error(service, casework, failure))?;
+        if checked["version"] != cases.version
+            || checked["posture"]["value"] != "production"
+            || !checked["policyBindings"]
+                .as_array()
+                .is_some_and(|bindings| {
+                    bindings.iter().any(|binding| {
+                        binding["id"] == policy.id.as_str()
+                            && binding["version"] == policy.version
+                            && binding["digest"] == policy.digest.as_str()
+                    })
+                })
+        {
+            return Err(inspection_error(
+                service,
+                casework,
+                ReviewToolFailure::Failed,
+            ));
+        }
+        return Ok(None);
     }
     let package = owner_report(
         &run,
@@ -842,8 +931,10 @@ struct Proposal {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ProposalPermission {
+    profile_id: Option<String>,
     actor_kind: Option<ActorKind>,
     operations: Vec<String>,
+    review_authority: Option<LocalId>,
 }
 
 #[derive(Deserialize)]
@@ -997,7 +1088,7 @@ struct PolicyDependencies {
     trusted_producers: Vec<Producer>,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 struct PolicyBinding {
     id: LocalId,
     version: String,
@@ -1021,7 +1112,32 @@ struct ContextProvider {
     source_namespace: ExternalId,
     deployment_ref: ExternalId,
     capabilities: Vec<String>,
+    #[serde(default)]
+    service_profiles: BTreeMap<String, String>,
     description: Option<String>,
+}
+
+impl ContextProvider {
+    fn has_task_readers(&self, proposal: &Proposal, authority: &LocalId) -> bool {
+        let (Some(status), Some(task)) = (
+            self.service_profiles.get("service-status"),
+            self.service_profiles.get("task-grant-context"),
+        ) else {
+            return false;
+        };
+        let service = |profile: &str, operation: &str, review: Option<&LocalId>| {
+            proposal.permissions.iter().any(|permission| {
+                permission.profile_id.as_deref() == Some(profile)
+                    && matches!(permission.actor_kind, Some(ActorKind::Service))
+                    && permission.review_authority.as_ref() == review
+                    && permission.operations.iter().any(|op| op == operation)
+            })
+        };
+        self.capabilities.iter().any(|cap| cap == "service-status")
+            && status != task
+            && service(status, "get-review-status", Some(authority))
+            && service(task, "get-task-grant-context", None)
+    }
 }
 
 #[derive(Deserialize)]
