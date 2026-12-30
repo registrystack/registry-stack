@@ -363,7 +363,9 @@ module's declared `product` alone:
   `tctx.actingFor` into a per-request `Txn-Token` (60 s lifetime on direct
   calls, capped at `min(iat + 60, ceil(wall_now + remaining))` on pass swaps)
   and attach `Registry-Acting-For`.
-- `asService` pass swaps omit the party from the signed context and headers.
+- `asService` pass swaps to `flow` sign `tctx.actingFor` and attach no header.
+  `asService` pass swaps to any other product omit the party from the signed
+  context and headers.
 - Direct page calls or `asCaller` swaps to any other module (including
   a module with no declared `product`) and Casework
   review-door reads refuse with `403 acting-for.unsupported` before forwarding.
@@ -779,9 +781,9 @@ Party members appear on choice records and on party-bound function records:
 On `function-admit`, the party members appear whenever the session held a
 choice, including on journaled admission refusals. On `function-swap`, the
 party members appear only when Session signed that party into the swap's call
-context (`asCaller` to `breg` or `documents`),
+context (`asCaller` to `breg` or `documents`, `asService` to `flow`),
 on both the `ok` record and any linked `credentialWithheldFor` refusal, and are
-absent on every other swap record (including `asService` swaps, swaps refused with `acting-for.unsupported`, and signing refusals).
+absent on every other swap record (including `asService` swaps to any other product, swaps refused with `acting-for.unsupported`, and signing refusals).
 Like `principalPseudonym`, keyed party references use this journal's own audit
 key and do not compare across logs. `source-swap` (including review-door
 refusals with `acting-for.unsupported`), `function-end`, `sign-in`, `sign-out`,
