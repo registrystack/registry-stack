@@ -688,12 +688,12 @@ caseworkctl provider add ./review --posture development --breg-project ./facilit
   as a holder reference. The explanation of the proposed profile names each copied field and claim.
   Replace a claim that identifies one person, because a reviewer would reach only their own records
   with it.
-- If the Action changes a field that the reviewer's `rowBoundaries` compare, for example to move a
-  record to another district, the command names the Action, the field and the record type, and lists
-  them as `movedRecords` in the JSON report. A request that moves a record out of or into a
-  reviewer's rows does not appear in that reviewer's queue. Decide who reviews such a request, and
-  [set wider rows](../breg-proposals/#owners-and-subjects) if these reviewers do. The command never
-  widens them for you, because reviewers then see more records.
+- If the review shows the change of a record (`type: changes`) and the Action changes a field that the
+  reviewer's `rowBoundaries` compare, for example to move the record to another district, the command
+  names the Action, the field and the record type. The JSON report lists each as an entry of
+  `movedRecords`. A request that moves a record out of or into a reviewer's rows does not appear in
+  that reviewer's queue. Decide who reviews such a request. The command leaves the rows of every
+  profile as they are.
 - The command refuses with `casework.provider-add.ambiguous-reviewer-boundaries` when the boundary
   depends on the caller (the principal claim, `sub`, a `registry:` claim or a membership), when the
   applicants' profiles differ, or when no profile states one. State the reviewer's boundary in the
