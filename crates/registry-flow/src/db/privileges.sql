@@ -22,7 +22,7 @@ WITH permissions AS (
             WHEN 'flow_schedules' THEN ARRAY['cursor_date','last_run']
             WHEN 'flow_audit_intents' THEN ARRAY['exported_at']
             WHEN 'flow_effect_conflicts' THEN ARRAY['evidence']
-            WHEN 'flow_delivery_attempts' THEN ARRAY['receipt','first_upload_due']
+            WHEN 'flow_delivery_attempts' THEN ARRAY['binding','receipt','first_upload_due']
             WHEN 'flow_delivery_content' THEN ARRAY['content','cleared_at']
             WHEN 'flow_delivery_children' THEN ARRAY['parent_key']
         END AS update_columns
