@@ -141,25 +141,123 @@ fn a_flow_project_requires_its_own_manifest() {
     assert_eq!(refusal(report).path, "/products/flow/projects/permits/path");
 }
 
+/// The function service with Flow projects in place of Casework, and a
+/// service role that may start flows.
+fn flow_service(projects: &str) -> String {
+    FUNCTION_SERVICE
+        .replace(
+            "  casework: {path: casework}\n",
+            &format!("  flow:\n    projects: {projects}\n"),
+        )
+        .replace(
+            "accessProfiles: {breg: [permit-intake]}",
+            "accessProfiles: {breg: [permit-intake], flow: [permit-start]}",
+        )
+}
+
 #[test]
-fn declaring_flow_in_the_inventory_does_not_make_it_a_function_target() {
-    let service = FUNCTION_SERVICE.replace(
-        "  casework: {path: casework}",
-        "  flow:\n    projects:\n      orders: {path: flow}",
-    );
+fn declaring_flow_in_the_inventory_gives_no_role_access_to_it() {
+    let service = flow_service("{orders: {path: flow}}").replace(", flow: [permit-start]", "");
     let report = function_plan_with(
         &service,
-        "functions:\n  review-inbox:\n    callers: {machine: {roles: [intake]}}\n    asService: {role: intake, products: [flow]}\n",
+        "functions:\n  review-inbox:\n    asService: {role: intake, products: [flow]}\n",
     )
     .err()
-    .unwrap();
-    assert!(
-        report
-            .diagnostics()
-            .iter()
-            .any(|d| d.code == "rstack.service.function-product-not-callable"),
-        "{report}"
+    .expect("the role has no access profile for Flow");
+    assert_eq!(
+        codes_and_paths(&report),
+        found(&[(
+            "rstack.service.function-role-no-access-profile",
+            "/functions/review-inbox/asService/products/0"
+        )])
     );
+}
+
+#[test]
+fn a_function_reaches_one_flow_by_its_kind_and_each_of_several_by_its_id() {
+    let plan = function_plan_with(
+        &flow_service("{import-permit: {path: flow}}"),
+        "functions:\n  review-inbox:\n    asService: {role: intake, products: [permits, flow]}\n",
+    )
+    .expect("one Flow project");
+    let products = |plan: &ServicePlan| {
+        compiled(plan, "review-inbox")
+            .as_service
+            .as_ref()
+            .unwrap()
+            .products
+            .clone()
+    };
+    assert_eq!(
+        products(&plan),
+        [
+            product("permits", ProductKind::Breg, true, "permits"),
+            ProductRef {
+                name: id("flow"),
+                kind: ProductKind::Flow,
+                project: Some(id("import-permit")),
+                member: "flow".to_owned(),
+            },
+        ]
+    );
+
+    let several = flow_service("{import-permit: {path: flow}, renewal: {path: flow}}");
+    let plan = function_plan_with(
+        &several,
+        "functions:\n  review-inbox:\n    asService: {role: intake, products: [import-permit, renewal]}\n",
+    )
+    .expect("two Flow projects");
+    assert_eq!(
+        products(&plan),
+        [
+            product("import-permit", ProductKind::Flow, true, "importPermit"),
+            product("renewal", ProductKind::Flow, true, "renewal"),
+        ]
+    );
+    let diagnostic = refusal(
+        function_plan_with(
+            &several,
+            "functions:\n  review-inbox:\n    asService: {role: intake, products: [flow]}\n",
+        )
+        .err()
+        .expect("flow is a kind here"),
+    );
+    assert_eq!(diagnostic.code, "rstack.service.function-product-spelling");
+    assert_eq!(
+        diagnostic.message,
+        "flow is a product kind. This service calls them import-permit and renewal."
+    );
+}
+
+#[test]
+fn a_public_function_cannot_reach_flow() {
+    let report = function_plan_with(
+        &flow_service("{orders: {path: flow}}"),
+        "functions:\n  review-inbox:\n    callers: {public: {}}\n    asService: {role: intake, products: [permits, flow]}\n",
+    )
+    .err()
+    .expect("no visitor can start a flow");
+    assert_eq!(
+        codes_and_paths(&report),
+        found(&[(
+            "rstack.service.function-public-product",
+            "/functions/review-inbox/asService/products/1"
+        )])
+    );
+}
+
+#[test]
+fn flow_projects_cannot_use_reserved_client_members() {
+    for name in ["booking", "to-string", "document-generation"] {
+        let diagnostic = refusal(
+            function_plan_with(&flow_service(&format!("{{{name}: {{path: flow}}}}")), "")
+                .err()
+                .unwrap_or_else(|| panic!("reserved Flow project name {name} was accepted")),
+        );
+        assert_eq!(diagnostic.code, "rstack.service.client-member");
+        assert_eq!(diagnostic.path, format!("/products/flow/projects/{name}"));
+        assert!(diagnostic.message.contains("Flow"), "{diagnostic:?}");
+    }
 }
 
 #[test]
@@ -1661,6 +1759,7 @@ fn product_names_reserve_register_client_members() {
         ("booking", "booking"),
         ("notifications", "notifications"),
         ("document-generation", "documentGeneration"),
+        ("flow", "flow"),
     ] {
         let service = FUNCTION_SERVICE.replace(
             "permits: {path: registry}",
