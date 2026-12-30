@@ -207,7 +207,7 @@ const SERVICE: &str = include_str!(
     "../../../products/platform/examples/service-previews/medical-renewal/service.yaml"
 );
 const REGISTRY: &str = include_str!(
-    "../../../products/platform/examples/service-previews/medical-renewal/project/registry.yaml"
+    "../../../products/platform/examples/service-previews/dhis2-publisher/project/registry.yaml"
 );
 
 fn renewal(service: &str) -> Snapshot {
@@ -504,16 +504,100 @@ fn a_difference_the_record_comparison_does_not_cover_is_never_an_all_clear() {
                 "destinationId: other-events",
             ),
         ),
-        (
-            "the register version",
-            source.to_owned(),
-            replaced("version: 0.1.0", "version: 0.2.0"),
-        ),
     ] {
         let result = host(REVIEW, pair("registry.yaml", &before, &after), true);
         assert_eq!(result["changes"], json!([]), "{what} {result}");
         assert_eq!(result["partial"], true, "{what} {result}");
         assert_eq!(result["readable"], "unknown", "{what} {result}");
+    }
+}
+
+#[test]
+fn a_change_that_gives_nobody_access_leaves_the_review_complete() {
+    let labelled = include_str!("../../../products/breg/fixtures/authoring-display/registry.yaml");
+    let revised = include_str!(
+        "../../../products/platform/examples/service-previews/dhis2-publisher/project/registry.yaml"
+    );
+    for (what, source, old, new) in [
+        (
+            "the source revision",
+            revised,
+            "sourceRevision: ",
+            "sourceRevision: next-",
+        ),
+        (
+            "the register version",
+            labelled,
+            "version: 0.1.0",
+            "version: 0.2.0",
+        ),
+        (
+            "the register name",
+            labelled,
+            "label: Labelled directory",
+            "label: Office directory",
+        ),
+        (
+            "a dataset description",
+            labelled,
+            "Entries maintained in the directory.",
+            "Entries kept by the office.",
+        ),
+        (
+            "a Record type name",
+            labelled,
+            "label: Directory entry",
+            "label: Office entry",
+        ),
+        (
+            "a field description",
+            labelled,
+            "The institution's reference for this entry.",
+            "The number on the paper file.",
+        ),
+        (
+            "a hook name",
+            labelled,
+            "label: Entry notification",
+            "label: Entry message",
+        ),
+        (
+            "a statistical dataset name",
+            labelled,
+            "label: Monthly entry counts",
+            "label: Entries for each month",
+        ),
+        (
+            "an Action name",
+            labelled,
+            "label: Register entry",
+            "label: Add an entry",
+        ),
+        (
+            "a Proposal hook description",
+            labelled,
+            "Announces a submitted entry proposal.",
+            "Tells the office about a proposal.",
+        ),
+        (
+            "an Action input name",
+            labelled,
+            "label: Entry reference",
+            "label: Paper file number",
+        ),
+        (
+            "an access profile name",
+            labelled,
+            "label: Directory editor",
+            "label: Office editor",
+        ),
+    ] {
+        assert_eq!(source.matches(old).count(), 1, "{what}");
+        let after = source.replace(old, new);
+        let result = host(REVIEW, pair("registry.yaml", source, &after), true);
+        assert_eq!(result["changes"], json!([]), "{what} {result}");
+        assert_eq!(result["partial"], false, "{what} {result}");
+        assert_eq!(result["readable"], "unchanged", "{what} {result}");
     }
 }
 

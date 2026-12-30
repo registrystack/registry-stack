@@ -1366,11 +1366,7 @@ pub fn compiled_registry_change_set_from_baseline(
     compare_statistical_datasets(previous, &candidate_baseline, &mut changes);
     let external_behavior = |views: &crate::external_views::CompiledExternalViews| {
         let mut views = views.clone();
-        for record_type in views.record_types.values_mut() {
-            record_type.label = None;
-            record_type.description = None;
-            record_type.title_field = None;
-        }
+        views.clear_presentation();
         views
     };
     if external_behavior(&previous.external_views)
@@ -1589,15 +1585,8 @@ pub(crate) fn statistical_dataset_behavior_eq(
     mut after: CompiledStatisticalDataset,
 ) -> bool {
     for dataset in [&mut before, &mut after] {
-        dataset.display = Default::default();
-        dataset.measure_display.clear();
+        dataset.clear_presentation();
         dataset.historical_statistics = false;
-        for profile in dataset.access_profiles.values_mut() {
-            profile.display = Default::default();
-        }
-        for hook in &mut dataset.hooks {
-            hook.display = Default::default();
-        }
     }
     before == after
 }

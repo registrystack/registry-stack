@@ -288,6 +288,15 @@ pub struct CompiledExternalViews {
 }
 
 impl CompiledExternalViews {
+    /// Remove the texts people see. They change no rule and grant nothing.
+    pub(crate) fn clear_presentation(&mut self) {
+        for record_type in self.record_types.values_mut() {
+            record_type.label = None;
+            record_type.description = None;
+            record_type.title_field = None;
+        }
+    }
+
     pub fn is_empty(&self) -> bool {
         self.record_types.is_empty()
             && self.projections.is_empty()

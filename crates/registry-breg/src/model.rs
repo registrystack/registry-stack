@@ -662,6 +662,51 @@ pub struct CompiledAction {
 }
 
 impl CompiledAction {
+    /// Remove the texts people see. They change no rule and grant nothing.
+    pub(crate) fn clear_presentation(&mut self) {
+        self.display = Default::default();
+        self.grouping = None;
+        for input in &mut self.inputs {
+            input.display = Default::default();
+        }
+        if let Some(handler) = &mut self.handler {
+            for label in handler.refusals.values_mut() {
+                label.clear();
+            }
+        }
+        for guard in &mut self.requires {
+            guard.label = None;
+        }
+        let CompiledActionExecution::Proposal { proposal } = &mut self.execution else {
+            return;
+        };
+        for form in proposal.additional_forms.values_mut() {
+            for input in &mut form.inputs {
+                input.display = Default::default();
+            }
+        }
+        for permission in &mut proposal.permissions {
+            for attestation in &mut permission.attests {
+                attestation.source_label.clear();
+            }
+        }
+        for hook in &mut proposal.hooks {
+            hook.display = Default::default();
+        }
+        for slot in proposal.attachments.values_mut() {
+            slot.label = None;
+            slot.description = None;
+            for document_type in &mut slot.document_types {
+                document_type.label.clear();
+            }
+        }
+        if let Some(guards) = &mut proposal.submit_guards {
+            for guard in &mut guards.identity {
+                guard.label.clear();
+            }
+        }
+    }
+
     pub(crate) fn supports_receipt_lookup(&self, kind: ActionRouteKind) -> bool {
         kind == ActionRouteKind::Invoke
             && !self.execution.is_proposal()
@@ -1713,6 +1758,30 @@ pub struct CompiledEntity {
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub external_link_fields: BTreeSet<String>,
     pub definition_revision: String,
+}
+
+impl CompiledEntity {
+    /// Remove the texts people see. They change no rule and grant nothing.
+    pub(crate) fn clear_presentation(&mut self) {
+        self.display = Default::default();
+        self.grouping = None;
+        if let Some(event) = &mut self.event_record {
+            event.label.clear();
+            for role in event.subjects.iter_mut().chain(&mut event.sources) {
+                role.label = None;
+            }
+        }
+        for field in self.fields.values_mut() {
+            field.display = Default::default();
+        }
+        for field in self.derived_fields.values_mut() {
+            field.display = Default::default();
+        }
+        for hook in self.hooks.values_mut() {
+            hook.label = None;
+            hook.description = None;
+        }
+    }
 }
 
 fn deserialize_compiled_constraints<'de, D>(
@@ -3051,8 +3120,9 @@ impl CompiledRegistry {
         &self.revision
     }
 
-    /// Whether the registries differ in a part [`crate::access_comparison`]
-    /// does not classify.
+    /// Whether the registries differ in a part that can matter for access and
+    /// that [`crate::access_comparison`] does not classify. A name, a
+    /// description, a version or a source revision gives nobody access.
     ///
     /// This takes the registry apart by name, so a new field does not compile
     /// here until it is compared, or has a reason why a change of it shows in
@@ -3061,22 +3131,30 @@ impl CompiledRegistry {
         fn parts(registry: &CompiledRegistry) -> impl PartialEq + '_ {
             let CompiledRegistry {
                 registry_id,
-                version,
-                default_language,
-                display,
+                // These name an edition of the files and give no access.
+                version: _,
+                package: _,
+                // The labels below are written in this language.
+                default_language: _,
+                display: _,
+                access_profile_displays: _,
                 timezone,
                 review_authorities,
                 datasets,
-                access_profile_displays,
-                package,
                 manifest_projection,
-                module_order,
-                module_closure,
+                // Where the parts come from. What a module declares is in them.
+                module_order: _,
+                module_closure: _,
                 entities,
                 statistical_datasets,
                 external_views,
                 physical_names,
-                action_inventory,
+                action_inventory:
+                    CompiledActionInventory {
+                        actions,
+                        routes,
+                        access,
+                    },
                 // Follows from the Record types and their access profiles.
                 route_inventory: _,
                 access_inventory:
@@ -3102,8 +3180,38 @@ impl CompiledRegistry {
                 // A digest of the files.
                 revision: _,
             } = registry;
+            let review_authorities = review_authorities
+                .iter()
+                .map(|authority| (&authority.id, &authority.protocol))
+                .collect::<Vec<_>>();
+            let datasets = datasets
+                .iter()
+                .map(|dataset| &dataset.id)
+                .collect::<Vec<_>>();
+            // The other members are the words and links of the catalogue.
+            let manifest_projection = manifest_projection.as_ref().map(|projection| {
+                let datasets = projection
+                    .datasets
+                    .iter()
+                    .map(|(id, dataset)| {
+                        (
+                            id,
+                            &dataset.effective_access_profile,
+                            dataset.effective_classification_ceiling,
+                            &dataset.entities,
+                        )
+                    })
+                    .collect::<Vec<_>>();
+                (
+                    &projection.access_profile,
+                    projection.classification_ceiling,
+                    datasets,
+                    &projection.entity_datasets,
+                )
+            });
             let mut entities = entities.clone();
             for entity in entities.values_mut() {
+                entity.clear_presentation();
                 // The access comparison classifies these two.
                 entity.access_profiles.clear();
                 entity.consent_record = None;
@@ -3111,12 +3219,21 @@ impl CompiledRegistry {
                 entity.membership_boundaries.clear();
                 entity.consent_requirements.clear();
             }
+            let mut statistical_datasets = statistical_datasets.clone();
+            for dataset in statistical_datasets.values_mut() {
+                dataset.clear_presentation();
+            }
+            let mut external_views = external_views.clone();
+            external_views.clear_presentation();
+            let mut actions = actions.clone();
+            for action in &mut actions {
+                action.clear_presentation();
+            }
             (
-                (registry_id, version, default_language, display, timezone),
-                (review_authorities, datasets, access_profile_displays),
-                (package, manifest_projection, module_order, module_closure),
+                (registry_id, timezone, review_authorities),
+                (datasets, manifest_projection),
                 (entities, statistical_datasets, external_views),
-                (physical_names, action_inventory, mandate_checks),
+                (physical_names, actions, routes, access, mandate_checks),
                 event_delivery_inventory,
             )
         }
@@ -3205,6 +3322,18 @@ pub(crate) fn display_is_empty(display: &crate::contract::DisplaySource) -> bool
 }
 
 impl CompiledStatisticalDataset {
+    /// Remove the texts people see. They change no rule and grant nothing.
+    pub(crate) fn clear_presentation(&mut self) {
+        self.display = Default::default();
+        self.measure_display.clear();
+        for profile in self.access_profiles.values_mut() {
+            profile.display = Default::default();
+        }
+        for hook in &mut self.hooks {
+            hook.display = Default::default();
+        }
+    }
+
     /// True when the dataset computes its totals over the records, not its base
     /// cells: it declares a measure that is not additive or its releases count
     /// contributors.

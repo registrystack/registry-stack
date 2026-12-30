@@ -311,9 +311,10 @@ as for source questions. Keep these commands separate from cursor requests.
   paths describe declarations only. The comparison cannot determine runtime
   use, cover every product policy or authorize a save.
   A register answer classifies record profiles and consent only. Any other
-  difference, such as an Action, a dataset, a hook, a rule that withholds a
-  record or the version, makes the answer partial. What a caller can read is
-  then `unknown`, unless a profile already shows a change.
+  difference that can matter for access, such as an Action, a dataset, a hook
+  or a rule that withholds a record, makes the answer partial. What a caller
+  can read is then `unknown`, unless a profile already shows a change. Labels,
+  descriptions, versions and the source revision give nobody access.
   If coverage is partial, show the gap. A missing comparison is unknown.
 
 ### Limits in a large service

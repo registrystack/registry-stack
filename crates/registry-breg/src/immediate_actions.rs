@@ -4533,45 +4533,15 @@ pub fn migration_review_revision(action: &CompiledAction) -> String {
         .permissions
         .sort_by(|a, b| a.profile_id.cmp(&b.profile_id));
     action.definition_revision.clear();
-    action.display = Default::default();
-    action.grouping = None;
-    for input in &mut action.inputs {
-        input.display = Default::default();
-    }
-    if let Some(handler) = &mut action.handler {
-        for label in handler.refusals.values_mut() {
-            label.clear();
-        }
-    }
-    for guard in &mut action.requires {
-        guard.label = None;
-    }
+    action.clear_presentation();
     if let crate::model::CompiledActionExecution::Proposal { proposal } = &mut action.execution {
         // Form declarations may change without reinterpreting a frozen Action.
         proposal.additional_forms.clear();
         proposal
             .permissions
             .sort_by(|a, b| a.profile_id.cmp(&b.profile_id));
-        for permission in &mut proposal.permissions {
-            for attestation in &mut permission.attests {
-                attestation.source_label.clear();
-            }
-        }
-        for hook in &mut proposal.hooks {
-            hook.display = Default::default();
-        }
         for slot in proposal.attachments.values_mut() {
-            slot.label = None;
-            slot.description = None;
             slot.document_types.sort_by(|a, b| a.id.cmp(&b.id));
-            for document_type in &mut slot.document_types {
-                document_type.label.clear();
-            }
-        }
-        if let Some(guards) = &mut proposal.submit_guards {
-            for guard in &mut guards.identity {
-                guard.label.clear();
-            }
         }
         // The thread changes no frozen work: requests in flight get it at
         // activation.

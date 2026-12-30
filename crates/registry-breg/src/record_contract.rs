@@ -75,16 +75,9 @@ pub(crate) fn record_contract(
     let mut entity = entity.clone();
     entity.source_module = None;
     entity.module_origins = Default::default();
-    entity.display = Default::default();
-    entity.grouping = None;
+    entity.clear_presentation();
     entity.event_record = None;
     entity.indexes.clear();
-    for field in entity.fields.values_mut() {
-        field.display = Default::default();
-    }
-    for field in entity.derived_fields.values_mut() {
-        field.display = Default::default();
-    }
     for relation in entity.derived_relations.values_mut() {
         // The digest beside them covers the bytes.
         relation.sql_bytes.clear();
@@ -97,10 +90,6 @@ pub(crate) fn record_contract(
         // and grant are the timer's own members, and the deliveries it names
         // are among `hookDeliveries`.
         timer.definition_revision.clear();
-    }
-    for hook in entity.hooks.values_mut() {
-        hook.label = None;
-        hook.description = None;
     }
     entity
         .access_profiles
