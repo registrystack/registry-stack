@@ -177,7 +177,9 @@ fn installed_posture_carries_only_the_approved_production_route() {
         refusal.path,
         "/providers/receiver/operations/notify/tokenRef"
     );
-    assert!(refusal.suggested_action.contains("the same account"));
+    assert!(refusal
+        .suggested_action
+        .contains("let the open requests finish first"));
     let changed = change(
         &active.path,
         "/providers/receiver/endpoint",

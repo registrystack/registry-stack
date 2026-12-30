@@ -198,7 +198,7 @@ impl Site {
             Error::Denied,
             format!("/providers/{alias}/operations/{name}/tokenRef"),
             &format!("{alias}.{name} has another token reference than the earlier installation."),
-            "Keep the reference and replace what it refers to, with a credential of the same account. To use another account, let the open requests finish first.",
+            "For a new token or secret of the same account, keep the reference and put the new value behind it. For another account, let the open requests finish first and then change it. If it changes earlier, those runs wait with account-changed until the earlier account is back.",
         )
     }
 

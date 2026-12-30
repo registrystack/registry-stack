@@ -245,11 +245,12 @@ Decide soon in both cases, because a person may be waiting.
 ### Change the account of Flow at an owner
 
 An owner answers an account only about its own requests.
-Before you give Flow another account at a product or partner, pause new submissions and let the open requests to that owner finish.
-The same applies to a new token issuer, because issuer and subject together name the account.
-A new token, secret or certificate of the same account can be put in at any time.
+There are two different changes.
 
-If the account changed while an answer was missing, the run waits with the reason `account-changed`.
+- **A new token, secret or certificate of the same account.** Keep the `tokenRef` and put the new value behind it. You can do this at any time, and there is nothing else to do.
+- **Another account.** Pause new submissions, let the open requests to that owner finish, and then change it. A new token issuer counts as another account, because issuer and subject together name the account.
+
+If the account changes earlier, the runs that miss an answer wait with the reason `account-changed` until the earlier account is back.
 Flow sends nothing and asks the owner nothing, because its answer to the new account would say nothing about the earlier request.
 Put the earlier account back, and the run goes on by itself.
 If the run is blocked with this reason, its recovery time has ended. Put the earlier account back and reconcile.
