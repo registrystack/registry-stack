@@ -11,8 +11,8 @@ use registry_document_generation_client::DocumentGenerationClient;
 use registry_documents_client::{
     ActorKind, CustodianRef, DocumentGrantView, DocumentLabel, DocumentStatus, DocumentView,
     DocumentsClient, DocumentsClientError, GrantState, GranteeRef, IssueGrantRequest, PageRequest,
-    PolicyBinding, Receipt, ReservationView, ReserveDocumentRequest, Settlement, TransportKind,
-    MAXIMUM_PAGE_SIZE,
+    PolicyBinding, ProblemCode, Receipt, ReservationView, ReserveDocumentRequest, Settlement,
+    TransportKind, MAXIMUM_PAGE_SIZE,
 };
 use registry_platform_httputil::client::BearerToken;
 use registry_platform_yaml::{Digest, ExternalId, LocalId};
@@ -486,6 +486,9 @@ impl Grant {
     pub fn recipient(&self) -> &str {
         self.receipt.grantee.subject.as_str()
     }
+    pub fn recipient_issuer(&self) -> Option<&str> {
+        self.receipt.grantee.issuer.as_ref().map(ExternalId::as_str)
+    }
 
     pub fn covers(&self, ready: &Ready) -> bool {
         self.ready == *ready
@@ -601,6 +604,12 @@ impl Store {
             return Err(Failure::Denied);
         }
         Ok(())
+    }
+
+    /// Whether this Document Store can close a key for ever. An older one keeps
+    /// a cancelled reservation or access open.
+    pub async fn closes_keys(&self, token: &BearerToken) -> Result<bool, Failure> {
+        self.client.closes_keys(token).await.map_err(failure)
     }
 
     fn binding(&self) -> Result<String, Failure> {
@@ -1198,6 +1207,11 @@ fn write_failure(error: DocumentsClientError) -> Failure {
         DocumentsClientError::Transport {
             kind: TransportKind::Connect,
         } => Failure::NotSent,
+        // Nobody signs in there, so the owner gave no access and never will.
+        DocumentsClientError::Problem {
+            code: ProblemCode::DocumentGrantIssuerUnknown,
+            ..
+        } => Failure::Refused,
         error => failure(error),
     }
 }

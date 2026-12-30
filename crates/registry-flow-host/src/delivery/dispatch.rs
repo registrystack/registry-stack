@@ -145,6 +145,10 @@ impl GrantCheck {
             issued.selector == selector
                 && issued.application == text(&r.call["values"], "application")?
                 && target.recipient.as_str() == grant.recipient()
+                && target
+                    .recipient_issuer
+                    .as_ref()
+                    .is_none_or(|issuer| Some(issuer.as_str()) == grant.recipient_issuer())
                 && grant.valid_binding()
                 && grant.covers(&ready)
                 && self.grant.entry(r)?["output"]
@@ -194,7 +198,10 @@ impl Delivery {
         };
         let message = match &self.task {
             Task::Grant { directory, .. } => {
-                directory.resolve(self, r)?;
+                match directory {
+                    Some(directory) => drop(directory.resolve(self, r)?),
+                    None => drop(applicant(r)?),
+                }
                 None
             }
             Task::Message {
@@ -468,16 +475,21 @@ impl Delivery {
                 source,
                 ..
             } => {
-                let row = directory.resolve(self, r)?;
+                let row = directory
+                    .as_ref()
+                    .map(|directory| directory.resolve(self, r))
+                    .transpose()?;
                 let doc = text(values, "document")?;
                 let version = text(values, "version")?;
                 let prior = source
                     .as_ref()
                     .map(|s| s.ready(r, &trace.scope))
                     .transpose()?;
-                if (prior.is_none() || row.document.is_some())
-                    && (row.document.is_none_or(|v| v.to_string() != doc)
-                        || row.version.is_none_or(|v| v.to_string() != version))
+                let listed = row.as_ref().map(|row| (row.document, row.version));
+                let (listed, edition) = listed.unwrap_or_default();
+                if (prior.is_none() || listed.is_some())
+                    && (listed.is_none_or(|v| v.to_string() != doc)
+                        || edition.is_none_or(|v| v.to_string() != version))
                 {
                     return Err(Error::Denied);
                 }
@@ -497,9 +509,16 @@ impl Delivery {
                     }
                     ready => ready.map_err(failure)?,
                 };
+                let (issuer, subject) = match row {
+                    Some(row) => (row.recipient_issuer, row.recipient),
+                    None => {
+                        let (issuer, subject) = applicant(r)?;
+                        (Some(issuer), subject)
+                    }
+                };
                 let reader = GranteeRef {
-                    issuer: None,
-                    subject: row.recipient,
+                    issuer,
+                    subject,
                     kind: ActorKind::Human,
                 };
                 let request = store
@@ -530,6 +549,9 @@ impl Delivery {
                         .await
                     {
                         Err(Failure::NotSent) => return Ok(Observation::NotDispatched),
+                        // The Document Store accepts no sign-in from the issuer
+                        // of this person. It gave no access.
+                        Err(Failure::Refused) => return Ok(Observation::Refused),
                         grant => grant.map_err(failure)?,
                     };
                     let Some(grant) = grant else {
@@ -721,6 +743,16 @@ impl Delivery {
     }
 }
 
+/// The person who applied, as the verified sign-in that started the run names
+/// them. The service that filed for them never stands in. A run without a
+/// person stops here, before anything leaves.
+pub(super) fn applicant(r: &Invocation) -> Result<(ExternalId, ExternalId)> {
+    let person = r.protected.get("person").ok_or(Error::Denied)?;
+    let person: registry_flow::VerifiedPerson = serde_json::from_value(person.clone())?;
+    let id = |value| ExternalId::new(value).map_err(|_may_quote_person| Error::Invalid);
+    Ok((id(person.issuer)?, id(person.subject)?))
+}
+
 /// The first request of a key, or the same one again.
 async fn dispatch_mode(
     journal: &Handoff<'_>,
@@ -747,19 +779,28 @@ impl Owner for Delivery {
     async fn preflight(&self) -> Result<()> {
         let bearer = token(&self.token).await?;
         match &self.task {
-            Task::Store { store, .. } => store.check_policy(&bearer).await.map_err(failure)?,
+            Task::Store { store, .. } => {
+                store.check_policy(&bearer).await.map_err(failure)?;
+                // A cancel must be able to close what this step has asked for.
+                if self.v2 && !store.closes_keys(&bearer).await.map_err(failure)? {
+                    return Err(Error::Incompatible);
+                }
+            }
             Task::Grant {
                 store,
                 directory,
                 check_grant_terms,
                 ..
             } => {
-                directory.check(
-                    &self.resolver,
-                    &self.process,
-                    &self.settings["selector"],
-                    None,
-                )?;
+                if let Some(directory) = directory {
+                    directory.check(
+                        &self.resolver,
+                        &self.process,
+                        &self.settings["selector"],
+                        None,
+                        self.v2,
+                    )?;
+                }
                 // A lower limit for new grants must not prevent a restart
                 // from reading an existing grant. Documents still checks
                 // the current policy on every issuance.
@@ -770,12 +811,14 @@ impl Owner for Delivery {
             Task::Message {
                 template,
                 directory,
+                access,
                 ..
             } => directory.check(
                 &self.resolver,
                 &self.process,
                 &self.settings["selector"],
                 Some(template.transport()),
+                self.v2 && access.is_some(),
             )?,
             Task::Render {
                 client, template, ..

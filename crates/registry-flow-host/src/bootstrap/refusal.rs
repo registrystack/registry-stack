@@ -5,7 +5,7 @@
 use super::Site;
 use crate::installation::Provider;
 use registry_flow::Error;
-use registry_flow_core::{recovery, Activity, FlowProvider, Kind, Plan, Process, Settings, Step};
+use registry_flow_core::{recovery, FlowProvider, Kind, Plan, Process, Settings, Step};
 use registry_platform_yaml::Diagnostic;
 use std::collections::BTreeSet;
 
@@ -249,13 +249,11 @@ impl Site {
         let label = recovery::called(step);
         match (found, config) {
             (Some(found), _) => self.refuse(error, path, &found.message, &found.fix),
-            (None, Some((op, None)))
-                if matches!(op.activity, Activity::RenderDocument | Activity::SendMessage) =>
-            {
+            (None, Some((op, None))) if recovery::has_defaults(op) => {
                 self.refuse(
                     error,
                     path,
-                    &format!("\"{label}\" makes a document or sends a message, and its variant does not say how."),
+                    &format!("\"{label}\" makes, stores or opens a document or sends a message, and its variant does not say how."),
                     "Add delivery to the variant.",
                 )
             }
@@ -265,6 +263,12 @@ impl Site {
                 &format!("\"{label}\" waits for a delivery report, and this transport gives none."),
                 "Use the transport sms-reports, or evidence accepted in the step.",
             ),
+            (None, Some((op, Some(delivery))))
+                if plan.composition.is_some() && delivery.reader_problem(op).is_some() =>
+            {
+                let (message, fix) = delivery.reader_problem(op).unwrap_or_default();
+                self.refuse(error, path, &format!("\"{label}\" {message}"), fix)
+            }
             (None, Some((op, Some(delivery)))) if !delivery.fills_every_value(op) => self.refuse(
                 error,
                 path,

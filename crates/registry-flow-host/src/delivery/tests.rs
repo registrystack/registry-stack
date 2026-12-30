@@ -14,6 +14,7 @@ fn independent_activities_take_only_their_own_authority() {
         json!({"type":"store","policy":policy,"custodian":"institution","contentRole":"letter"}),
         json!({"type":"store","policy":policy,"custodian":"institution","contentRole":"evidence","fileField":"proof"}),
         json!({"type":"grant","policy":policy,"custodian":"institution","directory":directory}),
+        json!({"type":"grant","policy":policy,"custodian":"institution","documentRole":"stored"}),
         json!({"type":"message","transport":"smtp","directory":directory,"data":{"due":"deadline"}}),
         json!({"type":"message","transport":"sms-reports","directory":directory,"data":{"document":"document"},
             "access":{"grantRole":"access","documentRole":"stored","policy":policy,"custodian":"institution","expiryHours":48}}),
@@ -117,4 +118,87 @@ fn event_directory_rejects_another_source_or_application() {
     assert!(select("ABC", &event).is_ok());
     assert!(select("XYZ", &event).is_err());
     assert!(select("ABC", &json!({"source":"other","objectType":"case"})).is_err());
+}
+
+/// Every access names where its reader signs in. The two formats differ only
+/// in what a list may leave out.
+#[test]
+fn a_list_of_readers_says_where_each_of_them_signs_in() {
+    let secrets = tempfile::tempdir().unwrap();
+    let resolver = SecretResolver::new(
+        [registry_platform_config::SecretProvider::File],
+        secrets.path(),
+    )
+    .unwrap();
+    let row = |issuer: Option<&str>| {
+        let mut row = json!({"process":"submit","issuer":"https://services.example","subject":"desk",
+            "application":"ABC","selector":"lawyer","recipient":"mara"});
+        if let Some(issuer) = issuer {
+            row["recipientIssuer"] = json!(issuer);
+        }
+        row
+    };
+    let check = |rows: Value, selector: &str| {
+        let bytes = serde_json::to_vec(&rows).unwrap();
+        let path = secrets.path().join("people");
+        std::fs::write(&path, &bytes).unwrap();
+        #[cfg(unix)]
+        std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o600))
+            .unwrap();
+        let directory: Directory = serde_json::from_value(json!({
+            "entriesRef":"secret:file/people",
+            "entriesDigest":registry_platform_config::sha256_uri(&bytes)
+        }))
+        .unwrap();
+        directory.check(&resolver, "submit", selector, None, true)
+    };
+    let known = row(Some("https://people.example"));
+    check(json!([known]), "lawyer").unwrap();
+    let mut second = row(None);
+    second["application"] = json!("XYZ");
+    assert!(matches!(
+        check(json!([known, second]), "lawyer"),
+        Err(Error::Incompatible)
+    ));
+    // Another selector's row does not have to say it.
+    second["selector"] = json!("office");
+    check(json!([known, second]), "lawyer").unwrap();
+}
+
+/// Neither the service that filed nor the owner of an event stands in for the
+/// person who applied.
+#[test]
+fn a_run_without_a_person_gives_the_applicant_no_access() {
+    let run = |protected: Value| Invocation {
+        run: uuid::Uuid::new_v4(),
+        step: "allow".into(),
+        operation: "archive.open".into(),
+        operation_key: pin(),
+        destination: "archive".into(),
+        audience: "urn:archive".into(),
+        service_role: "worker".into(),
+        binding_revision: pin(),
+        call: json!({"values":{}}),
+        protected,
+        deadline_seconds: None,
+    };
+    let portal = json!({"issuer":"https://services.example","subject":"portal"});
+    let person = json!({"issuer":"https://people.example","subject":"mara"});
+    let (issuer, subject) =
+        dispatch::applicant(&run(json!({"caller":portal,"person":person}))).unwrap();
+    assert_eq!(
+        (issuer.as_str(), subject.as_str()),
+        ("https://people.example", "mara")
+    );
+    for nobody in [
+        json!({"caller":portal}),
+        json!({"producer":{"source":"licences","objectType":"case"}}),
+    ] {
+        assert!(matches!(
+            dispatch::applicant(&run(nobody)),
+            Err(Error::Denied)
+        ));
+    }
+    let unsigned = json!({"caller":portal,"person":{"subject":"mara"}});
+    assert!(dispatch::applicant(&run(unsigned)).is_err());
 }

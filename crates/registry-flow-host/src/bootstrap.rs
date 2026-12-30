@@ -602,7 +602,13 @@ struct BoundOwner {
 }
 
 impl BoundOwner {
-    fn preflight_problem(&self, site: &Site, process: &str, step: &str) -> Option<Diagnostic> {
+    fn preflight_problem(
+        &self,
+        site: &Site,
+        process: &str,
+        step: &str,
+        error: &Error,
+    ) -> Option<Diagnostic> {
         let site = self.prior.as_deref().unwrap_or(site);
         let plan = self.plan.checked();
         let step = plan.processes.get(process)?.steps.get(step)?;
@@ -611,7 +617,13 @@ impl BoundOwner {
             .ok()?
             .selection(plan.operation(step)?)
             .ok()?;
-        let mut problem = variant.human.as_ref()?.preflight_problem(&step.reference)?;
+        let mut problem = match (&variant.human, &variant.delivery) {
+            (Some(human), _) => human.preflight_problem(&step.reference)?,
+            (None, Some(_)) => {
+                crate::delivery::preflight_problem(step, plan.operation(step)?, error)?
+            }
+            _ => return None,
+        };
         problem.artifact = Some(site.envelope.kind.to_owned());
         problem.source = Some(registry_platform_yaml::Source {
             file: site.path.display().to_string(),
@@ -941,7 +953,7 @@ async fn run_installed(
     if proposed || matches!(cli.command, Operation::Serve { .. }) {
         for bound in owners.values() {
             if let Err((process, step, error)) = bound.owner.preflight_components().await {
-                *diagnostic = bound.preflight_problem(&dispatch.site, process, step);
+                *diagnostic = bound.preflight_problem(&dispatch.site, process, step, &error);
                 return Err(error);
             }
         }

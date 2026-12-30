@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
-//! What a rendered document (a letter, a permit, a report) and a message are,
-//! in one place. The reader fills in what the author left out, the check and
+//! What a rendered document (a letter, a permit, a report), a stored document,
+//! an access to it and a message are, in one place. The reader fills in what the author left out, the check and
 //! the export explain what cannot run, and the host applies the same rules to
 //! the package it received.
 use crate::{
@@ -45,8 +45,8 @@ fn issue(at: &str, message: String, fix: impl Into<String>) -> Option<Issue> {
 }
 
 impl Recovery {
-    /// What stands for a block that the contract does not have. Only a document
-    /// and an email may leave it out. `left_out` keeps the fact for the check
+    /// What stands for a block that the contract does not have. Only the
+    /// delivery steps may leave it out. `left_out` keeps the fact for the check
     /// and the review.
     pub(crate) fn left_out() -> Self {
         Self {
@@ -79,7 +79,7 @@ fn codes(names: &[&str]) -> Field {
     }
 }
 
-/// The complete results of a document or a message with these settings.
+/// The complete results of a delivery step with these settings.
 fn results(op: &Operation) -> Option<(Index<Field>, &'static [&'static str])> {
     let (statuses, fields): (&[&str], Vec<(&str, Field)>) = match op.activity {
         Activity::RenderDocument => (
@@ -113,6 +113,23 @@ fn results(op: &Operation) -> Option<(Index<Field>, &'static [&'static str])> {
             },
             vec![("message", result(Type::Reference, true))],
         ),
+        Activity::StoreDocument => {
+            let ready = || Field {
+                on: serde_json::from_value(serde_json::json!(["ready"])).expect("a local code"),
+                ..result(Type::Reference, true)
+            };
+            (
+                &["ready", "rejected"],
+                vec![("document", ready()), ("version", ready())],
+            )
+        }
+        Activity::GrantDocumentAccess => (
+            &["active"],
+            vec![
+                ("grant", result(Type::Reference, true)),
+                ("expiry", result(Type::Instant, true)),
+            ],
+        ),
         _ => return None,
     };
     let mut all: Index<Field> = fields.into_iter().map(|(k, v)| (k.into(), v)).collect();
@@ -120,15 +137,19 @@ fn results(op: &Operation) -> Option<(Index<Field>, &'static [&'static str])> {
     Some((all, statuses))
 }
 
-/// Only a document and a message may leave out how they recover.
-pub(crate) fn has_defaults(op: &Operation) -> bool {
+/// The steps that make, keep or open a document, or send a message. Only they
+/// may leave out how they recover.
+pub fn has_defaults(op: &Operation) -> bool {
     matches!(
         op.activity,
-        Activity::RenderDocument | Activity::SendMessage
+        Activity::RenderDocument
+            | Activity::StoreDocument
+            | Activity::GrantDocumentAccess
+            | Activity::SendMessage
     )
 }
 
-/// Fill in what a v1alpha2 document or message leaves out. Everything else is
+/// Fill in what a v1alpha2 delivery step leaves out. Everything else is
 /// kept as written, so a formal return without `recovery` stays refused.
 pub(crate) fn fill(op: &mut Operation) {
     if !has_defaults(op) {
@@ -138,9 +159,10 @@ pub(crate) fn fill(op: &mut Operation) {
         op.settings
             .entry("evidence".into())
             .or_insert_with(|| "accepted".into());
-        if op.recovery.left_out && !formal_return(op) {
-            op.recovery.settlement = Some(Settlement::ByKey);
-        }
+    }
+    // Only a render needs no closing. A repeat leaves nothing at its owner.
+    if op.recovery.left_out && op.activity != Activity::RenderDocument && !formal_return(op) {
+        op.recovery.settlement = Some(Settlement::ByKey);
     }
     if op.outputs.is_empty() {
         if let Some((outputs, _)) = results(op) {
@@ -192,7 +214,7 @@ pub(crate) fn settlement_issue(op: &Operation, name: &str) -> Option<Issue> {
             (recovery.settlement.is_some() || recovery.method != Method::Lookup).then_some(())?;
             issue(
                 "/recovery",
-                format!("\"{name}\" says how the document service recovers a document. Flow keeps the document itself."),
+                format!("\"{name}\" says how the document service recovers a document. Flow recovers it from its own table."),
                 "Leave out recovery.",
             )
         }
@@ -222,28 +244,25 @@ pub(crate) fn settlement_issue(op: &Operation, name: &str) -> Option<Issue> {
         ),
         Activity::NotifyASystem => issue(
             "/activity",
-            format!("\"{name}\" notifies another system. A flow of format v1alpha2 cannot do that yet."),
+            format!(
+                "\"{name}\" notifies another system. A flow of format v1alpha2 cannot do that yet."
+            ),
             "Use a request to the other system instead.",
         ),
         _ => None,
     }
 }
 
-/// The complete closed shape of a document or a message: its settings, its
+/// The complete closed shape of a delivery step: its settings, its
 /// results and the values it takes. The host refuses every other shape.
 pub fn delivery_issue(op: &Operation, name: &str) -> Option<Issue> {
-    let (_, statuses) = match op.activity {
-        Activity::RenderDocument | Activity::SendMessage => match results(op) {
-            Some(expected) => expected,
-            None => {
-                return issue(
-                    "/settings/evidence",
-                    format!("\"{name}\" waits for something that Notifications does not report."),
-                    "Write accepted, or delivered for an SMS with delivery reports.",
-                )
-            }
-        },
-        _ => return None,
+    has_defaults(op).then_some(())?;
+    let Some((_, statuses)) = results(op) else {
+        return issue(
+            "/settings/evidence",
+            format!("\"{name}\" waits for something that Notifications does not report."),
+            "Write accepted, or delivered for an SMS with delivery reports.",
+        );
     };
     setting_issue(op, name)
         .or_else(|| result_issue(op, name, statuses))
@@ -252,12 +271,13 @@ pub fn delivery_issue(op: &Operation, name: &str) -> Option<Issue> {
 
 fn setting_issue(op: &Operation, name: &str) -> Option<Issue> {
     let letter = op.activity == Activity::RenderDocument;
-    let needed: &[&str] = if letter {
-        &["documentType", "version", "locale"]
-    } else {
-        &[
+    let needed: &[&str] = match op.activity {
+        Activity::RenderDocument => &["documentType", "version", "locale"],
+        Activity::StoreDocument => &["policy", "custodian"],
+        Activity::GrantDocumentAccess => &["policy", "selector", "expiryHours", "granteeKind"],
+        _ => &[
             "sender", "template", "version", "locale", "selector", "evidence",
-        ]
+        ],
     };
     if let Some(key) = needed
         .iter()
@@ -300,14 +320,40 @@ fn setting_issue(op: &Operation, name: &str) -> Option<Issue> {
             "Write the version of the document type, for example 1.",
         );
     }
+    if op.activity == Activity::GrantDocumentAccess {
+        if op.settings["granteeKind"] != "human" {
+            return issue(
+                "/settings/granteeKind",
+                format!("\"{name}\" gives access to something that is not a person."),
+                "Write human here and in the process.",
+            );
+        }
+        if access_hours(&op.settings["expiryHours"]).is_none() {
+            return issue(
+                "/settings/expiryHours",
+                format!("\"{name}\" does not say for how many hours the person may open the document."),
+                format!("Write a whole number from 1 to {MAXIMUM_ACCESS_HOURS} in expiryHours, here and in the process."),
+            );
+        }
+    }
     None
 }
 
+/// Document Store caps every policy at one year.
+const MAXIMUM_ACCESS_HOURS: u32 = 8_760;
+
+/// The duration of an access, written as a plain whole number.
+pub fn access_hours(text: &str) -> Option<u32> {
+    let hours = text.parse::<u32>().ok()?;
+    ((1..=MAXIMUM_ACCESS_HOURS).contains(&hours) && hours.to_string() == text).then_some(hours)
+}
+
 fn result_issue(op: &Operation, name: &str, statuses: &[&str]) -> Option<Issue> {
-    let thing = if op.activity == Activity::RenderDocument {
-        "document"
-    } else {
-        "message"
+    let thing = match op.activity {
+        Activity::RenderDocument => "document",
+        Activity::StoreDocument => "stored document",
+        Activity::GrantDocumentAccess => "given access",
+        _ => "message",
     };
     let status = op.outputs.get("status");
     if let Some(code) = status
@@ -343,7 +389,7 @@ fn result_issue(op: &Operation, name: &str, statuses: &[&str]) -> Option<Issue> 
                     && f.basis == Basis::Confirmed
                     && !f.optional
                     && !f.constant
-                    && f.on.is_empty()
+                    && f.on == wanted.on
                     && f.codes.len() == wanted.codes.len()
                     && wanted.codes.iter().all(|code| f.codes.contains(code))
             })
@@ -358,29 +404,72 @@ fn result_issue(op: &Operation, name: &str, statuses: &[&str]) -> Option<Issue> 
     None
 }
 
-const FIXED_TEXT: &str =
-    "Write fixed words into the template, or take the value from a step or the start.";
+fn fixed_text(op: &Operation) -> &'static str {
+    if matches!(
+        op.activity,
+        Activity::RenderDocument | Activity::SendMessage
+    ) {
+        "Write fixed words into the template, or take the value from a step or the start."
+    } else {
+        "Take the value from a step or the start."
+    }
+}
+
+/// The values that a step always takes, in plain words.
+fn required_values(activity: Activity) -> &'static [(&'static str, Type, &'static str)] {
+    const CASE: (&str, Type, &str) = ("application", Type::Reference, "the reference of the case");
+    match activity {
+        Activity::RenderDocument => &[("issuedAt", Type::Instant, "the time of issue")],
+        Activity::StoreDocument => &[CASE, ("content", Type::Reference, "the document to keep")],
+        Activity::GrantDocumentAccess => &[
+            CASE,
+            ("document", Type::Reference, "the document"),
+            ("version", Type::Reference, "the version of the document"),
+        ],
+        _ => &[CASE],
+    }
+}
 
 fn value_issue(op: &Operation, name: &str) -> Option<Issue> {
-    let (reserved, kind, what) = if op.activity == Activity::RenderDocument {
-        ("issuedAt", Type::Instant, "the time of issue")
-    } else {
-        ("application", Type::Reference, "the reference of the case")
-    };
-    if op.inputs.get(reserved).is_none_or(|f| f.kind != kind) {
+    let required = required_values(op.activity);
+    if let Some((key, _, what)) = required
+        .iter()
+        .find(|(key, kind, _)| op.inputs.get(*key).is_none_or(|f| f.kind != *kind))
+    {
         return issue(
             "/inputs",
             format!("\"{name}\" does not get {what}."),
-            format!("Add the value {reserved} and take it from the start or from a step."),
+            format!("Add the value {key} and take it from the start or from a step."),
         );
     }
-    let values = op.inputs.len() - 1;
-    if !(1..=MAXIMUM_VALUES).contains(&values) {
-        return issue(
-            "/inputs",
-            format!("\"{name}\" gives the template {values} values."),
-            format!("Give it between 1 and {MAXIMUM_VALUES} values beside {reserved}."),
-        );
+    let optional: Option<&[&str]> = match op.activity {
+        Activity::StoreDocument => Some(&["label"]),
+        Activity::GrantDocumentAccess => Some(&[]),
+        _ => None,
+    };
+    if let Some(optional) = optional {
+        if let Some((key, _)) = op.inputs.iter().find(|(key, field)| {
+            !required.iter().any(|(name, ..)| name == key)
+                && !(optional.contains(&key.as_str()) && field.kind == Type::String)
+        }) {
+            return issue(
+                &format!("/inputs/{key}"),
+                format!("\"{name}\" has the value {key}, which nothing uses."),
+                format!("Remove {key} here and in the process."),
+            );
+        }
+    } else {
+        let values = op.inputs.len() - required.len();
+        if !(1..=MAXIMUM_VALUES).contains(&values) {
+            return issue(
+                "/inputs",
+                format!("\"{name}\" gives the template {values} values."),
+                format!(
+                    "Give it between 1 and {MAXIMUM_VALUES} values beside {}.",
+                    required[0].0
+                ),
+            );
+        }
     }
     for (key, field) in &op.inputs {
         let at = format!("/inputs/{key}");
@@ -388,7 +477,7 @@ fn value_issue(op: &Operation, name: &str) -> Option<Issue> {
             return issue(
                 &at,
                 format!("\"{name}\" has a fixed text for {key}."),
-                FIXED_TEXT,
+                fixed_text(op),
             );
         }
         if field.optional {
@@ -401,7 +490,7 @@ fn value_issue(op: &Operation, name: &str) -> Option<Issue> {
         if field.basis == Basis::Proposed {
             return issue(
                 &at,
-                format!("\"{name}\" sends {key}, which nobody has confirmed."),
+                format!("\"{name}\" uses {key}, which nobody has confirmed."),
                 format!("Let an office or a register confirm {key} first."),
             );
         }
@@ -485,13 +574,7 @@ pub fn carries_returned_decision(plan: &Plan, process: &Process, step: &Step) ->
 /// A fixed text in the process. The contract alone cannot show it, and the
 /// analysis of the flow would only report a missing source.
 pub(crate) fn fixed_value_issue(plan: &Plan, step: &Step) -> Option<Issue> {
-    let op = plan.operation(step)?;
-    if !matches!(
-        op.activity,
-        Activity::RenderDocument | Activity::SendMessage
-    ) {
-        return None;
-    }
+    let op = plan.operation(step).filter(|op| has_defaults(op))?;
     let (key, _) = step
         .inputs
         .iter()
@@ -499,22 +582,15 @@ pub(crate) fn fixed_value_issue(plan: &Plan, step: &Step) -> Option<Issue> {
     issue(
         "",
         format!("\"{}\" has a fixed text for {key}.", called(step)),
-        FIXED_TEXT,
+        fixed_text(op),
     )
 }
 
 /// The rules that need the whole flow. The check and the host both ask them
-/// for every step that makes a document or sends a message.
+/// for every delivery step.
 pub fn step_issue(plan: &Plan, process: &Process, step: &Step) -> Option<Issue> {
-    let op = plan.operation(step)?;
-    if plan.composition.is_none()
-        || !matches!(
-            op.activity,
-            Activity::RenderDocument | Activity::SendMessage
-        )
-    {
-        return None;
-    }
+    let op = plan.operation(step).filter(|op| has_defaults(op))?;
+    plan.composition.as_ref()?;
     let name = called(step);
     if let Some((key, _)) = step.inputs.iter().find(|(_, mapping)| {
         !matches!(mapping, Mapping::From(path) if process.direct_source(path).is_some())
@@ -528,9 +604,7 @@ pub fn step_issue(plan: &Plan, process: &Process, step: &Step) -> Option<Issue> 
     if process.timers.contains_key(&step.id) {
         return issue(
             "",
-            format!(
-                "\"{name}\" has a timer. A document or a message cannot be taken back after a while."
-            ),
+            format!("\"{name}\" has a timer. What it has done cannot be taken back after a while."),
             "Remove the timer. A deadline for the whole run stays possible.",
         );
     }
@@ -538,15 +612,35 @@ pub fn step_issue(plan: &Plan, process: &Process, step: &Step) -> Option<Issue> 
         plan.schedule(id).is_some() && plan.reachable(id).contains(process.id.as_str())
     };
     if plan.processes.keys().any(by_the_clock) {
-        let what = if op.activity == Activity::RenderDocument {
-            "makes a document"
-        } else {
-            "sends a message"
+        let what = match op.activity {
+            Activity::RenderDocument => "makes a document",
+            Activity::StoreDocument => "stores a document",
+            Activity::GrantDocumentAccess => "gives access to a document",
+            _ => "sends a message",
         };
         return issue(
             "",
             format!("\"{name}\" {what} in a flow that the clock starts. That works only for a caller or an event."),
             "Start the flow by a request or an event.",
+        );
+    }
+    if opens_for_applicant(op)
+        && plan
+            .processes
+            .keys()
+            .any(|id| plan.starts_by_event(id) && plan.reachable(id).contains(process.id.as_str()))
+    {
+        return issue(
+            "",
+            format!("\"{name}\" gives access to the person who applied, in a flow that an event starts. An event names no person."),
+            "Start the flow by a request, or name another selector and let the operator list the person.",
+        );
+    }
+    if op.activity == Activity::GrantDocumentAccess && stored_by(plan, process, step).is_none() {
+        return issue(
+            "",
+            format!("\"{name}\" gives access to a document that no step of this flow stored."),
+            "Take document and version from the same step that stores the document.",
         );
     }
     if op.activity == Activity::SendMessage
@@ -560,6 +654,58 @@ pub fn step_issue(plan: &Plan, process: &Process, step: &Step) -> Option<Issue> 
         );
     }
     None
+}
+
+/// The selector of the person who applied: the one whose verified sign-in
+/// started the run. Every other selector is a row of the operator's directory.
+pub const APPLICANT: &str = "initiator";
+
+/// Whether this step gives access to the person who applied.
+pub fn opens_for_applicant(op: &Operation) -> bool {
+    op.activity == Activity::GrantDocumentAccess
+        && op.settings.get("selector").is_some_and(|s| s == APPLICANT)
+}
+
+impl Plan {
+    /// Whether a run of this flow gives access to the person who applied, here
+    /// or in a flow that it calls. Such a run starts only for a verified person.
+    /// A flow that is only called starts no run, so its caller needs the person.
+    pub fn needs_person(&self, process: &str) -> bool {
+        self.composition.is_some()
+            && self
+                .processes
+                .get(process)
+                .is_some_and(|p| p.steps[&p.start].kind != Kind::Callable)
+            && self
+                .reachable(process)
+                .iter()
+                .flat_map(|id| self.processes[*id].steps.values())
+                .filter_map(|step| self.operation(step))
+                .any(opens_for_applicant)
+    }
+
+    fn starts_by_event(&self, process: &str) -> bool {
+        let process = &self.processes[process];
+        process.steps[&process.start].kind == Kind::Event
+    }
+}
+
+/// The one step whose stored document this access opens. A value from the start
+/// could name any document that the office keeps.
+fn stored_by<'a>(plan: &Plan, process: &'a Process, step: &Step) -> Option<&'a Step> {
+    let source = |key: &str| {
+        let Mapping::From(path) = step.inputs.get(key)? else {
+            return None;
+        };
+        let (name, field) = process.direct_source(path)?.split_once('.')?;
+        (field == key).then(|| process.steps.get(name))?
+    };
+    let store = source("document")?;
+    (source("version")?.id == store.id
+        && plan
+            .operation(store)
+            .is_some_and(|op| op.activity == Activity::StoreDocument))
+    .then_some(store)
 }
 
 /// The contracts under one operation name share one set of retries.
