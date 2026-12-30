@@ -32,7 +32,7 @@ const WAKE: &str = "flow-wake-v1";
 /// Activities in one history before the run continues in a new one. The
 /// number belongs to the interpreter version: a replay must change histories
 /// at the same place.
-const HISTORY_TURNS: i64 = 32;
+pub(crate) const HISTORY_TURNS: i64 = 32;
 /// How long an activity repeats its work while the database is away. A
 /// restart of the database fits. A longer absence ends the execution, and
 /// the sweep starts its successor.
@@ -50,10 +50,10 @@ pub(crate) const OFTEN: i64 = 6;
 /// as long up to an hour, until an execution has lived for an hour.
 const PAUSE_SECONDS: i64 = 300;
 const HOUR_SECONDS: i64 = 3600;
-/// The replacements of run `r` within a day, counted with its last start.
+/// The replacements of an open run `r` within a day, counted with its last start.
 /// Nothing once a step was confirmed or a day has passed since then.
 pub(crate) const RESTARTS: &str = "(SELECT o.attempt-1 FROM flow_outbox o
-    WHERE o.run_id=r.run_id AND o.intent='start:'||r.generation AND r.ended_at IS NULL
+    WHERE o.run_id=r.run_id AND o.intent='start:'||r.generation
       AND (o.state='pending' OR o.delivered_at>clock_timestamp()-interval '1 day'
         AND NOT EXISTS (SELECT 1 FROM flow_effects e
           WHERE e.run_id=r.run_id AND e.confirmed_at>o.delivered_at)))";

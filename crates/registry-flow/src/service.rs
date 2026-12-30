@@ -960,8 +960,9 @@ fn status(row: &Row) -> Status {
     let timer = row.get::<_, &str>("interpreter_version") == INTERPRETER_VERSION_V2
         && row.get::<_, Option<&str>>("pending").is_none()
         && row.get::<_, Option<&str>>("stopping").is_none();
-    // A blocked run names its own reason.
+    // A blocked or ended run names its own reason.
     let often = state != "blocked"
+        && row.get::<_, Option<Uuid>>("terminal_receipt").is_none()
         && row
             .get::<_, Option<i32>>("restarts")
             .is_some_and(|n| i64::from(n) >= OFTEN);
