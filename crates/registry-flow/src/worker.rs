@@ -70,13 +70,18 @@ async fn cached(tx: &Transaction<'_>, ticket: Ticket) -> Result<Option<Turn>> {
 }
 
 /// The history of a run is trimmed together with its older receipts. An
-/// activity whose successor has finished must not begin again without one.
+/// activity that comes back so late that its receipt can be among them must
+/// not begin again.
 async fn superseded(tx: &Transaction<'_>, ticket: Ticket) -> Result<bool> {
     Ok(tx
         .query_one(
             "SELECT EXISTS(SELECT 1 FROM flow_activity_receipts
-            WHERE run_id=$1 AND generation=$2 AND invocation>$3)",
-            &[&ticket.run, &ticket.generation, &ticket.invocation],
+            WHERE run_id=$1 AND generation=$2 AND invocation>=$3)",
+            &[
+                &ticket.run,
+                &ticket.generation,
+                &(ticket.invocation + engine::HISTORY_TURNS),
+            ],
         )
         .await?
         .get(0))
