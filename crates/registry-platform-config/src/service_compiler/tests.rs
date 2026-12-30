@@ -287,6 +287,23 @@ fn a_public_function_cannot_reach_flow() {
 }
 
 #[test]
+fn a_function_cannot_reach_flow_as_its_caller() {
+    let report = function_plan_with(
+        &flow_service("{orders: {path: flow}}"),
+        "functions:\n  review-inbox:\n    asCaller: [permits, flow]\n    asService: {role: intake, products: [flow]}\n",
+    )
+    .err()
+    .expect("Flow takes no token of a person");
+    assert_eq!(
+        codes_and_paths(&report),
+        found(&[(
+            "rstack.service.function-as-caller-product",
+            "/functions/review-inbox/asCaller/1"
+        )])
+    );
+}
+
+#[test]
 fn flow_projects_cannot_use_reserved_client_members() {
     for name in ["booking", "to-string", "document-generation"] {
         let diagnostic = refusal(

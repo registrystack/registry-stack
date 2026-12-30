@@ -499,6 +499,12 @@ impl ProductKind {
         }
     }
 
+    /// Whether the product takes a token of the signed-in person. Flow takes
+    /// only the token of a service, and learns the person from its context.
+    pub const fn takes_person_token(self) -> bool {
+        !matches!(self, Self::Flow)
+    }
+
     /// The kind a function may reach, or `None` for one it cannot call.
     fn callable(product: &str) -> Option<Self> {
         Some(match product {
@@ -1903,7 +1909,17 @@ fn resolve_functions(
         let as_caller = findings
             .products("/asCaller", &as_caller, products)
             .into_iter()
-            .map(|(_, product)| product)
+            .map(|(index, product)| {
+                if !product.kind.takes_person_token() {
+                    findings.add(
+                        &format!("/asCaller/{index}"),
+                        "rstack.service.function-as-caller-product",
+                        "Flow takes no token of a person, so a function cannot reach it as its caller.",
+                        "List it under asService. Flow still learns which signed-in person called the function.",
+                    );
+                }
+                product
+            })
             .collect();
         if let Some(page) = &callers.page {
             for (index, name) in page.roles.iter().enumerate() {

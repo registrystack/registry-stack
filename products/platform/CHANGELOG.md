@@ -9,6 +9,12 @@
   (`rctx.signInExternal`). If the person acts for a party, the
   context and the audit entry name the party too, without a
   `Registry-Acting-For` header. Service calls to other products are unchanged.
+  `rstack service check` and `registry-session check` refuse Flow under
+  `asCaller`, because Flow takes no token of a person.
+- `signIns: []` closes a module to every signed-in person also when a page,
+  machine or webhook function reaches it with its service role. Only a public
+  function or a development preview could use such a module before. Session still
+  refuses it when a function lists the module under `asCaller`.
 - BREAKING: A function in `service.yaml` can reach Flow. List `flow` in its
   `asService.products` when the service has one Flow project, or the project ID
   when it has several, and give the role a `flow` access profile. A public
