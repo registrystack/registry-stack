@@ -85,6 +85,20 @@ impl Case<'_> {
             .await
     }
 
+    /// Go on with a store step until its document is ready.
+    async fn stored(&self, staged: &(String, Reservation)) -> Ready {
+        tokio::time::timeout(Duration::from_secs(30), async {
+            loop {
+                match self.store(staged, Mode::Repeat).await.unwrap() {
+                    Some(Status::Ready(ready)) => break ready,
+                    _ => sleep(Duration::from_millis(100)).await,
+                }
+            }
+        })
+        .await
+        .unwrap()
+    }
+
     async fn give(&self, request: &AccessRequest) -> Result<Option<Grant>, Failure> {
         self.journal
             .release(
@@ -201,16 +215,7 @@ async fn owner_away(case: &Case<'_>) {
         archive(&storing, Mode::Repeat).await.err(),
         Some(Failure::Unavailable)
     );
-    let ready = tokio::time::timeout(Duration::from_secs(30), async {
-        loop {
-            match archive(&case.storing, Mode::Repeat).await.unwrap() {
-                Some(Status::Ready(ready)) => break ready,
-                _ => sleep(Duration::from_millis(100)).await,
-            }
-        }
-    })
-    .await
-    .unwrap();
+    let ready = case.stored(&staged).await;
     assert_eq!(case.docs.count("documents_documents").await, documents + 1);
 
     let access = case.access("away", &ready);
@@ -228,6 +233,34 @@ async fn owner_away(case: &Case<'_>) {
     let given = release(&case.granting, Mode::Repeat).await.unwrap();
     assert_eq!(given.unwrap().recipient(), "reader");
     assert_eq!(case.docs.count("documents_grants").await, grants + 1);
+
+    // A cancel comes while Document Store is away. Once it is back, the check
+    // closes both keys and makes nothing.
+    let stopped = case.staged("stopped").await;
+    let (source, request) = &stopped;
+    let first = case.journal.archive(
+        source,
+        request,
+        &storing,
+        &case.token,
+        Mode::First,
+        case.budget,
+    );
+    assert_eq!(first.await.err(), Some(Failure::NotSent));
+    assert!(matches!(case.close_store(&stopped).await, Ok(None)));
+    assert_eq!(
+        case.store(&stopped, Mode::Repeat).await.err(),
+        Some(Failure::Expired)
+    );
+    assert_eq!(case.docs.count("documents_documents").await, documents + 1);
+
+    let stopped = case.access("stopped", &ready);
+    let first = case
+        .journal
+        .release(&stopped, &granting, &case.token, Mode::First, case.budget);
+    assert_eq!(first.await.err(), Some(Failure::NotSent));
+    assert!(matches!(case.close_access(&stopped).await, Ok(None)));
+    assert_eq!(case.docs.count("documents_grants").await, grants + 1);
 }
 
 async fn cancelled_store(case: &Case<'_>) -> Ready {
@@ -243,24 +276,31 @@ async fn cancelled_store(case: &Case<'_>) -> Ready {
     assert_eq!(case.docs.count("documents_documents").await, 0);
 
     // The owner reserved and the answer was lost. The cancel finds the
-    // reservation and finishes its upload.
+    // reservation, and sends no file.
+    let reserved = case.staged("reserved").await;
+    case.lose(case.store(&reserved, Mode::First)).await;
+    for _ in 0..2 {
+        assert!(matches!(
+            case.close_store(&reserved).await,
+            Ok(Some(Status::Pending))
+        ));
+    }
+    assert_eq!(case.docs.count("documents_documents").await, 1);
+    assert_eq!(case.docs.count("documents_contents").await, 0);
+
+    // The owner has the whole document and Flow has none of its answers. The
+    // cancel reports the document.
     let lost = case.staged("lost").await;
     case.lose(case.store(&lost, Mode::First)).await;
-    assert_eq!(case.docs.count("documents_contents").await, 0);
-    let settled = tokio::time::timeout(Duration::from_secs(30), async {
-        loop {
-            match case.close_store(&lost).await.unwrap() {
-                Some(Status::Pending) => sleep(Duration::from_millis(100)).await,
-                other => break other,
-            }
-        }
-    })
-    .await
-    .unwrap();
-    let Some(Status::Ready(ready)) = settled else {
+    case.stored(&lost).await;
+    case.db
+        .batch_execute("UPDATE flow_delivery_attempts SET receipt = NULL")
+        .await
+        .unwrap();
+    let Ok(Some(Status::Ready(ready))) = case.close_store(&lost).await else {
         panic!("the cancelled step reports its document")
     };
-    assert_eq!(case.docs.count("documents_documents").await, 1);
+    assert_eq!(case.docs.count("documents_documents").await, 2);
     assert_eq!(case.docs.count("documents_contents").await, 1);
 
     // One second past the deadline another worker's upload can still end.
@@ -290,8 +330,8 @@ async fn cancelled_store(case: &Case<'_>) -> Ready {
         .await;
     assert!(matches!(case.close_store(&lapsed).await, Ok(None)));
 
-    // Flow read a later deadline than the owner now applies. The refused
-    // upload is asked again, not reported as an error.
+    // Flow read a later deadline than the owner now applies. The cancel waits
+    // for the later one and reports no error.
     let refused = case.staged("refused").await;
     case.lose(case.store(&refused, Mode::First)).await;
     assert!(matches!(
