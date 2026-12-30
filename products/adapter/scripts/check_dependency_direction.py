@@ -34,6 +34,13 @@ CLIs without granting runtime authority. The platform config crate may use
 the shared report type. Adapter checks those dependency closures and permits
 no other direct Adapter edge to either helper.
 
+The language server is an offline editor tool that links the BReg compiler.
+Its closure is resolved alone. LANGUAGE_SERVER_PACKAGES names every workspace
+package it may link. It links no listener and no database client. The compiler
+takes the reviewed contract types from the two Evidence crates in
+LANGUAGE_SERVER_CONTRACTS, which carry an HTTP client, DNS and cryptography.
+Only those two may bring them.
+
 Edges are read with every feature enabled and on every target, so an
 optional dependency no default build enables still cannot escape the
 closure check. A package's own dev-dependencies count, so a test cannot
@@ -84,6 +91,46 @@ PLATFORM_CONFIG = "registry-platform-config"
 IDENTITY_TOOLING = "registry-thunderid-tooling"
 LANGUAGE_SERVER = "registry-language-server"
 BREG = "registry-breg"
+
+# The packages with the reviewed Evidence contract types the compiler reads.
+LANGUAGE_SERVER_CONTRACTS = frozenset({
+    "registry-evidence-client",
+    "registry-evidence-verifier",
+})
+
+# Every workspace package the language server may link.
+LANGUAGE_SERVER_PACKAGES = LANGUAGE_SERVER_CONTRACTS | {
+    LANGUAGE_SERVER,
+    BREG,
+    "registry-evidence-authoring",
+    "registry-manifest-core",
+    "registry-platform-authcommon",
+    "registry-platform-calendar",
+    "registry-platform-canonical-json",
+    "registry-platform-config",
+    "registry-platform-crypto",
+    "registry-platform-hooks",
+    "registry-platform-httpsec",
+    "registry-platform-httputil",
+    "registry-platform-loopback",
+    "registry-platform-posture",
+    "registry-platform-predicate",
+    "registry-platform-script",
+    "registry-platform-sdjwt",
+    "registry-platform-text",
+    "registry-platform-x509",
+    "registry-platform-yaml",
+    "registry-review-protocol",
+}
+
+# HTTP, DNS, TLS and cryptography. The language server uses none of them.
+TRANSPORT_AND_CRYPTO = frozenset({
+    "registry-platform-authcommon", "registry-platform-crypto",
+    "registry-platform-httpsec", "registry-platform-httputil",
+    "registry-platform-sdjwt", "registry-platform-x509",
+    "aws-lc-fips-sys", "aws-lc-rs", "aws-lc-sys", "ed25519-dalek", "hickory-resolver",
+    "hyper", "native-tls", "openssl", "p256", "reqwest", "ring", "rustls", "rustls-webpki",
+})
 
 # The built-in GovStack Consultation wire protocol belongs to the facade host
 # under `registry-adapter::govstack::consultation`. The generic engine may keep
@@ -146,6 +193,12 @@ DATABASE_DEPENDENCIES = frozenset({
     "postgres", "postgres-protocol", "postgres-types", "rusqlite", "libsqlite3-sys",
     "sqlx", "sqlx-core",
 })
+
+# Listeners and database clients the language server never links. `pg_query`
+# only parses SQL text, which the BReg compiler checks.
+LANGUAGE_SERVER_RUNTIME = (DATABASE_DEPENDENCIES - {"pg_query"}) | {
+    "axum", "deadpool-postgres", "tokio-postgres", "tokio-postgres-rustls",
+}
 
 # The one product-surface exception: `registry-adapter-connectors` reaches
 # exactly one maintained product client, `registry-breg-client`, behind its
@@ -484,25 +537,41 @@ def compiler_inheritance(metadata, start, names, every, linked) -> frozenset[str
     return ENGINE_SURFACE - {names[item] for item in other}
 
 
-def language_server_violations(repository_root: Path) -> list[str]:
-    """Resolve the server alone, without unrelated workspace features."""
+def language_server_tree(repository_root: Path, *options: str) -> list[tuple[str, str]]:
+    """Features and names in the server alone, without unrelated workspace features."""
     tree = subprocess.run(
         ["cargo", "tree", "--locked", "-p", LANGUAGE_SERVER, "--all-features",
          "--target", "all", "--edges", "normal,build,dev", "--prefix", "none",
-         "--format", "{f}\t{p}"],
+         "--format", "{f}\t{p}", *options],
         cwd=repository_root,
         check=True,
         capture_output=True,
         text=True,
     )
-    failures = []
+    packages = []
     for line in tree.stdout.splitlines():
         features, package = line.split("\t", 1)
-        name = package.split()[0]
+        packages.append((features, package.split()[0]))
+    return packages
+
+
+def language_server_violations(repository_root: Path) -> list[str]:
+    failures = []
+    for features, name in language_server_tree(repository_root):
         if name == BREG and features:
             failures.append(f"{LANGUAGE_SERVER} enables {BREG} features: {features}")
         if name.startswith(ADAPTER_PREFIX) or name == TRANSFORM_CLI:
             failures.append(f"{LANGUAGE_SERVER} builds {name} in isolation")
+        elif name.startswith("registry-") and name not in LANGUAGE_SERVER_PACKAGES:
+            failures.append(f"{LANGUAGE_SERVER} links {name}, which it is not listed for")
+        elif name in LANGUAGE_SERVER_RUNTIME:
+            failures.append(f"{LANGUAGE_SERVER} links the runtime dependency {name}")
+    prune = [option for name in sorted(LANGUAGE_SERVER_CONTRACTS) for option in ("--prune", name)]
+    for _, name in language_server_tree(repository_root, *prune):
+        if name in TRANSPORT_AND_CRYPTO:
+            failures.append(
+                f"{LANGUAGE_SERVER} reaches {name} outside {' and '.join(sorted(LANGUAGE_SERVER_CONTRACTS))}"
+            )
     return sorted(set(failures))
 
 

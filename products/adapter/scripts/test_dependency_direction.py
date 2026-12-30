@@ -7,6 +7,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 
@@ -515,6 +516,38 @@ class LanguageServerTests(unittest.TestCase):
                 "registry-language-server builds registry-adapter-engine in isolation",
                 "registry-language-server enables registry-breg features: runtime,tooling",
             ])
+
+    def language_server_failures(self, whole, pruned):
+        def tree(command, **_):
+            names = pruned if "--prune" in command else whole
+            return SimpleNamespace(stdout="".join(f"\t{name} v1\n" for name in names))
+
+        with patch.object(MODULE.subprocess, "run", side_effect=tree):
+            return MODULE.language_server_violations(SCRIPT.parent)
+
+    def test_isolated_server_links_only_the_packages_it_is_listed_for(self):
+        listed = sorted(MODULE.LANGUAGE_SERVER_PACKAGES)
+        self.assertEqual(self.language_server_failures([*listed, "pg_query", "serde"], listed[:1]), [])
+        for name in ("registry-evidence", "registry-breg-client", "registry-platform-new"):
+            with self.subTest(name=name):
+                self.assertEqual(self.language_server_failures([*listed, name], []), [
+                    f"registry-language-server links {name}, which it is not listed for",
+                ])
+        for name in ("axum", "tokio-postgres", "rusqlite"):
+            with self.subTest(name=name):
+                self.assertEqual(self.language_server_failures([*listed, name], []), [
+                    f"registry-language-server links the runtime dependency {name}",
+                ])
+
+    def test_only_the_evidence_contract_crates_bring_transport_and_cryptography(self):
+        listed = sorted(MODULE.LANGUAGE_SERVER_PACKAGES)
+        for name in ("reqwest", "hickory-resolver", "aws-lc-rs", "registry-platform-crypto"):
+            with self.subTest(name=name):
+                self.assertEqual(self.language_server_failures([*listed, name], []), [])
+                self.assertEqual(self.language_server_failures([*listed, name], [name]), [
+                    f"registry-language-server reaches {name} outside "
+                    "registry-evidence-client and registry-evidence-verifier",
+                ])
 
 
 class DependentTests(unittest.TestCase):

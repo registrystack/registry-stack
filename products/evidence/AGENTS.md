@@ -28,7 +28,11 @@ client's offline request preparation and verifier with governed trust pins.
 - The standalone `registry-language-server` consumes those shared checks and
   observes neither source values nor SQLite. Its entire source remains covered
   by Evidence's neutrality checks because it is a public Evidence authoring
-  surface, but it does not ship inside `evidencectl`.
+  surface, but it does not ship inside `evidencectl`. It links the client and
+  the verifier through the BReg compiler, only for the types of a reviewed
+  contract. It sends no request and verifies no response. No other package may
+  bring an HTTP client, DNS or cryptography into it;
+  `products/adapter/scripts/check_dependency_direction.py` checks that.
 - The [OID4VCI adapter](../../crates/registry-evidence-oid4vci/AGENTS.md) is a
   supporting service. Evidence has no runtime dependency on it. Reuse platform
   primitives where their contracts fit directly.

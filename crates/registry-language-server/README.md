@@ -176,6 +176,13 @@ Build from the repository root with the pinned Rust toolchain. The native build 
 a C/C++ toolchain, CMake, Go, Perl and libclang. The BReg runtime and
 operator tooling features stay off in the standalone build. Node is unnecessary.
 
+The BReg compiler reads the reviewed contracts of an Evidence provider with the types of
+`registry-evidence-client` and `registry-evidence-verifier`. These two crates also link an
+HTTP client, DNS and the AWS-LC FIPS library, so the program carries that code but uses none
+of it: it opens no network connection and checks no signature. This is the only exception.
+`products/adapter/scripts/check_dependency_direction.py` names every workspace package the
+server may link and refuses a listener, a database client, or another path to that code.
+
 ```sh
 . scripts/cargo-runtime-library-path.sh
 registry_cargo_build "$PWD" --locked -p registry-language-server

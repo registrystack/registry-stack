@@ -1102,6 +1102,11 @@ jobs:
           python3 -m unittest discover -s products/flow/scripts -p 'test_*.py'
           python3 products/flow/scripts/check_dependency_direction.py
 
+      # The language server is no Adapter package, so a change of its
+      # dependencies selects this job and not the Adapter contract job.
+      - name: Language server dependency direction
+        run: python3 products/adapter/scripts/check_dependency_direction.py
+
       - name: Development runner reach
         run: python3 products/platform/scripts/check_dev_runner_reach.py
 
