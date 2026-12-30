@@ -236,10 +236,10 @@ Look for `ready`, an address for each product and `passed` for each journey.
 The products do not exchange data automatically. To print a letter, your software reads the Record and sends its data to Document Generation.
 
 - **Registry Booking** lets people with a read profile see available times. Each booking needs a [task grant](../../reference/booking-task-grants/). `rstack dev` does not issue them. Set `externalBooking.taskGrant` to connect your task authority and use [your own issuer](#use-an-issuer-you-run).
-- **Evidence** needs `issuer: run` and [two more keys in `dev.yaml`](#evidence-on-its-own). Write file paths relative to the directory containing `dev.yaml`.
-- **Casework** requires the `issuer` under `trustedProducers` in [`casework.yaml`](../casework/) to match the `issuer` in `dev.yaml`.
+- **Evidence** needs `issuer: run`. A [test register and a startup question](#evidence-on-its-own) are optional. Write file paths relative to the directory containing `dev.yaml`.
+- **Casework** requires a fixed `issuer` in `dev.yaml` to match the `issuer` under `trustedProducers` in [`casework.yaml`](../casework/). With BReg, you can use `issuer: run` and [bind the producer to the run](#bind-an-existing-casework-producer-to-a-run).
 
-To try BReg with Casework, copy the [licensing project](https://github.com/registrystack/registry-stack/tree/main/products/platform/examples/licensing) from a Registry Stack checkout to a new directory. Run `rstack install casework`. Repeat the check and start commands above in that directory.
+To try BReg with Casework, copy the [licensing project](https://github.com/registrystack/registry-stack/tree/main/products/platform/examples/licensing) from a Registry Stack checkout that matches your installation to a new directory. Run `rstack install casework`. Repeat the check and start commands above in that directory.
 The startup journey creates an application in BReg and approves it in Casework.
 Use the run ID from the start report in `rstack dev token <run-id> --as reviewer`.
 For a Casework request, pass the private file path after `casework headers` to curl with `--header "@<path>"`.
@@ -249,7 +249,7 @@ Finish with `rstack dev stop <run-id>`.
 
 {/* Evidence: products/platform/examples/licensing/{service.yaml,dev.yaml};
     crates/registry-bregctl/src/starters.rs, STARTERS; crates/registry-document-generation/src/init.rs, scaffold();
-    crates/registry-rstack-dev/src/plan.rs, Product::name(), managed_booking_requires_the_exact_external_grant_binding;
+    crates/registry-rstack-dev/src/plan.rs, Product::name(), managed_booking_requires_the_exact_external_grant_binding; crates/registry-platform-config/src/service_compiler.rs, BREG_RUN_GUARD;
     crates/registry-rstack-dev/src/lib.rs header_file. */}
 
 ## Write the development plan

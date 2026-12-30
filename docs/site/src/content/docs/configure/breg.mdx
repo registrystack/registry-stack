@@ -210,7 +210,7 @@ The [identifier example](https://github.com/registrystack/registry-stack/blob/c8
 - Choose `sequence` for a padded number. With `scope: [jurisdiction]`, each jurisdiction can issue `FAC-0001`. Include the jurisdiction in lookups.
 - Choose `random` for a code unique across the Record type. For an [Evidence public check](../../operate/evidence-audit/#generate-check-codes), set `alphabet: base32` and `length: 24` with no prefix.
 
-To have BReg number facilities in each jurisdiction, replace the starter's `facility-code` field.
+To have BReg number facilities in each jurisdiction, replace the starter's `facility-code` field with this one.
 
 ```yaml title="facility/registry.yaml"
       - id: facility-code
