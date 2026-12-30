@@ -151,8 +151,8 @@ async fn a_direct_call_to_another_product_carries_no_context() {
 
 #[tokio::test]
 async fn without_a_signing_key_a_direct_call_to_registry_documents_carries_no_context() {
-    let (harness, _provider) = setup(Options::default()).await;
-    let signed = harness.sign_in("/staff/", "external-person").await;
+    let harness = Harness::start_with(Options::default()).await;
+    let signed = harness.sign_in("/staff/", "person-from-home").await;
     let answer = harness
         .check("GET", "/api/documents/v1/grants", Some(&signed.cookie))
         .await;

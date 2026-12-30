@@ -110,8 +110,10 @@ access tokens marked `registry_posture: development` on sign-in and renewal.
 
 Every `functions` block needs `serviceId`. If any function admits a `page`,
 `machine` or `webhook` caller, Session also requires the top-level
-`callContext.signingKeyRef`. With public callers only or no functions, you
-can omit the key unless you need [acting for a party](#acting-for-a-party).
+`callContext.signingKeyRef`. It requires the key too when people of an
+[external identity provider](#external-identity-provider) reach a module with
+`product: documents`. In all other cases you can omit the key unless you need
+[acting for a party](#acting-for-a-party).
 
 Use a dedicated `secret:file/` reference to an owner-only private EC P-256
 JWK with explicit `alg: ES256` and a nonblank `kid` (at most 1024 bytes,
