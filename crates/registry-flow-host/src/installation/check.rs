@@ -76,11 +76,17 @@ fn inspect_input(
     environment: bool,
 ) -> Inspection {
     let mut version = DeclaredVersion(ENVELOPE);
+    let mut connections = serde_json::Value::Null;
     if let Ok(bytes) = &input {
         // The loader reports syntax and envelope errors together below.
-        let _scan = Reader::new(path.display().to_string())
+        let scan = Reader::new(path.display().to_string())
             .with_hook(&mut version)
             .scan(bytes);
+        if let Ok(Some(document)) = scan {
+            if let Some(providers) = document.to_json_value().get_mut("providers") {
+                connections = providers.take();
+            }
+        }
     }
     let envelope = version.0;
     let extended = envelope == ENVELOPE_V2;
@@ -92,6 +98,9 @@ fn inspect_input(
             |_| cfg::DEFAULT_STAND_IN,
         )
     });
+    if let Some(loaded) = &mut check.loaded {
+        loaded.config.connections = connections;
+    }
     for d in &mut check.diagnostics {
         if d.code == "config.unsupported-api-version" {
             d.message = "This apiVersion is unsupported for FlowInstallation.".into();

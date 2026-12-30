@@ -264,12 +264,13 @@ If the owner refuses that one too, the run stops with `authority-denied`. Check 
 ### Change the account of Flow at an owner
 
 An owner answers an account only about its own requests.
-There are two different changes.
+There are three different changes.
 
 - **A new token, secret or key of the same account.** Keep the reference and put the new value behind it. You can do this at any time, and there is nothing else to do. With `privateKeyJwt`, Flow renews its tokens itself.
-- **Another account.** Pause new submissions, let the open requests to that owner finish, and then change it. A new token issuer counts as another account, because issuer and subject together name the account. A change between `tokenRef` and `privateKeyJwt` also needs all open requests to finish first.
+- **Another account.** Pause new submissions, let the open requests to that owner finish, and then change it. A new token issuer counts as another account, because issuer and subject together name the account.
+- **From `tokenRef` to `privateKeyJwt` for the same account, or back.** You can do this while requests are open, in an [upgrade](https://github.com/registrystack/registry-stack/blob/main/crates/registry-flow/README.md#upgrading-an-installation) with `--prior` and `--prior-installation`. Change nothing else of the operation or its provider, and keep the earlier token file or client until `apply` has finished. The token may have ended. `plan` and `apply` compare the two accounts. They refuse another account, and a token that does not name its account. In both cases let the open requests finish first, or keep the earlier credential. A request that an earlier Flow version prepared does not name its account, so only this comparison protects it: make sure that the token file still belongs to the account that sent the request.
 
-If the account changes earlier, the runs that miss an answer wait with the reason `account-changed` until the earlier account is back.
+If another account comes earlier, the runs that miss an answer wait with the reason `account-changed` until the earlier account is back.
 Flow sends nothing and asks the owner nothing, because its answer to the new account would say nothing about the earlier request.
 Put the earlier account back, and the run goes on by itself.
 If the run is blocked with this reason, its recovery time has ended. Put the earlier account back and reconcile.
@@ -278,7 +279,7 @@ A request that never left is sent under the account that Flow uses now.
 
 Some partners use tokens that do not name an account. Flow cannot notice a change there, so finish the open requests first.
 
-{/* Evidence: crates/registry-flow-host/src/caller.rs Caller changed, crates/registry-flow/src/worker/execution.rs OTHER_ACCOUNT prepare_again, crates/registry-flow/src/occurrence_tests/delivery.rs a_lost_answer_waits_for_the_account_that_sent_the_message a_stopped_message_waits_for_the_account_that_sent_it a_message_whose_time_ends_under_another_account_says_so, products/flow/integration/account_runs.py exercise */}
+{/* Evidence: crates/registry-flow-host/src/caller.rs Caller changed, crates/registry-flow-host/src/bootstrap.rs check_prior same_account, crates/registry-flow/src/worker/execution.rs OTHER_ACCOUNT prepare_again, crates/registry-flow/src/occurrence_tests/delivery.rs a_lost_answer_waits_for_the_account_that_sent_the_message a_stopped_message_waits_for_the_account_that_sent_it a_message_whose_time_ends_under_another_account_says_so, products/flow/integration/account_runs.py exercise */}
 
 If you have only the filing reference, [list the matching runs](https://github.com/registrystack/registry-stack/blob/main/crates/registry-flow/README.md#list-runs-for-a-reference).
 If Flow reports `flow.lookup.page-required`, add `"page": {}` to the lookup request.

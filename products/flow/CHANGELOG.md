@@ -51,6 +51,9 @@
 - The host can fetch and renew its own tokens. Name a client as `privateKeyJwt`
   in an operation of the installation, in place of `tokenRef`. A token behind
   `tokenRef` still needs somebody to renew it. An operation with both is refused.
+- An upgrade can move an operation from `tokenRef` to `privateKeyJwt`, or back,
+  while its requests are open, if both are the same account and nothing else of
+  the connection changes. `plan` and `apply` compare the two accounts.
 - A run without a token for its owner waits with the reason `token-unavailable`,
   uses up no attempt and goes on by itself. A client that the sign-in service
   refuses is reported once as a warning. Before, a missing token had the reason

@@ -193,19 +193,13 @@ fn installed_posture_carries_only_the_approved_production_route() {
     dir.close().unwrap();
 }
 
-/// Install the one operation with a client of the host instead of a token.
-fn with_client(
+/// Load a deployment after a change of its provider `receiver`.
+pub(super) fn changed(
     (runtime, installation): &(PathBuf, PathBuf),
-    client: &str,
-    key: &str,
-    mode: Deployment,
+    change: impl FnOnce(&mut Value),
 ) -> (Site, Runtime) {
     let mut document: Value = serde_json::from_slice(&fs::read(installation).unwrap()).unwrap();
-    let grant = &mut document["providers"]["receiver"]["operations"]["notify"];
-    grant.as_object_mut().unwrap().remove("tokenRef");
-    grant["privateKeyJwt"] = json!({"tokenEndpoint":"https://issuer.example.org/token",
-        "clientIdRef":client,"clientAssertionKeyRef":key,
-        "clientAssertionAudience":"https://issuer.example.org"});
+    change(&mut document["providers"]["receiver"]);
     fs::write(installation, document.to_string()).unwrap();
     let posture = registry_platform_posture::declared_from(Some("development"), None).unwrap();
     let site = Site::load(installation, posture, &mut None).unwrap();
@@ -215,6 +209,23 @@ fn with_client(
         site.providers(Arc::new(Standalone)).unwrap(),
     )
     .unwrap();
+    (site, runtime)
+}
+
+/// Install the one operation with a client of the host instead of a token.
+fn with_client(
+    paths: &(PathBuf, PathBuf),
+    client: &str,
+    key: &str,
+    mode: Deployment,
+) -> (Site, Runtime) {
+    let (site, runtime) = changed(paths, |receiver| {
+        let grant = &mut receiver["operations"]["notify"];
+        grant.as_object_mut().unwrap().remove("tokenRef");
+        grant["privateKeyJwt"] = json!({"tokenEndpoint":"https://issuer.example.org/token",
+            "clientIdRef":client,"clientAssertionKeyRef":key,
+            "clientAssertionAudience":"https://issuer.example.org"});
+    });
     site.bind(&runtime, None, mode).unwrap();
     (site, runtime)
 }
@@ -238,7 +249,7 @@ fn an_earlier_installation_signs_in_with_the_present_key_of_the_same_client() {
         Deployment::Proposed,
     );
     check_prior(&active, &old, &current, &prior).unwrap();
-    old.adopt_clients(&active);
+    old.adopt_credentials(&active);
     let key = |site: &Site| {
         let grant = site.grant("receiver.notify").unwrap();
         let client = grant.private_key_jwt.as_ref().unwrap();

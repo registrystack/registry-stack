@@ -48,6 +48,9 @@ pub struct Installation {
     pub permit: Option<Permit>,
     pub documents: Option<Documents>,
     pub publication: Option<Publication>,
+    /// The connections as the file states them, to compare two installations.
+    #[serde(skip)]
+    pub(crate) connections: serde_json::Value,
 }
 
 #[derive(Deserialize)]
@@ -265,6 +268,22 @@ impl Installation {
         )?;
         self.version(&export)?;
         provider.binding(name, &export)
+    }
+}
+
+impl Installation {
+    /// Whether an operation and its provider differ from another installation
+    /// in nothing but the credential.
+    pub(crate) fn same_connection(&self, other: &Self, alias: &str, name: &str) -> bool {
+        let connection = |site: &Self| {
+            let mut provider = site.connections.get(alias)?.as_object()?.clone();
+            let operations = provider.remove("operations")?;
+            let mut grant = operations.get(name)?.as_object()?.clone();
+            grant.remove("tokenRef");
+            grant.remove("privateKeyJwt");
+            Some((provider, grant))
+        };
+        connection(self).is_some_and(|this| Some(this) == connection(other))
     }
 }
 

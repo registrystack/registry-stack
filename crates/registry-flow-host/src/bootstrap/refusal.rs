@@ -9,6 +9,17 @@ use registry_flow_core::{recovery, Activity, FlowProvider, Kind, Plan, Process, 
 use registry_platform_yaml::Diagnostic;
 use std::collections::BTreeSet;
 
+/// Why the open requests of an operation cannot go from a token to a client, or
+/// back.
+#[derive(Clone, Copy)]
+pub(super) enum SwitchProblem {
+    EarlierWithoutToken,
+    NamesNobody,
+    WithoutToken,
+    OtherAccount,
+    OtherChange,
+}
+
 fn step_path(step: &Step) -> String {
     match step.reference.split_once('.') {
         Some((alias, name)) => format!("/providers/{alias}/operations/{name}"),
@@ -202,8 +213,47 @@ impl Site {
             Error::Denied,
             format!("/providers/{alias}/operations/{name}/{field}"),
             &format!("{alias}.{name} signs in with another tokenRef or client than the earlier installation."),
-            "For a new token or secret of the same account, keep the reference and put the new value behind it. For another account, or to change between tokenRef and privateKeyJwt, let the open requests finish first and then change it. If the account changes earlier, those runs wait with account-changed until the earlier account is back.",
+            "For a new token or secret of the same account, keep the reference and put the new value behind it. For another account, let the open requests finish first and then change it. If the account changes earlier, those runs wait with account-changed until the earlier account is back.",
         )
+    }
+
+    pub(super) fn refuse_switch(&self, operation: &str, problem: SwitchProblem) -> Error {
+        const KEEP: &str =
+            "Keep the earlier credential until the open requests have finished. flow-host plan with the earlier installation lists them under inventory.open.";
+        let (earlier, present) = match self.account(operation) {
+            Some(_) => ("tokenRef", "privateKeyJwt"),
+            None => ("privateKeyJwt", "tokenRef"),
+        };
+        let (error, message, fix) = match problem {
+            SwitchProblem::EarlierWithoutToken => (
+                Error::Denied,
+                format!("The earlier {earlier} of {operation} gives no token, so its account cannot be compared with {present}."),
+                "Put the earlier token or client back until the upgrade is applied. An earlier token may have ended.",
+            ),
+            SwitchProblem::NamesNobody => (
+                Error::Denied,
+                format!("The token of the earlier {earlier} of {operation} does not name its account, so it cannot be compared with {present}."),
+                KEEP,
+            ),
+            SwitchProblem::WithoutToken => (
+                Error::NoToken,
+                format!("The {present} of {operation} gives no token, so its account cannot be compared with the earlier {earlier}."),
+                "Check the token file, or the sign-in service, the client and its key. Then run the command again.",
+            ),
+            SwitchProblem::OtherAccount => (
+                Error::Denied,
+                format!("The {present} of {operation} is another account than the earlier {earlier}."),
+                KEEP,
+            ),
+            SwitchProblem::OtherChange => (
+                Error::Denied,
+                format!("{operation} goes from {earlier} to {present} and changes something else too."),
+                "While requests are open, change only the credential of the operation. Leave its other members and those of its provider as they are, and change them in another upgrade. Also keep how they are written, for example an expression such as ${NAME}.",
+            ),
+        };
+        let (alias, name) = operation.split_once('.').unwrap_or((operation, ""));
+        let path = format!("/providers/{alias}/operations/{name}/{present}");
+        self.refuse(error, path, &message, fix)
     }
 
     /// A variant that no step selects would be a grant without a use.

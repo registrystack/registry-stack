@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 use super::*;
 use crate::{
-    bootstrap::{carry, Deployment, Dispatch, Runtime, Site},
-    caller::Caller,
+    bootstrap::{carry, check_prior, Deployment, Dispatch, Runtime, Site},
+    caller::{tokens, Caller},
 };
-use registry_flow::{Error, Invocation, Mode, Observation, Owner, Plan, Standalone};
+use registry_flow::{Error, Invocation, Mode, Observation, Owner, Plan};
 use registry_platform_config::SecretProvider;
 use registry_platform_testing::{
     fixtures, CapturedDiagnosticLogs, TestAuthorizationServer, TestClient,
@@ -296,29 +296,23 @@ fn request() -> Invocation {
     }
 }
 
-/// The installed host with one operation at `office` that signs in at `issuer`.
-fn host(root: &Path, office: &Peer, issuer: &Peer) -> (Dispatch, Invocation) {
-    let (runtime, installation) = carry::deployment(root, "1", false);
-    secret(root, "client", CLIENT);
-    secret(root, "key", fixtures::ED25519_PRIVATE_JWK);
-    let mut document: Value = serde_json::from_slice(&fs::read(&installation).unwrap()).unwrap();
-    let receiver = &mut document["providers"]["receiver"];
-    receiver["endpoint"] = json!(office.origin);
+/// The credential becomes a client, and everything else stays.
+fn sign_in_with_client(receiver: &mut Value, issuer: &Peer) {
     let grant = receiver["operations"]["notify"].as_object_mut().unwrap();
     grant.remove("tokenRef");
-    grant.insert(
-        "privateKeyJwt".into(),
-        block(&issuer.origin, "https://issuer.test"),
-    );
-    fs::write(&installation, document.to_string()).unwrap();
-    let posture = registry_platform_posture::declared_from(Some("development"), None).unwrap();
-    let site = Site::load(&installation, posture, &mut None).unwrap();
-    let runtime = Runtime::load(
-        &runtime,
-        Some("development"),
-        site.providers(Arc::new(Standalone)).unwrap(),
-    )
-    .unwrap();
+    let client = block(&issuer.origin, "https://issuer.test");
+    grant.insert("privateKeyJwt".into(), client);
+}
+
+/// The installed host with one operation at `office` that signs in at `issuer`.
+fn host(root: &Path, office: &Peer, issuer: &Peer) -> (Dispatch, Invocation) {
+    let paths = carry::deployment(root, "1", false);
+    secret(root, "client", CLIENT);
+    secret(root, "key", fixtures::ED25519_PRIVATE_JWK);
+    let (site, runtime) = carry::changed(&paths, |receiver| {
+        receiver["endpoint"] = json!(office.origin);
+        sign_in_with_client(receiver, issuer);
+    });
     let bound = site.bind(&runtime, None, Deployment::Current).unwrap();
     let plan = runtime.plan.checked();
     let input = json!({"eventId":"change-42","recordRef":"resident-7"});
@@ -366,5 +360,135 @@ async fn an_owner_that_refuses_the_token_gets_one_fresh_token() {
         let answer = host.observe(&request, mode, None).await;
         assert!(matches!(answer, Observation::Denied));
         assert_eq!((office.asked(), issuer.asked()), (asked, 2));
+    }
+}
+
+/// An earlier installation with a token, and the next one with a client.
+fn switch(
+    root: &Path,
+    issuer: &Peer,
+    change: impl FnOnce(&mut Value),
+) -> ((Site, Runtime), (Site, Runtime)) {
+    secret(root, "client", CLIENT);
+    secret(root, "key", fixtures::ED25519_PRIVATE_JWK);
+    let earlier = carry::changed(&carry::deployment(root, "1", false), |receiver| {
+        receiver["operations"]["notify"]["tokenRef"] = json!("secret:file/token");
+    });
+    let next = carry::changed(&carry::deployment(root, "2", false), |receiver| {
+        sign_in_with_client(receiver, issuer);
+        change(receiver);
+    });
+    (earlier, next)
+}
+
+#[tokio::test]
+async fn an_upgrade_may_go_from_a_token_to_a_client_of_the_same_account() {
+    let dir = carry::fixture();
+    let root = dir.path().canonicalize().unwrap();
+    let issuer = Peer::start(200, granted(tokens::RENEWED)).await;
+    for (token, status, refused) in [
+        (Some(tokens::FLOW), 200, None),
+        (
+            Some(tokens::OTHER),
+            200,
+            Some((Error::Denied, "another account")),
+        ),
+        (
+            Some("opaque"),
+            200,
+            Some((Error::Denied, "does not name its account")),
+        ),
+        (
+            None,
+            200,
+            Some((
+                Error::Denied,
+                "earlier tokenRef of receiver.notify gives no token",
+            )),
+        ),
+        (
+            Some(tokens::FLOW),
+            503,
+            Some((
+                Error::NoToken,
+                "privateKeyJwt of receiver.notify gives no token",
+            )),
+        ),
+    ] {
+        issuer.answers(status, granted(tokens::RENEWED));
+        let ((mut old, prior), (active, current)) = switch(&root, &issuer, |_| {});
+        match token {
+            Some(text) => secret(&root, "token", text),
+            None => fs::remove_file(root.join("token")).unwrap(),
+        }
+        let switched = check_prior(&active, &old, &current, &prior).unwrap();
+        assert_eq!(switched, ["receiver.notify"]);
+        let answer = active.same_account(&old, &switched[0]).await;
+        let Some((error, reason)) = refused else {
+            answer.unwrap();
+            // What is open goes on with the client. The token has served.
+            old.adopt_credentials(&active);
+            let grant = old.grant(&switched[0]).unwrap();
+            assert!(grant.token_ref.is_none() && grant.private_key_jwt.is_some());
+            continue;
+        };
+        assert_eq!(answer, Err(error));
+        let refusal = active.refusal.get().unwrap();
+        assert!(refusal.message.contains(reason), "{}", refusal.message);
+        assert_eq!(
+            refusal.path,
+            "/providers/receiver/operations/notify/privateKeyJwt"
+        );
+        for private in [tokens::FLOW, tokens::OTHER, CLIENT, "secret:"] {
+            assert!(!format!("{refusal:?}").contains(private));
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_change_to_a_client_moves_nothing_else_of_the_connection() {
+    let dir = carry::fixture();
+    let root = dir.path().canonicalize().unwrap();
+    let issuer = Peer::start(200, granted(tokens::FLOW)).await;
+    let ((old, prior), (active, current)) = switch(&root, &issuer, |receiver| {
+        receiver["operations"]["notify"]["attemptTimeoutMilliseconds"] = json!(3000);
+    });
+    assert_eq!(
+        check_prior(&active, &old, &current, &prior),
+        Err(Error::Denied)
+    );
+    let refusal = active.refusal.get().unwrap();
+    assert!(refusal.message.contains("changes something else too"));
+}
+
+#[tokio::test]
+async fn an_upgrade_may_go_back_to_a_token_of_the_same_account() {
+    let dir = carry::fixture();
+    let root = dir.path().canonicalize().unwrap();
+    let issuer = Peer::start(200, granted(tokens::FLOW)).await;
+    for (token, refused) in [
+        (tokens::RENEWED, None),
+        (tokens::OTHER, Some("another account")),
+        ("opaque", Some("another account")),
+    ] {
+        let ((active, current), (mut old, prior)) = switch(&root, &issuer, |_| {});
+        secret(&root, "token", token);
+        let switched = check_prior(&active, &old, &current, &prior).unwrap();
+        assert_eq!(switched, ["receiver.notify"]);
+        let answer = active.same_account(&old, &switched[0]).await;
+        let Some(reason) = refused else {
+            answer.unwrap();
+            old.adopt_credentials(&active);
+            let grant = old.grant(&switched[0]).unwrap();
+            assert!(grant.token_ref.is_some() && grant.private_key_jwt.is_none());
+            continue;
+        };
+        assert_eq!(answer, Err(Error::Denied));
+        let refusal = active.refusal.get().unwrap();
+        assert!(refusal.message.contains(reason), "{}", refusal.message);
+        assert_eq!(
+            refusal.path,
+            "/providers/receiver/operations/notify/tokenRef"
+        );
     }
 }

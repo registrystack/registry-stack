@@ -13,6 +13,7 @@ mod reviewed;
 #[cfg(test)]
 use crate::installation::{ENVELOPE, ENVELOPE_V2};
 use crate::{
+    caller::Caller,
     installation::{decode_export, Grant, Hook, Installation, Provider},
     NotificationInstallation, PermitInstallation, ProductOwner,
 };
@@ -324,19 +325,36 @@ impl Site {
         }
     }
 
-    /// An earlier installation signs in with the present key, scopes and
-    /// resource of the same client.
-    fn adopt_clients(&mut self, active: &Site) {
+    /// An earlier installation signs in with the present token or client, its
+    /// key, scopes and resource. `check_prior` has admitted every one of them.
+    fn adopt_credentials(&mut self, active: &Site) {
         for (alias, provider) in &mut self.config.providers {
             for (name, grant) in &mut provider.operations {
-                if grant.private_key_jwt.is_some() {
-                    grant.private_key_jwt = active
-                        .grant(&format!("{alias}.{name}"))
-                        .ok()
-                        .and_then(|present| present.private_key_jwt.clone());
+                if let Ok(present) = active.grant(&format!("{alias}.{name}")) {
+                    grant.private_key_jwt = present.private_key_jwt.clone();
+                    grant.token_ref = present.token_ref.clone();
                 }
             }
         }
+    }
+
+    /// The open requests of `operation` were sent with the credential of an
+    /// earlier installation. The token or client that follows it must be the
+    /// same account. A token that has ended still names its account.
+    async fn same_account(&self, earlier: &Site, operation: &str) -> Result<()> {
+        let Ok(token) = earlier.token(operation)?.bearer_token().await else {
+            return Err(self.refuse_switch(operation, SwitchProblem::EarlierWithoutToken));
+        };
+        let Some(account) = Caller::of(token).id().cloned() else {
+            return Err(self.refuse_switch(operation, SwitchProblem::NamesNobody));
+        };
+        let Ok(token) = self.token(operation)?.bearer_token().await else {
+            return Err(self.refuse_switch(operation, SwitchProblem::WithoutToken));
+        };
+        if Caller::of(token).id() != Some(&account) {
+            return Err(self.refuse_switch(operation, SwitchProblem::OtherAccount));
+        }
+        Ok(())
     }
 
     fn endpoint(&self, alias: &str) -> Result<url::Url> {
@@ -827,6 +845,7 @@ impl Owner for Dispatch {
 mod catalogue;
 mod refusal;
 pub use catalogue::{catalogue, catalogue_target};
+use refusal::SwitchProblem;
 
 pub async fn run(cli: Cli, installation: &Path) -> Result<Value> {
     run_with_prior(cli, installation, &[]).await
@@ -834,7 +853,15 @@ pub async fn run(cli: Cli, installation: &Path) -> Result<Value> {
 
 /// A prior deployment retains its checked exports, never an old grant.
 /// Require today's same identities, recipients, routes and operation access.
-fn check_prior(active: &Site, old: &Site, current: &Runtime, prior: &Runtime) -> Result<()> {
+/// The answer names each operation that goes from a token to a client of the
+/// host, or back. Before an approval, `Site::same_account` must confirm each of them.
+fn check_prior(
+    active: &Site,
+    old: &Site,
+    current: &Runtime,
+    prior: &Runtime,
+) -> Result<Vec<String>> {
+    let mut switched = Vec::new();
     old.config
         .validate_deployment(prior.plan.checked(), current.service_roles(), true)?;
     for (alias, provider) in &old.config.providers {
@@ -861,7 +888,18 @@ fn check_prior(active: &Site, old: &Site, current: &Runtime, prior: &Runtime) ->
                     client.map(|c| (c.token_endpoint.clone(), c.client_id_ref.clone())),
                 )
             };
-            if account(grant) != account(present) {
+            let switches = grant.token_ref.is_some() && present.private_key_jwt.is_some()
+                || grant.private_key_jwt.is_some() && present.token_ref.is_some();
+            if switches {
+                let operation = format!("{alias}.{name}");
+                if !active
+                    .config
+                    .same_connection(&old.config, alias.as_str(), name.as_str())
+                {
+                    return Err(active.refuse_switch(&operation, SwitchProblem::OtherChange));
+                }
+                switched.push(operation);
+            } else if account(grant) != account(present) {
                 return Err(active.refuse_credential(alias.as_str(), name.as_str()));
             }
         }
@@ -910,7 +948,7 @@ fn check_prior(active: &Site, old: &Site, current: &Runtime, prior: &Runtime) ->
             }
         }
     }
-    Ok(())
+    Ok(switched)
 }
 
 pub async fn run_with_prior(
@@ -1015,8 +1053,15 @@ async fn run_installed(
             site.providers(dispatch.clone())?,
         )?;
         if let Some(site) = &mut old {
-            check_prior(&dispatch.site, site, &runtime, &prior)?;
-            site.adopt_clients(&dispatch.site);
+            let switched = check_prior(&dispatch.site, site, &runtime, &prior)?;
+            if proposed {
+                // The earlier credential is needed until the approval, and not
+                // afterwards. Each request then compares its own account.
+                for operation in &switched {
+                    dispatch.site.same_account(site, operation).await?;
+                }
+            }
+            site.adopt_credentials(&dispatch.site);
         } else {
             dispatch.site.config.validate_deployment(
                 prior.plan.checked(),

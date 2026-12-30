@@ -1,5 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Let the host fetch and renew its own tokens while one register change waits, and send it once."""
+"""Move an installation from a token file to a client of the host while a change is open.
+
+Then let the host renew its own tokens while changes wait, and send each of them once.
+"""
 
 import argparse
 from contextlib import contextmanager, ExitStack
@@ -20,6 +23,7 @@ import psycopg
 import account_runs
 import creation_runs as creation
 import hosted
+from projects import read, write
 from receiver import wait_for
 from services import database, loopback
 
@@ -76,6 +80,11 @@ class SignIn:
         self.key = dict(jwt.algorithms.ECAlgorithm.to_jwk(key, as_dict=True), kid="flow-1", alg="ES256")
         self.public = key.public_key()
 
+    def issue(self):
+        token = self.fresh()
+        self.issued[token] = time.monotonic() + LIFETIME
+        return token
+
     def fresh(self):
         """A new token of the same person, as the register accepts it."""
         person = account_runs.PEOPLE["first"]
@@ -106,12 +115,11 @@ class SignIn:
                         return
                     try:
                         owner.verify(fields)
-                        token = owner.fresh()
+                        token = owner.issue()
                     except Exception as error:
                         owner.failures.append(repr(error))
                         self.answer(400, dict(error="invalid_request"))
                         return
-                    owner.issued[token] = time.monotonic() + LIFETIME
                 self.answer(200, dict(access_token=token, token_type="Bearer", expires_in=LIFETIME))
 
         return Tokens
@@ -137,7 +145,8 @@ class Gate:
                 if ends is None or ends < time.monotonic():
                     gate.failures.append("a token was used that is unknown or has ended")
                 if self.command == "POST":
-                    gate.calls.append("create")
+                    gate.calls.append(next((name for name in ("observeReceipt", "settleReceipt")
+                                            if name in json.loads(raw)), "create"))
                     if gate.refuse.is_set():
                         gate.refuse.clear()
                         self.answer(401, dict(code="unauthenticated"))
@@ -151,6 +160,11 @@ class Gate:
                     data = reply.read(4 * 1024 * 1024)
                 finally:
                     peer.close()
+                if self.command == "POST" and gate.lost:
+                    act, gate.lost = gate.lost, None
+                    act()
+                    self.close_connection = True
+                    return
                 self.reply(reply.status, data, [(k, v) for k, v in reply.getheaders() if k.lower() not in ignore])
 
             do_GET = do_POST = handle_request
@@ -159,11 +173,12 @@ class Gate:
 
 
 class Vault:
-    """The client identifier and its key, in the private files that the installation names."""
+    """The first token, the client identifier and its key, in the private files that an installation names."""
     def __init__(self, root, sign_in, authority):
         self.root, self.authority = root, authority
         root.mkdir(mode=0o700)
-        for name, text in (("client", CLIENT), ("key", json.dumps(sign_in.key))):
+        files = {"create-token": sign_in.issue(), "client": CLIENT, "key": json.dumps(sign_in.key)}
+        for name, text in files.items():
             path = root / name
             path.write_text(text)
             path.chmod(0o600)
@@ -183,6 +198,30 @@ def waits(case, reason):
     status = wait_for(lambda: (now := case.host.status(case.admission))["reason"] == reason and now, 60)
     assert status["state"] == "waiting" and ledger(case) == (0, None)
     print(case.name, "waits", reason, flush=True)
+
+
+def switch(root, binaries, host, service, vault, gate, client):
+    """The answer to a change is lost. Its receipt is then asked for with the token of the client."""
+    case = account_runs.Case(host, service, vault, gate, "switched")
+    with hosted.serving(host.command, host.env, host.origin):
+        case.start(gate.away.set)
+    site = read(root / "installation.yaml")
+    grant = site["providers"]["register"]["operations"]["open"]
+    del grant["tokenRef"]
+    grant["privateKeyJwt"] = client
+    write(root / "installation-2.yaml", site)
+    prior = root / "runtime.yaml"
+    command = [binaries / "flow-host", "--posture", "development", "--runtime", prior,
+               "--installation", root / "installation-2.yaml", "--prior-installation", root / "installation.yaml"]
+    current = hosted.Host(host.origin, command, host.env, None)
+    plan = current.cli("plan", "--prior", prior)
+    assert plan["inventory"]["open"] == [case.admission["run"]] and not plan["inventory"]["incompatible"]
+    current.cli("apply", "--approved-plan", plan["planDigest"], "--operator", "supervisor", "--prior", prior)
+    # Nobody needs the earlier token any more.
+    (vault.root / "create-token").unlink()
+    gate.away.clear()
+    case.host = current
+    return case, command, prior
 
 
 def exercise(host, service, vault, sign_in, gate):
@@ -252,9 +291,11 @@ def run(binaries, postgres):
         client = dict(tokenEndpoint=tokens + "/token", clientIdRef="secret:file/client",
                       clientAssertionKeyRef="secret:file/key", clientAssertionAudience=ISSUER,
                       resource=RESOURCE, scopes=SCOPES)
-        host = creation.install(root, binaries, db, service, draft, digest, endpoint, vault=vault.root, client=client)
-        with hosted.serving(host.command, host.env, host.origin):
-            exercise(host, service, vault, sign_in, gate)
+        host = creation.install(root, binaries, db, service, draft, digest, endpoint, vault=vault.root)
+        case, command, prior = switch(root, binaries, host, service, vault, gate, client)
+        with hosted.serving(command, host.env, host.origin, prior=prior):
+            assert case.ended() == (*DONE, ["create", "observeReceipt"])
+            exercise(case.host, service, vault, sign_in, gate)
 
 
 if __name__ == "__main__":
