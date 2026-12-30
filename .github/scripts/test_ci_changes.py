@@ -1980,7 +1980,7 @@ class CiChangesTest(unittest.TestCase):
             "products/flow/integration/test_grant_selection.py",
             "crates/registry-flow-host/src/main.rs",
             "crates/registry-breg-mcp/src/config.rs",
-            "crates/registry-breg-review/src/config.rs",
+            "crates/registry-confirmation/src/config.rs",
             "crates/registry-platform-config/src/blocks.rs",
             "crates/registry-notifications/src/config.rs",
             "products/notifications/generated/runtime/runtime.schema.json",
@@ -1993,8 +1993,8 @@ class CiChangesTest(unittest.TestCase):
             "products/platform/generated/runtime-config-blocks.schema.json",
             "products/platform/scripts/check-config-conformance.py",
             "products/breg/generated/runtime/runtime.schema.json",
-            "products/breg/generated/mcp-runtime/mcp-runtime.schema.json",
-            "products/breg/generated/review-runtime/review-runtime.schema.json",
+            "products/platform/generated/mcp-runtime/mcp-runtime.schema.json",
+            "products/breg/generated/confirmation-runtime/runtime.schema.json",
             "products/casework/generated/runtime/runtime.schema.json",
             "products/booking/generated/runtime/runtime.schema.json",
         ):
@@ -3300,10 +3300,10 @@ class CiChangesTest(unittest.TestCase):
         # The review page's real-registry journey runs in the PostgreSQL lane
         # of the product gate, so a change to the page selects that gate.
         review_outputs = classify(
-            self.workspace, ("crates/registry-breg-review/src/pages.rs",)
+            self.workspace, ("crates/registry-confirmation/src/pages.rs",)
         )
         self.assertTrue(review_outputs["breg_contracts"])
-        self.assertIn("registry-breg-review", review_outputs["rust_packages"])
+        self.assertIn("registry-confirmation", review_outputs["rust_packages"])
 
         product_outputs = classify(
             self.workspace,
@@ -3922,7 +3922,7 @@ class CiChangesTest(unittest.TestCase):
             "docs/site/src/content/docs/configure/breg-evidence.mdx",
             "docs/site/scripts/generate-breg-evidence-starter.mjs",
             # An opt-in page the gate does not replay.
-            "docs/site/src/content/docs/configure/breg-mcp.mdx",
+            "docs/site/src/content/docs/configure/citizen-chat-assistant.mdx",
         ):
             with self.subTest(path=path):
                 self.assertFalse(classify(self.workspace, (path,))["breg_tutorial"])
@@ -5031,7 +5031,7 @@ class CiChangesTest(unittest.TestCase):
         )
         self.assertEqual(mcp["packages"], ["registry-mcp"])
         # Its command tree reaches the docs only through the catalog test.
-        command = classify(self.workspace, ("crates/registry-breg-mcp/src/cli.rs",))
+        command = classify(self.workspace, ("crates/registry-mcp/src/cli.rs",))
         self.assertFalse(command["docs"])
         self.assertIn("registry-cli-docs", command["rust_packages"])
 
@@ -5081,12 +5081,12 @@ class CiChangesTest(unittest.TestCase):
 
     def test_native_citizen_journey_inputs_select_the_existing_postgres_lane(self) -> None:
         for path in (
-            "crates/registry-breg-mcp/tests/native_citizen.rs",
-            "crates/registry-breg-mcp/tests/support/citizen_project.rs",
+            "crates/registry-mcp/tests/native_citizen.rs",
+            "crates/registry-mcp/tests/support/citizen/citizen_project.rs",
             "crates/registry-breg-mcp/src/gateway.rs",
-            "crates/registry-breg-review/tests/support/mod.rs",
-            "crates/registry-breg-review/src/lib.rs",
-            "crates/registry-breg-mcp/tests/support/breg_service.rs",
+            "crates/registry-confirmation/tests/support/mod.rs",
+            "crates/registry-confirmation/src/lib.rs",
+            "crates/registry-mcp/tests/support/citizen/breg_service.rs",
         ):
             with self.subTest(path=path):
                 outputs = classify(
@@ -5117,7 +5117,7 @@ class CiChangesTest(unittest.TestCase):
         for variable, binary in (
             ("BREG_BIN", "breg"),
             ("BREGCTL_BIN", "bregctl"),
-            ("BREG_REVIEW_NATIVE_BIN", "breg-review"),
+            ("CONFIRMATION_NATIVE_BIN", "confirmation"),
         ):
             with self.subTest(binary=binary):
                 self.assertIn(
@@ -5127,7 +5127,7 @@ class CiChangesTest(unittest.TestCase):
         self.assertIn("cargo build --locked", step)
         self.assertIn("--features registry-breg/postgres-test", step)
         self.assertIn(
-            "cargo test --locked -p registry-breg-mcp --test native_citizen", step
+            "cargo test --locked -p registry-mcp --test native_citizen", step
         )
         self.assertIn(
             "-- --ignored --exact "
@@ -5138,7 +5138,7 @@ class CiChangesTest(unittest.TestCase):
         self.assertIn("test result: ok\\. 1 passed", step)
         self.assertIn(
             "async fn native_citizen_gateway_and_review_share_engine_owned_authority()",
-            Path("crates/registry-breg-mcp/tests/native_citizen.rs").read_text(),
+            Path("crates/registry-mcp/tests/native_citizen.rs").read_text(),
         )
 
     def test_native_staff_mcp_inputs_select_real_product_postgres_proof(self) -> None:
@@ -5171,19 +5171,19 @@ class CiChangesTest(unittest.TestCase):
             self.assertIn(name, step["env"])
 
     def test_review_page_source_runs_catalog_and_posture_docs(self) -> None:
-        # `breg-review`'s Clap tree is built in its lib.rs, which the
+        # `confirmation`'s Clap tree is built in its lib.rs, which the
         # registry-cli-docs snapshot test holds to the committed catalog. The
         # same file owns a DevelopmentSetting used in the posture reference.
         outputs = classify(
             self.workspace,
-            ("crates/registry-breg-review/src/lib.rs",),
+            ("crates/registry-confirmation/src/lib.rs",),
         )
         self.assertTrue(outputs["docs"])
-        self.assertIn("registry-breg-review", outputs["rust_packages"])
+        self.assertIn("registry-confirmation", outputs["rust_packages"])
         self.assertIn("registry-cli-docs", outputs["rust_packages"])
         self.assertFalse(
             classify(
-                self.workspace, ("crates/registry-breg-review/src/pages.rs",)
+                self.workspace, ("crates/registry-confirmation/src/pages.rs",)
             )["docs"]
         )
 
@@ -6755,7 +6755,7 @@ on:
 
     def test_external_reader_yaml_examples_run_docs(self) -> None:
         for path in (
-            "crates/registry-breg-review/README.md",
+            "crates/registry-confirmation/README.md",
             "products/evidence/reference/request-adapter/deployment-projects/CONFIG.md",
         ):
             with self.subTest(path=path):
@@ -8273,6 +8273,7 @@ class ProductFileReadersTest(unittest.TestCase):
         # The archives rebuild for the archive recipe's own inputs only.
         ("docs-archives", "products/platform/config-formats.yaml"): "docs job reads it",
         ("docs-archives", "products/platform/generated/dev/*"): "docs job reads it",
+        ("docs-archives", "products/platform/generated/mcp-runtime/*"): "docs job reads it",
         ("docs-archives", "products/document-generation/generated/registry-document-generation.openapi.json"):
             "docs job reads it",
     }

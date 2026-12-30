@@ -17,8 +17,8 @@ import release_roster
 ROOT = Path(__file__).resolve().parents[2]
 DISCOVERY_TEMPLATE = Path(__file__).with_name("discovery-install-template.sh")
 TITLES = {
-    "breg-mcp": "BReg MCP",
-    "breg-review": "BReg Review",
+    "registry-mcp": "MCP",
+    "confirmation": "Confirmation",
     "notifications": "Notifications",
     "discovery": "Discovery",
     "registry-document-generation": "Document Generation",
@@ -66,7 +66,12 @@ def render(name: str, template: str) -> str:
         .replace("Casework", TITLES[name])
         .replace("casework", name)
     )
-    previous = {"notifications": "messaging", "registry-document-generation": "registry-render"}
+    previous = {
+        "notifications": "messaging",
+        "registry-document-generation": "registry-render",
+        "registry-mcp": "breg-mcp",
+        "confirmation": "breg-review",
+    }
     if name in previous:
         major, minor, patch = release_roster.PRODUCT_NAMES_FIRST_RELEASE
         if major or patch:

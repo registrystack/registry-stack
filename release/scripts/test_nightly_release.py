@@ -55,7 +55,7 @@ class NightlyTest(unittest.TestCase):
         self.assertEqual(old, nightly.validate_v2_roster(old, tag))
         current = nightly.current_roster("0.63.0", tag)
         self.assertEqual(current["images"], nightly.image_names("0.63.0"))
-        self.assertEqual(current["profile"], "registry-stack.nightly-roster.v2.11")
+        self.assertEqual(current["profile"], "registry-stack.nightly-roster.v2.14")
         inventory = release_candidate._release_payload_inventory("0.63.0", nightly=True)
         self.assertEqual(current["payloads"], sorted(
             name.replace("v0.63.0", tag) for name, kind in inventory.items()
@@ -70,12 +70,27 @@ class NightlyTest(unittest.TestCase):
                 self.assertNotIn(name, old[key])
             self.assertIn(f"{name}-install.sh", inventory)
             self.assertNotIn(f"{legacy}-install.sh", inventory)
+        # These two keep their binaries and installers and lose their images.
+        # The nightlies recorded before keep the names they were built with.
+        recorded = nightly.frozen_roster(nightly.V2_11_ROSTER_PROFILE, tag)
+        self.assertEqual(recorded, nightly.validate_v2_roster(recorded, tag))
+        for legacy, name in (("breg-mcp", "registry-mcp"), ("breg-review", "confirmation")):
+            self.assertIn(legacy, recorded["images"])
+            self.assertIn(legacy, recorded["installers"])
+            self.assertNotIn(legacy, current["installers"])
+            self.assertIn(name, current["installers"])
+            self.assertTrue({legacy, name}.isdisjoint(current["images"]))
+            self.assertEqual(
+                [item.replace(legacy, name, 1) for item in recorded["payloads"] if item.startswith(f"{legacy}-")],
+                [item for item in current["payloads"] if item.startswith(f"{name}-")],
+            )
+            self.assertFalse(any(item.startswith(f"{legacy}-") for item in current["payloads"]))
         with self.assertRaises(nightly.NightlyError):
             nightly.validate_v2_roster({**old, "images": current["images"]}, tag)
 
     def test_standard_roster_is_not_valid_on_an_earlier_base(self):
         tag = f"v0.63.0-nightly.20261228.{SHA}"
-        for profile in (nightly.V2_12_ROSTER_PROFILE, nightly.V2_13_ROSTER_PROFILE):
+        for profile in (nightly.V2_12_ROSTER_PROFILE, nightly.V2_13_ROSTER_PROFILE, nightly.V2_15_ROSTER_PROFILE):
             future = nightly.frozen_roster(profile, tag)
             with self.subTest(profile=profile), self.assertRaisesRegex(nightly.NightlyError, "predates"):
                 nightly.validate_v2_roster(future, tag)
@@ -669,7 +684,7 @@ class NightlyTest(unittest.TestCase):
                     released, f"documents-{tag}-linux-amd64" in roster["payloads"]
                 )
                 if released:
-                    profile = nightly.V2_8_ROSTER_PROFILE if base == "0.57.0" else nightly.V2_13_ROSTER_PROFILE
+                    profile = nightly.V2_8_ROSTER_PROFILE if base == "0.57.0" else nightly.V2_15_ROSTER_PROFILE
                     self.assertEqual(profile, roster["profile"])
 
     def test_flow_nightly_assembly_keeps_the_previous_profile_verifiable(self):
@@ -678,11 +693,17 @@ class NightlyTest(unittest.TestCase):
         earlier = nightly.frozen_roster(nightly.V2_12_ROSTER_PROFILE, tag)
         self.assertEqual(earlier, nightly.validate_v2_roster(earlier, tag))
         self.assertFalse(any(name.startswith("flow-") for name in earlier["payloads"]))
+        flow = nightly.frozen_roster(nightly.V2_13_ROSTER_PROFILE, tag)
+        self.assertEqual(flow, nightly.validate_v2_roster(flow, tag))
+        self.assertEqual(flow["images"], earlier["images"])
+        self.assertEqual(flow["installers"], earlier["installers"])
+        self.assertEqual([p for p in flow["payloads"] if not p.startswith("flow-")], earlier["payloads"])
         roster = nightly.current_roster(base, tag)
-        self.assertEqual(roster["profile"], "registry-stack.nightly-roster.v2.13")
-        self.assertEqual(roster["images"], earlier["images"])
-        self.assertEqual(roster["installers"], earlier["installers"])
-        self.assertEqual([p for p in roster["payloads"] if not p.startswith("flow-")], earlier["payloads"])
+        self.assertEqual(roster["profile"], "registry-stack.nightly-roster.v2.15")
+        flow_payloads = [p for p in flow["payloads"] if p.startswith("flow-")]
+        self.assertTrue(flow_payloads)
+        self.assertEqual(flow_payloads, [p for p in roster["payloads"] if p.startswith("flow-")])
+        self.assertEqual(set(flow["images"]) - {"breg-mcp", "breg-review"}, set(roster["images"]))
         self.plan.write_text(json.dumps(self.record | {
             "tag": tag, "base_version": base, "version": tag[1:], "roster": roster,
         }))

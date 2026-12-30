@@ -298,7 +298,10 @@ def artifact_inventory_errors(version: str, artifacts: dict[Any, Any]) -> list[s
                 }
             )
         if release_roster.breg_services_in_release(parsed_version):
-            expected_inventory.update({"breg-mcp", "breg-review"})
+            expected_inventory.update(
+                release_roster.release_name(parsed_version, service)
+                for service in ("breg-mcp", "breg-review")
+            )
         if parsed_version >= CASEWORK_RELEASE_MINIMUM_VERSION:
             expected_inventory.update(
                 {

@@ -1882,14 +1882,14 @@ class GateInventoryTest(unittest.TestCase):
             self.module.missing_gates(text),
         )
 
-    def test_missing_breg_service_schema_drift_check_is_reported(self) -> None:
+    def test_missing_confirmation_schema_drift_check_is_reported(self) -> None:
         text = self.workflow.replace(
-            "--features registry-breg-mcp/schema,registry-breg-review/schema --lib schema::tests",
-            "--lib",
+            "run: cargo test --locked -p registry-confirmation --features schema --lib schema::tests",
+            "run: true",
         )
         self.assertNotEqual(text, self.workflow)
         self.assertIn(
-            "BReg citizen service runtime schema drift",
+            "Registry Confirmation runtime schema drift",
             self.module.missing_gates(text),
         )
 

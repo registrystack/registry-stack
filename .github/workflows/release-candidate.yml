@@ -505,7 +505,7 @@ jobs:
           breg_services_in_release="$(python3 release/scripts/release_roster.py \
             breg-services-in-release "${{ needs.validate.outputs.version }}")"
           if [[ "${breg_services_in_release}" == true ]]; then
-            for breg_service in breg-mcp breg-review; do
+            for breg_service in registry-mcp confirmation; do
               test "$("dist/bin/${breg_service}-${{ needs.validate.outputs.tag }}-linux-amd64" --version)" = \
                 "${breg_service} ${{ needs.validate.outputs.version }}"
               test "$("dist/image-bin/${breg_service}" --version)" = \
@@ -827,10 +827,10 @@ jobs:
             breg-services-in-release "${{ needs.validate.outputs.version }}")"
           if [[ "${breg_services_in_release}" == true ]]; then
             cargo build --release --locked \
-              -p registry-breg-mcp --bin breg-mcp \
+              -p registry-mcp --bin registry-mcp \
               --target "${{ matrix.target }}"
             cargo build --release --locked \
-              -p registry-breg-review --bin breg-review \
+              -p registry-confirmation --bin confirmation \
               --target "${{ matrix.target }}"
           fi
           include_casework=0
@@ -875,7 +875,7 @@ jobs:
             done
           fi
           if [[ "${breg_services_in_release}" == true ]]; then
-            for breg_service in breg-mcp breg-review; do
+            for breg_service in registry-mcp confirmation; do
               asset="${breg_service}-${{ needs.validate.outputs.tag }}-${{ matrix.asset }}"
               cp "target/${{ matrix.target }}/release/${breg_service}" \
                 "platform/${asset}"

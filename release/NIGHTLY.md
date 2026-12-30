@@ -126,8 +126,8 @@ v0.44.0; older immutable nightly profiles retain their original inventory.
 | Evidence authoring | `crates/registry-evidencectl/install.sh` | `EVIDENCECTL_INSTALL_DIR` | `EVIDENCECTL_ASSET_DIR` |
 | Registry Casework | `crates/registry-casework/install.sh` | `CASEWORK_INSTALL_DIR` | `CASEWORK_ASSET_DIR` |
 | Registry Booking | `crates/registry-booking/install.sh` | `BOOKING_INSTALL_DIR` | `BOOKING_ASSET_DIR` |
-| BReg citizen gateway | `crates/registry-breg-mcp/install.sh` | `BREG_MCP_INSTALL_DIR` | `BREG_MCP_ASSET_DIR` |
-| BReg review page | `crates/registry-breg-review/install.sh` | `BREG_REVIEW_INSTALL_DIR` | `BREG_REVIEW_ASSET_DIR` |
+| MCP gateway | `crates/registry-mcp/install.sh` | `REGISTRY_MCP_INSTALL_DIR` | `REGISTRY_MCP_ASSET_DIR` |
+| Registry Confirmation | `crates/registry-confirmation/install.sh` | `CONFIRMATION_INSTALL_DIR` | `CONFIRMATION_ASSET_DIR` |
 | Registry Notifications | `crates/registry-notifications/install.sh` | `NOTIFICATIONS_INSTALL_DIR` | `NOTIFICATIONS_ASSET_DIR` |
 | Registry Discovery | `crates/registry-discovery/install.sh` | `DISCOVERY_INSTALL_DIR` | `DISCOVERY_ASSET_DIR` |
 | Registry Document Generation | `crates/registry-document-generation/install.sh` | `REGISTRY_DOCUMENT_GENERATION_INSTALL_DIR` | `REGISTRY_DOCUMENT_GENERATION_ASSET_DIR` |

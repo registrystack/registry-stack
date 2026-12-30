@@ -23,7 +23,9 @@ future release plans use the retained-product roster.
 ``BREG_SERVICES_FIRST_RELEASE`` is the single place that decides which release
 first ships the two Base Registry Engine supporting services, the citizen MCP
 gateway ``breg-mcp`` and the citizen review page ``breg-review``. Both join
-the binary, image, and security-evidence rosters in v0.38.0.
+the binary, image, and security-evidence rosters in v0.38.0. From
+PRODUCT_NAMES_FIRST_RELEASE they ship as ``registry-mcp`` and ``confirmation``,
+as binaries and installers without an image of their own.
 
 ``MESSAGING_FIRST_RELEASE`` is the single place that decides which release
 first ships the Registry Messaging binaries, image, rehearsal leg, and
@@ -210,6 +212,10 @@ PRODUCT_NAMES = {
     "registry-messagingctl": "registry-notificationsctl",
     "registry-render": "registry-document-generation",
     "render": "document-generation",
+    # The library crate registry-breg-mcp keeps its name, only its program went.
+    "breg-mcp": "registry-mcp",
+    "breg-review": "confirmation",
+    "registry-breg-review": "registry-confirmation",
 }
 
 
@@ -246,13 +252,15 @@ ADDITIONAL_PLATFORM_BUILDS = tuple(
 
 # Only versioned readers need retired installers' metadata.
 PREVIOUS_INSTALLERS = {
+    "breg-mcp": ("registry-breg-mcp", "BREG_MCP", ("breg-mcp",)),
+    "breg-review": ("registry-breg-review", "BREG_REVIEW", ("breg-review",)),
     "messaging": ("registry-messaging", "MESSAGING", ("messaging", "messagingctl")),
     "registry-render": ("registry-render", "REGISTRY_RENDER", ("registry-render",)),
 }
 COORDINATOR_INSTALLER = ("registry-coordinator", "COORDINATOR", ("coordinator", "coordinatorctl"))
 ADDITIONAL_INSTALLERS = {
-    "breg-mcp": ("registry-breg-mcp", "BREG_MCP", ("breg-mcp",)),
-    "breg-review": ("registry-breg-review", "BREG_REVIEW", ("breg-review",)),
+    "registry-mcp": ("registry-mcp", "REGISTRY_MCP", ("registry-mcp",)),
+    "confirmation": ("registry-confirmation", "CONFIRMATION", ("confirmation",)),
     "notifications": ("registry-notifications", "NOTIFICATIONS", ("notifications", "notificationsctl")),
     "discovery": ("registry-discovery", "DISCOVERY", ("discovery", "discoveryctl")),
     "registry-document-generation": ("registry-document-generation", "REGISTRY_DOCUMENT_GENERATION", ("registry-document-generation",)),
@@ -290,8 +298,8 @@ def additional_platform_builds(version: tuple[int, int, int], *, nightly: bool =
 def additional_installers(version: tuple[int, int, int]):
     if tuple(version) < ALL_PLATFORMS_FIRST_RELEASE:
         return {}
-    enabled = {"breg-mcp": breg_services_in_release(version),
-               "breg-review": breg_services_in_release(version),
+    enabled = {release_name(version, "breg-mcp"): breg_services_in_release(version),
+               release_name(version, "breg-review"): breg_services_in_release(version),
                release_name(version, "messaging"): messaging_in_release(version),
                release_name(version, "registry-render"): render_in_release(version),
                "adapter": adapter_in_release(version),
@@ -327,7 +335,9 @@ def parse_version(version: str) -> tuple[int, int, int]:
 
 
 def breg_services_in_release(version: tuple[int, int, int]) -> bool:
-    """Return whether the release at ``version`` ships breg-mcp and breg-review.
+    """Return whether the release at ``version`` ships the two citizen services.
+
+    They are breg-mcp and breg-review, or their names in ``PRODUCT_NAMES``.
 
     The constant is read at call time so tests can patch it.
     """
@@ -605,7 +615,7 @@ def main(argv: list[str] | None = None) -> int:
     language_server.set_defaults(in_release=language_server_in_release)
     breg_services = commands.add_parser(
         "breg-services-in-release",
-        help="print true when the release version ships breg-mcp and breg-review, else false",
+        help="print true when the release version ships the citizen MCP gateway and its confirmation page, else false",
     )
     breg_services.add_argument("version", type=version_argument, help="release version as X.Y.Z")
     breg_services.set_defaults(in_release=breg_services_in_release)
@@ -727,7 +737,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if args.command == "product-names":
         print(*(release_name(args.version, item)
-                for item in ("scheduling", "messaging", "registry-render")))
+                for item in ("scheduling", "messaging", "registry-render", "breg-mcp", "breg-review")))
         return 0
     if args.command == "additional-platform-builds":
         for crate, binary in additional_platform_builds(args.version, nightly=args.nightly):

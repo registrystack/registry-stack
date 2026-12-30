@@ -391,7 +391,7 @@ jobs:
           breg_services_in_release="$(python3 release/scripts/release_roster.py \
             breg-services-in-release "${REHEARSAL_VERSION}")"
           if [[ "${breg_services_in_release}" == true ]]; then
-            for breg_service in breg-mcp breg-review; do
+            for breg_service in registry-mcp confirmation; do
               test "$("dist/bin/${breg_service}-v${REHEARSAL_VERSION}-linux-amd64" --version)" = \
                 "${breg_service} ${REHEARSAL_VERSION}"
               test "$("dist/image-bin/${breg_service}" --version)" = \
