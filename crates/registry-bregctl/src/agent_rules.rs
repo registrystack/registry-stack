@@ -18,7 +18,6 @@ pub(crate) const PRODUCT: StarterProduct = StarterProduct {
     manifest: "registry.yaml",
     page: "configure/breg.md",
     check: "bregctl check .",
-    entry: "breg: {projects: {PROJECT: {path: DIRECTORY}}}",
 };
 
 /// Adds the file to those `init` is about to write.

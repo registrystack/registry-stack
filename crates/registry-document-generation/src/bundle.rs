@@ -8,7 +8,6 @@ use std::collections::BTreeMap;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
-use registry_platform_config::starter::AGENT_RULES_FILE;
 use registry_platform_yaml::{Diagnostic, Document, Report, Source};
 use serde_json::Value;
 use typst::foundations::Bytes;
@@ -532,18 +531,16 @@ impl Bundle {
         )
     }
 
-    /// Exact authored product files supplied to the shared package writer,
-    /// without the files that only serve development.
+    /// Exact authored product files supplied to the shared package writer.
     pub(crate) fn package_inputs(&self) -> BTreeMap<String, Vec<u8>> {
         let mut inputs = self.snapshot.package_inputs();
         inputs.retain(|path, bytes| {
-            path != AGENT_RULES_FILE
-                && !registry_platform_yaml::Reader::new(path.as_str())
-                    .scan(bytes)
-                    .ok()
-                    .flatten()
-                    .as_ref()
-                    .is_some_and(registry_rstack_dev::is_development_companion)
+            !registry_platform_yaml::Reader::new(path.as_str())
+                .scan(bytes)
+                .ok()
+                .flatten()
+                .as_ref()
+                .is_some_and(registry_rstack_dev::is_development_companion)
         });
         inputs
     }

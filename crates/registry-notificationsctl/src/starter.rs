@@ -16,7 +16,6 @@ pub(crate) const PRODUCT: StarterProduct = StarterProduct {
     manifest: "notifications.yaml",
     page: "configure/notifications.md",
     check: "notificationsctl check .",
-    entry: "notifications: {path: DIRECTORY}",
 };
 
 /// Every file of the starter, by its path relative to the new directory.

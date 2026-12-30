@@ -16,7 +16,6 @@ pub(crate) const PRODUCT: StarterProduct = StarterProduct {
     manifest: "documents.yaml",
     page: "reference/documents-configuration.md",
     check: "documentsctl check .",
-    entry: "documents: {path: DIRECTORY}",
 };
 
 /// Every file of the starter, by its path relative to the new directory.

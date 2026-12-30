@@ -1746,10 +1746,7 @@ mod tests {
         let (exit, report) = run("init", &project);
         assert_eq!(exit, ExitCode::SUCCESS, "{report:#}");
         let next = report["next"].as_str().unwrap();
-        assert!(
-            next.contains("write `casework: {path: review}` under `products`"),
-            "{next}"
-        );
+        assert!(next.contains("#run-several-products-together"), "{next}");
         let rules = std::fs::read_to_string(project.join("AGENTS.md")).unwrap();
         assert!(rules.contains("Run `caseworkctl check .`"), "{rules}");
         let (exit, report) = run("check", &project);
@@ -1758,7 +1755,10 @@ mod tests {
         let (exit, report) = run("init", service.path());
         assert_eq!(exit, ExitCode::from(DOMAIN_REFUSAL_EXIT));
         let message = report["diagnostics"][0]["message"].as_str().unwrap();
-        assert!(message.contains("a new directory inside"), "{message}");
+        assert!(
+            message.contains("give each product its own directory"),
+            "{message}"
+        );
     }
 
     #[test]

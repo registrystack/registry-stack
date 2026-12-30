@@ -43,7 +43,6 @@ const STARTER: StarterProduct = StarterProduct {
     manifest: "booking.yaml",
     page: "configure/booking.md",
     check: "bookingctl check .",
-    entry: "booking: {path: DIRECTORY}",
 };
 
 pub(super) fn init(project: &Path, template: &str) -> Result<Value> {

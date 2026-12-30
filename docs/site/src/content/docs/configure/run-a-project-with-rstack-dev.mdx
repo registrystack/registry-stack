@@ -104,7 +104,7 @@ Use `rstack --format json dev status <run-id>` to get a `registry.rstack.dev.v1`
 - Registry Evidence: start from the [age check tutorial](../../tutorials/first-evidence-assertion/) or copy `products/evidence/examples/standalone`. To test definition discovery alone, remove `sourceMocks` and `askOnStart` in `dev.yaml` and set `journeyFile: dev-discovery-journeys.yaml`.
 - Registry Notifications: copy `products/notifications/examples/starter`. `rstack dev` never contacts a real provider: `smtp` providers route to a loopback Mailpit container (which requires Docker even with an external PostgreSQL URL), and `http` providers route to a supervisor mock gateway that posts a signed `delivered` callback.
 
-The `init` command of each product writes a project with its own `service.yaml` and an `AGENTS.md` for AI coding tools. If `service.yaml` already exists in the parent directory, the output says how to add the new project to that service.
+The `init` command of each product writes a project with its own `service.yaml` and an `AGENTS.md` for AI coding tools. If `service.yaml` already exists in the parent directory, the output links to [the steps that put several products under one service](#run-several-products-together).
 
 ### Preview a lookup-only directory
 
@@ -179,6 +179,8 @@ rstack document-generation init letters
 mv registry/service.yaml registry/dev.yaml registry/dev-journeys.yaml .
 rm letters/service.yaml letters/dev.yaml letters/dev-journeys.yaml
 ```
+
+If your directory already has a `service.yaml`, keep your three files and do not run the `mv` command. Create only the new project, copy the people and journeys you need from its files to yours, then delete the three service files of the new project.
 
 Keep the register's rules in `registry/registry.yaml` and the rules for letters in `letters/document-generation.yaml`.
 
@@ -396,7 +398,7 @@ Reference captures in later steps of the same journey with `{{name}}`, the effec
 Use the Record type's route for `ROUTE` and the Action's ID for `ACTION`. Write fields and inputs by their `apiName`, or by their ID in camel case if they have none: `facility-code` becomes `facilityCode`.
 `rstack dev check` compares each step that expects success with what your BReg project serves.
 It refuses a path the project does not have, a body member the path does not take, and a body without a required member.
-It leaves a step that expects a refusal alone, because that step may be wrong on purpose.
+It does not check values, and it leaves a step that expects a refusal alone, because that step may be wrong on purpose.
 
 | Request | `method` and `path` | `body` |
 | --- | --- | --- |

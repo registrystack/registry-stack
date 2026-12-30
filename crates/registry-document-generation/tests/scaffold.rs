@@ -111,7 +111,7 @@ fn init_beside_a_service_says_how_to_join_it_and_leaves_agent_rules() {
     assert!(out.status.success(), "{out:?}");
     let printed = String::from_utf8(out.stdout).unwrap();
     assert!(
-        printed.contains("write `documentGeneration: {path: letters}` under `products`"),
+        printed.contains("#run-several-products-together"),
         "{printed}"
     );
     let rules = std::fs::read_to_string(project.join("AGENTS.md")).unwrap();
@@ -133,7 +133,7 @@ fn init_beside_a_service_says_how_to_join_it_and_leaves_agent_rules() {
     std::fs::write(holds_service.join("service.yaml"), "").unwrap();
     let out = run(&["init", holds_service.to_str().unwrap()]);
     assert!(!out.status.success());
-    assert!(String::from_utf8_lossy(&out.stderr).contains("a new directory inside"));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("give each product its own directory"));
     assert_eq!(std::fs::read_dir(&holds_service).unwrap().count(), 1);
 }
 
@@ -940,7 +940,7 @@ fn compile_preview_seal_renders_the_sealed_variant_without_a_signature() {
 }
 
 #[test]
-fn package_excludes_agent_rules_and_development_companions() {
+fn package_excludes_development_companions() {
     let root = tempdir();
     let bundle = root.join("bundle");
     let package = root.join("package");
@@ -964,8 +964,9 @@ fn package_excludes_agent_rules_and_development_companions() {
         String::from_utf8_lossy(&output.stderr)
     );
     let sums = std::fs::read_to_string(package.join("SHA256SUMS")).unwrap();
+    // A template can read any other file, so the package keeps them all.
+    assert!(package.join("AGENTS.md").exists());
     for companion in [
-        "AGENTS.md",
         "service.yaml",
         "dev.yaml",
         "dev-journeys.yaml",
