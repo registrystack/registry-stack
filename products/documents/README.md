@@ -29,9 +29,11 @@ that types its tokens `JWT` says so with `accessTokenType: JWT`) signed with
 whose actor kind is the profile's `actorKind`. The kind comes from the token's
 `registry_actor_kind`, or from the `actorKind` or `clientActorKinds` the
 operator declared for the issuer entry. A caller with no kind is refused by
-every profile. Custody and grants are scoped to the caller's issuer entry: a
-service places custody for, and grants to, subjects at its own issuer, and a
-person who signs in through another entry does not see them. The
+every profile. A service places custody only for subjects at its own issuer. A
+grant names a subject at the caller's issuer, or at the issuer in
+`grantee.issuer`. The Store refuses a grant to an issuer that no entry names, as
+`document-grant.issuer-unknown` (422). A person who signs in through another
+entry sees neither. The
 [Deploy and operate the Document Store](https://docs.registrystack.org/operate/documents/#access-tokens)
 guide states every rule.
 The generated OpenAPI description is in `generated/registry-documents.openapi.json`.

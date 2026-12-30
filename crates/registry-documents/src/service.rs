@@ -14,7 +14,7 @@
 //! A store, storage, or audit failure is logged and answered as
 //! `service.unavailable`; nothing is released or finalized past a failure.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -181,6 +181,9 @@ fn next_cursor<T>(rows: &[T], limit: u32, position: impl Fn(&T) -> Cursor) -> Op
 pub struct ServiceSettings {
     /// Audiences to freeze for parties named under each local register id.
     pub register_audiences: Arc<BTreeMap<LocalId, ExternalId>>,
+    /// The issuers whose access tokens this deployment accepts. A grant names
+    /// a recipient at one of them.
+    pub recipient_issuers: BTreeSet<String>,
     /// The binding digest of the active content verifier.
     pub verifier_binding: String,
     /// The deployment ceiling, `storage.maximumDocumentBytes`.
@@ -281,6 +284,7 @@ impl RefusalCode {
             ProblemCode::ResourceNotFound => Some(Self::ResourceNotFound),
             ProblemCode::CustodyQuotaExceeded
             | ProblemCode::DocumentGrantExpiryOutOfRange
+            | ProblemCode::DocumentGrantIssuerUnknown
             | ProblemCode::DocumentPolicyUnknown
             | ProblemCode::DocumentVersionNotReleasable
             | ProblemCode::DocumentContentTypeNotAllowed

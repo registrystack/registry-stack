@@ -174,11 +174,12 @@ const UPLOAD_PROBLEMS: [ProblemCode; 15] = join(
         ProblemCode::CustodyQuotaExceeded,
     ],
 );
-const ISSUE_GRANT_PROBLEMS: [ProblemCode; 16] = join(
+const ISSUE_GRANT_PROBLEMS: [ProblemCode; 17] = join(
     CALLER,
     JSON_BODY,
     [
         ProblemCode::DocumentGrantExpiryOutOfRange,
+        ProblemCode::DocumentGrantIssuerUnknown,
         ProblemCode::DocumentVersionNotReleasable,
         ProblemCode::IdempotencyExpired,
         ProblemCode::IdempotencyKeyInvalid,

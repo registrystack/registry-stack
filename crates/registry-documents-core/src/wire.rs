@@ -267,8 +267,9 @@ pub struct IssueGrantRequest {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct GranteeRef {
-    /// The issuer of the recipient's own access tokens. A request that leaves
-    /// it out names the caller's issuer; an answer always gives it.
+    /// The issuer of the recipient's own access tokens, one of those the
+    /// deployment accepts. A request that leaves it out names the caller's
+    /// issuer; an answer always gives it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub issuer: Option<ExternalId>,
     pub subject: ExternalId,
@@ -816,10 +817,21 @@ mod tests {
         .unwrap();
         assert_eq!(request.expiry_hours, None);
         assert_eq!(request.grantee.kind, ActorKind::Human);
+        assert_eq!(request.grantee.issuer, None);
+        let elsewhere: IssueGrantRequest = serde_json::from_value(json!({
+            "versionId": "v",
+            "grantee": {"subject": "reader-1", "kind": "human", "issuer": "https://people.example.test"},
+        }))
+        .unwrap();
+        assert_eq!(
+            elsewhere.grantee.issuer.as_ref().map(ExternalId::as_str),
+            Some("https://people.example.test")
+        );
         for refused in [
             json!({"versionId": "v", "grantee": {"subject": "r"}}),
             json!({"versionId": "v", "grantee": {"subject": "r", "kind": "organization"}}),
-            json!({"versionId": "v", "grantee": {"subject": "r", "kind": "human", "issuer": "x"}}),
+            json!({"versionId": "v", "grantee": {"subject": "r", "kind": "human", "issuer": ""}}),
+            json!({"versionId": "v", "grantee": {"subject": "r", "kind": "human", "realm": "x"}}),
             json!({"versionId": "v", "grantee": {"organization": "x"}}),
             json!({"versionId": "v", "grantee": {"subject": "r", "kind": "human"}, "renewable": true}),
         ] {
