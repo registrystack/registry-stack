@@ -229,8 +229,8 @@ See [Run a project for development](https://docs.registrystack.org/configure/run
 | `bookingctl` | `rstack booking` |
 | `adapterctl` | `rstack adapter` |
 | `documentsctl` | `rstack documents` |
-| `breg-mcp` | `rstack breg mcp` |
-| `breg-review` | `rstack breg review` |
+| `registry-mcp` | `rstack breg mcp` |
+| `confirmation` | `rstack breg confirmation` |
 | `evidence-oid4vci` | `rstack evidence oid4vci` |
 
 Scripts that invoke the old executable names must update their commands or

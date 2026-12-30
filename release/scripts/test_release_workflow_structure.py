@@ -459,7 +459,8 @@ class CandidateWorkflowStructureTest(unittest.TestCase):
                     (module._candidate_image_names("0.37.0") - ({"relay", "scheduling"} if version == "1.0.0" else set()))
                     | ({"registry-document-generation", "booking", "notifications"} if version == "1.0.0"
                        else {"registry-render", "messaging"})
-                    | {"evidence-oid4vci", "breg-mcp", "breg-review"}
+                    | {"evidence-oid4vci"}
+                    | (set() if version == "1.0.0" else {"breg-mcp", "breg-review"})
                     | ({"evidence-oid4vp", "registry-session", "functions-host", "documents", "registry-compact", "registry-service-runtime", "registry-service-tools"} if version == "1.0.0" else set()),
                     module._candidate_image_names(version),
                 )
@@ -774,8 +775,8 @@ class CandidateWorkflowStructureTest(unittest.TestCase):
             {"REGISTRY_RELEASE_TAG": "${{ needs.validate.outputs.tag }}"},
         )
         for fragment in (
-            "-p registry-breg-mcp --bin breg-mcp",
-            "-p registry-breg-review --bin breg-review",
+            "-p registry-mcp --bin registry-mcp",
+            "-p registry-confirmation --bin confirmation",
             'breg_services_in_release="$(python3 release/scripts/release_roster.py \\\n'
             '  breg-services-in-release "${{ needs.validate.outputs.version }}")"',
             'if [[ "${breg_services_in_release}" == true ]]; then',
@@ -891,7 +892,7 @@ class CandidateWorkflowStructureTest(unittest.TestCase):
             1,
         )[1]
         self.assertTrue(
-            breg_services.startswith("  for breg_service in breg-mcp breg-review; do")
+            breg_services.startswith("  for breg_service in registry-mcp confirmation; do")
         )
         self.assertIn(
             'dist/bin/${breg_service}-${{ needs.validate.outputs.tag }}-linux-amd64',
@@ -3786,7 +3787,7 @@ class SupportingWorkflowStructureTest(unittest.TestCase):
         cases["v0.61.0"] = sorted([*cases["v0.60.99"], "registry-compact", "registry-service-runtime"])
         cases["v0.62.0"] = list(cases["v0.61.0"])
         cases["v0.63.0"] = sorted(
-            (set(cases["v0.62.0"]) - {"coordinator", "scheduling", "messaging", "registry-render"})
+            (set(cases["v0.62.0"]) - {"coordinator", "scheduling", "messaging", "registry-render", "breg-mcp", "breg-review"})
             | {"booking", "notifications", "registry-document-generation"}
         )
         cases["v0.64.0"] = sorted([*cases["v0.63.0"], "registry-service-tools"])
@@ -4429,7 +4430,10 @@ BREG_SERVICES_ROSTER_CONSUMERS = (
     ".github/workflows/release-rehearsal.yml",
 )
 # A mention of either service, by binary name or by the shared gate name.
-BREG_SERVICES_MENTION = re.compile(r"breg[-_](?:mcp|review|services)", re.IGNORECASE)
+BREG_SERVICES_MENTION = re.compile(
+    r"breg[-_](?:mcp|review|services)|registry[-_]mcp|['\"]confirmation['\"]",
+    re.IGNORECASE,
+)
 # A release version written into code: a version tuple, an X.Y.Z comparison,
 # a major or minor comparison, or a named minimum or first-release constant.
 BREG_SERVICES_VERSION_LITERAL = re.compile(
@@ -4469,7 +4473,7 @@ def breg_services_gate_body(lines: list[str], index: int) -> list[str]:
 
 
 def breg_services_version_literals(text: str) -> list[tuple[int, str]]:
-    """Return lines that tie breg-mcp or breg-review to a version in place.
+    """Return lines that tie a citizen service to a version in place.
 
     A line carrying both a release version and either service is one finding;
     a numeric gate whose body mentions either service is another. Naming
@@ -4538,6 +4542,8 @@ class BregServicesRosterStructureTest(unittest.TestCase):
             "if (( release_major > 0 || release_minor >= 36 )); then\n"
             "  for breg_service in breg-mcp breg-review; do\n",
             'if version >= "0.36.0":\n    roster.add("breg-mcp")\n',
+            'if version >= "0.36.0":\n    roster.add("confirmation")\n',
+            "if parsed >= (0, 36, 0):\n    groups.append('registry-mcp')\n",
             "BREG_SERVICES_FIRST_RELEASE = (0, 37, 0)\n",
             "BREG_SERVICES_FIRST_RELEASE: tuple[int, int, int] = (0, 37, 0)\n",
         ):
