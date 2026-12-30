@@ -178,20 +178,22 @@ Adding, changing or removing one of these rules needs no reviewed migration.
 `bregctl plan` counts the stored Records that break each new or changed rule, and counts a field the package adds as empty.
 If any Record breaks a rule, `bregctl apply` refuses with `breg.activation.field-rule-violations` before maintenance starts, and the active package keeps serving.
 To add a field that existing Records must hold, add the optional field first, fill it, then add `requiredWhen` in a later package.
-A package with a [reviewed migration](../../operate/breg-changes/#write-a-reviewed-migration-descriptor) that has steps can fill the field itself. Apply does not count Records for that package before it starts, so check your migration against a copy of the data.
-A reviewed migration without steps changes no Record, so apply counts and refuses as usual.
+The steps of a [reviewed migration](../../operate/breg-changes/#write-a-reviewed-migration-descriptor) cannot fill it for a rule in the same package, because PostgreSQL checks the rule before the steps run.
 
 Adding a stored pattern or a constraint scans existing rows under an exclusive lock.
-`bregctl plan` counts the stored Records that break each new pattern or constraint (`unique`, `compare`, `int-range`, `vocabulary` and `temporal-non-overlap`).
+`bregctl plan` counts the stored Records that break each new or changed pattern or constraint (`unique`, `compare`, `int-range`, `vocabulary` and `temporal-non-overlap`).
+If it cannot count for one, it says `not counted`. That does not mean that all Records pass.
 If any Record breaks one, `bregctl apply` refuses with `breg.activation.constraint-violations` before maintenance starts, and the active package keeps serving.
 Correct those Records through the API, then apply the same package again.
-Tombstoned Records count too, except for a `unique` constraint with `activeOnly: true`.
+Tombstoned Records count too, except for a `unique` constraint with `activeOnly: true`. The API cannot correct them, so correct them in a reviewed migration of an earlier package, or change the constraint.
+The steps of a reviewed migration in the same package can correct Records for a `unique` constraint without `activeOnly` or `when`, because it is added after them. PostgreSQL adds every other new constraint and pattern before the steps.
 
 Changing or removing a pattern or a constraint needs a [reviewed migration](../../operate/breg-changes/#write-a-reviewed-migration-descriptor).
-Apply does not refuse on the count when that migration has steps. If its activation fails, BReg stays in maintenance.
+Its steps change the constraint, so apply does not refuse on the count. If its activation fails, BReg stays in maintenance.
 
 - If existing values fail the pattern, repair those values and retry the exact same package.
-- If PostgreSQL rejects the syntax, restore the pre-activation backup before correcting, testing and packaging the pattern.
+- If PostgreSQL rejects the syntax before maintenance starts, nothing was changed. Correct the pattern, then test, package and apply again.
+- If PostgreSQL rejects the syntax after maintenance started, restore the pre-activation backup before correcting, testing and packaging the pattern.
 
 {/* Evidence: crates/registry-breg/tests/native_patterns.rs;
     crates/registry-breg/tests/action_input_patterns.rs;

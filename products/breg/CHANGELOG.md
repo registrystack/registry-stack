@@ -93,7 +93,7 @@
   file that is not valid, and with `breg.examples.step-not-granted` a step whose
   access profile the project does not grant the operation or the captured result.
   A `history` step also needs `get`. A step that expects a refusal needs `get` on
-  one Proposal Action only.
+  one Proposal Action only, and is not checked further.
 - Fixed: more refusals of `bregctl check` say what is wrong and what to do. For a
   refused derived SQL file, the message names the rule that the file breaks and
   the columns it must return. For a derived field in `registry.yaml`, it says to
@@ -182,26 +182,33 @@
 - Added: `bregctl check` warns with `breg.access.tombstone-grant-unusable` when a
   profile grants `tombstone` on a Record type whose
   `mutationPolicy.tombstone` is `proposal-required`. A Proposal cannot tombstone
-  a Record, so nobody can use the grant. Remove one of the two. A check with
-  `--deny-warnings` fails until you do.
+  a Record, so nobody can use the grant. Remove `tombstone` from the grant to
+  keep it so, and the whole grant if it holds nothing else, or remove it from
+  `mutationPolicy` to allow it. A check with `--deny-warnings` fails until you
+  do one of them.
 - Fixed: more messages lead to the solution. A YAML anchor on `rowBoundaries` points
   to `rowBoundarySets`, an option on the wrong field type names the types that take
   it, a `commitGuards.evidence` entry without `when` names that key, and a test
   step with an unknown Record type or Action says that the sample tests from
   `bregctl init` are yours to rewrite. The editor schema requires `when` too, and
   offers `titleField` only where the project accepts it.
-- Fixed: `bregctl plan` counts the stored Records that break a new constraint
-  (`unique`, `compare`, `int-range`, `vocabulary`, `temporal-non-overlap`) or a
-  new field `pattern`, and `apply` refuses with
+- Fixed: `bregctl plan` counts the stored Records that break a new or changed
+  constraint (`unique`, `compare`, `int-range`, `vocabulary`,
+  `temporal-non-overlap`) or a new field `pattern`, and `apply` refuses with
   `breg.activation.constraint-violations` before maintenance starts. Before,
   `plan` was silent, `apply` failed after maintenance had begun, and BReg
   answered `503` until `bregctl migration reconcile --apply`. The report names
   each constraint and its count, never a stored value. A new pattern that
   PostgreSQL cannot read is now refused before maintenance too. If another
   session holds the table and the count stops, `apply` answers
-  `breg.activation.record-count-stopped` and changes nothing. A package whose
-  reviewed migration has steps is counted by `plan` and not refused, because
-  its steps may correct the Records.
+  `breg.activation.record-count-stopped` and changes no Record. If `plan`
+  cannot count for a constraint, it says `not counted`.
+- Fixed: `apply` also counts, and refuses, for a package whose reviewed
+  migration has steps. PostgreSQL adds a new `requiredWhen`, `allowedWhen`,
+  `pattern` or constraint before those steps run, so they never could correct a
+  Record for it, and `apply` failed with BReg in maintenance. Correct the
+  Records in an earlier package. A new `unique` constraint without `activeOnly`
+  or `when`, and a constraint that the steps themselves change, are not refused.
 - When a statement of `bregctl apply` runs past its time limit, the message now
   names `operationalTimeouts.migrationStatementMilliseconds`, says that BReg
   answers `503` until you finish, and gives both ways on: the same `apply` with
@@ -597,7 +604,7 @@
   a derived one. It tells an AI coding tool how to find the documentation of the
   installed version. `check`, `package` and the registry revision do not read
   it, so you can edit or delete it. A project you already have gets no file.
-- `bregctl init` says how to add the new project to a service when a
+- `bregctl init` links to the steps that add the new project to a service when a
   `service.yaml` already exists in the parent directory or in the directory
   given.
 

@@ -4106,24 +4106,36 @@ pub(crate) fn constraint_violation_count_sql(
             // order, a row overlaps an earlier one when the latest end so far
             // lies after its start, and a later one when the next start lies
             // before its end. A row without a scope value shares its scope
-            // with no other. A stored interval has a start and is not empty,
-            // and the upper bound of a date range is exclusive, also when the
-            // last day is stored.
+            // with no other. The upper bound of a date range is exclusive,
+            // also when the last day is stored. PostgreSQL makes no range of
+            // an interval that ends before it starts, so such a row breaks the
+            // constraint by itself, whatever its scope. A range without a start
+            // begins before all others, and an empty one overlaps nothing.
             let has_scope = scope_fields
                 .iter()
                 .map(|field| format!("{} IS NOT NULL", field_name(entity, field)))
                 .collect::<Vec<_>>();
-            let (has_scope, scope) = if scope_fields.is_empty() {
-                (String::new(), String::new())
-            } else {
-                (
-                    format!(" WHERE {}", has_scope.join(" AND ")),
-                    format!("PARTITION BY {} ", field_list(entity, scope_fields)),
-                )
-            };
+            let (valid_from, valid_to) = temporal_boundary_fields(entity);
+            let inverted = format!(
+                "{} < {}",
+                quote_identifier(&valid_to.physical_name),
+                quote_identifier(&valid_from.physical_name)
+            );
             let interval = interval_sql(entity, "");
+            let comparable = has_scope
+                .into_iter()
+                .chain([format!(
+                    "CASE WHEN {inverted} THEN false ELSE NOT isempty({interval}) END"
+                )])
+                .collect::<Vec<_>>()
+                .join(" AND ");
+            let scope = if scope_fields.is_empty() {
+                String::new()
+            } else {
+                format!("PARTITION BY {} ", field_list(entity, scope_fields))
+            };
             format!(
-                "SELECT count(*)::bigint FROM (SELECT interval_start, interval_end, max(interval_end) OVER (in_start_order ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) AS earlier_end, lead(interval_start) OVER in_start_order AS later_start FROM (SELECT *, lower({interval}) AS interval_start, coalesce(upper({interval}), 'infinity') AS interval_end FROM ({stored}) AS stored{has_scope}) AS intervals WINDOW in_start_order AS ({scope}ORDER BY interval_start, record_id)) AS neighbours WHERE earlier_end > interval_start OR later_start < interval_end"
+                "SELECT count(*)::bigint + (SELECT count(*) FROM ({stored}) AS stored WHERE {inverted}) FROM (SELECT interval_start, interval_end, max(interval_end) OVER (in_start_order ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) AS earlier_end, lead(interval_start) OVER in_start_order AS later_start FROM (SELECT *, coalesce(lower({interval}), '-infinity') AS interval_start, coalesce(upper({interval}), 'infinity') AS interval_end FROM ({stored}) AS stored WHERE {comparable}) AS intervals WINDOW in_start_order AS ({scope}ORDER BY interval_start, record_id)) AS neighbours WHERE earlier_end > interval_start OR later_start < interval_end"
             )
         }
     }

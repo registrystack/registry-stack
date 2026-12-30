@@ -4508,7 +4508,7 @@ pub(super) async fn drop_managed_read_view_set(client: &impl GenericClient) -> R
     Ok(())
 }
 
-pub(super) fn compiler_statement_runs_after_reviewed_steps(
+pub(crate) fn compiler_statement_runs_after_reviewed_steps(
     statement: &PackageDdlStatement<'_>,
 ) -> bool {
     if is_spatial_candidate_view_drop_sql(statement.sql) {
