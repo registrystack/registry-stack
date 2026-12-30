@@ -140,6 +140,7 @@ fn base_claims(sub: &str, caller_kind: CallContextCallerKind, via: CallVia) -> C
             via,
             sign_in: None,
             sign_in_issuer: None,
+            sign_in_external: None,
             caller_role: None,
         },
     }
@@ -689,6 +690,44 @@ fn does_not_require_sub_equality_with_bearer_token() {
     assert_eq!(
         verified.person().expect("person").subject,
         "person-at-external-idp"
+    );
+}
+
+#[test]
+fn an_external_sign_in_reaches_the_verified_person_as_signed() {
+    let key = generate_es256_key("ctx-k1");
+    let verifier = build_verifier(&[&key]);
+    for said in [None, Some(false), Some(true)] {
+        let mut claims = person_function_claims("submit-form", Some("lookup"), None);
+        claims.rctx.sign_in_external = said;
+        let token = sign_claims(&claims, &key);
+        let wire = serde_json::to_value(&claims).unwrap();
+        assert_eq!(
+            wire["rctx"].get("signInExternal"),
+            said.map(Value::Bool).as_ref()
+        );
+        let verified = verifier
+            .verify_token_at(&token, PRODUCT_AUDIENCE, SYNTHETIC_BEARER, NOW)
+            .unwrap();
+        assert_eq!(verified.person().unwrap().sign_in_external, said);
+    }
+}
+
+#[test]
+fn a_service_context_cannot_describe_a_sign_in() {
+    let key = generate_es256_key("ctx-k1");
+    let mut claims = machine_claims();
+    claims.rctx.sign_in_external = Some(false);
+    assert_eq!(
+        build_verifier(&[&key]).verify_token_at(
+            &sign_claims(&claims, &key),
+            PRODUCT_AUDIENCE,
+            SYNTHETIC_BEARER,
+            NOW
+        ),
+        Err(CallContextVerificationError::InvalidClaims(
+            CallContextValidationError::DisallowedClaim("rctx.signInExternal")
+        ))
     );
 }
 

@@ -189,6 +189,11 @@ pub struct RequesterContext {
     pub sign_in: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sign_in_issuer: Option<String>,
+    /// Whether the person signed in at an external identity provider. The
+    /// signed issuer and subject are then that provider's, and no product
+    /// token carries them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sign_in_external: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub caller_role: Option<String>,
 }

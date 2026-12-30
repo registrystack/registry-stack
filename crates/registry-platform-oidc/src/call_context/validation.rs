@@ -268,6 +268,7 @@ impl CallContextClaims {
         }
         forbid_present(&self.rctx.sign_in, "rctx.signIn")?;
         forbid_present(&self.rctx.sign_in_issuer, "rctx.signInIssuer")?;
+        forbid_present(&self.rctx.sign_in_external, "rctx.signInExternal")?;
         // Every function call can swap `asService` (with `tctx.serviceRole`) or
         // `asCaller` (without it); pure structural validation cannot observe
         // bearer selection and therefore validates `tctx.serviceRole` when present.
