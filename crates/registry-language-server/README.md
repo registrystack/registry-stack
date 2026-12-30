@@ -261,6 +261,12 @@ relative to the same root. A missing name never triggers a disk read.
   Do not send credentials, operator secrets, live rows, private keys or
   files beyond the user's selection.
 
+A name that looks private is never part of a capture: a dot-prefixed name, a
+`secrets` or `node_modules` folder, a name with a space at an end, or a file
+ending in `.key`, `.pem`, `.p12` or `.pfx`. A disk query leaves such a file out.
+If a declaration names such a file, or a project document has such a name, the
+answer is partial with `file-name-withheld`.
+
 A locked BReg module can depend on Rhai plans, hook scripts and derived SQL. To verify
 its digest the host must already be authorized to supply the exact bytes
 of those files as sources. A filename is enough for path navigation only.

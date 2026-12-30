@@ -829,3 +829,83 @@ fn a_deeply_nested_process_still_gets_an_answer() {
         assert_eq!(answer["locations"], json!([]));
     }
 }
+
+#[test]
+fn a_reference_to_a_withheld_file_name_is_a_gap_and_not_an_invalid_request() {
+    for (name, withheld) in [
+        ("schemas/note.key", true),
+        ("Secrets/note.json", true),
+        ("schemas/note.json", false),
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        let project = root.path().join("document-generation.yaml");
+        let text = format!(
+            "kind: DocumentGenerationProject\ndocumentTypes:\n  - id: note\n    schemaFile: {name}\n"
+        );
+        std::fs::write(project, &text).unwrap();
+        let file = root.path().join(name);
+        std::fs::create_dir(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, "{}").unwrap();
+        let request = json!({"protocol":PROTOCOL,"requiredCapabilities":[],"scope":"local",
+            "operation":"diagnostics"});
+        let disk = run(
+            root.path(),
+            &["--authoring-query", "document-generation.yaml"],
+            &request,
+            true,
+        );
+        let mut files = vec![source("document-generation.yaml", &text)];
+        if !withheld {
+            files.push(json!({"path":name,"role":"asset"}));
+        }
+        let capture = json!({"request":request,"snapshot":{"basis":"editing",
+            "selection":"document-generation.yaml","files":files}});
+        let supplied = run(root.path(), &["--authoring-snapshot"], &capture, true);
+        for result in [disk, supplied] {
+            assert_eq!(result["diagnostics"], json!([]), "{name} {result}");
+            assert_eq!(
+                result["coverage"]["reasons"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&json!("file-name-withheld")),
+                withheld,
+                "{name} {result}"
+            );
+            let status = if withheld { "partial" } else { "complete" };
+            assert_eq!(result["coverage"]["status"], status, "{name} {result}");
+            assert!(!result.to_string().contains(name), "{name} {result}");
+        }
+    }
+}
+
+#[test]
+fn a_document_with_a_withheld_name_is_a_gap_and_not_an_invalid_request() {
+    let root = tempfile::tempdir().unwrap();
+    let text = include_str!("fixtures/authoring/licences/registry.yaml");
+    std::fs::write(root.path().join("registry.yaml"), text).unwrap();
+    let ask = || {
+        run(
+            root.path(),
+            &["--authoring-query", "registry.yaml"],
+            &json!({"protocol":PROTOCOL,"requiredCapabilities":[],"scope":"local",
+                "operation":"symbols"}),
+            true,
+        )
+    };
+    let before = ask();
+    assert!(!before["locations"].as_array().unwrap().is_empty());
+    let reason = json!("file-name-withheld");
+    let reasons = |result: &Value| result["coverage"]["reasons"].as_array().unwrap().clone();
+    assert!(!reasons(&before).contains(&reason));
+
+    std::fs::create_dir_all(root.path().join("modules/old.key")).unwrap();
+    std::fs::write(
+        root.path().join("modules/old.key/module.yaml"),
+        "kind: BRegModule\nid: old\n",
+    )
+    .unwrap();
+    let after = ask();
+    assert_eq!(after["locations"], before["locations"]);
+    assert_eq!(after["coverage"]["status"], "partial");
+    assert!(reasons(&after).contains(&reason));
+}

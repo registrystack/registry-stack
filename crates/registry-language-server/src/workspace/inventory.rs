@@ -26,6 +26,8 @@ pub(crate) struct Inventory<'a> {
     pub(crate) names: BTreeMap<PathBuf, bool>,
     pub(crate) exceeded: bool,
     pub(crate) unreadable: bool,
+    /// A reference names a file that no capture may carry.
+    pub(crate) withheld: bool,
     source: Source<'a>,
 }
 
@@ -35,6 +37,8 @@ enum Source<'a> {
         directories: BTreeMap<PathBuf, Vec<PathBuf>>,
     },
     Snapshot,
+    /// The names of an authoring capture, which admits only safe names.
+    Capture,
 }
 
 impl<'a> Inventory<'a> {
@@ -44,6 +48,7 @@ impl<'a> Inventory<'a> {
             names: BTreeMap::new(),
             exceeded: false,
             unreadable: false,
+            withheld: false,
             source: Source::Disk {
                 root,
                 directories: BTreeMap::new(),
@@ -57,7 +62,15 @@ impl<'a> Inventory<'a> {
             names: names.into_iter().map(|path| (path, true)).collect(),
             exceeded: false,
             unreadable: false,
+            withheld: false,
             source: Source::Snapshot,
+        }
+    }
+
+    fn capture(entry: PathBuf, names: impl IntoIterator<Item = PathBuf>) -> Self {
+        Self {
+            source: Source::Capture,
+            ..Self::snapshot(entry, names)
         }
     }
 
@@ -65,8 +78,9 @@ impl<'a> Inventory<'a> {
         if let Some(present) = self.names.get(path) {
             return *present;
         }
-        let Source::Disk { root, .. } = self.source else {
-            return false;
+        let root = match self.source {
+            Source::Disk { root, .. } => root,
+            Source::Snapshot | Source::Capture => return false,
         };
         if !visible(root, path) {
             return false;
@@ -86,6 +100,15 @@ impl<'a> Inventory<'a> {
         present
     }
 
+    /// Whether a reference names a file that this capture may not carry. Nobody
+    /// can say if that file exists, so a walker must not call it missing.
+    pub(crate) fn withholds(&mut self, path: &Path) -> bool {
+        let withheld =
+            matches!(self.source, Source::Capture) && !path.to_str().is_some_and(path_is_safe);
+        self.withheld |= withheld;
+        withheld
+    }
+
     /// Offer only siblings compatible with the reference's extension. Refuse
     /// the entire listing if the directory exceeded its enumeration budget.
     pub(crate) fn siblings(&mut self, target: &Path) -> Vec<PathBuf> {
@@ -94,7 +117,7 @@ impl<'a> Inventory<'a> {
         };
         let compatible = |path: &Path| path.extension() == target.extension();
         match &mut self.source {
-            Source::Snapshot => self
+            Source::Snapshot | Source::Capture => self
                 .names
                 .iter()
                 .filter(|(path, present)| {
@@ -134,6 +157,9 @@ impl<'a> Inventory<'a> {
     }
 }
 
+/// The names a reference walker and the editor may look at. A build folder
+/// name is no reason to hide a file: a product can declare it, such as the
+/// module `target`.
 pub(crate) fn visible(root: &Path, path: &Path) -> bool {
     path.strip_prefix(root).is_ok_and(|relative| {
         !relative.as_os_str().is_empty()
@@ -145,7 +171,7 @@ pub(crate) fn visible(root: &Path, path: &Path) -> bool {
                     !name.starts_with('.')
                         && !name.contains(['\\', ':'])
                         && !name.chars().any(char::is_control)
-                        && !matches!(name, "secrets" | "node_modules" | "target" | "__pycache__")
+                        && !matches!(name, "secrets" | "node_modules")
                 })
             })
     })
@@ -170,6 +196,8 @@ pub struct NativeFiles {
     pub sources: BTreeMap<PathBuf, String>,
     pub assets: BTreeSet<PathBuf>,
     pub absent: BTreeSet<PathBuf>,
+    /// A document of the project is left out because of its name.
+    pub withheld: bool,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -188,6 +216,26 @@ pub(crate) fn relative(path: &Path) -> bool {
                 .split('/')
                 .any(|part| part.is_empty() || matches!(part, "." | ".."))
     }) && visible(Path::new(""), path)
+}
+
+/// The names an authoring capture may carry, from disk or from a host. Private
+/// key files stay out even as a name without contents.
+pub(crate) fn path_is_safe(path: &str) -> bool {
+    relative(Path::new(path))
+        && path.split('/').all(|segment| {
+            segment.trim() == segment
+                && !segment.eq_ignore_ascii_case("secrets")
+                && !segment.eq_ignore_ascii_case("node_modules")
+                && !matches!(
+                    segment
+                        .rsplit('.')
+                        .next()
+                        .unwrap_or_default()
+                        .to_ascii_lowercase()
+                        .as_str(),
+                    "pem" | "key" | "p12" | "pfx"
+                )
+        })
 }
 
 fn project_family(entry: &Path) -> Result<ProjectFamily, CaptureError> {
@@ -302,7 +350,8 @@ impl NativeFiles {
                 let path = candidate
                     .strip_prefix(authority)
                     .map_err(|_outside_authority| Invalid)?;
-                if !relative(path)
+                // Flow reads only files named by a plain ID.
+                if !path.to_str().is_some_and(path_is_safe)
                     || !path
                         .file_name()
                         .and_then(|name| name.to_str())
@@ -418,22 +467,30 @@ impl ProjectIndex {
         if inventory.unreadable {
             return Err(Unavailable);
         }
-        let name = |path: &Path| {
-            path.strip_prefix(authority)
-                .ok()
-                .filter(|path| relative(path))
-                .map(Path::to_owned)
-                .ok_or(Invalid)
+        // One name a capture may not carry must not refuse the whole project.
+        // A walker of the capture reports the gap where a reference names it.
+        let name = |path: &Path| -> Result<Option<PathBuf>, CaptureError> {
+            let path = path
+                .strip_prefix(authority)
+                .map_err(|_outside_authority| Invalid)?;
+            let safe = path.to_str().is_some_and(path_is_safe);
+            Ok(safe.then(|| path.to_owned()))
         };
         let mut capture = NativeFiles::default();
         for (path, source) in loaded.documents {
             if let Some(document) = parsed.remove(&path) {
                 known.insert(path.clone(), (source.clone(), document));
             }
-            capture.sources.insert(name(&path)?, source);
+            if let Some(key) = name(&path)? {
+                capture.sources.insert(key, source);
+            } else {
+                capture.withheld = true;
+            }
         }
         for (path, present) in inventory.names {
-            let key = name(&path)?;
+            let Some(key) = name(&path)? else {
+                continue;
+            };
             if !present {
                 if capture.sources.contains_key(&key) {
                     return Err(Stale);
@@ -501,7 +558,7 @@ impl ProjectIndex {
         {
             return Err(Limit);
         }
-        let mut inventory = Inventory::snapshot(
+        let mut inventory = Inventory::capture(
             entry.to_owned(),
             sources
                 .keys()

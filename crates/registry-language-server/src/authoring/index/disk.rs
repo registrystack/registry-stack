@@ -7,6 +7,7 @@ use crate::safety::secure_regular_file;
 use std::time::{Duration, Instant};
 
 fn combine(files: &mut NativeFiles, project: NativeFiles) -> Result<(), Failure> {
+    files.withheld |= project.withheld;
     for (path, text) in project.sources {
         if files.absent.contains(&path) {
             return Err(Failure::Stale);
@@ -47,7 +48,7 @@ pub(super) fn read(
     root: &Path,
     selection: &str,
     known: &mut ParsedSources,
-) -> Result<Snapshot, Failure> {
+) -> Result<(Snapshot, bool), Failure> {
     let started = Instant::now();
     let entry = Path::new(selection);
     let mut files = NativeFiles::default();
@@ -125,9 +126,10 @@ pub(super) fn read(
         }
     }
     captured.sort_by(|a, b| a.path.cmp(&b.path));
-    Ok(Snapshot {
+    let snapshot = Snapshot {
         selection: selection.to_owned(),
         basis: Basis::Saved,
         files: captured,
-    })
+    };
+    Ok((snapshot, files.withheld))
 }

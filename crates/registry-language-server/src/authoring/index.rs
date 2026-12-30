@@ -17,7 +17,14 @@ use std::{
 };
 use tower_lsp_server::ls_types::Position;
 
-pub(super) fn capture(selection: &str, known: &mut ParsedSources) -> Result<Snapshot, Failure> {
+/// A file has a name that no capture may carry, so the answer cannot cover it.
+pub(super) const FILE_NAME_WITHHELD: &str = "file-name-withheld";
+
+/// The saved files, and whether a document is left out because of its name.
+pub(super) fn capture(
+    selection: &str,
+    known: &mut ParsedSources,
+) -> Result<(Snapshot, bool), Failure> {
     let root =
         std::env::current_dir().map_err(|_private_working_directory| Failure::Unavailable)?;
     disk::read(&root, selection, known)
@@ -67,7 +74,7 @@ fn permitted_name(text: &str) -> bool {
     text.len() <= 512 && relative(Path::new(text)) && text.split('/').all(permitted_token)
 }
 
-fn partial(response: &mut Response, reason: &str) {
+pub(super) fn partial(response: &mut Response, reason: &str) {
     if response.coverage.status == Status::Complete {
         response.coverage.status = Status::Partial;
     }
@@ -377,6 +384,9 @@ fn answer(
     let selected = request.position.as_ref().map(|c| Path::new(&c.file));
     if !index.diagnostics().is_empty() {
         partial(response, "native-diagnostics");
+    }
+    if index.withholds_names() {
+        partial(response, FILE_NAME_WITHHELD);
     }
     match request.operation {
         Operation::Diagnostics => {

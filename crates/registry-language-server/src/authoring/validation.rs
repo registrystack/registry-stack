@@ -5,33 +5,12 @@ use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use tower_lsp_server::ls_types::{Position, Range};
 
+pub(super) use crate::workspace::inventory::path_is_safe;
+
 use super::{
     capabilities, Cursor, Failure, File, Identity, Operation, Request, Role, Snapshot, MAX_BYTES,
     MAX_FILES, MAX_FILE_BYTES, PROTOCOL,
 };
-
-pub(super) fn path_is_safe(path: &str) -> bool {
-    !path.is_empty()
-        && path.len() <= 4096
-        && !path.contains(['\\', ':'])
-        && !path.chars().any(char::is_control)
-        && path.split('/').all(|segment| {
-            !segment.is_empty()
-                && !segment.starts_with('.')
-                && segment.trim() == segment
-                && !segment.eq_ignore_ascii_case("secrets")
-                && !segment.eq_ignore_ascii_case("node_modules")
-                && !matches!(
-                    segment
-                        .rsplit('.')
-                        .next()
-                        .unwrap_or_default()
-                        .to_ascii_lowercase()
-                        .as_str(),
-                    "pem" | "key" | "p12" | "pfx"
-                )
-        })
-}
 
 fn digest_is_valid(value: &str) -> bool {
     value.len() == 64

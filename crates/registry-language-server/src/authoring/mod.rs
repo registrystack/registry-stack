@@ -344,9 +344,16 @@ fn exchange(mode: Mode) -> Result<Value, Failure> {
             serde_json::from_slice(&data).map_err(|_may_quote_request| Failure::Invalid)?;
         request.validate()?;
         let mut known = crate::workspace::ParsedSources::new();
-        disk(&request, &selection, |entry| {
-            index::capture(entry, &mut known)
-        })?
+        let mut withheld = false;
+        let mut response = disk(&request, &selection, |entry| {
+            let (snapshot, incomplete) = index::capture(entry, &mut known)?;
+            withheld |= incomplete;
+            Ok(snapshot)
+        })?;
+        if withheld {
+            index::partial(&mut response, index::FILE_NAME_WITHHELD);
+        }
+        response
     } else {
         let envelope: SnapshotQuery =
             serde_json::from_slice(&data).map_err(|_may_quote_request| Failure::Invalid)?;

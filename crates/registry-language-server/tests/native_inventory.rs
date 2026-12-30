@@ -168,6 +168,40 @@ fn only_selected_breg_plans_are_read_and_modules_keep_local_paths() {
 }
 
 #[test]
+fn a_declared_module_can_have_the_name_of_a_build_folder() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path().canonicalize().unwrap();
+    let entry = Path::new("registry.yaml");
+    let module = Path::new("modules/target/module.yaml");
+    fs::create_dir_all(root.join("modules/target/target")).unwrap();
+    fs::write(
+        root.join(entry),
+        "kind: BRegProject\nmodules: {target: {}}\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join(module),
+        "kind: BRegModule\nid: target\nactionPlans: {write: {source: target/work.rhai}}\n",
+    )
+    .unwrap();
+    fs::write(root.join("modules/target/target/work.rhai"), "1").unwrap();
+    let project = ProjectIndex::capture(&root, entry).unwrap();
+    assert!(project.sources.contains_key(module));
+    assert_eq!(
+        project.sources[Path::new("modules/target/target/work.rhai")],
+        "1"
+    );
+    let index = ProjectIndex::from_snapshot(entry, &project.sources, &project.assets).unwrap();
+    assert!(index.diagnostics().is_empty(), "{:?}", index.diagnostics());
+    let editor = ProjectIndex::load_product(&root, ProductKind::Breg).unwrap();
+    assert!(
+        editor.diagnostics().is_empty(),
+        "{:?}",
+        editor.diagnostics()
+    );
+}
+
+#[test]
 fn duplicate_scoped_fields_are_not_a_single_answer() {
     let entry = Path::new("registry.yaml");
     let sources = BTreeMap::from([(

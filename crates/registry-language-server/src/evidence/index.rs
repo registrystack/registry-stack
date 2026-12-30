@@ -576,7 +576,7 @@ impl Builder<'_, '_> {
                     },
                 );
             }
-        } else {
+        } else if !self.inventory.withholds(&target) {
             self.index.diagnostics.push(IndexedDiagnostic {
                 path: path.to_path_buf(),
                 range: at.range,
@@ -613,7 +613,7 @@ impl Builder<'_, '_> {
             };
             self.define(key, &target, &start);
         }
-        if !exists {
+        if !exists && !self.inventory.withholds(&target) {
             self.index.diagnostics.push(IndexedDiagnostic {
                 path: path.to_path_buf(),
                 range: at.range,

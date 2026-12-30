@@ -907,6 +907,7 @@ pub(crate) fn build_with_inventory(
                         scope: scope.clone(),
                         name: found.scalar.value.clone(),
                     };
+                    let reports_unresolved = !inventory.withholds(&target);
                     if inventory.contains(&target)
                         && !output.symbols.iter().any(|symbol| symbol.key == key)
                     {
@@ -932,7 +933,7 @@ pub(crate) fn build_with_inventory(
                             path: path.clone(),
                             range: found.scalar.range,
                         },
-                        reports_unresolved: true,
+                        reports_unresolved,
                         style: found.scalar.style,
                         offers: None,
                     });
@@ -997,7 +998,7 @@ fn notifications_template_files(
                         path: path.to_path_buf(),
                         range: scalar.range,
                     },
-                    reports_unresolved: true,
+                    reports_unresolved: !inventory.withholds(&target),
                     style: scalar.style,
                     offers: None,
                 });

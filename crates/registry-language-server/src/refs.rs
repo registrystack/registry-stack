@@ -379,6 +379,7 @@ pub struct ProjectIndex {
     diagnostics: Vec<IndexedDiagnostic>,
     choices: Vec<IndexedChoices>,
     document_paths: BTreeSet<PathBuf>,
+    withholds_names: bool,
 }
 
 impl ProjectIndex {
@@ -481,6 +482,7 @@ impl ProjectIndex {
             diagnostics: Vec::new(),
             choices: walked.choices,
             document_paths: documents.keys().cloned().collect(),
+            withholds_names: inventory.withheld,
         };
         diagnostics.extend(walked.diagnostics);
         diagnostics.extend(index.build_diagnostics());
@@ -844,6 +846,11 @@ impl ProjectIndex {
 
     pub fn diagnostics(&self) -> &[IndexedDiagnostic] {
         &self.diagnostics
+    }
+
+    /// Whether a document names a file that the capture may not carry.
+    pub(crate) fn withholds_names(&self) -> bool {
+        self.withholds_names
     }
 
     pub fn document_paths(&self) -> impl Iterator<Item = &Path> {
