@@ -23,6 +23,17 @@ pub use registry_platform_httputil::PeerPolicy;
 // uses at most six bytes per scalar, leaving room for the fixed problem fields.
 const MAXIMUM_PROBLEM_BYTES: u64 = 64 * 1024;
 
+/// How a pinned document type compares with what the service offers.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DocumentTypeFit {
+    /// The package, document type, version and locale are the pinned ones.
+    Active,
+    /// The service serves another package, named `sha256:<hex>`.
+    OtherPackage { served: String },
+    /// The pinned package has no such document type, version or locale.
+    NotOffered,
+}
+
 #[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct DocumentGenerationClientConfig {
@@ -544,8 +555,9 @@ impl DocumentGenerationClient {
         self.send_json(token, route, request).await
     }
 
-    /// Check the exact active document type without sending any user data.
-    /// The render response still has to match the pins on each invocation.
+    /// Compare a pinned document type with what the service offers, without
+    /// sending any user data. The render response still has to match the pins
+    /// on each invocation.
     pub async fn check_document_type(
         &self,
         token: &BearerToken,
@@ -553,7 +565,7 @@ impl DocumentGenerationClient {
         version: u32,
         locale: &str,
         package_digest: &str,
-    ) -> Result<bool, DocumentGenerationClientError> {
+    ) -> Result<DocumentTypeFit, DocumentGenerationClientError> {
         let hash = digest_hex(package_digest).ok_or_else(|| error("invalid-request"))?;
         if document_type.is_empty()
             || document_type.len() > 64
@@ -601,7 +613,15 @@ impl DocumentGenerationClient {
                 found = true;
             }
         }
-        Ok(found && hash == bundle)
+        Ok(if hash != bundle {
+            DocumentTypeFit::OtherPackage {
+                served: format!("sha256:{bundle}"),
+            }
+        } else if found {
+            DocumentTypeFit::Active
+        } else {
+            DocumentTypeFit::NotOffered
+        })
     }
 
     async fn send_json(

@@ -337,6 +337,17 @@ impl ProductOwner {
         Ok(())
     }
 
+    pub(crate) async fn component_finding(
+        &self,
+        process: &str,
+        step: &str,
+    ) -> Option<registry_platform_yaml::Diagnostic> {
+        let (_, owner) = self
+            .components
+            .get(&(process.to_owned(), step.to_owned()))?;
+        owner.preflight_finding().await
+    }
+
     fn component(&self, request: &Invocation) -> Option<&dyn Owner> {
         let id = request.protected["process"].as_str()?;
         let (operation, owner) = self

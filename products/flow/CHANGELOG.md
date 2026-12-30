@@ -193,6 +193,11 @@
   Send the header once with 1 to 256 visible ASCII characters and no spaces.
   Malformed JSON still returns `flow.request.malformed`. The Rust client
   distinguishes invalid keys with `Error::IdempotencyKeyInvalid`.
+- `flow-host plan`, `apply` and `serve` name the template package when a render
+  operation does not fit the document service. `flow.document.other-package`
+  gives the served digest and the one in the installation.
+  `flow.document.not-offered` gives the document type, version and locale that
+  the package lacks. Before, the host said only `flow.request.invalid`.
 - `POST /v1/flows/{flow}/runs` names the input field when it refuses a start
   with HTTP 422. The problem has `fieldPath`, for example `/level`, when a
   declared field is missing or has a value outside its type. A field inside a

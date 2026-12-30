@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 use super::*;
 use registry_notifications_client::Recipient;
+use registry_platform_httputil::{client::StaticToken, PeerPolicy};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 #[test]
 fn prevention_binds_the_original_keys_and_cannot_replace_either_acceptance() {
@@ -53,4 +55,105 @@ fn prevention_binds_the_original_keys_and_cannot_replace_either_acceptance() {
     };
     assert!(trace.prevented(&notice, Some(&saved), None).is_err());
     assert!(trace.prevented(&notice, None, Some(&receipt)).is_err());
+}
+
+/// A document service that offers `letter` version 1 in English.
+async fn document_service(package: &str) -> String {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = format!("http://{}/", listener.local_addr().unwrap());
+    let body = json!({
+        "documentTypes":[{"id":"letter","version":1,"labels":["en"]}],"bundleHash":package
+    })
+    .to_string();
+    tokio::spawn(async move {
+        loop {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut head = Vec::new();
+            while !head.ends_with(b"\r\n\r\n") {
+                head.push(stream.read_u8().await.unwrap());
+            }
+            assert!(head.starts_with(b"GET /v1/document-types "));
+            let reply = format!(
+                "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\
+                 traceparent: 00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01\r\n\
+                 connection: close\r\n\r\n{body}",
+                body.len()
+            );
+            stream.write_all(reply.as_bytes()).await.unwrap();
+        }
+    });
+    origin
+}
+
+fn letter(origin: &str, locale: &str, pinned: &str) -> Delivery {
+    Delivery {
+        process: "permit".into(),
+        step: "make".into(),
+        operation: "letters.render".into(),
+        settings: [
+            ("documentType", "letter"),
+            ("template", "letter"),
+            ("version", "1"),
+            ("locale", locale),
+        ]
+        .map(|(name, value)| (name.to_owned(), value.to_owned()))
+        .into(),
+        fields: Default::default(),
+        binding: Binding {
+            destination: "letters".into(),
+            audience: "document-generation".into(),
+            role: "writer".into(),
+            kind: registry_flow::Kind::Other,
+            owner_expiry: false,
+            maximum_attempts: 1,
+            retry_delay_seconds: 1,
+            attempt_timeout_milliseconds: 5000,
+            recovery_seconds: 60,
+            receipt_seconds: 600,
+            business_uniqueness: false,
+        },
+        pin: String::new(),
+        token: Arc::new(StaticToken::new("disposable").unwrap()),
+        resolver: Arc::new(SecretResolver::disabled()),
+        database: None,
+        task: Task::Render {
+            client: DocumentGenerationClient::new(
+                DocumentGenerationClientConfig::new(origin),
+                PeerPolicy::AcceptDevelopmentPeer,
+            )
+            .unwrap(),
+            template: DocumentTemplate::new("letter", 1, pinned, locale, ["name"]).unwrap(),
+            data: Projection::new(),
+            consumed: false,
+        },
+        v2: false,
+    }
+}
+
+#[tokio::test]
+async fn a_refused_template_names_the_package_or_the_document() {
+    let served = "a".repeat(64);
+    let origin = document_service(&served).await;
+    let served = format!("sha256:{served}");
+    let pinned = format!("sha256:{}", "b".repeat(64));
+
+    let fitting = letter(&origin, "en", &served);
+    fitting.preflight().await.unwrap();
+    assert!(fitting.preflight_finding().await.is_none());
+
+    let other = letter(&origin, "en", &pinned);
+    assert!(matches!(other.preflight().await, Err(Error::Invalid)));
+    let finding = other.preflight_finding().await.unwrap();
+    assert_eq!(finding.code, "flow.document.other-package");
+    assert_eq!(finding.path, "/providers/letters/operations/render");
+    for digest in [&served, &pinned] {
+        assert!(finding.message.contains(digest), "{}", finding.message);
+        assert!(finding.suggested_action.contains(digest));
+    }
+
+    let missing = letter(&origin, "fr", &served);
+    assert!(matches!(missing.preflight().await, Err(Error::Invalid)));
+    let finding = missing.preflight_finding().await.unwrap();
+    assert_eq!(finding.code, "flow.document.not-offered");
+    assert!(finding.message.contains("letter version 1 with locale fr"));
 }
