@@ -497,4 +497,86 @@ mod tests {
         let band = stored(&registry.entities()["permit"], "band");
         assert!(!action_reads_field(action("issue_permit"), "permit", band));
     }
+
+    /// Evidence gets the number of the farmer, and the correction writes the
+    /// name.
+    #[test]
+    fn an_action_reads_what_it_hands_to_evidence() {
+        let project = json!({
+            "apiVersion": "id.registrystack.org/formats/breg/project/v1",
+            "kind": "BRegProject",
+            "project": {"id": "evidence-value-test", "version": "1", "defaultLanguage": "en",
+                "canonicalBaseIri": "https://evidence-value.example.test"},
+            "datasets": {"main": {}},
+            "evidenceProviders": {"farmer-registry": {
+                "contracts": "evidence/farmer-contracts.json",
+                "subjectResolution": "trusted-provider-exact-selector"}},
+            "recordTypes": {"farmer": {"primaryDataset": "main", "route": "farmers",
+                "mutationMode": "mutable", "mutationPolicy": {"patch": "proposal-required"},
+                "fields": [
+                    {"id": "name", "type": "string", "required": true, "maximumLength": 64,
+                        "classification": "internal"},
+                    {"id": "farmer-number", "apiName": "farmerNumber", "type": "string",
+                        "required": true, "minimumLength": 3, "maximumLength": 77,
+                        "classification": "restricted"}
+                ]}},
+            "actions": {"correct-name": {
+                "execution": {"mode": "proposal", "proposal": {"review": {"type": "none"},
+                    "application": {"mode": "manual"}, "retention": {"mode": "operator-erase"}}},
+                "inputs": [
+                    {"id": "farmer", "type": "reference", "target": "farmer", "required": true,
+                        "classification": "internal"},
+                    {"id": "value", "type": "string", "required": true, "maximumLength": 64,
+                        "classification": "internal"}
+                ],
+                "commitGuards": {"evidence": [{"id": "farmer-status",
+                    "provider": "farmer-registry",
+                    "requirement": "urn:example:farmer:status-v1",
+                    "subjects": {"farmer": {"profile": "farmer-number-v1", "selectors": {
+                        "farmer-number": {"type": "target-field", "input": "farmer",
+                            "field": "farmer-number"}}}},
+                    "when": {"output": "active", "equals": true},
+                    "maximumObservationAgeSeconds": 60}]},
+                "plan": {"type": "fixed", "effects": [{"id": "name",
+                    "target": {"fromInput": "farmer"}, "operation": "patch",
+                    "set": {"name": {"fromInput": "value"}}}]}
+            }},
+            "accessProfiles": {"clerk": {"default": true, "principalClaim": "sub",
+                "requiredScopes": ["farmers:correct"], "permissions": {
+                    "records": [{"recordType": "farmer", "operations": ["get"],
+                        "readableFields": ["name"], "rowBoundaries": "unrestricted"}],
+                    "actions": [{"action": "correct-name", "operations": ["start"],
+                        "targets": [{"recordType": "farmer", "rowBoundaries": "unrestricted"}]}],
+                    "proposals": [{"action": "correct-name", "party": "owner",
+                        "operations": ["get", "list", "edit", "submit", "cancel", "apply"],
+                        "readableInputs": ["farmer", "value"],
+                        "targets": [{"recordType": "farmer", "rowBoundaries": "unrestricted"}]}]
+                }}}
+        });
+        let project = parse_project_json(&serde_json::to_vec(&project).expect("serializes"))
+            .unwrap_or_else(|failure| panic!("{:#?}", failure.diagnostics()));
+        let contracts = ModuleAssetSource {
+            module: None,
+            path: "evidence/farmer-contracts.json".to_owned(),
+            bytes: include_bytes!(
+                "../../../products/breg/acceptance/farmer-landholding-evidence/evidence/farmer-contracts.json"
+            )
+            .to_vec(),
+        };
+        let registry =
+            compile_project_with_assets(&project, &[], &[contracts], CompileProfile::Authoring)
+                .unwrap_or_else(|failure| panic!("{:#?}", failure.diagnostics()));
+        let farmer = &registry.entities()["farmer"];
+        let action = &registry.actions().actions[0];
+        assert!(action_reads_field(
+            action,
+            "farmer",
+            stored(farmer, "farmer-number")
+        ));
+        assert!(!action_reads_field(
+            action,
+            "farmer",
+            stored(farmer, "name")
+        ));
+    }
 }

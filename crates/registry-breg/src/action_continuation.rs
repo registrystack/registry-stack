@@ -1159,6 +1159,22 @@ pub(crate) mod tests {
         assert_eq!(revisions_of(&activate(&named), "register-site"), ["C"]);
     }
 
+    #[test]
+    fn a_boundary_on_the_target_of_another_action_reads_the_field() {
+        let first = compile(&with_correction(project()));
+        let asked = with_input(with_field(with_correction(project()), "note"), "note");
+        let mut bounded = asked.clone();
+        bounded["accessProfiles"]["clerk"]["permissions"]["actions"][1]["targets"][0]
+            ["rowBoundaries"] = json!([{"field": "note", "claim": "note", "operator": "equals"}]);
+        let (second, bounded) = (compile(&asked), compile(&bounded));
+        let step = activate(&[("A", &first), ("B", &second)]);
+        assert_eq!(revisions_of(&step, "register-site"), ["A"]);
+        let step = activate(&[("A", &first), ("B", &bounded)]);
+        assert!(revisions_of(&step, "register-site").is_empty(), "{step:?}");
+        let chain = activate(&[("A", &first), ("B", &second), ("C", &bounded)]);
+        assert_eq!(revisions_of(&chain, "register-site"), ["B"]);
+    }
+
     /// A Proposal Action beside the clerk's own one. Its officer applies only
     /// the renamings that a boundary on the note leaves.
     #[test]
