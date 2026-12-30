@@ -219,6 +219,31 @@ Restoring Flow cannot undo a licence change.
 
 {/* Evidence: crates/registry-flow/src/cli.rs Operation, crates/registry-flow/src/runtime.rs apply, crates/registry-flow/tests/http_runtime.rs production_quote_serves_and_recovers_without_migration_authority, products/flow/README.md inventory.incompatible */}
 
+## Renew tokens and sign-in keys
+
+Flow does not request or renew the access tokens it sends to Casework, BReg and other connected products.
+Before a token expires, get another one from the sign-in service for the same client and access.
+How often you do this depends on the lifetime that the sign-in service sets.
+
+1. Reference the token as `secret:file/<name>` in `tokenRef`.
+   A token from `secret:env/<NAME>` changes only when you restart the worker.
+2. Write the replacement to a separate file in the same directory, with the same owner and mode.
+3. Rename it over the old file. Flow reads the file for every request and needs no restart.
+
+If a token expires first, the run stops with the reason `authority-denied`.
+Replace the file, then [reconcile the run](#recover-a-run).
+
+Flow reads the public keys that verify its callers' tokens once, when it starts.
+When the sign-in service changes its signing keys, update the file named by `authentication.jwksSource.documentRef`:
+
+1. Before the change, replace the file with a key set that contains both the present and the next public key.
+2. Restart the worker and wait for `/ready`.
+3. After the change, and once the last token signed with the old key has expired, remove the old key and restart the worker again.
+
+Without the next key, Flow refuses every caller whose token is signed with it.
+
+{/* Evidence: crates/registry-flow-host/src/bootstrap.rs Credential bearer_token, crates/registry-platform-config/src/secrets.rs read_with, crates/registry-flow/src/worker.rs, crates/registry-flow/src/worker/execution.rs access_hold, crates/registry-flow/src/runtime.rs parse_static_jwks new_static, crates/registry-flow/src/runtime/rules.rs problems */}
+
 ## Recover a run
 
 [Check the run status](https://github.com/registrystack/registry-stack/blob/main/products/flow/README.md#investigate-uncertainty-and-stop-work) before retrying anything.
