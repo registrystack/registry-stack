@@ -64,7 +64,7 @@ The read confirms what the applicant requested. It cannot make that date the reg
 ### Read a Proposal or several Records
 
 A procedure can use several reads.
-The [Proposal enquiry](https://github.com/registrystack/registry-stack/blob/main/products/flow/examples/proposal-enquiry/processes/enquire.bpmn) uses `v1alpha1` with `capabilityVersion: 2`.
+The [Proposal enquiry](https://github.com/registrystack/registry-stack/blob/main/products/flow/examples/proposal-enquiry/processes/enquire.bpmn) uses `v1alpha2`.
 It passes the Proposal ID, revision and submission version to `register.detail`.
 It then reads the retained submission and the exact licence revision the filing concerns.
 
@@ -73,7 +73,7 @@ To check a collection, the `visits` task selects the `linked` projection with th
 This projection reads at most three inspections.
 Check the provider's limit before relying on a list.
 
-{/* Evidence: products/flow/examples/proposal-enquiry/flow.yaml capabilityVersion and products/flow/examples/proposal-enquiry/processes/enquire.bpmn visits and products/flow/examples/proposal-enquiry/contracts/providers/breg.licensing.json read-record */}
+{/* Evidence: products/flow/examples/proposal-enquiry/flow.yaml v1alpha2 and products/flow/examples/proposal-enquiry/processes/enquire.bpmn visits and products/flow/examples/proposal-enquiry/contracts/providers/breg.licensing.json read-record */}
 
 ### Ask for a finding
 
@@ -155,7 +155,7 @@ The version of the CLI report can differ.
 | `v1alpha1` | Use `v1alpha1` exports and simulated `responses` keyed by step. If the export declares `capabilityVersion: 2`, set it at the top of the project too. |
 | `v1alpha2` | Use `v1alpha2` exports. The project already includes those capabilities. Supply an ordered `events` list, with a step and response or an `advanceSeconds` value per entry. |
 
-{/* Evidence: products/flow/authoring.md capabilityVersion and products/flow/examples/renewal/examples/success.json and products/flow/examples/waiting-room/examples/clear.json advanceSeconds and crates/registry-flow-core/tests/procedures.rs return_shape_and_example_forms_are_closed */}
+{/* Evidence: products/flow/authoring.md capabilityVersion and products/flow/examples/documents/examples/approved.json responses and products/flow/examples/renewal/examples/success.json events and products/flow/examples/waiting-room/examples/clear.json advanceSeconds and crates/registry-flow-core/tests/procedures.rs return_shape_and_example_forms_are_closed */}
 
 ## Choose a local task or procedure
 

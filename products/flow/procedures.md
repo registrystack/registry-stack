@@ -90,7 +90,7 @@ Use one profile for the project, provider exports and examples. Version
 [provider](generated/authoring/provider.v1alpha2.schema.json),
 [example](generated/authoring/example.v1alpha2.schema.json) and
 [command report](generated/authoring/report.v1alpha2.schema.json).
-The original `v1alpha1` examples keep their existing formats. For an ordered
+A `v1alpha1` project keeps its own formats. For an ordered
 example, give `events` as a list, possibly empty. Each entry supplies either
 a positive `advanceSeconds` or both a step path and an object response.
 An optional `startAt` uses an RFC 3339 instant with an explicit UTC offset.

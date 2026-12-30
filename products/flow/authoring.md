@@ -11,8 +11,8 @@ flow --version
 flow help --format json
 ```
 
-Keep the supplied source version. The blank project uses `v1alpha1`.
-A `v1alpha2` project uses ordered events for examples and can import callable procedures.
+Keep the supplied source version. The blank project uses `v1alpha2`.
+Its examples are ordered events, and it can import callable procedures.
 The CLI reports both source versions through `FlowReport` `v1alpha2`.
 If `inspect` lacks `--at` or `--scaffold`, ask for the matching authoring build before continuing.
 
@@ -29,11 +29,11 @@ Its schema in `contracts/requests/request.schema.json` accepts an empty object.
 A live request needs an authenticated machine caller with the `intake` role.
 
 Check that one example from `draft/examples` ran and passed.
-Its input and simulated responses are both `{}`.
+Its input is `{}` and its list of simulated `events` is empty.
 It expects no calls, the route `start` then `received`, the end `received` and output `{}`.
 To try a failure, change only `expect.end` to `other`, repeat `flow test draft`, then restore `received` and retest.
 
-## Optional v1alpha2 call exercise
+## Optional call exercise
 
 Use a separate starter to see what is available before a call and on each exit.
 
@@ -58,8 +58,7 @@ Use the operator's aliases and the exact provider identities in the approved fil
 Put each original export in `draft/contracts/providers/<provider>.json`.
 Declare the aliases together under `connections` in `draft/flow.yaml`.
 Each entry maps a local alias to the export's `provider` value.
-For a `v1alpha1` export declaring `capabilityVersion: 2`, add that same top-level field to the `v1alpha1` manifest.
-A `v1alpha2` project already includes those capabilities and uses `v1alpha2` providers.
+The project and its providers use the same format. For a `v1alpha1` export, change the manifest and the example to `v1alpha1`, and add `capabilityVersion: 2` to the manifest if the export declares it.
 Keep the operator snapshot outside the project. Give the project its own ID.
 When the operator has assigned a process ID, use it for the manifest key, BPMN process ID and example `process` together.
 
@@ -139,10 +138,10 @@ spelling. The decision and rule IDs still use `id`. Keep the DMN source unchange
 
 ## Write success and refusal examples
 
-Create one JSON file per case in `examples/`. For a `v1alpha1` example use the starter's envelope.
-Supply `input` and synthetic `responses` keyed by **task ID** for the selected route.
+Create one JSON file per case in `examples/` with the starter's envelope.
+Supply `input` and the synthetic answers for the selected route as ordered `events`. An answer names its `step`, the **task ID**, and its `response`.
 Use the exact outcome codes and only fields available for that outcome.
-For `v1alpha2`, use ordered `events` instead. A response names its `step` and `response`.
+A `v1alpha1` example has `responses` keyed by task ID instead.
 An `advanceSeconds` event moves time. Only the owner response can establish expiry.
 Use `flow test intake --trace --format json` to see qualified step paths.
 For repeated work, distinguish each arm, item and pass. For example,

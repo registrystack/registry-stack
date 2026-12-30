@@ -3025,7 +3025,7 @@ formats:
       function: load_sources
       type: FlowProject
     check: flow check {project}
-    example: products/flow/examples/permit/flow.yaml
+    example: products/flow/examples/documents/flow.yaml
     conformance:
       requiredText: /project/id
       optionalText: none
@@ -3124,7 +3124,7 @@ formats:
       function: load_sources
       type: FlowProvider
     check: flow check {project}
-    example: products/flow/examples/permit/contracts/providers/breg.events.json
+    example: products/flow/examples/documents/contracts/providers/casework.municipal.json
     conformance:
       requiredText: /provider
       optionalText: none
@@ -3160,7 +3160,7 @@ formats:
           file: crates/registry-flow-core/src/export.rs
           function: read_mapping
           type: FlowMapping
-        example: products/flow/mappings/renewal/casework.v1alpha2.json
+        example: products/flow/mappings/renewal/casework.json
         conformance:
           requiredText: /provider
           optionalText: none
@@ -3187,7 +3187,7 @@ formats:
       function: read_mapping
       type: FlowMapping
     check: flow export {file} --owner-report {report} --output {output}
-    example: products/flow/mappings/enquiry/casework.json
+    example: products/flow/mappings/issuance/casework.json
     conformance:
       requiredText: /provider
       optionalText: none
@@ -3250,7 +3250,7 @@ formats:
       function: load_sources
       type: FlowExample
     check: flow check {project}
-    example: products/flow/examples/permit/examples/approved.json
+    example: products/flow/examples/documents/examples/approved.json
     conformance:
       requiredText: /process
       optionalText: none

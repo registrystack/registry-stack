@@ -48,11 +48,11 @@ the protected subject separately. A `no-visit` outcome discloses no finding.
 ## Choose the mapping version
 
 `flow export` uses the mapping's `apiVersion` for the provider document.
-Keep `capabilityVersion: 2` in a `flow/mapping/v1alpha1` file. For a
-[v1alpha2 mapping](mappings/renewal/casework.v1alpha2.json), use
-`id.registrystack.org/formats/flow/mapping/v1alpha2` and omit
-`capabilityVersion`. The output uses `flow/provider/v1alpha2`. Supply the
-same native owner explanation for either version.
+The [example mapping](mappings/renewal/casework.json) uses
+`id.registrystack.org/formats/flow/mapping/v1alpha2`, and its output uses
+`flow/provider/v1alpha2`. A `flow/mapping/v1alpha1` file keeps
+`capabilityVersion: 2`. Supply the same native owner explanation for either
+version.
 
 Omit `settlement` and `reconciliationIntervalSeconds` for a read. For a
 v1alpha2 office task, confirm that the owner can reconcile a request by
