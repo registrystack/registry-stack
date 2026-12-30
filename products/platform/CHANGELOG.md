@@ -108,6 +108,14 @@
 
   Confirm: `rstack service check service.yaml` passes, and
   `rstack service access-report service.yaml` lists the profiles you expect.
+- Fixed: `rstack identity generate` accepts `asService.products: [casework]`
+  when `service.yaml` names the only office by a path. It refused the function
+  with `identity.deployment.unknown-function-product`.
+- `rstack identity generate` accepts a function with
+  `asService.products: [document-generation]`. It refused every such function
+  with `identity.deployment.unknown-function-product`, because `service.yaml`
+  names the project under `products.documentGeneration`. The function's client
+  gets the scopes of the `document-generation` profiles that its role lists.
 - `rstack service plan` reports every pair of a reviewed BReg Action and a
   Casework policy. Before, a second pair was refused with
   `rstack.service.review-ambiguous`. A service with one pair keeps

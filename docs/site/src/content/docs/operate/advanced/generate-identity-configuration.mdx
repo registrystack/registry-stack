@@ -550,6 +550,8 @@ Use those names in `roles.<role>.accessProfiles` in `service.yaml` and in the de
 The generator matches each name to the audience in the facts file.
 File names and flag order do not affect the match.
 
+The client for `asService` belongs to the role, so functions that share a role also share the products they name.
+To keep the access of two functions apart, give each its own role.
 A function's `asService` role can reach a product only when exactly one facts file states that product.
 Generation refuses a missing or repeated product for that role with
 `identity.deployment.function-product-facts-required`.
