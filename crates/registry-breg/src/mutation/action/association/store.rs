@@ -125,6 +125,7 @@ impl Attempt {
         if now.native.caller.subject != now.claims.principal()
             || now.claims.action_id() != self.action
             || now.claims.acting_for() != self.party
+            || !self.plan.covered_by(now.claims)
         {
             return Err(MutationError::PreconditionFailed);
         }
@@ -401,6 +402,69 @@ impl<'db> Locked<'_, 'db> {
     }
 }
 
+// The integration test supplies a decision at each owner boundary. No
+// runtime caller or authority is inferred from a marker or a deadline.
+#[cfg(feature = "postgres-test")]
+pub(in crate::mutation::action) struct Posting<'a> {
+    pub attempt: &'a Attempt,
+    pub presented: &'a Match,
+    pub current: &'a (dyn Fn(&Match) -> Result<(i64, i64)> + Sync),
+}
+
+#[cfg(feature = "postgres-test")]
+impl Posting<'_> {
+    fn decision<'a>(
+        &self,
+        claims: &'a ActionClaimContext,
+        binding: &'a ResolvedIdempotencyBinding,
+    ) -> Result<Current<'a>> {
+        let (upper, limit) = (self.current)(self.presented)?;
+        Ok(Current {
+            claims,
+            native: binding,
+            upper,
+            limit,
+        })
+    }
+
+    pub(in crate::mutation::action) async fn before_write(
+        &self,
+        guarded: &mut GuardedTransaction<'_>,
+        claims: &ActionClaimContext,
+        binding: &ResolvedIdempotencyBinding,
+    ) -> Result<()> {
+        let mut locked = self.attempt.lock(guarded, self.presented, binding).await?;
+        locked
+            .require_prepared(|| self.decision(claims, binding))
+            .await?;
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(in crate::mutation::action) async fn after_write(
+        &self,
+        guarded: &mut GuardedTransaction<'_>,
+        claims: &ActionClaimContext,
+        binding: &ResolvedIdempotencyBinding,
+        held: &HeldResponse,
+        written: &BTreeMap<(String, Uuid), CurrentRow>,
+        entry: &AuditEntry,
+        profile: &AuditProfile,
+    ) -> Result<()> {
+        // before_write took transaction locks. Recover the SAME native key,
+        // which now includes our uncommitted application and result rows.
+        let (locked, key) = self.attempt.load(guarded, self.presented, binding).await?;
+        if !matches!(key, NativeKey::Applied(_)) {
+            return Err(MutationError::Unavailable);
+        }
+        locked
+            .record_link(held, written, entry, profile, || {
+                self.decision(claims, binding)
+            })
+            .await
+    }
+}
+
 const LOCK: &str = "SELECT pg_advisory_xact_lock(pg_catalog.hashtextextended($1, 0))";
 
 const LOAD: &str = "SELECT key_reference, binding_reference, association, association_application
@@ -457,9 +521,12 @@ const APPLICATION: &str =
 #[test]
 fn the_private_migration_and_owner_statements_parse_offline() {
     let draft = pg_query::parse(include_str!("draft.sql"), 0).unwrap();
-    assert_eq!(draft.protobuf.stmts.len(), 10);
+    assert_eq!(draft.protobuf.stmts.len(), 1);
     assert!(draft.warnings.is_empty());
-    for source in [LOCK, LOAD, APPLICATION_ID, APPEND, BUSY, APPLICATION] {
+    for source in [LOCK, LOAD, APPLICATION_ID, APPEND, BUSY, APPLICATION]
+        .into_iter()
+        .chain(schema::INDEXES.iter().map(|index| index.statement))
+    {
         let query = pg_query::parse(source, 0).unwrap();
         assert_eq!(query.protobuf.stmts.len(), 1);
         assert!(query.warnings.is_empty());

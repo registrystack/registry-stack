@@ -1,0 +1,102 @@
+# SPDX-License-Identifier: Apache-2.0
+apiVersion: id.registrystack.org/formats/breg/project/v1
+kind: BRegProject
+project: {id: association-test, version: "1", defaultLanguage: en, canonicalBaseIri: "https://example.test"}
+datasets: {local: {}}
+recordTypes:
+  subject:
+    primaryDataset: local
+    route: subjects
+    mutationMode: mutable
+    fields:
+      - {id: zone, type: string, maximumLength: 32, required: true, classification: restricted}
+      - {id: state, type: string, maximumLength: 32, required: true, classification: restricted}
+      - {id: version, type: uuid, classification: restricted}
+  edge:
+    primaryDataset: local
+    route: edges
+    mutationMode: create-only
+    fields:
+      - {id: zone, type: string, maximumLength: 32, required: true, classification: restricted}
+      - {id: parent, type: reference, target: subject, required: true, classification: restricted}
+      - {id: local, type: uuid, required: true, classification: restricted}
+    constraints: [{id: unique-local, type: unique, fields: [local]}]
+actions:
+  start:
+    execution: {mode: immediate}
+    inputs:
+      - {id: zone, type: string, maximumLength: 32, required: true, classification: restricted}
+    plan:
+      type: fixed
+      effects:
+        - id: opened
+          target: {recordType: subject}
+          operation: create
+          set: {zone: {fromInput: zone}, state: {value: open}}
+  attach:
+    execution: {mode: immediate}
+    inputs:
+      - {id: parent, type: reference, target: subject, required: true, classification: restricted}
+      - {id: zone, type: string, maximumLength: 32, required: true, classification: restricted}
+      - {id: local, type: uuid, required: true, classification: restricted}
+    commitGuards:
+      targets:
+        - input: parent
+          when:
+            allOf:
+              - {field: state, equals: open}
+              - {field: zone, equals: {input: zone}}
+    plan:
+      type: fixed
+      effects:
+        - id: created
+          target: {recordType: edge}
+          operation: create
+          set: {parent: {fromInput: parent}, local: {fromInput: local}, zone: {fromInput: zone}}
+        - id: updated
+          target: {fromInput: parent}
+          operation: patch
+          set: {version: {fromInput: local}}
+  finish:
+    execution: {mode: immediate}
+    inputs:
+      - {id: parent, type: reference, target: subject, required: true, classification: restricted}
+      - {id: local, type: uuid, required: true, classification: restricted}
+    commitGuards:
+      targets:
+        - input: parent
+          when:
+            allOf:
+              - {field: state, equals: open}
+              - {field: version, equals: {input: local}}
+    plan:
+      type: fixed
+      effects:
+        - id: closed
+          target: {fromInput: parent}
+          operation: patch
+          set: {state: {value: closed}}
+rowBoundarySets:
+  same-zone: [{field: zone, claim: zone, operator: equals}]
+accessProfiles:
+  operator:
+    default: true
+    principalClaim: registry_principal
+    requiredScopes: [records:write]
+    requiredPurposes: [operations]
+    permissions:
+      actions:
+        - action: start
+          operations: [invoke]
+          targets: [{recordType: subject, rowBoundaries: {rowBoundarySet: same-zone}}]
+          results: [opened]
+        - action: attach
+          operations: [invoke]
+          targets:
+            - {recordType: subject, rowBoundaries: {rowBoundarySet: same-zone}}
+            - {recordType: edge, rowBoundaries: {rowBoundarySet: same-zone}}
+          results: [created, updated]
+        - action: finish
+          operations: [invoke]
+          targets: [{recordType: subject, rowBoundaries: {rowBoundarySet: same-zone}}]
+          results: [closed]
