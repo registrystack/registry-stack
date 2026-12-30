@@ -1,30 +1,39 @@
 {
-  "apiVersion": "id.registrystack.org/formats/flow/example/v1alpha1",
+  "apiVersion": "id.registrystack.org/formats/flow/example/v1alpha2",
   "kind": "FlowExample",
   "process": "permit_issue",
   "input": {
     "recordId": "00000000-0000-4000-8000-000000000017",
     "revision": 2
   },
-  "responses": {
-    "read": {
-      "status": "current",
-      "initiator": "fixture:clerk-8",
-      "application": "fixture:application-17-v2",
-      "venue": "East Hall",
-      "day": "2027-05-04",
-      "socialLevel": 3
+  "events": [
+    {
+      "step": "read",
+      "response": {
+        "status": "current",
+        "initiator": "fixture:clerk-8",
+        "application": "fixture:application-17-v2",
+        "venue": "East Hall",
+        "day": "2027-05-04",
+        "socialLevel": 3
+      }
     },
-    "review": {
-      "status": "approved",
-      "completedAt": "2027-04-04T09:00:00Z",
-      "receipt": "fixture:approval-1"
+    {
+      "step": "review",
+      "response": {
+        "status": "approved",
+        "completedAt": "2027-04-04T09:00:00Z",
+        "receipt": "fixture:approval-1"
+      }
     },
-    "issue": {
-      "status": "committed",
-      "permit": "fixture:permit-1"
+    {
+      "step": "issue",
+      "response": {
+        "status": "committed",
+        "permit": "fixture:permit-1"
+      }
     }
-  },
+  ],
   "expect": {
     "rule": {
       "fee": "standard"

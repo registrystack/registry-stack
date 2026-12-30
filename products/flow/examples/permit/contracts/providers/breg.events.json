@@ -1,5 +1,5 @@
 {
-  "apiVersion": "id.registrystack.org/formats/flow/provider/v1alpha1",
+  "apiVersion": "id.registrystack.org/formats/flow/provider/v1alpha2",
   "kind": "FlowProvider",
   "provider": "breg.events",
   "version": "3",
@@ -223,7 +223,8 @@
           "maximumAttempts": 3,
           "retryDelaySeconds": 5,
           "windowSeconds": 3600,
-          "evidenceSeconds": 86400
+          "evidenceSeconds": 86400,
+          "settlement": "by-key"
         }
       }
     ]
