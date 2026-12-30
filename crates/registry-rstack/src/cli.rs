@@ -237,9 +237,12 @@ enum Command {
     Product(Vec<OsString>),
 }
 
+/// Options of `service plan` that a program reading its report can ask for.
+const PLAN_OPTIONS: [&str; 1] = ["declaration-only"];
+
 #[derive(Subcommand)]
 enum ServiceCommand {
-    /// Show the supported service file, plan and function access report versions.
+    /// Show the supported service file, plan and function access report versions, and the plan options.
     Capabilities,
     /// Report the access declared for each function of a service.
     AccessReport(access_report::Args),
@@ -301,7 +304,8 @@ enum ServiceCommand {
     },
     /// Resolve project paths and prepare development and client generator inputs.
     ///
-    /// The projects are checked as service check does.
+    /// The projects are checked as service check does, unless --declaration-only
+    /// is set.
     Plan {
         /// Authored service.yaml file.
         file: PathBuf,
@@ -317,6 +321,9 @@ enum ServiceCommand {
         /// Override a checked Session route ID, which defaults to the service product ID.
         #[arg(long, requires = "session_routes", value_name = "PRODUCT=ROUTE")]
         session_route: Vec<String>,
+        /// Read service.yaml alone. No product tool runs, so the projects are not checked and their review connections are left out.
+        #[arg(long, conflicts_with = "dev_config")]
+        declaration_only: bool,
         /// Exit 1 for an unaccepted warning.
         #[arg(long)]
         deny_warnings: bool,
@@ -1275,16 +1282,18 @@ fn execute(cli: Cli, format_supplied: bool, forward_junit: bool) -> Result<(), C
             command: ServiceCommand::Capabilities,
         }) => match format {
             ReportFormat::Human => reportln!(
-                "{} plan {} ({})\nFunction access report {}",
+                "{} plan {} ({})\nPlan options: {}\nFunction access report {}",
                 service_plan::SERVICE_FORMAT.kind,
                 service_plan::SERVICE_PLAN_VERSION,
                 service_plan::SERVICE_API_VERSION,
+                PLAN_OPTIONS.join(", "),
                 service_plan::access_report::REPORT_VERSION,
             ),
             ReportFormat::Json => reportln!(
                 "{}",
                 json!({
                     "planVersion": service_plan::SERVICE_PLAN_VERSION,
+                    "planOptions": PLAN_OPTIONS,
                     "serviceApiVersion": service_plan::SERVICE_API_VERSION,
                     "serviceKind": service_plan::SERVICE_FORMAT.kind,
                     "accessReportVersion": service_plan::access_report::REPORT_VERSION,
@@ -1410,6 +1419,7 @@ fn execute(cli: Cli, format_supplied: bool, forward_junit: bool) -> Result<(), C
                     dev_config,
                     session_routes,
                     session_route,
+                    declaration_only,
                     deny_warnings,
                 },
         }) => {
@@ -1418,6 +1428,8 @@ fn execute(cli: Cli, format_supplied: bool, forward_junit: bool) -> Result<(), C
                 service_review_tool(&cli, product, args, &terminate)
             });
             let run = |product: &str, args: &[&OsStr]| reports.report(product, args);
+            let inspect: &service_plan::ReviewInspector<'_> =
+                &|document, products| service_plan::inspect_review(document, products, run);
             let planned = service_plan::plan(
                 file,
                 service_plan::Options {
@@ -1426,12 +1438,11 @@ fn execute(cli: Cli, format_supplied: bool, forward_junit: bool) -> Result<(), C
                     checked_routes: session_routes.as_deref(),
                     route_selections: session_route,
                     for_client: false,
-                    inspect_review: Some(&|document, products| {
-                        service_plan::inspect_review(document, products, run)
-                    }),
+                    inspect_review: (!declaration_only).then_some(inspect),
                 },
             );
             let (plan, projects) = match planned {
+                Ok(plan) if *declaration_only => (plan, service_plan::ProjectChecks::default()),
                 Ok(plan) => {
                     let projects = service_plan::check_projects(
                         plan.document(),
@@ -1446,6 +1457,7 @@ fn execute(cli: Cli, format_supplied: bool, forward_junit: bool) -> Result<(), C
                         }
                     }
                 }
+                Err(report) if *declaration_only => return refuse_service(report, format),
                 Err(report) => {
                     return refuse_service(
                         with_project_findings(report, file, workspace_root.as_deref(), &run),
@@ -1479,19 +1491,27 @@ fn execute(cli: Cli, format_supplied: bool, forward_junit: bool) -> Result<(), C
                         );
                     }
                     print_profiles_not_stated(&projects.profiles_not_stated)?;
+                    if *declaration_only {
+                        reportln!("The projects and their review connections were not checked. Run rstack service check to check them.");
+                    }
                     reportln!("Use --format json to read the development and client inputs.");
                 }
                 ReportFormat::Json => {
                     // Serialized from the plan itself, which keeps the order
                     // of its members.
                     #[derive(serde::Serialize)]
+                    #[serde(rename_all = "camelCase")]
                     struct PlanReport<'a> {
+                        /// `false` when the plan rests on the declaration alone.
+                        #[serde(skip_serializing_if = "Option::is_none")]
+                        projects_checked: Option<bool>,
                         #[serde(flatten)]
                         plan: &'a service_plan::ServicePlan,
                         #[serde(skip_serializing_if = "Option::is_none")]
                         diagnostics: Option<serde_json::Value>,
                     }
                     let report = serde_json::to_string(&PlanReport {
+                        projects_checked: declaration_only.then_some(false),
                         plan: &plan,
                         diagnostics: (!warnings.is_empty()).then(|| warnings.to_json_value()),
                     })
