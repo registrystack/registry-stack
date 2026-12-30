@@ -215,7 +215,7 @@ async fn a_send_cut_by_a_permitted_stop_is_looked_up_and_never_repeated() {
 
 /// The lost send is already recorded as unknown and its next lookup falls due
 /// during the stop.
-async fn stop_after_an_unknown_send(margin: u64) -> (LostSend, Status) {
+async fn stop_after_an_unknown_send(margin: u64) -> LostSend {
     let mut lost = LostSend::begin(margin).await;
     let began = Instant::now();
     while lost.phase().await != "unknown" {
@@ -223,32 +223,39 @@ async fn stop_after_an_unknown_send(margin: u64) -> (LostSend, Status) {
         lost.watch(1).await;
     }
     let mut lost = lost.restart(margin, 20).await;
-    let (s, sent, _) = lost.watch(15).await;
+    let (_, sent, _) = lost.watch(15).await;
     assert_eq!((sent, lost.phase().await.as_str()), (1, "unknown"));
-    (lost, s)
+    // A lookup may be under way right now. The run waits again after it.
+    let s = reach(
+        &lost.flow,
+        &lost.engine,
+        &lost.caller,
+        lost.run,
+        &["waiting", "blocked"],
+        5,
+    )
+    .await;
+    assert_eq!(s.state, "waiting", "a late lookup must go on: {s:?}");
+    lost
 }
 
 /// A late lookup is as safe as one on time: it asks by the same key. Only the
 /// end of the recovery time stops the run.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_unknown_send_is_looked_up_after_a_longer_stop() {
-    let (lost, s) = stop_after_an_unknown_send(5).await;
-    assert_eq!(s.state, "waiting", "a late lookup must go on: {s:?}");
-    lost.found_again().await;
+    stop_after_an_unknown_send(5).await.found_again().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_unknown_send_is_looked_up_after_a_permitted_stop() {
-    let (lost, s) = stop_after_an_unknown_send(60).await;
-    assert_eq!(s.state, "waiting", "{s:?}");
-    lost.found_again().await;
+    stop_after_an_unknown_send(60).await.found_again().await;
 }
 
 /// Nobody ever finds the question again. The recovery time is set back in the
 /// ledger, as the recovery tests do, instead of waiting for one hour.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_unknown_send_after_its_recovery_time_waits_for_an_operator() {
-    let (mut lost, _) = stop_after_an_unknown_send(60).await;
+    let mut lost = stop_after_an_unknown_send(60).await;
     lost.flow
         .db
         .protected_session()
