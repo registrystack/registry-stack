@@ -349,6 +349,11 @@
   `typed_json_format` of a file access log. It still refuses an extension that
   runs code or taps traffic.
 
+- Security: the reference Functions host image ships `musl 1.2.6-r5` from
+  Alpine 3.24. It completes the fix for CVE-2026-107891 in `regcomp` and fixes
+  OVE-20261229-0001 in the netlink code. An image build with the earlier pin
+  stops, because Alpine no longer serves `1.2.6-r3`.
+
 ## 0.62.0
 
 - `rstack service check`, `rstack dev check` and `rstack dev start` compare the
