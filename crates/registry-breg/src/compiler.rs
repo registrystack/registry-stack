@@ -7130,14 +7130,19 @@ fn lookup_uniqueness_findings(entities: &BTreeMap<String, EntitySource>) -> Vec<
                 })
                 .any(|access| {
                     let mut fields = selector.fields.clone();
-                    fields.extend(
-                        access
-                            .row_boundaries
-                            .iter()
-                            .filter(|boundary| boundary.operator == BoundaryOperator::Equals)
-                            .map(|boundary| boundary.field.clone()),
-                    );
-                    !selects_one_record(entity, &fields)
+                    let mut fixed = Vec::new();
+                    for boundary in &access.row_boundaries {
+                        if boundary.operator != BoundaryOperator::Equals {
+                            continue;
+                        }
+                        fields.push(boundary.field.clone());
+                        if let RowBoundaryOperand::Fixed { value } = &boundary.operand {
+                            fixed.push(
+                                serde_json::json!({"field": boundary.field, "equals": value}),
+                            );
+                        }
+                    }
+                    !selects_one_record(entity, &fields, &fixed)
                 });
             if ambiguous {
                 findings.push(Diagnostic::finding(
@@ -7154,21 +7159,31 @@ fn lookup_uniqueness_findings(entities: &BTreeMap<String, EntitySource>) -> Vec<
     findings
 }
 
-/// Whether storage keeps the values of `fields` distinct across Records.
-fn selects_one_record(entity: &EntitySource, fields: &[String]) -> bool {
+/// Whether storage keeps the values of `fields` distinct across the Records that
+/// pass every test in `fixed`.
+fn selects_one_record(entity: &EntitySource, fields: &[String], fixed: &[Value]) -> bool {
     let selected = |field: &String| fields.contains(field);
     if fields.iter().any(|field| field == "id") {
         return true;
     }
     entity.constraints.iter().any(|constraint| {
-        matches!(constraint, ConstraintSource::Unique { fields, when: None, .. } if fields.iter().all(selected))
+        let ConstraintSource::Unique { fields, when, .. } = constraint else {
+            return false;
+        };
+        fields.iter().all(selected)
+            && when.as_ref().is_none_or(|when| {
+                serde_json::to_value(when).is_ok_and(|when| fixed.contains(&when))
+            })
     }) || entity.fields.iter().any(|field| {
         selected(&field.id)
             && (field.lookup.as_ref().is_some_and(|lookup| lookup.unique)
-                || field.generate.as_ref().is_some_and(|generate| match generate {
-                    FieldGenerationSource::Sequence { scope, .. } => scope.iter().all(selected),
-                    FieldGenerationSource::Random { .. } => true,
-                }))
+                || field
+                    .generate
+                    .as_ref()
+                    .is_some_and(|generate| match generate {
+                        FieldGenerationSource::Sequence { scope, .. } => scope.iter().all(selected),
+                        FieldGenerationSource::Random { .. } => true,
+                    }))
     })
 }
 
@@ -10795,24 +10810,6 @@ mod polygon_compiler_tests {
             .any(|field| field.logical.id == "description" && field.logical.api_name == "meta"));
     }
 
-    #[test]
-    fn compiler_accepts_polygon_as_geojson_geometry() {
-        let project = project(
-            r#"{"id":"geometry","type":"crs84-polygon","precision":6,"maximumPositions":128,"classification":"internal"}"#,
-        );
-        let compiled = compile_project(&project, &[], CompileProfile::Authoring)
-            .expect("bounded polygon geometry compiles");
-        let field = &compiled.entities()["area"].fields["geometry"].field_type;
-        assert!(matches!(
-            field,
-            FieldTypeSource::Crs84Polygon {
-                precision: 6,
-                max_positions: 128,
-                ..
-            }
-        ));
-    }
-
     /// An active package may hold this mistake, and the migration that corrects
     /// it starts from that package.
     #[cfg(feature = "tooling")]
@@ -10846,6 +10843,24 @@ mod polygon_compiler_tests {
         assert!(codes.any(|code| code == "breg.action.plan-literal-field-undeclared"));
         compile_verified_predecessor_for_rehearsal(&project, &[], &assets)
             .expect("the package stays readable");
+    }
+
+    #[test]
+    fn compiler_accepts_polygon_as_geojson_geometry() {
+        let project = project(
+            r#"{"id":"geometry","type":"crs84-polygon","precision":6,"maximumPositions":128,"classification":"internal"}"#,
+        );
+        let compiled = compile_project(&project, &[], CompileProfile::Authoring)
+            .expect("bounded polygon geometry compiles");
+        let field = &compiled.entities()["area"].fields["geometry"].field_type;
+        assert!(matches!(
+            field,
+            FieldTypeSource::Crs84Polygon {
+                precision: 6,
+                max_positions: 128,
+                ..
+            }
+        ));
     }
 
     #[test]
