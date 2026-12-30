@@ -1754,7 +1754,7 @@ fn run_owner_tool(
         "flow" => super::component_binary("flow", "RSTACK_FLOW_BIN"),
         _ => return Err(ReviewToolFailure::Unavailable),
     }
-    .map_err(|_| ReviewToolFailure::Unavailable)?;
+    .map_err(|_tool_is_missing| ReviewToolFailure::Unavailable)?;
     run_review_tool(&tool, args, terminate)
 }
 

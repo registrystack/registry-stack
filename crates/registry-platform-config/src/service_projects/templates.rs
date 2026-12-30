@@ -108,7 +108,9 @@ pub(super) fn compare(
             Ok(_) => written.push(owner),
             Err(ReviewToolFailure::Interrupted) => return Err(interrupted()),
             // The tool accepted this project a moment ago.
-            Err(_) => findings.push(project_finding(service, owner.0, ReviewToolFailure::Failed)),
+            Err(_reason) => {
+                findings.push(project_finding(service, owner.0, ReviewToolFailure::Failed))
+            }
         }
     }
 
