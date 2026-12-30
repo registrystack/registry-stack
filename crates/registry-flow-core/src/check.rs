@@ -207,7 +207,10 @@ pub(crate) fn check_provider(provider: &FlowProvider, v2: bool) -> Checked<()> {
                     "operation.result",
                     &format!("{name}.{member}"),
                     issue.message,
-                    &format!("{} Then export the contract again.", issue.fix),
+                    &format!(
+                        "{} Then export the contract again and have it approved.",
+                        issue.fix
+                    ),
                 ));
             }
             if op.per_item

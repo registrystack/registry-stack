@@ -9,7 +9,8 @@
 - BREAKING: An exported immediate register action must declare the status code
   `committed`, and can add only `refused` and `conflict`. `flow export` and
   `flow check` refuse any other code. The host refused such a contract before,
-  at installation. Remove the code and its route.
+  at installation. Remove the code and its route, then export the contract
+  again and have it approved.
 - A process can give a refused register action its own path. Add `refused` or
   `conflict` to the status codes, use by-key settlement and give every other
   output `on: [committed]`. The host reports a refusal only after the register
