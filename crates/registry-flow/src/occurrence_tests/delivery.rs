@@ -437,6 +437,24 @@ async fn a_stopped_message_to_a_busy_receiver_is_never_sent_again() {
 }
 
 #[tokio::test]
+async fn a_stopped_message_that_may_have_been_taken_asks_its_owner() {
+    let calls = [Mode::Dispatch, Mode::Close];
+    stopped_after(Observation::Unknown, &calls, "prevented").await;
+}
+
+#[tokio::test]
+async fn a_stopped_document_that_may_have_been_taken_asks_its_owner() {
+    let owner = Scripted::new([Some(Observation::Unknown), prevented()]);
+    let (flow, caller, run, _dir) = started(owner.clone(), true).await;
+    let mut at = 1;
+    called(&flow, run, &mut at, &owner, 1).await;
+    command(&flow, &caller, run, Action::Cancel).await;
+    ended(&flow, &caller, run, &mut at).await;
+    assert_eq!(owner.modes(), [Mode::Dispatch, Mode::Close]);
+    assert_eq!(disposition(&flow, run).await, "prevented");
+}
+
+#[tokio::test]
 async fn a_stop_records_a_message_that_was_accepted_before_it() {
     let owner = Scripted::new([
         Some(Observation::Unknown),

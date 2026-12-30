@@ -4,7 +4,7 @@ use crate::{
     bootstrap::{carry, check_prior, Deployment, Dispatch, Runtime, Site},
     caller::{tokens, Caller},
 };
-use registry_flow::{Error, Invocation, Mode, Observation, Owner, Plan};
+use registry_flow::{Acceptance, Error, Invocation, Mode, Observation, Owner, Plan};
 use registry_platform_config::SecretProvider;
 use registry_platform_testing::{
     fixtures, CapturedDiagnosticLogs, TestAuthorizationServer, TestClient,
@@ -347,6 +347,7 @@ fn host(root: &Path, office: &Peer, issuer: &Peer) -> (Dispatch, Invocation) {
     request.call = plan.invocation("notify", &call).unwrap();
     request.step = call.step;
     request.binding_revision = runtime.plan.package().binding_revision().unwrap();
+    request.protected["process"] = json!("notify");
     let by_revision = OnceLock::new();
     let owners = BTreeMap::from([(request.binding_revision.clone(), bound)]);
     assert!(by_revision.set(owners).is_ok());
@@ -441,13 +442,79 @@ async fn an_owner_that_refuses_the_token_waits_while_no_fresh_one_comes() {
     host.access(&request).await.unwrap();
     request.protected["prepared"] = host.prepare(&request).await.unwrap().unwrap();
     issuer.answers(503, json!({}));
-    // Neither a refusal that holds the run nor a second request. This package
-    // has the first format, which knows no request that took nothing.
+    // Neither a refusal that holds the run nor a second request.
     for (mode, asked) in [(Mode::Dispatch, 1), (Mode::Lookup, 2)] {
         let answer = host.observe(&request, mode, None).await;
         assert!(matches!(answer, Observation::Unknown));
         assert_eq!((office.asked(), issuer.asked()), (asked, 2));
     }
+}
+
+/// An owner whose tries end as listed. It may have taken a request and denied
+/// a further call of the same try, as a store does that checks a new access.
+struct Tries(Mutex<Vec<Observation>>);
+
+#[async_trait]
+impl Owner for Tries {
+    async fn permits(&self, _: &Invocation) -> bool {
+        true
+    }
+
+    async fn observe(&self, _: &Invocation, _: Mode, _: Option<&Acceptance>) -> Observation {
+        self.0.lock().unwrap().remove(0)
+    }
+}
+
+/// The answer to a first dispatch, for a worker that counts a request which
+/// never left as unsent.
+async fn dispatched(tries: Vec<Observation>, signs_in: bool) -> Observation {
+    let dir = carry::fixture();
+    let root = dir.path().canonicalize().unwrap();
+    let office = Peer::start(500, json!({})).await;
+    let issuer = Peer::start(200, granted("first")).await;
+    let (mut host, request) = host(&root, &office, &issuer);
+    host.access(&request).await.unwrap();
+    if !signs_in {
+        issuer.answers(503, json!({}));
+    }
+    let bound = host.by_revision.get_mut().unwrap();
+    let bound = bound.get_mut(&request.binding_revision).unwrap();
+    bound.v2 = true;
+    let step = bound.plan.checked().processes["notify"].steps[&request.step].clone();
+    let owner = Arc::new(Tries(Mutex::new(tries)));
+    bound
+        .owner
+        .install_component("notify", &step, owner.clone())
+        .unwrap();
+    let answer = host.observe(&request, Mode::Dispatch, None).await;
+    assert!(owner.0.lock().unwrap().is_empty());
+    answer
+}
+
+#[tokio::test]
+async fn a_denied_account_leaves_open_whether_its_request_was_taken() {
+    let answer = dispatched(vec![Observation::Denied], false).await;
+    assert!(matches!(answer, Observation::Unknown));
+    for again in [
+        Observation::NotDispatched,
+        Observation::Refused,
+        Observation::OtherAccount,
+        Observation::ReturnUnavailable,
+    ] {
+        let answer = dispatched(vec![Observation::Denied, again], true).await;
+        assert!(matches!(answer, Observation::Unknown));
+    }
+    let answer = dispatched(vec![Observation::Denied, Observation::Denied], true).await;
+    assert!(matches!(answer, Observation::Denied));
+}
+
+#[tokio::test]
+async fn a_refused_request_counts_as_unsent() {
+    let answer = dispatched(vec![Observation::Refused], false).await;
+    assert!(matches!(answer, Observation::NotDispatched));
+    let tries = vec![Observation::Refused, Observation::NotDispatched];
+    let answer = dispatched(tries, true).await;
+    assert!(matches!(answer, Observation::NotDispatched));
 }
 
 /// An earlier installation with a token, and the next one with a client.

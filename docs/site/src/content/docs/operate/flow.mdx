@@ -264,6 +264,7 @@ Give the client a token that states its lifetime and lives longer than 30 second
 
 If an owner refuses a token that has not ended, Flow fetches one fresh token and asks once more.
 It does not repeat a change that the owner could not recognise as the same one.
+If no fresh token comes and the owner may have taken the change, Flow asks the owner before it sends again or closes a cancelled run.
 If the owner refuses that one too, the run stops with `authority-denied`. Check the grants of the client at the owner, then reconcile.
 
 {/* Evidence: crates/registry-flow-host/src/bootstrap/account.rs Account Client::token, crates/registry-flow-host/src/bootstrap.rs signed_in renewed, crates/registry-flow/src/occurrence_tests/absent_owner.rs a_change_waits_for_a_token_and_is_then_sent_once, products/flow/integration/token_runs.py exercise */}

@@ -497,6 +497,7 @@ impl Site {
             prior: None,
             owner,
             plan: runtime.plan.clone(),
+            v2: checked.composition.is_some(),
         })
     }
 
@@ -670,6 +671,8 @@ struct BoundOwner {
     prior: Option<Box<Site>>,
     owner: ProductOwner,
     plan: Arc<registry_flow::InstalledPlan>,
+    /// The worker of this package keeps a request apart that never left.
+    v2: bool,
 }
 
 impl BoundOwner {
@@ -717,6 +720,20 @@ impl BoundOwner {
         });
         Some(problem)
     }
+}
+
+/// Whether the worker takes this answer to a first dispatch as proof that its
+/// owner has nothing. It speaks for one try alone. An owner may take a request
+/// and then deny the account a further call of the same try, so after a denial
+/// such an answer proves nothing.
+fn counts_as_unsent(answer: &Observation) -> bool {
+    matches!(
+        answer,
+        Observation::NotDispatched
+            | Observation::Refused
+            | Observation::OtherAccount
+            | Observation::ReturnUnavailable
+    )
 }
 
 struct Dispatch {
@@ -873,14 +890,24 @@ impl Owner for Dispatch {
                 }
                 match self.renewed(request, since).await {
                     _ if !self.repeatable(request, mode) => answer,
-                    Ok(true) => owner.observe(&selected, mode, accepted).await,
+                    Ok(true) => {
+                        let again = owner.observe(&selected, mode, accepted).await;
+                        if mode == Mode::Dispatch
+                            && matches!(answer, Observation::Denied)
+                            && counts_as_unsent(&again)
+                        {
+                            Observation::Unknown
+                        } else {
+                            again
+                        }
+                    }
                     Ok(false) => answer,
-                    // The owner has judged a token, and nobody can say yet
-                    // whether a fresh one fares better.
-                    Err(_no_fresh_token) if mode == Mode::Dispatch => {
-                        let v2 = self
-                            .bound(request)
-                            .is_some_and(|b| b.plan.checked().composition.is_some());
+                    // Nobody can say yet whether a fresh token fares better.
+                    // Only a refused request took nothing for certain.
+                    Err(_no_fresh_token)
+                        if mode == Mode::Dispatch && matches!(answer, Observation::Refused) =>
+                    {
+                        let v2 = self.bound(request).is_some_and(|bound| bound.v2);
                         crate::known_to_format(v2, Observation::NotDispatched)
                     }
                     Err(_no_fresh_token) => Observation::Unknown,
