@@ -270,11 +270,14 @@ run_long() {
 		--features postgres-test --lib "$test_path" -- --exact |
 		awk '{print} /^test result: ok\. 1 passed;/ {passed=1} END {exit !passed}'
 }
+# Wait by process: `wait -n` misses a test that has already ended in Bash 5.2.
+running=()
 for i in "${!long_tests[@]}"; do
-	if ((i >= 4)); then wait -n; fi
+	if ((i >= 4)); then wait "${running[i - 4]}"; fi
 	run_long "$i" "${long_tests[$i]}" &
+	running+=("$!")
 done
-for ((i = 0; i < 4; i++)); do wait -n; done
+for pid in "${running[@]: -4}"; do wait "$pid"; done
 
 for target in postgres_upgrade postgres_replay; do
 	docker exec "$container" createdb -U postgres "$target"
