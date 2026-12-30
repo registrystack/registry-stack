@@ -7,6 +7,8 @@
 pub mod authoring;
 mod check;
 mod composition;
+mod condition;
+pub use condition::Condition;
 mod limits;
 pub use composition::{
     Callable, Composition, ExampleEvent, ExampleV2, Import, PrivateSource, ProcessV2, ProjectV2,

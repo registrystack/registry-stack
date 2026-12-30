@@ -37,11 +37,82 @@ Each entry in `diagnostics` follows the [shared diagnostic format](../../product
 ## Authoring and runtime boundaries
 
 - `flow.yaml` contains the project, process files, decisions, connection aliases, allowed machine callers and the service role. Request starts use a closed local JSON Schema under `contracts/requests` or a request from an installed provider. Event starts require authenticated source evidence from the host.
-- `processes/*.bpmn` contains one executable process per file. Use one start, typed tasks, exclusive splits and explicit merges, and named ends. Conditions require the definitions language `urn:registry:flow:condition:1` and BPMN formal expressions such as `review.status = "approved"`. The extension namespace is `urn:registry:flow:1`. The checked graph is acyclic. A single interrupting user-task timer accepts whole elapsed days, hours, minutes and seconds from one second to 365 days. Only verified terminal expiry takes the timer exit.
+- `processes/*.bpmn` contains one executable process per file. Use one start, typed tasks, exclusive splits and explicit merges, and named ends. Conditions require the definitions language `urn:registry:flow:condition:1` and BPMN formal expressions such as `review.status = "approved"`. See [Conditions](#conditions). The extension namespace is `urn:registry:flow:1`. The checked graph is acyclic. A single interrupting user-task timer accepts whole elapsed days, hours, minutes and seconds from one second to 365 days. Only verified terminal expiry takes the timer exit.
 - `decisions/*.dmn` contains UNIQUE tables. Each row combines tests by conjunction. Bounded integers, booleans and codes support exact literals, missing values and wildcards. Integers also support comparisons and intervals. Explicit null on the wire fails. Omit an optional field to test a missing value. Use canonical base-10 strings for integer domains extending beyond the interoperable JSON range and strings for fixed-scale decimals.
 - `contracts/providers/*.json` contains the exact reviewed exports. The installer must compare the original bytes with independently trusted digests. An origin group binds one actual producer. Nested origins follow its selected inputs. An optional origin trigger pin names the provider, version and exactly one event or request. An attached reference never grants access.
 - `examples/*.json` supplies input, simulated responses, optional clock advances and independent expectations. Every call, field, named end and public output is checked. Assert intermediate values by qualified name in `expect.values`. Optional `expect.disclosures` compares all recipients, purposes, settings, field names and verified initiator requirements. A simulated clock advance leaves the pending operation outstanding.
 - The worker verifies the package and calls `Plan::advance` with the admitted projection and confirmed observations. `Plan::invocation` formats the next business call. The host retains verified actors, destinations and evidence separately and rechecks authority at each dispatch or lookup. Never publish full replay state, example payloads or credentials in logs or progress responses.
+
+## Conditions
+
+A condition of an exclusive gateway compares values that earlier steps give.
+It is written in a small part of FEEL. In a v1alpha2 project it can compare
+these types:
+
+| Type of the value | Written as |
+| --- | --- |
+| Text, or a choice | `"North Hill"` |
+| Whole number, or a decimal | `100`, `1.005` |
+| Date | `date("2026-02-28")` |
+| Date and time | `date and time("2026-02-28T09:00:00Z")`, or with an offset such as `+01:00` |
+| Yes or no | `true`, `false` |
+
+| Comparison | Example |
+| --- | --- |
+| Is, is not | `start.region = "North"`, `start.region != "North"` |
+| Greater, less | `check.amount > 100`, `check.amount <= 250.50` |
+| Between, with both ends | `start.day between date("2026-01-01") and date("2026-03-31")` |
+| One of | `start.region in ("North", "South")` |
+| Is missing, is not missing | `start.note = null`, `start.note != null` |
+
+Join comparisons with `and` and `or`, and use brackets to group them. In the
+XML file write `<` as `&lt;`.
+
+```xml
+<exclusiveGateway id="route" default="standard">
+  <incoming>enter</incoming>
+  <outgoing>large</outgoing>
+  <outgoing>unknown</outgoing>
+  <outgoing>standard</outgoing>
+</exclusiveGateway>
+<sequenceFlow id="large" sourceRef="route" targetRef="inspect">
+  <conditionExpression xsi:type="bpmn:tFormalExpression">check.amount > 100.00</conditionExpression>
+</sequenceFlow>
+<sequenceFlow id="unknown" sourceRef="route" targetRef="ask">
+  <conditionExpression xsi:type="bpmn:tFormalExpression">check.amount = null</conditionExpression>
+</sequenceFlow>
+<sequenceFlow id="standard" sourceRef="route" targetRef="record"/>
+```
+
+- **Order.** The gateway asks its paths in the order of its `<outgoing>`
+  elements. Without them it uses the order of the sequence flows in the file.
+  The first true condition decides. Two paths that can be true together are the
+  advisory warning `flow.condition.overlap`, with an example and the path that
+  wins. A path that earlier paths cover completely is an error.
+- **Coverage.** Every value needs a path. The default flow takes all values
+  whose conditions are surely not true.
+- **Missing values.** A comparison with a missing value has no answer. If the
+  first condition that is not surely false has no answer, the path that asks
+  `= null` for the missing value is taken. `flow check` requires that path when
+  the value is optional. Behind a path that proves a value, the value counts as
+  present.
+- **Exactness.** Decimals and whole numbers are never rounded. Texts differ if
+  one capital letter or space differs. A date is compared only with a date, and
+  a date and time only with a date and time.
+- **Limits.** A condition has at most 16,384 bytes and 32 levels of brackets.
+  All conditions of one gateway have at most 10,000 comparisons together.
+
+A gateway that compares one choice with one code for each path, such as
+`review.status = "approved"`, needs no order and keeps its plan and digest.
+
+Conditions cannot calculate, call functions such as `now()`, read lists or
+negate a group. Calculate the value in an earlier step. Behavior differs from
+Camunda in four places: a missing value never takes the default flow silently, a
+comparison of two different types is refused by `flow check`, an error never
+counts as false, and overlapping paths are asked in the listed order.
+
+The reader is adapted from [NanoBPM](https://github.com/nanobpm/nano-bpm). See
+the [condition language](../registry-flow-feel/README.md).
 
 ## Inspect an office contract
 

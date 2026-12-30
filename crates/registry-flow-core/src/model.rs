@@ -884,13 +884,11 @@ pub struct Route {
     pub target: String,
     pub label: String,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub condition: Option<Condition>,
-}
-#[derive(Debug, Clone, Serialize)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-pub struct Condition {
-    pub field: String,
-    pub code: String,
+    #[cfg_attr(
+        feature = "schema",
+        schemars(with = "Option<crate::condition::CodeCase>")
+    )]
+    pub condition: Option<crate::Condition>,
 }
 #[derive(Debug, Clone, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 use crate::{
+    condition::refused,
     fields::{field_name, local, qualified},
     problem, Checked, Condition, Index, Kind, Mapping, Process, ProcessFile, Route, Step, Timer,
     Wait,
@@ -468,7 +469,7 @@ fn layout(
     Ok(())
 }
 
-fn field_path(path: &str) -> bool {
+pub(crate) fn field_path(path: &str) -> bool {
     path.split_once('.')
         .is_some_and(|(s, f)| local(s) && field_name(f))
 }
@@ -721,20 +722,14 @@ fn route(n: Node<'_, '_>, language: Option<&str>, profile: Profile) -> Checked<R
         {
             return Err(problem("route.language",&edge.id,"The gateway condition language is missing or unsupported.","Declare urn:registry:flow:condition:1 on definitions and use a BPMN tFormalExpression.").position(c.document().text_pos_at(c.range().start)));
         }
-        let (field, code) = content(c)?.split_once('=').ok_or_else(|| reject(c))?;
-        let field = field.trim();
-        let code = code
-            .trim()
-            .strip_prefix('"')
-            .and_then(|s| s.strip_suffix('"'))
-            .filter(|s| local(s))
-            .ok_or_else(|| reject(c))?;
-        if !field_path(field) {
-            return Err(reject(c));
-        }
-        edge.condition = Some(Condition {
-            field: field.into(),
-            code: code.into(),
+        let text = content(c)?;
+        edge.condition = Some(if profile == Profile::Legacy {
+            Condition::code_only(text).ok_or_else(|| reject(c))?
+        } else {
+            Condition::read(text).map_err(|error| {
+                refused(&edge.source, &edge.id, &error)
+                    .position(c.document().text_pos_at(c.range().start))
+            })?
         });
     }
     Ok(edge)
@@ -812,12 +807,18 @@ fn read_process(text: &str, decl: &ProcessFile, profile: Profile) -> Checked<Pro
     };
     let mut message = None;
     let mut listed = Vec::new();
+    // The paths of each step in the order of the file.
+    let mut paths = Index::<Vec<String>>::new();
     let mut gateways = Vec::new();
     for n in children(body) {
         let kind = match n.tag_name().name() {
             "documentation" | "laneSet" | "textAnnotation" | "association" => continue,
             "sequenceFlow" => {
                 let e = route(n, lang, profile)?;
+                paths
+                    .entry(e.source.clone())
+                    .or_default()
+                    .push(e.id.clone());
                 p.routes.insert(e.id.clone(), e);
                 continue;
             }
@@ -1047,6 +1048,14 @@ fn read_process(text: &str, decl: &ProcessFile, profile: Profile) -> Checked<Pro
         };
         if ids.len() != edges.len() || !edges.iter().all(|e| ids.contains(&e.as_str())) {
             return Err(reject(body));
+        }
+        if d == "outgoing" {
+            paths.insert(s, ids.into_iter().map(str::to_owned).collect());
+        }
+    }
+    for (id, paths) in paths {
+        if p.asks_in_order(&p.steps[&id]) {
+            p.steps.get_mut(&id).unwrap().outgoing = paths;
         }
     }
     for gateway in gateways {

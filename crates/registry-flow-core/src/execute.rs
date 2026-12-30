@@ -275,18 +275,7 @@ impl Plan {
                         Some(response)
                     }
                     Kind::Split => {
-                        selected = step
-                            .outgoing
-                            .iter()
-                            .find(|edge| {
-                                p.routes[*edge].condition.as_ref().is_some_and(|c| {
-                                    observed.get(&c.field).and_then(Value::as_str) == Some(&c.code)
-                                })
-                            })
-                            .or(step.default.as_ref());
-                        if selected.is_none() {
-                            return Err(invalid(current));
-                        }
+                        selected = Some(p.choose(step, &observed)?);
                         None
                     }
                     Kind::Merge | Kind::Timer => None,

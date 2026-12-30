@@ -980,27 +980,14 @@ impl Execution {
                 return Ok(true);
             }
             Kind::Split => {
-                edge = step
-                    .outgoing
-                    .iter()
-                    .find(|edge| {
-                        p.routes[*edge].condition.as_ref().is_some_and(|c| {
-                            scope.values.get(&c.field).and_then(Value::as_str)
-                                == Some(c.code.as_str())
-                        })
-                    })
-                    .or(step.default.as_ref())
-                    .cloned();
+                edge = Some(p.choose(step, &scope.values)?.clone());
                 for name in &step.outgoing {
                     if let Some(condition) = &p.routes[name].condition {
-                        scope.control.extend(
+                        for field in condition.fields() {
                             scope
-                                .origins
-                                .get(&condition.field)
-                                .into_iter()
-                                .flatten()
-                                .cloned(),
-                        )
+                                .control
+                                .extend(scope.origins.get(field).into_iter().flatten().cloned())
+                        }
                     }
                 }
             }

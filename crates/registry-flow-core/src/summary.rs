@@ -291,10 +291,15 @@ impl Plan {
                         ));
                     }
                 } else if s.kind == Kind::Split {
+                    if body.asks_in_order(s) {
+                        lines.push(format!(
+                            "At {at}, the first of these conditions that is true decides."
+                        ));
+                    }
                     for edge in &s.outgoing {
                         let route = &body.routes[edge];
                         let when = match &route.condition {
-                            Some(c) => format!("when {} is {}", c.field, c.code),
+                            Some(c) => format!("when {c}"),
                             None => "for all other outcomes".to_owned(),
                         };
                         lines.push(format!(

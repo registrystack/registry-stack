@@ -69,6 +69,19 @@ impl Project {
     pub fn sources(&self) -> &Index<Vec<u8>> {
         &self.sources
     }
+    /// Advice about a correct project, for `flow check`. It changes neither
+    /// the plan nor the package.
+    pub fn hints(&self) -> Errors {
+        self.plan
+            .overlaps()
+            .into_iter()
+            .map(|hint| match text(&self.sources, &hint.file) {
+                Ok(source) => xml::locate(hint, source),
+                // An imported process keeps its file inside its own package.
+                Err(_not_a_local_file) => hint,
+            })
+            .collect()
+    }
     /// Copy an inspected project only to a new or empty directory. No source
     /// path is taken directly from a project reference during writing.
     pub fn save_sources(&self, dir: &Path) -> std::io::Result<()> {

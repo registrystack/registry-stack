@@ -1,0 +1,26 @@
+<definitions id="garden_rules" name="Garden" xmlns="https://www.omg.org/spec/DMN/20191111/MODEL/" namespace="urn:example:garden">
+  <decision id="admission" name="Who can visit alone">
+    <decisionTable id="admission_table" hitPolicy="FIRST">
+      <input id="in_season"><inputExpression id="value_season" typeRef="string"><text>season</text></inputExpression></input>
+      <input id="in_age"><inputExpression id="value_age" typeRef="number"><text>age</text></inputExpression></input>
+      <output id="admission_result" name="category" typeRef="string">
+        <outputValues><text>"child","adult","closed"</text></outputValues>
+      </output>
+      <rule id="winter">
+        <inputEntry><text>"closed"</text></inputEntry>
+        <inputEntry><text>-</text></inputEntry>
+        <outputEntry><text>"closed"</text></outputEntry>
+      </rule>
+      <rule id="young">
+        <inputEntry><text>-</text></inputEntry>
+        <inputEntry><text>[0..12)</text></inputEntry>
+        <outputEntry><text>"child"</text></outputEntry>
+      </rule>
+      <rule id="others">
+        <inputEntry><text>-</text></inputEntry>
+        <inputEntry><text>&gt;= 12</text></inputEntry>
+        <outputEntry><text>"adult"</text></outputEntry>
+      </rule>
+    </decisionTable>
+  </decision>
+</definitions>

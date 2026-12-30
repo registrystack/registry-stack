@@ -68,8 +68,8 @@ pub(crate) fn integer_option<'de, D: serde::Deserializer<'de>>(
 /// between members. Widen before subtraction, including for text-encoded i64.
 pub(crate) struct IntegerDomain {
     pub first: i64,
-    last: i64,
-    step: i64,
+    pub last: i64,
+    pub step: i64,
 }
 
 impl IntegerDomain {

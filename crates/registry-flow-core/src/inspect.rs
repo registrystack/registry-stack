@@ -39,12 +39,11 @@ impl Process {
     }
 
     fn producers<'a>(&'a self, step: &'a Step) -> impl Iterator<Item = &'a str> {
-        let tests = step.outgoing.iter().filter_map(|edge| {
-            self.routes[edge]
-                .condition
-                .as_ref()
-                .map(|c| c.field.as_str())
-        });
+        let tests = step
+            .outgoing
+            .iter()
+            .filter_map(|edge| self.routes[edge].condition.as_ref())
+            .flat_map(|condition| condition.fields());
         step.sources()
             .chain(tests)
             .filter_map(|s| s.split_once('.').map(|(producer, _)| producer))

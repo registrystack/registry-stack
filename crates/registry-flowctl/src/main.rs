@@ -326,7 +326,7 @@ fn main() -> ExitCode {
         u8::from(
             diagnostics
                 .iter()
-                .any(|d| args.deny_warnings || d.severity == Severity::Error),
+                .any(|d| args.deny_warnings && !d.is_advisory() || d.severity == Severity::Error),
         )
     };
     output(args.format == Format::Json, name, body, diagnostics, exit)

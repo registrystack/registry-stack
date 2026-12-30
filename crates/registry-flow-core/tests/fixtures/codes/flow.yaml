@@ -1,0 +1,15 @@
+apiVersion: id.registrystack.org/formats/flow/project/v1alpha2
+kind: FlowProject
+project: {id: garden_visits, version: "1"}
+processes:
+  visit:
+    file: processes/visit.bpmn
+    callable:
+      inputs:
+        age: {type: integer, minimum: 0, maximum: 110, basis: confirmed}
+        season: {type: code, codes: [closed, open], optional: true, basis: confirmed}
+      returns:
+        admitted: {}
+        accompanied: {}
+        postponed: {}
+decisions: [decisions/admission.dmn]
