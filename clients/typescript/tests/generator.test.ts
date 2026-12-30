@@ -307,7 +307,7 @@ test('a receipt lookup keeps its classification when its operation is renamed', 
   }))), /listed receipt lookup post \/v1\/messages\/receipt is missing/u)
 })
 
-test('the committed clients require original keys on exactly the dedicated receipt routes', () => {
+test('the committed clients require original keys on exactly the dedicated receipt and settlement routes', () => {
   const found: string[] = []
   for (const name of ['adapter-dhis2-tracker', 'breg-facility', 'breg-minimal', 'casework', 'documents', 'evidence', 'notifications', 'booking', 'document-generation']) {
     const output = readFileSync(new URL('../generated/' + name + '.ts', import.meta.url), 'utf8')
@@ -318,6 +318,7 @@ test('the committed clients require original keys on exactly the dedicated recei
   assert.deepEqual(found.sort(), [
     'booking:readAppointmentReceipt', 'casework:lookupReviewAcceptance',
     'documents:readDocumentGrantReceipt', 'documents:readDocumentReservationReceipt',
+    'documents:settleDocumentGrant', 'documents:settleDocumentReservation',
     'notifications:readMessageReceipt',
   ])
 })

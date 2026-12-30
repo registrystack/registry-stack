@@ -45,6 +45,11 @@ const receiptLookups: Record<string, readonly string[]> = {
   'Registry Notifications API': ['post /v1/messages/receipt'],
   'Registry Booking API': ['post /v1/appointments/receipt'],
 }
+// A settlement closes the key of an earlier request. A generated key would close nothing and
+// still answer closed, so these writes need the caller's original key too.
+const keySettlements: Record<string, readonly string[]> = {
+  'Registry Stack Document Store API': ['post /v1/document-reservation-settlements', 'post /v1/documents/{documentId}/grant-settlements'],
+}
 const actionReceiptFields = ['lookupReceipt', 'observeReceipt', 'settleReceipt']
 
 function looksLikeRead(id: string, path: string, operation: Node): boolean {
@@ -800,7 +805,9 @@ export function generate(source: string, settings: Settings = {}): string {
       if ((defaultSecurity !== undefined && Array.isArray(security) && security.length === 0) || publicBregProbe) {
         definition.anonymous = true
       }
-      if (headerKey && receiptLookup) {
+      const settlement = Object.hasOwn(keySettlements, title) && keySettlements[title]!.includes(method + ' ' + path)
+      if (settlement && headerKey?.value.required !== true) fail(pointer, 'listed settlement does not require Idempotency-Key')
+      if (headerKey && (receiptLookup || settlement)) {
         inputs.push('{ idempotencyKey: string }')
         requiredOptions = true
         definition.requiresExistingKey = true
