@@ -1202,6 +1202,22 @@
       }
     },
     {
+      "uri": "https://id.registrystack.org/problems/flow/flow.deployment.history-unsupported",
+      "kind": "problem",
+      "owner": "flow",
+      "status": "active",
+      "compatibilityLine": "v1",
+      "title": "Service Unavailable",
+      "description": "Finish the runs of the earlier version there. Start this version with a new database.",
+      "sourcePath": "crates/registry-flow/src/model.rs",
+      "problem": {
+        "code": "flow.deployment.history-unsupported",
+        "httpStatuses": [
+          503
+        ]
+      }
+    },
+    {
       "uri": "https://id.registrystack.org/problems/flow/flow.lookup.page-required",
       "kind": "problem",
       "owner": "flow",
