@@ -930,41 +930,69 @@ class RustGateInventoryTest(unittest.TestCase):
             "bash .github/scripts/install-apt-packages.sh poppler-utils",
             commands[: commands.index(runner)],
         )
-        # Exercise the runner's database and test selection without starting Docker.
+        # Exercise the runner's database and test selection without starting
+        # Docker. A call that the stand-in does not know fails the runner.
         trace = r"""
+            refuse() {
+                echo "unexpected call: $*" >&2
+                exit 1
+            }
             docker() {
-                case "$1" in
-                    run) echo fixture ;;
-                    port) echo 127.0.0.1:12345 ;;
-                    exec)
-                        if [[ "$2" == -i ]]; then
-                            [[ "$*" == "exec -i --env FLOW_OWNER --env FLOW_WORKER fixture psql -X -U postgres -v ON_ERROR_STOP=1" ]] || exit 1
-                            [[ -n "$FLOW_OWNER" && -n "$FLOW_WORKER" && "$FLOW_OWNER" != "$FLOW_WORKER" ]] || exit 1
-                            awk '/^CREATE DATABASE / { print $3 }' >&2
-                        elif [[ "$3" != pg_isready ]]; then
-                            echo "${*:3}" >&2
-                        fi ;;
+                case "$*" in
+                    "run --detach --rm "*) echo fixture ;;
+                    "port fixture 5432/tcp") echo 127.0.0.1:12345 ;;
+                    "network inspect bridge --format {{(index .IPAM.Config 0).Gateway}}") echo 172.17.0.1 ;;
+                    "exec -i --env FLOW_OWNER --env FLOW_WORKER fixture psql -X -U postgres -v ON_ERROR_STOP=1")
+                        [[ -n "$FLOW_OWNER" && -n "$FLOW_WORKER" && "$FLOW_OWNER" != "$FLOW_WORKER" ]] || refuse docker "$@"
+                        awk '/^CREATE DATABASE / { print $3 }' >>"$CALLS" ;;
+                    "exec fixture pg_isready "*) ;;
+                    "exec fixture createdb "* | "exec fixture psql "*) echo "${*:3}" >>"$CALLS" ;;
+                    "stop fixture") echo stop >>"$CALLS" ;;
+                    *) refuse docker "$@" ;;
                 esac
             }
             cargo() {
                 local database="${FLOW_DELIVERY_TEST_DATABASE_URL:-${FLOW_TEST_DATABASE_URL:-}}"
                 case "${database##*/}" in
                     installed|posture|calendar|production)
-                        [[ "$database" == postgresql://flow_worker:* ]] || exit 1
-                        [[ "$FLOW_TEST_MIGRATION_URL" == postgresql://flow_owner:*@"${database##*@}" ]] || exit 1
+                        [[ "$database" == postgresql://flow_worker:* ]] || refuse cargo "$@"
+                        [[ "$FLOW_TEST_MIGRATION_URL" == postgresql://flow_owner:*@"${database##*@}" ]] || refuse cargo "$@"
                         if [[ "${database##*/}" == production ]]; then
-                            [[ "$FLOW_TEST_RESTORE_URL" == "${database%/*}/restored" ]] || exit 1
-                            [[ "$FLOW_TEST_PG_CONTAINER" == fixture ]] || exit 1
+                            [[ "$FLOW_TEST_RESTORE_URL" == "${database%/*}/restored" ]] || refuse cargo "$@"
+                            [[ "$FLOW_TEST_PG_CONTAINER" == fixture ]] || refuse cargo "$@"
                         fi ;;
+                    ""|size_limits|manual_write|approved_limit)
+                        [[ "$FLOW_TEST_EXTERNAL_IP" == 172.17.0.1 ]] || refuse cargo "$@"
+                        openssl verify -CAfile "$FLOW_TEST_EXTERNAL_TLS/ca.pem" -verify_ip 172.17.0.1 \
+                            "$FLOW_TEST_EXTERNAL_TLS/server.pem" >/dev/null || refuse cargo "$@"
+                        database="${database:-partner}" ;;
+                    replay_current)
+                        [[ -d "$FLOW_TEST_REPLAY_DIR" ]] || refuse cargo "$@" ;;
                 esac
-                echo "${database##*/} $*" >&2
+                echo "${database##*/} $*" >>"$CALLS"
                 echo "test result: ok. 1 passed; 0 failed"
             }
         """
         script = (Path(__file__).resolve().parents[2] / runner).read_text(encoding="utf-8")
-        result = subprocess.run(
-            ["bash", "-c", trace + script], text=True, capture_output=True, check=True
-        )
+
+        def run(commands: str) -> tuple[subprocess.CompletedProcess[str], list[str]]:
+            with tempfile.TemporaryDirectory() as folder:
+                calls, scratch = Path(folder, "calls"), Path(folder, "scratch")
+                calls.touch()
+                scratch.mkdir()
+                env = {**os.environ, "CALLS": str(calls), "TMPDIR": str(scratch)}
+                # Without the folder of the CI caller the runner makes its own.
+                env.pop("FLOW_TEST_REPLAY_DIR", None)
+                result = subprocess.run(
+                    ["bash", "-c", commands + script], text=True, capture_output=True, check=False, env=env
+                )
+                self.assertEqual(
+                    [], list(scratch.iterdir()), f"the runner left temporary files behind\n{result.stderr}"
+                )
+                return result, calls.read_text(encoding="utf-8").splitlines()
+
+        result, calls = run(trace)
+        self.assertEqual(0, result.returncode, result.stderr)
         expected = []
         for database, test in (
             ("endpoint", "changed_endpoint_must_not_strand_a_prior_run"),
@@ -982,6 +1010,30 @@ class RustGateInventoryTest(unittest.TestCase):
                 f"{database} test --locked --manifest-path crates/registry-flow/Cargo.toml "
                 f"-p registry-flow-host --features schema --lib bootstrap::carry::{test} -- --ignored --exact"
             )
+        host = (
+            "test --locked --manifest-path crates/registry-flow/Cargo.toml "
+            "-p registry-flow-host --features schema --lib"
+        )
+        for test in (
+            "bootstrap::carry::connections::a_carried_call_that_never_connects_in_time_counts_as_not_sent",
+            "bootstrap::carry::connections::a_carried_read_uses_the_active_answer_size_and_time_limit",
+            "bootstrap::carry::connections::a_carried_write_trusts_only_the_active_certificates",
+            "bootstrap::carry::connections::carried_and_new_requests_share_the_active_request_limit",
+            "bootstrap::carry::direct_http::an_acceptance_from_a_partner_slightly_ahead_is_kept_and_polled",
+            "bootstrap::carry::direct_http::"
+            "an_acceptance_from_a_partner_too_far_ahead_is_unclear_until_a_lookup_confirms_it",
+            "bootstrap::carry::size_limits::a_read_answer_over_the_limit_is_unclear_unless_the_package_set_the_limit",
+            "external::tests::network::a_call_that_waits_for_its_credential_until_the_limit_was_not_sent",
+            "external::tests::network::a_credential_that_exceeds_the_approved_request_size_is_not_sent",
+        ):
+            expected.append(f"partner {host} {test} -- --ignored --exact")
+        for database, test in (
+            ("size_limits", "a_sent_write_goes_on_once_a_lowered_size_limit_is_raised_again"),
+            ("manual_write", "a_manual_write_with_an_answer_over_the_limit_waits_for_a_person"),
+            ("approved_limit", "a_request_over_the_approved_limit_is_never_handed_over_and_can_be_cancelled"),
+        ):
+            expected.append(f"createdb -U postgres {database}")
+            expected.append(f"{database} {host} bootstrap::carry::size_limits::{test} -- --ignored --exact")
         runtime = "test --locked --manifest-path crates/registry-flow/Cargo.toml --features postgres-test"
         expected.extend(["installed;", "posture;", "calendar;", "production;", "restored;"])
         expected.append(
@@ -1050,15 +1102,19 @@ class RustGateInventoryTest(unittest.TestCase):
             f"assessment {runtime} --test hosted_procedures",
             "createdb -U postgres replay_current",
             f"replay_current {runtime} --lib engine::replay_capture::current_writer -- --ignored --exact",
+            "stop",
         ])
-        calls = result.stderr.splitlines()
         beside = [call for call in calls if call.removeprefix("createdb -U postgres ").startswith("long_")]
         self.assertEqual(sorted(beside), sorted(expected_long))
         self.assertEqual([call for call in calls if call not in beside], expected)
         # Cargo succeeds when a stale exact filter selects zero tests.
-        empty = trace.replace("1 passed", "0 passed")
-        result = subprocess.run(["bash", "-c", empty + script], capture_output=True, check=False)
+        result, calls = run(trace.replace("1 passed", "0 passed"))
         self.assertNotEqual(result.returncode, 0)
+        self.assertEqual([*expected[:2], "stop"], calls)
+        # A docker call without an answer here must not pass unnoticed.
+        result, _ = run(trace.replace('"network inspect ', '"network ls '))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("unexpected call: docker network inspect bridge", result.stderr)
 
     def test_two_shell_commands_do_not_count_as_one(self) -> None:
         self.step("format")["run"] = "cargo fmt\n--check\n"
