@@ -6928,7 +6928,14 @@ async fn a_grant_and_the_closing_of_its_key_agree_on_one_outcome() {
 /// the caller's own issuer is somebody else and opens nothing.
 #[tokio::test]
 async fn a_grant_that_names_an_issuer_opens_for_that_issuer_alone() {
-    let deployment = deployment().await;
+    let mut deployment = Deployment::with_project(
+        DATABASE_STORAGE,
+        DISABLED_VERIFIER,
+        &support::two_portal_project(),
+    )
+    .await;
+    deployment.accept_partner_issuer();
+    deployment.migrate().await;
     let verifier = FakeVerifier::new("binding-a", APPROVE);
     let (prepared, api) = start(&deployment, &verifier).await;
     let (document, version) = ready(&prepared, &api, &pdf(700, 45)).await;
@@ -6937,29 +6944,79 @@ async fn a_grant_that_names_an_issuer_opens_for_that_issuer_alone() {
         json!({"versionId":version,
             "grantee":{"issuer":issuer,"subject":READER.subject,"kind":"human"}})
     };
+    let content = format!("/v1/documents/{document}/versions/{version}/content");
+    let open = |bearer: String| {
+        api.call(
+            axum::http::Request::get(content.as_str())
+                .header("authorization", format!("Bearer {bearer}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+    };
+    let partner = support::token_with(READER, json!({"iss":support::PARTNER_ISSUER}));
+    let namesake = support::token(support::NAMESAKE);
     let elsewhere = api
         .send_json(
             CITIZEN,
             Method::POST,
             &path,
             Some("grant-1"),
-            &issue("https://elsewhere.example.test"),
+            &issue(support::PARTNER_ISSUER),
         )
         .await;
     assert_eq!(elsewhere.status, 201);
     assert_eq!(
         elsewhere.json()["grantee"]["issuer"],
-        "https://elsewhere.example.test"
+        support::PARTNER_ISSUER
     );
-    api.read(READER, &document)
+    assert_eq!(open(partner.clone()).await.status, 200);
+    open(namesake.clone())
         .await
         .assert_problem(ProblemCode::ResourceNotFound);
-    let own: String = deployment
-        .scalar("SELECT granted_by_issuer FROM documents_grants")
-        .await;
     let named = api
-        .send_json(CITIZEN, Method::POST, &path, Some("grant-2"), &issue(&own))
+        .send_json(
+            CITIZEN,
+            Method::POST,
+            &path,
+            Some("grant-2"),
+            &issue(support::TEST_ISSUER),
+        )
         .await;
     assert_eq!(named.status, 201);
-    assert_eq!(api.read(READER, &document).await.status, 200);
+    assert_eq!(open(namesake).await.status, 200);
+}
+
+/// The issuer is compared as an access token states it, so one more slash is
+/// another issuer. The refusal spends no key.
+#[tokio::test]
+async fn a_grant_to_an_issuer_nobody_signs_in_from_is_refused() {
+    let deployment = deployment().await;
+    let verifier = FakeVerifier::new("binding-a", APPROVE);
+    let (prepared, api) = start(&deployment, &verifier).await;
+    let (document, version) = ready(&prepared, &api, &pdf(700, 46)).await;
+    let path = format!("/v1/documents/{document}/grants");
+    let issue = async |issuer: &str| {
+        api.send_json(
+            CITIZEN,
+            Method::POST,
+            &path,
+            Some("grant-1"),
+            &json!({"versionId":version,
+                "grantee":{"issuer":issuer,"subject":READER.subject,"kind":"human"}}),
+        )
+        .await
+    };
+    for issuer in [
+        support::PARTNER_ISSUER,
+        &format!("{}/", support::TEST_ISSUER),
+    ] {
+        issue(issuer)
+            .await
+            .assert_problem(ProblemCode::DocumentGrantIssuerUnknown);
+    }
+    let grants: i64 = deployment
+        .scalar("SELECT count(*) FROM documents_grants")
+        .await;
+    assert_eq!(grants, 0);
+    assert_eq!(issue(support::TEST_ISSUER).await.status, 201);
 }

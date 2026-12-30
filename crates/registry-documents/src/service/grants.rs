@@ -316,6 +316,11 @@ impl DocumentService {
             .map_err(|error| unavailable("idempotency retention", &error))?;
         let key = key_digest(caller, &issue_operation(document_id), key);
         let digest = request_digest(request)?;
+        let issuer = request
+            .grantee
+            .issuer
+            .as_ref()
+            .map_or(caller.issuer.as_str(), ExternalId::as_str);
         let transaction = client
             .transaction()
             .await
@@ -328,6 +333,9 @@ impl DocumentService {
             Replay::Repeat(grant_id) => grant_id,
             Replay::Fresh if lookup_only => return Ok(Receipt::Absent),
             Replay::Fresh => {
+                if !self.settings.recipient_issuers.contains(issuer) {
+                    return Err(ProblemCode::DocumentGrantIssuerUnknown.into());
+                }
                 Self::refuse_erasing(&transaction, version_id).await?;
                 let grant_id = Uuid::new_v4();
                 transaction
@@ -342,11 +350,7 @@ impl DocumentService {
                             &grant_id,
                             &document_id,
                             &version_id,
-                            &request
-                                .grantee
-                                .issuer
-                                .as_ref()
-                                .map_or(caller.issuer.as_str(), ExternalId::as_str),
+                            &issuer,
                             &request.grantee.subject.as_str(),
                             &request.grantee.kind.as_str(),
                             &caller.issuer,

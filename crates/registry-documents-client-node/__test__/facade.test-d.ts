@@ -17,7 +17,7 @@ async function documents(client: DocumentsClient, action: OperatorActionRequest)
   })
   await client.uploadContent(token, reserved, bytes)
   const grant: DocumentGrantView = (await client.issueGrant(token, 'grant', document.id, {
-    grantee: { kind: 'human', subject: 'recipient' }, versionId: document.version.id,
+    grantee: { issuer: 'https://people.example.org', kind: 'human', subject: 'recipient' }, versionId: document.version.id,
   })).value
   const content: Buffer = (await client.downloadContent(token, grant.documentId, grant.versionId, digest)).value.bytes
   const state: WorkState = (await client.replayVerificationJob(token, 'replay', grant.versionId, action)).value.state

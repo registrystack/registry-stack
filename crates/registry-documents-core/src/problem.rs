@@ -30,6 +30,7 @@ pub const CALL_CONTEXT_REQUIRED_PROBLEM: &str = "call-context.required";
 pub const CUSTODY_NOT_PERMITTED_PROBLEM: &str = "custody.not-permitted";
 pub const CUSTODY_QUOTA_EXCEEDED_PROBLEM: &str = "custody.quota-exceeded";
 pub const DOCUMENT_GRANT_EXPIRY_OUT_OF_RANGE_PROBLEM: &str = "document-grant.expiry-out-of-range";
+pub const DOCUMENT_GRANT_ISSUER_UNKNOWN_PROBLEM: &str = "document-grant.issuer-unknown";
 pub const DOCUMENT_POLICY_UNKNOWN_PROBLEM: &str = "document-policy.unknown";
 pub const DOCUMENT_VERSION_NOT_RELEASABLE_PROBLEM: &str = "document-version.not-releasable";
 pub const DOCUMENT_CONTENT_TYPE_NOT_ALLOWED_PROBLEM: &str = "document.content-type-not-allowed";
@@ -68,6 +69,7 @@ pub enum ProblemCode {
     CustodyNotPermitted,
     CustodyQuotaExceeded,
     DocumentGrantExpiryOutOfRange,
+    DocumentGrantIssuerUnknown,
     DocumentPolicyUnknown,
     DocumentVersionNotReleasable,
     DocumentContentTypeNotAllowed,
@@ -107,6 +109,7 @@ impl ProblemCode {
         Self::CustodyNotPermitted,
         Self::CustodyQuotaExceeded,
         Self::DocumentGrantExpiryOutOfRange,
+        Self::DocumentGrantIssuerUnknown,
         Self::DocumentPolicyUnknown,
         Self::DocumentVersionNotReleasable,
         Self::DocumentContentTypeNotAllowed,
@@ -146,6 +149,7 @@ impl ProblemCode {
             Self::CustodyNotPermitted => CUSTODY_NOT_PERMITTED_PROBLEM,
             Self::CustodyQuotaExceeded => CUSTODY_QUOTA_EXCEEDED_PROBLEM,
             Self::DocumentGrantExpiryOutOfRange => DOCUMENT_GRANT_EXPIRY_OUT_OF_RANGE_PROBLEM,
+            Self::DocumentGrantIssuerUnknown => DOCUMENT_GRANT_ISSUER_UNKNOWN_PROBLEM,
             Self::DocumentPolicyUnknown => DOCUMENT_POLICY_UNKNOWN_PROBLEM,
             Self::DocumentVersionNotReleasable => DOCUMENT_VERSION_NOT_RELEASABLE_PROBLEM,
             Self::DocumentContentTypeNotAllowed => DOCUMENT_CONTENT_TYPE_NOT_ALLOWED_PROBLEM,
@@ -195,6 +199,7 @@ impl ProblemCode {
             Self::CustodyNotPermitted => 403,
             Self::CustodyQuotaExceeded => 422,
             Self::DocumentGrantExpiryOutOfRange => 422,
+            Self::DocumentGrantIssuerUnknown => 422,
             Self::DocumentPolicyUnknown => 422,
             Self::DocumentVersionNotReleasable => 409,
             Self::DocumentContentTypeNotAllowed => 422,
@@ -236,6 +241,7 @@ impl ProblemCode {
             Self::CustodyNotPermitted => "Custody not permitted",
             Self::CustodyQuotaExceeded => "Custody quota exceeded",
             Self::DocumentGrantExpiryOutOfRange => "Document grant expiry out of range",
+            Self::DocumentGrantIssuerUnknown => "Recipient issuer unknown",
             Self::DocumentPolicyUnknown => "Document policy unknown",
             Self::DocumentVersionNotReleasable => "Document version not releasable",
             Self::DocumentContentTypeNotAllowed => "Content type not allowed",
@@ -279,6 +285,7 @@ impl ProblemCode {
             Self::CustodyNotPermitted => "The caller's access profile may not place a document in this custody, or the request names an issuing institution other than the profile's.",
             Self::CustodyQuotaExceeded => "The upload would exceed the bytes this custodian may hold under the policy.",
             Self::DocumentGrantExpiryOutOfRange => "The requested grant expiry is outside the document policy bounds. Choose at least one hour and no more than the policy maximum.",
+            Self::DocumentGrantIssuerUnknown => "The grant names a recipient at an issuer this deployment accepts no sign-in from. Nobody could open the document with it.",
             Self::DocumentPolicyUnknown => "The request names a document policy this deployment does not hold.",
             Self::DocumentVersionNotReleasable => "The document version is not ready for release. Read its status and try again once it is ready.",
             Self::DocumentContentTypeNotAllowed => "The declared media type is not one the document policy allows.",
@@ -330,7 +337,7 @@ mod tests {
 
     #[test]
     fn the_vocabulary_is_complete_and_closed() {
-        assert_eq!(ProblemCode::ALL.len(), 34);
+        assert_eq!(ProblemCode::ALL.len(), 35);
         for code in ProblemCode::ALL {
             assert_eq!(ProblemCode::from_code(code.code()), Some(*code));
         }
@@ -434,6 +441,7 @@ mod tests {
         for (code, status) in [
             (ProblemCode::CustodyQuotaExceeded, 422),
             (ProblemCode::DocumentGrantExpiryOutOfRange, 422),
+            (ProblemCode::DocumentGrantIssuerUnknown, 422),
             (ProblemCode::DocumentPolicyUnknown, 422),
             (ProblemCode::DocumentVersionNotReleasable, 409),
             (ProblemCode::DocumentContentTypeNotAllowed, 422),

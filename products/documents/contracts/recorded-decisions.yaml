@@ -132,14 +132,21 @@ decisions:
       an expiry fixed at issue from the policy default within its maximum. It
       cannot be extended, cannot name an organization or a role, and cannot be
       an invitation; release checks only the stored grant, never a predicate
-      over current claims. A grant's recipient issuer is the granting caller's
-      issuer.
+      over current claims. A grant's recipient issuer is the one the request
+      names, which must be the issuer of an entry of this runtime, and the
+      granting caller's issuer when the request names none. The recipient's
+      issuer is compared exactly, as an access token states it.
     alsoTrue: >-
-      A new grant is the way to extend access. Custody a service places, and a
-      grant's recipient, are at the placing caller's issuer, so a person who
-      signs in through another issuer entry is another principal and does not
-      see them.
+      A new grant is the way to extend access. Custody a service places is at
+      the placing caller's issuer. A person who signs in through another issuer
+      entry is another principal and does not see it, and opens a granted
+      version only when the grant names that issuer. A grant to an issuer that
+      no entry names answers 422 document-grant.issuer-unknown and records
+      nothing, because nobody could redeem it. An issuer removed from the
+      runtime later leaves its grants recorded, and nobody signs in to use them.
     evidence:
+      - {path: crates/registry-documents/tests/postgres_documents.rs, name: a_grant_that_names_an_issuer_opens_for_that_issuer_alone}
+      - {path: crates/registry-documents/tests/postgres_documents.rs, name: a_grant_to_an_issuer_nobody_signs_in_from_is_refused}
       - {path: crates/registry-documents/tests/postgres_documents.rs, name: a_grant_releases_one_exact_version_to_its_named_recipient_until_expiry_or_revocation}
   - id: DOCUMENTS-DEC-10
     subject: A caller learns a document exists only when it already holds standing on it

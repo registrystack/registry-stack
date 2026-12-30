@@ -608,6 +608,7 @@ async fn prepare_with(
         jobs,
         audit,
         ServiceSettings {
+            recipient_issuers: config.accepted_issuers(),
             register_audiences: Arc::new(
                 config
                     .mandate_checks
