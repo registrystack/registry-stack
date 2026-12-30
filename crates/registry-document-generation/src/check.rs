@@ -577,8 +577,8 @@ fn load_refusal(dir: &Path, problem: DocumentGenerationProblem) -> Vec<Diagnosti
         ),
         _ => (
             "document-generation.bundle.refused-entry",
-            "Replace each link with a regular file inside the bundle, and give every file a \
-             UTF-8 name that no other file shares.",
+            "Replace each link with a regular file inside the bundle, give every file a plain \
+             UTF-8 name that no other file shares, and keep the bundle within the package limits.",
         ),
     };
     let mut diagnostic = Diagnostic::error(code, "", problem.detail, action);
