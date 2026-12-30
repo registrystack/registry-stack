@@ -416,18 +416,49 @@ async fn a_context_starts_one_case() {
     assert_eq!(status, StatusCode::ACCEPTED, "{two}");
     assert_ne!(two["run"], first["run"]);
 
-    // Two starts race with one context. The ledger admits one of them.
-    let raced = portal.sign(&claims("person-1", &bearer));
-    let raced = [raced.as_str()];
-    let before = portal.runs().await;
-    let (left, right) = tokio::join!(
-        portal.start("left", &bearer, &raced),
-        portal.start("right", &bearer, &raced)
-    );
-    let mut answers = [left.0.as_u16(), right.0.as_u16()];
-    answers.sort_unstable();
-    assert_eq!(answers, [202, 409], "{} {}", left.1, right.1);
-    assert_eq!(portal.runs().await, before + 1);
+    // A second start waits for the first use of its context. It is refused when
+    // that use commits, and goes on when that use is undone.
+    for (key, commits) in [("behind-a-use", true), ("behind-a-failure", false)] {
+        let mine = claims("person-1", &bearer);
+        let context = portal.sign(&mine);
+        let before = portal.runs().await;
+        let mut db = portal.flow.db.protected_session().await.unwrap();
+        let first = db.transaction().await.unwrap();
+        first
+            .execute(
+                "INSERT INTO flow_used_contexts(trust_domain,context_id,expires_at)
+                 VALUES ($1,$2,clock_timestamp()+interval '1 minute')",
+                &[&SESSION, &mine["jti"].as_str().unwrap()],
+            )
+            .await
+            .unwrap();
+        let settle = async {
+            let waits = "SELECT EXISTS(SELECT 1 FROM pg_locks WHERE NOT granted
+                AND pg_backend_pid()=ANY(pg_blocking_pids(pid)))";
+            while !first.query_one(waits, &[]).await.unwrap().get::<_, bool>(0) {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+            if commits {
+                first.commit().await.unwrap();
+            } else {
+                first.rollback().await.unwrap();
+            }
+        };
+        let contexts = [context.as_str()];
+        let ((status, answer), ()) =
+            tokio::time::timeout(std::time::Duration::from_secs(15), async {
+                tokio::join!(portal.start(key, &bearer, &contexts), settle)
+            })
+            .await
+            .expect("the second start did not wait for the first");
+        if commits {
+            assert_eq!(status, StatusCode::CONFLICT, "{answer}");
+            assert_eq!(answer["code"], "flow.start.context-used");
+        } else {
+            assert_eq!(status, StatusCode::ACCEPTED, "{answer}");
+        }
+        assert_eq!(portal.runs().await, before + i64::from(!commits));
+    }
 
     // Session signs a context without an identifier for a person's own page
     // call. No start may take the person from it.
