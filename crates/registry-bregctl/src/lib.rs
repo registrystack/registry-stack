@@ -280,8 +280,8 @@ enum Command {
     Serve(ServeArgs),
     /// Operate the optional citizen-facing MCP gateway.
     Mcp(McpArgs),
-    /// Operate the optional citizen review page.
-    Review(ReviewArgs),
+    /// Operate the optional Registry Confirmation page, where a person checks and submits a draft.
+    Confirmation(ConfirmationArgs),
     /// Create an authoring project in a new directory: a domain-neutral example,
     /// one derived from a local model or PublicSchema with `--from`, or a shipped
     /// starter with `--template`.
@@ -387,18 +387,18 @@ struct ServeArgs {
 #[derive(Debug, Args)]
 struct McpArgs {
     /// MCP gateway executable for an unmanaged installation.
-    #[arg(long, hide = true, env = "BREG_MCP_BIN", value_name = "BINARY")]
-    breg_mcp_bin: Option<PathBuf>,
+    #[arg(long, hide = true, env = "REGISTRY_MCP_BIN", value_name = "BINARY")]
+    registry_mcp_bin: Option<PathBuf>,
 
     #[command(subcommand)]
     command: SupportingServiceCommand,
 }
 
 #[derive(Debug, Args)]
-struct ReviewArgs {
-    /// Review page executable for an unmanaged installation.
-    #[arg(long, hide = true, env = "BREG_REVIEW_BIN", value_name = "BINARY")]
-    breg_review_bin: Option<PathBuf>,
+struct ConfirmationArgs {
+    /// Registry Confirmation executable for an unmanaged installation.
+    #[arg(long, hide = true, env = "CONFIRMATION_BIN", value_name = "BINARY")]
+    confirmation_bin: Option<PathBuf>,
 
     #[command(subcommand)]
     command: SupportingServiceCommand,
@@ -3627,12 +3627,11 @@ where
         Command::Generate(args) => Some(args.posture.flag.as_deref()),
         Command::Provision(args) => Some(args.shared.posture.as_deref()),
         Command::Timer(args) => Some(args.posture_flag()),
-        Command::Mcp(McpArgs { command, .. }) | Command::Review(ReviewArgs { command, .. }) => {
-            Some(match command {
-                SupportingServiceCommand::Check(args) => args.posture.flag.as_deref(),
-                SupportingServiceCommand::Serve(args) => args.posture.flag.as_deref(),
-            })
-        }
+        Command::Mcp(McpArgs { command, .. })
+        | Command::Confirmation(ConfirmationArgs { command, .. }) => Some(match command {
+            SupportingServiceCommand::Check(args) => args.posture.flag.as_deref(),
+            SupportingServiceCommand::Serve(args) => args.posture.flag.as_deref(),
+        }),
         Command::Api(_)
         | Command::List { .. }
         | Command::Connection { .. }
@@ -3769,8 +3768,8 @@ where
                 posture,
                 SupportingServiceInvocation {
                     command: "mcp",
-                    spec: BREG_MCP,
-                    explicit_binary: args.breg_mcp_bin,
+                    spec: REGISTRY_MCP,
+                    explicit_binary: args.registry_mcp_bin,
                     action: args.command,
                 },
                 format,
@@ -3779,13 +3778,13 @@ where
                 stderr,
             );
         }
-        Command::Review(args) => {
+        Command::Confirmation(args) => {
             return supporting_service(
                 posture,
                 SupportingServiceInvocation {
-                    command: "review",
-                    spec: BREG_REVIEW,
-                    explicit_binary: args.breg_review_bin,
+                    command: "confirmation",
+                    spec: CONFIRMATION,
+                    explicit_binary: args.confirmation_bin,
                     action: args.command,
                 },
                 format,
@@ -4611,20 +4610,20 @@ const BREG: HelperSpec = HelperSpec {
     managed_env: "RSTACK_BREG_BIN",
 };
 
-const BREG_MCP: HelperSpec = HelperSpec {
+const REGISTRY_MCP: HelperSpec = HelperSpec {
     cli: "bregctl",
-    binary: "breg-mcp",
+    binary: "registry-mcp",
     component: "breg",
-    explicit_source: "--breg-mcp-bin or BREG_MCP_BIN",
-    managed_env: "RSTACK_BREG_MCP_BIN",
+    explicit_source: "--registry-mcp-bin or REGISTRY_MCP_BIN",
+    managed_env: "RSTACK_MCP_BIN",
 };
 
-const BREG_REVIEW: HelperSpec = HelperSpec {
+const CONFIRMATION: HelperSpec = HelperSpec {
     cli: "bregctl",
-    binary: "breg-review",
+    binary: "confirmation",
     component: "breg",
-    explicit_source: "--breg-review-bin or BREG_REVIEW_BIN",
-    managed_env: "RSTACK_BREG_REVIEW_BIN",
+    explicit_source: "--confirmation-bin or CONFIRMATION_BIN",
+    managed_env: "RSTACK_CONFIRMATION_BIN",
 };
 
 fn serve(
@@ -20864,7 +20863,7 @@ mod tests {
                 "connection",
                 "serve",
                 "mcp",
-                "review",
+                "confirmation",
                 "init",
                 "check",
                 "project",
@@ -20907,7 +20906,7 @@ mod tests {
             None,
             Some(registry_cli_reference::SYMBOLIC_LINK_REFUSAL),
         );
-        for service_name in ["mcp", "review"] {
+        for service_name in ["mcp", "confirmation"] {
             let service = reference
                 .subcommands
                 .iter()
