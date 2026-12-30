@@ -774,7 +774,7 @@ async fn metrics(State(api): State<Arc<Api>>, headers: HeaderMap) -> Result<impl
         ),
         (
             "flow_unsettled_writes",
-            "Writes with a lost reply that a person must check at the destination",
+            "Writes without a usable reply that a person must check at the destination",
             MetricKind::Gauge,
             i64::try_from(sweep.unsettled),
         ),

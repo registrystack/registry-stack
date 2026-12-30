@@ -33,7 +33,7 @@ use registry_platform_posture::{declared, DeclaredPosture};
 use registry_platform_yaml::{Diagnostic, LocalId};
 use serde_json::Value;
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     future::Future,
     path::{Path, PathBuf},
     sync::{Arc, OnceLock},
@@ -549,6 +549,44 @@ impl Site {
         Ok(())
     }
 
+    fn located(&self, mut problem: Diagnostic) -> Diagnostic {
+        problem.artifact = Some(self.envelope.kind.to_owned());
+        problem.source = Some(registry_platform_yaml::Source {
+            file: self.path.display().to_string(),
+            line: None,
+            column: None,
+        });
+        problem
+    }
+
+    /// Name the limit that refuses a new plan. The host serves nothing until
+    /// the operator corrects it, and the error code alone does not say why.
+    fn limit_problem(&self, plan: &registry_flow_core::Plan) -> Option<Diagnostic> {
+        for (alias, provider) in &self.config.providers {
+            for (name, grant) in &provider.operations {
+                for (index, variant) in grant.variants.iter().flatten().enumerate() {
+                    let low = plan
+                        .contracts
+                        .get(alias.as_str())
+                        .and_then(|contract| contract.operations.get(name.as_str()))
+                        .and_then(|ops| ops.iter().find(|op| op.settings == variant.settings))
+                        .and_then(registry_flow_core::Operation::direct_http)
+                        .zip(variant.direct_http.as_ref())
+                        .and_then(|(mapping, config)| config.too_low(mapping));
+                    if let Some((field, asked, allowed)) = low {
+                        return Some(self.located(Diagnostic::error(
+                            "flow.installation.limit-too-low",
+                            format!("/providers/{alias}/operations/{name}/variants/{index}/directHttp/{field}"),
+                            format!("{alias}.{name} asks for {field} {asked}, but this installation allows {allowed}."),
+                            "Raise the limit, or activate a package that asks for less.",
+                        )));
+                    }
+                }
+            }
+        }
+        None
+    }
+
     fn evidence(&self) -> impl Iterator<Item = &crate::evidence::Config> {
         self.config
             .providers
@@ -558,21 +596,23 @@ impl Site {
             .filter_map(|variant| variant.evidence.as_ref())
     }
 
-    /// Take the rules for reaching a partner from the active installation, and
-    /// add the Evidence keys that it revokes. `check_prior` has already
-    /// compared what each earlier request says.
+    fn revoke(&mut self, keys: &BTreeSet<String>) {
+        self.config
+            .providers
+            .values_mut()
+            .flat_map(|provider| provider.operations.values_mut())
+            .flat_map(|grant| grant.variants.iter_mut().flatten())
+            .filter_map(|variant| variant.evidence.as_mut())
+            .for_each(|evidence| evidence.revoke(keys));
+    }
+
+    /// Take the rules for reaching a partner from the active installation.
+    /// `check_prior` has already compared what each earlier request says.
     fn follow(&mut self, active: &Self) -> Result<()> {
-        let revoked = active
-            .evidence()
-            .flat_map(crate::evidence::Config::revoked_keys)
-            .collect();
         for (alias, provider) in &mut self.config.providers {
             for (name, grant) in &mut provider.operations {
                 let binding = grant.attempt_timeout_milliseconds;
                 for variant in grant.variants.iter_mut().flatten() {
-                    if let Some(evidence) = &mut variant.evidence {
-                        evidence.revoke(&revoked);
-                    }
                     if variant.external.is_none() && variant.direct_http.is_none() {
                         continue;
                     }
@@ -652,14 +692,8 @@ impl BoundOwner {
             .ok()?
             .selection(plan.operation(step)?)
             .ok()?;
-        let mut problem = variant.human.as_ref()?.preflight_problem(&step.reference)?;
-        problem.artifact = Some(site.envelope.kind.to_owned());
-        problem.source = Some(registry_platform_yaml::Source {
-            file: site.path.display().to_string(),
-            line: None,
-            column: None,
-        });
-        Some(problem)
+        let problem = variant.human.as_ref()?.preflight_problem(&step.reference)?;
+        Some(site.located(problem))
     }
 }
 
@@ -902,6 +936,20 @@ fn check_prior(active: &Site, old: &Site, current: &Runtime, prior: &Runtime) ->
     Ok(())
 }
 
+/// An earlier run refuses every Evidence key that any loaded installation
+/// lists as revoked. The active one alone decides for a new run.
+fn share_revoked_keys(active: &Site, earlier: &mut [Site]) {
+    let revoked = earlier
+        .iter()
+        .chain([active])
+        .flat_map(Site::evidence)
+        .flat_map(crate::evidence::Config::revoked_keys)
+        .collect();
+    for site in earlier {
+        site.revoke(&revoked);
+    }
+}
+
 /// Keep what the requests of an earlier deployment say and connect under the
 /// rules of the active one.
 fn carry(
@@ -973,31 +1021,31 @@ pub async fn run_with_prior_diagnostic(
         cli.command,
         Operation::Plan { .. } | Operation::Apply { .. }
     );
-    owners.insert(
-        runtime.plan.package().binding_revision()?,
-        dispatch.site.bind(
-            &runtime,
-            database.as_ref(),
-            if proposed {
-                Deployment::Proposed
-            } else {
-                Deployment::Current
-            },
-        )?,
-    );
+    let deployment = if proposed {
+        Deployment::Proposed
+    } else {
+        Deployment::Current
+    };
+    let bound = dispatch.site.bind(&runtime, database.as_ref(), deployment);
+    if bound.is_err() {
+        *diagnostic = dispatch.site.limit_problem(runtime.plan.checked());
+    }
+    owners.insert(runtime.plan.package().binding_revision()?, bound?);
     let mut previous: Vec<Arc<dyn Plan>> = Vec::new();
     let paths = cli.command.take_prior();
     if !prior_installations.is_empty() && prior_installations.len() != paths.len() {
         return Err(Error::Invalid);
     }
-    for (i, path) in paths.into_iter().enumerate() {
-        let mut old = prior_installations
-            .get(i)
-            .map(|p| Site::load(p, posture, diagnostic))
-            .transpose()?;
-        if let Some(site) = &mut old {
-            site.resolver = dispatch.site.resolver.clone();
-        }
+    let mut earlier = Vec::new();
+    for path in prior_installations {
+        let mut site = Site::load(path, posture, diagnostic)?;
+        site.resolver = dispatch.site.resolver.clone();
+        earlier.push(site);
+    }
+    share_revoked_keys(&dispatch.site, &mut earlier);
+    let mut earlier = earlier.into_iter();
+    for path in paths {
+        let old = earlier.next();
         let site = old.as_ref().unwrap_or(&dispatch.site);
         let prior = Runtime::load(
             &path,

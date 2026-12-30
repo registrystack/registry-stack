@@ -179,6 +179,9 @@ Pin both image digests from the same release. If you use `caBundleRef`, give eac
 4. Keep the clocks of the Flow host and of the services it calls synchronised to within 60 seconds.
    If a reply comes from a clock further ahead, Flow asks again and its log names the clock.
    A clock that runs behind shortens the validity of each reply by the same time, so a reply with a short validity can arrive expired.
+5. To stop trusting an Evidence signing key, add its ID to `revokedKeyIds` in the installation file.
+   Removing the key from the key set only affects new runs, because an earlier run keeps the key set it started with.
+   Keep the ID listed as long as runs from an installation with that key are open.
 
 If the procedure uses `notify-a-system`, its receiver needs a numeric loopback address.
 In a container, the receiver must share the worker's network namespace.
@@ -246,7 +249,7 @@ Watch these metrics with a token that has `read-all`:
 | `flow_sweep_unavailable` | A value above zero once is harmless, because the next sweep tries again. If it stays, check the database, its locks and the audit destination. |
 | `flow_stalled_runs`, `flow_stalled_seconds` | These runs stand still and Flow could not start a new execution for them. Restart the worker. If they remain, `reconcile` each one. |
 | `flow_often_restarted_runs` | The engine lost these runs six times or more within a day. They go on. If the database was away often, that is the reason. If one run keeps the reason `execution-restarted-often` while the database is well, one of its steps breaks it. Check the log for that run, then correct the cause or cancel the run. |
-| `flow_unsettled_writes` | A write may have arrived, but its reply was lost and Flow cannot ask. The log gives the run, the operation and the destination. Check there, then [close the unverified write](https://github.com/registrystack/registry-stack/blob/main/products/flow/README.md#close-an-unverified-write). This ends the run. Flow never sends the write again. |
+| `flow_unsettled_writes` | A write may have arrived, but its reply was lost or exceeded a size limit, and Flow cannot ask. The log gives the run, the operation and the destination. Check there, then [close the unverified write](https://github.com/registrystack/registry-stack/blob/main/products/flow/README.md#close-an-unverified-write) once its recovery window has ended. Flow refuses this command earlier. Closing ends the run. Flow never sends the write again. |
 | `flow_kept_histories` | These runs have ended and their history is due for erasure, but it could not be erased. Flow tries again in later sweeps and erases the other runs meanwhile. The log gives each run and the reason. If the erasure failed, correct the cause that the database log gives. If the engine still calls an execution running after a day, report the line with the run and its generation. |
 | `flow_late_checks_total` | Late checks since the start. If it grows while the worker runs, the worker or the database is too slow for the load. |
 

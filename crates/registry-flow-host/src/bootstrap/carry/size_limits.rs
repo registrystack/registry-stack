@@ -345,6 +345,34 @@ fn a_request_over_the_active_limit_stays_here_and_the_log_names_the_limit() {
     }
 }
 
+/// A new plan cannot run under a limit below its own. The operator reads which
+/// one, because nothing is served until it is corrected.
+#[tokio::test]
+async fn a_limit_below_the_approved_package_is_named_when_the_activation_is_refused() {
+    let office = search("http://10.20.30.5");
+    for (field, asked) in [("maximumRequestBytes", 1024), ("maximumResponseBytes", 256)] {
+        let rules = edited(search_rules(), &[(field, json!(64))]);
+        drop(office.load("installation.yaml", rules).unwrap());
+        let cli = Cli {
+            posture: Some("development".into()),
+            runtime: office.runtime("first"),
+            command: Operation::Plan { prior: Vec::new() },
+        };
+        let mut diagnostic = None;
+        let installation = office.path("installation.yaml");
+        let refused = run_with_prior_diagnostic(cli, &installation, &[], &mut diagnostic).await;
+        assert_eq!(refused.err(), Some(Error::Incompatible));
+        let problem = diagnostic.expect(field);
+        assert_eq!(
+            problem.path,
+            format!("/providers/web/operations/request/variants/0/directHttp/{field}")
+        );
+        let expected =
+            format!("web.request asks for {field} {asked}, but this installation allows 64.");
+        assert_eq!(problem.message, expected);
+    }
+}
+
 /// Asking again may help once the operator raises the limit of the
 /// installation. It cannot help against the limit of the approved package.
 #[test]

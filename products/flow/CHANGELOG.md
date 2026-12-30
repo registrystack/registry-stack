@@ -19,7 +19,9 @@
   For a direct HTTP call this covers a refused connection, a name without an
   address and Flow's own limit of requests per minute. An answer of the other
   system such as 429 or 503 still counts. So does every try of a read whose
-  procedure has a route for the end of its attempts.
+  procedure has a route for the end of its attempts. A direct HTTP call that
+  waits before the send until the whole time limit of the operation is over may
+  count too.
 - Flow stays up while its database is away. The log and `/ready` report the
   outage, `/health` answers, and work goes on when the database is back. The
   recovery sweep no longer delays requests. A stop signal ends the service
@@ -76,10 +78,11 @@
   go on. For a fixed numeric address outside the allowed networks, the
   activation itself is refused. So is one that removes a connection an open run
   needs.
-- An open run carried over an upgrade no longer trusts an Evidence key that the
-  active installation lists as revoked. The list of the earlier installation
-  still applies too. Flow refuses an answer signed with such a key, holds the
-  run and gives the reason in its log.
+- An open run carried over an upgrade refuses an answer signed with an Evidence
+  key that any loaded installation lists in `revokedKeyIds`. Flow holds the run
+  and gives the reason in its log. An answer accepted before the revocation
+  still counts until its `usableUntil`. Keep the ID listed as long as older runs
+  are open.
 - A size limit of the installation no longer blocks a direct HTTP write for
   good. A request over `maximumRequestBytes` stays on this host and uses up no
   attempt. An answer over `maximumResponseBytes` leaves the write unclear,
@@ -89,6 +92,9 @@
   names the limit, its value and the operation. After raising the limit, send
   `reconcile` if the run is held. A lookup or a cancellation no longer needs
   room for the files of the first request.
+- A limit of the installation cannot be lower than what the active package asks
+  for. The activation is still refused, and now names the operation, the limit
+  and both values.
 - A request over a size limit that the approved package itself sets is refused
   before the step is handed over. The run is held with the reason
   `binding-invalid` and can be cancelled.
