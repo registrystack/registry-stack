@@ -637,6 +637,7 @@ TYPESCRIPT_CLIENT_INPUTS = COMPACT_LAUNCHER_INPUTS + (
     "crates/registry-discovery/openapi.json",
     "products/evidence/generated/registry-evidence-oid4vp.openapi.json",
     "products/document-generation/generated/registry-document-generation.openapi.json",
+    "products/flow/generated/registry-flow.openapi.json",
     "clients/typescript/**",
     # The job runs the reference host store, migrations and store parity case
     # against its PostgreSQL service. The parity case imports the helpers below it.

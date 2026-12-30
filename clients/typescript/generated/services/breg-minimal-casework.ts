@@ -81,7 +81,7 @@ export type RegistryServerClient = ReturnType<typeof serverBregMembers> & Return
 
 /**
  * The client for a page. It sends no `Authorization`, sends cookies to the page's own origin
- * only and sends `Registry-Client: page` on every call. OID4VCI, Notifications and Document Generation
+ * only and sends `Registry-Client: page` on every call. OID4VCI, Notifications, Document Generation and Flow
  * are server-only products.
  */
 export function createRegistryClient(options: PageClientOptions): RegistryClient {

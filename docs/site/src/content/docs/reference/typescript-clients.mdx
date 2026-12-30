@@ -23,12 +23,12 @@ For Node.js backend services and CLIs, start with the [native Node.js client](..
 
 Each generated module exports one `Client` class and its types (no factory) built on a shared `Transport`:
 
-- **Fixed-API products:** `casework`, `discovery`, `documents`, `evidence`, `evidence-oid4vci`, `evidence-oid4vp`, `notifications`, `document-generation`, and `booking`.
+- **Fixed-API products:** `casework`, `discovery`, `documents`, `evidence`, `evidence-oid4vci`, `evidence-oid4vp`, `notifications`, `document-generation`, `flow`, and `booking`.
 - **Sample generated registers and adapters:** `breg-minimal`, `breg-facility`, and `adapter-dhis2-tracker` (examples only: generate a client for your own Base Registry Engine (BReg) projects).
 
 Import `Client` from `@registrystack/client/products/document-generation` for PDF generation.
 Use `documentGeneration` as the service key. The Document Store uses `documents`.
-Keep `@registrystack/client/products/notifications` in server code.
+Keep `@registrystack/client/products/notifications` and `@registrystack/client/products/flow` in server code.
 Construct Discovery, Evidence OpenID4VP, and Document Generation clients with a `Transport` for their own origin.
 For shared services, use the generated factories under [Construct a client](#construct-a-client).
 Functions that only verify webhooks can import `@registrystack/client/webhook`.
@@ -106,7 +106,7 @@ export function serverClient(token: () => Promise<string>) {
 | `Authorization` header | Never sent | `Bearer <token>` on every protected call |
 | Cookies | `credentials: 'same-origin'` | `credentials: 'omit'` |
 | `Registry-Client: page` | Sent on every call | Not sent |
-| Notifications, OID4VCI | Omitted in types and at runtime | Included when installed |
+| Notifications, Document Generation, Flow, OID4VCI | Omitted in types and at runtime | Included when installed |
 | Browser document check | Same-origin protected calls only | Refuses construction with a `TypeError` |
 
 Both factories accept `registers.<member>.routePrefix` and `registers.<member>.profile` (default `accessProfile`, overridden per call).
