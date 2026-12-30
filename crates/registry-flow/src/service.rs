@@ -880,7 +880,7 @@ fn select(inspect: bool) -> String {
             'human',e.kind IN ('review','answer'),'read_only',e.kind='read',
             'handed',e.first_handed_at IS NOT NULL,
             'held',e.reason IS NOT NULL AND e.reason NOT IN ('settling','recheck')
-                AND e.reason NOT LIKE 'recheck:%' AND (e.reason <> 'unknown' OR e.next_check IS NULL),
+                AND e.reason NOT LIKE 'recheck:%' AND e.reason NOT LIKE 'repeating:%' AND (e.reason <> 'unknown' OR e.next_check IS NULL),
             'rechecking',coalesce(e.reason='recheck' OR e.reason LIKE 'recheck:%',false),
             'cutoff',e.recovery_until)), '[]'::jsonb)
             FROM flow_effects e WHERE e.run_id=r.run_id AND e.occurrence_id IS NOT NULL) AS effects"

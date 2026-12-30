@@ -99,6 +99,13 @@ FLOW_DELIVERY_TEST_DATABASE_URL="postgresql://postgres:$password@$endpoint/deliv
 # A damaged ledger or unfinished operation in one case must never be visible
 # to another. Each exact filter must run one test, even after a rename.
 ledger_tests=(
+	occurrence_tests::absent_owner::a_branch_goes_on_while_the_owner_of_another_is_away
+	occurrence_tests::absent_owner::a_change_waits_for_a_register_that_is_away
+	occurrence_tests::absent_owner::a_question_keeps_its_own_time_while_the_office_is_away
+	occurrence_tests::absent_owner::a_stopped_run_asks_an_absent_owner_again_without_spinning
+	occurrence_tests::absent_owner::one_command_renews_a_send_that_outlasted_its_recovery_time
+	occurrence_tests::absent_owner::an_absent_office_cannot_extend_the_time_of_a_question
+	occurrence_tests::absent_owner::nothing_leaves_without_its_audit_entry
 	occurrence_tests::dates::office_waits_for_the_confirmed_date_across_restart
 	occurrence_tests::dates::office_waits_for_the_literal_date_across_restart
 	occurrence_tests::dates::restore_the_original_package_after_the_date_cost_change

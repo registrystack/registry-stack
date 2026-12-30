@@ -8,6 +8,7 @@ use registry_breg_client::{
 };
 use registry_flow::{Acceptance, Binding, Error, Invocation, Mode, Observation, Owner, Result};
 use registry_flow_core::{Activity, Basis, Field, Fields, Mapping, Method, Operation, Type};
+use registry_platform_httputil::client::TokenError;
 use registry_platform_yaml::{Digest, ExternalId, LocalId, UniqueList, Url};
 use registry_review_protocol::{canonical_bytes, ContentDigest, HumanIdentity, SubjectBinding};
 use serde::{Deserialize, Serialize};
@@ -59,6 +60,14 @@ fn breg_error(error: BaseRegistryClientError) -> Error {
     match error.status() {
         Some(401 | 403 | 404) => Error::Denied,
         Some(408 | 429 | 500..=599) => Error::Unavailable,
+        // An issuer that gave no answer has refused nothing.
+        _ if matches!(
+            error,
+            BaseRegistryClientError::Token(TokenError::Unavailable | TokenError::Transport { .. })
+        ) =>
+        {
+            Error::Unavailable
+        }
         _ if matches!(error, BaseRegistryClientError::Token(_)) => Error::Denied,
         _ if error.is_outcome_unknown()
             || matches!(error, BaseRegistryClientError::Transport { .. }) =>

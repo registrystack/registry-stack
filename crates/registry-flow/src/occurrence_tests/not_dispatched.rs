@@ -5,7 +5,7 @@ use super::scripted::{disposition, work, Scripted};
 use super::*;
 use uuid::Uuid;
 
-fn known() -> Option<Observation> {
+pub(super) fn known() -> Option<Observation> {
     Some(Observation::Confirmed {
         output: json!({"status":"known"}),
         evidence: json!({"kept":true}),
@@ -18,7 +18,7 @@ fn unsent() -> Option<Observation> {
 }
 
 /// One write to an owner that takes a single attempt.
-async fn write_once(
+pub(super) async fn write_once(
     owner: Arc<Scripted>,
     kind: Kind,
     window: i64,
@@ -31,7 +31,9 @@ async fn write_once(
     op["recovery"]["retryDelaySeconds"] = json!(1);
     op["recovery"]["windowSeconds"] = json!(window);
     let mut input = json!({"finding":"clear"});
-    if !office {
+    if office {
+        op["recovery"]["reconciliationIntervalSeconds"] = json!(1);
+    } else {
         // A register action spends the record for its business key.
         op["activity"] = json!("run-registry-action");
         op["settings"] = json!({"action":"renew"});
@@ -72,7 +74,7 @@ async fn write_once(
     (flow, caller, run, dir)
 }
 
-async fn attempts(flow: &Flow, run: Uuid) -> i16 {
+pub(super) async fn attempts(flow: &Flow, run: Uuid) -> i16 {
     let db = flow.db.protected_session().await.unwrap();
     db.query_one("SELECT attempts FROM flow_effects WHERE run_id=$1", &[&run])
         .await

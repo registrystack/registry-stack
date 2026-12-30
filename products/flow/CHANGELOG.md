@@ -41,6 +41,12 @@
   In format v1alpha2, an answer to a message or a document that asks to wait
   (429) costs no attempt either. The same request follows under the same key
   after the wait it asked for. Stopping the run still asks the receiver.
+- An owner that gives no answer to the check before a call holds no run. The
+  check is repeated after the usual delay, uses up no attempt and leaves other
+  branches free. Meanwhile the status is `waiting` with the reason
+  `owner-unavailable`. A send that finds no answer in its whole recovery time
+  is held with that reason, and one `reconcile` gives it that time again. An
+  accepted question ends at its own time. A refusal still holds at once.
 - Flow defaults to production. [Prepare a fresh database](../../crates/registry-flow/README.md#prepare-a-production-database)
   with distinct migration and serving logins. Existing preview ledgers stay
   in development. Keep using `--posture development` for those ledgers.
