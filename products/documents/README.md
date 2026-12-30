@@ -42,6 +42,8 @@ The generated OpenAPI description is in `generated/registry-documents.openapi.js
 | `PUT /v1/uploads/{uploadId}/content` | Send the reserved bytes once; the same bytes again answer the same view |
 | `POST /v1/document-reservation-receipts` | Observe a reservation under the original caller, key and body without creating one |
 | `POST /v1/documents/{documentId}/grant-receipts` | Observe a grant under the original caller, document, key and body without issuing one |
+| `POST /v1/document-reservation-settlements` | Close the key of a reservation for ever, or answer the reservation it made |
+| `POST /v1/documents/{documentId}/grant-settlements` | Close the key of a grant for ever, or answer the grant it issued |
 | `GET /v1/documents` | List documents the caller reserved or holds in custody, or those covered by a mandate for the selected party |
 | `GET /v1/documents/{documentId}` | Read metadata and available actions for the caller or the selected party |
 | `GET /v1/documents/{documentId}/versions/{versionId}/content` | Download a releasable version as custodian, grant holder, or representative |
@@ -79,6 +81,13 @@ rechecks authority and returns `status: found` with the current resource
 under `value`, or `status: absent` if it has no committed match yet.
 A delayed first request can still commit. Keep the same key and body on
 any authorized retry. Lookup creates no resource, grant or event.
+
+To give up instead, call the corresponding settlement route with the original
+body and key. `status: closed` is final: a request that arrives later under
+that key answers `idempotency.expired` and creates nothing. `status: found`
+returns what the key had already created and leaves it as it is, so revoke a
+grant or erase a document separately. Settling asks only the key, its caller and
+the body. A policy that changed since cannot prevent it.
 
 Who may issue or revoke a grant is set by the policy, and only the custodian
 does so. The custodian is the institution (the `institution` rule) or the

@@ -442,6 +442,10 @@ invariants:
       and request digests and the resource id, so it is never pruned.
       Receipt reads use this same authorization and key lock. An absent key
       returns no resource and never reaches the creation transaction's writes.
+      A settlement takes the same key lock. It records a fresh key with no
+      resource, which stays spent for ever, or answers what the key created.
+      It authenticates the caller and does not re-run the document policy: it
+      creates nothing and answers only the caller that used the key.
     refusal: >-
       Answer 409 idempotency.key-reused for another body under a held key and
       410 idempotency.expired after the key lapses, reserving nothing in either

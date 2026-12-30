@@ -8,16 +8,16 @@ use registry_documents_core::{
     type_uri, DocumentGrantPage, DocumentGrantView, DocumentPage, DocumentPolicyList, DocumentView,
     ErasureJobPage, ErasureJobView, HookDeliveryPage, HookDeliveryView, IssueGrantRequest,
     OperatorActionRequest, ProblemCode, Receipt, ReservationView, ReserveDocumentRequest,
-    VerificationJobPage, VerificationJobView, WorkState, DOCUMENTS_PATH, DOCUMENT_CONTENT_PATH,
-    DOCUMENT_ERASURE_PATH, DOCUMENT_GRANTS_PATH, DOCUMENT_PATH, GRANTS_PATH, GRANT_PATH,
-    GRANT_RECEIPTS_PATH, HEALTH_PATH, IDEMPOTENCY_KEY_HEADER, MAXIMUM_IDEMPOTENCY_KEY_BYTES,
-    MAXIMUM_PAGE_SIZE, OPERATOR_ERASURE_JOBS_PATH, OPERATOR_ERASURE_JOB_DISCARD_PATH,
-    OPERATOR_ERASURE_JOB_PATH, OPERATOR_ERASURE_JOB_REPLAY_PATH, OPERATOR_HOOK_DELIVERIES_PATH,
-    OPERATOR_HOOK_DELIVERY_DISCARD_PATH, OPERATOR_HOOK_DELIVERY_PATH,
-    OPERATOR_HOOK_DELIVERY_REPLAY_PATH, OPERATOR_VERIFICATION_JOBS_PATH,
-    OPERATOR_VERIFICATION_JOB_DISCARD_PATH, OPERATOR_VERIFICATION_JOB_PATH,
-    OPERATOR_VERIFICATION_JOB_REPLAY_PATH, POLICIES_PATH, READY_PATH, RESERVATION_RECEIPTS_PATH,
-    UPLOAD_CONTENT_PATH,
+    Settlement, VerificationJobPage, VerificationJobView, WorkState, DOCUMENTS_PATH,
+    DOCUMENT_CONTENT_PATH, DOCUMENT_ERASURE_PATH, DOCUMENT_GRANTS_PATH, DOCUMENT_PATH, GRANTS_PATH,
+    GRANT_PATH, GRANT_RECEIPTS_PATH, GRANT_SETTLEMENTS_PATH, HEALTH_PATH, IDEMPOTENCY_KEY_HEADER,
+    MAXIMUM_IDEMPOTENCY_KEY_BYTES, MAXIMUM_PAGE_SIZE, OPERATOR_ERASURE_JOBS_PATH,
+    OPERATOR_ERASURE_JOB_DISCARD_PATH, OPERATOR_ERASURE_JOB_PATH, OPERATOR_ERASURE_JOB_REPLAY_PATH,
+    OPERATOR_HOOK_DELIVERIES_PATH, OPERATOR_HOOK_DELIVERY_DISCARD_PATH,
+    OPERATOR_HOOK_DELIVERY_PATH, OPERATOR_HOOK_DELIVERY_REPLAY_PATH,
+    OPERATOR_VERIFICATION_JOBS_PATH, OPERATOR_VERIFICATION_JOB_DISCARD_PATH,
+    OPERATOR_VERIFICATION_JOB_PATH, OPERATOR_VERIFICATION_JOB_REPLAY_PATH, POLICIES_PATH,
+    READY_PATH, RESERVATION_RECEIPTS_PATH, RESERVATION_SETTLEMENTS_PATH, UPLOAD_CONTENT_PATH,
 };
 use registry_platform_httpsec::{response_trace_id, ProblemDocument, TraceContext};
 use registry_platform_httputil::client::{
@@ -444,6 +444,47 @@ impl DocumentsClient {
         .await
     }
 
+    /// Close the key of an exact reservation, or read what it reserved. A
+    /// closed key reserves nothing, also for a request still on its way.
+    pub async fn settle_reservation(
+        &self,
+        token: &BearerToken,
+        idempotency_key: &str,
+        request: &ReserveDocumentRequest,
+    ) -> Result<DocumentsComplete<Settlement<ReservationView>>, DocumentsClientError> {
+        self.receipt(
+            token,
+            idempotency_key,
+            RESERVATION_SETTLEMENTS_PATH,
+            &[],
+            request,
+        )
+        .await
+    }
+
+    /// Close the key of an exact issuance, or read the grant it issued.
+    /// Settling never revokes a grant.
+    pub async fn settle_grant(
+        &self,
+        token: &BearerToken,
+        idempotency_key: &str,
+        document_id: &str,
+        request: &IssueGrantRequest,
+    ) -> Result<DocumentsComplete<Settlement<DocumentGrantView>>, DocumentsClientError> {
+        require_id(
+            document_id,
+            "the document identifier is not a lowercase hyphenated UUID",
+        )?;
+        self.receipt(
+            token,
+            idempotency_key,
+            GRANT_SETTLEMENTS_PATH,
+            &[document_id],
+            request,
+        )
+        .await
+    }
+
     async fn receipt<T: DeserializeOwned>(
         &self,
         token: &BearerToken,
@@ -451,7 +492,7 @@ impl DocumentsClient {
         route: &str,
         values: &[&str],
         body: &impl serde::Serialize,
-    ) -> Result<DocumentsComplete<Receipt<T>>, DocumentsClientError> {
+    ) -> Result<DocumentsComplete<T>, DocumentsClientError> {
         require_idempotency_key(key)?;
         let bytes = serde_json::to_vec(body).map_err(|_may_quote_receipt| {
             DocumentsClientError::invalid_request("the receipt request could not be encoded")
