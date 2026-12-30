@@ -305,7 +305,10 @@ async fn a_new_task_and_its_due_reminder_are_each_told_once() {
 #[tokio::test]
 async fn a_decided_task_sends_no_reminder() {
     let receiver = Receiver::answering(204).await;
-    let office = Office::open(hooked_project(), &receiver.url()).await;
+    let mut project = hooked_project();
+    // With one day's notice, the second stage's reminder is due tomorrow even after 17:00 UTC.
+    project["clocks"]["deadline"]["after"]["workingDays"] = json!(2);
+    let office = Office::open(project, &receiver.url()).await;
     let (_, task) = due_clock(&office.f, "decided").await;
     office.deliver_all().await;
     // The reminder is captured, then the officer decides before it is sent.
