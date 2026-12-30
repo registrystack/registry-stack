@@ -354,10 +354,10 @@ pub(super) fn refresh(
             "The project already shows the review context of the BReg project."
         }
         ProviderRefreshState::RefreshNeeded => {
-            "Nothing was written. Decide whether reviewers should see these fields, then run the same command with --apply."
+            "Nothing was written. Decide whether reviewers should see these fields. Activating this package blocks the open reviews of these policies: let them finish or cancel them first. Then run the same command with --apply."
         }
         ProviderRefreshState::Refreshed => {
-            "Review the changed files, then run caseworkctl check and test, and package the project. Reviews that were already accepted keep the policy they started with."
+            "Review the changed files, then run caseworkctl check and test, and package the project. Activating this package blocks the open reviews of these policies: let them finish or cancel them first."
         }
     };
     let next = if provider.description.is_none() {
