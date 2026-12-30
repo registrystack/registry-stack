@@ -85,11 +85,55 @@ fn codes(names: &[&str]) -> Field {
     }
 }
 
-/// The operator's list names the recipient by a selector. Only the one-attempt
-/// SMS profile works like that. Every other message takes the address from its
-/// input `to`.
+/// The operator's list names the recipient by a selector. In v1alpha2 only a
+/// message that `tells_of_a_case` works like that. Every other message takes
+/// the address from its input `to`.
 pub fn from_the_list(op: &Operation) -> bool {
     op.activity == Activity::SendMessage && op.settings.contains_key("selector")
+}
+
+/// The SMS about a formal return or an applied change. It keeps the selector,
+/// because the host compares the entry of the list with the person of the case.
+/// The host also checks the template field and the steps before the message.
+pub fn tells_of_a_case(op: &Operation) -> bool {
+    let from = |name: &str| {
+        op.origins
+            .get(name)
+            .filter(|o| o.provider.is_some() && o.operation.is_some())
+    };
+    let confirmed = |name: &str, kind: Type| {
+        op.inputs.get(name).is_some_and(|f| {
+            f.kind == kind && f.basis == Basis::Confirmed && !f.optional && !f.constant
+        })
+    };
+    let set = |name: &str, value: &str| op.settings.get(name).is_some_and(|s| s == value);
+    let Some(case) = from("application") else {
+        return false;
+    };
+    let says_what_happened = if op.purpose.as_str() == "correction" {
+        op.recipient.as_str() == "initiator"
+            && confirmed("reason", Type::String)
+            && from("reason")
+                .is_some_and(|reason| reason.field == "publicReason" && reason.group != case.group)
+    } else {
+        case.field == "proposalId"
+            && confirmed("revision", Type::Integer)
+            && from("revision").is_some_and(|revision| {
+                revision.field == "revision"
+                    && revision.group == case.group
+                    && revision.provider == case.provider
+                    && revision.operation == case.operation
+                    && revision.settings == case.settings
+            })
+    };
+    says_what_happened
+        && op.activity == Activity::SendMessage
+        && set("selector", op.recipient.as_str())
+        && set("evidence", "delivered")
+        && op.requires.is_empty()
+        && op.origins.len() == 2
+        && op.inputs.len() == 2
+        && confirmed("application", Type::Reference)
 }
 
 /// Neither an email address nor a number with its country. A flow writes the
@@ -227,8 +271,8 @@ pub fn has_defaults(op: &Operation) -> bool {
     )
 }
 
-/// Fill in what a v1alpha2 delivery step leaves out. Everything else is
-/// kept as written, so a formal return without `recovery` stays refused.
+/// Fill in what a v1alpha2 delivery step leaves out. Everything else is kept as
+/// written.
 pub(crate) fn fill(op: &mut Operation) {
     if !has_defaults(op) {
         return;
@@ -239,7 +283,7 @@ pub(crate) fn fill(op: &mut Operation) {
             .or_insert_with(|| "accepted".into());
     }
     // A render needs no closing, because a repeat leaves nothing at its owner.
-    if op.recovery.left_out && op.activity != Activity::RenderDocument && !from_the_list(op) {
+    if op.recovery.left_out && op.activity != Activity::RenderDocument {
         op.recovery.settlement = Some(Settlement::ByKey);
     }
     // A contract that only adds the outcome of a refusal gets the rest filled in.
@@ -291,10 +335,10 @@ pub(crate) fn settlement_issue(op: &Operation, name: &str) -> Option<Issue> {
                 "Leave out recovery.",
             )
         }
-        Activity::SendMessage if from_the_list(op) && !one_attempt(op) => issue(
+        Activity::SendMessage if from_the_list(op) && !tells_of_a_case(op) => issue(
             "/settings/selector",
             format!("\"{name}\" still has the setting selector."),
-            "Remove selector here and in the process. Add the value to, the address of the recipient.",
+            "Remove selector here and in the process. Add the value to, the address of the recipient. Only the SMS about a formal return or an applied change keeps selector.",
         ),
         Activity::StoreDocument | Activity::GrantDocumentAccess | Activity::SendMessage => {
             (recovery.settlement != Some(Settlement::ByKey) || recovery.method != Method::Lookup)
@@ -577,17 +621,6 @@ fn value_issue(op: &Operation, name: &str) -> Option<Issue> {
         }
     }
     None
-}
-
-/// The one-attempt SMS profile. The host also checks what it may say, and that
-/// the entry of the operator's list is the right one.
-fn one_attempt(op: &Operation) -> bool {
-    op.recovery.protection == Protection::None
-        && op.recovery.maximum_attempts.get() == 1
-        && op
-            .settings
-            .get("evidence")
-            .is_some_and(|s| s == "delivered")
 }
 
 /// A fixed text in a step that keeps or opens a document. The contract alone

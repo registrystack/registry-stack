@@ -738,22 +738,20 @@ impl Owner for DeliveryReports {
 
 fn message_settings(evidence: &str) -> Value {
     json!({"sender":"office","template":"ready","version":"1","locale":"en",
-        "selector":"applicant","evidence":evidence})
+        "evidence":evidence})
 }
 
 async fn notification_fixture(owner: Arc<dyn Owner>) -> (Flow, Principal, tempfile::TempDir) {
     let mut files = recovery::project(false);
     let mut source: Value = serde_json::from_slice(&files[recovery::PROVIDER]).unwrap();
-    let application = json!({"type":"reference","basis":"confirmed"});
-    source["requests"]["submit"]["fields"]["application"] = application.clone();
+    let address = json!({"type":"string","maximumLength":16,"basis":"confirmed"});
+    source["requests"]["submit"]["fields"]["to"] = address.clone();
     let op = &mut source["operations"]["check"][0];
-    op["inputs"]["application"] = application;
-    op["origins"]["application"] = json!({"start":true,"group":"filing","field":"application"});
+    op["inputs"]["to"] = address;
+    op["origins"]["to"] = json!({"start":true,"group":"filing","field":"to"});
     op["activity"] = json!("send-message");
     op["settings"] = message_settings("delivered");
-    op["outputs"]["message"] = json!({"type":"reference","basis":"confirmed"});
-    op["outputs"]["status"]["codes"] =
-        json!(["delivered", "failed", "delivery-expired", "cancelled"]);
+    op.as_object_mut().unwrap().remove("outputs");
     op["recovery"] = json!({"method":"lookup","settlement":"by-key","protection":"none",
         "maximumAttempts":1,"retryDelaySeconds":1,"windowSeconds":60,"evidenceSeconds":300});
     files.insert(
@@ -762,12 +760,13 @@ async fn notification_fixture(owner: Arc<dyn Owner>) -> (Flow, Principal, tempfi
     );
     let xml = files.get_mut("processes/accept.bpmn").unwrap();
     *xml=std::str::from_utf8(xml).unwrap().replace(r#"ref="office.check">"#,
-            r#"ref="office.check" sender="office" template="ready" version="1" locale="en" selector="applicant" evidence="delivered"><flow:input name="application" from="start.application"/>"#)
+            r#"ref="office.check" sender="office" template="ready" version="1" locale="en" evidence="delivered"><flow:input name="to" from="start.to"/>"#)
         .replace(r#"<sequenceFlow id="done" sourceRef="question" targetRef="assess"/>"#, r#"
           <exclusiveGateway id="report"/>
           <endEvent id="expired"/>
           <endEvent id="failed"/>
           <endEvent id="withdrawn"/>
+          <endEvent id="nobody"/>
           <sequenceFlow id="done" sourceRef="question" targetRef="report"/>
           <sequenceFlow id="received" sourceRef="report" targetRef="assess">
             <conditionExpression xsi:type="bpmn:tFormalExpression">question.status = "delivered"</conditionExpression>
@@ -780,6 +779,9 @@ async fn notification_fixture(owner: Arc<dyn Owner>) -> (Flow, Principal, tempfi
           </sequenceFlow>
           <sequenceFlow id="stopped" sourceRef="report" targetRef="withdrawn">
             <conditionExpression xsi:type="bpmn:tFormalExpression">question.status = "cancelled"</conditionExpression>
+          </sequenceFlow>
+          <sequenceFlow id="unaddressed" sourceRef="report" targetRef="nobody">
+            <conditionExpression xsi:type="bpmn:tFormalExpression">question.status = "no-recipient"</conditionExpression>
           </sequenceFlow>"#).into_bytes();
     worker_fixture(
         owner,
@@ -814,7 +816,7 @@ async fn lost_notification_acceptance_preserves_send_deadline_and_waits_for_deli
             &caller,
             "accept",
             "delivery",
-            json!({"finding":"blocked","application":"fixture:application-1"}),
+            json!({"finding":"blocked","to":"+15555550100"}),
             None,
         )
         .await
@@ -970,7 +972,7 @@ async fn notification_history(cases: &[&str]) {
                 &caller,
                 "accept",
                 case,
-                json!({"finding":"blocked","application":"fixture:application-1"}),
+                json!({"finding":"blocked","to":"+15555550100"}),
                 None,
             )
             .await
