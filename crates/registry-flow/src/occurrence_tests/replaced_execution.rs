@@ -6,7 +6,7 @@ use super::desk::{admit, desk, reach, went_on, Desk};
 use super::*;
 use crate::engine::Engine;
 use std::{
-    sync::atomic::Ordering,
+    sync::atomic::{AtomicBool, Ordering},
     time::{Duration as StdDuration, Instant},
 };
 use tokio::time::sleep;
@@ -110,24 +110,20 @@ async fn an_ended_execution_is_replaced_three_times_without_progress() {
     engine.stop().await.unwrap();
 }
 
-/// How a run stops that must not send again.
-async fn stops_without_a_send(lost: bool, sent: usize, asked: &[Mode]) {
-    let owner = Arc::new(Desk {
-        hang: lost,
-        ..Desk::default()
-    });
-    owner.lost_lookups.store(1_000_000, Ordering::SeqCst);
-    owner.absent.store(sent == 0, Ordering::SeqCst);
-    let (flow, caller, _dir) = desk(owner.clone(), 2).await;
-    let engine = start(&flow).await;
+/// Cancel a run whose question has this phase while the worker is stopped, and
+/// end its execution.
+async fn cancelled_in_a_stop(
+    flow: &Flow,
+    caller: &Principal,
+    owner: &Desk,
+    key: &str,
+    phase: &str,
+) -> Uuid {
+    owner.absent.store(phase == "unsent", Ordering::SeqCst);
+    let engine = start(flow).await;
     let db = flow.db.protected_session().await.unwrap();
-    let finding = if lost { "blocked" } else { "clear" };
-    let run = admit(&flow, &caller, "a", finding).await;
-    let phase = match (lost, sent) {
-        (true, _) => "unknown",
-        (_, 0) => "unsent",
-        _ => "accepted",
-    };
+    let finding = if owner.hang { "blocked" } else { "clear" };
+    let run = admit(flow, caller, key, finding).await;
     let began = Instant::now();
     // The phase "unsent" is recorded before the desk is asked.
     while owner.modes(run).is_empty()
@@ -145,43 +141,194 @@ async fn stops_without_a_send(lost: bool, sent: usize, asked: &[Mode]) {
         sleep(StdDuration::from_millis(50)).await;
     }
     engine.stop().await.unwrap();
-    command(&flow, &caller, run, Action::Cancel).await;
+    command(flow, caller, run, Action::Cancel).await;
     end_execution(&db, run).await;
     owner.absent.store(false, Ordering::SeqCst);
+    run
+}
+
+/// The activities that the engine still has to deliver for a run. A stop can
+/// leave one, which then runs before or while a successor starts.
+async fn queued(db: &tokio_postgres::Client, run: Uuid) -> i64 {
+    db.query_one(
+        "SELECT count(*) FROM registry_flow_engine.worker_queue WHERE strpos(work_item,$1)>0",
+        &[&run.to_string()],
+    )
+    .await
+    .unwrap()
+    .get(0)
+}
+
+/// Leave the successor alone with the run. What was left behind has tests of
+/// its own, which use `ends_with_what_was_left`.
+async fn drop_queued(db: &tokio_postgres::Client, run: Uuid) {
+    db.execute(
+        "DELETE FROM registry_flow_engine.worker_queue WHERE strpos(work_item,$1)>0",
+        &[&run.to_string()],
+    )
+    .await
+    .unwrap();
+}
+
+/// Sweep until the run has its receipt.
+async fn receipt_by(
+    flow: &Flow,
+    engine: &Engine,
+    caller: &Principal,
+    run: Uuid,
+    end: chrono::DateTime<Utc>,
+) -> Status {
+    loop {
+        engine.sweep().await.unwrap();
+        let status = status_of(flow, caller, run).await;
+        assert!(Utc::now() < end, "{status:?}");
+        if status.receipt.is_some() {
+            return status;
+        }
+        sleep(StdDuration::from_millis(50)).await;
+    }
+}
+
+/// How a run stops that must not send again.
+async fn stops_without_a_send(lost: bool, phase: &str, asked: Mode) {
+    let owner = Arc::new(Desk {
+        hang: lost,
+        ..Desk::default()
+    });
+    owner.lost_lookups.store(1_000_000, Ordering::SeqCst);
+    let (flow, caller, _dir) = desk(owner.clone(), 2).await;
+    let db = flow.db.protected_session().await.unwrap();
+    let run = cancelled_in_a_stop(&flow, &caller, &owner, "a", phase).await;
+    drop_queued(&db, run).await;
     let before = owner.sends(run);
 
     let engine = start(&flow).await;
     assert_eq!(engine.sweep().await.unwrap().replaced, 1);
-    let began = Instant::now();
-    let status = loop {
-        engine.sweep().await.unwrap();
-        let status = status_of(&flow, &caller, run).await;
-        if status.receipt.is_some() {
-            break status;
-        }
-        assert!(began.elapsed() < StdDuration::from_secs(30), "{status:?}");
-        sleep(StdDuration::from_millis(50)).await;
-    };
+    let end = Utc::now() + Duration::seconds(30);
+    let status = receipt_by(&flow, &engine, &caller, run, end).await;
     assert_eq!(status.state, "cancelled");
     assert_eq!(owner.sends(run), before);
     let modes = owner.modes(run);
-    assert_eq!(modes.last(), asked.last(), "{modes:?}");
+    assert_eq!(modes.last(), Some(&asked), "{modes:?}");
     engine.stop().await.unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_successor_of_a_cancelled_run_closes_its_accepted_question() {
-    stops_without_a_send(false, 1, &[Mode::Close]).await;
+    stops_without_a_send(false, "accepted", Mode::Close).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_successor_of_a_cancelled_run_closes_its_uncertain_question() {
-    stops_without_a_send(true, 1, &[Mode::Close]).await;
+    stops_without_a_send(true, "unknown", Mode::Close).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_successor_of_a_cancelled_run_never_sends_its_unsent_question() {
-    stops_without_a_send(false, 0, &[Mode::Dispatch]).await;
+    stops_without_a_send(false, "unsent", Mode::Dispatch).await;
+}
+
+/// The engine delivers the activity that a stop left behind although its
+/// execution has ended. Returns what the desk was asked after the cancel.
+async fn ends_with_what_was_left(phase: &str) -> Vec<Mode> {
+    let owner = Arc::new(Desk::default());
+    owner.lost_lookups.store(1_000_000, Ordering::SeqCst);
+    let (flow, caller, _dir) = desk(owner.clone(), 2).await;
+    let db = flow.db.protected_session().await.unwrap();
+    // Not every stop leaves an activity.
+    let mut left = None;
+    for key in 0..20 {
+        let run = cancelled_in_a_stop(&flow, &caller, &owner, &key.to_string(), phase).await;
+        if queued(&db, run).await > 0 {
+            left = Some(run);
+            break;
+        }
+    }
+    let run = left.expect("no stop left an activity");
+    let before = owner.modes(run).len();
+
+    let engine = start(&flow).await;
+    let began = Instant::now();
+    while queued(&db, run).await > 0 {
+        assert!(began.elapsed() < StdDuration::from_secs(30));
+        sleep(StdDuration::from_millis(20)).await;
+    }
+    let end = Utc::now() + Duration::seconds(30);
+    let status = receipt_by(&flow, &engine, &caller, run, end).await;
+    assert_eq!(status.state, "cancelled");
+    engine.stop().await.unwrap();
+    let generation = db
+        .query_one("SELECT generation FROM flow_runs WHERE run_id=$1", &[&run])
+        .await
+        .unwrap()
+        .get::<_, i64>(0);
+    println!("generation {generation}, {:?}", owner.modes(run));
+    owner.modes(run)[before..].to_vec()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_cancelled_run_ends_with_the_activity_that_a_stop_left_behind() {
+    assert_eq!(ends_with_what_was_left("accepted").await, [Mode::Close]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_unsent_question_stays_unsent_with_the_activity_that_a_stop_left_behind() {
+    assert_eq!(ends_with_what_was_left("unsent").await, []);
+}
+
+/// An execution is replaced while it closes the question of a cancelled run.
+/// Returns the end of its lease and the time at which the desk was asked.
+async fn replaced_while(held: impl Fn(&Desk) -> &AtomicBool) -> [chrono::DateTime<Utc>; 2] {
+    let owner = Arc::new(Desk::default());
+    let (flow, caller, _dir) = desk(owner.clone(), 3600).await;
+    let engine = start(&flow).await;
+    let db = flow.db.protected_session().await.unwrap();
+    let run = admit(&flow, &caller, "a", "clear").await;
+    reach(&flow, &engine, &caller, run, &["waiting"], 30).await;
+    held(&owner).store(true, Ordering::SeqCst);
+    command(&flow, &caller, run, Action::Cancel).await;
+    engine.sweep().await.unwrap();
+    tokio::time::timeout(StdDuration::from_secs(30), owner.in_flight.notified())
+        .await
+        .unwrap();
+    end_execution(&db, run).await;
+    assert_eq!(engine.sweep().await.unwrap().replaced, 1);
+    let lease: chrono::DateTime<Utc> = db
+        .query_one(
+            "SELECT leased_until FROM flow_effects WHERE run_id=$1",
+            &[&run],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    // Four attempts of 30 seconds.
+    assert!(lease <= Utc::now() + Duration::seconds(4 * 30));
+    owner.release.notify_one();
+    let end = lease + Duration::seconds(30);
+    let status = receipt_by(&flow, &engine, &caller, run, end).await;
+    assert_eq!(status.state, "cancelled");
+    let modes = owner.modes(run);
+    let closes = modes.iter().filter(|m| **m == Mode::Close).count();
+    assert_eq!((owner.sends(run), closes), (1, 1), "{modes:?}");
+    engine.stop().await.unwrap();
+    let asked = owner.closed.lock().unwrap()[0];
+    println!("lease until {lease}, close at {asked}, {modes:?}");
+    [lease, asked]
+}
+
+/// The answer to a request that has left counts, whoever sent it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_answer_to_a_replaced_execution_ends_a_cancelled_run() {
+    let [lease, asked] = replaced_while(|desk| &desk.pause_close).await;
+    assert!(asked < lease);
+}
+
+/// The replaced execution has reserved the request and does not send it. The
+/// successor cannot know that and asks when the lease has ended.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_request_that_a_replaced_execution_did_not_send_waits_for_its_lease() {
+    let [lease, asked] = replaced_while(|desk| &desk.pause_access).await;
+    assert!(asked >= lease);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -216,6 +363,7 @@ async fn the_successor_of_an_expired_run_never_sends_its_unsent_question() {
     .await
     .unwrap();
     end_execution(&db, run).await;
+    drop_queued(&db, run).await;
     owner.absent.store(false, Ordering::SeqCst);
     let before = owner.sends(run);
 

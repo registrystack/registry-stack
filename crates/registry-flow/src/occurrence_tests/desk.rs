@@ -24,9 +24,14 @@ pub(super) struct Desk {
     pub hang: bool,
     /// The next dispatch certainly never leaves.
     pub absent: AtomicBool,
-    /// Hold back the next reply to a dispatch or to a lookup until released.
+    /// Hold back the next reply to a dispatch, a lookup or a close, or the
+    /// permission before any of them, until released.
     pub pause: AtomicBool,
     pub pause_lookup: AtomicBool,
+    pub pause_close: AtomicBool,
+    pub pause_access: AtomicBool,
+    /// When the desk was asked to close a question.
+    pub closed: Mutex<Vec<chrono::DateTime<Utc>>>,
     /// A lookup finds a question whose acceptance never reached the run.
     pub found: AtomicBool,
     pub in_flight: tokio::sync::Notify,
@@ -45,6 +50,9 @@ impl Default for Desk {
             absent: Default::default(),
             pause: Default::default(),
             pause_lookup: Default::default(),
+            pause_close: Default::default(),
+            pause_access: Default::default(),
+            closed: Default::default(),
             found: Default::default(),
             in_flight: Default::default(),
             release: Default::default(),
@@ -82,6 +90,7 @@ impl Owner for Desk {
         true
     }
     async fn access(&self, _: &Invocation) -> Result<()> {
+        self.hold_back(&self.pause_access).await;
         Ok(())
     }
     async fn observe(&self, r: &Invocation, mode: Mode, known: Option<&Acceptance>) -> Observation {
@@ -129,9 +138,13 @@ impl Owner for Desk {
                 }
                 Observation::Pending
             }
-            Mode::Close => Observation::Closed {
-                evidence: json!({"id":r.protected["workId"]}),
-            },
+            Mode::Close => {
+                self.closed.lock().unwrap().push(now);
+                self.hold_back(&self.pause_close).await;
+                Observation::Closed {
+                    evidence: json!({"id":r.protected["workId"]}),
+                }
+            }
             Mode::ResumeUpload => panic!("no upload"),
         }
     }
