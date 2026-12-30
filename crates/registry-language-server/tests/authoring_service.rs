@@ -21,7 +21,7 @@ products:
 roles:
   public-searcher:
     actorKind: service
-    accessProfiles: {breg: [public-search]}
+    accessProfiles: {licences: [public-search]}
 functions:
   search-licences:
     callers: {public: {}}
@@ -404,12 +404,30 @@ fn only_row_boundaries_can_use_the_implicit_record_id() {
     }
 }
 
+/// The public search of both registers through one role, which names the
+/// profile of each register under its project ID.
+fn both_registers() -> String {
+    SERVICE
+        .replace("products: [licences]", "products: [licences, archive]")
+        .replace(
+            "{licences: [public-search]}",
+            "{licences: [public-search], archive: [public-search]}",
+        )
+}
+
 #[test]
-fn one_profile_reference_with_two_eligible_bindings_is_ambiguous() {
-    let service = SERVICE.replace("products: [licences]", "products: [licences, archive]");
-    let answer = service_query(&service, "definition", position(&service, "public-search]"));
-    assert_eq!(answer["coverage"]["status"], "ambiguous", "{answer}");
-    assert_eq!(answer["locations"], json!([]));
+fn a_profile_reference_leads_to_the_register_it_is_listed_under() {
+    let service = both_registers();
+    for (reference, register) in [
+        ("public-search], ", "licences/registry.yaml"),
+        ("public-search]}", "archive/registry.yaml"),
+    ] {
+        let answer = service_query(&service, "definition", position(&service, reference));
+        let locations = answer["locations"].as_array().unwrap();
+        assert_eq!(locations.len(), 1, "{answer}");
+        assert_eq!(locations[0]["file"], register, "{answer}");
+        assert_eq!(locations[0]["target"]["key"], "public-search");
+    }
 }
 
 #[test]
@@ -657,7 +675,7 @@ fn only_related_grants_contribute_field_impact() {
 
 #[test]
 fn profile_navigation_cannot_enumerate_a_missing_project() {
-    let service = SERVICE.replace("products: [licences]", "products: [licences, archive]");
+    let service = both_registers();
     let result = query(
         "app/service.yaml",
         &[
@@ -665,7 +683,7 @@ fn profile_navigation_cannot_enumerate_a_missing_project() {
             ("licences/registry.yaml", REGISTER),
         ],
         "definition",
-        position(&service, "public-search]"),
+        position(&service, "public-search]}"),
     );
     assert_ne!(result["coverage"]["status"], "ambiguous");
     assert!(!result["locations"]
@@ -821,7 +839,7 @@ fn generated(numbers: impl Iterator<Item = usize> + Clone) -> (String, String) {
     let mut service = head.to_owned();
     for n in numbers.clone() {
         service.push_str(&format!(
-            "  role-{n:04}:\n    actorKind: service\n    accessProfiles: {{breg: [profile-{n:04}]}}\n"
+            "  role-{n:04}:\n    actorKind: service\n    accessProfiles: {{licences: [profile-{n:04}]}}\n"
         ));
     }
     service.push_str("functions:\n");
