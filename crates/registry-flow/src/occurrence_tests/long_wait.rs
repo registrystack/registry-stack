@@ -355,19 +355,17 @@ async fn a_lost_reply_crosses_the_change_of_history() {
     assert_eq!(wait.number(phase, run).await, 1);
     wait.owner.lost_lookups.store(0, Ordering::SeqCst);
     wait.owner.found.store(true, Ordering::SeqCst);
-    wait.owner.answered.store(true, Ordering::SeqCst);
     command(&wait.flow, &wait.caller, run, Action::Reconcile).await;
-    let status = reach(
-        &wait.flow,
-        &wait.engine,
-        &wait.caller,
-        run,
-        &["blocked", "completed"],
-        30,
-    )
-    .await;
-    assert!(went_on(&status), "{status:?}");
-    assert_eq!(wait.owner.sends(run), 1);
+    // The desk knows the question, so the next look is an hour away again.
+    let accepted = "SELECT count(*) FROM flow_effects WHERE run_id=$1 AND phase='accepted'
+        AND leased_until IS NULL";
+    let began = Instant::now();
+    while wait.number(accepted, run).await == 0 {
+        wait.engine.sweep().await.unwrap();
+        assert!(began.elapsed() < LIMIT);
+        sleep(StdDuration::from_millis(50)).await;
+    }
+    wait.answered(run).await;
     wait.engine.stop().await.unwrap();
 }
 
