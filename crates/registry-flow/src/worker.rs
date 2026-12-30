@@ -382,7 +382,9 @@ impl Flow {
         .await?;
         if plan.execution().is_some() {
             // A wait stores its appointment with a revision. One without a
-            // revision comes from a hint that arrived during a check.
+            // revision comes from a hint that arrived during a check. That
+            // check wrote none itself. The activity after it does, and it
+            // takes the hint first, here under the lock of the run.
             if row
                 .get::<_, Option<DateTime<Utc>>>("check_expected_at")
                 .is_some()

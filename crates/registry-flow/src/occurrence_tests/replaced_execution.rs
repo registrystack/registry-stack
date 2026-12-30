@@ -129,14 +129,16 @@ async fn stops_without_a_send(lost: bool, sent: usize, asked: &[Mode]) {
         _ => "accepted",
     };
     let began = Instant::now();
-    while db
-        .query_opt(
-            "SELECT 1 FROM flow_effects WHERE run_id=$1 AND phase=$2",
-            &[&run, &phase],
-        )
-        .await
-        .unwrap()
-        .is_none()
+    // The phase "unsent" is recorded before the desk is asked.
+    while owner.modes(run).is_empty()
+        || db
+            .query_opt(
+                "SELECT 1 FROM flow_effects WHERE run_id=$1 AND phase=$2",
+                &[&run, &phase],
+            )
+            .await
+            .unwrap()
+            .is_none()
     {
         assert!(began.elapsed() < StdDuration::from_secs(60));
         engine.sweep().await.unwrap();
@@ -317,8 +319,15 @@ async fn a_stalled_run_continues_in_a_new_execution() {
     let run = admit(&flow, &caller, "a", "clear").await;
     reach(&flow, &engine, &caller, run, &["waiting"], 30).await;
     owner.answered.store(true, Ordering::SeqCst);
+    // The engine creates the timer shortly after the run has recorded its wait.
+    let timer = "DELETE FROM registry_flow_engine.orchestrator_queue
+        WHERE instance_id=$1::uuid::text AND visible_at>clock_timestamp()+interval '1 minute'";
+    let began = Instant::now();
+    while db.execute(timer, &[&run]).await.unwrap() == 0 {
+        assert!(began.elapsed() < StdDuration::from_secs(30));
+        sleep(StdDuration::from_millis(50)).await;
+    }
     for sql in [
-        "DELETE FROM registry_flow_engine.orchestrator_queue WHERE instance_id=$1::uuid::text",
         "UPDATE flow_runs SET check_expected_at=clock_timestamp()-interval '50 minutes' WHERE run_id=$1",
         "UPDATE flow_effects SET next_check=clock_timestamp()-interval '50 minutes' WHERE run_id=$1",
     ] {
@@ -440,5 +449,306 @@ async fn a_step_that_cannot_finish_leaves_the_other_runs_their_turn() {
     held.rollback().await.unwrap();
     let report = engine.sweep().await.unwrap();
     assert_eq!((report.replaced, report.unavailable), (1, 0));
+    engine.stop().await.unwrap();
+}
+
+/// End the current execution after enough activities to count as progress.
+async fn end_after_progress(db: &tokio_postgres::Client, run: Uuid) {
+    db.execute(
+        "INSERT INTO flow_activity_receipts (run_id,generation,invocation,receipt)
+         SELECT run_id,generation,1000+n,'{}' FROM flow_runs,generate_series(1,8) n WHERE run_id=$1",
+        &[&run],
+    )
+    .await
+    .unwrap();
+    end_execution(db, run).await;
+}
+
+/// The seconds until the next start, which then becomes due at once.
+async fn skip_pause(db: &tokio_postgres::Client, run: Uuid) -> i64 {
+    let pause = db
+        .query_one(
+            "SELECT extract(epoch FROM o.next_attempt_at-clock_timestamp())::bigint
+             FROM flow_runs r JOIN flow_outbox o USING(run_id)
+             WHERE run_id=$1 AND intent='start:'||r.generation",
+            &[&run],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    db.execute(
+        "UPDATE flow_outbox SET next_attempt_at=clock_timestamp() WHERE run_id=$1 AND state='pending'",
+        &[&run],
+    )
+    .await
+    .unwrap();
+    pause
+}
+
+/// Wait until the current execution has started and asks no more.
+async fn started(flow: &Flow, engine: &Engine, caller: &Principal, run: Uuid) {
+    let db = flow.db.protected_session().await.unwrap();
+    let began = Instant::now();
+    while !db
+        .query_one(
+            "SELECT r.check_expected_at IS NOT NULL AND EXISTS(SELECT 1 FROM flow_outbox o
+               WHERE o.run_id=r.run_id AND intent='start:'||r.generation AND o.state='delivered')
+             FROM flow_runs r WHERE run_id=$1",
+            &[&run],
+        )
+        .await
+        .unwrap()
+        .get::<_, bool>(0)
+    {
+        assert!(began.elapsed() < StdDuration::from_secs(30));
+        engine.sweep().await.unwrap();
+        sleep(StdDuration::from_millis(50)).await;
+    }
+    reach(flow, engine, caller, run, &["waiting"], 30).await;
+}
+
+/// Engine instances, history events, receipts and outbox rows of one run.
+async fn left_behind(db: &tokio_postgres::Client, run: Uuid) -> [i64; 4] {
+    let row = db
+        .query_one(
+            "SELECT (SELECT count(*) FROM registry_flow_engine.instances
+                 WHERE starts_with(instance_id,$1::uuid::text)),
+               (SELECT count(*) FROM registry_flow_engine.history
+                 WHERE starts_with(instance_id,$1::uuid::text)),
+               (SELECT count(*) FROM flow_activity_receipts WHERE run_id=$1),
+               (SELECT count(*) FROM flow_outbox WHERE run_id=$1)",
+            &[&run],
+        )
+        .await
+        .unwrap();
+    [0, 1, 2, 3].map(|n| row.get(n))
+}
+
+const OFTEN: Option<&str> = Some("execution-restarted-often");
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_run_that_is_replaced_often_slows_down_says_so_and_leaves_little_behind() {
+    let owner = Arc::new(Desk::default());
+    let (flow, caller, _dir) = desk(owner.clone(), 3600).await;
+    let engine = start(&flow).await;
+    let db = flow.db.protected_session().await.unwrap();
+    let run = admit(&flow, &caller, "a", "clear").await;
+    let mut sizes = vec![];
+    for (n, wanted) in [0, 0, 0, 0, 0, 300, 600, 1200, 2400, 3600, 3600, 3600]
+        .into_iter()
+        .enumerate()
+    {
+        started(&flow, &engine, &caller, run).await;
+        end_after_progress(&db, run).await;
+        let report = engine.sweep().await.unwrap();
+        assert_eq!((report.replaced, report.interrupted), (1, 0));
+        let often = n + 1 >= 6;
+        assert_eq!(report.restarted, usize::from(often), "{n}");
+        let status = status_of(&flow, &caller, run).await;
+        assert_eq!(status.state, "waiting");
+        assert_eq!(status.reason.as_deref() == OFTEN, often, "{n}");
+        let pause = skip_pause(&db, run).await;
+        assert!((wanted - 5..=wanted).contains(&pause), "{n}: {pause}");
+        started(&flow, &engine, &caller, run).await;
+        sizes.push(left_behind(&db, run).await);
+    }
+    assert_eq!(sizes[11][0], 2, "{sizes:?}");
+    for (late, early) in sizes[11].iter().zip(sizes[3]) {
+        assert!(*late <= early + 10, "{sizes:?}");
+    }
+    assert_eq!(owner.sends(run), 1);
+
+    // A restart of Flow forgets nothing. After a reconcile the count begins
+    // again.
+    engine.stop().await.unwrap();
+    let engine = start(&flow).await;
+    assert_eq!(engine.sweep().await.unwrap().restarted, 1);
+    command(&flow, &caller, run, Action::Reconcile).await;
+    assert_ne!(
+        status_of(&flow, &caller, run).await.reason.as_deref(),
+        OFTEN
+    );
+    started(&flow, &engine, &caller, run).await;
+    end_after_progress(&db, run).await;
+    let report = engine.sweep().await.unwrap();
+    assert_eq!((report.replaced, report.restarted), (1, 0));
+    assert!(skip_pause(&db, run).await <= 0);
+    started(&flow, &engine, &caller, run).await;
+    owner.answered.store(true, Ordering::SeqCst);
+    flow.wake(&caller, run, "hint").await.unwrap();
+    let status = reach(&flow, &engine, &caller, run, &["blocked", "completed"], 30).await;
+    assert!(went_on(&status), "{status:?}");
+    assert_eq!(owner.sends(run), 1);
+    engine.stop().await.unwrap();
+}
+
+/// Record earlier replacements, each this many minutes before the next.
+async fn replaced_before(db: &tokio_postgres::Client, run: Uuid, times: i32, minutes: i32) {
+    db.execute(
+        "INSERT INTO flow_audit_intents (event_id,run_id,action,actor_key,detail,recorded_at)
+         SELECT gen_random_uuid(),$1,'execution-replaced','worker',
+           jsonb_build_object('generation',2-n,'repeats',0,'pauseSeconds',0),
+           clock_timestamp()-n*$3::int*interval '1 minute' FROM generate_series(1,$2::int) n",
+        &[&run, &times, &minutes],
+    )
+    .await
+    .unwrap();
+}
+
+/// A step that breaks its execution twice an hour never slows the run down,
+/// but somebody has to look at it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_run_that_is_replaced_slowly_all_day_says_so_without_a_pause() {
+    let owner = Arc::new(Desk::default());
+    let (flow, caller, _dir) = desk(owner.clone(), 3600).await;
+    let engine = start(&flow).await;
+    let db = flow.db.protected_session().await.unwrap();
+    let run = admit(&flow, &caller, "a", "clear").await;
+    started(&flow, &engine, &caller, run).await;
+    assert_eq!(status_of(&flow, &caller, run).await.reason, None);
+    replaced_before(&db, run, 5, 31).await;
+    end_after_progress(&db, run).await;
+    let report = engine.sweep().await.unwrap();
+    assert_eq!((report.replaced, report.restarted), (1, 1));
+    let status = status_of(&flow, &caller, run).await;
+    assert_eq!(status.reason.as_deref(), OFTEN);
+    assert!(skip_pause(&db, run).await <= 0);
+    started(&flow, &engine, &caller, run).await;
+    // A day later the sign is gone, and so it is once a step is confirmed.
+    for (hours, sign) in [(25, 0), (-25, 1)] {
+        db.execute(
+            "UPDATE flow_outbox SET delivered_at=delivered_at-$2::int*interval '1 hour'
+             WHERE run_id=$1 AND intent='start:2'",
+            &[&run, &hours],
+        )
+        .await
+        .unwrap();
+        assert_eq!(engine.sweep().await.unwrap().restarted, sign);
+        let status = status_of(&flow, &caller, run).await;
+        assert_eq!(status.reason.as_deref() == OFTEN, sign == 1);
+    }
+    owner.answered.store(true, Ordering::SeqCst);
+    flow.wake(&caller, run, "hint").await.unwrap();
+    let status = reach(&flow, &engine, &caller, run, &["blocked", "completed"], 30).await;
+    assert!(went_on(&status), "{status:?}");
+    assert_ne!(status.reason.as_deref(), OFTEN);
+    assert_eq!(engine.sweep().await.unwrap().restarted, 0);
+    engine.stop().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_cancel_does_not_wait_for_the_pause_of_a_replacement() {
+    let owner = Arc::new(Desk::default());
+    let (flow, caller, _dir) = desk(owner.clone(), 3600).await;
+    let engine = start(&flow).await;
+    let db = flow.db.protected_session().await.unwrap();
+    let run = admit(&flow, &caller, "a", "clear").await;
+    started(&flow, &engine, &caller, run).await;
+    replaced_before(&db, run, 5, 1).await;
+    end_after_progress(&db, run).await;
+    assert_eq!(engine.sweep().await.unwrap().replaced, 1);
+    // A hint waits for the start, a command makes it due.
+    flow.wake(&caller, run, "hint").await.unwrap();
+    engine.sweep().await.unwrap();
+    let waits = "SELECT started_at IS NULL FROM flow_runs WHERE run_id=$1";
+    assert!(db
+        .query_one(waits, &[&run])
+        .await
+        .unwrap()
+        .get::<_, bool>(0));
+    command(&flow, &caller, run, Action::Cancel).await;
+    let began = Instant::now();
+    while status_of(&flow, &caller, run).await.receipt.is_none() {
+        assert!(began.elapsed() < StdDuration::from_secs(30));
+        engine.sweep().await.unwrap();
+        sleep(StdDuration::from_millis(50)).await;
+    }
+    assert_eq!(owner.sends(run), 1);
+    engine.stop().await.unwrap();
+}
+
+/// A command moves a run on without an appointment. If its nudge is lost, the
+/// sweep takes the run up. A run that waits for its operator has none either.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_run_without_an_appointment_is_taken_up_unless_it_waits_for_its_operator() {
+    let owner = Arc::new(Desk::default());
+    let (flow, caller, _dir) = desk(owner.clone(), 3600).await;
+    let engine = start(&flow).await;
+    let db = flow.db.protected_session().await.unwrap();
+    let mut runs = vec![];
+    for state in ["waiting", "blocked"] {
+        let run = admit(&flow, &caller, state, "clear").await;
+        started(&flow, &engine, &caller, run).await;
+        db.execute(
+            "UPDATE flow_runs SET state=$2,check_expected_at=NULL,wait_revision=NULL,
+             checked_at=clock_timestamp()-interval '50 minutes' WHERE run_id=$1",
+            &[&run, &state],
+        )
+        .await
+        .unwrap();
+        runs.push(run);
+    }
+    assert_eq!(engine.sweep().await.unwrap().replaced, 0);
+    for (_, since) in engine.overdue.lock().unwrap().values_mut() {
+        *since -= crate::engine::STALLED;
+    }
+    let report = engine.sweep().await.unwrap();
+    assert_eq!((report.replaced, report.stalled), (1, 0));
+    started(&flow, &engine, &caller, runs[0]).await;
+    assert_eq!(status_of(&flow, &caller, runs[1]).await.state, "blocked");
+    assert_eq!(engine.sweep().await.unwrap().replaced, 0);
+    engine.stop().await.unwrap();
+}
+
+/// Three runs that meet the time limit of the database end the turn of the
+/// sweep. The next one begins after them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn runs_that_cannot_be_read_do_not_keep_the_next_sweep_from_the_others() {
+    let owner = Arc::new(Desk::default());
+    let (flow, caller, _dir) = desk(owner.clone(), 3600).await;
+    let engine = Arc::new(start(&flow).await);
+    let mut runs = vec![];
+    for key in ["a", "b", "c", "d"] {
+        runs.push(admit(&flow, &caller, key, "clear").await);
+    }
+    let db = flow.db.protected_session().await.unwrap();
+    for run in &runs {
+        started(&flow, &engine, &caller, *run).await;
+    }
+    for run in &runs {
+        end_execution(&db, *run).await;
+    }
+    runs.sort();
+    let mut holder = flow.db.protected_session().await.unwrap();
+    let held = holder.transaction().await.unwrap();
+    held.batch_execute("SET LOCAL idle_in_transaction_session_timeout=0")
+        .await
+        .unwrap();
+    held.execute(
+        "SELECT 1 FROM flow_runs WHERE run_id=ANY($1) FOR UPDATE",
+        &[&&runs[..3]],
+    )
+    .await
+    .unwrap();
+    let report = engine.sweep().await.unwrap();
+    assert_eq!((report.replaced, report.unavailable), (0, 3));
+    let next = tokio::spawn({
+        let engine = engine.clone();
+        async move { engine.sweep().await }
+    });
+    let began = Instant::now();
+    let generation = "SELECT generation FROM flow_runs WHERE run_id=$1";
+    while db
+        .query_one(generation, &[&runs[3]])
+        .await
+        .unwrap()
+        .get::<_, i64>(0)
+        == 1
+    {
+        assert!(began.elapsed() < StdDuration::from_secs(20));
+        sleep(StdDuration::from_millis(50)).await;
+    }
+    held.rollback().await.unwrap();
+    assert_eq!(next.await.unwrap().unwrap().replaced, 4);
     engine.stop().await.unwrap();
 }

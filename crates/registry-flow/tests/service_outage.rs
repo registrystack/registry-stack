@@ -337,7 +337,8 @@ async fn a_ledger_of_an_earlier_interpreter_is_refused_unchanged() {
         let said = [out.stdout, out.stderr].concat();
         let said = String::from_utf8_lossy(&said);
         assert!(
-            said.contains("flow.deployment.history-unsupported"),
+            said.contains("flow.deployment.history-unsupported")
+                && said.contains("Start the earlier version again"),
             "{command:?}: {said}"
         );
         assert!(
