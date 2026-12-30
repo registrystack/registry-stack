@@ -8,13 +8,14 @@ use registry_mcp_edge::config::{
 };
 use registry_mcp_edge::ResourceServerOptions;
 use registry_platform_config::{
-    DeclaredPosture, DevelopmentWitness, FoundSetting, LoadedRuntimeConfig, Posture, PostureSource,
-    PrivateListenerConfig, RemovedKey, RuntimeConfigLoader, RuntimeEnvelope, SecretProvidersConfig,
-    SecretReference, TlsTermination, MAX_OIDC_AUDIENCE_CHARACTERS,
+    ConfigBlockErrorKind, DeclaredPosture, DevelopmentWitness, FoundSetting, LoadedRuntimeConfig,
+    Posture, PostureSource, PrivateListenerConfig, RemovedKey, RuntimeConfigLoader,
+    RuntimeEnvelope, SecretProvidersConfig, SecretReference, TlsTermination,
+    MAX_OIDC_AUDIENCE_CHARACTERS,
 };
 use registry_platform_httputil::loopback::loopback_host;
 use registry_platform_yaml::{
-    escape_pointer_segment, Diagnostic, Digest, LocalId, Report, UniqueList, Url,
+    escape_pointer_segment, Diagnostic, Digest, LocalId, Report, RetiredApiVersion, UniqueList, Url,
 };
 use serde::Deserialize;
 use std::{
@@ -151,10 +152,21 @@ pub struct DelegationConfig {
     pub scopes: UniqueList<ScopeToken>,
 }
 
+/// The apiVersion of a runtime file written for `breg-mcp`, the program this
+/// one replaces, refused with the members the file has to change.
+const RETIRED_API_VERSIONS: &[RetiredApiVersion<'static>] = &[RetiredApiVersion {
+    api_version: "id.registrystack.org/formats/breg/mcp-runtime/v1alpha1",
+    replacement: "Write apiVersion id.registrystack.org/formats/platform/mcp-runtime/v1alpha1 and \
+                  kind PlatformMcpRuntimeConfig, add the display name of the gateway as name, move \
+                  registry, exchange and service under provider of one entry of bindings, with \
+                  the entry's name, its tools and provider.type breg, and rename \
+                  rateLimits.perCitizen to rateLimits.perPrincipal.",
+}];
+
 const REMOVED_KEYS: &[RemovedKey] = &[
     RemovedKey {
         path: "rateLimits.perCitizen",
-        replacement: "Rename rateLimits.perCitizen to rateLimits.perPrincipal in PlatformMcpRuntimeConfig; breg-mcp retains perCitizen.",
+        replacement: "Rename rateLimits.perCitizen to rateLimits.perPrincipal.",
     },
     RemovedKey {
         path: "resourceServer.issuer",
@@ -210,6 +222,7 @@ impl RuntimeConfig {
             declared,
         )
         .removed_keys(REMOVED_KEYS)
+        .retired_api_versions(RETIRED_API_VERSIONS)
     }
     pub fn load(path: &Path) -> Result<Self, String> {
         Self::load_with_posture(path, default_posture()).map(|loaded| loaded.config)
@@ -440,6 +453,16 @@ impl RuntimeConfig {
                         ),
                         "The issuer audience is invalid.",
                         "Write a non-empty audience of at most 512 characters without control characters.",
+                    );
+                }
+                ResourceServerConfigError::JwksSource(block_error)
+                    if block_error.kind() == ConfigBlockErrorKind::InvalidUri =>
+                {
+                    reject(
+                        "jwks-source-invalid",
+                        &pointer_of(block_error.field()),
+                        &block_error.to_string(),
+                        "Write an https URL without credentials or a plain http loopback URL. For plain http beyond loopback, set resourceServer.issuers.ISSUER_ID.allowInsecureHttp: true and start with rstack dev, or declare development with REGISTRY_STACK_POSTURE=development or --posture development.",
                     );
                 }
                 ResourceServerConfigError::JwksSource(block_error)
