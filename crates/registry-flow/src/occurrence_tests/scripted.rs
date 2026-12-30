@@ -1,0 +1,95 @@
+// SPDX-License-Identifier: Apache-2.0
+//! An owner that answers in a given order, and a worker that keeps going.
+use super::*;
+use std::collections::VecDeque;
+use std::sync::Mutex;
+use uuid::Uuid;
+
+/// `None` is a worker that died after the request left and before its answer
+/// was recorded.
+pub(super) struct Scripted {
+    answers: Mutex<VecDeque<Option<Observation>>>,
+    calls: Mutex<Vec<Mode>>,
+    prepared: Option<Value>,
+    pub(super) left: tokio::sync::Notify,
+}
+
+impl Scripted {
+    pub(super) fn new(answers: impl IntoIterator<Item = Option<Observation>>) -> Arc<Self> {
+        Self::prepared(None, answers)
+    }
+
+    pub(super) fn prepared(
+        prepared: Option<Value>,
+        answers: impl IntoIterator<Item = Option<Observation>>,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            answers: Mutex::new(answers.into_iter().collect()),
+            calls: Mutex::new(Vec::new()),
+            prepared,
+            left: tokio::sync::Notify::new(),
+        })
+    }
+
+    pub(super) fn modes(&self) -> Vec<Mode> {
+        self.calls.lock().unwrap().clone()
+    }
+}
+
+#[async_trait]
+impl Owner for Scripted {
+    async fn permits(&self, _: &Invocation) -> bool {
+        true
+    }
+
+    async fn prepare(&self, request: &Invocation) -> Result<Option<Value>> {
+        assert!(request.protected.get("prepared").is_none());
+        Ok(self.prepared.clone())
+    }
+
+    async fn observe(
+        &self,
+        request: &Invocation,
+        mode: Mode,
+        _: Option<&Acceptance>,
+    ) -> Observation {
+        assert_eq!(request.protected.get("prepared"), self.prepared.as_ref());
+        self.calls.lock().unwrap().push(mode);
+        let answer = self.answers.lock().unwrap().pop_front();
+        match answer.expect("no further call to the owner") {
+            Some(answer) => answer,
+            None => {
+                self.left.notify_one();
+                std::future::pending().await
+            }
+        }
+    }
+}
+
+/// Work on the run until it ends, blocks, or waits for longer than a retry.
+pub(super) async fn work(flow: &Flow, run: Uuid, invocation: &mut i64) -> Turn {
+    let mut finalize = false;
+    loop {
+        let turn = step(flow, run, *invocation, finalize).await;
+        *invocation += 1;
+        match turn {
+            Turn::Wait(ms) if ms < 10_000 => {
+                tokio::time::sleep(std::time::Duration::from_millis(ms + 20)).await
+            }
+            Turn::Finalize => finalize = true,
+            Turn::Continue => {}
+            turn => return turn,
+        }
+    }
+}
+
+pub(super) async fn disposition(flow: &Flow, run: Uuid) -> String {
+    let db = flow.db.protected_session().await.unwrap();
+    db.query_one(
+        "SELECT disposition FROM flow_effects WHERE run_id=$1",
+        &[&run],
+    )
+    .await
+    .unwrap()
+    .get(0)
+}

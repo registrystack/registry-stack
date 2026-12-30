@@ -1016,7 +1016,9 @@ impl Flow {
         };
         let epoch: i64 = effect.get("lease_epoch");
         let attempts: i16 = effect.get("attempts");
-        let first = attempts == 0;
+        // A request that certainly never left costs no attempt. What it was
+        // prepared with stays, so its next try is not the first one.
+        let first = attempts == 0 && request.protected.get("prepared").is_none();
         let deadline: DateTime<Utc> = effect.get("recovery_until");
         if mode == Mode::Dispatch && attempts >= policy.maximum_attempts {
             return hold(tx, ticket, &request.step, "attempt-budget").await;
@@ -1559,10 +1561,15 @@ impl Flow {
                     ));
                 } else if unavailable {
                     return hold(tx, ticket, key, "return-proof-unavailable").await;
-                } else if a.attempts < a.binding.maximum_attempts && !stopping {
-                    phase = "unsent";
                 } else {
-                    return hold(tx, ticket, key, "attempt-budget").await;
+                    tx.execute(
+                        "UPDATE flow_effects SET attempts=attempts-1 WHERE run_id=$1 AND step=$2",
+                        &[&run, key],
+                    )
+                    .await?;
+                    // An earlier request may still have left. Stopping asks
+                    // its owner instead of counting this one.
+                    phase = if stopping { "unknown" } else { "unsent" };
                 }
             }
             Observation::ConditionRefused

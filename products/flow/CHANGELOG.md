@@ -13,6 +13,9 @@
 - The planned `flow` component installs `flow`, `flow-host` and `flow-runtime`
   together. Check the release manifest before using `rstack install flow`.
   The checker and both hosts now report the same build identity.
+- A call that certainly never left the host uses up no attempt. The next try
+  follows after the usual delay, until the recovery time of the operation ends.
+  Before, such a call counted, so an operation with one attempt was never made.
 - Flow defaults to production. [Prepare a fresh database](../../crates/registry-flow/README.md#prepare-a-production-database)
   with distinct migration and serving logins. Existing preview ledgers stay
   in development. Keep using `--posture development` for those ledgers.
