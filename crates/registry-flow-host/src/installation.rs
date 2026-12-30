@@ -368,6 +368,14 @@ impl Installation {
         roles: &cfg::service_roles::ServiceRoles,
     ) -> std::result::Result<BTreeMap<String, String>, (Error, String)> {
         let mut trusted = BTreeMap::new();
+        let connections = self
+            .providers
+            .iter()
+            .filter_map(|(alias, provider)| {
+                let product = registry_flow_core::provider_role_product(provider.provider.as_str())?;
+                Some((alias.as_str(), product))
+            })
+            .collect();
         for (alias, provider) in &self.providers {
             let id = provider.provider.as_str();
             let invalid = || (Error::Incompatible, format!("/providers/{alias}/provider"));
@@ -400,16 +408,18 @@ impl Installation {
                         format!("/providers/{alias}/operations/{name}/{field}"),
                     )
                 };
-                let roles = cfg::service_roles::assign_roles(roles, &[grant.role.to_string()])
+                let assigned = cfg::service_roles::assign_roles(roles, &[grant.role.to_string()])
                     .map_err(|_no_assigned_role| denied("role"))?;
-                if roles.actor_kind != cfg::identity_facts::ActorKind::Service {
+                if assigned.actor_kind != cfg::identity_facts::ActorKind::Service {
                     return Err(denied("role"));
                 }
-                let profiles = roles
-                    .profiles
-                    .get(product)
-                    .or_else(|| roles.profiles.get(alias.as_str()))
-                    .ok_or_else(|| denied("profile"))?;
+                let profiles = cfg::service_roles::connection_profiles(
+                    roles,
+                    &assigned,
+                    &connections,
+                    alias.as_str(),
+                )
+                .ok_or_else(|| denied("profile"))?;
                 if !profiles.contains(grant.profile.as_str())
                     || (self.capability_version.is_none()
                         && product == "breg"

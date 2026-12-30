@@ -475,6 +475,48 @@ pub fn assign_roles<'a>(
     assigned.ok_or(RoleError("Assign at least one role from service.yaml."))
 }
 
+/// The profiles that `assigned` holds for the product behind the connection
+/// `alias`. `connections` gives the product of every connection by its alias.
+///
+/// A role names the only project of a product by the product, and each of
+/// several by its ID, which is then also the alias. So once a role names one
+/// connection of a product by its ID, the product name covers no other. A
+/// product without several projects goes by either name, and so does a system
+/// outside the service.
+pub fn connection_profiles<'r, 'a>(
+    roles: &ServiceRoles,
+    assigned: &'r RoleAssignment<'a>,
+    connections: &BTreeMap<&str, &str>,
+    alias: &str,
+) -> Option<&'r BTreeSet<&'a str>> {
+    let product = *connections.get(alias)?;
+    let by_product = assigned.profiles.get(product);
+    if alias == product {
+        return by_product;
+    }
+    // An alias that is the name of another product does not name this one.
+    let by_alias = (!known_role_product(alias))
+        .then(|| assigned.profiles.get(alias))
+        .flatten();
+    if by_alias.is_some() {
+        return by_alias;
+    }
+    let several = ROLE_PROJECTS.iter().any(|(kind, _)| *kind == product)
+        && connections.iter().any(|(other, kind)| {
+            *kind == product
+                && (*other == product
+                    || !known_role_product(other)
+                        && roles
+                            .values()
+                            .any(|role| role.access_profiles.contains_key(*other)))
+        });
+    if several {
+        None
+    } else {
+        by_product
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 #[error("{0}")]
 pub struct RoleError(&'static str);

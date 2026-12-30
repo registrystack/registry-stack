@@ -38,6 +38,30 @@
 - A run stops with the reason `not-sent` when the owner refused the first
   request before it took anything. Cancelling it asks nobody. A refusal of a
   later try stays `unknown`, because the first one may have arrived.
+- BREAKING: A provider is held to the access profiles of its own project. With
+  several BReg, Casework or Evidence projects, one of them with the product
+  name as its ID, a role that said only `breg` also covered the other
+  registers, and its profiles were used even when the role named the other
+  register too. You notice this if the package or `flow-host` was accepted and
+  is now refused, because the role of a provider names another project.
+
+  Migration: in `service.yaml`, add the ID of each project the role needs. Use
+  the same ID as the connection alias in `flow.yaml` and under `providers` in
+  the installation:
+
+  ```yaml
+  # Before: land is a second register
+  permit-worker: {actorKind: service, accessProfiles: {breg: [reader]}}
+  ```
+
+  ```yaml
+  # After
+  permit-worker: {actorKind: service, accessProfiles: {breg: [reader], land: [reader]}}
+  ```
+
+  A service with one project of a product keeps the product name and any alias.
+  Confirm: `flow-host --installation installation.yaml --runtime runtime.yaml check`
+  passes.
 - BREAKING: `flow export` refuses an office mapping that cannot report a
   decision of the selected policy, or that declares a status code no decision
   can give. The finding names the decision and the member to change. Add the

@@ -498,6 +498,31 @@ roles:
 }
 
 #[test]
+fn a_role_for_one_of_two_registers_does_not_cover_the_other() {
+    use registry_platform_config::service_roles::decode_service_roles;
+    let directory = starter("directory-check");
+    let checked = |worker: &str| {
+        let roles = decode_service_roles(
+            "service.yaml",
+            format!(
+                "apiVersion: id.registrystack.org/formats/rstack/service/v1alpha1
+kind: RStackService
+roles:
+  counter-intake: {{actorKind: service, accessProfiles: {{flow: [intake]}}}}
+  directory-worker: {{actorKind: service, accessProfiles: {{{worker}}}}}
+"
+            )
+            .as_bytes(),
+        )
+        .unwrap();
+        directory.plan.check_roles(&roles).is_ok()
+    };
+    assert!(checked("branches: [reader], counters: [reader]"));
+    assert!(checked("breg: [reader]"));
+    assert!(!checked("breg: [reader], counters: [reader]"));
+}
+
+#[test]
 fn no_public_input_via_an_event_start_and_no_unlisted_machine_caller() {
     let p = starter("quote");
     assert!(p.plan.admits_machine_role("quote", "counter-intake"));
