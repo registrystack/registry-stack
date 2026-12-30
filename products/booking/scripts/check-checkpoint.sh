@@ -203,7 +203,8 @@ fi
 # and fixture dates shifted from the snapshot to the day of init. The CLI
 # unit test compares the exact bytes with init pinned to the snapshot date.
 # The resource-reservations example also carries a README, which the template
-# does not write, so the comparison excludes that one file.
+# does not write, and init writes the same AGENTS.md for every project, which no
+# example carries, so the comparison excludes those two files.
 for template in standalone-exact-time standalone-arrival-window resource-reservations; do
   example="$repo_root/products/booking/examples/$template"
   python3 - "$work/$template" "$example" <<'PY'
@@ -216,7 +217,7 @@ date = re.compile(rb"(?<![0-9-])[0-9]{4}-[0-9]{2}-[0-9]{2}(?![0-9-])")
 def files(root):
     return {
         path.relative_to(root): date.sub(b"<date>", path.read_bytes())
-        for path in root.rglob("*") if path.is_file() and path.name != "README.md"
+        for path in root.rglob("*") if path.is_file() and path.name not in ("README.md", "AGENTS.md")
     }
 
 fresh, snapshot = (files(Path(root)) for root in sys.argv[1:])

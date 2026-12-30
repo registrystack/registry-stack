@@ -14290,13 +14290,15 @@ fn init_beside_a_service_says_how_to_join_it() {
         let created = init(&service.path().join(name));
         assert!(created.status.success(), "{created:?}");
         let report = json_stdout(&created);
-        let entry = format!("`breg: {{projects: {{{name}: {{path: {name}}}}}}}` under `products`");
         assert!(
             report["nextSteps"]
                 .as_array()
                 .unwrap()
                 .iter()
-                .any(|step| step.as_str().unwrap().contains(&entry)),
+                .any(|step| step
+                    .as_str()
+                    .unwrap()
+                    .contains("#run-several-products-together")),
             "{report:#}"
         );
 
@@ -14304,7 +14306,7 @@ fn init_beside_a_service_says_how_to_join_it() {
         assert_eq!(refused.status.code(), Some(1), "{refused:?}");
         let message = json_stdout(&refused)["diagnostics"][0]["message"].to_string();
         assert!(
-            message.contains("run init with a new directory inside"),
+            message.contains("give each product its own directory"),
             "{message}"
         );
     }

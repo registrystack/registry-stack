@@ -2224,10 +2224,7 @@ mod tests {
         let (exit, report, _) = run_json(&[init[0], init[1], project_string]);
         assert_eq!(exit, ExitCode::SUCCESS, "{report}");
         let next = report["next"].to_string();
-        assert!(
-            next.contains("write `booking: {path: visits}` under `products`"),
-            "{next}"
-        );
+        assert!(next.contains("#run-several-products-together"), "{next}");
         assert!(report["created"].to_string().contains("AGENTS.md"));
         let rules = std::fs::read_to_string(project.join("AGENTS.md")).unwrap();
         assert!(rules.contains("Run `bookingctl check .`"), "{rules}");
@@ -2237,7 +2234,10 @@ mod tests {
         let (exit, report, _) = run_json(&[init[0], init[1], service.path().to_str().unwrap()]);
         assert_ne!(exit, ExitCode::SUCCESS);
         let message = report["diagnostics"][0]["message"].to_string();
-        assert!(message.contains("a new directory inside"), "{message}");
+        assert!(
+            message.contains("give each product its own directory"),
+            "{message}"
+        );
     }
 
     #[test]

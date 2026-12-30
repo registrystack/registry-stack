@@ -267,7 +267,6 @@ const STARTER: StarterProduct = StarterProduct {
     manifest: "project.yaml",
     page: "configure/adapter.md",
     check: "adapterctl check .",
-    entry: "adapter: {path: DIRECTORY}",
 };
 
 fn init(directory: &std::path::Path) -> Result<(), String> {

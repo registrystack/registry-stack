@@ -2267,17 +2267,17 @@ mod tests {
         let (code, report) = json_report(&["init", target]);
         assert_eq!(code, ExitCode::SUCCESS, "{report:#}");
         let next = report["next"].to_string();
-        assert!(
-            next.contains("write `documents: {path: files}` under `products`"),
-            "{next}"
-        );
+        assert!(next.contains("#run-several-products-together"), "{next}");
         let rules = std::fs::read_to_string(project.join("AGENTS.md")).unwrap();
         assert!(rules.contains("Run `documentsctl check .`"), "{rules}");
 
         let (code, report) = json_report(&["init", service.path().to_str().unwrap()]);
         assert_eq!(code, ExitCode::from(DOMAIN_REFUSAL_EXIT));
         let message = report["diagnostics"][0]["message"].to_string();
-        assert!(message.contains("a new directory inside"), "{message}");
+        assert!(
+            message.contains("give each product its own directory"),
+            "{message}"
+        );
     }
 
     #[test]

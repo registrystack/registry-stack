@@ -16,7 +16,6 @@ const STARTER: StarterProduct = StarterProduct {
     manifest: "document-generation.yaml",
     page: "reference/document-generation-configuration.md",
     check: "registry-document-generation check",
-    entry: "documentGeneration: {path: DIRECTORY}",
 };
 
 const MANIFEST: &str = r#"# yaml-language-server: $schema=https://id.registrystack.org/schemas/document-generation/project/project.v1alpha1.schema.json
@@ -290,7 +289,10 @@ fn write_new(path: &Path, contents: &str) -> Result<(), DocumentGenerationProble
 
 fn write_new_bytes(path: &Path, contents: &[u8]) -> Result<(), DocumentGenerationProblem> {
     require_absent(path)?;
-    std::fs::write(path, contents).map_err(io_problem)
+    // A file that appears after the check is not overwritten.
+    std::fs::File::create_new(path)
+        .and_then(|mut file| std::io::Write::write_all(&mut file, contents))
+        .map_err(io_problem)
 }
 
 fn require_absent(path: &Path) -> Result<(), DocumentGenerationProblem> {

@@ -1996,17 +1996,14 @@ fn init_beside_a_service_says_how_to_join_it_and_leaves_agent_rules() {
     assert!(output.status.success(), "{}", stderr(&output));
     let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     let note = report["existingService"].as_str().unwrap();
-    assert!(
-        note.contains("`evidence: {projects: {age-check: {path: age-check}}}` under `products`"),
-        "{note}"
-    );
+    assert!(note.contains("#run-several-products-together"), "{note}");
     let rules = fs::read_to_string(project.join("AGENTS.md")).unwrap();
     assert!(rules.contains("Run `evidencectl check .`"), "{rules}");
 
     let output = evidencectl(&["init", path(service.path())]);
     assert!(!output.status.success());
     assert!(
-        stderr(&output).contains("a new directory inside"),
+        stderr(&output).contains("give each product its own directory"),
         "{}",
         stderr(&output)
     );
