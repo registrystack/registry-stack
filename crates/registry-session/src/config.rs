@@ -417,6 +417,12 @@ impl ModuleProduct {
             Self::Flow => Some(ProductKind::Flow),
         }
     }
+
+    /// Whether the product takes a token of the signed-in person.
+    pub(crate) fn takes_person_token(self) -> bool {
+        self.callable_product_kind()
+            .is_none_or(|kind| kind.takes_person_token())
+    }
 }
 
 /// A product or host-specific module reached under one path prefix.
@@ -2540,11 +2546,24 @@ fn rewrite_findings(
 fn kind_findings(config: &RuntimeConfig, findings: &mut Vec<Finding>) {
     let declared = |kind: &LocalId| config.sign_in(kind.as_str()).is_some();
     for (index, module) in config.modules.iter().enumerate() {
-        if module
+        let closed = module
             .sign_ins
             .as_ref()
-            .is_some_and(|kinds| kinds.is_empty())
+            .is_some_and(|kinds| kinds.is_empty());
+        if !closed
+            && module
+                .product
+                .is_some_and(|product| !product.takes_person_token())
         {
+            findings.push(Finding::new(
+                "platform.session-runtime.module-takes-no-person",
+                &format!("/modules/{index}/signIns"),
+                "Flow takes no token of a person, so only the service role of a function reaches it",
+                "Set signIns to an empty list, and name the module in the asService.products of a \
+                 function.",
+            ));
+        }
+        if closed {
             let used_by_service = config.functions().iter().any(|entry| {
                 entry.as_service.as_ref().is_some_and(|authority| {
                     authority

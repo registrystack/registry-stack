@@ -10,7 +10,8 @@
   context and the audit entry name the party too, without a
   `Registry-Acting-For` header. Service calls to other products are unchanged.
   `rstack service check` and `registry-session check` refuse Flow under
-  `asCaller`, because Flow takes no token of a person.
+  `asCaller`, because Flow takes no token of a person. For the same reason
+  Session requires `signIns: []` on a Flow module.
 - `signIns: []` closes a module to every signed-in person also when a page,
   machine or webhook function reaches it with its service role. Only a public
   function or a development preview could use such a module before. Session still
