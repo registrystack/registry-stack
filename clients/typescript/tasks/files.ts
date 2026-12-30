@@ -54,9 +54,10 @@ type Progress = { onProgress?: OnProgress }
 // the key of an attempt that may have reached the register and use it for the same request again.
 type Keyed = { idempotencyKey?: string }
 
-/** Who will hold a document: a subject, or a person with the issuer they sign in with,
- *  such as `ctx.caller.person` in a function. */
-export type Custodian = string | { readonly subject: string; readonly issuer: string }
+/** A person with the issuer they sign in with, such as `ctx.caller.person` in a function. */
+export type SignedInPerson = { readonly subject: string; readonly issuer: string }
+/** Who will hold a document: a subject, or a person with their sign-in issuer. */
+export type Custodian = string | SignedInPerson
 
 export interface DocumentCommands<C extends DocumentClient = DocumentClient> {
   /** The client's own calls and page methods, for what these commands do not cover. */
@@ -70,7 +71,7 @@ export interface DocumentCommands<C extends DocumentClient = DocumentClient> {
   upload(file: Blob, opts: { policy: string; label?: string; custodian?: Custodian } & Signal & Progress & Keyed): Promise<DocumentView>
   waitUntilReady(documentId: string, opts?: { timeoutMs?: number; intervalMs?: number } & Signal): Promise<DocumentView>
   download(documentId: string, opts?: Signal & Progress): Promise<Blob>
-  share(documentId: string, opts: { with: string; kind?: 'human' | 'service'; expiryHours?: number } & Signal & Keyed): Promise<DocumentGrantView>
+  share(documentId: string, opts: { with: string | SignedInPerson; kind?: 'human' | 'service'; expiryHours?: number } & Signal & Keyed): Promise<DocumentGrantView>
   shares(documentId: string, opts?: { cursor?: string; limit?: number } & Signal): Promise<Page<DocumentGrantView>>
   revoke(grantId: string, opts?: Signal): Promise<DocumentGrantView>
   requestErasure(documentId: string, opts?: Signal): Promise<DocumentView>
@@ -152,6 +153,11 @@ function sleep(ms: number, signal: AbortSignal): Promise<void> {
   })
 }
 
+/** How a request names a subject, or a person with their sign-in issuer. */
+function named(who: string | SignedInPerson): { signInIssuer?: string; subject: string } {
+  return typeof who === 'object' ? { signInIssuer: who.issuer, subject: who.subject } : { subject: who }
+}
+
 /** A method of the client, callable on its own. */
 function bound<F>(client: object, method: F): F {
   return ((...args: unknown[]) => Reflect.apply(method as (...args: unknown[]) => unknown, client, args)) as F
@@ -202,9 +208,8 @@ export function documentCommands<C extends DocumentClient>(client: C, options: {
         }
 
         // With no custodian the request leaves it out and the register takes the caller's own subject.
-        const named = custodian ?? options.custodian
-        const holder = typeof named === 'object' ? { signInIssuer: named.issuer, subject: named.subject }
-          : named === undefined ? undefined : { subject: named }
+        const who = custodian ?? options.custodian
+        const holder = who === undefined ? undefined : named(who)
         const digest = `sha256:${await sha256Hex(await file.arrayBuffer())}`
         const key = resolve([digest, file.size, contentType, policy, label ?? null, holder ?? null])
         const { data: reserved } = await guarded('reserveDocument', client.call('reserveDocument', {
@@ -293,16 +298,17 @@ export function documentCommands<C extends DocumentClient>(client: C, options: {
       return downloadedBlob(data.bytes as Uint8Array<ArrayBuffer>, data.mediaType)
     },
 
-    share(documentId, { with: subject, kind = 'human', expiryHours, signal, idempotencyKey }) {
+    share(documentId, { with: who, kind = 'human', expiryHours, signal, idempotencyKey }) {
       return keyedCommand(idempotencyKey, keptShareKeys, async resolve => {
         const view = await read(documentId, signal)
         if (!view.actions.includes('share')) throw refuse('client.action-unavailable', 'The register does not offer sharing of this document to this caller.')
-        const key = resolve([documentId, view.version.id, kind, subject, expiryHours ?? null])
+        const grantee = { kind, ...named(who) }
+        const key = resolve([documentId, view.version.id, grantee, expiryHours ?? null])
         const { data } = await guarded('issueDocumentGrant', client.call('issueDocumentGrant', {
           signal,
           path: { documentId },
           idempotencyKey: key,
-          body: { grantee: { kind, subject }, versionId: view.version.id, ...(expiryHours === undefined ? {} : { expiryHours }) },
+          body: { grantee, versionId: view.version.id, ...(expiryHours === undefined ? {} : { expiryHours }) },
         }))
         return data
       })

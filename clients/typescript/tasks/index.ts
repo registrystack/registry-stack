@@ -37,6 +37,7 @@ export type {
 export { documentCommands, saveBlob } from './files.ts'
 export type {
   Custodian,
+  SignedInPerson,
   DocumentClient,
   DocumentCommands,
   DocumentGrantView,

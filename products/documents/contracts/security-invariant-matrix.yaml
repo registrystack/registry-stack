@@ -1546,14 +1546,15 @@ invariants:
       reserved it. Reading, listing, uploading, granting, removing, the quota
       and an Idempotency-Key compare it, and a document without one is held by
       a person of the token's issuer. A service that places a document in a
-      person's custody names that issuer, wherever authentication.callContext
-      is configured.
+      person's custody names that issuer, and so does every new grant to a
+      person, wherever authentication.callContext is configured. The token's
+      own issuer is recorded as none.
     refusal: >-
       Answer 404 resource.not-found, equal to the answer for a missing
       document, and leave the document or grant out of the list and out of its
       paging. Answer 422 request.unprocessable to a service that names no
-      sign-in issuer for a person's custody, and to a grant that names one for
-      a service.
+      sign-in issuer for a person's custody, to a new grant that names none for
+      a person, and to one that names one for a service. Nothing is recorded.
     negativeTest:
       path: crates/registry-documents/tests/postgres_signed_in_reader.rs
       name: the_documents_a_person_holds_open_for_that_person_alone

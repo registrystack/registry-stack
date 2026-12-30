@@ -584,6 +584,24 @@ test('share uses a given key, and an error carries the key for a retry', async (
   assert.equal(early.status, 503)
 })
 
+test('share names the sign-in issuer of a person, and keeps a key for each issuer', async () => {
+  let issues = 0
+  const { commands, seen } = server({
+    [`GET /v1/documents/${docId}`]: json(ready),
+    [`POST /v1/documents/${docId}/grants`]: () => (++issues === 1 ? new Response(null, { status: 503 }) : json(grant, 201)),
+  })
+  const person = { issuer: 'https://provider.example.test', subject: 'official-7' }
+  await assert.rejects(commands.share(docId, { with: person }), { status: 503 })
+  await commands.share(docId, { with: { ...person, issuer: 'https://other.example.test' } })
+  await commands.share(docId, { with: person })
+  const [first, other, again] = posts(seen)
+  assert.deepEqual(JSON.parse(first!.body), {
+    grantee: { kind: 'human', signInIssuer: 'https://provider.example.test', subject: 'official-7' }, versionId,
+  })
+  assert.notEqual(keyOf(other!), keyOf(first!))
+  assert.equal(keyOf(again!), keyOf(first!))
+})
+
 test('share defaults the kind to human and accepts a service', async () => {
   const { commands, seen } = server({
     [`GET /v1/documents/${docId}`]: json(ready),

@@ -283,10 +283,12 @@ pub struct IssueGrantRequest {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct GranteeRef {
-    /// The issuer a person signs in with, when the token they present names
-    /// another one, such as an outside identity provider. The grant then opens
-    /// only for a call whose verified call context names this issuer and
-    /// `subject`. Not for a service.
+    /// The issuer the person signs in with, also when it is the issuer of
+    /// their access tokens. A grant to a person must name it when the
+    /// deployment verifies call contexts. With another issuer than the
+    /// tokens', the grant opens only for a call whose verified call context
+    /// names it and `subject`, and an answer gives it only then. Not for a
+    /// service.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sign_in_issuer: Option<ExternalId>,
     pub subject: ExternalId,

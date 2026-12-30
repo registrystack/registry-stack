@@ -135,7 +135,17 @@ Session can exchange a sign-in at an [outside provider](../../configure/session/
 for a token of your issuer. The Document Store accepts that token like any other, if it carries the
 scopes of an access profile. To know which provider a person used, the store needs
 [Session's call context](#verify-session-call-contexts). Without it, a person is the `iss` and the
-principal of the token. Every token needs:
+principal of the token.
+
+For people who sign in at an outside provider, check three settings:
+
+- Each Session module that reaches the store declares `product: documents`, and Session has a
+  [call context signing key](../../configure/session/#configure-call-context-signing).
+- The access profile these people use has `principalClaim: sub`, because Session names a person by
+  `sub`. With another claim they can hold no document and open no grant.
+- `issuer.id` in Session's file is the `iss` of the access tokens too, not only of the ID tokens.
+
+Every token needs:
 
 | Part | Requirement |
 | ---- | ----------- |
@@ -198,7 +208,8 @@ audit key is needed.
 2. Add the [Session verification keys](../../reference/documents-configuration/#session-verification-keys)
    to the runtime file. `documentsctl check --runtime-config <file>` checks the configuration without
    reading the key set. From then on, a service that places a document under `custodian: person` must
-   send `custodian.signInIssuer`, or it gets `422 request.unprocessable`. Change those services first.
+   send `custodian.signInIssuer`, and whoever gives a person access must send `grantee.signInIssuer`,
+   or they get `422 request.unprocessable`. Change those services and pages first.
 3. For a first deployment, continue with [Create the secret files](#create-the-secret-files). For an
    existing deployment, restart `documents --runtime-config <absolute-file> serve`. If startup
    refuses `authentication.callContext.jwksSource.documentRef`, check file access and the exported
