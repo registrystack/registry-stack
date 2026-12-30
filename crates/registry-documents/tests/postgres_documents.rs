@@ -2462,15 +2462,11 @@ async fn party_request_never_serves_the_persons_own_documents() {
     assert_party_hidden(&api, &signer, REGISTER, &shared, &shared_version).await;
 }
 
-async fn activate_two_source_project(
-    deployment: &Deployment,
-    register: &MockServer,
-    trusteeship: ResponseTemplate,
-) {
-    let project = with_representation(STARTER_PROJECT, "Citizen delivery", "guardianship");
-    let project = with_representation(&project, "Institutional custody", "trusteeship");
+/// Apply `project` over the first package. A runtime started before this no
+/// longer serves.
+async fn activate_successor(deployment: &Deployment, project: &str) {
     let successor = deployment.path().join("successor");
-    support::write_project_package(&successor, &project);
+    support::write_project_package(&successor, project);
     let runtime = std::fs::read_to_string(&deployment.runtime).unwrap();
     std::fs::write(
         &deployment.runtime,
@@ -2481,6 +2477,16 @@ async fn activate_two_source_project(
     )
     .unwrap();
     deployment.migrate().await;
+}
+
+async fn activate_two_source_project(
+    deployment: &Deployment,
+    register: &MockServer,
+    trusteeship: ResponseTemplate,
+) {
+    let project = with_representation(STARTER_PROJECT, "Citizen delivery", "guardianship");
+    let project = with_representation(&project, "Institutional custody", "trusteeship");
+    activate_successor(deployment, &project).await;
     Mock::given(method("POST"))
         .and(path(MANDATE_CHECK_PATH))
         .and(wiremock::matchers::body_partial_json(
@@ -6780,6 +6786,88 @@ async fn a_request_the_policy_does_not_admit_can_still_be_closed() {
         )
         .await;
     assert_eq!(closed.json(), json!({"status":"closed"}));
+}
+
+/// A stricter policy refuses the same request and its receipt. The caller can
+/// still learn what its own key made, so a cancel finds the document.
+#[tokio::test]
+async fn a_document_made_under_an_earlier_policy_is_still_found_on_closing() {
+    let deployment = deployment().await;
+    let verifier = FakeVerifier::new("binding-a", APPROVE);
+    let (prepared, api) = start(&deployment, &verifier).await;
+    let content = pdf(4096, 8);
+    let body = reservation_body(
+        "citizen-delivery",
+        CITIZEN.subject,
+        &sha256(&content),
+        4096,
+        PDF,
+    );
+    let made = api.reserve_body(APP, "reserve-key", &body).await;
+    assert_eq!(made.status, 201);
+    drop(api);
+    drop(prepared);
+
+    let stricter = STARTER_PROJECT.replace(
+        "maximumDocumentBytes: 16777216",
+        "maximumDocumentBytes: 1024",
+    );
+    assert_ne!(stricter, STARTER_PROJECT);
+    activate_successor(&deployment, &stricter).await;
+    let (_prepared, api) = start(&deployment, &verifier).await;
+    let look = "/v1/document-reservation-receipts";
+    api.send_json(APP, Method::POST, look, Some("reserve-key"), &body)
+        .await
+        .assert_problem(ProblemCode::DocumentTooLarge);
+    let settled = api
+        .send_json(
+            APP,
+            Method::POST,
+            SETTLE_RESERVATION,
+            Some("reserve-key"),
+            &body,
+        )
+        .await;
+    assert_eq!(settled.status, 200);
+    assert_eq!(settled.json()["status"], "found");
+    let document = &made.json()["document"]["id"];
+    assert!(document.is_string());
+    assert_eq!(&settled.json()["value"]["document"]["id"], document);
+}
+
+/// A grant on its way and the closing of its key take one lock, as a
+/// reservation does. No round may give access under a key that was closed.
+#[tokio::test]
+async fn a_grant_and_the_closing_of_its_key_agree_on_one_outcome() {
+    let deployment = deployment().await;
+    let verifier = FakeVerifier::new("binding-a", APPROVE);
+    let (prepared, api) = start(&deployment, &verifier).await;
+    let (document, version) = ready(&prepared, &api, &pdf(700, 45)).await;
+    let settle = format!("/v1/documents/{document}/grant-settlements");
+    let issue = json!({"versionId":version,"grantee":{"subject":READER.subject,"kind":"human"}});
+    let mut given = 0;
+    for round in 0..12 {
+        let key = format!("race-{round}");
+        let (granted, settled) = tokio::join!(
+            api.grant_with_key(CITIZEN, &key, &document, &version, READER.subject, None),
+            api.send_json(CITIZEN, Method::POST, &settle, Some(&key), &issue)
+        );
+        assert_eq!(settled.status, 200);
+        if granted.status == 201 {
+            given += 1;
+            assert_eq!(
+                settled.json(),
+                json!({"status":"found","value":granted.json()})
+            );
+        } else {
+            granted.assert_problem(ProblemCode::IdempotencyExpired);
+            assert_eq!(settled.json(), json!({"status":"closed"}));
+        }
+    }
+    let grants: i64 = deployment
+        .scalar("SELECT count(*) FROM documents_grants")
+        .await;
+    assert_eq!(grants, given);
 }
 
 /// A grant can name a person of another sign-in issuer. The same subject at

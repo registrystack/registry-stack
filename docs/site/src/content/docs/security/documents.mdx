@@ -82,6 +82,7 @@ or `POST /v1/documents/{documentId}/grant-settlements`.
 
 - `status: closed` is final. The key creates nothing, also for the original request if it arrives later: it answers `410 idempotency.expired`.
 - `status: found` returns what the key had already created. Settling never revokes a grant or erases a document.
+- `410 idempotency.expired` means that the key did create something, and its answer is no longer kept. It never means closed. Reconcile the outcome with the custodian.
 - Settling checks the token and the access profile, then only the key, its caller and the body. It does not check the document policy again, so a changed policy cannot keep a cancelled request open. It shows a caller only what that caller created.
 
 {/* Evidence: crates/registry-documents/src/service.rs, reservation_receipt, reserve_inner, key_digest,
@@ -90,7 +91,8 @@ or `POST /v1/documents/{documentId}/grant-settlements`.
     crates/registry-documents/src/service.rs, settle_reservation, close_key;
     crates/registry-documents/tests/postgres_documents.rs, receipt_reads_never_reserve_or_grant_and_recheck_authority_and_body,
     a_repeat_after_a_lost_answer_gives_one_document_and_one_grant, a_closed_key_refuses_every_later_reservation_and_grant,
-    a_write_and_a_closing_of_one_key_agree_on_one_outcome, a_request_the_policy_does_not_admit_can_still_be_closed. */}
+    a_write_and_a_closing_of_one_key_agree_on_one_outcome, a_request_the_policy_does_not_admit_can_still_be_closed,
+    a_document_made_under_an_earlier_policy_is_still_found_on_closing, a_grant_and_the_closing_of_its_key_agree_on_one_outcome. */}
 
 ### Operator routes (`/v1/operator`)
 
