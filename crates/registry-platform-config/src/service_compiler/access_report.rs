@@ -90,6 +90,9 @@ pub struct FunctionAccess {
     /// Connections declared for this function, with one row per name.
     #[cfg_attr(feature = "schema", schemars(extend("uniqueItems" = true)))]
     connections: Vec<ManifestConnection>,
+    /// Store collections that this function receives. Absent when it receives none.
+    #[serde(default, skip_serializing_if = "<[_]>::is_empty")]
+    store: UniqueList<LocalId>,
     limits: CompiledLimits,
     outbound: Outbound,
 }
@@ -686,6 +689,7 @@ impl FunctionAccess {
                 && function.as_service.is_some(),
             secrets: list_from_set(function.secrets.iter().cloned().collect()),
             connections,
+            store: list_from_set(function.store.iter().cloned().collect()),
             limits: function.limits.clone(),
             outbound: Outbound {
                 hosts: list_from_set(function.outbound.iter().cloned().collect()),
@@ -751,8 +755,11 @@ impl FunctionAccess {
             service_initiation,
             format!("Secrets: {}", list(&self.secrets)),
             format!("Connections: {}", list(connections)),
-            format!("Timeout: {} s", self.limits.timeout_seconds),
         ]);
+        if !self.store.is_empty() {
+            facts.push(format!("Store collections: {}", list(&self.store)));
+        }
+        facts.push(format!("Timeout: {} s", self.limits.timeout_seconds));
         if let Some(stream) = &self.limits.stream {
             facts.push(format!(
                 "Stream: idle {} s, at most {} s",
@@ -911,6 +918,14 @@ impl FunctionAccess {
             "connection",
             &old_connections,
             &connections,
+            changes,
+        );
+        compare_set(
+            &self.id,
+            |_| ChangeMember::StoreCollection,
+            "store collection",
+            &earlier.store,
+            &self.store,
             changes,
         );
         let mut compare_limit = |name: &'static str, old: u32, current: u32| {
@@ -1150,6 +1165,7 @@ pub enum ChangeMember {
     PersonStartedServiceCalls,
     Secret,
     Connection,
+    StoreCollection,
     Limit {
         name: &'static str,
         before: u32,
