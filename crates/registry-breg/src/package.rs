@@ -987,7 +987,7 @@ pub const PREDECESSOR_SUCCESSOR_PATH: &str = "the package was sealed by a suppor
 /// The refusal and recovery path for a package that this release does not
 /// generate again byte for byte, such as one that an earlier release sealed.
 /// Startup and the package refusal share this text.
-pub const REBUILD_SUCCESSOR_PATH: &str = "this release generates other files from the sources of the package than the package holds, so it does not serve the package. Keep the database and the package. Build a successor with this release's `bregctl test` and `bregctl package`, each with `--baseline-package` naming the active package, then run `bregctl plan` and `bregctl apply`. If this same build of BReg made the package, the package was changed: restore the original instead";
+pub const REBUILD_SUCCESSOR_PATH: &str = "this release generates other files from the sources of the package than the package holds, so it does not serve the package. Keep the database and the package. If this same build of BReg made the package, the package was changed: restore the original. Otherwise build a successor with this release's `bregctl test` and `bregctl package`, each with `--baseline-package` naming the active package, then run `bregctl plan` and `bregctl apply`";
 
 /// The refusal and recovery path for a package in the retired apiVersion.
 /// Startup and the package refusal share this text.
@@ -1059,7 +1059,7 @@ pub enum PackageError {
     /// release's reader refuses. The detail is a value-free diagnosis of
     /// the source format or the reader's own diagnostics.
     #[error(
-        "the package's stored sources do not compile with this bregctl: {0}. This package requires a fresh database: {path}",
+        "the package's stored sources do not compile with this bregctl: {0}. If this same build of BReg made the package, the package was changed: restore the original. Otherwise it requires a fresh database: {path}",
         path = FRESH_DATABASE_PATH
     )]
     PreviousReleaseSources(String),

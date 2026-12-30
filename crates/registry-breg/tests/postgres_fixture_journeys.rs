@@ -796,8 +796,10 @@ async fn fixture_journeys_run_against_encrypted_fields_with_a_key_of_their_own()
     .expect("every step reaches the encrypted field");
     assert_eq!(receipt.successful_journey_ids(), ["encrypted-holder"]);
 
-    let audit =
-        fs::read_to_string(package.directory.join("audit").join("audit.jsonl")).unwrap_or_default();
+    // The schema test writes beside the audit file of the runtime.
+    let audit = fs::read_to_string(package.directory.join("audit").join("audit.bregctl.jsonl"))
+        .expect("the schema test audits its requests");
+    assert!(!audit.is_empty());
     let receipt = String::from_utf8(receipt.canonical_bytes().expect("receipt canonicalizes"))
         .expect("receipt is UTF-8");
     for written in [audit, receipt] {

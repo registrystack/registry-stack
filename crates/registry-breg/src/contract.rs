@@ -6015,8 +6015,8 @@ pub enum FieldTypeSource {
     VocabularyCode {
         /// The vocabulary, declared under `vocabularies`, that supplies the codes.
         vocabulary: String,
-        /// Accept only these codes, each one a code of the vocabulary. Omit to accept
-        /// all codes of the vocabulary.
+        /// Accept only these codes, each one a code of the vocabulary. Omit, or leave
+        /// empty, to accept all codes of the vocabulary.
         #[serde(default)]
         values: Vec<String>,
     },
@@ -9007,7 +9007,7 @@ fn name_shared_declarations(mut report: Report) -> Report {
         let shared = matches!(diagnostic.code.as_str(), "yaml.anchor" | "yaml.alias");
         if shared && diagnostic.path.split('/').any(|key| key == "rowBoundaries") {
             diagnostic.suggested_action.push_str(
-                " To write row boundaries once, declare them under `rowBoundarySets` and write `rowBoundaries: {rowBoundarySet: <id>}` where they apply.",
+                " To write a list of row boundaries once, declare it under `rowBoundarySets` and write `rowBoundaries: {rowBoundarySet: <id>}` where it applies. Write `unrestricted` out each time.",
             );
         }
     }
@@ -9258,7 +9258,7 @@ fn refuse_field_options(
                         format!("Remove `{option}`. To limit the number, add a constraint with `type: int-range`, `field` and `minimum` or `maximum` to the Record type that stores it.")
                     } else {
                         format!(
-                            "Remove `{option}` or choose a field type that accepts it: {}.",
+                            "Remove `{option}`, or choose a type that accepts it, if it is allowed here: {}.",
                             RawFieldKind::names_that_allow(option)
                         )
                     },
