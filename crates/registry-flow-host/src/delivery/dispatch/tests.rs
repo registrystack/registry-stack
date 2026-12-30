@@ -5,6 +5,24 @@ use registry_platform_httputil::{client::StaticToken, PeerPolicy};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 #[test]
+fn the_status_can_name_every_limit_of_notifications() {
+    let names: Vec<_> = ProblemCode::ALL
+        .iter()
+        .filter(|code| code.http_status() == 429)
+        .map(|code| (code.code(), json!(limit(*code))))
+        .collect();
+    assert_eq!(
+        names,
+        [
+            ("quota.exceeded", json!("daily-limit")),
+            ("rate-limit.exceeded", json!("rate-limit")),
+            ("recipient-quota.exceeded", json!("recipient-limit")),
+        ]
+    );
+    assert_eq!(limit(ProblemCode::ServiceUnavailable), None);
+}
+
+#[test]
 fn prevention_binds_the_original_keys_and_cannot_replace_either_acceptance() {
     let trace = Trace {
         step: "send".into(),

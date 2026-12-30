@@ -343,10 +343,10 @@ impl Connection {
                 if mode != Mode::Lookup
                     && command.operation.protection == Protection::UniqueEvent =>
             {
-                return Err(Failure::Busy(retry_after_seconds(
-                    response.headers(),
-                    86_400,
-                )))
+                return Err(Failure::Busy(
+                    retry_after_seconds(response.headers(), 86_400),
+                    None,
+                ))
             }
             _ => return Err(Failure::Unknown),
         }

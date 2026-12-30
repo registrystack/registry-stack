@@ -177,6 +177,11 @@
   reason is `owner-busy`, and `checkExpectedAt` says when it goes on. Stopping
   the run still asks the receiver. A 429 of Notifications without its typed
   problem can come from a gateway, so Flow looks before it sends again.
+- A message that waits for a limit of Notifications says so. For a caller with
+  `read-all` its occurrence has `limit` with a `name` (`recipient-limit`,
+  `daily-limit` or `rate-limit`) and `until`, the time of the next try. When a
+  wait is longer than an hour, the host writes one log line with the run, the
+  step and the next check. It has no address and no value.
 - An owner that gives no answer to the check before a call holds no run. The
   check is repeated after a pause, uses up no attempt and leaves other
   branches free. Meanwhile the status is `waiting` with the reason

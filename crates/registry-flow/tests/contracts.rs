@@ -203,6 +203,10 @@ fn the_largest_pending_summary_fits_the_existing_machine_client() {
                             connection: "a".repeat(64),
                             first_sent_at: Some("2026-12-27T22:52:00.123456Z".parse().unwrap()),
                         }),
+                        limit: Some(registry_flow::LimitStatus {
+                            name: registry_flow::Limit::Recipient,
+                            until: "2026-12-28T22:52:00.123456Z".parse().unwrap(),
+                        }),
                     },
                 )
             })

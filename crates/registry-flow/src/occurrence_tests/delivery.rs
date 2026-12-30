@@ -176,47 +176,60 @@ impl std::io::Write for Log {
     }
 }
 
-#[tokio::test]
-async fn a_held_message_writes_one_line_without_its_address_or_a_value() {
-    let log = Log::default();
-    let writer = log.clone();
-    let _guard = tracing::subscriber::set_default(
-        tracing_subscriber::fmt()
+impl Log {
+    /// Log to this value until the guard is dropped.
+    fn start() -> (Self, tracing::subscriber::DefaultGuard) {
+        let log = Self::default();
+        let writer = log.clone();
+        let subscriber = tracing_subscriber::fmt()
             .json()
             .with_max_level(tracing::Level::WARN)
             .with_writer(move || writer.clone())
-            .finish(),
-    );
+            .finish();
+        (log, tracing::subscriber::set_default(subscriber))
+    }
+
+    /// The fields of each line with this message. No line has a value of the
+    /// run.
+    fn lines(&self, message: &str) -> Vec<Value> {
+        let written = String::from_utf8(self.0.lock().unwrap().clone()).unwrap();
+        for private in ["person@example1.test", "person", "blocked"] {
+            assert!(!written.contains(private), "{written}");
+        }
+        written
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).unwrap()["fields"].take())
+            .filter(|fields| fields["message"] == message)
+            .collect()
+    }
+}
+
+/// The step as its author named it.
+async fn authored(flow: &Flow, run: Uuid) -> String {
+    let db = flow.db.protected_session().await.unwrap();
+    db.query_one(
+        "SELECT request #>> '{protected,step}' FROM flow_effects WHERE run_id=$1",
+        &[&run],
+    )
+    .await
+    .unwrap()
+    .get(0)
+}
+
+#[tokio::test]
+async fn a_held_message_writes_one_line_without_its_address_or_a_value() {
+    let (log, _guard) = Log::start();
     let owner = Scripted::new([Some(Observation::Refused)]);
     let (flow, caller, run, _dir) = started(owner, false).await;
     stopped(&flow, &caller, run, &mut 1, "not-sent").await;
-    let written = String::from_utf8(log.0.lock().unwrap().clone()).unwrap();
-    let held: Vec<Value> = written
-        .lines()
-        .map(|line| serde_json::from_str(line).unwrap())
-        .filter(|line: &Value| line["fields"]["reason"] == "not-sent")
-        .collect();
-    assert_eq!(held.len(), 1, "{written}");
-    let step: String = flow
-        .db
-        .protected_session()
-        .await
-        .unwrap()
-        .query_one(
-            "SELECT request #>> '{protected,step}' FROM flow_effects WHERE run_id=$1",
-            &[&run],
-        )
-        .await
-        .unwrap()
-        .get(0);
+    let message = "a step is held for an operator";
     assert_eq!(
-        held[0]["fields"],
-        json!({"run":run.to_string(),"step":step,"reason":"not-sent",
-            "message":"a step is held for an operator"})
+        log.lines(message),
+        [
+            json!({"run":run.to_string(),"step":authored(&flow, run).await,
+            "reason":"not-sent","message":message})
+        ]
     );
-    for private in ["person@example1.test", "person", "blocked"] {
-        assert!(!written.contains(private), "{written}");
-    }
 }
 
 /// Move the deadline of this disposable run into the past.
@@ -361,6 +374,7 @@ async fn a_busy_receiver_gets_the_same_message_after_the_wait_it_asked_for() {
     let owner = Scripted::new([
         Some(Observation::Busy {
             retry_after_seconds: Some(3),
+            limit: None,
         }),
         Some(Observation::Confirmed {
             output: json!({"status":"accepted","message":"fixture:message-1"}),
@@ -405,6 +419,7 @@ async fn a_message_waits_a_whole_day_for_a_receiver_that_asked_for_it() {
     let owner = Scripted::new([
         Some(Observation::Busy {
             retry_after_seconds: Some(86_400),
+            limit: None,
         }),
         accepted(),
     ]);
@@ -424,6 +439,77 @@ async fn a_message_waits_a_whole_day_for_a_receiver_that_asked_for_it() {
     assert_eq!(disposition(&flow, run).await, "committed");
 }
 
+fn full(limit: Limit, seconds: Option<u64>) -> Option<Observation> {
+    Some(Observation::Busy {
+        retry_after_seconds: seconds,
+        limit: Some(limit),
+    })
+}
+
+#[tokio::test]
+async fn a_message_names_the_limit_that_it_waits_for_and_logs_a_long_wait_once() {
+    let (log, _guard) = Log::start();
+    let owner = Scripted::new([full(Limit::Recipient, Some(86_400)), accepted()]);
+    let (flow, caller, run, _dir) = limited(owner.clone(), false, 1).await;
+    let mut at = 1;
+    assert!(matches!(work(&flow, run, &mut at).await, Turn::Wait(_)));
+    let status = flow.status(&caller, run).await.unwrap();
+    assert_eq!(status.reason.as_deref(), Some("owner-busy"));
+    let until = status.check_expected_at.unwrap();
+    let limit = detail(&flow, run).await.limit.unwrap();
+    assert_eq!((limit.name, limit.until), (Limit::Recipient, until));
+    let message = "a step waits for its owner for more than an hour";
+    let mut lines = log.lines(message);
+    let logged: chrono::DateTime<Utc> =
+        serde_json::from_value(lines[0]["next_check"].take()).unwrap();
+    assert!((logged - until).abs() < Duration::milliseconds(1));
+    assert_eq!(
+        lines,
+        [
+            json!({"run":run.to_string(),"step":authored(&flow, run).await,
+            "next_check":null,"message":message})
+        ]
+    );
+    pass(&flow, run, 25).await;
+    at += 1;
+    ended(&flow, &caller, run, &mut at).await;
+    assert!(detail(&flow, run).await.limit.is_none());
+    assert_eq!(log.lines(message).len(), 1);
+    assert_eq!(owner.modes(), [Mode::Dispatch, Mode::Dispatch]);
+}
+
+#[tokio::test]
+async fn the_status_names_only_the_limit_that_still_holds_the_message() {
+    let (log, _guard) = Log::start();
+    // The second limit does not begin the wait again.
+    let owner = Scripted::new([
+        full(Limit::Rate, Some(3)),
+        full(Limit::Daily, Some(20)),
+        prevented(),
+    ]);
+    let (flow, caller, run, _dir) = limited(owner.clone(), false, 1).await;
+    let mut at = 1;
+    assert!(matches!(work(&flow, run, &mut at).await, Turn::Wait(_)));
+    assert_eq!(detail(&flow, run).await.limit.unwrap().name, Limit::Daily);
+    let db = flow.db.protected_session().await.unwrap();
+    let kept: bool = db
+        .query_one(
+            "SELECT split_part(reason,':',3)::bigint<extract(epoch FROM first_handed_at)+1
+             FROM flow_effects WHERE run_id=$1",
+            &[&run],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert!(kept);
+    command(&flow, &caller, run, Action::Cancel).await;
+    assert!(detail(&flow, run).await.limit.is_none());
+    ended(&flow, &caller, run, &mut at).await;
+    assert_eq!(owner.modes(), [Mode::Dispatch, Mode::Dispatch, Mode::Close]);
+    let message = "a step waits for its owner for more than an hour";
+    assert!(log.lines(message).is_empty());
+}
+
 #[tokio::test]
 async fn a_wait_that_the_receiver_asked_for_is_not_taken_from_the_recovery_time() {
     let owner = Scripted::new([
@@ -431,6 +517,7 @@ async fn a_wait_that_the_receiver_asked_for_is_not_taken_from_the_recovery_time(
         Some(Observation::NoReceipt),
         Some(Observation::Busy {
             retry_after_seconds: Some(120),
+            limit: None,
         }),
         accepted(),
     ]);
@@ -484,6 +571,7 @@ async fn a_refusal_after_a_busy_answer_was_not_sent_either() {
     let owner = Scripted::new([
         Some(Observation::Busy {
             retry_after_seconds: None,
+            limit: None,
         }),
         Some(Observation::Refused),
         prevented(),
@@ -504,6 +592,7 @@ async fn cancelling_after_a_busy_receiver_closes_the_key() {
     let owner = Scripted::new([
         Some(Observation::Busy {
             retry_after_seconds: Some(20),
+            limit: None,
         }),
         prevented(),
     ]);
@@ -661,6 +750,7 @@ async fn a_stopped_message_that_never_left_is_never_sent() {
 async fn a_stopped_message_to_a_busy_receiver_is_never_sent_again() {
     let busy = Observation::Busy {
         retry_after_seconds: None,
+        limit: None,
     };
     stopped_after(busy, &[Mode::Dispatch, Mode::Close], "prevented").await;
 }
@@ -690,6 +780,7 @@ async fn a_message_that_nobody_took_can_be_stopped_after_its_recovery_time() {
     let owner = Scripted::new([
         Some(Observation::Busy {
             retry_after_seconds: Some(20),
+            limit: None,
         }),
         prevented(),
     ]);
@@ -837,7 +928,8 @@ async fn an_order_during_an_ordinary_retry_does_not_stop_it() {
     assert_eq!(disposition(&flow, run).await, "committed");
 }
 
-async fn offer(flow: &Flow, run: Uuid) -> Option<SendAgain> {
+/// What a supervisor reads about the only operation of the run.
+async fn detail(flow: &Flow, run: Uuid) -> OccurrenceStatus {
     let viewer = Principal {
         subject: "synthetic-supervisor".into(),
         role: "operator".into(),
@@ -845,7 +937,11 @@ async fn offer(flow: &Flow, run: Uuid) -> Option<SendAgain> {
     };
     let status = flow.status(&viewer, run).await.unwrap();
     let mut details = status.occurrences.unwrap().details.into_values();
-    details.next().unwrap().send_again
+    details.next().unwrap()
+}
+
+async fn offer(flow: &Flow, run: Uuid) -> Option<SendAgain> {
+    detail(flow, run).await.send_again
 }
 
 /// A message that may have arrived, that has no attempt left, and that its
@@ -982,6 +1078,7 @@ async fn a_message_that_was_only_refused_goes_again_without_a_statement() {
     let owner = Scripted::new([
         Some(Observation::Busy {
             retry_after_seconds: None,
+            limit: None,
         }),
         Some(Observation::Refused),
         Some(Observation::NoReceipt),
@@ -1038,6 +1135,7 @@ async fn the_owner_is_asked_again_after_a_later_try_that_it_did_not_take() {
         Observation::NotDispatched,
         Observation::Busy {
             retry_after_seconds: None,
+            limit: None,
         },
     ]
     .into_iter()
@@ -1070,6 +1168,7 @@ async fn only_a_dispatch_that_took_nothing_gives_its_attempt_back() {
         (
             Some(Observation::Busy {
                 retry_after_seconds: Some(3600),
+                limit: None,
             }),
             0,
         ),

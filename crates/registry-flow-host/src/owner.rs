@@ -92,7 +92,7 @@ impl Recipient {
                 | Failure::NoReceipt
                 | Failure::Refused
                 | Failure::NotSent
-                | Failure::Busy(_),
+                | Failure::Busy(..),
             ) => Observation::Unknown,
             Err(Failure::Denied | Failure::InactiveGrant) => Observation::Denied,
             Err(

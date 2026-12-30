@@ -13,6 +13,7 @@
 //! An authenticated delivery report confirms the notice reached its
 //! destination. It cannot establish that anyone opened the PDF. For a
 //! counter recipient, staff remain responsible for informing the applicant.
+use registry_notifications_client::ProblemCode;
 use registry_platform_dispatch::idempotency_key;
 use serde::Serialize;
 
@@ -88,10 +89,11 @@ pub enum Failure {
     /// Speaks for this request alone, like `Refused`.
     #[error("the request never reached the owner")]
     NotSent,
-    /// The seconds that the receiver asked to wait. It does not say whether an
-    /// earlier request, or this one behind a gateway, was taken.
+    /// The seconds that the receiver asked to wait, and the code with which
+    /// Notifications names its limit. It does not say whether an earlier
+    /// request, or this one behind a gateway, was taken.
     #[error("the receiver asked to wait before the same request comes again")]
-    Busy(Option<u64>),
+    Busy(Option<u64>, Option<ProblemCode>),
     #[error("the receiver does not protect a repeated submission")]
     UnsafeRepeat,
     #[error("the recovery window has ended")]

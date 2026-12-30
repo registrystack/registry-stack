@@ -476,6 +476,7 @@ impl Flow {
                 access: effect.access.filter(|_| gives_access),
                 cutoff: effect.disposition.is_none().then_some(effect.cutoff),
                 send_again,
+                limit: effect.limit(row),
             };
             *summary.by_state.entry(entry.state).or_default() += 1;
             if let Some(disposition) = entry.disposition {
@@ -926,6 +927,8 @@ struct EffectView {
     first: Option<chrono::DateTime<chrono::Utc>>,
     attempts: i16,
     resend: Option<registry_flow_core::Resend>,
+    limit: Option<Limit>,
+    next_check: Option<chrono::DateTime<chrono::Utc>>,
 }
 
 impl EffectView {
@@ -962,6 +965,17 @@ impl EffectView {
             SendRisk::KeyMayBeForgotten
         } else {
             SendRisk::MayHaveArrived
+        })
+    }
+
+    /// The limit that this message waits for, while Flow will send it again.
+    fn limit(&self, row: &Row) -> Option<LimitStatus> {
+        if row.get::<_, Option<&str>>("stopping").is_some() || row.get::<_, bool>("upgrade_hold") {
+            return None;
+        }
+        Some(LimitStatus {
+            name: self.limit?,
+            until: self.next_check?,
         })
     }
 
@@ -1026,6 +1040,9 @@ fn select(inspect: bool) -> String {
                 AND e.request #>> '{call,values,document}' IS NOT NULL THEN jsonb_build_object(
                 'document',e.request #>> '{call,values,document}',
                 'grant',e.output ->> 'grant','expiry',e.output ->> 'expiry') END,
+            'limit',CASE WHEN e.reason LIKE 'repeating:owner-busy:%' AND e.leased_until IS NULL
+                THEN nullif(split_part(e.reason,':',4),'') END,
+            'next_check',e.next_check,
             'cutoff',e.recovery_until,
             'first',e.first_handed_at,'attempts',e.attempts,
             'resend',(SELECT x.state #> ARRAY['resends',e.step] FROM flow_execution x

@@ -3,6 +3,7 @@
 //! crosses this boundary. Adapters resolve the original binding and acquire
 //! fresh authority for every operation, including receipt queries.
 
+use crate::Limit;
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -113,6 +114,7 @@ pub enum Observation {
     /// of the owner is `Unknown`.
     Busy {
         retry_after_seconds: Option<u64>,
+        limit: Option<Limit>,
     },
     /// A predecessor release could not be verified before sending a
     /// correction. This attempt never submitted the successor.
