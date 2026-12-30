@@ -25417,16 +25417,13 @@
                       "$ref": "#/components/schemas/ProblemIdempotencyKeyReused"
                     },
                     {
-                      "$ref": "#/components/schemas/ProblemReviewPolicyMismatch"
-                    },
-                    {
                       "$ref": "#/components/schemas/ProblemReviewSubmissionConflict"
                     }
                   ]
                 }
               }
             },
-            "description": "Problem: idempotency.key-reused, review.policy-mismatch, review.submission-conflict",
+            "description": "Problem: idempotency.key-reused, review.submission-conflict",
             "headers": {
               "traceparent": {
                 "$ref": "#/components/headers/TraceparentHeader"

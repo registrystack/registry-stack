@@ -115,6 +115,179 @@ async fn closing_first_survives_restart_and_refuses_every_later_create_on_the_ke
     assert_eq!(counts(&db).await, [1, 1, 1, 0, 0, 1]);
 }
 
+/// The deployment after its operator changed the policy that the submissions
+/// of these tests name. The producer keeps its grants.
+fn changed_policy(project: &CaseworkProject) -> CaseworkProject {
+    let mut changed = project.clone();
+    let policy = changed
+        .review_policies
+        .iter_mut()
+        .find(|policy| policy.id == "street_event")
+        .unwrap();
+    policy.version = "changed".into();
+    assert_ne!(
+        changed.compile_policy("street_event").unwrap().binding(),
+        project.compile_policy("street_event").unwrap().binding()
+    );
+    changed
+}
+
+async fn problem_code(response: axum::response::Response) -> (StatusCode, String) {
+    let status = response.status();
+    let bytes = to_bytes(response.into_body(), 8192).await.unwrap();
+    let problem: Value = serde_json::from_slice(&bytes).unwrap();
+    (status, problem["code"].as_str().unwrap().to_owned())
+}
+
+#[tokio::test]
+async fn a_changed_policy_still_closes_an_unseen_key_and_refuses_the_late_create() {
+    let idp = MockIdp::start().await;
+    let project = policies(&idp.issuer());
+    let (before, service, _, _, _, _, db) = app_with_project(&idp, project.clone()).await;
+    let after = restart_with_project(&idp, service.store(), changed_policy(&project));
+    let timed = submission(&idp, "delayed", false, 3600);
+    let digest = timed_submission_digest("registry", "events", &timed).unwrap();
+    let selector = selector(&timed.request);
+    let key = "never-arrived";
+    let request = || close(&token(&idp), "producer", key, &digest, &selector);
+    let first = receipt(after.clone().oneshot(request()).await.unwrap()).await;
+    assert_eq!(first["disposition"], "prevented");
+    assert_eq!(first["submissionDigest"], json!(digest));
+    assert_eq!(
+        receipt(after.clone().oneshot(request()).await.unwrap()).await,
+        first
+    );
+    // The closed key refuses the first request that arrives late, also where
+    // the policy it names is still the active one.
+    for app in [&after, &before] {
+        let late = post(app, &idp, TIMED_REVIEW_REQUESTS_PATH, key, &json!(timed)).await;
+        assert_eq!(
+            problem_code(late).await,
+            (StatusCode::CONFLICT, "idempotency.key-reused".into())
+        );
+    }
+    assert_eq!(counts(&db).await, [0; 6]);
+}
+
+#[tokio::test]
+async fn a_changed_policy_still_closes_work_that_was_accepted_under_the_original() {
+    let idp = MockIdp::start().await;
+    let project = policies(&idp.issuer());
+    let (before, service, _, _, _, _, db) = app_with_project(&idp, project.clone()).await;
+    let timed = submission(&idp, "accepted", false, 3600);
+    let digest = timed_submission_digest("registry", "events", &timed).unwrap();
+    let key = "accepted";
+    assert_eq!(
+        post(
+            &before,
+            &idp,
+            TIMED_REVIEW_REQUESTS_PATH,
+            key,
+            &json!(timed)
+        )
+        .await
+        .status(),
+        StatusCode::CREATED
+    );
+    let changed = changed_policy(&project);
+    let active = changed.compile_policy("street_event").unwrap().binding();
+    let after = restart_with_project(&idp, service.store(), changed);
+    // The key keeps its own policy. The active one names other work.
+    let mut other = selector(&timed.request);
+    other["policy"] = json!(active);
+    let mismatched = close(&token(&idp), "producer", key, &digest, &other);
+    assert_eq!(
+        problem_code(after.clone().oneshot(mismatched).await.unwrap()).await,
+        (StatusCode::CONFLICT, "review.submission-conflict".into())
+    );
+    assert_eq!(counts(&db).await, [1, 1, 1, 0, 0, 1]);
+    let request = close(
+        &token(&idp),
+        "producer",
+        key,
+        &digest,
+        &selector(&timed.request),
+    );
+    let closed = receipt(after.oneshot(request).await.unwrap()).await;
+    assert_eq!(closed["disposition"], "cancelled");
+    assert_eq!(closed["result"]["submissionDigest"], json!(digest));
+    assert_eq!(counts(&db).await, [1, 0, 1, 1, 1, 1]);
+}
+
+#[tokio::test]
+async fn a_changed_policy_never_lets_another_caller_close_the_key() {
+    let idp = MockIdp::start().await;
+    let project = policies(&idp.issuer());
+    let (before, service, _, _, _, _, db) = app_with_project(&idp, project.clone()).await;
+    let changed = changed_policy(&project);
+    let after = restart_with_project(&idp, service.store(), changed.clone());
+    let timed = submission(&idp, "contested", false, 3600);
+    let digest = timed_submission_digest("registry", "events", &timed).unwrap();
+    let body = selector(&timed.request);
+    let key = "contested";
+    let alternate = |selector: &Value| {
+        close(
+            &alternate_producer_token(&idp),
+            "producer-alternate",
+            key,
+            &digest,
+            selector,
+        )
+    };
+    // Another producer can neither name this producer nor reach its key by
+    // closing the same text under its own name.
+    assert_eq!(
+        problem_code(after.clone().oneshot(alternate(&body)).await.unwrap()).await,
+        (StatusCode::FORBIDDEN, "operation.not-authorized".into())
+    );
+    let mut own = body.clone();
+    own["producer"] = json!("registry-alternate");
+    let response = after.clone().oneshot(alternate(&own)).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(
+        response.headers()[REVIEW_PRODUCER_HEADER],
+        "registry-alternate"
+    );
+    assert_eq!(
+        post(
+            &before,
+            &idp,
+            TIMED_REVIEW_REQUESTS_PATH,
+            key,
+            &json!(timed)
+        )
+        .await
+        .status(),
+        StatusCode::CREATED
+    );
+    // The same producer ID under another service identity is another caller.
+    let mut renamed = changed;
+    renamed.trusted_producers[0].subject = "renamed-service".into();
+    let renamed = restart_with_project(&idp, service.store(), renamed);
+    let renamed_token = idp.mint_token(json!({
+        "aud": AUDIENCE,
+        "registry_principal": "renamed-service",
+        "scope": "casework:producer",
+        "registry_actor_kind": "service"
+    }));
+    assert_eq!(
+        problem_code(
+            renamed
+                .oneshot(close(&renamed_token, "producer", key, &digest, &body))
+                .await
+                .unwrap()
+        )
+        .await,
+        (StatusCode::NOT_FOUND, "request.not-found".into())
+    );
+    assert_eq!(counts(&db).await, [1, 1, 1, 0, 0, 1]);
+    let closed = after
+        .oneshot(close(&token(&idp), "producer", key, &digest, &body))
+        .await
+        .unwrap();
+    assert_eq!(receipt(closed).await["disposition"], "cancelled");
+}
+
 #[tokio::test]
 async fn closing_a_lost_create_acknowledgement_settles_once_and_keeps_the_receipt() {
     let idp = MockIdp::start().await;

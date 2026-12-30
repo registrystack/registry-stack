@@ -764,7 +764,6 @@ const CLOSE_SUBMISSION: &[ProblemCode] = &[
     ProblemCode::IdempotencyKeyReused,
     ProblemCode::ReviewSubmissionConflict,
     ProblemCode::ReviewResultExpired,
-    ProblemCode::ReviewPolicyMismatch,
     ProblemCode::SourceProfileNotApplicable,
     ProblemCode::ServiceUnavailable,
     ProblemCode::RuntimeFailure,

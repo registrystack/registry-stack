@@ -142,10 +142,9 @@ impl CaseworkService {
                     {
                         return Err(ReviewRuntimeError::ResultExpired);
                     }
-                    let current = self.review_policy_description(actor, &selector.policy.id)?;
-                    if !selector.policy.matches(&current.binding()) {
-                        return Err(ReviewRuntimeError::PolicyMismatch);
-                    }
+                    // No work exists to compare. The producer can name a
+                    // policy that has changed since, because this only blocks
+                    // its own key.
                     (
                         "prevented",
                         None,

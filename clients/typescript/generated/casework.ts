@@ -1,5 +1,5 @@
 // Generated for Stack version 0.63.0, client version 0.63.0.
-// Source SHA-256 a75882cb89bf94151d563b63c5ff9c054dbd2fa7747fe7208c5f0f9d8bab386b
+// Source SHA-256 50868a70b4adcded5c792bc6a970db0e2aaaa9cc58ee1fc77fa109baee34bf14
 // Unconstrained JSON /components/schemas/ReviewGroupSnapshot/properties/display
 // Unconstrained JSON /components/schemas/ReviewHistoryEntry/properties/detail
 // Unconstrained JSON /components/schemas/ReviewPolicy/properties/resultSchema
@@ -1297,7 +1297,7 @@ const rules: Record<string, unknown> = Object.fromEntries([
   ["/paths/~1v1~1review-submissions~1close/post/responses/401/content/application~1problem+json/schema", JSON.parse("{\"$ref\":\"/components/schemas/ProblemAuthenticationRefused\"}")],
   ["/paths/~1v1~1review-submissions~1close/post/responses/403/content/application~1problem+json/schema", JSON.parse("{\"oneOf\":[{\"$ref\":\"/components/schemas/ProblemActingForUnsupported\"},{\"$ref\":\"/components/schemas/ProblemOperationNotAuthorized\"},{\"$ref\":\"/components/schemas/ProblemProfileNotAuthorized\"},{\"$ref\":\"/components/schemas/ProblemProfileNotHuman\"}]}")],
   ["/paths/~1v1~1review-submissions~1close/post/responses/404/content/application~1problem+json/schema", JSON.parse("{\"$ref\":\"/components/schemas/ProblemRequestNotFound\"}")],
-  ["/paths/~1v1~1review-submissions~1close/post/responses/409/content/application~1problem+json/schema", JSON.parse("{\"oneOf\":[{\"$ref\":\"/components/schemas/ProblemIdempotencyKeyReused\"},{\"$ref\":\"/components/schemas/ProblemReviewPolicyMismatch\"},{\"$ref\":\"/components/schemas/ProblemReviewSubmissionConflict\"}]}")],
+  ["/paths/~1v1~1review-submissions~1close/post/responses/409/content/application~1problem+json/schema", JSON.parse("{\"oneOf\":[{\"$ref\":\"/components/schemas/ProblemIdempotencyKeyReused\"},{\"$ref\":\"/components/schemas/ProblemReviewSubmissionConflict\"}]}")],
   ["/paths/~1v1~1review-submissions~1close/post/responses/410/content/application~1problem+json/schema", JSON.parse("{\"oneOf\":[{\"$ref\":\"/components/schemas/ProblemIdempotencyExpired\"},{\"$ref\":\"/components/schemas/ProblemReviewResultExpired\"}]}")],
   ["/paths/~1v1~1review-submissions~1close/post/responses/413/content/application~1problem+json/schema", JSON.parse("{\"$ref\":\"/components/schemas/ProblemRequestBodyTooLarge\"}")],
   ["/paths/~1v1~1review-submissions~1close/post/responses/415/content/application~1problem+json/schema", JSON.parse("{\"$ref\":\"/components/schemas/ProblemRequestUnsupportedMediaType\"}")],

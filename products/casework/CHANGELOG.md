@@ -68,6 +68,8 @@
   acceptance. Apply migration 0213 with `caseworkctl apply --runtime-config FILE`
   and restart every serving replica before relying on the new close capability.
   A closed key stays reserved. Keep opaque keys free of personal data.
+  A producer can close its own key also after the review policy changed. The
+  close operation does not answer `review.policy-mismatch`.
 - `caseworkctl check --runtime-config`, `plan`, `apply`, `doctor` and the start
   warn with `casework.runtime.initiator-issuer-differs` when a policy excludes
   its initiator and officers can sign in at another address than the producer's
