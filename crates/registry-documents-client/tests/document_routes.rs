@@ -44,6 +44,7 @@ fn grant_request() -> IssueGrantRequest {
     IssueGrantRequest {
         version_id: VERSION_ID.to_owned(),
         grantee: GranteeRef {
+            issuer: None,
             subject: ExternalId::new("clerk-0001").expect("fixture subject"),
             kind: ActorKind::Human,
         },
