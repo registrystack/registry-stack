@@ -33,8 +33,7 @@ use registry_platform_httputil::BearerToken;
 use registry_platform_oidc::call_context::{
     ActingForContext, CallContextCall, CallContextCallerKind, CallContextDetails,
     CallContextFunction, CallContextPerson, CallContextService, CallContextSigningInput,
-    SignedCallContext,
-    ACTING_FOR_HEADER, MAX_CALL_CONTEXT_LIFETIME_SECS, TXN_TOKEN_HEADER,
+    SignedCallContext, ACTING_FOR_HEADER, MAX_CALL_CONTEXT_LIFETIME_SECS, TXN_TOKEN_HEADER,
 };
 use time::OffsetDateTime;
 use tokio::time::Instant;
@@ -6477,7 +6476,9 @@ mod tests {
         let pass = fx.admit("flow-admit", None).await;
         let mut identifiers = std::collections::BTreeSet::new();
         for _ in 0..2 {
-            let reply = fx.swap_reply(&pass.pass, SERVICE_AUTHORITY, SWAP_FLOW).await;
+            let reply = fx
+                .swap_reply(&pass.pass, SERVICE_AUTHORITY, SWAP_FLOW)
+                .await;
             assert_eq!(reply.status, StatusCode::OK);
             let authorization = reply.authorization().expect("authorization");
             let verified = fx
