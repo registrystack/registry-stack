@@ -9064,7 +9064,7 @@ fn read_with_value_types<T: DeserializeOwned>(
             Severity::Error,
             "yaml.too-large",
             "",
-            "The document is larger than 1 MiB once every place that names an entry of valueTypes or rowBoundarySets holds a copy of it, and the 1 MiB bound of a configuration file counts these copies.",
+            "The document is larger than 1 MiB once every place that names an entry of valueTypes or rowBoundarySets holds a copy of it, and the 1 MiB bound of a configuration file counts these copies. Nothing else in this file was checked.",
             "Shorten the long entries of valueTypes or rowBoundarySets, name them in fewer places, or move Record types to a module.",
         ));
         return Err(document.report_with(errors));
