@@ -13,7 +13,9 @@ use std::collections::BTreeMap;
 use serde_json::{Map, Value};
 
 use crate::derived_sql::{compiled_source_columns, derived_sql_source_columns};
-use crate::model::{CompiledEntity, CompiledStoredField};
+use crate::model::{
+    CompiledAction, CompiledCommitEvidenceSelector, CompiledEntity, CompiledStoredField,
+};
 
 /// Whether `entity` itself reads its stored `field`. Its declaration, the
 /// module it came from, indexes, relationships and the field lists of access
@@ -78,6 +80,29 @@ pub(crate) fn other_record_type_reads_field(
                 .any(|member| rule_on_record_type_mentions(member, &entity.id, &names))
                 || derived_sql_reads_field(entities, other, entity, field)
         })
+}
+
+/// Whether `action` reads the stored `field` of `record_type` to decide about a
+/// write: a commit guard, a boundary on its targets, or a value it hands to
+/// Evidence. What it writes to the field is no reader. An Evidence value names
+/// no Record type, so a field of the same name counts.
+pub(crate) fn action_reads_field(
+    action: &CompiledAction,
+    record_type: &str,
+    field: &CompiledStoredField,
+) -> bool {
+    let checks = serde_json::to_value((&action.requires, &action.permissions))
+        .expect("the checks of a compiled Action serialize");
+    rule_on_record_type_mentions(&checks, record_type, &names(field))
+        || action
+            .commit_evidence
+            .iter()
+            .flat_map(|evidence| evidence.subjects.values())
+            .flat_map(|subject| subject.selectors.values())
+            .any(|selector| {
+                matches!(selector, CompiledCommitEvidenceSelector::TargetField { field: read, .. }
+                    if *read == field.logical.id)
+            })
 }
 
 /// The spellings under which the compiled model names one field.

@@ -63,7 +63,9 @@
   revision of the whole register is not a condition. Each step checks what it
   uses: its fields with their types, the right to filter by them, and the
   definition of its action. The host refuses a changed one with
-  `flow.register.contract-changed` and names the field or the action.
+  `flow.register.contract-changed` and names the field or the action. An added
+  optional question of an action does not stop a flow either, if the register
+  lists the earlier action in `continuesFrom`. The step leaves the question open.
 - A register action also takes its `conflict` path when somebody else changed
   the record after the run read it. Nothing is sent and the business key stays
   free. Without the path the run stops with `condition-refused`. It stopped

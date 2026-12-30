@@ -17,6 +17,9 @@
 //! too. A hook without a principal only informs and is left out, as are the
 //! relationships other types declare.
 //!
+//! An immediate Action may also gain optional inputs that only fill fields. A
+//! call without them writes and checks what it did before.
+//!
 //! An earlier revision stays on the list while every later step continues the
 //! Action too. The fields added since then are kept with it, because a field
 //! nothing reads today may get a reader in another Record type later.
@@ -29,13 +32,16 @@ use tokio_postgres::GenericClient;
 
 use crate::immediate_actions::definition_revision;
 use crate::model::{
-    CompiledAction, CompiledActionExecution, CompiledActionPermission, CompiledEntity,
-    CompiledEventDelivery, CompiledEventDeliveryInventory, CompiledRegistry,
+    CompiledAction, CompiledActionExecution, CompiledActionInput, CompiledActionPermission,
+    CompiledEntity, CompiledEventDelivery, CompiledEventDeliveryInventory, CompiledRegistry,
 };
 use crate::package::VerifiedPredecessorPackage;
+use crate::plan::optional_input_index;
 use crate::postgres::{ExpectedRegistryIdentity, RuntimeRevoke, SqlIdentifier};
 use crate::record_contract::{contract_deliveries, record_contract};
-use crate::unread_field::{other_record_type_reads_field, record_type_reads_field, remove_field};
+use crate::unread_field::{
+    action_reads_field, other_record_type_reads_field, record_type_reads_field, remove_field,
+};
 
 pub const ACTION_CONTINUATIONS_TABLE: &str = "registry_internal.registry_action_continuations";
 
@@ -115,6 +121,8 @@ struct ActivationStep<'a> {
     added: AddedFields,
     /// The Actions whose revision is the predecessor's without `added`.
     unchanged_actions: BTreeSet<&'a str>,
+    /// Those, and the Actions that only gained inputs a call may leave out.
+    continued_actions: BTreeSet<&'a str>,
 }
 
 impl<'a> ActivationStep<'a> {
@@ -129,7 +137,7 @@ impl<'a> ActivationStep<'a> {
                 .fields
                 .keys()
                 .filter(|field| !before.fields.contains_key(*field))
-                .filter(|field| changes_no_write(candidate.entities, id, field))
+                .filter(|field| changes_no_write(candidate, id, field))
                 .cloned()
                 .collect::<BTreeSet<_>>();
             for field in &fields {
@@ -139,22 +147,28 @@ impl<'a> ActivationStep<'a> {
                 added.insert(id.clone(), fields);
             }
         }
-        let unchanged_actions = candidate
-            .actions
-            .iter()
-            .filter(|action| {
-                predecessor.action(&action.id).is_some_and(|before| {
-                    before.definition_revision == definition_revision(action, &entities)
-                })
-            })
-            .map(|action| action.id.as_str())
-            .collect();
+        let mut unchanged_actions = BTreeSet::new();
+        let mut continued_actions = BTreeSet::new();
+        for action in candidate.actions {
+            let Some(before) = predecessor.action(&action.id) else {
+                continue;
+            };
+            if before.definition_revision == definition_revision(action, &entities) {
+                unchanged_actions.insert(action.id.as_str());
+                continued_actions.insert(action.id.as_str());
+            } else if without_added_inputs(before, action, candidate.entities).is_some_and(
+                |earlier| before.definition_revision == definition_revision(&earlier, &entities),
+            ) {
+                continued_actions.insert(action.id.as_str());
+            }
+        }
         Self {
             predecessor,
             candidate,
             entities,
             added,
             unchanged_actions,
+            continued_actions,
         }
     }
 
@@ -175,9 +189,7 @@ impl<'a> ActivationStep<'a> {
             .flat_map(|entry| fields_of(&entry.added_fields))
             .collect::<BTreeSet<_>>()
             .into_iter()
-            .filter(|(record_type, field)| {
-                changes_no_write(self.candidate.entities, record_type, field)
-            })
+            .filter(|(record_type, field)| changes_no_write(self.candidate, record_type, field))
             .collect::<BTreeSet<_>>();
         let mut continuations = Vec::new();
         for action in self.candidate.actions {
@@ -229,7 +241,7 @@ impl<'a> ActivationStep<'a> {
     ) -> Option<(&'a CompiledAction, AddedFields)> {
         let before = self.predecessor.action(&action.id)?;
         if !before.permissions.contains(permission)
-            || !self.unchanged_actions.contains(action.id.as_str())
+            || !self.continued_actions.contains(action.id.as_str())
             || !self.keeps_rules_around(action, &permission.profile_id)
         {
             return None;
@@ -410,6 +422,38 @@ pub(crate) fn grants_no_more(
     })
 }
 
+/// An immediate `action` without the optional inputs that `before` lacks, and
+/// without the values they fill in. Whatever else uses such an input stays, so
+/// the result differs from `before` then. `None` for a Proposal Action, whose
+/// reviewer saw the inputs, and for a function, which gets every input.
+fn without_added_inputs(
+    before: &CompiledAction,
+    action: &CompiledAction,
+    entities: &BTreeMap<String, CompiledEntity>,
+) -> Option<CompiledAction> {
+    if action.execution != CompiledActionExecution::Immediate || action.handler.is_some() {
+        return None;
+    }
+    let added = |input: &CompiledActionInput| {
+        !input.required
+            && input.required_when.is_none()
+            && input.allowed_when.is_none()
+            && input.derived_required_when.is_none()
+            && input.derived_allowed_when.is_none()
+            && !before.inputs.iter().any(|earlier| earlier.id == input.id)
+    };
+    let mut earlier = action.clone();
+    earlier.inputs.retain(|input| !added(input));
+    for effect in &mut earlier.effects {
+        let entity = entities.get(&effect.target.entity_id)?;
+        effect.mutations.retain(|mutation| {
+            !optional_input_index(action, entity, mutation)
+                .is_some_and(|index| added(&action.inputs[index]))
+        });
+    }
+    Some(earlier)
+}
+
 /// The Record types `action` writes or checks. The compiler lists the type of
 /// each guard among the target uses.
 fn record_types_of(action: &CompiledAction) -> BTreeSet<&String> {
@@ -431,12 +475,10 @@ fn fields_of(fields: &AddedFields) -> impl Iterator<Item = (&str, &str)> {
 
 /// Whether a write that leaves `field` of `record_type` empty means the same as
 /// one before the field existed: the field is optional without a condition,
-/// BReg fills it with nothing, and no rule reads it.
-fn changes_no_write(
-    entities: &BTreeMap<String, CompiledEntity>,
-    record_type: &str,
-    field: &str,
-) -> bool {
+/// BReg fills it with nothing, and no rule reads it. A check of another Action
+/// is such a rule, because a negated one passes on an empty field.
+fn changes_no_write(rules: &WriteRules<'_>, record_type: &str, field: &str) -> bool {
+    let entities = rules.entities;
     let Some(entity) = entities.get(record_type) else {
         return false;
     };
@@ -455,6 +497,10 @@ fn changes_no_write(
         && declared.generate.is_none()
         && !record_type_reads_field(entities, entity, stored)
         && !other_record_type_reads_field(entities, entity, stored)
+        && !rules
+            .actions
+            .iter()
+            .any(|action| action_reads_field(action, record_type, stored))
 }
 
 /// Only an activation writes the table, as the migration role. The runtime
@@ -899,6 +945,182 @@ pub(crate) mod tests {
         );
     }
 
+    /// Lets the Action take the optional input `id` and fill the field `id`.
+    fn with_input(mut project: Value, id: &str) -> Value {
+        let action = &mut project["actions"]["register-site"];
+        push(
+            &mut action["inputs"],
+            json!({"id": id, "type": "string", "maximumLength": 40,
+                "classification": "internal"}),
+        );
+        action["plan"]["effects"][0]["set"][id] = json!({"fromInput": id});
+        project
+    }
+
+    #[test]
+    fn an_action_continues_over_an_optional_input_that_only_fills_a_field() {
+        let first = compile(&project());
+        let both = compile(&with_input(with_field(project(), "note"), "note"));
+        let list = activate(&[("A", &first), ("B", &both)]);
+        assert_eq!(revisions(&list), ["A"]);
+        assert_eq!(
+            list[0].action_revision,
+            first.actions().actions[0].definition_revision
+        );
+        // The field may also come first, and a further question may follow.
+        let field = compile(&with_field(project(), "note"));
+        let further = compile(&with_input(
+            with_input(with_field(with_field(project(), "note"), "remark"), "note"),
+            "remark",
+        ));
+        assert_eq!(
+            revisions(&activate(&[
+                ("A", &first),
+                ("B", &field),
+                ("C", &both),
+                ("D", &further)
+            ])),
+            ["C", "B", "A"]
+        );
+    }
+
+    /// A call of the earlier register lacks the input, so none of these means
+    /// the same without it.
+    #[test]
+    fn an_input_that_does_more_than_fill_a_field_holds_the_action() {
+        type Change = fn(&mut Value);
+        let changes: [(&str, Change); 6] = [
+            ("nothing else", |_| {}),
+            ("required", |project| {
+                project["actions"]["register-site"]["inputs"][1]["required"] = json!(true);
+            }),
+            ("required under a condition", |project| {
+                project["actions"]["register-site"]["inputs"][1]["requiredWhen"] =
+                    json!({"field": "name", "equals": "North"});
+            }),
+            ("a constant for the added field", |project| {
+                project["actions"]["register-site"]["plan"]["effects"][0]["set"]["note"] =
+                    json!({"value": "new"});
+            }),
+            ("another value", |project| {
+                project["actions"]["register-site"]["plan"]["effects"][0]["set"]["area"] =
+                    json!({"value": "south"});
+            }),
+            ("an earlier input fills another field", |project| {
+                project["actions"]["register-site"]["plan"]["effects"][0]["set"]["note"] =
+                    json!({"fromInput": "name"});
+            }),
+        ];
+        let before = compile(&project());
+        for (name, change) in changes {
+            let mut project = with_input(with_field(project(), "note"), "note");
+            change(&mut project);
+            assert_eq!(
+                revisions(&activate(&[("A", &before), ("B", &compile(&project))])).len(),
+                usize::from(name == "nothing else"),
+                "{name}"
+            );
+        }
+        // An effect that only the input fills needs it.
+        let mut project = with_input(with_field(project(), "note"), "note");
+        let effects = &mut project["actions"]["register-site"]["plan"]["effects"];
+        push(
+            effects,
+            json!({"id": "region", "target": {"recordType": "region"},
+                "operation": "create", "set": {"name": {"fromInput": "note"}}}),
+        );
+        project["recordTypes"]["region"]["fields"][0]["required"] = json!(false);
+        push(
+            &mut project["accessProfiles"]["clerk"]["permissions"]["actions"][0]["targets"],
+            json!({"recordType": "region", "rowBoundaries": "unrestricted"}),
+        );
+        let mut before_region = self::project();
+        before_region["recordTypes"]["region"]["fields"][0]["required"] = json!(false);
+        assert!(activate(&[("A", &compile(&before_region)), ("B", &compile(&project))]).is_empty());
+        // A call that carries an input the Action no longer takes is another one.
+        let both = compile(&with_input(with_field(project(), "note"), "note"));
+        let field = compile(&with_field(project(), "note"));
+        assert!(activate(&[("A", &both), ("B", &field)]).is_empty());
+    }
+
+    /// The clerk also corrects a site, with an Action of its own.
+    fn with_correction(mut project: Value) -> Value {
+        project["actions"]["correct-site"] = json!({
+            "execution": {"mode": "immediate"},
+            "inputs": [
+                {"id": "site", "type": "reference", "target": "site", "required": true,
+                    "classification": "internal"},
+                {"id": "area", "type": "string", "maximumLength": 40, "required": true,
+                    "classification": "internal"}
+            ],
+            "plan": {"type": "fixed", "effects": [{"id": "corrected",
+                "target": {"fromInput": "site"}, "operation": "patch",
+                "set": {"area": {"fromInput": "area"}}}]}});
+        push(
+            &mut project["accessProfiles"]["clerk"]["permissions"]["actions"],
+            json!({"action": "correct-site", "operations": ["invoke"],
+                "results": ["corrected"],
+                "targets": [{"recordType": "site", "rowBoundaries": "unrestricted"}]}),
+        );
+        project
+    }
+
+    /// Lets the correction refuse a site whose note says so. It passes on an
+    /// empty note.
+    fn with_check_of_the_correction(mut project: Value) -> Value {
+        project["actions"]["correct-site"]["commitGuards"] = json!({"targets": [{"input": "site",
+            "when": {"not": {"field": "note", "equals": "conflict"}}}]});
+        project
+    }
+
+    fn revisions_of(list: &[ActionContinuation], action: &str) -> Vec<String> {
+        list.iter()
+            .filter(|entry| entry.action_id == action)
+            .map(|entry| entry.registry_revision.clone())
+            .collect()
+    }
+
+    /// The check stands in another Action, and may come in a later step.
+    #[test]
+    fn a_check_of_another_action_reads_the_added_field() {
+        let first = compile(&with_correction(project()));
+        let field = with_field(with_correction(project()), "note");
+        let asked = with_input(field.clone(), "note");
+        for noted in [field, asked] {
+            let second = compile(&noted);
+            let checking = compile(&with_check_of_the_correction(noted));
+            let step = activate(&[("A", &first), ("B", &second)]);
+            assert_eq!(revisions_of(&step, "register-site"), ["A"]);
+            let step = activate(&[("A", &first), ("B", &checking)]);
+            assert!(step.is_empty(), "{step:?}");
+            let chain = activate(&[("A", &first), ("B", &second), ("C", &checking)]);
+            assert_eq!(revisions_of(&chain, "register-site"), ["B"]);
+            assert!(revisions_of(&chain, "correct-site").is_empty());
+        }
+    }
+
+    /// Without the input, the correction would now empty the field, which a
+    /// later call may have filled.
+    #[test]
+    fn an_optional_input_that_clears_its_field_holds_the_action() {
+        let before = compile(&with_correction(project()));
+        for (value, expected) in [
+            (json!({"fromInput": "note"}), &["A"][..]),
+            (json!({"fromInput": "note", "onMissing": "clear"}), &[][..]),
+        ] {
+            let mut project = with_field(with_correction(project()), "note");
+            let action = &mut project["actions"]["correct-site"];
+            push(
+                &mut action["inputs"],
+                json!({"id": "note", "type": "string", "maximumLength": 40,
+                    "classification": "internal"}),
+            );
+            action["plan"]["effects"][0]["set"]["note"] = value;
+            let list = activate(&[("A", &before), ("B", &compile(&project))]);
+            assert_eq!(revisions_of(&list, "correct-site"), expected);
+        }
+    }
+
     #[test]
     fn a_field_with_a_rule_of_its_own_may_change_a_write() {
         type Change = fn(&mut Value);
@@ -929,7 +1151,7 @@ pub(crate) mod tests {
                 .remove("actions");
             change(&mut project["recordTypes"]["site"]["fields"][4]);
             assert_eq!(
-                changes_no_write(compile(&project).entities(), "site", "note"),
+                changes_no_write(&WriteRules::compiled(&compile(&project)), "site", "note"),
                 name == "optional",
                 "{name}"
             );

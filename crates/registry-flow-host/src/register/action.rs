@@ -167,7 +167,7 @@ impl Action {
     }
 
     /// The register says for which earlier definitions a prepared call still
-    /// means the same. An added optional field is such a change.
+    /// means the same. An added optional field or question is such a change.
     fn continues(&self, host: &Register, binding: &BRegActionBinding) -> bool {
         let approved = self.definition_revision.as_str();
         binding.definition_revision() == approved
@@ -201,6 +201,17 @@ impl Action {
         if !self.continues(host, &binding) {
             return Err(Unfit::changed(Changed::Action(self.name.to_string())));
         }
+        // The register continues the action over questions that it may leave
+        // open. The approved definition has the inputs of the contract alone.
+        let added = if binding.definition_revision() == self.definition_revision.as_str() {
+            0
+        } else {
+            let known = |api: &str| self.inputs.keys().any(|input| input.as_str() == api);
+            d.inputs()
+                .iter()
+                .filter(|input| !input.required() && !known(input.api_name()))
+                .count()
+        };
         require(
             binding.mode() == BRegActionMode::Immediate
                 && !binding.is_handler()
@@ -214,6 +225,7 @@ impl Action {
                 && d.result_effects().len() == self.effects.len()
                 && d.inputs().len()
                     == self.inputs.len()
+                        + added
                         + self.approval.as_ref().map_or(0, |approval| {
                             3 + approval.result_files.len() + approval.context_files.len()
                         }),

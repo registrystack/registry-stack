@@ -101,6 +101,20 @@ fn with_optional_fields(source: &Value, ids: &[&str]) -> Value {
     source
 }
 
+/// `source` whose target has the optional field `id`, filled by an optional
+/// input of the Action that creates a target.
+fn with_optional_input(source: &Value, id: &str) -> Value {
+    let mut source = with_optional_fields(source, &[id]);
+    let action = &mut source["actions"]["register-target"];
+    action["inputs"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id": id, "type": "string", "maximumLength": 64,
+            "classification": "internal"}));
+    action["plan"]["effects"][0]["set"][id] = json!({"fromInput": id});
+    source
+}
+
 /// One stored entry: the register revision, the revision of the Action in it,
 /// and the fields added since.
 type Entry = (String, String, Value);
@@ -858,6 +872,60 @@ async fn a_repeat_after_harmless_changes_gets_the_first_answer() {
     }
     assert_eq!(written(fixture).await, written_once);
     upgraded.fixture.finish().await;
+}
+
+/// The second package asks one more optional question. A call from before gets
+/// its first answer, and one that was not sent yet still writes its target.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_call_without_an_added_optional_input_goes_on() {
+    let (fixture, first) = first_package().await;
+    let register = json!({"input": {"name": "One"}});
+    let answer = post(fixture.service(), REGISTER, "register", &register).await;
+    assert!(answer.0.is_success(), "{answer:?}");
+    let (package, active) = proposal_activation::activate_successor_over_verified_predecessor(
+        &fixture,
+        &fixture.registry,
+        &fixture.identity,
+        &first.predecessor(),
+        &with_optional_input(&source(), "remark"),
+    )
+    .await;
+    assert_eq!(
+        list(&fixture, &active, "register-target").await,
+        [entry(&fixture.registry, "register-target", &["remark"])]
+    );
+    let service = successor_service(&fixture, package.registry(), &active);
+    let (before, _) = written(&fixture).await;
+    assert_eq!(
+        post(service.clone(), REGISTER, "register", &register).await,
+        answer
+    );
+    assert_eq!(written(&fixture).await.0, before);
+    // The spent key does not take the answer to the new question.
+    let more = json!({"input": {"name": "One", "remark": "Later"}});
+    let (status, refusal) = post(service.clone(), REGISTER, "register", &more).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{refusal}");
+    for (key, body) in [("waiting", &register), ("answered", &more)] {
+        let (status, answer) = post(service.clone(), REGISTER, key, body).await;
+        assert!(status.is_success(), "{answer}");
+    }
+    assert_eq!(written(&fixture).await.0, before + 2);
+    let remarks = fixture
+        .database
+        .admin
+        .query(
+            "SELECT convert_from(snapshot, 'UTF8')::jsonb ->> 'remark'
+               FROM registry_internal.registry_revisions WHERE entity_id='target'
+              ORDER BY 1 NULLS FIRST",
+            &[],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|row| row.get::<_, Option<String>>(0))
+        .collect::<Vec<_>>();
+    assert_eq!(remarks, [None, None, Some("Later".to_owned())]);
+    fixture.finish().await;
 }
 
 /// The second package changes what the Action writes, so the repeat is

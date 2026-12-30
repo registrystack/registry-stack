@@ -392,6 +392,13 @@
   `409 idempotency.key-reused` before, which left a caller whose answer was
   lost without a way to learn it. Every other difference still answers `409`,
   and a receipt past its horizon still answers `410 idempotency.expired`.
+- `continuesFrom` also holds over an added optional input of an immediate Action
+  that only sets optional fields nothing reads. A call prepared before leaves it
+  out and writes what it wrote then. An input with a condition, with
+  `onMissing: clear`, or that a check uses ends the list.
+- A check of any Action, a boundary on its targets and a value that it hands to
+  Evidence count as readers of a field. An added field with such a reader ends
+  `continuesFrom` and blocks an open submitted Proposal.
 - Fixed: `bregctl apply` of a successor gives back `USAGE` on the schema
   `registry_internal`, and `SELECT` on its tables `registry_state`,
   `registry_field_encryption_keys`, `registry_field_encryption_flips` and

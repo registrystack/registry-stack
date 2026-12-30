@@ -23,7 +23,7 @@ pub fn condition_inputs(action: &crate::model::CompiledAction) -> BTreeSet<&str>
 /// The declaration position of the optional input this mutation needs, for a
 /// fixed effect that writes nothing to the field when the input is missing. A
 /// handler's result stands as written.
-fn optional_input_index(
+pub(crate) fn optional_input_index(
     action: &CompiledAction,
     entity: &CompiledEntity,
     mutation: &CompiledPlanMutation,

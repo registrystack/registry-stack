@@ -339,6 +339,38 @@ async fn an_added_field_is_no_obstacle_when_the_register_continues_the_action() 
 }
 
 #[tokio::test]
+async fn an_added_question_is_left_open_when_the_register_continues_the_action() {
+    for (continues, required) in [(true, false), (true, true), (false, false)] {
+        let (client, server) = serve().await;
+        let owner = register(client, ALL);
+        let request = prepared(&owner).await;
+        let mut described = edited(continues);
+        let action = &mut described["actions"][0];
+        action["revision"] = json!(ContentDigest::for_bytes(b"added question"));
+        let mut question = action["inputs"][0].clone();
+        question["id"] = json!("remark");
+        question["apiName"] = json!("remark");
+        question["required"] = json!(required);
+        action["inputs"].as_array_mut().unwrap().push(question);
+        *server.metadata.lock().unwrap() = described;
+        server.script.lock().unwrap().push(Answer::Receipt);
+        let observed = owner.observe(&request, Mode::Dispatch, None).await;
+        let sent = server.calls.lock().unwrap().len();
+        if continues && !required {
+            owner.preflight().await.unwrap();
+            assert!(matches!(observed, Observation::Confirmed { .. }));
+            assert_eq!(sent, 1);
+            let command = &server.calls.lock().unwrap()[0].1;
+            assert!(!command.contains("remark"), "{command}");
+        } else {
+            assert!(owner.preflight().await.is_err());
+            assert!(matches!(observed, Observation::Invalid));
+            assert_eq!(sent, 0);
+        }
+    }
+}
+
+#[tokio::test]
 async fn a_changed_action_stops_the_step_and_names_what_changed() {
     let mut other_rule = edited(false);
     other_rule["actions"][0]["revision"] = json!(ContentDigest::for_bytes(b"other rule"));
