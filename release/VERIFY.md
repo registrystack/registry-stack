@@ -224,7 +224,7 @@ jq -e --arg tag "${tag}" '
   ($tag | capture("^v(?<major>[0-9]+)\\.(?<minor>[0-9]+)\\.(?<patch>[0-9]+)$") |
     {major: (.major | tonumber), minor: (.minor | tonumber), patch: (.patch | tonumber)}) as $version |
   (if ($version.major > 0 or $version.minor >= 63)
-   then ["booking", "breg", "breg-mcp", "breg-review", "casework", "discovery", "evidence", "evidence-oid4vci", "notifications", "registry-document-generation"]
+   then ["booking", "breg", "casework", "discovery", "evidence", "evidence-oid4vci", "notifications", "registry-document-generation"]
    elif $version.minor >= 39
    then ["breg", "breg-mcp", "breg-review", "casework", "discovery", "evidence", "evidence-oid4vci", "messaging", "registry-render", "scheduling"]
    elif $version.minor >= 38
@@ -314,7 +314,10 @@ and Python client namespace also joins in `v0.44.0`, under
 client namespaces, image and image evidence. Earlier releases keep their
 original inventory. From `v0.63.0`, verify the image and evidence names
 `booking`, `notifications` and `registry-document-generation`. Earlier releases
-retain `scheduling`, `messaging` and `registry-render`. Never edit a signed
+retain `scheduling`, `messaging` and `registry-render`. From `v0.63.0`, the
+citizen services ship as the binaries `registry-mcp` and `confirmation` and
+have no image or image evidence of their own. Earlier releases keep `breg-mcp`
+and `breg-review`. Never edit a signed
 manifest or checksum list to translate a name.
 Registry Adapter binaries join in `v0.46.0`, as set by
 `ADAPTER_FIRST_RELEASE`. Its image is authored and remains held while
@@ -408,7 +411,8 @@ reports and Grype reports for `evidence`, `mint`, and `relay`, joined by
 `v0.30.0`, with `scheduling` from `v0.33.0`. Reports for `breg-mcp`,
 `breg-review`, `messaging`, `registry-render`, and `evidence-oid4vci` join from
 `v0.38.0`, and `evidence-oid4vp` and `functions-host` join from `v0.56.1`. Reports for `documents` join
-from `v0.57.0`. From `v0.61.0`, expect the SPDX, Syft and Grype reports for
+from `v0.57.0`. The `breg-mcp` and `breg-review` reports end with `v0.62.0`.
+From `v0.61.0`, expect the SPDX, Syft and Grype reports for
 `registry-service-runtime` and `registry-compact` too. The planned v0.64.0
 roster also requires all three reports for `registry-service-tools`.
 Coordinator reports apply from
