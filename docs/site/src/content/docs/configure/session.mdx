@@ -612,6 +612,7 @@ Session verifies the external ID token and exchanges it at `issuer.token` for ea
 Session refuses the whole sign-in if any exchange is refused, or if the response `scope` parameter or the JWT `scope` or `scp` claim, wherever the issuer supplies one, names a different set of scopes than Session requested for that audience. Order does not matter.
 When Session requested scopes and the exchange supplies none of the three, Session also refuses the sign-in.
 A token without a `scope` or `scp` claim passes when the response `scope` parameter names the requested set.
+The `iss` claim of each exchanged token must be `issuer.id`, letter for letter. Any other value, or none, refuses the whole sign-in.
 
 In `identity-deployment.yaml`, add a `sessionExchangeClients` entry for each external sign-in kind.
 
@@ -731,6 +732,7 @@ and register the exact loopback callback URI in development posture.
     crates/registry-session/tests/external_identity.rs;
     crates/registry-session/src/issuer.rs exchange_identity, exchange_scope_mismatch, exchange_token_accepted;
     crates/registry-session/tests/external_identity.rs widened_exchange_response_or_claim_scope_refuses_the_whole_sign_in,
+    an_exchanged_token_of_another_issuer_refuses_the_whole_sign_in,
     exchange_returning_fewer_scopes_than_requested_refuses_the_whole_sign_in, exchange_token_without_any_scope_when_scopes_were_requested_refuses_the_whole_sign_in;
     crates/registry-thunderid-tooling/src/identity_facts.rs merge_with_audiences;
     crates/registry-thunderid-tooling/fixtures/identity/registers/deployment.yaml;
