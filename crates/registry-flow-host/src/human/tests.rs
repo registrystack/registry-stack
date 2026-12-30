@@ -1033,36 +1033,3 @@ fn the_decision_sends_only_the_exact_permitted_answer_reference() {
     protected["findings"] = json!({});
     assert!(bind(&protected).is_err());
 }
-
-#[test]
-fn only_caseworks_own_answer_says_that_it_holds_no_receipt() {
-    use dispatch::holds_no_receipt;
-    use registry_casework_client::CaseworkProtocolFailure;
-    let problem = |status, code| CaseworkClientError::Problem {
-        status,
-        code,
-        problem_type: None,
-        detail: None,
-        trace_id: None,
-        validation: None,
-    };
-    assert!(holds_no_receipt(&problem(
-        404,
-        CaseworkProblemCode::RequestNotFound
-    )));
-    for other in [
-        problem(403, CaseworkProblemCode::AuthenticationRefused),
-        problem(410, CaseworkProblemCode::IdempotencyExpired),
-        // The page of a proxy, or an answer that never came.
-        CaseworkClientError::Protocol {
-            status: 404,
-            failure: CaseworkProtocolFailure::MediaType,
-            trace_id: None,
-        },
-        CaseworkClientError::Transport {
-            kind: TransportKind::Timeout,
-        },
-    ] {
-        assert!(!holds_no_receipt(&other), "{other}");
-    }
-}

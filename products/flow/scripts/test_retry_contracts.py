@@ -17,17 +17,15 @@ def contracts():
              *ROOT.glob("crates/registry-flow*/tests/fixtures/**/contracts/providers/*.json")]
     for path in sorted(files):
         document = json.loads(path.read_text())
-        # The first format has its own office adapter, which sends once.
-        first = document["apiVersion"].endswith("/v1alpha1") and "capabilityVersion" not in document
         for name, variants in document.get("operations", {}).items():
             for variant in variants:
-                yield f"{path.relative_to(ROOT)} {name}", first, variant.get("contract", variant)
+                yield f"{path.relative_to(ROOT)} {name}", variant.get("contract", variant)
 
 
 class RetryContracts(unittest.TestCase):
     def test_the_key_of_the_owner_decides_how_often_a_request_may_leave(self):
         seen = set()
-        for place, first, operation in contracts():
+        for place, operation in contracts():
             activity, recovery = operation["activity"], operation["recovery"]
             with self.subTest(place=place):
                 keyed = recovery["protection"] == "business-key"
@@ -35,8 +33,13 @@ class RetryContracts(unittest.TestCase):
                     self.assertFalse(keyed)
                     continue
                 self.assertEqual(recovery["maximumAttempts"] > 1, keyed)
-                if activity in KEEP_THE_KEY and not (first and activity in OFFICE):
+                if activity in OFFICE:
+                    # Only by-key settlement gives the request a work ID, and
+                    # Casework keeps no other key for good.
+                    self.assertEqual(keyed, recovery.get("settlement") == "by-key")
+                elif activity in KEEP_THE_KEY:
                     self.assertTrue(keyed)
+                if activity in KEEP_THE_KEY and keyed:
                     seen.add(activity)
                 if recovery.get("settlement") == "by-key" and activity not in ONE_ATTEMPT:
                     self.assertTrue(keyed, "closing by key needs an owner that keeps the key")

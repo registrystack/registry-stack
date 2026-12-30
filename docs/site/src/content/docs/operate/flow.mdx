@@ -225,6 +225,11 @@ Restoring Flow cannot undo a licence change.
 Keep the original request identifier and the connection settings for that run.
 If a reply is missing, check the original request with the owner.
 A timeout alone cannot tell you whether a licence changed.
+A v2 run sends a lost office request again only when Casework answers that it does not know it.
+
+Casework prevents a second case with the keys in its database.
+If you restore Casework from an older backup, compare its cases with the open runs before the Flow worker starts, because the keys received since that backup are gone.
+Do not rename a Casework producer in both products while a request waits for its receipt, because the new name makes a new key.
 
 For a v2 run with several blocked questions, issue one `reconcile` command at the current revision.
 Flow checks each eligible request once, leaving other questions on their usual schedule.
@@ -233,7 +238,7 @@ If you lost the command reply, repeat the original command with the same ID and 
 After the recovery window closes, Flow can still accept a verified result for the original request.
 Do not submit a second renewal.
 
-{/* Evidence: crates/registry-flow/src/service.rs mark_rechecks, crates/registry-flow/src/worker/execution.rs mark_rechecks, crates/registry-flow/src/occurrence_tests/fair_lookup.rs reconcile_checks_every_held_question_once_then_waits_for_the_last_answer, crates/registry-flow/src/occurrence_tests/external.rs late_booking_proof_clears_only_the_matching_expiry_and_never_resends */}
+{/* Evidence: crates/registry-flow/src/service.rs mark_rechecks, crates/registry-flow/src/worker/execution.rs mark_rechecks, crates/registry-flow/src/occurrence_tests/fair_lookup.rs reconcile_checks_every_held_question_once_then_waits_for_the_last_answer, crates/registry-flow/src/occurrence_tests/external.rs late_booking_proof_clears_only_the_matching_expiry_and_never_resends, crates/registry-flow-host/src/human/dispatch.rs may_send_again, crates/registry-casework/src/review/work.rs check_fresh */}
 
 If you have only the filing reference, [list the matching runs](https://github.com/registrystack/registry-stack/blob/main/crates/registry-flow/README.md#list-runs-for-a-reference).
 If Flow reports `flow.lookup.page-required`, add `"page": {}` to the lookup request.

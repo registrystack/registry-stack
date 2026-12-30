@@ -234,3 +234,49 @@ fn a_filed_record_is_configured_completely_or_not_at_all() {
     answers.answers = serde_json::from_value(json!({"check":"finding"})).unwrap();
     assert!(answers.check_operation(&office.operation).is_err());
 }
+
+#[test]
+fn only_caseworks_own_answer_about_a_work_id_lets_a_question_go_again() {
+    use dispatch::may_send_again;
+    use registry_casework_client::CaseworkProtocolFailure;
+    let problem = |status, code| CaseworkClientError::Problem {
+        status,
+        code,
+        problem_type: None,
+        detail: None,
+        trace_id: None,
+        validation: None,
+    };
+    let absent = problem(404, CaseworkProblemCode::RequestNotFound);
+    let office = office(&policy());
+    let body = office
+        .submission(&request(&office, Uuid::new_v4(), "first", "It came back."))
+        .unwrap();
+    assert!(may_send_again(&body, &absent));
+    for other in [
+        problem(403, CaseworkProblemCode::AuthenticationRefused),
+        problem(410, CaseworkProblemCode::IdempotencyExpired),
+        // The page of a proxy, or an answer that never came.
+        CaseworkClientError::Protocol {
+            status: 404,
+            failure: CaseworkProtocolFailure::MediaType,
+            trace_id: None,
+        },
+        CaseworkClientError::Transport {
+            kind: TransportKind::Timeout,
+        },
+    ] {
+        assert!(!may_send_again(&body, &other), "{other}");
+    }
+    // Casework can forget a request without a work ID.
+    let Body::Work(work) = body else {
+        panic!("a run of this format has a work ID")
+    };
+    let timed = Body::Timed(TimedReviewCreateRequest {
+        request: work.request.clone(),
+        expires_after_seconds: 3600,
+    });
+    for legacy in [timed, Body::Ordinary(work.request)] {
+        assert!(!may_send_again(&legacy, &absent));
+    }
+}
