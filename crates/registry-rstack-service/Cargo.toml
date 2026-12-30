@@ -16,3 +16,4 @@ schema = ["registry-platform-config/schema"]
 
 [dependencies]
 registry-platform-config = { workspace = true, features = ["service-authoring"] }
+serde_json = { workspace = true }
