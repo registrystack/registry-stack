@@ -216,10 +216,13 @@ pub fn prepare_submission(
 /// template, sender profile or value rule is consulted, so an earlier request
 /// stays readable after the package has changed.
 fn read_submission(body: &[u8]) -> Result<(SubmitMessageRequest, String), ProblemCode> {
-    let value = parse_json_strict(body).map_err(|_| ProblemCode::RequestInvalid)?;
-    let canonical = canonicalize_json(&value).map_err(|_| ProblemCode::RequestUnprocessable)?;
+    let value =
+        parse_json_strict(body).map_err(|_may_quote_message| ProblemCode::RequestInvalid)?;
+    let canonical = canonicalize_json(&value)
+        .map_err(|_may_quote_message| ProblemCode::RequestUnprocessable)?;
     let request_hash = idempotency_key(REQUEST_HASH_DOMAIN, &[&canonical]);
-    let request = serde_json::from_value(value).map_err(|_| ProblemCode::RequestUnprocessable)?;
+    let request = serde_json::from_value(value)
+        .map_err(|_may_quote_message| ProblemCode::RequestUnprocessable)?;
     Ok((request, request_hash))
 }
 
