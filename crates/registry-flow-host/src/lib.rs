@@ -3,7 +3,7 @@
 //! product and purpose. Process inputs never select these connections.
 
 use registry_flow::{Error, Observation};
-use registry_platform_httputil::client::TokenProvider;
+use registry_platform_httputil::client::{TokenError, TokenProvider};
 use std::sync::Arc;
 
 mod adapter;
@@ -59,6 +59,42 @@ fn no_register_grant(_unbound: registry_breg_client::BRegMetadataSelectionError)
 // exchange failures separately because a dispatched action may have taken effect.
 fn invalid_action(_rejected_command: registry_breg_client::BRegActionError) -> Error {
     Error::Invalid
+}
+
+// An issuer that gave no answer, or that is restarting or overloaded, has
+// refused nothing. Every other failure means that there is no authority.
+fn no_token(error: TokenError) -> Error {
+    match error {
+        TokenError::Unavailable
+        | TokenError::Transport { .. }
+        | TokenError::Protocol {
+            status: 408 | 429 | 500..=599,
+        } => Error::Unavailable,
+        _ => Error::Denied,
+    }
+}
+
+#[test]
+fn only_an_answer_of_the_token_issuer_is_a_refusal() {
+    use registry_platform_httputil::client::{OAuthErrorCode, TransportKind};
+    let connect = TransportKind::Connect;
+    assert_eq!(no_token(TokenError::Unavailable), Error::Unavailable);
+    assert_eq!(
+        no_token(TokenError::Transport { kind: connect }),
+        Error::Unavailable
+    );
+    for status in [408, 429, 500, 502, 503, 504] {
+        assert_eq!(
+            no_token(TokenError::Protocol { status }),
+            Error::Unavailable
+        );
+    }
+    for status in [200, 400, 401, 403, 404] {
+        assert_eq!(no_token(TokenError::Protocol { status }), Error::Denied);
+    }
+    assert_eq!(no_token(TokenError::ScopeNarrowed), Error::Denied);
+    let code = OAuthErrorCode::InvalidClient;
+    assert_eq!(no_token(TokenError::Refused { code }), Error::Denied);
 }
 
 // The worker cannot use a reference until the resolver yields its exact bytes.

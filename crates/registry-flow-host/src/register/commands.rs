@@ -412,11 +412,7 @@ impl Commands {
     // for every subsequent read, send or receipt query. Refresh at the next
     // boundary and refuse a different issuer or subject on the original key.
     async fn caller(&self) -> Result<(BaseRegistryClient, Option<ContentDigest>)> {
-        let token = self
-            .token
-            .bearer_token()
-            .await
-            .map_err(|_no_resolved_credential| Error::Unavailable)?;
+        let token = self.token.bearer_token().await.map_err(crate::no_token)?;
         let actor = token
             .caller_digest()
             .map(|id| ContentDigest::for_bytes(&id));

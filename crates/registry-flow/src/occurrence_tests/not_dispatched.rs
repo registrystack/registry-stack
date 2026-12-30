@@ -154,17 +154,25 @@ async fn a_lost_answer_after_a_call_that_never_left_sends_nothing_twice() {
 }
 
 #[tokio::test]
-async fn a_call_that_never_leaves_ends_with_the_recovery_time() {
+async fn a_call_that_never_leaves_outlasts_its_recovery_time() {
     let owner = Scripted::prepared(
         Some(json!({"command":"frozen"})),
         std::iter::repeat_with(unsent).take(9),
     );
-    let (flow, caller, run, _dir) = write_once(owner.clone(), Kind::Exclusive, 4).await;
+    let (flow, caller, run, _dir) = write_once(owner.clone(), Kind::Exclusive, 3).await;
+    let started = std::time::Instant::now();
     let mut at = 1;
-    work(&flow, run, &mut at).await;
+    while started.elapsed() < std::time::Duration::from_secs(5) {
+        if let Turn::Wait(ms) = step(&flow, run, at, false).await {
+            tokio::time::sleep(std::time::Duration::from_millis(ms.min(2000) + 20)).await;
+        }
+        at += 1;
+    }
     let status = flow.status(&caller, run).await.unwrap();
-    assert_eq!(status.reason.as_deref(), Some("recovery-expired"));
-    assert!((2..=5).contains(&owner.modes().len()));
+    assert_ne!(status.state, "blocked");
+    assert_eq!(attempts(&flow, run).await, 0);
+    // The pause grows with the absence, so few calls were tried.
+    assert!((3..=5).contains(&owner.modes().len()));
     // Nothing left, so stopping has nobody to ask.
     command(&flow, &caller, run, Action::Cancel).await;
     let asked = owner.modes().len();

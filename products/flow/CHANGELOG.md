@@ -36,17 +36,25 @@
   together. Check the release manifest before using `rstack install flow`.
   The checker and both hosts now report the same build identity.
 - A call that certainly never left the host uses up no attempt. The next try
-  follows after the usual delay, until the recovery time of the operation ends.
-  Before, such a call counted, so an operation with one attempt was never made.
-  In format v1alpha2, an answer to a message or a document that asks to wait
-  (429) costs no attempt either. The same request follows under the same key
-  after the wait it asked for. Stopping the run still asks the receiver.
+  follows after a pause. Before, such a call counted, so an operation with one
+  attempt was never made. In format v1alpha2, an answer to a message or
+  a document that asks to wait (429) costs no attempt either. The same request
+  follows under the same key after the wait it asked for. Stopping the run still
+  asks the receiver.
 - An owner that gives no answer to the check before a call holds no run. The
-  check is repeated after the usual delay, uses up no attempt and leaves other
+  check is repeated after a pause, uses up no attempt and leaves other
   branches free. Meanwhile the status is `waiting` with the reason
-  `owner-unavailable`. A send that finds no answer in its whole recovery time
-  is held with that reason, and one `reconcile` gives it that time again. An
-  accepted question ends at its own time. A refusal still holds at once.
+  `owner-unavailable`. A caller with `read-all` also sees the connection and
+  since when in `occurrences.unanswered`. A refusal still holds at once.
+- The recovery time of a call begins when something of it may have left the
+  host. A call that never left goes on until the run ends, however long its
+  owner is away, and needs no operator. The pause grows with the absence up to
+  five minutes, and a random part keeps the runs apart. A wait for a proposal
+  keeps the limit that its author set.
+- Work that an owner accepted is asked for once more before it is held as
+  `recovery-expired`. An answer given while the host was stopped is found.
+- A token issuer that answers 408, 429 or 5xx counts as absent, like one that
+  gives no answer. Its refusal holds at once, also for a proposal command.
 - Flow defaults to production. [Prepare a fresh database](../../crates/registry-flow/README.md#prepare-a-production-database)
   with distinct migration and serving logins. Existing preview ledgers stay
   in development. Keep using `--posture development` for those ledgers.
