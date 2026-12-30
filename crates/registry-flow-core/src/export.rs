@@ -546,10 +546,7 @@ fn bind(
     let (revision, action_revision, answer_roles) = match (owner.product, s.contract.activity) {
         (Product::Breg, activity) => {
             let model = &report["explanation"];
-            if report["kind"] != "BRegCtlReport"
-                || model["kind"] != "BRegModelExplanation"
-                || model["registryId"] != owner.project.as_str()
-            {
+            if model["registryId"] != owner.project.as_str() {
                 return Err(other_project());
             }
             let action = match activity {
@@ -566,9 +563,7 @@ fn bind(
             (&model["revision"], action, None)
         }
         (Product::Casework, activity) => {
-            if report["kind"] != "CaseworkReport"
-                || report["project"]["id"] != owner.project.as_str()
-            {
+            if report["project"]["id"] != owner.project.as_str() {
                 return Err(other_project());
             }
             if !activity.human() {
@@ -1536,15 +1531,32 @@ pub fn export(
         },
     )
     .map_err(|_may_quote_owner_report| invalid("report"))?;
-    let api = match spec.owner.product {
-        Product::Breg => "id.registrystack.org/formats/breg/ctl-report/v1alpha1",
-        Product::Casework => "id.registrystack.org/formats/casework/report/v1",
+    let (api, kind, command) = match spec.owner.product {
+        Product::Breg => (
+            "id.registrystack.org/formats/breg/ctl-report/v1alpha1",
+            "BRegCtlReport",
+            "bregctl explain model",
+        ),
+        Product::Casework => (
+            "id.registrystack.org/formats/casework/report/v1",
+            "CaseworkReport",
+            "caseworkctl explain",
+        ),
     };
     if report["command"] != "explain"
-        || report["ok"] != true
         || report["apiVersion"] != api
-        || spec.operations.is_empty()
+        || report["kind"] != kind
+        || matches!(spec.owner.product, Product::Breg)
+            && report["explanation"]["kind"] != "BRegModelExplanation"
     {
+        return Err(vec![problem(
+            "export.incompatible",
+            "report",
+            &format!("The owner report is not the report of `{command}`."),
+            &format!("Create the report with `{command}` and `--format json` from the project that the mapping names."),
+        )]);
+    }
+    if report["ok"] != true || spec.operations.is_empty() {
         return Err(invalid("report"));
     }
     let mut operations = Index::new();

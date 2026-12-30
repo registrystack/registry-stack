@@ -48,6 +48,9 @@
   the process, if the action declares `conflict`. Nothing is sent to the
   register. The run stopped for an operator before. Without the path it still
   stops with `duplicate-business-key`.
+- `flow export` names the owner command that creates the report it needs, when it
+  gets the report of another command. It said before that the report describes
+  another project.
 - `exclusiveKey` of a register action is optional. Without it, a second run can
   change the register for the same case. A repeat of one step still changes it
   once. An action that rests on an office's decision and an action for each

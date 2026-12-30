@@ -335,6 +335,29 @@ fn action_report(quantity: Value) -> Value {
 }
 
 #[test]
+fn a_report_of_another_command_is_named_with_the_one_that_is_needed() {
+    let model = action_report(json!({"type":"integer","minimum":1,"maximum":9}));
+    let mut actions = model.clone();
+    actions["explanation"]["kind"] = json!("BRegActionsExplanation");
+    let mut checked = model.clone();
+    checked["command"] = json!("check");
+    for report in [actions, checked, decision_report()] {
+        let finding = export(&action_mapping(), &report).expect_err("another kind of report");
+        assert_eq!(finding["code"], "flow.export.incompatible");
+        let words = format!("{} {}", finding["message"], finding["suggestedAction"]);
+        assert!(words.contains("`bregctl explain model`"), "{finding}");
+    }
+    // The right report of another project stays a finding about the project.
+    let mut other = model;
+    other["explanation"]["registryId"] = json!("elsewhere");
+    let finding = export(&action_mapping(), &other).expect_err("another project");
+    assert!(finding["message"]
+        .as_str()
+        .unwrap()
+        .contains("another project"));
+}
+
+#[test]
 fn an_immediate_action_offers_only_results_the_host_accepts() {
     const STATUS: &str = "/operations/add/0/contract/outputs/status/codes";
     let native = action_report(json!({"type":"integer","minimum":1,"maximum":9}));
