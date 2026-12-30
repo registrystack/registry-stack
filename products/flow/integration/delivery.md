@@ -47,4 +47,13 @@ python3 products/flow/integration/notification_recovery.py --bin-dir "$BIN_DIR" 
 
 The notification recovery check exercises both workers with the same SMS template and reporting gateway. In the v2 case the worker loses the acceptance and recovers it after the send deadline. It waits for the report across a second restart. The gateway must see one message.
 
+To follow a letter that waits for the daily limit of its address:
+
+```sh
+python3 products/flow/integration/message_limit_runs.py --bin-dir "$BIN_DIR" \
+  --flow-bin-dir "$FLOW_BIN_DIR" --postgres-bin-dir "$POSTGRES_BIN_DIR"
+```
+
+The check moves the first acceptance into the past instead of waiting a day.
+
 The `unknown` case verifies an unresolved dispatch and checks the gateway attempt count over the observation interval. It does not settle the message. A store can recover an uncertain reservation or grant through the typed read-only receipt routes. Upload recovery starts from the owner's document version view. Only a protected dispatch may send bytes. Prior installations keep their existing handoff tables and serialization.

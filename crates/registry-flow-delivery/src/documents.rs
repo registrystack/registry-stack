@@ -220,7 +220,7 @@ impl Render<'_> {
                 }
                 Some(401 | 403) => Failure::Denied,
                 _ if e.kind == "protocol" => Failure::InvalidEvidence,
-                Some(429) => Failure::Busy(None),
+                Some(429) => Failure::Busy(None, None),
                 _ if e.transport_kind == Some(TransportKind::Connect) => Failure::NotSent,
                 _ => Failure::Unavailable,
             })?;

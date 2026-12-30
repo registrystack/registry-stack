@@ -286,7 +286,7 @@ fn failure(error: Failure) -> Error {
         | Failure::NoReceipt
         | Failure::Refused
         | Failure::NotSent
-        | Failure::Busy(_)
+        | Failure::Busy(..)
         | Failure::UnsafeRepeat => Error::Unavailable,
         Failure::Binding | Failure::Expired | Failure::InvalidEvidence => Error::Invalid,
     }

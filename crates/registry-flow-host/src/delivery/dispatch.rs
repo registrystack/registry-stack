@@ -1,16 +1,27 @@
 // SPDX-License-Identifier: Apache-2.0
 use super::*;
 use registry_documents_client::{ActorKind, GrantState, GranteeRef};
+use registry_flow::Limit;
 use registry_flow_core::recovery::NO_RECIPIENT;
 use registry_flow_delivery::{
     documents::Status,
     notices::{Notice, Progress},
 };
-use registry_notifications_client::MessageStatus;
+use registry_notifications_client::{MessageStatus, ProblemCode};
 use serde::de::DeserializeOwned;
 
 #[cfg(test)]
 mod tests;
+
+/// The limit of Notifications that keeps a message waiting.
+fn limit(code: ProblemCode) -> Option<Limit> {
+    match code {
+        ProblemCode::RecipientQuotaExceeded => Some(Limit::Recipient),
+        ProblemCode::QuotaExceeded => Some(Limit::Daily),
+        ProblemCode::RateLimitExceeded => Some(Limit::Rate),
+        _ => None,
+    }
+}
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
@@ -360,9 +371,10 @@ impl Delivery {
                         Err(Failure::NoReceipt) => return Ok(Observation::NoReceipt),
                         Err(Failure::Refused) => return Ok(Observation::Refused),
                         Err(Failure::NotSent) => return Ok(Observation::NotDispatched),
-                        Err(Failure::Busy(retry_after_seconds)) => {
+                        Err(Failure::Busy(retry_after_seconds, code)) => {
                             return Ok(Observation::Busy {
                                 retry_after_seconds,
+                                limit: code.and_then(limit),
                             })
                         }
                         Err(error) => return Err(failure(error)),
@@ -692,9 +704,10 @@ impl Delivery {
                             }
                             Err(Failure::Refused) => return Ok(Observation::Refused),
                             Err(Failure::NotSent) => return Ok(Observation::NotDispatched),
-                            Err(Failure::Busy(retry_after_seconds)) => {
+                            Err(Failure::Busy(retry_after_seconds, code)) => {
                                 return Ok(Observation::Busy {
                                     retry_after_seconds,
+                                    limit: code.and_then(limit),
                                 })
                             }
                             Err(error) => return Err(failure(error)),

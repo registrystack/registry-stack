@@ -92,7 +92,7 @@
       "description": "Check current authority, the request contract and the expected revision.",
       "source": {
         "path": "crates/registry-flow/src/model.rs",
-        "sha256": "00c1cc687a7aa837b75d6c1056b1bdd39f9b99837b1a9f8b124d751da604e6a8"
+        "sha256": "f1a2dbcb88ed7a097c9048bfd510ff90d1636905b1cdda7b80dd7ecac0bfcdfa"
       },
       "problem": {
         "code": "flow.access.denied",
@@ -111,7 +111,7 @@
       "description": "Check current authority, the request contract and the expected revision.",
       "source": {
         "path": "crates/registry-flow/src/model.rs",
-        "sha256": "00c1cc687a7aa837b75d6c1056b1bdd39f9b99837b1a9f8b124d751da604e6a8"
+        "sha256": "f1a2dbcb88ed7a097c9048bfd510ff90d1636905b1cdda7b80dd7ecac0bfcdfa"
       },
       "problem": {
         "code": "flow.access.unauthenticated",
@@ -130,7 +130,7 @@
       "description": "Retry with the same request identity.",
       "source": {
         "path": "crates/registry-flow/src/model.rs",
-        "sha256": "00c1cc687a7aa837b75d6c1056b1bdd39f9b99837b1a9f8b124d751da604e6a8"
+        "sha256": "f1a2dbcb88ed7a097c9048bfd510ff90d1636905b1cdda7b80dd7ecac0bfcdfa"
       },
       "problem": {
         "code": "flow.deployment.incompatible",
@@ -149,7 +149,7 @@
       "description": "Add \"page\": {} to the request to list runs. Open a run for its result.",
       "source": {
         "path": "crates/registry-flow/src/model.rs",
-        "sha256": "00c1cc687a7aa837b75d6c1056b1bdd39f9b99837b1a9f8b124d751da604e6a8"
+        "sha256": "f1a2dbcb88ed7a097c9048bfd510ff90d1636905b1cdda7b80dd7ecac0bfcdfa"
       },
       "problem": {
         "code": "flow.lookup.page-required",
@@ -168,7 +168,7 @@
       "description": "Check current authority, the request contract and the expected revision.",
       "source": {
         "path": "crates/registry-flow/src/model.rs",
-        "sha256": "00c1cc687a7aa837b75d6c1056b1bdd39f9b99837b1a9f8b124d751da604e6a8"
+        "sha256": "f1a2dbcb88ed7a097c9048bfd510ff90d1636905b1cdda7b80dd7ecac0bfcdfa"
       },
       "problem": {
         "code": "flow.request.conflict",
@@ -187,7 +187,7 @@
       "description": "Check current authority, the request contract and the expected revision.",
       "source": {
         "path": "crates/registry-flow/src/model.rs",
-        "sha256": "00c1cc687a7aa837b75d6c1056b1bdd39f9b99837b1a9f8b124d751da604e6a8"
+        "sha256": "f1a2dbcb88ed7a097c9048bfd510ff90d1636905b1cdda7b80dd7ecac0bfcdfa"
       },
       "problem": {
         "code": "flow.request.invalid",
@@ -206,7 +206,7 @@
       "description": "Check current authority, the request contract and the expected revision.",
       "source": {
         "path": "crates/registry-flow/src/model.rs",
-        "sha256": "00c1cc687a7aa837b75d6c1056b1bdd39f9b99837b1a9f8b124d751da604e6a8"
+        "sha256": "f1a2dbcb88ed7a097c9048bfd510ff90d1636905b1cdda7b80dd7ecac0bfcdfa"
       },
       "problem": {
         "code": "flow.request.malformed",
@@ -225,7 +225,7 @@
       "description": "Check current authority, the request contract and the expected revision.",
       "source": {
         "path": "crates/registry-flow/src/model.rs",
-        "sha256": "00c1cc687a7aa837b75d6c1056b1bdd39f9b99837b1a9f8b124d751da604e6a8"
+        "sha256": "f1a2dbcb88ed7a097c9048bfd510ff90d1636905b1cdda7b80dd7ecac0bfcdfa"
       },
       "problem": {
         "code": "flow.run.not-visible",
@@ -244,7 +244,7 @@
       "description": "Retry with the same request identity.",
       "source": {
         "path": "crates/registry-flow/src/model.rs",
-        "sha256": "00c1cc687a7aa837b75d6c1056b1bdd39f9b99837b1a9f8b124d751da604e6a8"
+        "sha256": "f1a2dbcb88ed7a097c9048bfd510ff90d1636905b1cdda7b80dd7ecac0bfcdfa"
       },
       "problem": {
         "code": "flow.runtime.unavailable",
@@ -263,7 +263,7 @@
       "description": "Send one Idempotency-Key header with 1 to 256 visible ASCII characters and no spaces.",
       "source": {
         "path": "crates/registry-flow/src/model.rs",
-        "sha256": "00c1cc687a7aa837b75d6c1056b1bdd39f9b99837b1a9f8b124d751da604e6a8"
+        "sha256": "f1a2dbcb88ed7a097c9048bfd510ff90d1636905b1cdda7b80dd7ecac0bfcdfa"
       },
       "problem": {
         "code": "idempotency.key-invalid",
