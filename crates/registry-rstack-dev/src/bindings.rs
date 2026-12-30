@@ -84,7 +84,9 @@ pub(super) struct Bindings {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     #[cfg_attr(
         feature = "schema",
-        schemars(with = "BTreeMap<registry_platform_yaml::LocalId, CaseworkHook>")
+        schemars(
+            schema_with = "plan::keyed_schema::<registry_platform_yaml::LocalId, CaseworkHook>"
+        )
     )]
     pub(super) casework_hooks: BTreeMap<String, CaseworkHook>,
 }

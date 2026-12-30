@@ -3041,7 +3041,7 @@ async fn a_start_without_sending_keeps_results_files_and_clocks_until_an_ordinar
     three_periods().await;
     assert_eq!(
         ordinary.workers(),
-        "maintenance, file deletion, file reservations, review completion delivery"
+        "maintenance, file deletion, file reservations, review completion delivery, task hook delivery"
     );
     assert_eq!(ordinary.waiting(), None);
     assert!(scrape().await.contains("\ncasework_sending_held 0\n"));
