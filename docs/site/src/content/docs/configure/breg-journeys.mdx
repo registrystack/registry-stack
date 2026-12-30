@@ -78,12 +78,12 @@ To test a profile the person does not hold, [use `dev-journeys.yaml`](../run-a-p
 | What the request does | Status and problem code |
 | --- | --- |
 | Reads a Record outside the profile's row boundaries or one that does not exist | `404 resource.not-found` |
-| Requests `target-conditions` for a hidden Record | `404` |
+| Requests `target-conditions` for a hidden Record | `404 resource.not-found` |
 | Creates a Record outside the row boundaries or moves a visible Record outside them | `403 write.outside-boundary` |
 | Names an access profile the person does not hold | `403 profile.not-authorized` |
-| Invokes an Action with a field value that fails its commit guard | `412 action.guard-failed` if the profile can read everything the guard and row boundaries test, otherwise `412 precondition.failed` |
+| Invokes an Action while a stored field fails its commit guard | `412 action.guard-failed` if the profile can read everything the guard and row boundaries test, otherwise `412 precondition.failed` |
 | Changes a hidden Record or one with a newer revision | `412 precondition.failed` |
-| Names a Record the profile cannot reach in an Action input | `412 precondition.failed` |
+| Names, in an Action input, a Record the profile cannot reach | `412 precondition.failed` |
 | Submits a Proposal that would move a Record outside the profile's row boundaries | `412 precondition.failed` |
 | Creates or changes a Record directly with a reference to a Record the profile cannot reach | `409 mutation.conflict` |
 | Creates or changes a Record directly where `mutationPolicy` requires a Proposal | `409 mutation.proposal-required` |
