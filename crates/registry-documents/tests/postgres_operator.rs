@@ -1140,7 +1140,9 @@ async fn back_to_schema_103(deployment: &Deployment) {
     deployment
         .execute(
             "ALTER TABLE documents_versions DROP COLUMN current_verification_part;
-             DELETE FROM documents_schema_migrations WHERE version = 104",
+             ALTER TABLE documents_idempotency DROP COLUMN closed_by;
+             ALTER TABLE documents_idempotency ALTER COLUMN resource_id SET NOT NULL;
+             DELETE FROM documents_schema_migrations WHERE version >= 104",
         )
         .await;
 }
@@ -1633,12 +1635,12 @@ async fn a_deployment_that_already_lost_a_policy_upgrades_and_is_repaired_by_dec
     assert_eq!(findings(&plan.refusals), []);
     assert_eq!(findings(&plan.warnings), held);
     assert_eq!(plan.change, ActivationChange::Activate);
-    assert_eq!(plan.pending_schema_versions, [104]);
+    assert_eq!(plan.pending_schema_versions, [104, 105]);
     let applied = apply_activation(&config(&deployment), &ApplyRequest::default())
         .await
         .expect("the active package is never refused");
     assert!(applied.recorded);
-    assert_eq!(applied.schema_versions_applied, [104]);
+    assert_eq!(applied.schema_versions_applied, [104, 105]);
     let plan = activation_plan(&config(&deployment)).await.unwrap();
     assert_eq!(plan.change, ActivationChange::None);
     assert_eq!(findings(&plan.warnings), held);
