@@ -35,7 +35,6 @@ use crate::binding::{Connection, Context};
 
 mod directory;
 mod dispatch;
-pub(crate) use dispatch::dispatch_mode;
 mod file;
 mod install;
 mod returns;
@@ -264,6 +263,7 @@ struct Delivery {
     resolver: Arc<SecretResolver>,
     database: Option<Database>,
     task: Task,
+    v2: bool,
 }
 
 fn require(ok: bool) -> Result<()> {

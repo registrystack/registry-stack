@@ -399,8 +399,18 @@ async fn historical_acceptance(
     Ok(expired.then_some(value))
 }
 
+/// What an authorized recheck decides anew: the access, or a first request
+/// that its owner refused and that nobody has.
 fn access_hold(reason: &str) -> bool {
-    matches!(reason, "authority-denied" | "owner-unavailable")
+    matches!(
+        reason,
+        "authority-denied" | "owner-unavailable" | "not-sent"
+    )
+}
+
+/// The wait that a busy receiver asked for. The recovery time bounds it too.
+fn asked_wait(retry_after_seconds: Option<u64>) -> i64 {
+    retry_after_seconds.map_or(0, |seconds| seconds.min(86_400) as i64)
 }
 
 fn clear_access_hold(state: &mut Execution, key: &str) -> bool {
@@ -476,7 +486,6 @@ pub(crate) async fn mark_rechecks(
         }
         let recoverable = |r: &str| {
             access_hold(r)
-                || !handed && r == "not-sent"
                 || handed
                     && matches!(
                         r,
@@ -1548,6 +1557,13 @@ impl Flow {
                 }
                 let route = registry_flow_core::recovery::refusal(operation)
                     .filter(|_| refused && !stopping);
+                if a.first && route.is_none() {
+                    tx.execute(
+                        "UPDATE flow_effects SET first_handed_at=NULL,phase=CASE WHEN $3 THEN 'unsent' ELSE phase END WHERE run_id=$1 AND step=$2",
+                        &[&run, key, &unavailable],
+                    )
+                    .await?;
+                }
                 if let Some(status) = route {
                     // Nothing was taken, and the process has a path for that.
                     terminal = Some((
@@ -1556,14 +1572,6 @@ impl Flow {
                         json!({"refused":true}),
                         json!({"status":status}),
                     ));
-                } else if a.first {
-                    tx.execute(
-                        "UPDATE flow_effects SET first_handed_at=NULL,phase=CASE WHEN $3 THEN 'unsent' ELSE phase END WHERE run_id=$1 AND step=$2",
-                        &[&run, key, &unavailable],
-                    )
-                    .await?;
-                }
-                if route.is_some() {
                 } else if stopping && a.first {
                     tx.execute(
                         "DELETE FROM flow_business_identities WHERE run_id=$1 AND step=$2",
@@ -1611,7 +1619,7 @@ impl Flow {
                 )
                 .await?;
                 phase = if stopping { "unknown" } else { "unsent" };
-                delay = delay.max(super::asked_wait(retry_after_seconds));
+                delay = delay.max(asked_wait(retry_after_seconds));
             }
             Observation::ConditionRefused
                 if a.first

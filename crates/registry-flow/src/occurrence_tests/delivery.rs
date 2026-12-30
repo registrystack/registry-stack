@@ -130,16 +130,55 @@ async fn drawn(
     (flow, caller, run, dir)
 }
 
+/// The run waits for an operator. Its deadline can still schedule a turn.
+async fn stopped(flow: &Flow, caller: &Principal, run: Uuid, at: &mut i64, reason: &str) {
+    assert!(!matches!(work(flow, run, at).await, Turn::Done(_)));
+    let status = flow.status(caller, run).await.unwrap();
+    assert_eq!(status.reason.as_deref(), Some(reason));
+}
+
+async fn ended(flow: &Flow, caller: &Principal, run: Uuid, at: &mut i64) {
+    let turn = work(flow, run, at).await;
+    let status = flow.status(caller, run).await.unwrap();
+    assert!(matches!(turn, Turn::Done(_)), "{:?}", status.reason);
+}
+
 #[tokio::test]
 async fn a_first_refusal_was_not_sent_and_cancelling_asks_nobody() {
     let owner = Scripted::new([Some(Observation::Refused)]);
     let (flow, caller, run, _dir) = started(owner.clone(), false).await;
     let mut at = 1;
-    assert!(matches!(work(&flow, run, &mut at).await, Turn::Blocked));
-    let status = flow.status(&caller, run).await.unwrap();
-    assert_eq!(status.reason.as_deref(), Some("not-sent"));
+    stopped(&flow, &caller, run, &mut at, "not-sent").await;
     command(&flow, &caller, run, Action::Cancel).await;
-    assert!(matches!(work(&flow, run, &mut at).await, Turn::Done(_)));
+    ended(&flow, &caller, run, &mut at).await;
+    assert_eq!(owner.modes(), [Mode::Dispatch]);
+    assert_eq!(disposition(&flow, run).await, "suppressed");
+}
+
+#[tokio::test]
+async fn the_deadline_of_the_process_ends_a_run_that_waits_after_a_refusal() {
+    let owner = Scripted::new([Some(Observation::Refused)]);
+    let (flow, caller, run, _dir) = started(owner.clone(), false).await;
+    let mut at = 1;
+    stopped(&flow, &caller, run, &mut at, "not-sent").await;
+    // Move the deadline of this disposable run into the past.
+    let db = flow.db.protected_session().await.unwrap();
+    let stored: Value = db
+        .query_one("SELECT state FROM flow_execution WHERE run_id=$1", &[&run])
+        .await
+        .unwrap()
+        .get(0);
+    let mut state: registry_flow_core::Execution = serde_json::from_value(stored).unwrap();
+    state.deadline = state.logical_time;
+    let deadline = chrono::DateTime::from_timestamp_millis(state.deadline).unwrap();
+    let stored = json!(state);
+    db.execute(
+        "UPDATE flow_execution SET state=$2,state_digest=$3,deadline=$4 WHERE run_id=$1",
+        &[&run, &stored, &digest(&stored).unwrap(), &deadline],
+    )
+    .await
+    .unwrap();
+    ended(&flow, &caller, run, &mut at).await;
     assert_eq!(owner.modes(), [Mode::Dispatch]);
     assert_eq!(disposition(&flow, run).await, "suppressed");
 }
@@ -190,9 +229,9 @@ async fn a_refused_first_try_can_be_sent_after_its_cause_was_corrected() {
     ]);
     let (flow, caller, run, _dir) = limited(owner.clone(), false, 1).await;
     let mut at = 1;
-    assert!(matches!(work(&flow, run, &mut at).await, Turn::Blocked));
+    stopped(&flow, &caller, run, &mut at, "not-sent").await;
     command(&flow, &caller, run, Action::Reconcile).await;
-    assert!(matches!(work(&flow, run, &mut at).await, Turn::Done(_)));
+    ended(&flow, &caller, run, &mut at).await;
     assert_eq!(owner.modes(), [Mode::Dispatch, Mode::Dispatch]);
     assert_eq!(disposition(&flow, run).await, "committed");
 }
@@ -210,9 +249,9 @@ async fn a_message_that_never_left_goes_with_its_only_attempt() {
             completed_at: None,
         }),
     ]);
-    let (flow, _caller, run, _dir) = limited(owner.clone(), false, 1).await;
+    let (flow, caller, run, _dir) = limited(owner.clone(), false, 1).await;
     let mut at = 1;
-    assert!(matches!(work(&flow, run, &mut at).await, Turn::Done(_)));
+    ended(&flow, &caller, run, &mut at).await;
     assert_eq!(
         owner.modes(),
         [Mode::Dispatch, Mode::Dispatch, Mode::Dispatch, Mode::Lookup]
@@ -232,10 +271,10 @@ async fn a_busy_receiver_gets_the_same_message_after_the_wait_it_asked_for() {
             completed_at: None,
         }),
     ]);
-    let (flow, _caller, run, _dir) = limited(owner.clone(), false, 1).await;
+    let (flow, caller, run, _dir) = limited(owner.clone(), false, 1).await;
     let started = std::time::Instant::now();
     let mut at = 1;
-    assert!(matches!(work(&flow, run, &mut at).await, Turn::Done(_)));
+    ended(&flow, &caller, run, &mut at).await;
     // The usual delay is one second.
     assert!(started.elapsed() >= std::time::Duration::from_millis(2900));
     assert_eq!(owner.modes(), [Mode::Dispatch, Mode::Dispatch]);
@@ -255,7 +294,100 @@ async fn cancelling_after_a_busy_receiver_closes_the_key() {
     // It waits as long as the receiver asked.
     assert!(matches!(work(&flow, run, &mut at).await, Turn::Wait(_)));
     command(&flow, &caller, run, Action::Cancel).await;
-    assert!(matches!(work(&flow, run, &mut at).await, Turn::Done(_)));
+    ended(&flow, &caller, run, &mut at).await;
+    assert_eq!(owner.modes(), [Mode::Dispatch, Mode::Close]);
+    assert_eq!(disposition(&flow, run).await, "prevented");
+}
+
+/// One step at a time, until the owner has seen this many calls.
+async fn called(flow: &Flow, run: Uuid, at: &mut i64, owner: &Scripted, calls: usize) {
+    while owner.modes().len() < calls {
+        assert!(*at < 10);
+        step(flow, run, *at, false).await;
+        *at += 1;
+    }
+}
+
+async fn outcome(flow: &Flow, caller: &Principal, run: Uuid) -> String {
+    flow.status(caller, run).await.unwrap().state
+}
+
+/// The receiver is back after the stop. The scripted owner fails the test at
+/// any call beyond these.
+async fn stopped_after(first: Observation, calls: &[Mode], end: &str) {
+    let owner = Scripted::new([Some(first), prevented()]);
+    let (flow, caller, run, _dir) = started(owner.clone(), false).await;
+    let mut at = 1;
+    called(&flow, run, &mut at, &owner, 1).await;
+    command(&flow, &caller, run, Action::Cancel).await;
+    command(&flow, &caller, run, Action::Reconcile).await;
+    ended(&flow, &caller, run, &mut at).await;
+    assert_eq!(owner.modes(), calls);
+    assert_eq!(disposition(&flow, run).await, end);
+    assert_eq!(outcome(&flow, &caller, run).await, "cancelled");
+}
+
+#[tokio::test]
+async fn a_stopped_message_that_never_left_is_never_sent() {
+    stopped_after(
+        Observation::NotDispatched,
+        &[Mode::Dispatch],
+        "suppressed",
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn a_stopped_message_to_a_busy_receiver_is_never_sent_again() {
+    let busy = Observation::Busy {
+        retry_after_seconds: None,
+    };
+    stopped_after(busy, &[Mode::Dispatch, Mode::Close], "prevented").await;
+}
+
+#[tokio::test]
+async fn a_stop_records_a_message_that_was_accepted_before_it() {
+    let owner = Scripted::new([
+        Some(Observation::Unknown),
+        Some(Observation::Confirmed {
+            output: json!({"status":"accepted","message":"fixture:message-1"}),
+            evidence: json!({"kept":true}),
+            completed_at: None,
+        }),
+    ]);
+    let (flow, caller, run, _dir) = started(owner.clone(), false).await;
+    let mut at = 1;
+    called(&flow, run, &mut at, &owner, 1).await;
+    command(&flow, &caller, run, Action::Cancel).await;
+    ended(&flow, &caller, run, &mut at).await;
+    assert_eq!(owner.modes(), [Mode::Dispatch, Mode::Close]);
+    assert_eq!(disposition(&flow, run).await, "committed");
+    assert_eq!(outcome(&flow, &caller, run).await, "cancelled");
+}
+
+#[tokio::test]
+async fn a_message_that_nobody_took_can_be_stopped_after_its_recovery_time() {
+    let owner = Scripted::new([
+        Some(Observation::Busy {
+            retry_after_seconds: Some(20),
+        }),
+        prevented(),
+    ]);
+    let (flow, caller, run, _dir) = started(owner.clone(), false).await;
+    let mut at = 1;
+    called(&flow, run, &mut at, &owner, 1).await;
+    let db = flow.db.protected_session().await.unwrap();
+    db.execute(
+        "UPDATE flow_effects SET recovery_until=clock_timestamp(),next_check=clock_timestamp()
+        WHERE run_id=$1",
+        &[&run],
+    )
+    .await
+    .unwrap();
+    stopped(&flow, &caller, run, &mut at, "recovery-expired").await;
+    command(&flow, &caller, run, Action::Cancel).await;
+    command(&flow, &caller, run, Action::Reconcile).await;
+    ended(&flow, &caller, run, &mut at).await;
     assert_eq!(owner.modes(), [Mode::Dispatch, Mode::Close]);
     assert_eq!(disposition(&flow, run).await, "prevented");
 }
@@ -270,11 +402,11 @@ async fn a_later_refusal_leaves_the_first_try_open_and_cancelling_closes_the_key
     ]);
     let (flow, caller, run, _dir) = started(owner.clone(), false).await;
     let mut at = 1;
-    assert!(matches!(work(&flow, run, &mut at).await, Turn::Blocked));
-    let status = flow.status(&caller, run).await.unwrap();
-    assert_eq!(status.reason.as_deref(), Some("unknown"));
+    stopped(&flow, &caller, run, &mut at, "unknown").await;
     command(&flow, &caller, run, Action::Cancel).await;
-    assert!(matches!(work(&flow, run, &mut at).await, Turn::Done(_)));
+    // Held work asks its owner only when an operator orders the check.
+    command(&flow, &caller, run, Action::Reconcile).await;
+    ended(&flow, &caller, run, &mut at).await;
     assert_eq!(
         owner.modes(),
         [Mode::Dispatch, Mode::Lookup, Mode::Dispatch, Mode::Close]
@@ -306,11 +438,11 @@ async fn a_try_that_a_dead_worker_handed_over_stays_the_first_one() {
     .await
     .unwrap();
     at += 1;
-    assert!(matches!(work(&flow, run, &mut at).await, Turn::Blocked));
-    let status = flow.status(&caller, run).await.unwrap();
-    assert_eq!(status.reason.as_deref(), Some("unknown"));
+    stopped(&flow, &caller, run, &mut at, "unknown").await;
     command(&flow, &caller, run, Action::Cancel).await;
-    assert!(matches!(work(&flow, run, &mut at).await, Turn::Done(_)));
+    // Held work asks its owner only when an operator orders the check.
+    command(&flow, &caller, run, Action::Reconcile).await;
+    ended(&flow, &caller, run, &mut at).await;
     assert_eq!(owner.modes().last(), Some(&Mode::Close));
 }
 
@@ -333,7 +465,7 @@ async fn cancelling_a_letter_closes_its_key_although_its_owner_has_none() {
     .await
     .unwrap();
     at += 1;
-    assert!(matches!(work(&flow, run, &mut at).await, Turn::Done(_)));
+    ended(&flow, &caller, run, &mut at).await;
     assert_eq!(owner.modes(), [Mode::Dispatch, Mode::Close]);
     assert_eq!(disposition(&flow, run).await, "prevented");
 }
@@ -353,12 +485,88 @@ async fn only_an_answer_without_a_receipt_permits_the_same_letter_again() {
             completed_at: None,
         }),
     ]);
-    let (flow, _caller, run, _dir) = started(owner.clone(), true).await;
+    let (flow, caller, run, _dir) = started(owner.clone(), true).await;
     let mut at = 1;
-    assert!(matches!(work(&flow, run, &mut at).await, Turn::Done(_)));
+    ended(&flow, &caller, run, &mut at).await;
     assert_eq!(
         owner.modes(),
         [Mode::Dispatch, Mode::Lookup, Mode::Lookup, Mode::Dispatch]
     );
     assert_eq!(disposition(&flow, run).await, "committed");
+}
+
+/// The columns that keep the address, over the whole database.
+async fn kept_address(flow: &Flow) -> Vec<String> {
+    let db = flow.db.protected_session().await.unwrap();
+    let columns = db
+        .query(
+            "SELECT c.table_name::text,c.column_name::text FROM information_schema.columns c
+             JOIN information_schema.tables t USING(table_schema,table_name)
+             WHERE c.table_schema=current_schema() AND t.table_type='BASE TABLE' ORDER BY 1,2",
+            &[],
+        )
+        .await
+        .unwrap();
+    assert!(columns.len() > 50);
+    let mut found = Vec::new();
+    for row in columns {
+        let (table, column): (String, String) = (row.get(0), row.get(1));
+        let query = format!(
+            "SELECT EXISTS(SELECT 1 FROM \"{table}\" WHERE \"{column}\"::text LIKE '%person@example%')"
+        );
+        if db.query_one(&query, &[]).await.unwrap().get(0) {
+            found.push(format!("{table}.{column}"));
+        }
+    }
+    found
+}
+
+/// Only the protected input, state and request of the run keep the address.
+/// Audit, results, evidence, commands and the status never do.
+async fn keeps_the_address_private(answers: Vec<Option<Observation>>, stop: bool) {
+    let owner = Scripted::new(answers);
+    let (flow, mut caller, run, _dir) = started(owner.clone(), false).await;
+    caller.permissions.push(Permission::ReadAll);
+    let mut at = 1;
+    if stop {
+        called(&flow, run, &mut at, &owner, 1).await;
+        command(&flow, &caller, run, Action::Cancel).await;
+        ended(&flow, &caller, run, &mut at).await;
+    } else {
+        work(&flow, run, &mut at).await;
+    }
+    for place in kept_address(&flow).await {
+        assert!(
+            matches!(
+                place.as_str(),
+                "flow_runs.input" | "flow_execution.state" | "flow_effects.request"
+            ),
+            "{place}"
+        );
+    }
+    let status = flow.status(&caller, run).await.unwrap();
+    assert!(!json!(status).to_string().contains("person@example"));
+}
+
+fn accepted() -> Option<Observation> {
+    Some(Observation::Confirmed {
+        output: json!({"status":"accepted","message":"fixture:message-1"}),
+        evidence: json!({"kept":true}),
+        completed_at: None,
+    })
+}
+
+#[tokio::test]
+async fn the_address_of_an_accepted_message_stays_private() {
+    keeps_the_address_private(vec![Some(Observation::Unknown), accepted()], false).await;
+}
+
+#[tokio::test]
+async fn the_address_of_a_refused_message_stays_private() {
+    keeps_the_address_private(vec![Some(Observation::Refused)], false).await;
+}
+
+#[tokio::test]
+async fn the_address_of_a_cancelled_message_stays_private() {
+    keeps_the_address_private(vec![Some(Observation::Unknown), prevented()], true).await;
 }

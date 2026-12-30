@@ -403,11 +403,7 @@ pub(crate) fn recovery_contract(
     name: &str,
     v2: bool,
 ) -> Option<recovery::Issue> {
-    let delivery = matches!(
-        op.activity,
-        crate::Activity::RenderDocument | crate::Activity::SendMessage
-    );
-    if v2 && delivery {
+    if v2 && recovery::has_defaults(op) {
         recovery::fill(op);
         return None;
     }
@@ -1124,7 +1120,7 @@ pub(crate) fn load_analyzed(
             if variants
                 .iter()
                 .skip(1)
-                .any(|op| !recovery::same_recovery(op, &variants[0]))
+                .any(|op| recovery::has_defaults(op) && !recovery::same_recovery(op, &variants[0]))
             {
                 let path = format!("contracts/providers/{}.json", contract.provider);
                 return Err(vec![problem(

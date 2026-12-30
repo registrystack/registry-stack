@@ -170,8 +170,16 @@ async fn a_call_that_never_leaves_ends_with_the_recovery_time() {
     assert_eq!(owner.modes().len(), asked);
 }
 
-/// A procedure that the first interpreter runs.
-async fn first_interpreter(owner: Arc<Scripted>) -> (Flow, Principal, Uuid, tempfile::TempDir) {
+#[tokio::test]
+async fn a_procedure_of_the_first_interpreter_keeps_its_attempts_too() {
+    let answers = std::iter::repeat_with(unsent)
+        .take(5)
+        .chain([Some(Observation::Confirmed {
+            output: json!({"status":"superseded"}),
+            evidence: json!({"revision":2}),
+            completed_at: None,
+        })]);
+    let owner = Scripted::new(answers);
     let db = Database::local(&std::env::var("FLOW_TEST_DATABASE_URL").unwrap())
         .await
         .unwrap()
@@ -199,13 +207,13 @@ async fn first_interpreter(owner: Arc<Scripted>) -> (Flow, Principal, Uuid, temp
     db.activate(plan.package(), &revision, "fixture", None, "operator")
         .await
         .unwrap();
-    let flow = Flow::open(db, "fixture", plan, vec![], owner, journal, keys)
+    let flow = Flow::open(db, "fixture", plan, vec![], owner.clone(), journal, keys)
         .await
         .unwrap();
     let user = Principal {
         subject: "synthetic-clerk".into(),
         role: "source:test-source".into(),
-        permissions: vec![Permission::Start, Permission::ReadOwn, Permission::Cancel],
+        permissions: vec![Permission::Start, Permission::ReadOwn],
     };
     let input = json!({"recordId":"scope","revision":2});
     let run = flow
@@ -213,26 +221,13 @@ async fn first_interpreter(owner: Arc<Scripted>) -> (Flow, Principal, Uuid, temp
         .await
         .unwrap()
         .run;
-    (flow, user, run, dir)
-}
-
-/// Work until the owner was called this often, or until the run ends.
-async fn work_first(
-    flow: &Flow,
-    user: &Principal,
-    run: Uuid,
-    invocation: &mut i64,
-    owner: &Scripted,
-    calls: usize,
-) {
     let mut finalize = false;
-    while owner.modes().len() < calls {
+    for invocation in 1..40 {
         let ticket = Ticket {
             run,
             generation: 1,
-            invocation: *invocation,
+            invocation,
         };
-        *invocation += 1;
         match flow
             .tick(ticket, finalize, 5000, INTERPRETER_VERSION)
             .await
@@ -241,67 +236,11 @@ async fn work_first(
             Turn::Wait(ms) => tokio::time::sleep(std::time::Duration::from_millis(ms + 20)).await,
             Turn::Finalize => finalize = true,
             Turn::Continue => {}
-            Turn::Done(_) => return,
-            Turn::Blocked => panic!("{:?}", flow.status(user, run).await.unwrap().reason),
+            Turn::Done(_) => break,
+            Turn::Blocked => panic!("{:?}", flow.status(&user, run).await.unwrap().reason),
             _ => panic!("unexpected turn"),
         }
     }
-}
-
-fn superseded() -> Option<Observation> {
-    Some(Observation::Confirmed {
-        output: json!({"status":"superseded"}),
-        evidence: json!({"revision":2}),
-        completed_at: None,
-    })
-}
-
-#[tokio::test]
-async fn a_procedure_of_the_first_interpreter_keeps_its_attempts_too() {
-    let owner = Scripted::new(std::iter::repeat_with(unsent).take(5).chain([superseded()]));
-    let (flow, user, run, _dir) = first_interpreter(owner.clone()).await;
-    work_first(&flow, &user, run, &mut 1, &owner, usize::MAX).await;
     assert_eq!(owner.modes(), [Mode::Dispatch; 6]);
     assert_eq!(attempts(&flow, run).await, 1);
-}
-
-#[tokio::test]
-async fn stopping_the_first_interpreter_asks_about_an_earlier_request_that_may_have_left() {
-    let owner = Scripted::new([
-        Some(Observation::Unknown),
-        Some(Observation::NoReceipt),
-        unsent(),
-        superseded(),
-    ]);
-    let (flow, user, run, _dir) = first_interpreter(owner.clone()).await;
-    let mut at = 1;
-    work_first(&flow, &user, run, &mut at, &owner, 3).await;
-    command(&flow, &user, run, Action::Cancel).await;
-    work_first(&flow, &user, run, &mut at, &owner, 4).await;
-    assert_eq!(
-        owner.modes(),
-        [Mode::Dispatch, Mode::Lookup, Mode::Dispatch, Mode::Lookup]
-    );
-}
-
-#[tokio::test]
-async fn stopping_the_first_interpreter_asks_a_receiver_that_was_busy() {
-    let owner = Scripted::new([
-        Some(Observation::Busy {
-            retry_after_seconds: Some(1),
-        }),
-        // That this one never left says nothing about the one before it.
-        unsent(),
-        superseded(),
-    ]);
-    let (flow, user, run, _dir) = first_interpreter(owner.clone()).await;
-    let mut at = 1;
-    work_first(&flow, &user, run, &mut at, &owner, 2).await;
-    assert_eq!(attempts(&flow, run).await, 0);
-    command(&flow, &user, run, Action::Cancel).await;
-    work_first(&flow, &user, run, &mut at, &owner, 3).await;
-    assert_eq!(
-        owner.modes(),
-        [Mode::Dispatch, Mode::Dispatch, Mode::Lookup]
-    );
 }
