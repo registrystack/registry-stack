@@ -348,7 +348,14 @@ curl --fail --request DELETE --header @"$DOCUMENTS_HEADERS" "$DOCUMENTS_URL/v1/d
 `DOCUMENTS_HEADERS` is a private file with the `Authorization` header.
 The answer shows the grant as `revoked`, and the next request of the person is refused. Repeating the command changes nothing.
 
-{/* Evidence: crates/registry-flow/src/occurrence_tests/storing.rs after_a_cancel_the_operator_sees_the_access_that_stands, crates/registry-documents-core/src/access.rs standing, crates/registry-documents/src/service/grants.rs revoke_inner, products/flow/integration/stored_access_runs.py take_back */}
+The run status names the access only until the content of the run is erased, and an access can last up to a year.
+If someone may have to end it later, keep the `document` and `grant` numbers with the case.
+Without them, ask Registry Documents with the same credential.
+`GET /v1/documents` lists the documents of this connection, each with the label that the flow gave it.
+`GET /v1/documents/{documentId}/grants` lists every access to one document, with the person, the end and the state.
+A flow that sets no `label` on its document leaves only the date and the policy to recognise it by.
+
+{/* Evidence: crates/registry-flow/src/occurrence_tests/storing.rs after_a_cancel_the_operator_sees_the_access_that_stands, crates/registry-documents-core/src/access.rs standing, crates/registry-documents/src/service/grants.rs revoke_inner document_grants, crates/registry-flow/src/retention.rs, products/flow/integration/stored_access_runs.py take_back */}
 
 For a procedure that also sends a document notice, check the reason on the run.
 The deadline for sending a message can pass before the delivery report arrives.
