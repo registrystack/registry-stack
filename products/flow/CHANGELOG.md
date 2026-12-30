@@ -14,6 +14,10 @@
   values in the review. After a lost answer it asks with the first key. Only an
   answer without a receipt permits the same request again. Cancelling closes
   the key, so a late request cannot arrive.
+- `flow check` warns with `flow.operation.sent-once` when a step may leave only
+  once, although its owner recognises a repeated request by its key. The sentence
+  says what to change. A warning refuses nothing. With `--deny-warnings` it does,
+  unless `check-acceptances.yaml` gives a reason for it.
 - BREAKING: A message of format v1alpha2 takes its address from its input `to`,
   which can come from any earlier value of the flow or be written in the step:
   an email address, a telephone number in international form, or the name of an

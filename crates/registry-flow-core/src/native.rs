@@ -7,7 +7,9 @@ use crate::{
     Kind, Plan,
 };
 use registry_platform_canonical_json::{parse_json_strict_within, ParseLimits};
-use registry_platform_config::{read_project_check_acceptances, sha256_uri, AuthoredExpressions};
+use registry_platform_config::{
+    apply_check_acceptances, read_project_check_acceptances, sha256_uri, AuthoredExpressions,
+};
 use registry_platform_yaml::{
     local_id_collision_diagnostics, ApiVersion, AuthoredId, Decoded, EnvelopeRule, Expect,
     FormatSpec, Reader, Report, Severity, CHECK_ACCEPTANCES_FILE, MAXIMUM_DOCUMENT_BYTES,
@@ -713,18 +715,57 @@ pub(crate) fn manifest(
     Ok((decoded, composition))
 }
 fn step_problem(
+    code: &str,
     files: &Index<Vec<u8>>,
     process: &crate::Process,
     step: &crate::Step,
     found: &recovery::Issue,
 ) -> Diagnostic {
     let file = &process.definition.file;
-    let finding = problem("operation.delivery", &step.id, &found.message, &found.fix).at(file);
+    let finding = problem(code, &step.id, &found.message, &found.fix).at(file);
     match text(files, file) {
         Ok(source) => xml::locate(finding, source),
         // An imported procedure keeps its source in its package.
         Err(_) => finding,
     }
+}
+
+/// What runs, but gives up sooner than it has to. A reason in the acceptance
+/// file of the project settles a warning.
+pub(crate) fn warnings(project: &Project, root: &Path) -> Errors {
+    let plan = &project.plan;
+    if plan.composition.is_none() {
+        return Vec::new();
+    }
+    let mut found: Errors = plan
+        .processes
+        .values()
+        .flat_map(|process| process.steps.values().map(move |step| (process, step)))
+        .filter_map(|(process, step)| {
+            let (alias, _) = step.reference.split_once('.')?;
+            let current = plan.contracts.get(alias)?.capability_version.is_some();
+            let op = plan.operation(step).filter(|_| current)?;
+            let once = recovery::sent_once(op, recovery::called(step))?;
+            let code = "operation.sent-once";
+            let mut warning = step_problem(code, &project.sources, process, step, &once);
+            warning.finding.severity = Severity::Warning;
+            if let Some(source) = &mut warning.finding.source {
+                source.file = root.join(&source.file).display().to_string();
+            }
+            Some(warning)
+        })
+        .collect();
+    if found.is_empty() {
+        return found;
+    }
+    let mut report = Report::new(found.iter().map(|d| d.finding.as_ref().clone()).collect());
+    apply_check_acceptances(root, &mut report);
+    let mut judged = report.into_diagnostics().into_iter();
+    for (warning, finding) in found.iter_mut().zip(&mut judged) {
+        *warning.finding = finding;
+    }
+    found.extend(judged.map(Diagnostic::from));
+    found
 }
 
 /// A refused contract names its operation. Its author knows the step, so say
@@ -1136,7 +1177,13 @@ pub(crate) fn load_analyzed(
     for p in plan.processes.values() {
         for step in p.steps.values() {
             if let Some(found) = recovery::step_issue(&plan, p, step) {
-                return Err(vec![step_problem(&files, p, step, &found)]);
+                return Err(vec![step_problem(
+                    "operation.delivery",
+                    &files,
+                    p,
+                    step,
+                    &found,
+                )]);
             }
         }
     }
