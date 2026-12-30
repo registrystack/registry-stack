@@ -8985,6 +8985,12 @@ fn migration_rehearsal_failure(error: MigrationRehearsalError) -> FailureReport 
     }
 }
 
+/// What to do when stored Records break a rule the package adds.
+const CORRECT_COUNTED_RECORDS: &str = "Correct these Records through the active package, then run the same command again. The API cannot correct a tombstoned Record: correct it in a reviewed migration of an earlier package, or change the rule.";
+
+/// What holds after `apply` counted Records and refused.
+const AFTER_REFUSED_COUNT: &str = "This command changed no Record and started no maintenance. An index that it built first stays, and a unique one already refuses repeated values: `bregctl doctor` names it and how to remove it. If the registry answered 503 before this command, an earlier apply failed: run `bregctl migration reconcile`";
+
 #[cfg(test)]
 fn apply_lifecycle_failure(error: ApplyLifecycleError) -> FailureReport {
     lifecycle_failure("apply", error)
@@ -9324,7 +9330,10 @@ fn lifecycle_failure(command: &'static str, error: ApplyLifecycleError) -> Failu
                 );
             }
             registry_breg::migration::MigrationError::FieldRuleViolations(violations) => {
-                let message = registry_breg::migration::format_field_rule_violations(&violations);
+                let message = format!(
+                    "{}. {CORRECT_COUNTED_RECORDS} {AFTER_REFUSED_COUNT}",
+                    registry_breg::migration::format_field_rule_violations(&violations)
+                );
                 let path = violations
                     .first()
                     .map(|v| format!("recordTypes[{}].fields[{}].{}", v.record_type, v.field, v.kind))
@@ -9342,7 +9351,7 @@ fn lifecycle_failure(command: &'static str, error: ApplyLifecycleError) -> Failu
             }
             registry_breg::migration::MigrationError::ConstraintViolations(violations) => {
                 let message = format!(
-                    "{}. Nothing was changed. Correct these Records through the active package, then run the same command again",
+                    "{}. {CORRECT_COUNTED_RECORDS} {AFTER_REFUSED_COUNT}",
                     registry_breg::migration::format_constraint_violations(&violations)
                 );
                 let path = violations.first().map_or_else(
@@ -9375,7 +9384,7 @@ fn lifecycle_failure(command: &'static str, error: ApplyLifecycleError) -> Failu
                         "breg.activation.record-count-stopped",
                         "database",
                         &format!(
-                            "PostgreSQL stopped the count of the stored Records that break a new rule, with {failure}. Nothing was changed. SQLSTATE 55P03 means that another session, such as a backup or a long report, held the table past the lock timeout, and 57014 that the count ran past the statement timeout. Run the same command again when no other session holds the table, or raise operationalTimeouts.migrationStatementMilliseconds in the runtime configuration first"
+                            "PostgreSQL stopped the count of the stored Records that break a new rule, with {failure}. {AFTER_REFUSED_COUNT}. SQLSTATE 55P03 means that another session, such as a backup or a long report, held the table past the lock timeout, so run the same command again when the table is free. 57014 means that the count ran past the statement timeout, unless someone cancelled it, so raise operationalTimeouts.migrationStatementMilliseconds in the runtime configuration first"
                         ),
                     ),
                     DiagnosticArtifact::DatabaseMigration,
@@ -9653,7 +9662,7 @@ fn lifecycle_failure(command: &'static str, error: ApplyLifecycleError) -> Failu
             registry_breg::migration::MigrationError::StatementFailed(failure) => {
                 let message = if failure.sqlstate.as_deref() == Some("57014") {
                     format!(
-                        "PostgreSQL stopped an apply statement with {failure}, because it ran past its time limit or someone cancelled it. The previous package is still recorded as the active one, but the registry answers 503 until you finish. Either raise operationalTimeouts.migrationStatementMilliseconds in the runtime configuration and run the same apply again, or run `bregctl migration reconcile`, which says whether you can go back to the previous package. A step of a reviewed migration has its own limit in the package, which this setting does not change"
+                        "PostgreSQL stopped an apply statement with {failure}, because it ran past its time limit or someone cancelled it. The registry answers 503 until you finish. Either raise operationalTimeouts.migrationStatementMilliseconds in the runtime configuration and run the same apply again, or, if this was not the first apply, run `bregctl migration reconcile`, which says whether you can go back to the previous package. A step of a reviewed migration has its own limit in the package, which this setting does not change"
                     )
                 } else {
                     format!(
@@ -10458,7 +10467,7 @@ fn inspection_failure(
     }
 }
 
-const PACKAGE_BUILD_MISMATCH: &str = "the package cannot be reproduced by this compiler: a different compiler build or changed packaged content can cause this mismatch. Nothing was changed. Verify the reviewed sources, then rebuild with matching bregctl and breg executables: run `bregctl test`, then `bregctl package`, each with `--baseline-package` naming the active package if the registry has one; keep the exact pinned package for any activation already in maintenance and finish it with the release that built it";
+const PACKAGE_BUILD_MISMATCH: &str = "the package cannot be reproduced by this compiler: a different compiler build or changed packaged content can cause this mismatch. Nothing was changed. If this same build made the package, restore the original. Otherwise verify the reviewed sources, then rebuild with matching bregctl and breg executables: run `bregctl test`, then `bregctl package`, each with `--baseline-package` naming the active package if the registry has one; keep the exact pinned package for any activation already in maintenance and finish it with the release that built it";
 
 fn package_refusal_message(
     error: &PackageError,
@@ -16992,7 +17001,7 @@ fn write_plan_success(
             for impact in &report.field_rule_impacts {
                 let count = match impact.violating_rows {
                     Some(n) => format!("{n} violating row(s)"),
-                    None => "not counted, because the record type is new or a reviewed migration changes a column the rule reads".to_owned(),
+                    None => "not counted, because the record type is new or the reviewed migration converts a column the rule reads".to_owned(),
                 };
                 let filter_note = match impact.violation_filter.as_deref() {
                     Some(filter) => format!("; find via $filter={filter}"),
@@ -17013,8 +17022,9 @@ fn write_plan_success(
             for impact in &report.constraint_impacts {
                 let count = match impact.violating_rows {
                     Some(0) => "0 violating row(s)".to_owned(),
-                    Some(n) => format!("{n} violating row(s); correct them before you apply, or in the steps of a reviewed migration"),
-                    None => "not counted, because a reviewed migration changes a column the constraint reads".to_owned(),
+                    Some(n) if impact.refuses_apply => format!("{n} violating row(s); correct them before you apply"),
+                    Some(n) => format!("{n} violating row(s); the steps of the reviewed migration must correct them"),
+                    None => "not counted, because the reviewed migration fills or converts a column the constraint reads; check it on a copy of the data".to_owned(),
                 };
                 lines.item_at(
                     1,
@@ -22744,6 +22754,7 @@ fn constraint_violations_name_each_constraint_and_its_count() {
         kind: kind.to_owned(),
         constraint_name: "breg_c_person".to_owned(),
         violating_rows: Some(rows),
+        refuses_apply: true,
     };
     let unique = impact("one-code", "unique", 2);
     let pattern = impact("code.pattern", "pattern", 3);
@@ -22766,7 +22777,10 @@ fn constraint_violations_name_each_constraint_and_its_count() {
         for text in [
             "constraint `one-code` (unique): 2 violating row(s)",
             "constraint `code.pattern` (pattern): 3 violating row(s)",
-            "Nothing was changed.",
+            "The API cannot correct a tombstoned Record",
+            "changed no Record and started no maintenance",
+            "`bregctl doctor` names",
+            "`bregctl migration reconcile`",
         ] {
             assert!(diagnostic.message.contains(text), "{}", diagnostic.message);
         }
@@ -22787,7 +22801,9 @@ fn a_stopped_record_count_says_that_nothing_changed() {
     let diagnostic = &report.diagnostics[0];
     assert_eq!(diagnostic.code, "breg.activation.record-count-stopped");
     assert!(
-        diagnostic.message.contains("Nothing was changed."),
+        diagnostic
+            .message
+            .contains("changed no Record and started no maintenance"),
         "{}",
         diagnostic.message
     );
@@ -23535,7 +23551,7 @@ fn apply_names_the_time_limit_that_stopped_a_statement() {
     assert_eq!(diagnostic.code, "apply.migration.statement-failed");
     for fragment in [
         "SQLSTATE 57014",
-        "previous package is still recorded as the active one",
+        "if this was not the first apply",
         "answers 503",
         "raise operationalTimeouts.migrationStatementMilliseconds",
         "run the same apply again",

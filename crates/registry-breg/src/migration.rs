@@ -95,7 +95,7 @@ pub struct FieldRuleImpact {
     pub constraint_name: String,
     /// Stored Records that break the rule, reading a field the package adds as
     /// empty. `None` when the Record type is new, or when a reviewed migration
-    /// adds or converts a column the rule reads.
+    /// converts a column the rule reads.
     pub violating_rows: Option<u64>,
     /// `None` when the active package does not declare a field the rule reads.
     pub violation_filter: Option<String>,
@@ -137,9 +137,13 @@ pub struct ConstraintImpact {
     pub constraint_name: String,
     /// Stored Records that break the constraint, with tombstoned Records
     /// unless the constraint leaves them out. A field the package adds reads
-    /// as empty. `None` when a reviewed migration adds or converts a column
-    /// the constraint reads.
+    /// as empty. `None` when a reviewed migration converts a column the
+    /// constraint reads, or adds one before the constraint.
     pub violating_rows: Option<u64>,
+    /// Whether `apply` refuses while a Record breaks the constraint. `false`
+    /// when the steps of the reviewed migration run before the constraint and
+    /// can correct the Records.
+    pub refuses_apply: bool,
 }
 
 pub fn format_constraint_violations(violations: &[ConstraintImpact]) -> String {
@@ -3020,16 +3024,18 @@ async fn activate_inner(
         };
         let inspected_predecessor = successor_history
             .and_then(|(baseline, _)| baseline)
-            .filter(|_| !role_change);
-        let (field_rule_impacts, constraint_impacts) =
-            if let Some(predecessor) = inspected_predecessor {
-                (
-                    inspect_field_rule_impacts(&mut connection, request, predecessor).await?,
-                    inspect_constraint_impacts(&mut connection, request, predecessor).await?,
-                )
-            } else {
-                (Vec::new(), Vec::new())
-            };
+            .filter(|_| !role_change)
+            .filter(|_| counts_stored_records(request.package, resumes_activation_id.is_some()));
+        let (field_rule_impacts, constraint_impacts) = if let Some(predecessor) =
+            inspected_predecessor
+        {
+            (
+                inspect_field_rule_impacts(&mut connection, request, predecessor).await?,
+                inspect_constraint_impacts(&mut connection, request, predecessor, false).await?,
+            )
+        } else {
+            (Vec::new(), Vec::new())
+        };
         let prepared_indexes = if current.is_some() && !role_change {
             let rewritten = rewritten_physical_tables(request);
             crate::postgres::prepared_indexes::classify_successor_indexes(
@@ -3120,6 +3126,7 @@ async fn activate_inner(
                 request,
                 current,
                 successor_history.and_then(|(baseline, _)| baseline),
+                resumes_activation_id.is_some(),
             )
             .await?;
             let open_import_runs = open_import_runs(&connection, request, Some(current)).await?;
@@ -3258,6 +3265,7 @@ async fn activate_inner(
             request,
             current,
             successor_history.and_then(|(baseline, _)| baseline),
+            resumes_activation_id.is_some(),
         )
         .await
         {
@@ -3567,6 +3575,38 @@ fn runs_reviewed_steps(package: &VerifiedPackage) -> bool {
         .is_some_and(ValidatedReviewedMigrationPlan::runs_steps)
 }
 
+/// Whether the stored Records can be counted against the rules of the package.
+/// An interrupted activation may have run steps that filled a field, which a
+/// count still reads as empty.
+fn counts_stored_records(package: &VerifiedPackage, resumes: bool) -> bool {
+    !(resumes && runs_reviewed_steps(package))
+}
+
+/// Whether PostgreSQL judges the stored Records by this package statement
+/// before a reviewed step can correct them. A changed constraint has no
+/// statement, because a step changes it.
+fn runs_before_reviewed_steps(package: &VerifiedPackage, statement_id: &str) -> bool {
+    !runs_reviewed_steps(package)
+        || package
+            .manifest()
+            .migration_plan
+            .statements
+            .iter()
+            .any(|statement| {
+                statement.id == statement_id
+                    && !crate::postgres::compiler_statement_runs_after_reviewed_steps(
+                        &PackageDdlStatement {
+                            sql: &statement.sql,
+                            checksum: "",
+                            kind: statement.kind,
+                            pattern_field: None,
+                            membership_source: None,
+                            ordinal: 0,
+                        },
+                    )
+            })
+}
+
 /// Refuse an activation PostgreSQL would stop at a drop, because an object
 /// outside the managed schemas depends on what it drops.
 async fn refuse_outside_dependents(
@@ -3636,12 +3676,14 @@ async fn refuse_open_work_and_stored_records(
     request: &ApplyVerifiedPackageRequest<'_>,
     current: &ExpectedRegistryIdentity,
     predecessor: Option<&CompiledRegistryMigrationBaseline>,
+    resumes: bool,
 ) -> Result<Vec<OpenProposalImpact>> {
     let open_proposals = guard_open_proposals_reading_targets(connection, request, current)
         .await
         .map_err(guard_refusal)?;
-    // The steps of a reviewed migration may bring the records in line.
-    if let Some(predecessor) = predecessor.filter(|_| !runs_reviewed_steps(request.package)) {
+    if let Some(predecessor) =
+        predecessor.filter(|_| counts_stored_records(request.package, resumes))
+    {
         let violations: Vec<FieldRuleImpact> =
             inspect_field_rule_impacts(connection, request, predecessor)
                 .await?
@@ -3652,7 +3694,7 @@ async fn refuse_open_work_and_stored_records(
             return Err(MigrationError::FieldRuleViolations(violations));
         }
         let violations: Vec<ConstraintImpact> =
-            inspect_constraint_impacts(connection, request, predecessor)
+            inspect_constraint_impacts(connection, request, predecessor, true)
                 .await?
                 .into_iter()
                 .filter(|impact| impact.violating_rows.is_some_and(|count| count > 0))
@@ -3660,7 +3702,11 @@ async fn refuse_open_work_and_stored_records(
         if !violations.is_empty() {
             return Err(MigrationError::ConstraintViolations(violations));
         }
-        plan_hierarchy_fills(connection, request).await?;
+        // A reviewed step may be what changes the hierarchy. `plan` judges it for
+        // every package.
+        if !runs_reviewed_steps(request.package) {
+            plan_hierarchy_fills(connection, request).await?;
+        }
     }
     Ok(open_proposals)
 }
@@ -3990,13 +4036,13 @@ pub fn new_or_changed_field_rules(
 /// The columns one field rule reads from the predecessor table, as a `SELECT`
 /// list under the candidate's names. A field the package adds has no column
 /// yet and arrives empty in every stored Record, so it reads as NULL. `None`
-/// when the package runs reviewed steps and one of the columns is new or
-/// converted: only those steps decide what the rule will read there.
+/// when a reviewed step decides what the rule will read: it converts one of the
+/// columns, or fills a new one with `steps_first`.
 fn field_rule_projection(
     previous: &crate::model::CompiledEntity,
     candidate: &crate::model::CompiledEntity,
     read: &std::collections::BTreeSet<String>,
-    reviewed: bool,
+    steps_first: bool,
 ) -> Option<String> {
     read.iter()
         .map(|id| {
@@ -4004,7 +4050,7 @@ fn field_rule_projection(
             let column = crate::generated_ddl::quote_identifier(&field.physical_name);
             let Some(prior) = previous.fields.get(id) else {
                 let cast = crate::predicate::sql::postgres_cast(&field.field_type);
-                return (!reviewed).then(|| format!("NULL::{cast} AS {column}"));
+                return (!steps_first).then(|| format!("NULL::{cast} AS {column}"));
             };
             let same_column = prior.physical_name == field.physical_name
                 && (prior.field_type == field.field_type
@@ -4029,9 +4075,8 @@ async fn inspect_field_rule_impacts(
     if entries.is_empty() {
         return Ok(Vec::new());
     }
-    let reviewed = runs_reviewed_steps(request.package);
     // What each rule reads from the predecessor table, or `None` when its rows
-    // cannot be counted.
+    // cannot be counted. PostgreSQL adds the rule before any reviewed step.
     let mut projections = Vec::with_capacity(entries.len());
     for entry in &mut entries {
         let cand_entity = &candidate.entities()[&entry.entity_id];
@@ -4054,7 +4099,7 @@ async fn inspect_field_rule_impacts(
             entry.violation_filter = None;
         }
         let projection = prev_entity
-            .and_then(|previous| field_rule_projection(previous, cand_entity, &read, reviewed));
+            .and_then(|previous| field_rule_projection(previous, cand_entity, &read, false));
         projections.push(projection);
     }
 
@@ -4091,11 +4136,13 @@ async fn inspect_field_rule_impacts(
 }
 
 /// Inspect existing rows for every new or changed constraint and field pattern
-/// of a Record type the predecessor has. A new Record type holds no rows.
+/// of a Record type the predecessor has, or with `refusals_only` for those that
+/// refuse an apply. A new Record type holds no rows.
 async fn inspect_constraint_impacts(
     connection: &mut VerifiedPackageApplyConnection,
     request: &ApplyVerifiedPackageRequest<'_>,
     predecessor: &CompiledRegistryMigrationBaseline,
+    refusals_only: bool,
 ) -> Result<Vec<ConstraintImpact>> {
     use crate::generated_ddl::{
         constraint_fields, constraint_violation_count_sql, field_pattern_check_sql,
@@ -4103,7 +4150,6 @@ async fn inspect_constraint_impacts(
     };
 
     let candidate = request.package.registry();
-    let reviewed = runs_reviewed_steps(request.package);
     let mut impacts = Vec::new();
     let mut queries = Vec::new();
     let mut patterns = Vec::new();
@@ -4121,27 +4167,28 @@ async fn inspect_constraint_impacts(
         let Some(previous) = previous else {
             continue;
         };
-        let stored = |read: &std::collections::BTreeSet<String>| {
-            field_rule_projection(previous, entity, read, reviewed)
+        let stored = |read: &std::collections::BTreeSet<String>, refuses_apply: bool| {
+            field_rule_projection(previous, entity, read, !refuses_apply)
                 .map(|projection| stored_rows_sql(&previous.physical_table, &projection))
         };
         for (constraint_id, constraint) in &entity.constraints {
             if previous.constraints.get(constraint_id) == Some(constraint) {
                 continue;
             }
-            // Without the predecessor's own order check, a stored interval may
-            // end before it starts, and PostgreSQL makes no range of that.
-            let comparable = !matches!(
-                constraint,
-                crate::contract::ConstraintSource::TemporalNonOverlap { .. }
-            ) || previous.temporal == entity.temporal;
+            let refuses_apply = runs_before_reviewed_steps(
+                request.package,
+                &format!("entity.{entity_id}.constraint.{constraint_id}"),
+            );
+            if refusals_only && !refuses_apply {
+                continue;
+            }
             queries.push(
-                stored(&constraint_fields(entity, constraint))
-                    .filter(|_| comparable)
-                    .map(|stored| StoredRowCount {
+                stored(&constraint_fields(entity, constraint), refuses_apply).map(|stored| {
+                    StoredRowCount {
                         sql: constraint_violation_count_sql(entity, constraint, &stored),
                         table: previous.physical_table.clone(),
-                    }),
+                    }
+                }),
             );
             impacts.push(ConstraintImpact {
                 record_type: entity_id.clone(),
@@ -4151,6 +4198,7 @@ async fn inspect_constraint_impacts(
                     [constraint_id]
                     .clone(),
                 violating_rows: None,
+                refuses_apply,
             });
         }
         for (field_id, field) in &entity.fields {
@@ -4161,23 +4209,25 @@ async fn inspect_constraint_impacts(
             if prior.and_then(|prior| prior.pattern.as_deref()) == Some(pattern) {
                 continue;
             }
-            queries.push(
-                stored(&std::collections::BTreeSet::from([field_id.clone()])).map(|stored| {
-                    StoredRowCount {
-                        sql: row_violation_count_sql(
-                            &field_pattern_check_sql(field, pattern),
-                            &stored,
-                        ),
-                        table: previous.physical_table.clone(),
-                    }
-                }),
+            let refuses_apply = runs_before_reviewed_steps(
+                request.package,
+                &format!("entity.{entity_id}.field.{field_id}.pattern"),
             );
+            if refusals_only && !refuses_apply {
+                continue;
+            }
+            let read = std::collections::BTreeSet::from([field_id.clone()]);
+            queries.push(stored(&read, refuses_apply).map(|stored| StoredRowCount {
+                sql: row_violation_count_sql(&field_pattern_check_sql(field, pattern), &stored),
+                table: previous.physical_table.clone(),
+            }));
             impacts.push(ConstraintImpact {
                 record_type: entity_id.clone(),
                 constraint: crate::predicate::field_rule_id(field_id, "pattern"),
                 kind: "pattern".to_owned(),
                 constraint_name: field_pattern_constraint_name(entity_id, field_id),
                 violating_rows: None,
+                refuses_apply,
             });
         }
     }
@@ -4203,8 +4253,8 @@ fn stored_rows_sql(table: &str, projection: &str) -> String {
     )
 }
 
-/// Run the counts inside a rolled-back transaction with row-level security
-/// lifted on the counted predecessor tables. `None` stays uncounted. Each
+/// Run the counts inside rolled-back transactions with row-level security
+/// lifted on the counted predecessor table. `None` stays uncounted. Each
 /// pattern, given with its Record type and field, is first tried on an empty
 /// text, because no stored row may reach it.
 async fn count_stored_rows(
@@ -4212,16 +4262,11 @@ async fn count_stored_rows(
     patterns: &[(&str, &str, &str)],
     queries: &[Option<StoredRowCount>],
 ) -> Result<Vec<Option<u64>>> {
-    let tables_to_lift: std::collections::BTreeSet<&String> =
-        queries.iter().flatten().map(|query| &query.table).collect();
-    if tables_to_lift.is_empty() && patterns.is_empty() {
-        return Ok(vec![None; queries.len()]);
-    }
-    let transaction = connection
-        .activation_guard_transaction()
-        .await
-        .map_err(refusal_before_maintenance)?;
-    let result = async {
+    if !patterns.is_empty() {
+        let transaction = connection
+            .activation_guard_transaction()
+            .await
+            .map_err(refusal_before_maintenance)?;
         for (entity, field, pattern) in patterns {
             transaction
                 .query_one("SELECT '' ~ $1::text", &[pattern])
@@ -4240,50 +4285,57 @@ async fn count_stored_rows(
                     }
                 })?;
         }
-        // Lift FORCE ROW LEVEL SECURITY on the counted tables, so that it
+        transaction
+            .rollback()
+            .await
+            .map_err(|error| refusal_before_maintenance(error.into()))?;
+    }
+    let mut counts = vec![None; queries.len()];
+    // One transaction for each table: a session that reads several tables
+    // then never waits for one table while the count waits for another.
+    let tables: std::collections::BTreeSet<&String> =
+        queries.iter().flatten().map(|query| &query.table).collect();
+    for table in tables {
+        let transaction = connection
+            .activation_guard_transaction()
+            .await
+            .map_err(refusal_before_maintenance)?;
+        // Lift FORCE ROW LEVEL SECURITY on the counted table, so that it
         // cannot hide a record. The change needs this lock, and taking it
         // first keeps the reason when another session holds the table.
-        for table in &tables_to_lift {
-            transaction
-                .batch_execute(&format!(
-                    "LOCK TABLE registry_data.{} IN ACCESS EXCLUSIVE MODE",
-                    crate::generated_ddl::quote_identifier(table)
-                ))
-                .await
-                .map_err(|error| {
-                    count_refusal(crate::postgres::PostgresKernelError::from_statement_error(
-                        &error,
-                    ))
-                })?;
-        }
-        let lift_list: Vec<String> = tables_to_lift.into_iter().cloned().collect();
-        crate::postgres::set_force_row_security(&transaction, &lift_list, false)
+        transaction
+            .batch_execute(&format!(
+                "LOCK TABLE registry_data.{} IN ACCESS EXCLUSIVE MODE",
+                crate::generated_ddl::quote_identifier(table)
+            ))
+            .await
+            .map_err(count_statement_refusal)?;
+        crate::postgres::set_force_row_security(&transaction, std::slice::from_ref(table), false)
             .await
             .map_err(count_refusal)?;
-        let mut counts = Vec::with_capacity(queries.len());
-        for query in queries {
-            let Some(query) = query else {
-                counts.push(None);
+        for (query, count) in queries.iter().zip(&mut counts) {
+            let Some(query) = query.as_ref().filter(|query| query.table == *table) else {
                 continue;
             };
-            let row = transaction
+            let rows: i64 = transaction
                 .query_one(&query.sql, &[])
                 .await
-                .map_err(|error| {
-                    count_refusal(crate::postgres::PostgresKernelError::from_statement_error(
-                        &error,
-                    ))
-                })?;
-            let count: i64 = row.get(0);
-            counts.push(Some(u64::try_from(count).unwrap_or(0)));
+                .map_err(count_statement_refusal)?
+                .get(0);
+            *count = Some(u64::try_from(rows).unwrap_or(0));
         }
-        Ok(counts)
+        transaction
+            .rollback()
+            .await
+            .map_err(|error| refusal_before_maintenance(error.into()))?;
     }
-    .await;
-    let rolled_back = transaction.rollback().await;
-    let counts = result?;
-    rolled_back.map_err(|error| refusal_before_maintenance(error.into()))?;
     Ok(counts)
+}
+
+fn count_statement_refusal(error: tokio_postgres::Error) -> MigrationError {
+    count_refusal(crate::postgres::PostgresKernelError::from_statement_error(
+        &error,
+    ))
 }
 
 /// The refusal of a failed count, which rolled back before maintenance began.

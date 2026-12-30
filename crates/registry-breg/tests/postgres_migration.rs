@@ -12150,6 +12150,7 @@ async fn native_patterns_validate_empty_tables_existing_rows_and_exact_target_re
             kind: "pattern".to_owned(),
             constraint_name: field_pattern_constraint_name("asset", "legacy"),
             violating_rows: Some(1),
+            refuses_apply: true,
         }]),
     );
     assert_ready_target(&database, &active).await;
@@ -12493,7 +12494,7 @@ async fn native_patterns_invalid_successors_report_the_field_for_additive_and_re
         // An unsigned test package supplies a synthetic fingerprint to reach
         // activation independently of the pre-sign native syntax refusal.
         let target_fingerprint = format!("sha256:{}", "f".repeat(64));
-        let (package, error) = if reviewed {
+        let error = if reviewed {
             let bytes = b"-- Synthetic pre-activation pattern backup\n";
             let source = pattern_reviewed_source(
                 "invalid-pattern",
@@ -12516,15 +12517,14 @@ async fn native_patterns_invalid_successors_report_the_field_for_additive_and_re
                 .backup_binding_path
                 .as_deref()
                 .unwrap();
-            let error = apply_with_evidence(
+            apply_with_evidence(
                 &database,
                 &package,
                 &active,
                 &[DestructiveBackupEvidence::new(binding, &path)],
             )
             .await
-            .err();
-            (package, error)
+            .err()
         } else {
             let prepared = prepare_package(build_request(
                 Variant::PatternInvalid,
@@ -12536,36 +12536,24 @@ async fn native_patterns_invalid_successors_report_the_field_for_additive_and_re
             ))
             .unwrap();
             let package = publish_and_load(prepared, local_context());
-            let error = apply(
+            apply(
                 &database,
                 &package,
                 ApplyPrecondition::Successor { current: &active },
             )
             .await
-            .err();
-            (package, error)
+            .err()
         };
         let (entity_id, field_id) = ("asset".to_owned(), "legacy".to_owned());
-        if reviewed {
-            assert_value_free(
-                error,
-                MigrationError::FieldPatternSyntax {
-                    entity_id,
-                    field_id,
-                },
-            );
-            assert_non_ready_target(&database, &active, &package, "failed").await;
-        } else {
-            // Counting the stored Records tries the pattern before maintenance.
-            assert_value_free(
-                error,
-                MigrationError::FieldPatternSyntaxRefused {
-                    entity_id,
-                    field_id,
-                },
-            );
-            assert_ready_target(&database, &active).await;
-        }
+        // Counting the stored Records tries the pattern before maintenance.
+        assert_value_free(
+            error,
+            MigrationError::FieldPatternSyntaxRefused {
+                entity_id,
+                field_id,
+            },
+        );
+        assert_ready_target(&database, &active).await;
         let (migration, task) = database.connect_migration().await;
         assert_eq!(
             managed_schema_fingerprint(

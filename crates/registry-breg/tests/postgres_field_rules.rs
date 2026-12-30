@@ -31,8 +31,11 @@ use registry_breg::migration::{
     ApplyRoles, ApplyTimeouts, ApplyVerifiedPackageRequest, FieldRuleImpact, MigrationError,
 };
 use registry_breg::migration_plan::{
-    MigrationRehearsalReceipt, ReviewedChangeCover, ReviewedMigrationDescriptor,
-    ReviewedMigrationFile, ReviewedMigrationRecovery, ReviewedMigrationSource,
+    AffectedRowBounds, ArtifactDigestBinding, MigrationRehearsalReceipt, RehearsalFixture,
+    RehearsalRowAssertion, ReviewedChangeCover, ReviewedMigrationAssertionDescriptor,
+    ReviewedMigrationDescriptor, ReviewedMigrationFile, ReviewedMigrationObject,
+    ReviewedMigrationObjectKind, ReviewedMigrationRecovery, ReviewedMigrationSource,
+    ReviewedMigrationStepDescriptor,
 };
 use registry_breg::package::{
     compiled_registry_change_set, load_package, prepare_package, CompiledRegistryChangeClass,
@@ -2346,6 +2349,23 @@ fn edited_module(edit: impl FnOnce(&mut Value)) -> Vec<u8> {
     serde_json::to_vec(&module).expect("module serializes")
 }
 
+fn field_of<'a>(person: &'a mut Value, id: &str) -> &'a mut Value {
+    let mut fields = person["fields"].as_array_mut().unwrap().iter_mut();
+    fields.find(|field| field["id"] == id).unwrap()
+}
+
+/// Removes a field from every list that names it.
+fn remove_member(value: &mut Value, id: &str) {
+    if let Some(list) = value.as_array_mut() {
+        list.retain(|entry| entry != id && entry["id"] != id);
+        list.iter_mut().for_each(|entry| remove_member(entry, id));
+    } else if let Some(object) = value.as_object_mut() {
+        object
+            .values_mut()
+            .for_each(|entry| remove_member(entry, id));
+    }
+}
+
 /// Appends `field` to the Record type and lets `writer` read and write it.
 fn add_writer_field(person: &mut Value, field: Value) {
     let id = field["id"].clone();
@@ -2428,64 +2448,180 @@ impl AppliedRegistry {
         )
     }
 
-    /// A successor whose review names every change that needs one and runs no
-    /// step.
+    /// A successor with one review for each class of change that needs one. The
+    /// review of a change of the data runs `steps`, which write or constrain
+    /// fields of `person`.
     async fn reviewed_successor(
         &self,
         name: &str,
         module: Vec<u8>,
+        steps: &[String],
     ) -> registry_breg::package::VerifiedPackage {
         let canonical = |value: &Value| {
             registry_platform_canonical_json::canonicalize_json(value).expect("canonical JSON")
         };
-        let candidate = {
-            let module = parse_module_yaml(&module).expect("module parses");
-            let project = parse_project_json(&migration_project_bytes(&module_digest(&module)))
-                .expect("project parses");
-            compile_project(&project, &[module], CompileProfile::Authoring)
-                .expect("project compiles")
-        };
-        let mut covers = compiled_registry_change_set(
+        let digest = registry_platform_config::sha256_uri;
+        let candidate = compiled(&module);
+        let fingerprint = module_fingerprint(&module).await;
+        let person = &candidate.entities()["person"];
+        let changes = compiled_registry_change_set(
             self.initial.registry(),
             &candidate,
             &self.active.package_digest,
         )
-        .changes
-        .iter()
-        .filter(|change| change.class != CompiledRegistryChangeClass::CompatibleAdditive)
-        .map(ReviewedChangeCover::from)
-        .collect::<Vec<_>>();
-        covers.sort();
-        assert!(!covers.is_empty(), "the edit needs a review");
-        let base = "modules/core/migrations/access-review";
-        let descriptor = ReviewedMigrationDescriptor {
-            id: "access-review".to_owned(),
-            change_class: CompiledRegistryChangeClass::AccessOrDisclosureChange,
-            covers,
-            open_work: Vec::new(),
-            recovery: ReviewedMigrationRecovery::ExactTargetResume,
-            history: None,
-            lock_timeout_ms: 10_000,
-            statement_timeout_ms: 60_000,
-            steps: Vec::new(),
-            pre_assertions: Vec::new(),
-            post_assertions: Vec::new(),
-            rehearsal_receipt_path: format!("{base}/rehearsal.json"),
-            backup_binding_path: None,
-        };
-        let descriptor_bytes = canonical(&serde_json::to_value(&descriptor).unwrap());
-        let fingerprint = module_fingerprint(&module).await;
-        let receipt = MigrationRehearsalReceipt {
-            prior_package_digest: self.active.package_digest.clone(),
-            prior_schema_fingerprint: self.active.schema_fingerprint.clone(),
-            plan_sha256: registry_platform_config::sha256_uri(&descriptor_bytes),
-            sql_sha256: Vec::new(),
-            assertion_sha256: Vec::new(),
-            fixture_inventory: Vec::new(),
-            postgres_major: 17,
-            row_assertions: Vec::new(),
-            final_schema_fingerprint: fingerprint.clone(),
-        };
+        .changes;
+        let mut migrations = Vec::new();
+        for (id, class) in [
+            (
+                "access-review",
+                CompiledRegistryChangeClass::AccessOrDisclosureChange,
+            ),
+            (
+                "data-review",
+                CompiledRegistryChangeClass::DataBackfillRequired,
+            ),
+        ] {
+            let mut covers = changes
+                .iter()
+                .filter(|change| change.class == class)
+                .map(ReviewedChangeCover::from)
+                .collect::<Vec<_>>();
+            covers.sort();
+            if covers.is_empty() {
+                continue;
+            }
+            let base = format!("modules/core/migrations/{id}");
+            let steps = if id == "data-review" { steps } else { &[] };
+            let file = |path: String, text: &str| ReviewedMigrationFile {
+                path,
+                bytes: text.as_bytes().to_vec(),
+            };
+            let step_files = (0..)
+                .zip(steps)
+                .map(|(index, sql)| file(format!("{base}/steps/step-{index}.sql"), sql))
+                .collect::<Vec<_>>();
+            let holds = format!(
+                "SELECT pg_catalog.count(*) >= 0 FROM registry_data.{}",
+                person.physical_table
+            );
+            let assertion_files = ["pre", "post"]
+                .iter()
+                .filter(|_| !steps.is_empty())
+                .map(|name| file(format!("{base}/assertions/{name}.sql"), &holds))
+                .collect::<Vec<_>>();
+            let fixture_files = steps.first().map(|_| {
+                file(
+                    format!("{base}/fixtures/one.jsonl"),
+                    "{\"fixture\":\"one\"}\n",
+                )
+            });
+            let assertion = |name: &str| {
+                assertion_files
+                    .iter()
+                    .filter(|file| file.path.ends_with(&format!("/{name}.sql")))
+                    .map(|file| ReviewedMigrationAssertionDescriptor {
+                        id: name.to_owned(),
+                        sql_path: file.path.clone(),
+                    })
+                    .collect()
+            };
+            let writes = |sql: &String| sql.starts_with("UPDATE");
+            let descriptor = ReviewedMigrationDescriptor {
+                id: id.to_owned(),
+                change_class: class,
+                covers,
+                open_work: Vec::new(),
+                recovery: ReviewedMigrationRecovery::ExactTargetResume,
+                history: None,
+                lock_timeout_ms: 10_000,
+                statement_timeout_ms: 60_000,
+                steps: (0..)
+                    .zip(steps)
+                    .map(
+                        |(index, sql)| ReviewedMigrationStepDescriptor::TransactionalSql {
+                            id: format!("step-{index}"),
+                            sql_path: format!("{base}/steps/step-{index}.sql"),
+                            // The one field that the statement writes or constrains.
+                            objects: person
+                                .fields
+                                .iter()
+                                .filter(|(_, field)| {
+                                    [" SET ", " COLUMN "].iter().any(|before| {
+                                        sql.contains(&format!("{before}{} ", field.physical_name))
+                                    })
+                                })
+                                .map(|(id, field)| ReviewedMigrationObject {
+                                    schema: "registry_data".to_owned(),
+                                    table: person.physical_table.clone(),
+                                    entity_id: "person".to_owned(),
+                                    kind: ReviewedMigrationObjectKind::Field,
+                                    member_id: Some(id.clone()),
+                                    physical_name: field.physical_name.clone(),
+                                })
+                                .collect(),
+                            affected_rows: writes(sql)
+                                .then_some(AffectedRowBounds { min: 0, max: 10 }),
+                        },
+                    )
+                    .collect(),
+                pre_assertions: assertion("pre"),
+                post_assertions: assertion("post"),
+                rehearsal_receipt_path: format!("{base}/rehearsal.json"),
+                backup_binding_path: None,
+            };
+            let descriptor_bytes = canonical(&serde_json::to_value(&descriptor).unwrap());
+            let digests = |files: &[ReviewedMigrationFile]| {
+                files
+                    .iter()
+                    .map(|file| ArtifactDigestBinding {
+                        path: file.path.clone(),
+                        sha256: digest(&file.bytes),
+                    })
+                    .collect()
+            };
+            let receipt = MigrationRehearsalReceipt {
+                prior_package_digest: self.active.package_digest.clone(),
+                prior_schema_fingerprint: self.active.schema_fingerprint.clone(),
+                plan_sha256: digest(&descriptor_bytes),
+                sql_sha256: digests(&step_files),
+                assertion_sha256: digests(&assertion_files),
+                fixture_inventory: fixture_files
+                    .iter()
+                    .map(|file| RehearsalFixture {
+                        id: "one".to_owned(),
+                        path: file.path.clone(),
+                        sha256: digest(&file.bytes),
+                        row_count: 1,
+                    })
+                    .collect(),
+                postgres_major: 17,
+                row_assertions: (0..)
+                    .zip(steps)
+                    .filter(|(_, sql)| writes(sql))
+                    .map(|(index, _): (usize, _)| RehearsalRowAssertion {
+                        step_id: format!("step-{index}"),
+                        affected_rows: 1,
+                    })
+                    .collect(),
+                final_schema_fingerprint: fingerprint.clone(),
+            };
+            let receipt = ReviewedMigrationFile {
+                path: descriptor.rehearsal_receipt_path,
+                bytes: canonical(&serde_json::to_value(&receipt).unwrap()),
+            };
+            let mut files = [step_files, assertion_files, vec![receipt]].concat();
+            files.extend(fixture_files);
+            files.sort_by(|left, right| left.path.cmp(&right.path));
+            migrations.push(ReviewedMigrationSource {
+                module_id: "core".to_owned(),
+                descriptor: ReviewedMigrationFile {
+                    path: format!("{base}/descriptor.json"),
+                    bytes: descriptor_bytes,
+                },
+                files,
+            });
+        }
+        assert!(!migrations.is_empty(), "the edit needs a review");
         build_package_in_dir(
             &self.packages,
             name,
@@ -2495,17 +2631,7 @@ impl AppliedRegistry {
             PackageMigrationPlanInput::ReviewedSuccessor {
                 prior_registry: Box::new(self.initial.registry().clone()),
                 prior_schema_fingerprint: self.active.schema_fingerprint.clone(),
-                migrations: vec![ReviewedMigrationSource {
-                    module_id: "core".to_owned(),
-                    descriptor: ReviewedMigrationFile {
-                        path: format!("{base}/descriptor.json"),
-                        bytes: descriptor_bytes,
-                    },
-                    files: vec![ReviewedMigrationFile {
-                        path: descriptor.rehearsal_receipt_path,
-                        bytes: canonical(&serde_json::to_value(&receipt).unwrap()),
-                    }],
-                }],
+                migrations,
             },
         )
     }
@@ -2601,14 +2727,16 @@ impl AppliedRegistry {
     }
 }
 
-async fn module_fingerprint(module: &[u8]) -> String {
+fn compiled(module: &[u8]) -> registry_breg::CompiledRegistry {
     let module = parse_module_yaml(module).expect("module parses");
     let project = parse_project_json(&migration_project_bytes(&module_digest(&module)))
         .expect("project parses");
-    let compiled =
-        compile_project(&project, &[module], CompileProfile::Authoring).expect("project compiles");
+    compile_project(&project, &[module], CompileProfile::Authoring).expect("project compiles")
+}
+
+async fn module_fingerprint(module: &[u8]) -> String {
     let database = TestDatabase::create(1).await;
-    let fingerprint = measure_fingerprint(&database, &compiled).await;
+    let fingerprint = measure_fingerprint(&database, &compiled(module)).await;
     database.cleanup().await;
     fingerprint
 }
@@ -2983,7 +3111,9 @@ async fn apply_counts_a_rule_that_arrives_with_a_review_of_access_alone() {
         );
         person["accessProfiles"]["writer"]["filterableFields"] = json!(["marital-status"]);
     });
-    let successor = registry.reviewed_successor("reviewed-access", module).await;
+    let successor = registry
+        .reviewed_successor("reviewed-access", module, &[])
+        .await;
     let plan = successor
         .reviewed_migration_plan()
         .expect("the package carries a reviewed migration");
@@ -3238,6 +3368,278 @@ async fn apply_refuses_a_constraint_that_stored_records_break_before_maintenance
     }
     drop(app);
     drop(pool);
+    registry.database.cleanup().await;
+}
+
+/// PostgreSQL adds a check before the steps of a reviewed migration run, so
+/// they cannot correct a Record for it. A plain `unique` constraint waits.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn apply_counts_for_the_rules_that_come_before_the_reviewed_steps() {
+    let registry = AppliedRegistry::start(constrained_module(|_| {})).await;
+    let (app, pool) = registry.serve(&registry.initial, &registry.active);
+    for (key, mut data) in constrained_people() {
+        data["code"] = json!(key);
+        let created = create_person(&app, key, data).await;
+        assert_eq!(created.status, StatusCode::CREATED, "{}", created.body);
+    }
+    drop(app);
+    drop(pool);
+    let entity = &registry.initial.registry().entities()["person"];
+    let table = &entity.physical_table;
+    let [adults, code] = ["adults", "code"].map(|id| &entity.fields[id].physical_name);
+    let with_steps = |name: &'static str, edit: &dyn Fn(&mut Value), set: &str| {
+        let module = constrained_module(|person| {
+            field_of(person, "adults")["required"] = json!(true);
+            edit(person);
+        });
+        let steps = [
+            format!("UPDATE registry_data.{table} SET {adults} = {set}"),
+            format!("ALTER TABLE registry_data.{table} ALTER COLUMN {adults} SET NOT NULL"),
+        ];
+        let registry = &registry;
+        async move { registry.reviewed_successor(name, module, &steps).await }
+    };
+    let every_record = "1 WHERE true";
+    let before = registry.activation_state().await;
+
+    let few = |person: &mut Value| {
+        person["constraints"] =
+            json!([{ "id": "few-adults", "type": "int-range", "field": "adults", "maximum": 10 }]);
+    };
+    let few = with_steps("few-adults", &few, every_record).await;
+    match registry.apply_successor(&few).await {
+        Err(MigrationError::ConstraintViolations(violations)) => {
+            assert_eq!(violations, registry.planned(&few).await.constraint_impacts);
+            assert_eq!(violations[0].violating_rows, Some(2));
+        }
+        other => panic!("expected MigrationError::ConstraintViolations, got {other:?}"),
+    }
+    let rule = |person: &mut Value| {
+        field_of(person, "members")["allowedWhen"] =
+            json!({ "field": "marital-status", "equals": "single" });
+    };
+    let rule = with_steps("only-single", &rule, every_record).await;
+    match registry.apply_successor(&rule).await {
+        Err(MigrationError::FieldRuleViolations(violations)) => {
+            assert_eq!(only_impact(&violations).violating_rows, Some(2));
+        }
+        other => panic!("expected MigrationError::FieldRuleViolations, got {other:?}"),
+    }
+    assert_eq!(registry.activation_state().await, before);
+
+    let own = |person: &mut Value| {
+        person["constraints"] =
+            json!([{ "id": "own-adults", "type": "unique", "fields": ["adults"] }]);
+    };
+    let own = with_steps(
+        "own-adults",
+        &own,
+        &format!("7 WHERE {code} = 'first-broken'"),
+    )
+    .await;
+    let plan = registry.planned(&own).await;
+    assert_eq!(plan.constraint_impacts[0].violating_rows, Some(2));
+    registry
+        .apply_successor(&own)
+        .await
+        .expect("the steps correct the Records before the constraint");
+    registry.database.cleanup().await;
+}
+
+/// A step that ran has filled what the first count read as empty, so the same
+/// `apply` goes on without a count.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn apply_resumes_after_a_step_that_filled_a_new_field() {
+    let registry = AppliedRegistry::start(constrained_module(|_| {})).await;
+    let (app, pool) = registry.serve(&registry.initial, &registry.active);
+    for (key, mut data) in constrained_people() {
+        data["adults"] = json!(1);
+        let created = create_person(&app, key, data).await;
+        assert_eq!(created.status, StatusCode::CREATED, "{}", created.body);
+    }
+    drop(app);
+    drop(pool);
+    let module = constrained_module(|person| {
+        field_of(person, "adults")["required"] = json!(true);
+        add_writer_field(
+            person,
+            json!({ "id": "reason", "type": "string", "maximumLength": 40, "required": true,
+                    "classification": "internal" }),
+        );
+        field_of(person, "members")["allowedWhen"] = json!({ "anyOf": [
+            { "field": "adults", "equals": 1 }, { "field": "reason", "equals": "moved" }] });
+    });
+    let candidate = compiled(&module);
+    let entity = &candidate.entities()["person"];
+    let table = format!("registry_data.{}", entity.physical_table);
+    let [adults, reason, code] =
+        ["adults", "reason", "code"].map(|id| &entity.fields[id].physical_name);
+    let steps = [
+        format!("UPDATE {table} SET {reason} = 'moved' WHERE true"),
+        format!("UPDATE {table} SET {adults} = 7 WHERE true"),
+        // Divides by zero until this Record is corrected.
+        format!("UPDATE {table} SET {adults} = 1 / ({adults} - 7) WHERE {code} = 'B2'"),
+        format!("ALTER TABLE {table} ALTER COLUMN {adults} SET NOT NULL"),
+    ];
+    let successor = registry.reviewed_successor("reason", module, &steps).await;
+    registry
+        .apply_successor(&successor)
+        .await
+        .expect_err("the third step fails");
+    registry
+        .database
+        .admin
+        .batch_execute(&format!(
+            "UPDATE {table} SET {adults} = 8 WHERE {code} = 'B2'"
+        ))
+        .await
+        .unwrap();
+    registry
+        .apply_successor(&successor)
+        .await
+        .expect("the same apply finishes");
+    registry.database.cleanup().await;
+}
+
+/// A package that adds the start of an interval adds the constraint before a
+/// step fills the start, and PostgreSQL takes an empty start as one before all
+/// others.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn records_without_a_start_overlap_each_other() {
+    let without_interval = constrained_module(|person| {
+        person.as_object_mut().unwrap().remove("temporal");
+        for id in ["valid-from", "valid-to"] {
+            remove_member(person, id);
+        }
+    });
+    let registry = AppliedRegistry::start(without_interval).await;
+    install_btree_gist(&registry.database).await;
+    let (app, pool) = registry.serve(&registry.initial, &registry.active);
+    for (key, code) in [("first", "A1"), ("second", "A1"), ("alone", "B2")] {
+        let data = json!({ "jurisdiction": "zone-a", "code": code });
+        let created = create_person(&app, key, data).await;
+        assert_eq!(created.status, StatusCode::CREATED, "{}", created.body);
+    }
+    drop(app);
+    drop(pool);
+    let module = one_period_module(true);
+    let candidate = compiled(&module);
+    let entity = &candidate.entities()["person"];
+    let step = format!(
+        "UPDATE registry_data.{} SET {} = '2026-01-01' WHERE true",
+        entity.physical_table, entity.fields["valid-from"].physical_name
+    );
+    let successor = registry
+        .reviewed_successor("one-period", module, &[step])
+        .await;
+    match registry.apply_successor(&successor).await {
+        Err(MigrationError::ConstraintViolations(violations)) => {
+            assert_eq!(violations[0].violating_rows, Some(2));
+        }
+        other => panic!("expected MigrationError::ConstraintViolations, got {other:?}"),
+    }
+    registry.database.cleanup().await;
+}
+
+/// Records with a period and no `temporal` block, with or without the
+/// constraint that each code has one period at a time.
+fn one_period_module(constrained: bool) -> Vec<u8> {
+    constrained_module(|person| {
+        person.as_object_mut().unwrap().remove("temporal");
+        for id in ["valid-from", "valid-to"] {
+            field_of(person, id)["validTimeRole"] = json!(id);
+        }
+        if constrained {
+            person["constraints"] = json!([{ "id": "one-period",
+                "type": "temporal-non-overlap", "scopeFields": ["code"] }]);
+        }
+    })
+}
+
+/// Without a `temporal` block no check keeps the end after the start, and
+/// PostgreSQL refuses to make a range of such a Record.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_stored_interval_that_ends_before_it_starts_breaks_the_constraint() {
+    let registry = AppliedRegistry::start(one_period_module(false)).await;
+    install_btree_gist(&registry.database).await;
+    let (app, pool) = registry.serve(&registry.initial, &registry.active);
+    for (key, to) in [
+        ("inverted", "2026-01-01"),
+        ("kept", "2026-03-01"),
+        ("empty", "2026-02-01"),
+    ] {
+        let created = create_person(
+            &app,
+            key,
+            json!({ "jurisdiction": "zone-a", "code": "A1", "validFrom": "2026-02-01", "validTo": to }),
+        )
+        .await;
+        assert_eq!(created.status, StatusCode::CREATED, "{}", created.body);
+    }
+    drop(app);
+    drop(pool);
+    let successor = registry
+        .successor("one-period", one_period_module(true))
+        .await;
+    let impacts = registry.planned(&successor).await.constraint_impacts;
+    assert_eq!(impacts[0].violating_rows, Some(1), "{impacts:?}");
+    registry.database.cleanup().await;
+}
+
+/// A count that waits for one table keeps no other table locked, so a report
+/// that reads both ends and lets the count go on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_count_locks_one_table_at_a_time() {
+    let two_types = |constrained: bool| {
+        let mut module: Value = serde_json::from_slice(&constrained_module(|person| {
+            if constrained {
+                person["constraints"] = json!([{ "id": "few-adults", "type": "int-range",
+                    "field": "adults", "maximum": 10 }]);
+            }
+        }))
+        .unwrap();
+        let mut boat = module["recordTypes"]["person"].clone();
+        boat["route"] = json!("boats");
+        module["recordTypes"]["boat"] = boat;
+        serde_json::to_vec(&module).unwrap()
+    };
+    let registry = AppliedRegistry::start(two_types(false)).await;
+    let successor = registry.successor("few-adults", two_types(true)).await;
+    let mut tables = ["person", "boat"].map(|id| {
+        registry.initial.registry().entities()[id]
+            .physical_table
+            .clone()
+    });
+    tables.sort();
+    let report = &registry.database.admin;
+    report
+        .batch_execute(&format!(
+            "BEGIN; SELECT count(*) FROM registry_data.\"{}\"",
+            tables[1]
+        ))
+        .await
+        .expect("the report reads the later table");
+    let read_both = async {
+        let waits = "SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_locks WHERE NOT granted
+                     AND relation = format('registry_data.%I', $1::text)::regclass)";
+        while !report
+            .query_one(waits, &[&tables[1]])
+            .await
+            .unwrap()
+            .get::<_, bool>(0)
+        {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        report
+            .batch_execute(&format!(
+                "SET LOCAL lock_timeout = '500ms'; SELECT count(*) FROM registry_data.\"{}\"; COMMIT",
+                tables[0]
+            ))
+            .await
+            .expect("the earlier table is free again");
+    };
+    let (plan, ()) = tokio::join!(registry.planned(&successor), read_both);
+    assert_eq!(plan.constraint_impacts.len(), 2);
     registry.database.cleanup().await;
 }
 
