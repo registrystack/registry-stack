@@ -743,6 +743,7 @@ async fn v2_refuses_conflicting_bound_completion_field() {
     completion_projection(false).await;
 }
 
+mod absent_owner;
 mod dates;
 mod external;
 mod fair_lookup;
