@@ -51,6 +51,7 @@ printf 'basicConstraints=critical,CA:FALSE\nsubjectAltName=IP:%s\n' "$address" >
 openssl x509 -req -in "$partner/server.csr" -CA "$partner/ca.pem" -CAkey "$partner/ca.key" \
 	-CAcreateserial -days 1 -extfile "$partner/extensions" -out "$partner/server.pem"
 partner_tests=(
+	bootstrap::carry::connections::a_carried_call_that_never_connects_in_time_counts_as_not_sent
 	bootstrap::carry::connections::a_carried_read_uses_the_active_answer_size_and_time_limit
 	bootstrap::carry::connections::a_carried_write_trusts_only_the_active_certificates
 	bootstrap::carry::connections::carried_and_new_requests_share_the_active_request_limit
