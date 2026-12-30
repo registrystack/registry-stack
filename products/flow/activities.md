@@ -166,14 +166,20 @@ and `event-taken` or `event-not-taken` for what counted.
 
 Only an answer about this record can end the wait. While the register is away,
 the access is refused or the record is hidden, the step stays open. The run
-status shows the reason, for example `authority-denied`. The check refuses a
-condition on a status that comes from a 404 or from an exhausted attempt
-budget. The repeated read uses up no attempt and does not extend the run.
+status shows the reason, for example `authority-denied`. For a register that is
+away, an operator with `read-all` also sees the connection and since when in
+`occurrences.unanswered`. The repeated read uses up no attempt and does not
+extend the run. The check refuses a condition on a status that comes from a 404
+or from an exhausted attempt budget.
 
 To notice every later revision, pin the read to its revision and set `changed`
 in the installation of the register read, for example
 `"status": "current", "changed": "replaced"`. A later revision then gives only
 that status. Every other output needs `on: [current]` in the contract.
+
+The steps after the event see the values of the first read, so the revision that
+the office was asked about. The answer that ended the wait gives them no value.
+To use the later revision, read the record again on the path of the event.
 
 The event also works on `await-proposal`. The change stays open in the register.
 
