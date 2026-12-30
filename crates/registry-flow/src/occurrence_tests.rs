@@ -766,5 +766,6 @@ mod fair_lookup;
 mod independent;
 mod lookup;
 mod not_dispatched;
+mod recheck;
 mod scripted;
 mod status;

@@ -138,6 +138,48 @@ office task, only a verified owner expiry can take a timer boundary. A contract 
 blocks the run. See [the repeat visits](examples/renewal-visits/) and
 [the inspection with attachments](examples/inspection/).
 
+### End the wait when the record changes
+
+While an office decides, the record can be withdrawn or replaced. Attach a
+condition event to the waiting step and draw its path. The condition has the
+form of a gateway condition and names a code of an earlier read:
+
+```xml
+<boundaryEvent id="withdrawn" attachedToRef="review">
+  <extensionElements><flow:recheck every="PT5M"/></extensionElements>
+  <conditionalEventDefinition>
+    <condition xsi:type="bpmn:tFormalExpression">filing.state = "withdrawn"</condition>
+  </conditionalEventDefinition>
+</boundaryEvent>
+```
+
+While `review` waits, Flow repeats the read `filing` with the same fields. It
+uses the access and the connection that the installation has at that moment.
+Omit `flow:recheck` for five minutes between two reads. A step can have several
+events, one for each code of the same field. `flow check` names the codes that
+have no event. The step stays open on them.
+
+On a code with an event, Flow closes the open work at the office and takes the
+path of the event. If the office had decided before the work was closed, the
+decision counts. The audit of the run then has `event-answered` for the answer
+and `event-taken` or `event-not-taken` for what counted.
+
+Only an answer about this record can end the wait. While the register is away,
+the access is refused or the record is hidden, the step stays open. The run
+status shows the reason, for example `authority-denied`. The check refuses a
+condition on a status that comes from a 404 or from an exhausted attempt
+budget. The repeated read uses up no attempt and does not extend the run.
+
+To notice every later revision, pin the read to its revision and set `changed`
+in the installation of the register read, for example
+`"status": "current", "changed": "replaced"`. A later revision then gives only
+that status. Every other output needs `on: [current]` in the contract.
+
+The event also works on `await-proposal`. The change stays open in the register.
+
+In Casework the closed task leaves the officer's lists. Its history shows the
+cancellation with a fixed text and not the condition that ended it.
+
 ### Return a filing for correction
 
 This section is about a filed record. In a case of the run,

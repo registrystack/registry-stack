@@ -24,13 +24,8 @@ fn branches(p: &Process, step: &Step) -> Result<Vec<Frame>> {
             at = p.steps.get(&at.reference).ok_or(Error::Invalid)?;
             continue;
         }
-        if at.kind == Kind::Timer {
-            let (source, _) = p
-                .timers
-                .iter()
-                .find(|(_, t)| t.id == at.id)
-                .ok_or(Error::Invalid)?;
-            at = p.steps.get(source).ok_or(Error::Invalid)?;
+        if matches!(at.kind, Kind::Timer | Kind::Recheck) {
+            at = p.guarded(&at.id).ok_or(Error::Invalid)?;
             continue;
         }
         let edge = at
@@ -108,8 +103,22 @@ fn lineage<'a>(
         base = index + 1;
         process = plan.processes.get(target).ok_or(Error::Invalid)?;
     }
-    if occ.scope[base..] != branches(process, process.steps.get(&occ.step).ok_or(Error::Invalid)?)?
-    {
+    // A repeated read belongs to the step that waits for its answer. It runs
+    // in the scope of that step, and only as the read which that step names.
+    let (path, step) = match occ.scope[base..].split_last() {
+        Some((Frame::Recheck { site }, path)) => {
+            if process
+                .rechecks
+                .get(site)
+                .is_none_or(|recheck| recheck.step() != occ.step)
+            {
+                return Err(Error::Invalid);
+            }
+            (path, site)
+        }
+        _ => (&occ.scope[base..], &occ.step),
+    };
+    if path != branches(process, process.steps.get(step).ok_or(Error::Invalid)?)? {
         return Err(Error::Invalid);
     }
     Ok((chain, process, base))

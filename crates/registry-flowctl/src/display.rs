@@ -43,7 +43,7 @@ pub(super) fn open_codes(out: &mut impl Write, plan: &Value) -> io::Result<()> {
                 .collect::<Vec<_>>();
             let field = items(&recheck["exits"])
                 .next()
-                .map_or("—", |(_, condition)| label(&condition["field"]));
+                .map_or("a code", |(_, condition)| label(&condition["field"]));
             if !codes.is_empty() {
                 writeln!(
                     out,

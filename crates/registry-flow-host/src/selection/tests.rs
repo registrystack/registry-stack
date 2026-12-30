@@ -420,3 +420,41 @@ fn branch_selection_binds_each_item_and_only_its_preceding_pass() {
             .unwrap();
     }
 }
+
+#[path = "../../../registry-flow-core/tests/support/recheck.rs"]
+mod recheck;
+
+#[test]
+fn a_repeated_read_is_selected_only_for_the_step_that_waits_for_it() {
+    let plan = load_sources(recheck::project(&recheck::two_events()))
+        .unwrap()
+        .plan;
+    let run = Uuid::new_v4();
+    let state = plan
+        .begin(&run.to_string(), "case", &json!({"record":"case-1"}), 1)
+        .unwrap();
+    let first = plan.decide(&state, 2, Stimulus::Wake).unwrap();
+    let asked = plan
+        .decide(
+            &first.state,
+            3,
+            Stimulus::Verified {
+                key: first.intents[0].occurrence.key().unwrap(),
+                output: json!({"record":"case-1","status":"found","state":"current"}),
+                receipt: "read-receipt".into(),
+            },
+        )
+        .unwrap();
+    let mut again = request(&plan, run, &asked.intents[1], json!({}));
+    again.protected["process"] = json!("case");
+    let selected = select(&plan, &again).unwrap();
+    assert_eq!(selected.step, "filing", "the access of the earlier step");
+    assert_eq!(selected.operation, "office.read");
+    for site in ["filing", "decision", "absent"] {
+        let mut other = asked.intents[1].clone();
+        other.occurrence.scope = vec![Frame::Recheck { site: site.into() }];
+        let mut other = request(&plan, run, &other, json!({}));
+        other.protected["process"] = json!("case");
+        assert!(select(&plan, &other).is_err(), "{site}");
+    }
+}

@@ -29,6 +29,12 @@
 - An `await-proposal` task can have a timer boundary. If the register answers
   at the deadline that the change is still open, the run takes that path. See
   [wait for a reviewed change](activities.md#wait-for-a-reviewed-change).
+- A condition event on an office step or an `await-proposal` task ends the wait
+  when an earlier read gives another code, for example because the record was
+  withdrawn. Flow repeats that read, closes the open work and takes the path of
+  the event. A decision that came first counts. See
+  [end the wait when the record changes](activities.md#end-the-wait-when-the-record-changes).
+  A read of an exact revision can report a later one with the setting `changed`.
 - A call that certainly never left the host uses up no attempt. The next try
   follows after a pause. Before, such a call counted, so an operation with one
   attempt was never made.

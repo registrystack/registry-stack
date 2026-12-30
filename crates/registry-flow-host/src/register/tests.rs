@@ -58,6 +58,8 @@ fn only_a_refusal_denies_authority() {
         TokenError::Protocol { status: 403 }.into(),
         BaseRegistryClientError::GatewayAnswer { status: 401 },
         BaseRegistryClientError::GatewayAnswer { status: 403 },
+        // A record that is hidden from this caller is not a withdrawn one.
+        BaseRegistryClientError::GatewayAnswer { status: 404 },
     ] {
         assert_eq!(code(error), denied);
     }
@@ -623,4 +625,75 @@ fn single_record_read_rejects_an_unreachable_status() {
     check(definition.clone()).unwrap();
     definition["outputs"]["status"]["codes"] = json!(["current", "changed"]);
     assert!(check(definition).is_err());
+}
+
+#[test]
+fn a_later_revision_is_a_clear_answer_only_where_the_operator_named_it() {
+    let mut config = projection();
+    config["changed"] = json!("moved");
+    let read: Read = serde_json::from_value(config).unwrap();
+    let mut record = sample();
+    let answer = |record: &RegistryRecordSingleResponse| {
+        read.project("ledger", ID, Some(4), record)
+            .map(|observed| match observed {
+                Observation::Confirmed {
+                    output, evidence, ..
+                } => (output, evidence),
+                _ => panic!("no answer about the record"),
+            })
+    };
+    assert_eq!(answer(&record).unwrap().0["status"], "current");
+    record.data.revision_id = "6".into();
+    let (output, evidence) = answer(&record).unwrap();
+    assert_eq!(
+        output,
+        json!({"status":"moved"}),
+        "no value of the later one"
+    );
+    assert_eq!(evidence["revision"], 6);
+    assert_eq!(evidence["changedSince"], 4);
+    assert!(evidence.get("submission").is_none());
+    // An earlier revision or another record says nothing about this one.
+    record.data.revision_id = "3".into();
+    assert!(answer(&record).is_err());
+    record.data.revision_id = "6".into();
+    record.data.record_id = "a302d6ac-1300-4b19-8f4c-9bb4a78133d6".into();
+    assert!(answer(&record).is_err());
+}
+
+#[test]
+fn a_named_change_needs_a_pinned_revision_and_withholds_every_other_output() {
+    let definition = json!({
+        "activity":"read-record", "recipient":"worker", "purpose":"check",
+        "inputs":{"object":{"type":"reference"}, "observed":{"type":"integer"}},
+        "outputs":{"status":{"type":"code","basis":"confirmed","codes":["current","moved"]},
+                   "holder":{"type":"reference","basis":"confirmed","on":["current"]},
+                   "end":{"type":"date","basis":"proposed","on":["current"]}},
+        "origins":{},
+        "recovery":{"method":"read","protection":"none","maximumAttempts":3,
+                    "retryDelaySeconds":5,"windowSeconds":3600,"evidenceSeconds":86400}
+    });
+    let check = |edit: &dyn Fn(&mut Value, &mut Value)| {
+        let (mut config, mut operation) = (projection(), definition.clone());
+        config["changed"] = json!("moved");
+        edit(&mut config, &mut operation);
+        serde_json::from_value::<Read>(config)
+            .unwrap()
+            .check(&serde_json::from_value(operation).unwrap())
+    };
+    check(&|_, _| {}).unwrap();
+    for edit in [
+        &(|_: &mut Value, op: &mut Value| op["outputs"]["end"]["on"] = json!([]))
+            as &dyn Fn(&mut Value, &mut Value),
+        &|_, op| op["outputs"]["end"]["on"] = json!(["current", "moved"]),
+        &|_, op| op["outputs"]["status"]["codes"] = json!(["current"]),
+        &|config, _| config["changed"] = json!("current"),
+        &|config, _| config["historical"] = json!(true),
+        &|config, op| {
+            config["revision"] = Value::Null;
+            op["inputs"].as_object_mut().unwrap().remove("observed");
+        },
+    ] {
+        assert!(check(edit).is_err());
+    }
 }
