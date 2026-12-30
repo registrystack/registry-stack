@@ -192,6 +192,15 @@ impl ReviewFixture {
             .unwrap()
     }
 
+    /// Run a `service` command, such as `check`, for its JSON report.
+    pub(super) fn run_service(&self, arguments: &[&str]) -> Output {
+        self.command()
+            .args(["--format", "json", "service", arguments[0], "service.yaml"])
+            .args(&arguments[1..])
+            .output()
+            .unwrap()
+    }
+
     pub(super) fn run_dev(&self, action: &str) -> Output {
         let host = Path::new(env!("CARGO_BIN_EXE_rstack")).with_file_name("bregctl");
         assert!(host.is_file(), "build the bregctl development host first");
