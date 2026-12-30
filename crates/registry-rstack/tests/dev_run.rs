@@ -1615,7 +1615,8 @@ fn check_accepts_scoped_null_assertions_but_refuses_null_native_input() {
         )
     };
     let expected = "{status: 200, json: {/data: {optional: null, nested: [null, 'null', false]}}}";
-    authored_journeys(scratch.path(), &journey("", expected));
+    let input = "        body: {input: {name: Ada, owner: operator}}\n";
+    authored_journeys(scratch.path(), &journey(input, expected));
     let accepted = check(scratch.path(), &state, true);
     assert!(accepted.status.success(), "{accepted:?}");
     assert!(!state.exists());

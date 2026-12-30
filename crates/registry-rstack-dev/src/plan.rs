@@ -926,7 +926,7 @@ impl From<&Method> for reqwest::Method {
 }
 
 /// What a run needs before it can book.
-pub(super) const BOOKING_NEEDS_GRANTS: &str = "To book in a run, connect a task authority that you run through externalBooking.taskGrant in dev.yaml: https://docs.registrystack.org/configure/run-a-project-with-rstack-dev/#use-an-issuer-you-run";
+pub(super) const BOOKING_NEEDS_GRANTS: &str = "To book, use an issuer and a task authority that you run: set externalBooking.taskGrant in dev.yaml and `journeys: []` in the journey file, as in https://docs.registrystack.org/configure/run-a-project-with-rstack-dev/#use-an-issuer-you-run";
 
 /// The conditions a response must meet.
 #[derive(Deserialize, Serialize)]
@@ -1872,9 +1872,10 @@ fn ungranted_booking_step(plan: &Plan, journeys: &[Journey]) -> Option<SemanticR
         let (index, step) = authored.steps.iter().enumerate().find(|(_, step)| {
             step.product == Product::Booking
                 && !matches!(step.method, Method::Get)
-                && (step.path.starts_with("/v1/holds")
-                    || step.path.starts_with("/v1/appointments"))
-                && !step.path.starts_with("/v1/appointments/receipt")
+                && super::breg_contract::plain_path(&step.path).is_some_and(|path| {
+                    (path.starts_with("/v1/holds") || path.starts_with("/v1/appointments"))
+                        && !path.starts_with("/v1/appointments/receipt")
+                })
                 && step.expect.success()
         })?;
         Some(SemanticRefusal::new(
@@ -1883,7 +1884,7 @@ fn ungranted_booking_step(plan: &Plan, journeys: &[Journey]) -> Option<SemanticR
                 "Step `{}` expects success, but it needs a task grant and nothing in this project issues one.",
                 step.id
             ),
-            format!("Expect status 403 with code operation.not-authorized, or remove the step. {BOOKING_NEEDS_GRANTS}"),
+            format!("{BOOKING_NEEDS_GRANTS}. Otherwise remove the step, or send a complete request and expect status 403 with code operation.not-authorized to test the refusal."),
         ))
     })
 }

@@ -63,8 +63,7 @@ pub(super) fn refused_step(journeys: &[Journey], contract: &Value) -> Option<Sem
 }
 
 fn refusal(step: &Step, pointer: &str, contract: &Value) -> Option<SemanticRefusal> {
-    let path = sent_path(&step.path)?;
-    let path = path.as_str();
+    let path = plain_path(&step.path).filter(|path| captures_only_ids(path, contract))?;
     let method = reqwest::Method::from(&step.method);
     let operation = method.as_str().to_ascii_lowercase();
     let routes: Vec<&str> = contract["paths"]
@@ -85,11 +84,16 @@ fn refusal(step: &Step, pointer: &str, contract: &Value) -> Option<SemanticRefus
             format!("Use a path the project serves: {}.", served(contract, path)),
         ));
     }
-    // The contract leaves this form of an Action call out, so the run judges it.
-    let body = step
-        .body
-        .as_ref()
-        .filter(|body| body.get("settleReceipt").is_none())?;
+    // A step without a body lacks every member that the contract requires.
+    let none = Value::Object(serde_json::Map::new());
+    let body = step.body.as_ref().or(step.raw.is_none().then_some(&none))?;
+    // The contract leaves these forms of a call out, so the run judges them.
+    if ["observeReceipt", "settleReceipt"]
+        .iter()
+        .any(|form| body.get(form).is_some())
+    {
+        return None;
+    }
     let mut fault = None;
     for route in routes {
         let schema = contract
@@ -132,7 +136,7 @@ fn refusal(step: &Step, pointer: &str, contract: &Value) -> Option<SemanticRefus
             let conditions = format!("{route}/target-conditions");
             let source = if member == "preconditions" && contract["paths"][&conditions].is_object()
             {
-                format!(" A step before this one gets its value from POST {conditions}, at `/preconditions` of the answer.")
+                format!(" An earlier step gets it from POST {conditions}: for each input there, capture `/preconditions/INPUT/ifMatch` of the answer and send it back in the same place.")
             } else {
                 String::new()
             };
@@ -145,11 +149,32 @@ fn refusal(step: &Step, pointer: &str, contract: &Value) -> Option<SemanticRefus
     })
 }
 
-/// The path as the run sends it, without query and dot segments, and with its
-/// capture references as authored.
-fn sent_path(path: &str) -> Option<String> {
-    let url = url::Url::parse("http://127.0.0.1/").ok()?.join(path).ok()?;
-    Some(url.path().replace("%7B", "{").replace("%7D", "}"))
+/// The path without its query. A path that the run would rewrite, with an
+/// escape or a dot segment, is left to the run.
+pub(super) fn plain_path(path: &str) -> Option<&str> {
+    let path = path.split(['?', '#']).next()?;
+    (!path.contains('%')
+        && !path
+            .split('/')
+            .any(|segment| [".", ".."].contains(&segment)))
+    .then_some(path)
+}
+
+/// Whether the first captured value stands where the routes before it take an
+/// ID. Elsewhere it can hold a part of the path that only the run knows.
+fn captures_only_ids(path: &str, contract: &Value) -> bool {
+    let authored: Vec<&str> = path.split('/').collect();
+    let Some(capture) = authored.iter().position(|segment| segment.contains("{{")) else {
+        return true;
+    };
+    let mut beside = contract["paths"]
+        .as_object()
+        .into_iter()
+        .flatten()
+        .map(|(route, _)| route.split('/').collect::<Vec<_>>())
+        .filter(|route| route.len() > capture && route[..capture] == authored[..capture])
+        .peekable();
+    beside.peek().is_none() || beside.any(|route| route[capture].contains('{'))
 }
 
 /// Whether an authored path can reach a route. A segment with a captured value
@@ -426,6 +451,11 @@ mod tests {
             "method": "DELETE", "path": "/v1/records/boats/{{boat}}", "expect": {"status": 204}
         }))
         .is_some());
+        // A captured ID does not hide a Record type that is not there.
+        assert!(check(json!({
+            "method": "GET", "path": "/v1/records/ships/{{ship}}", "expect": {"status": 200}
+        }))
+        .is_some());
         // Nothing is served beside this path.
         let refusal = check(json!({
             "method": "GET", "path": "/v1/record/boats", "expect": {"status": 200}
@@ -488,8 +518,9 @@ mod tests {
             invoke(json!({"input": {"boat": "{{boat}}"}})).unwrap(),
             "dev.yaml /journeys/0/steps/0/body: Step `the-step` expects success, but POST \
              /v1/actions/sell-boat requires the member `preconditions` in the body. Next: Add it. \
-             A step before this one gets its value from POST \
-             /v1/actions/sell-boat/target-conditions, at `/preconditions` of the answer."
+             An earlier step gets it from POST /v1/actions/sell-boat/target-conditions: for each \
+             input there, capture `/preconditions/INPUT/ifMatch` of the answer and send it back in \
+             the same place."
         );
         let refusal = invoke(json!({"input": {}, "preconditions": {}})).unwrap();
         assert!(
@@ -510,18 +541,31 @@ mod tests {
             refusal.contains("the member `recordId` in `/items/0`"),
             "{refusal}"
         );
-        // Other forms of the same body, the second not in the contract.
-        for form in ["lookupReceipt", "settleReceipt"] {
+        // No body at all.
+        let refusal = check(json!({
+            "method": "POST", "path": "/v1/actions/sell-boat", "expect": {"status": 200}
+        }))
+        .unwrap();
+        assert!(
+            refusal.contains("the member `input` in the body"),
+            "{refusal}"
+        );
+        // Other forms of the same body, the last two not in the contract.
+        for form in ["lookupReceipt", "observeReceipt", "settleReceipt"] {
             let body = json!({form: {"input": {"boat": "1"}, "preconditions": {}}});
             assert_eq!(invoke(body), None, "{form}");
         }
     }
 
     #[test]
-    fn a_path_is_judged_as_the_run_sends_it() {
+    fn a_path_that_only_the_run_knows_is_left_to_it() {
         for path in [
-            "/v1/./records/boats/{{boat}}?limit=1",
+            "/v1/./records/ships",
             "/v1/actions/../records/boats/{{boat}}",
+            "/v1/records/%62oats",
+            // A captured value can hold more than one segment.
+            "/v1/{{route}}/proposals",
+            "/v1/actions/{{call}}",
         ] {
             assert_eq!(
                 check(json!({"method": "GET", "path": path, "expect": {"status": 200}})),
