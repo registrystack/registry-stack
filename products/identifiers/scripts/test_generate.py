@@ -157,6 +157,7 @@ class FlowCatalogTest(unittest.TestCase):
             "flow.run.not-visible": 404,
             "flow.request.conflict": 409,
             "flow.deployment.incompatible": 503,
+            "flow.deployment.history-unsupported": 503,
             "flow.runtime.unavailable": 503,
         }
         self.assertCountEqual(codes, statuses)
