@@ -186,6 +186,9 @@ erasure is set back to `active` and the runtime restarts.
 
 ### Restore drill
 
+If Registry Flow sends to this store, stop Flow before the restore. Before Flow goes on, look for its requests without an answer: 
+[a request that is sent again](../../crates/registry-flow/README.md#send-a-request-again) can have a second effect.
+
 Rehearse a restore before relying on one:
 
 1. Set `cleanup.erasure: paused` and stop serving traffic at the edge.

@@ -29,7 +29,7 @@ mod occurrence;
 pub mod owner_review;
 pub mod proposal;
 pub mod recovery;
-pub use occurrence::{Change, Completion, Execution, Frame, Intent, Occurrence, Stimulus};
+pub use occurrence::{Change, Completion, Execution, Frame, Intent, Occurrence, Resend, Stimulus};
 mod package;
 mod requirements;
 pub use requirements::Requirements;

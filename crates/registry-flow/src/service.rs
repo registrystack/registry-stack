@@ -374,20 +374,20 @@ impl Flow {
 
     fn occurrences(&self, row: &Row, caller: &Principal) -> Result<OccurrenceSummary> {
         let run: Uuid = row.get("run_id");
-        let plan = self
-            .plans
-            .get(&row.get::<_, Uuid>("activation_id"))
-            .and_then(|p| p.execution());
+        let installed = self.plans.get(&row.get::<_, Uuid>("activation_id"));
+        let plan = installed.and_then(|p| p.execution());
+        let package = installed.map(|p| p.package());
         let effects: Vec<EffectView> = serde_json::from_value(row.get("effects"))?;
         let mut summary = OccurrenceSummary::default();
         for effect in effects {
             // Return a name only from this activation's checked definition.
             // After erasure, the correlation and disposition remain available.
-            let step = plan.and_then(|p| {
+            let checked = plan.and_then(|p| {
                 let process = p.processes.get(effect.procedure.as_ref()?)?;
                 let step = process.steps.get(effect.local.as_ref()?)?;
-                (effect.operation.as_ref()? == &step.reference).then(|| step.id.clone())
+                (effect.operation.as_ref()? == &step.reference).then_some(step)
             });
+            let step = checked.map(|step| step.id.clone());
             let correlation =
                 self.pseudonym("occurrence-status-v1", &format!("{run}/{}", effect.key))?;
             let connection = step
@@ -399,12 +399,21 @@ impl Flow {
                 let first = summary.unanswered.entry(connection.into()).or_insert(since);
                 *first = since.min(*first);
             }
+            let send_again = connection.and_then(|(connection, _)| {
+                let binding = package?.bindings.get(effect.operation.as_ref()?)?;
+                Some(SendAgain {
+                    risk: effect.risk(row, plan?.operation(checked?)?, binding.receipt_seconds)?,
+                    connection: connection.into(),
+                    first_sent_at: effect.first,
+                })
+            });
             let entry = OccurrenceStatus {
                 step,
                 state: effect.state,
                 disposition: effect.disposition,
                 next_action: effect.next_action(row, caller),
                 cutoff: effect.disposition.is_none().then_some(effect.cutoff),
+                send_again,
             };
             *summary.by_state.entry(entry.state).or_default() += 1;
             if let Some(disposition) = entry.disposition {
@@ -538,7 +547,9 @@ impl Flow {
             Action::Cancel => Permission::Cancel,
             Action::Reconcile | Action::CloseUnverified => Permission::Reconcile,
         })?;
-        if (command.action == Action::CloseUnverified) != command.report.is_some() {
+        if (command.action == Action::CloseUnverified) != command.report.is_some()
+            || command.send_again && command.action != Action::Reconcile
+        {
             return Err(Error::Invalid);
         }
         if !matches!(
@@ -602,6 +613,9 @@ impl Flow {
                 }
                 self.record_exception(&tx, &row, caller, report).await?;
             }
+            if command.send_again && before.receipt.is_some() {
+                return Err(Error::Conflict);
+            }
             if before.state == "cancelled"
                 && before.reason.as_deref() == Some("delivery-unknown")
                 && command.action == Action::Reconcile
@@ -649,6 +663,9 @@ impl Flow {
                         if before.reason.as_deref() == Some(INACTIVE_DELIVERY) {
                             return Err(Error::Conflict);
                         }
+                        if command.send_again && !v2 {
+                            return Err(Error::Conflict);
+                        }
                         if v2 {
                             let plan = self
                                 .plans
@@ -660,6 +677,7 @@ impl Flow {
                                 plan.as_ref(),
                                 row.get::<_, Option<&str>>("stopping").is_some(),
                                 interrupted_v2,
+                                command.send_again.then_some(actor.as_str()),
                             )
                             .await?;
                         }
@@ -804,6 +822,8 @@ impl Flow {
                 &actor,
                 if let Some(report) = &command.report {
                     json!({"reasonCode":command.reason_code, "report": report})
+                } else if command.send_again {
+                    json!({"reasonCode":command.reason_code, "sendAgain":true})
                 } else {
                     json!({"reasonCode":command.reason_code})
                 },
@@ -839,9 +859,48 @@ struct EffectView {
     handed: bool,
     unanswered: Option<i64>,
     cutoff: chrono::DateTime<chrono::Utc>,
+    first: Option<chrono::DateTime<chrono::Utc>>,
+    attempts: i16,
+    resend: Option<registry_flow_core::Resend>,
 }
 
 impl EffectView {
+    /// The risk of sending this request again, if an operator can order it.
+    fn risk(
+        &self,
+        row: &Row,
+        operation: &registry_flow_core::Operation,
+        receipt_seconds: i64,
+    ) -> Option<SendRisk> {
+        if !self.held
+            || self.read_only
+            || self.disposition.is_some()
+            || operation.recovery.protection == registry_flow_core::Protection::None
+            || row.get::<_, Option<&str>>("stopping").is_some()
+            || row.get::<_, bool>("upgrade_hold")
+        {
+            return None;
+        }
+        let resend = self.resend.clone().unwrap_or_default();
+        if operation.activity == registry_flow_core::Activity::RenderDocument
+            || self.attempts == 0 && resend.orders == 0
+        {
+            return Some(SendRisk::None);
+        }
+        let (first, now) = (self.first?, chrono::Utc::now());
+        if !resend.absent
+            || !worker::execution::remembered(operation.activity, first, receipt_seconds, now)
+        {
+            return None;
+        }
+        let end = first + chrono::Duration::seconds(receipt_seconds);
+        Some(if self.human || now >= end {
+            SendRisk::KeyMayBeForgotten
+        } else {
+            SendRisk::MayHaveArrived
+        })
+    }
+
     fn next_action(&self, row: &Row, caller: &Principal) -> Option<OccurrenceAction> {
         use OccurrenceAction::*;
         if self.disposition.is_some() {
@@ -894,7 +953,10 @@ fn select(inspect: bool) -> String {
             'rechecking',coalesce(e.reason='recheck' OR e.reason LIKE 'recheck:%',false),
             'unanswered',CASE WHEN e.reason LIKE 'repeating:owner-unavailable:%'
                 THEN split_part(e.reason,':',3)::bigint END,
-            'cutoff',e.recovery_until)), '[]'::jsonb)
+            'cutoff',e.recovery_until,
+            'first',e.first_handed_at,'attempts',e.attempts,
+            'resend',(SELECT x.state #> ARRAY['resends',e.step] FROM flow_execution x
+                WHERE x.run_id=e.run_id))), '[]'::jsonb)
             FROM flow_effects e WHERE e.run_id=r.run_id AND e.occurrence_id IS NOT NULL) AS effects"
     } else {
         ""
@@ -981,6 +1043,7 @@ fn status(row: &Row) -> Status {
         version: row.get("version"),
         state,
         reason: row.get("reason"),
+        stopping: row.get("stopping"),
         outcome: row.get("outcome"),
         last_confirmed_step: if row.get::<_, &str>("interpreter_version") == INTERPRETER_VERSION {
             row.get("last_step")

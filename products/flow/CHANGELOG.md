@@ -57,6 +57,21 @@
   the run ends, however long its owner is away, and needs no operator. The pause grows with the absence up to
   five minutes, and a random part keeps the runs apart. A wait for a proposal
   keeps the limit that its author set.
+- `reconcile` no longer stops a retry that goes on by itself. If the owner does
+  not know the key and every request was refused, `reconcile` sends the same
+  request again. If one may have arrived, it only asks the owner. The status
+  then offers `sendAgain` with the risk, the connection and the time of the
+  first request. A second `reconcile` with `"sendAgain": true` asks the owner
+  once more and sends the same request under the same key, with the approved
+  attempts and recovery time. It never sends after a cancel or the deadline, or
+  without a key that the owner protects. For a partner outside the products it
+  is offered only within `evidenceSeconds` of the first request. The audit
+  entry `send-again` names the person and the number of the order.
+- The status of a run names an accepted `cancel` or `withdraw` in `stopping`,
+  also while the run is still blocked.
+- A document or a message that its owner refused because of the token, with a
+  typed 401 or 403, was not sent. After the token is repaired, `reconcile`
+  sends the same request.
 - Work that an owner accepted is asked for once more before it is held as
   `recovery-expired`. An answer given while the host was stopped is found.
 - A token issuer that answers 408, 429 or 5xx counts as absent, like one that

@@ -254,3 +254,37 @@ async fn a_procedure_of_the_first_interpreter_keeps_its_attempts_too() {
     assert_eq!(owner.modes(), [Mode::Dispatch; 6]);
     assert_eq!(attempts(&flow, run).await, 1);
 }
+
+#[tokio::test]
+async fn an_office_question_that_may_have_arrived_goes_again_only_after_a_person_said_so() {
+    let now = Utc::now();
+    let owner = Scripted::new([
+        Some(Observation::Unknown),
+        Some(Observation::NoReceipt),
+        Some(Observation::NoReceipt),
+        Some(Observation::Accepted(Acceptance {
+            binding: json!({"id":"task"}),
+            created_at: now,
+            due_at: None,
+            available_until: now + Duration::hours(2),
+        })),
+    ]);
+    let (flow, caller, run, _dir) = write_once(owner.clone(), Kind::Review, 60).await;
+    let mut at = 1;
+    while owner.modes().is_empty() {
+        step(&flow, run, at, false).await;
+        at += 1;
+    }
+    command(&flow, &caller, run, Action::Reconcile).await;
+    work(&flow, run, &mut at).await;
+    assert_eq!(owner.modes(), [Mode::Dispatch, Mode::Lookup]);
+    order(&flow, &caller, run, Action::Reconcile, true)
+        .await
+        .unwrap();
+    while owner.modes().len() < 4 {
+        step(&flow, run, at, false).await;
+        at += 1;
+        assert!(at < 30);
+    }
+    assert_eq!(owner.modes()[2..], [Mode::Lookup, Mode::Dispatch]);
+}

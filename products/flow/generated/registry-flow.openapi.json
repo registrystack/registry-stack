@@ -135,6 +135,10 @@
                 "type": "null"
               }
             ]
+          },
+          "sendAgain": {
+            "description": "Only with `reconcile`, after its status offered it: send a request\nagain that may already have arrived. The owner is asked first.",
+            "type": "boolean"
           }
         },
         "required": [
@@ -506,6 +510,13 @@
           "statusLink": {
             "type": "string"
           },
+          "stopping": {
+            "description": "The accepted command that is stopping the run: `cancel` or `withdraw`.\nThe run ends when its owners have accounted for every request.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "version": {
             "type": "string"
           },
@@ -595,6 +606,17 @@
                 "type": "null"
               }
             ]
+          },
+          "sendAgain": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SendAgain"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What one more order does with a held request that it can send again."
           },
           "state": {
             "$ref": "#/components/schemas/OccurrenceState"
@@ -864,6 +886,50 @@
         "title": "ScheduleQuery",
         "type": "object"
       },
+      "SendAgain": {
+        "additionalProperties": false,
+        "description": "A request that a person can have sent again under its first key.",
+        "properties": {
+          "connection": {
+            "description": "The connection of the project that receives the request.",
+            "type": "string"
+          },
+          "firstSentAt": {
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "risk": {
+            "$ref": "#/components/schemas/SendRisk"
+          }
+        },
+        "required": [
+          "risk",
+          "connection"
+        ],
+        "type": "object"
+      },
+      "SendRisk": {
+        "oneOf": [
+          {
+            "const": "none",
+            "description": "Every request was refused or never left. `reconcile` sends it again.",
+            "type": "string"
+          },
+          {
+            "const": "may-have-arrived",
+            "description": "The owner does not know the key. If it was restored from a backup, the\nfirst request can still have had its effect. Needs `sendAgain`.",
+            "type": "string"
+          },
+          {
+            "const": "key-may-be-forgotten",
+            "description": "As before, and the owner may have forgotten the key or may not say that\nit knows it. Needs `sendAgain`.",
+            "type": "string"
+          }
+        ]
+      },
       "StartInput": {
         "description": "The exact typed input of this installed process. The principal is established by its signed token.",
         "type": "object"
@@ -958,6 +1024,13 @@
           },
           "statusLink": {
             "type": "string"
+          },
+          "stopping": {
+            "description": "The accepted command that is stopping the run: `cancel` or `withdraw`.\nThe run ends when its owners have accounted for every request.",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "version": {
             "type": "string"

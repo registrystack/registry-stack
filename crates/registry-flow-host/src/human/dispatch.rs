@@ -171,9 +171,10 @@ impl Office {
             let receipt = match response {
                 Ok(found) => found.value,
                 // A concurrent create could still commit, or the owner could
-                // conceal the receipt. Neither answer rearms dispatch.
+                // conceal or have forgotten the receipt. A question has no
+                // business key, so only the order of a person rearms dispatch.
                 Err(CaseworkClientError::Problem { status: 404, .. }) => {
-                    return Ok(Observation::Unknown)
+                    return Ok(Observation::NoReceipt)
                 }
                 Err(error) => return Err(owner_error(error)),
             };

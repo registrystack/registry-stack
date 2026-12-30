@@ -92,7 +92,7 @@
       "description": "Check current authority, the request contract and the expected revision.",
       "source": {
         "path": "crates/registry-flow/src/model.rs",
-        "sha256": "c2e758de7cb3f51a9b98558031a6ae485c06b348bde96ec570677298a925a677"
+        "sha256": "00c1cc687a7aa837b75d6c1056b1bdd39f9b99837b1a9f8b124d751da604e6a8"
       },
       "problem": {
         "code": "flow.access.denied",
@@ -111,7 +111,7 @@
       "description": "Check current authority, the request contract and the expected revision.",
       "source": {
         "path": "crates/registry-flow/src/model.rs",
-        "sha256": "c2e758de7cb3f51a9b98558031a6ae485c06b348bde96ec570677298a925a677"
+        "sha256": "00c1cc687a7aa837b75d6c1056b1bdd39f9b99837b1a9f8b124d751da604e6a8"
       },
       "problem": {
         "code": "flow.access.unauthenticated",
@@ -130,7 +130,7 @@
       "description": "Retry with the same request identity.",
       "source": {
         "path": "crates/registry-flow/src/model.rs",
-        "sha256": "c2e758de7cb3f51a9b98558031a6ae485c06b348bde96ec570677298a925a677"
+        "sha256": "00c1cc687a7aa837b75d6c1056b1bdd39f9b99837b1a9f8b124d751da604e6a8"
       },
       "problem": {
         "code": "flow.deployment.incompatible",
@@ -149,7 +149,7 @@
       "description": "Add \"page\": {} to the request to list runs. Open a run for its result.",
       "source": {
         "path": "crates/registry-flow/src/model.rs",
-        "sha256": "c2e758de7cb3f51a9b98558031a6ae485c06b348bde96ec570677298a925a677"
+        "sha256": "00c1cc687a7aa837b75d6c1056b1bdd39f9b99837b1a9f8b124d751da604e6a8"
       },
       "problem": {
         "code": "flow.lookup.page-required",
@@ -168,7 +168,7 @@
       "description": "Check current authority, the request contract and the expected revision.",
       "source": {
         "path": "crates/registry-flow/src/model.rs",
-        "sha256": "c2e758de7cb3f51a9b98558031a6ae485c06b348bde96ec570677298a925a677"
+        "sha256": "00c1cc687a7aa837b75d6c1056b1bdd39f9b99837b1a9f8b124d751da604e6a8"
       },
       "problem": {
         "code": "flow.request.conflict",
@@ -187,7 +187,7 @@
       "description": "Check current authority, the request contract and the expected revision.",
       "source": {
         "path": "crates/registry-flow/src/model.rs",
-        "sha256": "c2e758de7cb3f51a9b98558031a6ae485c06b348bde96ec570677298a925a677"
+        "sha256": "00c1cc687a7aa837b75d6c1056b1bdd39f9b99837b1a9f8b124d751da604e6a8"
       },
       "problem": {
         "code": "flow.request.invalid",
@@ -206,7 +206,7 @@
       "description": "Check current authority, the request contract and the expected revision.",
       "source": {
         "path": "crates/registry-flow/src/model.rs",
-        "sha256": "c2e758de7cb3f51a9b98558031a6ae485c06b348bde96ec570677298a925a677"
+        "sha256": "00c1cc687a7aa837b75d6c1056b1bdd39f9b99837b1a9f8b124d751da604e6a8"
       },
       "problem": {
         "code": "flow.request.malformed",
@@ -225,7 +225,7 @@
       "description": "Check current authority, the request contract and the expected revision.",
       "source": {
         "path": "crates/registry-flow/src/model.rs",
-        "sha256": "c2e758de7cb3f51a9b98558031a6ae485c06b348bde96ec570677298a925a677"
+        "sha256": "00c1cc687a7aa837b75d6c1056b1bdd39f9b99837b1a9f8b124d751da604e6a8"
       },
       "problem": {
         "code": "flow.run.not-visible",
@@ -244,7 +244,7 @@
       "description": "Retry with the same request identity.",
       "source": {
         "path": "crates/registry-flow/src/model.rs",
-        "sha256": "c2e758de7cb3f51a9b98558031a6ae485c06b348bde96ec570677298a925a677"
+        "sha256": "00c1cc687a7aa837b75d6c1056b1bdd39f9b99837b1a9f8b124d751da604e6a8"
       },
       "problem": {
         "code": "flow.runtime.unavailable",
@@ -263,7 +263,7 @@
       "description": "Send one Idempotency-Key header with 1 to 256 visible ASCII characters and no spaces.",
       "source": {
         "path": "crates/registry-flow/src/model.rs",
-        "sha256": "c2e758de7cb3f51a9b98558031a6ae485c06b348bde96ec570677298a925a677"
+        "sha256": "00c1cc687a7aa837b75d6c1056b1bdd39f9b99837b1a9f8b124d751da604e6a8"
       },
       "problem": {
         "code": "idempotency.key-invalid",
@@ -7229,7 +7229,7 @@
       "description": "Registry Document Store event data JSON Schemas, one per event family.",
       "source": {
         "path": "crates/registry-documents/src/schema.rs",
-        "sha256": "36bb00f068e28b44c7559ca67589f5bebc083e08b5811c61b9dc9fa7c84bbcff"
+        "sha256": "a40dcc72bf71d2231aa030464d397aa1225055ec312bbf8c85df938e7c17f452"
       },
       "artifact": {
         "path": "products/documents/generated/events/document-grant-changed.schema.json",
@@ -7247,7 +7247,7 @@
       "description": "Registry Document Store event data JSON Schemas, one per event family.",
       "source": {
         "path": "crates/registry-documents/src/schema.rs",
-        "sha256": "36bb00f068e28b44c7559ca67589f5bebc083e08b5811c61b9dc9fa7c84bbcff"
+        "sha256": "a40dcc72bf71d2231aa030464d397aa1225055ec312bbf8c85df938e7c17f452"
       },
       "artifact": {
         "path": "products/documents/generated/events/document-version-ready.schema.json",
@@ -7265,7 +7265,7 @@
       "description": "Registry Document Store event data JSON Schemas, one per event family.",
       "source": {
         "path": "crates/registry-documents/src/schema.rs",
-        "sha256": "36bb00f068e28b44c7559ca67589f5bebc083e08b5811c61b9dc9fa7c84bbcff"
+        "sha256": "a40dcc72bf71d2231aa030464d397aa1225055ec312bbf8c85df938e7c17f452"
       },
       "artifact": {
         "path": "products/documents/generated/events/document-version-rejected.schema.json",
@@ -7283,7 +7283,7 @@
       "description": "Registry Document Store project JSON Schema.",
       "source": {
         "path": "crates/registry-documents/src/schema.rs",
-        "sha256": "36bb00f068e28b44c7559ca67589f5bebc083e08b5811c61b9dc9fa7c84bbcff"
+        "sha256": "a40dcc72bf71d2231aa030464d397aa1225055ec312bbf8c85df938e7c17f452"
       },
       "artifact": {
         "path": "products/documents/generated/project/project.schema.json",
@@ -7301,7 +7301,7 @@
       "description": "Registry Document Store runtime configuration JSON Schema.",
       "source": {
         "path": "crates/registry-documents/src/schema.rs",
-        "sha256": "36bb00f068e28b44c7559ca67589f5bebc083e08b5811c61b9dc9fa7c84bbcff"
+        "sha256": "a40dcc72bf71d2231aa030464d397aa1225055ec312bbf8c85df938e7c17f452"
       },
       "artifact": {
         "path": "products/documents/generated/runtime/runtime.schema.json",
@@ -7710,11 +7710,11 @@
       "description": "Registry Flow host installation JSON Schema.",
       "source": {
         "path": "crates/registry-flow-host/src/installation.rs",
-        "sha256": "43b02554d0c536e46f65288e9c3a84dcc49836806a07bd1bb09cde4d5e3c0e62"
+        "sha256": "0d5e300315534d9a0963c291eeafcef00d610d3a9e6760e6f1e700be8c4e15d1"
       },
       "artifact": {
         "path": "products/flow/generated/installation/installation.v1alpha1.schema.json",
-        "sha256": "6b2297738964107f35a595af80b719877828dc6a44c96720d4a9bf92560d000a",
+        "sha256": "f5be464179259dd5d4dd6172e7dd84161ce0a5b6810282d0de3dd7bd93b20f21",
         "mediaType": "application/schema+json"
       }
     },
@@ -7728,11 +7728,11 @@
       "description": "Registry Flow host installation JSON Schema.",
       "source": {
         "path": "crates/registry-flow-host/src/installation.rs",
-        "sha256": "43b02554d0c536e46f65288e9c3a84dcc49836806a07bd1bb09cde4d5e3c0e62"
+        "sha256": "0d5e300315534d9a0963c291eeafcef00d610d3a9e6760e6f1e700be8c4e15d1"
       },
       "artifact": {
         "path": "products/flow/generated/installation/installation.v1alpha2.schema.json",
-        "sha256": "471e2615fd795d59daa23c94e0b42d3aef8ced5cf4ef11c0634ce387c2a57587",
+        "sha256": "9b5099fc17f33a9f628bc92acaa60ed5e5c2d53693a910b8abf82ec9b8c76ea6",
         "mediaType": "application/schema+json"
       }
     },
@@ -7750,7 +7750,7 @@
       },
       "artifact": {
         "path": "products/flow/generated/authoring/mapping.schema.json",
-        "sha256": "92cc8df828290185779e3fa4b32cb278b18a0d2d35491521a89d239312e8cede",
+        "sha256": "57b9fdd7353b7aeb5b22aa7fd17f58c7f8424897e8fc32b5a9abaa69de434f53",
         "mediaType": "application/schema+json"
       }
     },
@@ -7768,7 +7768,7 @@
       },
       "artifact": {
         "path": "products/flow/generated/authoring/mapping.v1alpha2.schema.json",
-        "sha256": "3e052f732b111672396a19a0b70736c243d9401d0f076e1d9fbec56c562fff8a",
+        "sha256": "5f2e8f09c51d6b0f7883f6a0ef700c2c821a7c5bd0cf345c6dacc631c8a05e78",
         "mediaType": "application/schema+json"
       }
     },
@@ -7822,7 +7822,7 @@
       },
       "artifact": {
         "path": "products/flow/generated/authoring/provider.schema.json",
-        "sha256": "0853411a9521ab82f5ab394753a2d58312df025481de5b4d751cd5cb6e6abc66",
+        "sha256": "f3babcbdd3313263f474e59a6ca78eff31cf4cb9ae975c879c49e74d17427147",
         "mediaType": "application/schema+json"
       }
     },
@@ -7840,7 +7840,7 @@
       },
       "artifact": {
         "path": "products/flow/generated/authoring/provider.v1alpha2.schema.json",
-        "sha256": "e7efea8ea130d29eea74db08618dc37a1b5eeafd68f4cb4c0a2739d58441bddd",
+        "sha256": "3646686a63e9f62047a4e098ea7a4e917f1de9e6c2c7c0129dba182ffc8cb5e1",
         "mediaType": "application/schema+json"
       }
     },
@@ -7858,7 +7858,7 @@
       },
       "artifact": {
         "path": "products/flow/generated/authoring/report.schema.json",
-        "sha256": "19a483508bccda79329500a35878b3df6e87d253a8714e831ea7dd5fb8def51e",
+        "sha256": "c629e800b05d5e7e50e769dc84f200c5f8bbf14eb06032d20d0ffbb0dae5b7af",
         "mediaType": "application/schema+json"
       }
     },
@@ -7876,7 +7876,7 @@
       },
       "artifact": {
         "path": "products/flow/generated/authoring/report.v1alpha2.schema.json",
-        "sha256": "0ae09500e839f4112f24b966bae3b8f0105a481ca618994ea0a1da17ed30a25b",
+        "sha256": "6fa3ac88c36934dfeb42abfdc702ba125688f2ca2bd618c14b7c9f0d77407c90",
         "mediaType": "application/schema+json"
       }
     },

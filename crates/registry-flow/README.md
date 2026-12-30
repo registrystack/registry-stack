@@ -68,7 +68,7 @@ The `lookup` and `command RUN_ID` commands read their typed JSON document from s
 
 For a v2 run, one `reconcile` requests one check of each eligible held or interrupted operation. Retry the same command UUID and revision to retrieve the original response. An active lease defers that operation. Other accepted tasks keep their scheduled polls. If access is still denied or an owner remains unavailable, resolve the cause and issue a new command at the latest revision. A wait that was held with `owner-unavailable` before its first question gets its time again. An unresolved manual write without a close operation needs owner review.
 
-Before every call Flow writes an audit entry and checks the current authority with the owner. If the owner gives no answer, nothing is sent. Flow repeats the check. The pause is as long as the absence so far, at least the retry delay and at most five minutes, with a random part that keeps the runs apart. A question that is already with its owner keeps its usual interval. The run stays `waiting` and shows `owner-unavailable`, or `audit-unavailable` if the entry could not be written. `checkExpectedAt` is the time of the next check. A receiver that asks to wait (429) gets the same request after that wait, up to the deadline of the run, and the reason is `owner-busy`. With `read-all`, `occurrences.unanswered` names each connection that gives no answer and since when. After a failed audit write the host needs a restart, and then goes on with these calls. A check that a `reconcile` asked for is not repeated by itself.
+Before every call Flow writes an audit entry and checks the current authority with the owner. If the owner gives no answer, nothing is sent. Flow repeats the check. The pause is as long as the absence so far, at least the retry delay and at most five minutes, with a random part that keeps the runs apart. A question that is already with its owner keeps its usual interval. The run stays `waiting` and shows `owner-unavailable`, or `audit-unavailable` if the entry could not be written. After an accepted `cancel` or `withdraw`, `stopping` names it, also while the run is still blocked. `checkExpectedAt` is the time of the next check. A receiver that asks to wait (429) gets the same request after that wait, up to the deadline of the run, and the reason is `owner-busy`. With `read-all`, `occurrences.unanswered` names each connection that gives no answer and since when. After a failed audit write the host needs a restart, and then goes on with these calls. A check that a `reconcile` asked for is not repeated by itself. A retry that is already planned goes on as before.
 
 The recovery time of a call begins when something of it may have left. Until then the call has the time of the whole run, so a long absence needs no operator. A wait for a proposal keeps the limit that its author set. When the time of accepted work is over, Flow asks its owner once more and then holds the run with `recovery-expired`.
 
@@ -251,8 +251,27 @@ somebody may be waiting for it, so decide soon.
 
 | Reason | What happened | What to do |
 |---|---|---|
-| `not-sent` | The owner refused the first request. Nothing was sent. | Correct the cause, for example a withdrawn template, and reconcile. Or cancel, which asks nobody. |
-| `unknown`, `recovery-expired`, `attempt-budget` | It is not known whether the message left. | Reconcile. Flow asks the owner with the first key. To give the message up, cancel and reconcile: Flow closes the key, or learns that the message was taken. |
+| `not-sent` | The owner refused the first request. Nothing was sent. | Correct the cause, for example a withdrawn template or a token that the owner no longer accepts, and reconcile. Or cancel, which asks nobody. |
+| `unknown`, `recovery-expired`, `attempt-budget` | It is not known whether the message left. | Reconcile. Flow asks the owner with the first key. If the owner does not know it, decide whether to [send it again](#send-a-request-again). To give the message up, cancel and reconcile: Flow closes the key, or learns that the message was taken. |
+
+### Send a request again
+
+After a `reconcile`, a caller with `read-all` sees `sendAgain` on each held
+occurrence that can go again. It names the `connection`, the time of the first
+request in `firstSentAt`, and the `risk`:
+
+| Risk | What it means | Command |
+|---|---|---|
+| `none` | Every request was refused or never left. | `reconcile` sends it. |
+| `may-have-arrived` | The owner answered that it does not know the key. If it was restored from a backup, the first request can still have had its effect. | `reconcile` with `"sendAgain": true` |
+| `key-may-be-forgotten` | As above, and the owner may have forgotten the key, or answers the same for a key that it hides. | `reconcile` with `"sendAgain": true` |
+
+Look in the records of the owner first. With `sendAgain` you state that a
+second effect is acceptable or excluded. The owner is asked once more. If it knows the
+key or gives no answer, nothing is sent. The order covers this one answer. Flow
+refuses `sendAgain` before the status offered it. There is no offer after a
+cancel, for an operation without a protected key, or after `evidenceSeconds`
+for a partner outside the products.
 
 Only exported audit intents are eligible for expiry. Configure the audit destination and backup system to retain their files for the approved periods. They are outside the database sweep.
 

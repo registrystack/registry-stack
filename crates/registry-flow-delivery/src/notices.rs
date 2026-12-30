@@ -482,8 +482,8 @@ impl Sender {
     }
 }
 
-/// The owner prepares a submission before it stores anything, so a typed
-/// refusal of the request itself took nothing, and a refused connection carried
+/// The owner authorizes and prepares a submission before it stores anything, so
+/// a typed refusal of the caller or of the request took nothing, and a refused connection carried
 /// none. Its limit takes nothing either, but Notifications counts before it
 /// looks for the key, so it says nothing about an earlier request. An answer
 /// without a typed code can come from something in between, which may have
@@ -491,7 +491,7 @@ impl Sender {
 fn submission_failure(error: NotificationsClientError) -> Failure {
     match error {
         NotificationsClientError::Problem {
-            status: 400 | 404 | 405 | 413 | 415 | 422,
+            status: 400 | 401 | 403 | 404 | 405 | 413 | 415 | 422,
             ..
         } => Failure::Refused,
         NotificationsClientError::Problem {
@@ -559,7 +559,7 @@ mod tests {
             failure: NotificationsProtocolFailure::Status,
             trace_id: None,
         };
-        for status in [429, 502, 503, 504] {
+        for status in [401, 403, 429, 502, 503, 504] {
             assert_eq!(submission_failure(gateway(status)), Failure::Unknown);
         }
         // The read after an accepted submission has its own rule. Neither a
@@ -577,8 +577,10 @@ mod tests {
             kind: TransportKind::Timeout,
         };
         assert_eq!(submission_failure(lost), Failure::Unknown);
-        let refused = answer(422, ProblemCode::ReceiptUnresolved);
-        assert_eq!(submission_failure(refused), Failure::Refused);
+        for status in [401, 403, 422] {
+            let refused = answer(status, ProblemCode::ReceiptUnresolved);
+            assert_eq!(submission_failure(refused), Failure::Refused);
+        }
         // The lookup after either of them is what permits the same request.
         let absent = answer(409, ProblemCode::ReceiptUnresolved);
         assert_eq!(lookup_failure(absent), Failure::NoReceipt);

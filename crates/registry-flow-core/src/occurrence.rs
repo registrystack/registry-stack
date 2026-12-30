@@ -231,6 +231,20 @@ impl Scope {
     }
 }
 
+/// The orders of a person to send one request again whose first copy may have
+/// arrived.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Resend {
+    /// How often the request went again after such an order.
+    pub orders: u32,
+    /// The owner answered the last ordered check that it does not know the key.
+    pub absent: bool,
+    /// The person whose order waits for the answer of the owner.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by: Option<String>,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Execution {
@@ -245,6 +259,8 @@ pub struct Execution {
     pub pending: Index<Intent>,
     pub completed: Index<Completion>,
     pub progress: Progress,
+    #[serde(default, skip_serializing_if = "Index::is_empty")]
+    pub resends: Index<Resend>,
     scopes: Vec<Scope>,
     cursor: usize,
     steps: u64,
@@ -304,6 +320,7 @@ impl Plan {
                 output: json!({}),
                 ..Progress::default()
             },
+            resends: Index::new(),
             scopes: vec![Scope::new(p, Vec::new(), input)?],
             cursor: 0,
             steps: 0,

@@ -349,6 +349,10 @@ pub struct Status {
     pub version: String,
     pub state: String,
     pub reason: Option<String>,
+    /// The accepted command that is stopping the run: `cancel` or `withdraw`.
+    /// The run ends when its owners have accounted for every request.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stopping: Option<String>,
     pub outcome: Option<String>,
     pub last_confirmed_step: Option<String>,
     pub admitted_at: DateTime<Utc>,
@@ -394,6 +398,35 @@ pub struct OccurrenceStatus {
     /// not left. Only the owner can prove expiry.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cutoff: Option<DateTime<Utc>>,
+    /// What one more order does with a held request that it can send again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub send_again: Option<SendAgain>,
+}
+
+/// A request that a person can have sent again under its first key.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct SendAgain {
+    pub risk: SendRisk,
+    /// The connection of the project that receives the request.
+    pub connection: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub first_sent_at: Option<DateTime<Utc>>,
+}
+
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum SendRisk {
+    /// Every request was refused or never left. `reconcile` sends it again.
+    None,
+    /// The owner does not know the key. If it was restored from a backup, the
+    /// first request can still have had its effect. Needs `sendAgain`.
+    MayHaveArrived,
+    /// As before, and the owner may have forgotten the key or may not say that
+    /// it knows it. Needs `sendAgain`.
+    KeyMayBeForgotten,
 }
 
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -476,4 +509,8 @@ pub struct Command {
     pub reason_code: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub report: Option<OfficerReport>,
+    /// Only with `reconcile`, after its status offered it: send a request
+    /// again that may already have arrived. The owner is asked first.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub send_again: bool,
 }
