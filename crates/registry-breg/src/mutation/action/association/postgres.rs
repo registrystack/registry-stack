@@ -1,18 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use super::*;
+use crate::postgres::posture_test_support as harness;
+use zeroize::Zeroizing;
 
 #[path = "native.rs"]
 mod native;
-
-#[allow(dead_code)]
-mod harness {
-    use crate as registry_breg;
-    include!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/tests/support/postgres_harness.rs"
-    ));
-}
 
 #[tokio::test]
 async fn owner_upgrade_can_be_repeated() {
@@ -58,6 +51,21 @@ fn registry() -> CompiledRegistry {
     let source = crate::contract::parse_project_yaml(include_bytes!("actions.yaml")).unwrap();
     crate::compiler::compile_project(&source, &[], crate::compiler::CompileProfile::Authoring)
         .unwrap()
+}
+
+fn owner_audit_profile() -> AuditProfile {
+    let mut key = Zeroizing::new(vec![0; 32]);
+    getrandom::fill(key.as_mut_slice()).expect("generate an audit key for this owner fixture");
+    AuditProfile::production_from_secret_bytes(key).expect("valid keyed owner audit profile")
+}
+
+#[test]
+fn independent_owner_fixtures_use_distinct_keyed_audit_profiles() {
+    let first = owner_audit_profile();
+    let second = owner_audit_profile();
+    assert!(crate::audit::profile_is_keyed(&first));
+    assert!(crate::audit::profile_is_keyed(&second));
+    assert!(first.key_hasher().hash("actor") != second.key_hasher().hash("actor"));
 }
 
 #[tokio::test]
@@ -135,7 +143,7 @@ async fn owner_install_competing_native_terminals_restart_and_separate_closure()
         Duration::from_secs(30),
         expected.clone(),
         "local",
-        db.audit(AuditProfile::production_from_secret_bytes(vec![7; 32].into()).unwrap()),
+        db.audit(owner_audit_profile()),
     );
     native::run(&db, &registry, &owner).await;
     // The old reader requires a non-null HTTP status. An attempted return
