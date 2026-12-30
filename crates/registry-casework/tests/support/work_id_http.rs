@@ -382,7 +382,7 @@ async fn a_missing_receipt_never_lets_a_second_send_open_a_second_case() {
     let mut elsewhere = project.clone();
     elsewhere.trusted_producers[0].source_namespaces = vec!["other".into()];
     for (site, token, profile, status) in [
-        // The producer has another identity.
+        // The same producer has another access profile.
         (
             moved,
             alternate_producer_token(&idp),
