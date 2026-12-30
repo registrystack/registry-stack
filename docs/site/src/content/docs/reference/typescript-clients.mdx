@@ -197,6 +197,46 @@ A host that runs the generated binding passes the declared clocks in `HostCall.l
     clients/typescript/functions/index.ts HostCall;
     clients/typescript/tests/generate-preview.test.ts deadline_and_time_left_follow_the_running_clock, signal_survives_the_first_byte_deadline_of_a_started_stream. */}
 
+### A person who acts for a party
+
+On a page call, `ctx.caller.person.actingFor` is `{ register, party }`, or `null` when the person acts in their own name.
+It is the party of this one call. The person's other parties are not in it.
+It comes from the person's Session, never from the page, so do not take the party from a form field.
+
+Use it when the function writes with `ctx.asService`. That product sees only the service, except for Flow, so without your help the result belongs to nobody or to the wrong one.
+A letter, the access to it or an appointment belongs to the party. The person only asked for it.
+
+```ts
+export const requestLetter = defineFunction('request-letter', async (_request, ctx) => {
+  if (ctx.caller.kind !== 'person') return new Response(null, { status: 403 })
+  const { subject, actingFor } = ctx.caller.person
+  // Session does not check the mandate. BReg does, when the function reads as the caller.
+  if (actingFor) {
+    await ctx.asCaller.companies.read('company', actingFor.party, { accessProfile: 'company-agent' })
+  }
+  await ctx.asService.letters.invoke('request-letter', {
+    holder: actingFor?.party ?? subject,
+    requestedBy: subject,
+  }, { accessProfile: 'letter-service', idempotencyKey: ctx.idempotencyKey('request-letter') })
+  return new Response(null, { status: 204 })
+})
+```
+
+`company-agent` must admit the person through a membership. BReg then refuses a person who does not hold the party.
+If people can choose parties from several registers, compare `actingFor.register` first.
+Record both names, as `holder` and `requestedBy` do here. Session's audit names both when it admits the call, and marks a service call that left out the party with `actingForOmitted`.
+
+A function that does not read `actingFor` behaves as before.
+Reading it throws `function.party-unknown` when Session or its gateway configuration is older than this field.
+In tests, `fakeContext` acts in the person's own name. Pass a `caller` with `actingFor` to test a party.
+
+{/* Evidence: crates/registry-session/src/wire.rs CALL_ACTING_FOR_HEADER;
+    crates/registry-session/src/check.rs acting_for_header, a_page_cannot_name_the_party_of_its_call;
+    crates/registry-session/src/check/pass_door.rs SwapParty::decide;
+    clients/typescript/generate-service.ts FunctionPerson, withParty;
+    clients/typescript/tests/generate-preview.test.ts;
+    clients/typescript/tests/function-testing.test.ts. */}
+
 ### Webhook calls
 
 For a function with a [webhook caller](../../configure/run-a-project-with-rstack-dev/#receive-a-webhook), `ctx.caller.via` is `'webhook'` and `ctx.webhook` is `{ eventId, receivedAt, delivery: 'inline' }`.

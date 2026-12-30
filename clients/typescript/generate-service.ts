@@ -477,6 +477,13 @@ export type FunctionPerson = {
   readonly signInKind: string
   /** The sign-in claims the platform keeps for the person. */
   readonly claims: Readonly<Record<string, unknown>>
+  /**
+   * The party the person chose for this one call, by its register and its ID there, or null when
+   * they act in their own name. Session does not check the mandate. A product called with asService
+   * does not learn the party unless the function says so. Reading it throws
+   * function.party-unknown when the platform did not say. A test may leave it out.
+   */
+  readonly actingFor?: { readonly register: string; readonly party: string } | null
 }
 type FutureCallerVia = string & Record<never, never>
 /** Who called the function. */
@@ -696,25 +703,45 @@ function configuredConnections(declared: DeclaredFunction["connections"], host: 
   return Object.freeze(connections)
 }
 
-// The caller as the platform sends it: base64url, without padding, of the caller's JSON.
-// Each caller kind has a fixed shape and accepts future via tokens.
-function readCaller(value: string | null): Caller | undefined {
+// A fact about the caller as the platform sends it: base64url, without padding, of its JSON.
+function readCallFact(value: string | null): unknown {
   if (value === null || !/^[A-Za-z0-9_-]{1,16384}$/u.test(value)) return undefined
-  let caller: unknown
   try {
     const bytes = Uint8Array.from(atob(value.replace(/-/gu, "+").replace(/_/gu, "/")), character => character.charCodeAt(0))
-    caller = JSON.parse(utf8.decode(bytes))
+    return JSON.parse(utf8.decode(bytes))
   } catch {
     return undefined
   }
+}
+
+// The person with the party of this call. Without the platform's word on the party, the person is
+// as they were, except that asking for the party throws.
+function withParty(person: FunctionPerson, value: string | null): FunctionPerson | undefined {
+  if (value === null) {
+    return Object.defineProperty({ ...person }, "actingFor", { get(): never {
+      throw new FunctionProblem(500, "function.party-unknown",
+        "The platform does not say whether the person acts for a party. Update Session and generate its gateway configuration again.")
+    } })
+  }
+  const actingFor = readCallFact(value)
+  if (actingFor === null) return { ...person, actingFor }
+  if (!plainObject(actingFor) || !exactly(actingFor, ["register", "party"]) || !isFact(actingFor.register)
+    || !isFact(actingFor.party)) return undefined
+  return { ...person, actingFor: { register: actingFor.register, party: actingFor.party } }
+}
+
+// Each caller kind has a fixed shape and accepts future via tokens.
+function readCaller(value: string | null, party: string | null): Caller | undefined {
+  const caller = readCallFact(value)
   if (!plainObject(caller) || typeof caller.via !== "string" || !/^[a-z0-9-]{1,64}$/u.test(caller.via)) return undefined
   if (caller.kind === "person" && exactly(caller, ["kind", "via", "person"])) {
     const { person } = caller
     if (!plainObject(person) || !exactly(person, ["subject", "issuer", "signInKind", "claims"]) || !isFact(person.subject)
       || !isFact(person.issuer) || !isFact(person.signInKind) || !plainObject(person.claims)) return undefined
-    return deepFreeze({ kind: "person", via: caller.via, person: {
+    const named = withParty({
       subject: person.subject, issuer: person.issuer, signInKind: person.signInKind, claims: person.claims,
-    } })
+    }, party)
+    return named && deepFreeze({ kind: "person", via: caller.via, person: named })
   }
   if (caller.kind === "service" && exactly(caller, ["kind", "via", "role", "clientId"])
     && (caller.role === null || isFact(caller.role)) && isFact(caller.clientId)) {
@@ -1114,7 +1141,7 @@ function doorAt(address: string): Door {
 
 function notStarted(request: Request): Response {
   const id = request.headers.get(functionCallHeaders.id)
-  const publicCall = readCaller(request.headers.get(functionCallHeaders.caller))?.kind === "public"
+  const publicCall = readCaller(request.headers.get(functionCallHeaders.caller), null)?.kind === "public"
   const answer = problem(503, "not-started", "Function not started", "The function did not start this call. Try again.",
     !publicCall && id !== null && callIdPattern.test(id) ? id : undefined, false, { "retry-after": "1" })
   return publicCall ? protectPublicAnswer(answer) : answer
@@ -1315,7 +1342,7 @@ async function serveCall(name: string, declared: DeclaredFunction, handler: Hand
   const id = read(functionCallHeaders.id)
   const callId = id !== null && callIdPattern.test(id) ? id : undefined
   const timeout = read(functionCallHeaders.timeout)
-  const caller = readCaller(read(functionCallHeaders.caller))
+  const caller = readCaller(read(functionCallHeaders.caller), read(functionCallHeaders.actingFor))
   const publicCall = declared.public || caller?.kind === "public"
   const visitorId = publicCall ? undefined : callId
   const log = hostLog(host, name, callId, publicCall)

@@ -51,7 +51,7 @@ export function fakeContext<N extends FunctionName>(name: N, overrides?: Overrid
   // A webhook call is keyed on its event, as the binding keys it.
   const callKey = suppliedKey ?? (given.webhook ? 'webhook:' + given.webhook.eventId : testKey)
   const caller: GenericFunctionContext['caller'] = given.caller ?? {
-    kind: 'person', via: 'page', person: { issuer: 'https://issuer.example', subject: 'test-person', signInKind: 'test', claims: {} },
+    kind: 'person', via: 'page', person: { issuer: 'https://issuer.example', subject: 'test-person', signInKind: 'test', claims: {}, actingFor: null },
   }
   const callerKey = functionCallerKey(caller)
   const deadline = given.deadline ?? new Date(Date.now() + 10_000)

@@ -577,6 +577,7 @@ Pass `abandonUnresolved: true` only when the user explicitly starts a new reques
 For parallel distinct writes, use `functions.invoke` with separate idempotency keys.
 Inside handlers, use `ctx.asCaller` (signed page calls), `ctx.asService`, `ctx.caller`, `ctx.secrets`, `ctx.connections`, `ctx.signal`, `ctx.idempotencyKey`, and for a [webhook call](#receive-a-webhook) `ctx.webhook`.
 The `ctx.asService` identity carries no person's claims, so give its role a BReg access profile that reads no claim in a row boundary or a lookup.
+If people can act for a party, read [`ctx.caller.person.actingFor`](../../reference/typescript-clients/#a-person-who-acts-for-a-party) before you write with `ctx.asService`.
 Read an acting user's email from `ctx.caller.person.claims.email` rather than an editable page field.
 For later decision notices, read the applicant's email from the authoritative registry record.
 

@@ -67,6 +67,13 @@ pub const CALL_TIMEOUT_HEADER: &str = "registry-call-timeout";
 /// "issuer", "signInKind", "claims"}}` for a page's call.
 pub const CALL_CALLER_HEADER: &str = "registry-call-caller";
 
+/// The party for which the check admitted a page's call to a function:
+/// base64url, without padding, of the JSON `{"register", "party"}`, or of
+/// `null` for a person who acts in their own name. Every page call carries it
+/// and no other call does, so a host that finds none on a page call knows
+/// that the platform did not say.
+pub const CALL_ACTING_FOR_HEADER: &str = "registry-call-acting-for";
+
 /// Reserved legacy headers. Strip them before forwarding to a function.
 pub(crate) const RUN_HEADERS: [&str; 4] = [
     "registry-run-id",

@@ -18,6 +18,14 @@ test('function test contexts expose deterministic defaults and refuse unstubbed 
   assert.throws(() => ctx.asService.notifications!.send!(), /asService.notifications.send is not stubbed/u)
 })
 
+test('a function test context acts in the person\'s own name unless the test names a party', () => {
+  const own = fakeContext('renew').caller
+  assert.ok(own.kind === 'person' && own.person.actingFor === null)
+  const actingFor = { register: 'urn:example:companies', party: '6f1c7a52-3c1d-4c0a-9a43-0b7c5a1f2e10' }
+  const { caller } = fakeContext('renew', { caller: { ...own, person: { ...own.person, actingFor } } })
+  assert.deepEqual(caller.kind === 'person' && caller.person.actingFor, actingFor)
+})
+
 test('function test contexts default to no connections and accept test endpoints', () => {
   assert.deepEqual(fakeContext('renew').connections, {})
   const mainframe = { host: 'fixture.example', port: 3270 }

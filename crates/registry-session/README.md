@@ -598,6 +598,7 @@ no token, and sets these request headers for the host:
 | `registry-call-id` | The call's id, 32 lower-case hex. It is also the trace id. |
 | `registry-call-timeout` | The milliseconds left until the answer's first byte is due, `timeoutSeconds` after admission. |
 | `registry-call-caller` | base64url, without padding, of the JSON `{"kind": "person", "via": "page", "person": {"subject", "issuer", "signInKind", "claims"}}`, with the person's allow-listed claims. |
+| `registry-call-acting-for` | base64url, without padding, of the JSON `{"party", "register"}` for the party of this admission, or of `null` for a person who acts in their own name. Page calls only. |
 | `traceparent` | `00-<call id>-<16 hex>-01`, in place of any the browser sent. |
 
 The host calls a product through the internal door at
@@ -776,6 +777,7 @@ Party members appear on choice records and on party-bound function records:
 | --- | --- | --- |
 | `actingForRegister` | `acting-for-set`, `acting-for-cleared`, `function-admit`, `function-swap` | The configured BReg module's resolved audience, in clear. |
 | `actingForReference` | `acting-for-set`, `acting-for-cleared`, `function-admit`, `function-swap` | Keyed reference over `[register, party]` under the journal's audit key and class label `session-acting-for-v1`. Never the raw party UUID. |
+| `actingForOmitted` | `function-swap` | `true` when the caller acts for a party and the service swap reached its product without it. The `function-admit` with the same `callId` names the party. |
 | `previousActingForRegister`, `previousActingForReference` | `acting-for-set` | The replaced pair (same clear register and keyed reference), present only when replacing a different stored pair on the same session. |
 
 On `function-admit`, the party members appear whenever the session held a
@@ -784,6 +786,8 @@ party members appear only when Session signed that party into the swap's call
 context (`asCaller` to `breg` or `documents`, `asService` to `flow`),
 on both the `ok` record and any linked `credentialWithheldFor` refusal, and are
 absent on every other swap record (including `asService` swaps to any other product, swaps refused with `acting-for.unsupported`, and signing refusals).
+An `asService` swap to any other product carries `actingForOmitted` instead, on
+the same two records.
 Like `principalPseudonym`, keyed party references use this journal's own audit
 key and do not compare across logs. `source-swap` (including review-door
 refusals with `acting-for.unsupported`), `function-end`, `sign-in`, `sign-out`,

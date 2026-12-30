@@ -113,9 +113,16 @@ export function defineFunction<N extends FunctionName>(name: N,
   return createModule(name as never, handler as never)
 }
 
+/** The party a person acts for: the register that holds it, by its audience, and its ID there. */
+export interface ActingFor {
+  readonly register: string
+  readonly party: string
+}
+
 type TestClients = Record<string, Record<string, (...args: unknown[]) => unknown>>
 export interface GenericFunctionContext {
-  readonly caller: { kind: 'person'; via: string; person: { subject: string; issuer: string; signInKind: string; claims: Record<string, unknown> } }
+  readonly caller: { kind: 'person'; via: string; person: { subject: string; issuer: string; signInKind: string; claims: Record<string, unknown>
+    actingFor?: ActingFor | null } }
     | { kind: 'service'; via: string; role: string | null; clientId: string }
     | { kind: 'public'; via: 'public' }
   readonly asCaller: TestClients

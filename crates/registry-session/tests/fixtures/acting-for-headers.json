@@ -1,0 +1,13 @@
+{
+  "ownName": {
+    "decoded": null,
+    "header": "bnVsbA"
+  },
+  "party": {
+    "decoded": {
+      "register": "urn:example:companies",
+      "party": "6f1c7a52-3c1d-4c0a-9a43-0b7c5a1f2e10"
+    },
+    "header": "eyJwYXJ0eSI6IjZmMWM3YTUyLTNjMWQtNGMwYS05YTQzLTBiN2M1YTFmMmUxMCIsInJlZ2lzdGVyIjoidXJuOmV4YW1wbGU6Y29tcGFuaWVzIn0"
+  }
+}
