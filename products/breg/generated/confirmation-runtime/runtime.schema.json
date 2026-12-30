@@ -455,20 +455,20 @@
       "type": "string"
     }
   },
-  "$id": "https://id.registrystack.org/schemas/breg/review-runtime/review-runtime.v1alpha1.schema.json",
+  "$id": "https://id.registrystack.org/schemas/confirmation/runtime/runtime.v1alpha1.schema.json",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "additionalProperties": false,
   "description": "The operator runtime configuration document.",
   "properties": {
     "apiVersion": {
-      "const": "id.registrystack.org/formats/breg/review-runtime/v1alpha1",
+      "const": "id.registrystack.org/formats/confirmation/runtime/v1alpha1",
       "type": "string"
     },
     "audit": {
       "$ref": "#/$defs/AuditConfig"
     },
     "kind": {
-      "const": "BRegReviewRuntimeConfig",
+      "const": "ConfirmationRuntimeConfig",
       "type": "string"
     },
     "listener": {
@@ -477,13 +477,13 @@
     "logLevel": {
       "$ref": "#/$defs/LogLevel",
       "default": "info",
-      "description": "Operational log level when `BREG_REVIEW_LOG` is not set. Defaults to\n`info`; accepted values are `error`, `warn`, and `info`."
+      "description": "Operational log level when `CONFIRMATION_LOG` is not set. Defaults to\n`info`; accepted values are `error`, `warn`, and `info`."
     },
     "publicOrigin": {
       "$ref": "#/$defs/Url",
       "description": "The browser-facing origin, such as `https://review.example`: an https\nURL with no path, query, or fragment. Plain HTTP requires declared\ndevelopment posture. The sign-in redirect\nURI is this origin with `/signin/callback`.",
       "x-registry-development-only": [
-        "breg.posture.review-http-public-origin"
+        "confirmation.posture.http-public-origin"
       ]
     },
     "rateLimits": {
@@ -512,6 +512,6 @@
     "registry",
     "audit"
   ],
-  "title": "Base Registry Engine citizen review page runtime configuration",
+  "title": "Registry Confirmation runtime configuration",
   "type": "object"
 }

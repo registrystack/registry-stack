@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! The `breg-review` binary as an operator runs it: `check` reads the runtime
+//! The `confirmation` binary as an operator runs it: `check` reads the runtime
 //! configuration offline, resolving no secret and opening no socket, and
 //! reports every finding in the shared diagnostic shape; `serve` resolves the
 //! secrets the file names before it listens. Also its startup refusals,
@@ -16,7 +16,7 @@ use axum::http::StatusCode;
 use registry_platform_testing::ReservedPort;
 use support::{browser, cookie_pair, Environment, Harness, Options, CITIZEN_A, REQUEST_ID};
 
-const BINARY: &str = env!("CARGO_BIN_EXE_breg-review");
+const BINARY: &str = env!("CARGO_BIN_EXE_confirmation");
 
 struct Running {
     child: Child,
@@ -60,7 +60,7 @@ impl Running {
         self.child.kill().expect("stop the review page");
         self.child.wait().expect("reap the review page");
         panic!(
-            "breg-review did not exit after SIGTERM or SIGINT: {}",
+            "confirmation did not exit after SIGTERM or SIGINT: {}",
             self.read_log()
         );
     }
@@ -73,11 +73,11 @@ fn spawn(environment: &Environment, port: ReservedPort) -> Running {
         .arg("--runtime-config")
         .arg(&environment.config_path)
         .args(["serve", "--posture", "development"])
-        .env("BREG_REVIEW_LOG", "info")
+        .env("CONFIRMATION_LOG", "info")
         .stdout(std::fs::File::create(&log).unwrap())
         .stderr(std::fs::File::create(&errors).unwrap())
         .spawn()
-        .expect("start breg-review");
+        .expect("start confirmation");
     Running {
         child,
         log,
@@ -92,10 +92,10 @@ fn check(environment: &Environment, arguments: &[&str]) -> std::process::Output 
         .arg(&environment.config_path)
         .args(["check", "--posture", "development"])
         .args(arguments)
-        .env_remove("BREG_REVIEW_LOG")
+        .env_remove("CONFIRMATION_LOG")
         .stdin(Stdio::null())
         .output()
-        .expect("run breg-review")
+        .expect("run confirmation")
 }
 
 /// The JSON report `check --format json` writes, with its exit status.
@@ -133,10 +133,10 @@ async fn serve_failing(environment: &Environment) -> std::process::Output {
             .arg("--runtime-config")
             .arg(config_path)
             .args(["serve", "--posture", "development"])
-            .env_remove("BREG_REVIEW_LOG")
+            .env_remove("CONFIRMATION_LOG")
             .stdin(Stdio::null())
             .output()
-            .expect("run breg-review")
+            .expect("run confirmation")
     })
     .await
     .unwrap()
@@ -177,7 +177,7 @@ async fn wait_until_healthy(harness: &Harness, running: &mut Running) {
     for _ in 0..600 {
         if let Some(status) = running.child.try_wait().expect("poll the review page") {
             panic!(
-                "breg-review exited with {status} before it became healthy\nstderr: {}\nlog: {}",
+                "confirmation exited with {status} before it became healthy\nstderr: {}\nlog: {}",
                 running.read_errors(),
                 running.read_log()
             );
@@ -192,7 +192,7 @@ async fn wait_until_healthy(harness: &Harness, running: &mut Running) {
     running.child.kill().expect("stop the review page");
     running.child.wait().expect("reap the review page");
     panic!(
-        "breg-review never became healthy\nstderr: {}\nlog: {}",
+        "confirmation never became healthy\nstderr: {}\nlog: {}",
         running.read_errors(),
         running.read_log()
     );
@@ -217,7 +217,7 @@ async fn a_full_journey_leaves_no_credential_in_the_log_or_the_journal() {
     assert_eq!(start.status, StatusCode::SEE_OTHER, "{}", start.body);
     let state = parameter(start.location(), "state");
     let nonce = parameter(start.location(), "nonce");
-    let sign_in_cookie = cookie_pair(&start.set_cookie("breg-review-signin").unwrap());
+    let sign_in_cookie = cookie_pair(&start.set_cookie("confirmation-signin").unwrap());
     let redirected = harness
         .http
         .get(format!("{}&login_hint={CITIZEN_A}", start.location()))
@@ -246,13 +246,13 @@ async fn a_full_journey_leaves_no_credential_in_the_log_or_the_journal() {
         signed_in.body,
         running.read_log()
     );
-    let session = cookie_pair(&signed_in.set_cookie("breg-review-session").unwrap());
+    let session = cookie_pair(&signed_in.set_cookie("confirmation-session").unwrap());
     // The same callback presented to a second sign-in carries the wrong
     // state: it is refused and logged, still without its values.
     let second = harness
         .get(&format!("/signin?return=%2Fproposals%2F{REQUEST_ID}"), None)
         .await;
-    let second_cookie = cookie_pair(&second.set_cookie("breg-review-signin").unwrap());
+    let second_cookie = cookie_pair(&second.set_cookie("confirmation-signin").unwrap());
     let replay = support::page(
         harness
             .http
@@ -337,7 +337,7 @@ async fn an_inline_client_key_stops_startup_without_echoing_it() {
     assert_eq!(output.status.code(), Some(1));
     let stderr = String::from_utf8(output.stderr).unwrap();
     assert!(
-        stderr.starts_with("breg-review: the runtime configuration was refused\n"),
+        stderr.starts_with("confirmation: the runtime configuration was refused\n"),
         "{stderr}"
     );
     assert!(stderr.contains("/signIn/clientKeyRef"), "{stderr}");
@@ -361,7 +361,7 @@ async fn check_accepts_a_valid_configuration_without_reading_its_secrets() {
     let stderr = String::from_utf8(output.stderr).unwrap();
     assert_eq!(output.status.code(), Some(0), "{stdout}{stderr}");
     assert!(
-        stdout.contains("breg.posture.review-http-public-origin"),
+        stdout.contains("confirmation.posture.http-public-origin"),
         "{stdout}"
     );
     assert!(
@@ -379,9 +379,9 @@ async fn check_accepts_a_valid_configuration_without_reading_its_secrets() {
     assert_eq!(code, Some(0), "{report}");
     assert_eq!(
         report["apiVersion"],
-        "id.registrystack.org/formats/breg/review-ctl-report/v1alpha1"
+        "id.registrystack.org/formats/confirmation/ctl-report/v1alpha1"
     );
-    assert_eq!(report["kind"], "BRegReviewCtlReport");
+    assert_eq!(report["kind"], "ConfirmationCtlReport");
     assert_eq!(report["command"], "check");
     assert_eq!(report["status"], "complete");
     assert_eq!(report["ok"], true);
@@ -389,7 +389,7 @@ async fn check_accepts_a_valid_configuration_without_reading_its_secrets() {
     assert_eq!(
         codes(&report),
         [(
-            "breg.posture.review-http-public-origin".to_owned(),
+            "confirmation.posture.http-public-origin".to_owned(),
             "/publicOrigin".to_owned(),
         )]
     );
@@ -409,7 +409,7 @@ async fn check_refuses_an_invalid_configuration_without_echoing_it() {
     let stderr = String::from_utf8(output.stderr).unwrap();
     assert!(stdout.is_empty(), "{stdout}");
     assert!(
-        stderr.starts_with("breg-review check refused the input.\n"),
+        stderr.starts_with("confirmation check refused the input.\n"),
         "{stderr}"
     );
     assert!(stderr.contains("/signIn/clientKeyRef"), "{stderr}");
@@ -426,7 +426,7 @@ async fn check_refuses_an_invalid_configuration_without_echoing_it() {
                 "/signIn/clientKeyRef".to_owned()
             ),
             (
-                "breg.posture.review-http-public-origin".to_owned(),
+                "confirmation.posture.http-public-origin".to_owned(),
                 "/publicOrigin".to_owned()
             ),
         ]
@@ -464,15 +464,15 @@ async fn check_reports_every_semantic_finding_by_code() {
         codes(&report),
         [
             (
-                "breg.posture.review-http-public-origin".to_owned(),
+                "confirmation.posture.http-public-origin".to_owned(),
                 "/publicOrigin".to_owned(),
             ),
             (
-                "breg.review-runtime.public-bind".to_owned(),
+                "confirmation.runtime.public-bind".to_owned(),
                 "/listener/bind".to_owned()
             ),
             (
-                "breg.review-runtime.openid-scope".to_owned(),
+                "confirmation.runtime.openid-scope".to_owned(),
                 "/signIn/scopes/0".to_owned()
             ),
         ]
@@ -546,7 +546,7 @@ async fn a_missing_configuration_file_is_an_operational_failure() {
         .args(["check", "--format", "json"])
         .stdin(Stdio::null())
         .output()
-        .expect("run breg-review");
+        .expect("run confirmation");
 
     assert_eq!(output.status.code(), Some(3));
     let report: serde_json::Value =
@@ -569,7 +569,7 @@ async fn a_missing_subcommand_is_a_usage_error() {
         .arg("--runtime-config")
         .arg(&environment.config_path)
         .output()
-        .expect("run breg-review");
+        .expect("run confirmation");
     assert_eq!(output.status.code(), Some(2));
     let stderr = String::from_utf8(output.stderr).unwrap();
     assert!(stderr.contains("check"), "{stderr}");
@@ -587,16 +587,16 @@ async fn an_unknown_log_level_stops_startup() {
             .arg("--runtime-config")
             .arg(&environment.config_path)
             .args([subcommand, "--posture", "development"])
-            .env("BREG_REVIEW_LOG", "debug")
+            .env("CONFIRMATION_LOG", "debug")
             .output()
-            .expect("run breg-review")
+            .expect("run confirmation")
     };
     let served = run("serve");
     assert_eq!(served.status.code(), Some(2));
     let stderr = String::from_utf8(served.stderr).unwrap();
     assert_eq!(
         stderr,
-        "breg-review: BREG_REVIEW_LOG must be one of error, warn, or info\n"
+        "confirmation: CONFIRMATION_LOG must be one of error, warn, or info\n"
     );
     assert!(served.stdout.is_empty());
 

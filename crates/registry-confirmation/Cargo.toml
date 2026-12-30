@@ -1,6 +1,6 @@
 [package]
-name = "registry-breg-review"
-description = "A server-rendered page where a signed-in person reviews and submits their own Base Registry Engine Proposal."
+name = "registry-confirmation"
+description = "Registry Confirmation: a server-rendered page where a signed-in person reviews and submits their own draft request."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -9,7 +9,7 @@ repository.workspace = true
 publish = false
 
 [[bin]]
-name = "breg-review"
+name = "confirmation"
 path = "src/main.rs"
 
 [features]
@@ -65,8 +65,8 @@ tempfile.workspace = true
 
 
 # Writes the runtime configuration JSON Schema committed under
-# products/breg/generated/review-runtime.
+# products/breg/generated/confirmation-runtime.
 [[example]]
-name = "review-runtime-schema"
-path = "examples/review-runtime-schema.rs"
+name = "confirmation-runtime-schema"
+path = "examples/confirmation-runtime-schema.rs"
 required-features = ["schema"]

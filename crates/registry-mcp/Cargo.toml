@@ -62,7 +62,7 @@ jsonschema.workspace = true
 
 [dev-dependencies]
 http.workspace = true
-registry-breg-review.workspace = true
+registry-confirmation.workspace = true
 serde_norway.workspace = true
 base64.workspace = true
 jsonwebtoken.workspace = true

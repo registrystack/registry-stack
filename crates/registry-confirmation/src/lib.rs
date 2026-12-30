@@ -88,9 +88,9 @@ const ID_TOKEN_ALGORITHMS: [Algorithm; 5] = [
 /// render it.
 #[must_use]
 pub fn command() -> Command {
-    Command::new("breg-review")
+    Command::new("confirmation")
         .version(registry_platform_buildinfo::DISPLAY_VERSION)
-        .about("Serve the citizen review page for Base Registry Engine Proposals")
+        .about("Serve Registry Confirmation, where a signed-in person reviews and submits a draft request")
         .arg(
             Arg::new("runtime-config")
                 .long("runtime-config")
@@ -185,14 +185,14 @@ impl Cookies {
             // Plain HTTP cannot carry a Secure cookie, and a
             // `__Host-` name requires one.
             Self {
-                session: "breg-review-session",
-                sign_in: "breg-review-signin",
+                session: "confirmation-session",
+                sign_in: "confirmation-signin",
                 secure: false,
             }
         } else {
             Self {
-                session: "__Host-breg-review-session",
-                sign_in: "__Host-breg-review-signin",
+                session: "__Host-confirmation-session",
+                sign_in: "__Host-confirmation-signin",
                 secure: true,
             }
         }
@@ -1079,7 +1079,7 @@ mod tests {
                 "root: /run/secrets",
                 &format!("root: {}", secrets.display()),
             )
-            .replace("secret:env/BREG_REVIEW_AUDIT_KEY", "secret:file/audit-key")
+            .replace("secret:env/CONFIRMATION_AUDIT_KEY", "secret:file/audit-key")
             .replace("issuer: https://id.example", &format!("issuer: {issuer}"))
             .replace(
                 "baseUrl: https://registry.example/base",
@@ -1200,7 +1200,7 @@ mod tests {
         let cookies = Cookies::for_mode(false);
         let value = cookies.set(cookies.session, &"A".repeat(43), 60, "Strict");
         let value = value.to_str().unwrap();
-        assert!(value.starts_with("__Host-breg-review-session="));
+        assert!(value.starts_with("__Host-confirmation-session="));
         assert!(value.ends_with("; HttpOnly; SameSite=Strict; Secure"));
         assert!(!value.contains("Domain"));
     }

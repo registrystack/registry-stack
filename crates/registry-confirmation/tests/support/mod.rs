@@ -50,7 +50,7 @@ pub const ADDRESS_B: &str = "1a2b3c4d-5e6f-4a0b-9c1d-2e3f4a5b6c7d";
 pub const CURRENT_LINE_A: &str = "1 Harbour Road";
 pub const CURRENT_LINE_B: &str = "40 Mill Street";
 pub const PROPOSED_LOCALITY: &str = "Selene Heights";
-pub const AUDIT_KEY_VARIABLE: &str = "BREG_REVIEW_TEST_AUDIT_KEY";
+pub const AUDIT_KEY_VARIABLE: &str = "CONFIRMATION_TEST_AUDIT_KEY";
 pub const HOSTILE_STREET: &str = "<script>alert('x')</script> 2 Quarry Lane";
 pub const EXPECTED_CSP: &str =
     "default-src 'none'; style-src 'self'; form-action 'self'; frame-ancestors 'none'";
@@ -1254,8 +1254,8 @@ impl Environment {
         let audit_path = audit_directory.join("audit.jsonl");
         let config_path = root.join("runtime.yaml");
         let document = format!(
-            "apiVersion: id.registrystack.org/formats/breg/review-runtime/v1alpha1\n\
-             kind: BRegReviewRuntimeConfig\n\
+            "apiVersion: id.registrystack.org/formats/confirmation/runtime/v1alpha1\n\
+             kind: ConfirmationRuntimeConfig\n\
              listener:\n  bind: \"{address}\"\n  tlsTermination: loopback-plaintext\n\
              publicOrigin: {origin}\n\
              secretProviders:\n  file:\n    root: {secrets}\n\
@@ -1402,7 +1402,7 @@ impl Harness {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let environment = Environment::prepare(address, &options).await;
-        let loaded = registry_breg_review::RuntimeConfig::load_with_posture(
+        let loaded = registry_confirmation::RuntimeConfig::load_with_posture(
             &environment.config_path,
             registry_platform_config::DeclaredPosture {
                 posture: registry_platform_config::Posture::Development,
@@ -1412,13 +1412,13 @@ impl Harness {
         .expect("runtime document loads");
         let router = match sink {
             Some(sink) => {
-                registry_breg_review::router_with_audit_writer(loaded, Box::new(sink)).await
+                registry_confirmation::router_with_audit_writer(loaded, Box::new(sink)).await
             }
-            None => registry_breg_review::router_with_posture(loaded).await,
+            None => registry_confirmation::router_with_posture(loaded).await,
         }
         .expect("review page starts");
         tokio::spawn(async move {
-            registry_breg_review::serve_until(listener, router, std::future::pending())
+            registry_confirmation::serve_until(listener, router, std::future::pending())
                 .await
                 .expect("review page serves");
         });
@@ -1487,7 +1487,7 @@ impl Harness {
     pub async fn sign_in(&self, subject: &str) -> String {
         self.sign_in_page(subject)
             .await
-            .set_cookie("breg-review-session")
+            .set_cookie("confirmation-session")
             .expect("the callback sets a session cookie")
     }
 
@@ -1541,7 +1541,7 @@ pub async fn sign_in_to_with_headers(
     assert_eq!(start.status, StatusCode::SEE_OTHER, "{}", start.body);
     let sign_in_cookie = cookie_pair(
         &start
-            .set_cookie("breg-review-signin")
+            .set_cookie("confirmation-signin")
             .expect("sign-in cookie"),
     );
     let authorize = format!("{}&login_hint={subject}", start.location());

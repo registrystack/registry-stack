@@ -2,13 +2,13 @@
 
 //! The generated JSON Schema for the review page runtime file.
 //!
-//! The schema is derived from the types `breg-review check` and
-//! `breg-review serve` read, never written by hand. Regenerate the committed
+//! The schema is derived from the types `confirmation check` and
+//! `confirmation serve` read, never written by hand. Regenerate the committed
 //! document with:
 //!
 //! ```bash
-//! cargo run -p registry-breg-review --features schema --example review-runtime-schema -- \
-//!   --output products/breg/generated/review-runtime
+//! cargo run -p registry-confirmation --features schema --example confirmation-runtime-schema -- \
+//!   --output products/breg/generated/confirmation-runtime
 //! ```
 
 use std::collections::BTreeMap;
@@ -19,9 +19,9 @@ use crate::config::{RuntimeConfig, RUNTIME_API_VERSION, RUNTIME_KIND};
 
 /// The `$id` of the runtime schema.
 pub const RUNTIME_SCHEMA_ID: &str =
-    "https://id.registrystack.org/schemas/breg/review-runtime/review-runtime.v1alpha1.schema.json";
+    "https://id.registrystack.org/schemas/confirmation/runtime/runtime.v1alpha1.schema.json";
 /// The file name of the committed runtime schema.
-pub const RUNTIME_SCHEMA_FILE: &str = "review-runtime.schema.json";
+pub const RUNTIME_SCHEMA_FILE: &str = "runtime.schema.json";
 
 const DRAFT: &str = "https://json-schema.org/draft/2020-12/schema";
 
@@ -37,7 +37,7 @@ pub fn schema_documents() -> Result<BTreeMap<&'static str, String>, serde_json::
         render(
             runtime,
             RUNTIME_SCHEMA_ID,
-            "Base Registry Engine citizen review page runtime configuration",
+            "Registry Confirmation runtime configuration",
         )?,
     )]
     .into())
@@ -179,15 +179,15 @@ mod tests {
         for (name, generated) in schema_documents().unwrap() {
             let committed = std::fs::read_to_string(
                 Path::new(PRODUCT)
-                    .join("generated/review-runtime")
+                    .join("generated/confirmation-runtime")
                     .join(name),
             )
             .unwrap_or_else(|error| panic!("{name} reads: {error}"));
             assert_eq!(
                 committed, generated,
                 "{name} drifted from its generator; regenerate it with \
-                 `cargo run -p registry-breg-review --features schema --example \
-                 review-runtime-schema -- --output products/breg/generated/review-runtime`"
+                 `cargo run -p registry-confirmation --features schema --example \
+                 confirmation-runtime-schema -- --output products/breg/generated/confirmation-runtime`"
             );
         }
     }
@@ -259,7 +259,7 @@ mod tests {
 
     #[test]
     fn the_committed_example_is_accepted_by_schema_and_reader() {
-        let example = Path::new(PRODUCT).join("examples/review-runtime/runtime.yaml");
+        let example = Path::new(PRODUCT).join("examples/confirmation-runtime/runtime.yaml");
         let bytes = std::fs::read(&example).unwrap();
         let (_directory, path) = staged_runtime(&bytes);
         let check = check_runtime(&path, false);
@@ -315,33 +315,33 @@ mod tests {
                 false,
             ),
             (
-                "path: /var/lib/breg-review/audit.jsonl",
+                "path: /var/lib/confirmation/audit.jsonl",
                 "path: audit.jsonl",
                 false,
             ),
             (
-                "hashKeyRef: secret:env/BREG_REVIEW_AUDIT_KEY",
+                "hashKeyRef: secret:env/CONFIRMATION_AUDIT_KEY",
                 "hashKeyRef: inline",
                 false,
             ),
             (
-                "path: /var/lib/breg-review/audit.jsonl\n  retentionDays: 90\n",
-                "path: /var/lib/breg-review/audit.jsonl\n  retentionDays: 90\nrateLimits:\n  perCitizen: { requestsPerMinute: 1000000, burst: 1 }\n",
+                "path: /var/lib/confirmation/audit.jsonl\n  retentionDays: 90\n",
+                "path: /var/lib/confirmation/audit.jsonl\n  retentionDays: 90\nrateLimits:\n  perCitizen: { requestsPerMinute: 1000000, burst: 1 }\n",
                 true,
             ),
             (
-                "path: /var/lib/breg-review/audit.jsonl\n  retentionDays: 90\n",
-                "path: /var/lib/breg-review/audit.jsonl\n  retentionDays: 90\nrateLimits:\n  perCitizen: { requestsPerMinute: 1000001, burst: 1 }\n",
+                "path: /var/lib/confirmation/audit.jsonl\n  retentionDays: 90\n",
+                "path: /var/lib/confirmation/audit.jsonl\n  retentionDays: 90\nrateLimits:\n  perCitizen: { requestsPerMinute: 1000001, burst: 1 }\n",
                 false,
             ),
             (
-                "path: /var/lib/breg-review/audit.jsonl\n  retentionDays: 90\n",
-                "path: /var/lib/breg-review/audit.jsonl\n  retentionDays: 90\nsession:\n  signInLifetimeSeconds: 59\n",
+                "path: /var/lib/confirmation/audit.jsonl\n  retentionDays: 90\n",
+                "path: /var/lib/confirmation/audit.jsonl\n  retentionDays: 90\nsession:\n  signInLifetimeSeconds: 59\n",
                 false,
             ),
             (
-                "path: /var/lib/breg-review/audit.jsonl\n  retentionDays: 90\n",
-                "path: /var/lib/breg-review/audit.jsonl\n  retentionDays: 90\nsession:\n  maximumLifetimeSeconds: 86400\n",
+                "path: /var/lib/confirmation/audit.jsonl\n  retentionDays: 90\n",
+                "path: /var/lib/confirmation/audit.jsonl\n  retentionDays: 90\nsession:\n  maximumLifetimeSeconds: 86400\n",
                 true,
             ),
         ] {

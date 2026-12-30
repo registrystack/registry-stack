@@ -1,6 +1,6 @@
 # The gateway's outbound boundary, enforced after name resolution.
 #
-# `breg-mcp` acts at the Base Registry Engine only as the citizen's delegated
+# The gateway acts at the Base Registry Engine only as the citizen's delegated
 # agent: every outbound call carries a token exchanged for the verified inbound
 # token, and the tools it serves only read, draft, and edit the citizen's own
 # Proposal. The methods below are the ways a later change could step

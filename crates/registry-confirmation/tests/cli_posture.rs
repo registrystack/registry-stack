@@ -14,7 +14,7 @@ fn repeated_posture_flags_are_refused_before_loading_configuration() {
         &["--posture=production", "serve", "--posture=development"],
         &["--posture=production", "serve", "--posture=production"],
     ] {
-        let output = Command::new(env!("CARGO_BIN_EXE_breg-review"))
+        let output = Command::new(env!("CARGO_BIN_EXE_confirmation"))
             .args(["--runtime-config", "/nonexistent/runtime.yaml"])
             .args(args)
             .env_remove("REGISTRY_STACK_POSTURE")
@@ -35,7 +35,7 @@ fn a_single_posture_flag_parses_on_either_side_of_serve() {
         ["--posture", "development", "serve"],
         ["serve", "--posture", "development"],
     ] {
-        let output = Command::new(env!("CARGO_BIN_EXE_breg-review"))
+        let output = Command::new(env!("CARGO_BIN_EXE_confirmation"))
             .args(["--runtime-config", "/nonexistent/runtime.yaml"])
             .args(args)
             .env_remove("REGISTRY_STACK_POSTURE")
@@ -58,12 +58,12 @@ fn runtime_file_ownership_follows_declared_posture() {
     std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700)).unwrap();
     std::fs::write(
         &path,
-        include_bytes!("../../../products/breg/examples/review-runtime/runtime.yaml"),
+        include_bytes!("../../../products/breg/examples/confirmation-runtime/runtime.yaml"),
     )
     .unwrap();
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o660)).unwrap();
     let check = |path: &std::path::Path, posture: &[&str]| {
-        Command::new(env!("CARGO_BIN_EXE_breg-review"))
+        Command::new(env!("CARGO_BIN_EXE_confirmation"))
             .arg("--runtime-config")
             .arg(path)
             .args(posture)
@@ -119,7 +119,7 @@ fn check_preserves_relative_paths_and_refuses_ambiguous_components() {
     std::fs::copy(
         concat!(
             env!("CARGO_MANIFEST_DIR"),
-            "/../../products/breg/examples/review-runtime/runtime.yaml"
+            "/../../products/breg/examples/confirmation-runtime/runtime.yaml"
         ),
         &runtime,
     )
@@ -128,7 +128,7 @@ fn check_preserves_relative_paths_and_refuses_ambiguous_components() {
     symlink(root.path(), root.path().join("link")).unwrap();
 
     let check = |path: &str| {
-        Command::new(env!("CARGO_BIN_EXE_breg-review"))
+        Command::new(env!("CARGO_BIN_EXE_confirmation"))
             .current_dir(root.path())
             .env_remove("REGISTRY_STACK_POSTURE")
             .args(["--runtime-config", path, "check", "--format", "json"])

@@ -1,17 +1,19 @@
-# Base Registry Engine review page
+# Registry Confirmation
 
-`breg-review` and the paired `breg-mcp` gateway are experimental supporting
-services, outside Registry Stack's 1.0 compatibility and deployment promise.
+Registry Confirmation is a small server-rendered page where a signed-in person
+reads their own draft request beside the record it would change, and submits it.
+It is the place a person confirms a change another tool, such as an agent
+acting for them, prepared as a draft. Today the draft is a Base Registry Engine
+Proposal, the only source the page works with.
+
+`confirmation` and the paired [`registry-mcp`](../registry-mcp/README.md)
+gateway are experimental supporting services, outside Registry Stack's 1.0
+compatibility and deployment promise.
 The [gateway deployment boundary](../registry-breg-mcp/README.md#tools) requires
 an external task authority for the assistant's current, exact per-Proposal
 grants. Neither service provisions that authority; maintained provisioning is
-deferred until after 1.0. The review page's human sign-in and submit authority
+deferred until after 1.0. The page's human sign-in and submit authority
 remain separate from the assistant's delegated grants.
-
-`breg-review` is a small server-rendered page where a signed-in person reads
-their own Base Registry Engine Proposal draft beside the record it would
-change, and submits it. It is the place a person confirms a change another
-tool, such as an agent acting for them, prepared as a draft.
 
 The page has no authority of its own. It signs the person in, keeps their
 access token on the server, and makes every read and the submit with that
@@ -20,15 +22,15 @@ submit is the registry's decision, not the page's.
 
 ## Configuration
 
-`breg-review --runtime-config /absolute/path/review.yaml serve` reads one
+`confirmation --runtime-config /absolute/path/review.yaml serve` reads one
 closed YAML document and serves the page until SIGINT or SIGTERM, then stops
 accepting connections and exits once the requests in flight are answered.
 Before it listens it resolves the secrets the document names and refuses a
 client key the sign-in client could not sign with.
 
-`breg-review --runtime-config /absolute/path/review.yaml check` reads the same
+`confirmation --runtime-config /absolute/path/review.yaml check` reads the same
 document offline, as `serve` reads it, and reports its findings in the shared
-diagnostic shape: human lines by default, or one `BRegReviewCtlReport` JSON
+diagnostic shape: human lines by default, or one `ConfirmationCtlReport` JSON
 document with `--format json`. It resolves no secret, calls no provider,
 opens no socket, and writes no audit file. It exits 0 when the file is
 accepted, 1 when something is refused (or a warning is reported under
@@ -39,13 +41,13 @@ refused, and every finding names the member by its path, line, and column
 without echoing its value.
 
 The runtime file
-[`products/breg/examples/review-runtime/runtime.yaml`](../../products/breg/examples/review-runtime/runtime.yaml)
+[`products/breg/examples/confirmation-runtime/runtime.yaml`](../../products/breg/examples/confirmation-runtime/runtime.yaml)
 is a complete example; its JSON Schema is
-[`products/breg/generated/review-runtime/review-runtime.schema.json`](../../products/breg/generated/review-runtime/review-runtime.schema.json).
+[`products/breg/generated/confirmation-runtime/runtime.schema.json`](../../products/breg/generated/confirmation-runtime/runtime.schema.json).
 
 ```yaml
-apiVersion: id.registrystack.org/formats/breg/review-runtime/v1alpha1
-kind: BRegReviewRuntimeConfig
+apiVersion: id.registrystack.org/formats/confirmation/runtime/v1alpha1
+kind: ConfirmationRuntimeConfig
 listener:
   bind: 127.0.0.1:8115                           # required
   tlsTermination: operator-controlled-upstream   # or loopback-plaintext
@@ -53,7 +55,7 @@ listener:
 publicOrigin: https://review.example
 secretProviders:
   file:
-    root: /run/secrets/breg-review
+    root: /run/secrets/confirmation
 signIn:
   issuer: https://issuer.example
   clientId: citizen-review-page
@@ -68,7 +70,7 @@ registry:
 audit:
   hashKeyRef: secret:file/audit-key
   destination: file                              # the default, or stdout
-  path: /var/lib/breg-review/audit.jsonl         # required for file
+  path: /var/lib/confirmation/audit.jsonl         # required for file
   rotateBytes: 104857600                         # optional
   retentionDays: 90                              # optional
 rateLimits:                                      # optional
@@ -98,7 +100,7 @@ Only development on a loopback listener omits HSTS, and only an HTTP
 in either posture. For a local HTTP `publicOrigin`, start with `rstack dev`,
 set `REGISTRY_STACK_POSTURE=development`, or pass `--posture development`.
 
-`BREG_REVIEW_LOG` selects the operational log level when set, otherwise the
+`CONFIRMATION_LOG` selects the operational log level when set, otherwise the
 runtime file's top-level `logLevel` applies, with `info` as its default. Both
 sources accept only `error`, `warn`, or `info`; any other value refuses startup
 instead of falling back. `check` validates `logLevel`, reads no environment
@@ -106,6 +108,10 @@ override, and emits no operational log. The operational log is JSON on standard
 output. A refused runtime file is reported on standard error in the same lines
 `check` prints, and any other startup refusal is one line on standard error;
 either way the process exits with status 1.
+
+`confirmation` was named `breg-review`. A runtime file written for it is
+refused with the `apiVersion` and `kind` to write; the other members keep their
+names.
 
 ## Sign-in
 
@@ -197,7 +203,7 @@ finds its key still spent and the first receipt gone, so the page answers
   session before the store's bound is checked, so signing in again and again
   cannot fill the store: one person takes at most three of the
   `maximumSessions` slots. A full store answers a `sessions-exhausted` page.
-- The `registry-breg-review-audit/v1` stream records a `breg-review` event
+- The `registry-confirmation-audit/v1` stream records a `confirmation` event
   in a `request` before each admitted sign-in, read,
   submit, and sign-out and a correlated `response` with its outcome. An
   interrupted or uncertain operation records `unfinished`. When an audited
@@ -220,7 +226,7 @@ finds its key still spent and the first receipt gone, so the page answers
 
 ## Tests
 
-`cargo test -p registry-breg-review` runs the page against a mock registry and
+`cargo test -p registry-confirmation` runs the page against a mock registry and
 the platform test authorization server, and runs the built binary to check
 its offline `check`, its startup refusals, its shutdown on SIGINT and SIGTERM, and that a
 full journey leaves no credential in its log or journal.
