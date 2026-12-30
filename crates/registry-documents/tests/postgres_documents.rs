@@ -6622,6 +6622,60 @@ async fn a_repeat_after_a_lost_answer_gives_one_document_and_one_grant() {
     assert_eq!(api.read(READER, &document).await.status, 200);
 }
 
+/// The first request is still on its way while its key is unknown here. The
+/// repeat and the late first one make one document, and so do both uploads.
+#[tokio::test]
+async fn a_first_request_that_arrives_beside_its_repeat_makes_one_document() {
+    let deployment = deployment().await;
+    let verifier = FakeVerifier::new("binding-a", APPROVE);
+    let (prepared, api) = start(&deployment, &verifier).await;
+    let content = pdf(4096, 8);
+    let body = reservation_body(
+        "citizen-delivery",
+        CITIZEN.subject,
+        &sha256(&content),
+        4096,
+        PDF,
+    );
+    let looked = api
+        .send_json(
+            APP,
+            Method::POST,
+            "/v1/document-reservation-receipts",
+            Some("reserve-key"),
+            &body,
+        )
+        .await;
+    assert_eq!(looked.json(), json!({"status":"absent"}));
+    let (repeat, first) = tokio::join!(
+        api.reserve_body(APP, "reserve-key", &body),
+        api.reserve_body(APP, "reserve-key", &body)
+    );
+    let made = reservation(&repeat);
+    assert_eq!(reservation(&first), made);
+    let (document, version, upload) = made;
+    let (repeat, first) = tokio::join!(
+        api.put(APP, &upload, PDF, Body::from(content.clone())),
+        api.put(APP, &upload, PDF, Body::from(content.clone()))
+    );
+    assert!(
+        repeat.status == 200 || first.status == 200,
+        "{} {}",
+        repeat.status,
+        first.status
+    );
+    assert_eq!(prepared.verify_due().await, 1);
+    // Long after the document is ready, the first request changes nothing.
+    let late = api.reserve_body(APP, "reserve-key", &body).await;
+    assert_eq!(reservation(&late).0, document);
+    let documents: i64 = deployment
+        .scalar("SELECT count(*) FROM documents_documents")
+        .await;
+    assert_eq!(documents, 1);
+    let kept = api.download(CITIZEN, &document, &version).await;
+    assert_eq!((kept.status, &kept.body[..]), (200, &content[..]));
+}
+
 /// A closed key never creates anything again, at any time and in any order of
 /// arrival. Another caller's same key stays usable.
 #[tokio::test]
