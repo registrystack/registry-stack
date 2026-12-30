@@ -80,21 +80,42 @@ class ReleaseSelectionTest(unittest.TestCase):
     def test_compares_versions_numerically(self) -> None:
         self.assertEqual(MODULE.select_from_tag(["v0.9.0", "v0.10.0"], "0.10.1"), "v0.10.0")
 
+    def test_only_published_stable_versions_compete_regardless_of_publication_order(self) -> None:
+        releases = [
+            ("v0.64.0", True, False), ("v0.63.2", False, True),
+            ("v0.64.0-rc.1", False, False), ("v0.62.1", False, False), ("v0.63.0", False, False),
+        ]
+
+        def listed(command):
+            return [{"tagName": tag} for tag, draft, prerelease in releases
+                    if not (draft and "--exclude-drafts" in command)
+                    and not (prerelease and "--exclude-pre-releases" in command)]
+
+        with unittest.mock.patch.object(MODULE, "run_json", side_effect=listed):
+            self.assertEqual(MODULE.select_from_tag(MODULE.published_tags(), "0.64.0"), "v0.63.0")
+
+    def test_refuses_a_malformed_published_release_list(self) -> None:
+        for response in ({}, [None], [{}], [{"tagName": "v0.62.0"}, {"tagName": None}]):
+            with self.subTest(response=response), unittest.mock.patch.object(
+                    MODULE, "run_json", return_value=response):
+                with self.assertRaisesRegex(Error, "invalid published release list"):
+                    MODULE.published_tags()
+
     def test_refuses_when_no_release_precedes_the_source(self) -> None:
         with self.assertRaisesRegex(Error, "no published release"):
             MODULE.select_from_tag(["v0.34.0"], "0.33.0")
 
     def test_refuses_a_start_before_the_immediate_predecessor(self) -> None:
         for tag in (
-            "v0.61.0", "v0.60.0", "v0.59.0", "v0.58.0",
+            "v0.62.0", "v0.61.0", "v0.60.0", "v0.59.0", "v0.58.0",
             "v0.57.0", "v0.56.1", "v0.56.0", "v0.55.1", "v0.55.0", "v0.54.0", "v0.53.0", "v0.52.0",
             "v0.51.0", "v0.50.0", "v0.49.0", "v0.48.0", "v0.47.0", "v0.46.0", "v0.45.0", "v0.44.0",
             "v0.43.0", "v0.42.0", "v0.41.0", "v0.40.0", "v0.39.0", "v0.33.0", "v0.1.0",
         ):
             with self.subTest(tag=tag), self.assertRaisesRegex(Error, "immediate predecessor"):
                 MODULE.check_forward_path(tag, "0.63.0")
-        MODULE.check_forward_path("v0.62.0", "0.62.0")
-        MODULE.check_forward_path("v0.62.0", "0.63.0")
+        MODULE.check_forward_path("v0.63.0", "0.63.1")
+        MODULE.check_forward_path("v0.63.0", "0.64.0")
 
     def test_refuses_a_floor_behind_the_release_before_the_workspace_version(self) -> None:
         released = ["0.9.0", "0.37.0", "0.38.0", "0.39.0"]
@@ -160,6 +181,19 @@ class ReleaseSelectionTest(unittest.TestCase):
             with self.assertRaisesRegex(Error, "registry-stack-beta-11.yaml"):
                 MODULE.released_versions(Path(temporary))
 
+    def test_release_status_uses_yaml_values_and_refuses_malformed_manifests(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            repo = Path(temporary)
+            path = repo / "release/manifests/registry-stack-test.yaml"
+            path.parent.mkdir(parents=True)
+            for status in ('"released"', "released # recorded", "'released'"):
+                with self.subTest(status=status):
+                    path.write_text(f'stack:\n  version: 0.63.0\n  status: {status}\n')
+                    self.assertEqual(MODULE.released_versions(repo), ["0.63.0"])
+            path.write_text('stack:\n  version: 0.63.0\n  status: [\n')
+            with self.assertRaisesRegex(Error, path.name):
+                MODULE.released_versions(repo)
+
     def test_a_manifest_that_was_never_published_is_not_a_release(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             manifests = Path(temporary) / "release/manifests"
@@ -208,7 +242,8 @@ class ReleaseSelectionTest(unittest.TestCase):
 
     def test_main_refuses_an_earlier_start_before_any_download_or_container(self) -> None:
         stderr = io.StringIO()
-        with tempfile.TemporaryDirectory() as temporary, contextlib.redirect_stderr(stderr):
+        with tempfile.TemporaryDirectory() as temporary, contextlib.redirect_stderr(stderr), \
+                unittest.mock.patch.object(MODULE, "published_tags", return_value=["v0.62.0"]):
             work = Path(temporary) / "work"
             status = MODULE.main([
                 "--from-tag", "v0.37.0", "--platform", "linux-amd64",
@@ -380,25 +415,21 @@ class ProductSelectionTest(unittest.TestCase):
 
 
 class ForwardPathFloorTest(unittest.TestCase):
-    """v0.62.0 is the predecessor for v0.63.0 development source.
-
-    Once v0.62.0 is published and the workspace moves to v0.63.0, current
-    source reads its immediate predecessor's state and the floor moves with it.
-    """
+    """v0.63.0 starts a fresh installation. Its successor rehearses from it."""
 
     def run_main(
         self,
         arguments: list[str],
-        version: str = "0.63.0",
+        version: str = "0.64.0",
         *,
-        from_version: str = "0.62.0",
+        from_version: str = "0.63.0",
         released: list[str] | None = None,
         published: list[str] | None = None,
         failing: str | None = None,
     ) -> tuple[int, str, str, dict[str, Any]]:
         seen: dict[str, Any] = {"sides": [], "legs": []}
-        released_list = released if released is not None else ["0.60.0", "0.61.0", "0.62.0"]
-        published_list = published if published is not None else ["v0.60.0", "v0.61.0", "v0.62.0"]
+        released_list = released if released is not None else ["0.61.0", "0.62.0", "0.63.0"]
+        published_list = published if published is not None else ["v0.61.0", "v0.62.0", "v0.63.0"]
 
         def binaries(side, expected_version, names):
             seen["sides"].append((side.label, side.bin_dir, expected_version))
@@ -408,6 +439,7 @@ class ForwardPathFloorTest(unittest.TestCase):
         def leg(product):
             def run(work, keys, *rest):
                 seen["legs"].append((product, rest[-3].bin_dir, rest[-2].bin_dir))
+                rest[-1][product] = {}
                 if product == failing:
                     raise MODULE.RehearsalError(f"{product} lost a row")
             return run
@@ -427,6 +459,7 @@ class ForwardPathFloorTest(unittest.TestCase):
                                            side_effect=leg("evidence")), \
                 unittest.mock.patch.object(MODULE, "rehearse_messaging",
                                            side_effect=leg("notifications")), \
+                unittest.mock.patch.object(MODULE, "rehearse_breg_answers", return_value={}), \
                 unittest.mock.patch.object(MODULE, "rehearse_breg", create=True,
                                            side_effect=leg("breg")), \
                 unittest.mock.patch.object(MODULE, "rehearse_casework", side_effect=leg("casework")), \
@@ -439,10 +472,53 @@ class ForwardPathFloorTest(unittest.TestCase):
         seen["migration"] = migration.call_args_list
         return status, stdout.getvalue(), stderr.getvalue(), seen
 
-    def test_current_source_reads_state_from_v0_62_0(self) -> None:
-        self.assertEqual(MODULE.FORWARD_PATH_FLOOR, (0, 62, 0))
+    def test_only_a_published_predecessor_below_the_boundary_skips_the_upgrade(self) -> None:
+        for version in ("0.63.0", "0.63.1", "0.64.0"):
+            for extra in ([], ["--from-tag", "v0.62.0"]):
+                with self.subTest(version=version, extra=extra), tempfile.TemporaryDirectory() as temporary:
+                    root = Path(temporary)
+                    status, stdout, stderr, seen = self.run_main(
+                        [*extra, "--platform", "linux-amd64", "--to-bin-dir", temporary,
+                         "--work-dir", str(root / "work"), "--report", str(root / "report.json")],
+                        version=version, released=["0.62.0"], published=["v0.62.0"])
+                    self.assertEqual(status, 0, stderr)
+                    self.assertEqual(stdout.strip(), f"nothing to rehearse: v{version} is for new installations only")
+                    self.assertFalse((root / "report.json").exists())
+                    self.assertFalse((root / "work").exists())
+                    self.assertEqual(seen["fetched"], [])
+                    self.assertEqual(seen["legs"], [])
 
-    def test_a_default_run_rehearses_every_leg_from_v0_62_0(self) -> None:
+    def test_a_withdrawn_release_cannot_restore_the_new_installation_exception(self) -> None:
+        for version in ("0.63.0", "0.63.1", "0.64.0"):
+            with self.subTest(version=version), tempfile.TemporaryDirectory() as temporary:
+                output = Path(temporary) / "output"
+                status, stdout, stderr, seen = self.run_main(
+                    ["--select-for-ci", str(output)], version=version,
+                    released=["0.62.0", "0.63.0"], published=["v0.62.0"])
+                self.assertEqual(status, 1)
+                self.assertIn("v0.63.0", stderr)
+                self.assertIn("published release list", stderr)
+                self.assertIn("Publish it again, or correct its record in release/manifests/.", stderr)
+                self.assertNotIn("nothing to rehearse", stdout)
+                self.assertFalse(output.exists())
+                self.assertEqual(seen["fetched"], [])
+
+    def test_after_publication_the_next_patch_and_minor_both_rehearse(self) -> None:
+        for version in ("0.63.1", "0.64.0"):
+            with self.subTest(version=version), tempfile.TemporaryDirectory() as temporary:
+                status, stdout, stderr, seen = self.run_main(
+                    ["--platform", "linux-amd64", "--to-bin-dir", temporary,
+                     "--work-dir", str(Path(temporary) / "work")],
+                    version=version, published=["v0.62.0", "v0.63.0"])
+                self.assertEqual(status, 0, stderr)
+                self.assertNotIn("nothing to rehearse", stdout)
+                self.assertEqual(seen["fetched"][0].args[0], "v0.63.0")
+                self.assertEqual([leg[0] for leg in seen["legs"]], list(MODULE.PRODUCTS))
+
+    def test_current_source_reads_state_from_v0_63_0(self) -> None:
+        self.assertEqual(MODULE.FORWARD_PATH_FLOOR, (0, 63, 0))
+
+    def test_a_default_run_rehearses_every_leg_from_v0_63_0(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             built = Path(temporary).resolve() / "bin"
             built.mkdir()
@@ -453,24 +529,24 @@ class ForwardPathFloorTest(unittest.TestCase):
             document = json.loads(report.read_text(encoding="utf-8"))
         self.assertEqual(status, 0, stderr)
         self.assertNotIn("no release from", stdout)
-        self.assertEqual(document["from"], "v0.62.0")
-        self.assertEqual(document["toWorkspaceVersion"], "0.63.0")
+        self.assertEqual(document["from"], "v0.63.0")
+        self.assertEqual(document["toWorkspaceVersion"], "0.64.0")
         self.assertEqual(document["fromProvenance"], "cosign and SHA256SUMS verified")
         self.assertEqual(document["omitted"], {})
         self.assertEqual(document["legs"], {
             **dict.fromkeys(MODULE.PRODUCTS, "passed"),
-            "breg-answers": "not compared: the predecessor is before v0.63.0"})
-        self.assertIn("breg-answers: not compared: the predecessor is before v0.63.0\n", stdout)
+            "breg-answers": "passed"})
+        self.assertIn("breg-answers: passed\n", stdout)
         self.assertEqual(document["fromVersions"],
-                         {name: f"{name} 0.62.0" for name in MODULE.BINARIES})
+                         {name: f"{name} 0.63.0" for name in MODULE.product_binaries(list(MODULE.PRODUCTS))})
         self.assertEqual(document["toVersions"],
-                         {name: f"{name} 0.63.0-dev" for name in MODULE.product_binaries(list(MODULE.PRODUCTS))})
+                         {name: f"{name} 0.64.0-dev" for name in MODULE.product_binaries(list(MODULE.PRODUCTS))})
         self.assertEqual(len(seen["fetched"]), 1)
-        self.assertEqual(seen["fetched"][0].args[0], "v0.62.0")
+        self.assertEqual(seen["fetched"][0].args[0], "v0.63.0")
         self.assertEqual(seen["migration"], [])
         self.assertNotIn("caseworkV053Migration", document)
         from_bin = Path(temporary).resolve() / "work/from-bin"
-        self.assertEqual(seen["sides"], [("from", from_bin, "0.62.0"), ("to", built, None)])
+        self.assertEqual(seen["sides"], [("from", from_bin, "0.63.0"), ("to", built, None)])
         self.assertEqual(seen["legs"],
                          [("evidence", from_bin, built), ("notifications", from_bin, built),
                           ("breg", from_bin, built), ("casework", from_bin, built),
@@ -487,7 +563,7 @@ class ForwardPathFloorTest(unittest.TestCase):
             document = json.loads(report.read_text(encoding="utf-8"))
         self.assertEqual(status, 1)
         self.assertIn("notifications lost a row", stderr)
-        self.assertEqual(document["from"], "v0.62.0")
+        self.assertEqual(document["from"], "v0.63.0")
         self.assertEqual(document["fromProvenance"], "cosign and SHA256SUMS verified")
         self.assertEqual(document["legs"], {"evidence": "passed", "notifications": "failed",
                                             "breg": "not run", "breg-answers": "not run",
@@ -505,9 +581,9 @@ class ForwardPathFloorTest(unittest.TestCase):
                  "--report", str(report)])
             document = json.loads(report.read_text(encoding="utf-8"))
         self.assertEqual(status, 0, stderr)
-        self.assertEqual(seen["fetched"][0].args[0], "v0.62.0")
-        self.assertEqual(seen["fetched"][0].args[4], ("scheduling", "schedulingctl"))
-        self.assertEqual(document["from"], "v0.62.0")
+        self.assertEqual(seen["fetched"][0].args[0], "v0.63.0")
+        self.assertEqual(seen["fetched"][0].args[4], ("booking", "bookingctl"))
+        self.assertEqual(document["from"], "v0.63.0")
         self.assertEqual(document["fromProvenance"], "cosign and SHA256SUMS verified")
         self.assertEqual(document["legs"], {"booking": "passed"})
 
@@ -521,12 +597,12 @@ class ForwardPathFloorTest(unittest.TestCase):
                  "--to-bin-dir", str(built), "--work-dir", str(root / "work"), "--report", str(report)])
             document = json.loads(report.read_text(encoding="utf-8"))
         self.assertEqual(status, 0, stderr)
-        self.assertEqual(document["from"], "v0.62.0")
+        self.assertEqual(document["from"], "v0.63.0")
         self.assertEqual(seen["legs"], [("casework", root / "work/from-bin", built)])
         self.assertEqual(len(seen["migration"]), 1)
         self.assertEqual(document["caseworkV053Migration"], {"schemaVersionsApplied": [203]})
 
-    def test_fetch_only_downloads_v0_62_0(self) -> None:
+    def test_fetch_only_downloads_v0_63_0(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             work = Path(temporary) / "work"
             report = Path(temporary) / "report.json"
@@ -538,25 +614,25 @@ class ForwardPathFloorTest(unittest.TestCase):
         self.assertEqual(status, 0)
         self.assertNotIn("no release from", stdout)
         self.assertEqual(len(seen["fetched"]), 1)
-        self.assertEqual(seen["fetched"][0].args[0], "v0.62.0")
+        self.assertEqual(seen["fetched"][0].args[0], "v0.63.0")
         self.assertEqual(seen["fetched"][0].args[4],
-                         ("evidence", "evidencectl", "messaging", "messagingctl",
+                         ("evidence", "evidencectl", "notifications", "notificationsctl",
                           "breg", "bregctl", "casework", "caseworkctl",
-                          "scheduling", "schedulingctl"))
-        self.assertEqual(document["fromVersions"]["breg"], "breg 0.62.0")
-        self.assertEqual(document["fromVersions"]["bregctl"], "bregctl 0.62.0")
-        self.assertEqual(seen["sides"], [("from", work.resolve() / "from-bin", "0.62.0")])
-        self.assertEqual(document["from"], "v0.62.0")
+                          "booking", "bookingctl"))
+        self.assertEqual(document["fromVersions"]["breg"], "breg 0.63.0")
+        self.assertEqual(document["fromVersions"]["bregctl"], "bregctl 0.63.0")
+        self.assertEqual(seen["sides"], [("from", work.resolve() / "from-bin", "0.63.0")])
+        self.assertEqual(document["from"], "v0.63.0")
         self.assertEqual(document["platform"], "linux-amd64")
         self.assertEqual(document["fromProvenance"], "cosign and SHA256SUMS verified")
 
-    def test_a_named_v0_61_0_start_is_refused_before_any_state(self) -> None:
-        for chosen in (["--from-tag", "v0.61.0"],
-                       ["--from-tag", "v0.61.0", "--from-bin-dir", "/previous"],
-                       ["--from-tag", "v0.61.0", "--product", "evidence"],
-                       ["--from-tag", "v0.61.0", "--product", "notifications"],
-                       ["--from-tag", "v0.61.0", "--product", "breg"],
-                       ["--from-tag", "v0.61.0", "--product", "booking"]):
+    def test_a_named_v0_62_0_start_is_refused_before_any_state(self) -> None:
+        for chosen in (["--from-tag", "v0.62.0"],
+                       ["--from-tag", "v0.62.0", "--from-bin-dir", "/previous"],
+                       ["--from-tag", "v0.62.0", "--product", "evidence"],
+                       ["--from-tag", "v0.62.0", "--product", "notifications"],
+                       ["--from-tag", "v0.62.0", "--product", "breg"],
+                       ["--from-tag", "v0.62.0", "--product", "booking"]):
             with self.subTest(chosen=chosen), tempfile.TemporaryDirectory() as temporary:
                 work = Path(temporary) / "work"
                 status, _stdout, stderr, seen = self.run_main(
@@ -564,8 +640,8 @@ class ForwardPathFloorTest(unittest.TestCase):
                      "--work-dir", str(work)])
                 self.assertEqual(status, 1)
                 self.assertFalse(work.exists())
-                self.assertIn("refusing v0.61.0", stderr)
-                self.assertIn("reads no state written before v0.62.0", stderr)
+                self.assertIn("refusing v0.62.0", stderr)
+                self.assertIn("reads no state written before v0.63.0", stderr)
                 self.assertIn("installs on fresh state", stderr)
                 self.assertNotIn("one release at a time", stderr)
                 self.assertEqual(seen["fetched"], [])
@@ -579,9 +655,9 @@ class ForwardPathFloorTest(unittest.TestCase):
             # onward, so a platform omission stands in for every leg.
             stderr = io.StringIO()
             with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(stderr), \
-                    unittest.mock.patch.object(MODULE, "workspace_version", return_value="0.63.0"), \
+                    unittest.mock.patch.object(MODULE, "workspace_version", return_value="0.64.0"), \
                     unittest.mock.patch.object(MODULE, "released_versions",
-                                               return_value=["0.60.0", "0.61.0", "0.62.0"]), \
+                                               return_value=["0.61.0", "0.62.0", "0.63.0"]), \
                     unittest.mock.patch.dict(MODULE.PRODUCT_PLATFORMS,
                                              {"evidence": ("linux-amd64",),
                                               "breg": ("linux-amd64",),
@@ -591,7 +667,7 @@ class ForwardPathFloorTest(unittest.TestCase):
                     unittest.mock.patch.object(MODULE, "Keys", side_effect=AssertionError("keys")), \
                     unittest.mock.patch.object(MODULE, "Postgres", side_effect=AssertionError("container")):
                 status = MODULE.main([
-                    "--from-tag", "v0.62.0", "--platform", "macos-arm64",
+                    "--from-tag", "v0.63.0", "--platform", "macos-arm64",
                     "--to-bin-dir", temporary, "--work-dir", str(Path(temporary) / "work"),
                     "--report", str(report),
                 ])
@@ -758,7 +834,11 @@ class ForwardPathFloorTest(unittest.TestCase):
         version = MODULE.workspace_version(ROOT)
         published = [f"v{release}" for release in MODULE.released_versions(ROOT)]
         start = MODULE.select_from_tag(published, version)
-        MODULE.check_forward_path(start, version)
+        if MODULE.parse_tag(start) < (0, 63, 0) <= MODULE.parse_version(version):
+            with self.assertRaisesRegex(Error, "before v0.63.0"):
+                MODULE.check_forward_path(start, version)
+        else:
+            MODULE.check_forward_path(start, version)
 
     def test_names_one_asset_per_rehearsed_binary(self) -> None:
         linux = MODULE.asset_names("v0.33.0", "linux-amd64")
@@ -1162,6 +1242,7 @@ class BregSuccessorRehearsalTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary, \
                 contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr), \
                 patch(MODULE, "workspace_version", return_value=workspace_version), \
+                patch(MODULE, "NEW_INSTALLATION_BOUNDARY", (0, 42, 0)), \
                 patch(MODULE, "FORWARD_PATH_FLOOR", MODULE.parse_version(from_version)), \
                 patch(MODULE, "released_versions", return_value=released_list), \
                 patch(MODULE, "published_tags", return_value=[f"v{item}" for item in released_list]), \
@@ -3919,7 +4000,7 @@ class GateWiringTest(unittest.TestCase):
     def test_api_stability_states_the_promise_and_its_rehearsal(self) -> None:
         page = API_STABILITY.read_text(encoding="utf-8")
         floor = "v{}.{}.{}".format(*MODULE.FORWARD_PATH_FLOOR)
-        for required in ("immediate predecessor", "rehearse-upgrade.py", floor):
+        for required in ("immediate predecessor", "rehearse-upgrade.py", f"floor `{floor}`"):
             self.assertTrue(required in page, f"api-stability page lacks {required!r}")
 
 

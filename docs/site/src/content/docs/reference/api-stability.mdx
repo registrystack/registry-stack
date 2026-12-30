@@ -198,7 +198,10 @@ See [Upgrade and retire](../../operate/advanced/upgrade-and-retire/#upgrade-in-t
 
 - **Evidence contracts**: `products/evidence/scripts/check-contracts.sh` and `check-config-key-paths.sh` enforce byte-level parity on frozen artifacts and config docs.
 - **Manifest**: schema and renderer tests pin deterministic artifacts.
-- **Forward state rehearsal**: `release/scripts/rehearse-upgrade.py` (floor `v0.62.0`) rehearses Evidence, Notifications, BReg, Casework, and Booking upgrades from the newest published predecessor on every release-manifest PR, and fails when it cannot fetch that predecessor.
+- **Forward state rehearsal**. The workflow omits the upgrade when the latest published predecessor is older than v0.63.0 and the target is v0.63.0 or later.
+  The first release published at or above v0.63.0 sets the starting point, even if an earlier draft never ships.
+  From then on, `release/scripts/rehearse-upgrade.py` (floor `v0.63.0`) tests Evidence, Notifications, BReg, Casework and Booking upgrades on every release manifest change.
+  An empty or unreadable list of published releases fails the check.
 - **Release manifests**: from `v0.60.0`, `registry-release validate` checks structured `warnings` entries in the release manifest. Each breaking entry names its affected products, surface, migration steps, confirmation commands, and a `###` heading under `## Compatibility and upgrade` in the release note. Configuration entries also require a before-and-after example. For each product changelog, validation checks the matching version section when present, or `Unreleased` when that section is absent. If any selected section carries a `- BREAKING:` line, validation refuses a manifest with no breaking entry. The check does not match every changelog line or release-note heading one-to-one.
 
 {/* Evidence: CONTRIBUTING.md, predecessor readability and the v0.40.0 exception;
