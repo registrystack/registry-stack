@@ -51,6 +51,33 @@ For a signed record or proposal delivery, `HookField::Revision` selects the reso
 
 For the signed BReg `application_submitted` version 1 contract, the protected producer also carries `VerifiedEvent::predecessor`. Explicit null in `data.values["replaces-revision"]` means `FirstSubmission`. A positive integer below the signed record revision means `Revision`. Missing proof, legacy receipts and other contracts yield `Absent`. A host requiring the predecessor must refuse to proceed on `Absent` and check consistency with any available owner read. This evidence grants no authority and adds no field to the process input.
 
+### Start a flow for a signed-in person
+
+A portal calls Flow as a service, so its own token names no applicant. Add
+`authentication.callContext` to accept Session's signed `Txn-Token` beside that
+token, and set `mayNamePerson: true` for each client that may name a person:
+
+```yaml
+authentication:
+  audience: urn:example:flow
+  callContext:
+    trustDomain: https://permits.example
+    jwksSource: {type: static, documentRef: secret:file/session-context-jwks}
+clients:
+  permits-portal:
+    role: counter-intake
+    scopes: {"quote:start": start}
+    mayNamePerson: true
+```
+
+Flow checks the signature, the times, its own audience and the exact bearer
+token of the call. The run then keeps the person's issuer and subject from its
+start to its erasure. A repeat of the start under the same key must name the
+same person. Without `callContext`, Flow ignores the header.
+
+The keys belong to the deployment bindings. Changing them needs a new plan and
+its approval.
+
 ## Call the service
 
 Give the client a short-lived access token through an enabled secret provider. Use the same identity and key for a retry of the same input. A successful admission returns a durable receipt and a status link. Only a terminal receipt confirms the process ended.
@@ -227,7 +254,7 @@ The operator plan includes the four retention periods and the policy for admissi
 
 Run `migrate`, `plan` and `apply` before serving an installation upgraded from schema version 3. Records without a previously approved retention policy remain intact. A new policy never applies retroactively.
 
-The recovery sweep removes terminal payloads, references and provider history in bounded batches. The periods start at the later of termination and the last recorded check. A notification with reason `delivery-unknown` remains recoverable until owner reconciliation. The sweep never forces deletion of a running execution. The ledger keeps opaque deduplication keys, request digests and receipts indefinitely. An expired output is no longer available. Replaying its admission returns the original receipt.
+The recovery sweep removes terminal payloads, references and provider history in bounded batches. The periods start at the later of termination and the last recorded check. A notification with reason `delivery-unknown` remains recoverable until owner reconciliation. The sweep never forces deletion of a running execution. The ledger keeps opaque deduplication keys, the digest of the start request and receipts indefinitely. The digests of the input and of each owner request go with the content. An expired output is no longer available. Replaying its admission returns the original receipt.
 
 For a formal correction, review `reviewReturns` in the operator plan. The
 original filing's approved `historySeconds` limits how long an unclaimed
@@ -320,6 +347,7 @@ cargo test --locked --manifest-path crates/registry-flow/Cargo.toml --features p
 | Database authority | Migration fixes the ledger posture. Older ledgers remain development only. In production the owner migrates and activates the approved plan. The worker verifies both schemas, uses a separate login and cannot change the approved package, activation or migration history. | `postgres_posture` checks both drivers, grants, delivery and role drift. `postgres_upgrade` checks the legacy ledger. `production_quote_serves_and_recovers_without_migration_authority` exercises the binary without the owner login. |
 | Installed providers | The host checks trusted installation paths, secret providers and the transport allowed for each operation. Product bearers require HTTPS or numeric loopback. Evidence and Adapter require HTTPS in production. Prior installations remain subject to current grants. | The host's `installed_posture` tests cover offline checks, catalogue export, file permissions, destination restrictions and prior bindings. |
 | Admission | A signed source or scoped machine identity supplies an exact typed input. Repeated keys cannot bind different content. | Signed event, HTTP refusal and duplicate admission tests |
+| Person who applied | Only Session's signature establishes the person, and only for a service that the operator allows to name one. The person grants no permission and never replaces the caller. A flow that needs the person refuses a start without proof before it stores anything. Audit and logs carry a keyed reference. | `occurrence_tests::person` checks the audience, times, token binding, repeats, refused services, contexts that prove no applicant, and erasure |
 | Activation | The ledger, package digest, roles and bindings are pinned. Plan, activation after the admission fence and startup require exact deployment bytes for open runs and cancelled runs awaiting delivery reconciliation. The installed host checks current grants for each prior. | Host carry, PostgreSQL recovery and late receipt tests |
 | Dispatch | The runtime records the exact protected preparation and operation identity under the same lock as withdrawal before any remote mutation. | Reservation race and response loss tests |
 | Human decisions | Only the owner proves completion or expiry. An office answer conveys no approval authority. | Bound acceptance and strict deadline tests |

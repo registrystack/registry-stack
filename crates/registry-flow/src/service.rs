@@ -41,6 +41,8 @@ pub(crate) struct AuthorizedStart<'a> {
     pub input: &'a Value,
     pub reference: Option<&'a Reference>,
     pub producer: Option<admission::Producer>,
+    /// Keyed reference of the proven person, for the audit trail.
+    pub person: Option<&'a str>,
     pub admitted_at: Option<DateTime<Utc>>,
 }
 
@@ -161,7 +163,8 @@ impl Flow {
         input: Value,
         reference: Option<&Reference>,
     ) -> Result<Admission> {
-        self.admit_projected(caller, trigger, key, input, reference, None)
+        let evidence = admission::Evidence::none();
+        self.admit_projected(caller, trigger, key, input, reference, evidence)
             .await
     }
 
@@ -172,8 +175,12 @@ impl Flow {
         key: &str,
         input: Value,
         reference: Option<&Reference>,
-        producer: Option<admission::Producer>,
+        evidence: admission::Evidence,
     ) -> Result<Admission> {
+        let admission::Evidence {
+            producer,
+            applicant,
+        } = evidence;
         caller.require(Permission::Start)?;
         if key.is_empty() || key.len() > 256 || key.chars().any(char::is_control) {
             return Err(Error::Malformed);
@@ -187,8 +194,18 @@ impl Flow {
             b"flow-admission-v1",
             &[&p.institution, &p.project, stable, &actor, key],
         );
-        let request = match &producer {
-            Some(admission::Producer::Hook { event }) => event.digest.clone(),
+        let person = match &producer {
+            Some(admission::Producer::Machine {
+                person: Some(person),
+                ..
+            }) => Some(self.pseudonym("person", &digest(&serde_json::to_value(person)?)?)?),
+            _ => None,
+        };
+        // The person belongs to the request. The keyed reference stays when
+        // the content is erased, so another person cannot take over this key.
+        let request = match (&producer, &person) {
+            (Some(admission::Producer::Hook { event }), _) => event.digest.clone(),
+            (_, Some(person)) => digest(&json!({"input":input,"person":person}))?,
             _ => digest(&input)?,
         };
         let mut client = self.db.client().await?;
@@ -214,6 +231,9 @@ impl Flow {
             return Ok(admission(row.get(0), row.get(1), row.get(3)));
         }
         current.authorize(trigger, &caller.role)?;
+        if current.needs_person(trigger) {
+            applicant.require()?;
+        }
         current.validate_admission(trigger, &caller.role, &input)?;
         if tx
             .query_opt(
@@ -278,6 +298,7 @@ impl Flow {
                     input: &input,
                     reference,
                     producer,
+                    person: person.as_deref(),
                     admitted_at: None,
                 },
             )
@@ -300,6 +321,7 @@ impl Flow {
             input,
             reference,
             producer,
+            person,
             admitted_at,
         } = start;
         let current = &self.plans[&self.active];
@@ -321,14 +343,11 @@ impl Flow {
             worker::execution::admit(tx, run, compiled, trigger, input).await?;
         }
         intent(tx, run, "start:1").await?;
-        audit(
-            tx,
-            run,
-            "admitted",
-            actor,
-            json!({"version":p.version,"role":role}),
-        )
-        .await?;
+        let mut detail = json!({"version":p.version,"role":role});
+        if let Some(person) = person {
+            detail["person"] = person.into();
+        }
+        audit(tx, run, "admitted", actor, detail).await?;
         Ok(admission(run, receipt, p.version.clone()))
     }
 

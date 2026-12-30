@@ -88,7 +88,7 @@ pub(super) fn problems(
         secrets.check(),
         config.audit.check(secrets),
         config.package.check(),
-        config.authentication.check("authentication"),
+        config.authentication.oidc.check("authentication"),
     ]
     .into_iter()
     .chain(
@@ -111,7 +111,13 @@ pub(super) fn problems(
             "Write the approved sha256: digest of the package.",
         ));
     }
-    match &config.authentication.jwks_source {
+    if let Some(context) = &config.authentication.call_context {
+        let field = "authentication.callContext.jwksSource.documentRef";
+        if let Err(error) = secrets.check_reference(field, context.document_ref()) {
+            found.push(Problem::block(&error));
+        }
+    }
+    match &config.authentication.oidc.jwks_source {
         JwksSource::Static { document_ref } => {
             let field = "authentication.jwksSource.documentRef";
             if let Err(error) = secrets.check_reference(field, document_ref) {
@@ -223,6 +229,15 @@ pub(super) fn problems(
                 "flow.runtime.invalid-client",
                 "a client identifier is invalid or unrestricted",
                 "Name the exact client identifier accepted from the issuer.",
+            ));
+        }
+        if grant.may_name_person && config.authentication.call_context.is_none() {
+            found.push(Problem::new(
+                Error::Invalid,
+                format!("/clients/{}/mayNamePerson", key(client.as_str())),
+                "flow.runtime.person-without-call-context",
+                "a client can name a person only in a verified call context",
+                "Add authentication.callContext with Session's origin and public keys, or remove mayNamePerson.",
             ));
         }
         if grant.scopes.is_empty() {

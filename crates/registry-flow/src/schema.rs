@@ -31,6 +31,10 @@ fn runtime() -> serde_json::Result<Value> {
     doc["properties"]["listener"]["description"] = json!(
         "Production accepts loopback-plaintext on loopback or operator-controlled-upstream behind a TLS terminator. Only container-private permits a wildcard bind. Development requires loopback."
     );
+    doc["$defs"]
+        .as_object_mut()
+        .expect("definitions")
+        .remove("AuthenticationConfig");
     doc["properties"]["authentication"] = json!({
         "unevaluatedProperties":false,
         "allOf":[{"$ref":"#/$defs/OidcIssuerConfig"},
@@ -38,6 +42,8 @@ fn runtime() -> serde_json::Result<Value> {
             "type":"object", "additionalProperties":false,
             "required":["type","documentRef"],
             "properties":{"type":{"const":"static"},"documentRef":{"$ref":"#/$defs/SecretReference"}}
+        },"callContext":{"$ref":"#/$defs/CallContextVerifierConfig",
+            "description":"Verify Session's signed call context when present. If omitted, ignore Txn-Token, and no start names a person."
         }}}]
     });
     doc["properties"]["database"] = json!({"unevaluatedProperties":false,
@@ -172,6 +178,8 @@ fn openapi() -> serde_json::Result<Value> {
             params.push(json!({"name":"run","in":"path","required":true,"schema":{"type":"string","format":"uuid"}}));
         }
         if path == START {
+            params.push(json!({"name":"Txn-Token","in":"header","required":false,"schema":{"type":"string"},
+                "description":"Session's signed context for this exact call. It adds the signed-in person and grants no authority."}));
             params.push(json!({"name":"Idempotency-Key","in":"header","required":true,
                 "schema":{"type":"string","minLength":1,"maxLength":registry_platform_httpsec::MAXIMUM_IDEMPOTENCY_KEY_BYTES,"pattern":"^[!-~]+$"}}));
         }
@@ -221,9 +229,18 @@ fn openapi() -> serde_json::Result<Value> {
         }
         if path == START {
             op["responses"]["400"]["description"] = json!(format!(
-                "A missing, repeated or invalid Idempotency-Key returns {}. Malformed JSON returns {}.",
+                "A missing, repeated or invalid Idempotency-Key returns {}. Malformed JSON returns {}. A Txn-Token that does not verify for this call returns {}.",
                 crate::Error::IdempotencyKeyInvalid,
                 crate::Error::Malformed,
+                crate::Error::CallContextInvalid,
+            ));
+            op["responses"]["403"]["description"] = json!(format!(
+                "Missing authority returns {}. A flow that gives something to the person who applied returns {} when the call names nobody, {} when this service may not name a person, {} when the context names a party the person acts for and {} when they signed in at an outside provider.",
+                crate::Error::Denied,
+                crate::Error::PersonRequired,
+                crate::Error::PersonNotAllowed,
+                crate::Error::PersonActingFor,
+                crate::Error::PersonExternal,
             ));
         }
         let method = if body.is_some() { "post" } else { "get" };

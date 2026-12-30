@@ -1298,6 +1298,86 @@
       }
     },
     {
+      "uri": "https://id.registrystack.org/problems/flow/call-context.invalid",
+      "kind": "problem",
+      "owner": "flow",
+      "status": "active",
+      "compatibilityLine": "v1",
+      "title": "Bad Request",
+      "description": "The Txn-Token does not belong to this call. Compare Session's origin, keys and audience for Flow with authentication.callContext and authentication.audience, and check both clocks.",
+      "sourcePath": "crates/registry-flow/src/model.rs",
+      "problem": {
+        "code": "call-context.invalid",
+        "httpStatuses": [
+          400
+        ]
+      }
+    },
+    {
+      "uri": "https://id.registrystack.org/problems/flow/flow.start.person-acting-for",
+      "kind": "problem",
+      "owner": "flow",
+      "status": "active",
+      "compatibilityLine": "v1",
+      "title": "Forbidden",
+      "description": "This flow gives something to the person who applied, and this person acts for somebody else. Start it without a chosen party.",
+      "sourcePath": "crates/registry-flow/src/model.rs",
+      "problem": {
+        "code": "flow.start.person-acting-for",
+        "httpStatuses": [
+          403
+        ]
+      }
+    },
+    {
+      "uri": "https://id.registrystack.org/problems/flow/flow.start.person-external",
+      "kind": "problem",
+      "owner": "flow",
+      "status": "active",
+      "compatibilityLine": "v1",
+      "title": "Forbidden",
+      "description": "This flow gives something to the person who applied, and this person signed in at an outside provider. Their documents are stored under another name, so they could not open them.",
+      "sourcePath": "crates/registry-flow/src/model.rs",
+      "problem": {
+        "code": "flow.start.person-external",
+        "httpStatuses": [
+          403
+        ]
+      }
+    },
+    {
+      "uri": "https://id.registrystack.org/problems/flow/flow.start.person-not-allowed",
+      "kind": "problem",
+      "owner": "flow",
+      "status": "active",
+      "compatibilityLine": "v1",
+      "title": "Forbidden",
+      "description": "This flow gives something to the person who applied, and this service may not name a person. The operator can set mayNamePerson for it.",
+      "sourcePath": "crates/registry-flow/src/model.rs",
+      "problem": {
+        "code": "flow.start.person-not-allowed",
+        "httpStatuses": [
+          403
+        ]
+      }
+    },
+    {
+      "uri": "https://id.registrystack.org/problems/flow/flow.start.person-required",
+      "kind": "problem",
+      "owner": "flow",
+      "status": "active",
+      "compatibilityLine": "v1",
+      "title": "Forbidden",
+      "description": "This flow gives something to the person who applied, and the call names nobody. Start it from a page function of a signed-in person.",
+      "sourcePath": "crates/registry-flow/src/model.rs",
+      "problem": {
+        "code": "flow.start.person-required",
+        "httpStatuses": [
+          403
+        ]
+      }
+    },
+    {
       "uri": "https://id.registrystack.org/problems/flow/idempotency.key-invalid",
       "kind": "problem",
       "owner": "flow",

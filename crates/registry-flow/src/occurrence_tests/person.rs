@@ -1,0 +1,443 @@
+// SPDX-License-Identifier: Apache-2.0
+//! A portal starts a flow for a signed-in person. The context is signed here
+//! with the claims that Session writes for a function that runs as a service.
+//! Each test owns a disposable loopback ledger.
+use super::*;
+use crate::http::{Api, CallContext, Machine};
+use axum::http::StatusCode;
+use jsonwebtoken::Algorithm;
+use registry_platform_crypto::PrivateJwk;
+use registry_platform_oidc::{
+    call_context::{access_token_hash, CallContextVerifier, TXN_TOKEN_HEADER},
+    parse_static_jwks, JwksFetcher, JwksFetcherConfig, TokenVerifier, TokenVerifierConfig,
+};
+use registry_platform_testing::{
+    access_token_test_key, jwks_from_private_jwk, sign_compact_jwt_with_key,
+};
+use std::collections::HashMap;
+use uuid::Uuid;
+
+const ISSUER: &str = "https://issuer.example/services";
+const PEOPLE: &str = "https://issuer.example/people";
+const SESSION: &str = "https://permits.example";
+const AUDIENCE: &str = "urn:example:flow";
+
+/// The installed plan, with a step that needs the person who applied.
+struct Needing(Arc<dyn Plan>);
+impl Plan for Needing {
+    fn package(&self) -> &Package {
+        self.0.package()
+    }
+    fn interpreter_version(&self) -> &'static str {
+        self.0.interpreter_version()
+    }
+    fn execution(&self) -> Option<&registry_flow_core::Plan> {
+        self.0.execution()
+    }
+    fn needs_person(&self, _: &str) -> bool {
+        true
+    }
+    fn uses_legacy_document_start(&self) -> bool {
+        self.0.uses_legacy_document_start()
+    }
+    fn authorize(&self, t: &str, r: &str) -> Result<()> {
+        self.0.authorize(t, r)
+    }
+    fn validate_admission(&self, t: &str, r: &str, i: &Value) -> Result<()> {
+        self.0.validate_admission(t, r, i)
+    }
+    fn advance(&self, t: &str, i: &Value, replies: &BTreeMap<String, Value>) -> Result<Advance> {
+        self.0.advance(t, i, replies)
+    }
+}
+
+struct Portal {
+    flow: Flow,
+    root: String,
+    services: PrivateJwk,
+    session: PrivateJwk,
+    http: reqwest::Client,
+    server: tokio::task::JoinHandle<()>,
+    _dir: tempfile::TempDir,
+}
+
+impl Portal {
+    async fn open(needs_person: bool) -> Self {
+        let (mut flow, _, dir) = customer_fixture(
+            Arc::new(Controlled::default()),
+            false,
+            recovery::project(false),
+        )
+        .await;
+        if needs_person {
+            let plan: Arc<dyn Plan> = Arc::new(Needing(flow.plans[&flow.active].clone()));
+            flow.plans = Arc::new(HashMap::from([(flow.active, plan)]));
+        }
+        let services = access_token_test_key(Algorithm::ES256);
+        let session = access_token_test_key(Algorithm::ES256);
+        let jwks = |key| serde_json::to_vec(&jwks_from_private_jwk(key)).unwrap();
+        let machine = |may_name_person| Machine {
+            role: "intake".into(),
+            scopes: BTreeMap::from([
+                ("start".into(), Permission::Start),
+                ("all".into(), Permission::ReadAll),
+            ]),
+            may_name_person,
+        };
+        let api = Arc::new(Api {
+            flow: flow.clone(),
+            verifier: TokenVerifier::new(
+                TokenVerifierConfig::access_token_profile(
+                    ISSUER,
+                    vec![AUDIENCE.into()],
+                    vec![Algorithm::ES256],
+                    vec!["at+jwt".into()],
+                )
+                .with_allowed_clients(vec!["portal".into(), "office".into()]),
+                Arc::new(JwksFetcher::new_static(
+                    parse_static_jwks(&jwks(&services)).unwrap(),
+                    JwksFetcherConfig::defaults(),
+                )),
+            ),
+            call_context: Some(CallContext {
+                verifier: CallContextVerifier::from_jwks_bytes(SESSION, &jwks(&session)).unwrap(),
+                audience: AUDIENCE.into(),
+            }),
+            machines: BTreeMap::from([
+                ("portal".into(), machine(true)),
+                ("office".into(), machine(false)),
+            ]),
+            hooks: BTreeMap::new(),
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let root = format!("http://{}", listener.local_addr().unwrap());
+        let server =
+            tokio::spawn(async move { axum::serve(listener, api.router()).await.unwrap() });
+        Self {
+            flow,
+            root,
+            services,
+            session,
+            http: registry_platform_httputil::reqwest_client_builder()
+                .no_proxy()
+                .build()
+                .unwrap(),
+            server,
+            _dir: dir,
+        }
+    }
+
+    /// The service's own token, as Session obtains it for one call.
+    fn bearer(&self, client: &str) -> String {
+        let now = Utc::now().timestamp();
+        sign_compact_jwt_with_key(
+            &self.services,
+            "at+jwt",
+            self.services.kid.as_deref().unwrap(),
+            json!({"iss":ISSUER,"aud":AUDIENCE,"client_id":client,"sub":client,"scope":"start all",
+                "iat":now,"exp":now+120,"actor_kind":"service","jti":Uuid::new_v4()}),
+        )
+    }
+
+    fn sign(&self, claims: &Value) -> String {
+        sign_compact_jwt_with_key(
+            &self.session,
+            "txntoken+jwt",
+            self.session.kid.as_deref().unwrap(),
+            claims.clone(),
+        )
+    }
+
+    async fn start(&self, key: &str, bearer: &str, contexts: &[&str]) -> (StatusCode, Value) {
+        let mut request = self
+            .http
+            .post(format!("{}/v1/flows/accept/runs", self.root))
+            .bearer_auth(bearer)
+            .header("Idempotency-Key", key)
+            .json(&json!({"finding":"clear"}));
+        for context in contexts {
+            request = request.header(TXN_TOKEN_HEADER, *context);
+        }
+        let response = request.send().await.unwrap();
+        let status = response.status();
+        (status, response.json().await.unwrap())
+    }
+
+    async fn refused(&self, key: &str, bearer: &str, contexts: &[&str], code: &str) {
+        let before = self.runs().await;
+        let (status, problem) = self.start(key, bearer, contexts).await;
+        assert!(status.is_client_error(), "{key} {status} {problem}");
+        assert_eq!(problem["code"], code, "{key}");
+        // The answer says why, and never who.
+        assert!(!problem.to_string().contains("person-"), "{problem}");
+        assert_eq!(self.runs().await, before, "{key} left a run");
+    }
+
+    async fn runs(&self) -> i64 {
+        let db = self.flow.db.protected_session().await.unwrap();
+        db.query_one("SELECT count(*) FROM flow_runs", &[])
+            .await
+            .unwrap()
+            .get(0)
+    }
+
+    async fn producer(&self, admission: &Value) -> Value {
+        let run: Uuid = serde_json::from_value(admission["run"].clone()).unwrap();
+        let db = self.flow.db.protected_session().await.unwrap();
+        db.query_one("SELECT producer FROM flow_runs WHERE run_id=$1", &[&run])
+            .await
+            .unwrap()
+            .get(0)
+    }
+}
+
+impl Drop for Portal {
+    fn drop(&mut self) {
+        self.server.abort();
+    }
+}
+
+/// What Session signs for a page function that runs as the service.
+fn claims(person: &str, bearer: &str) -> Value {
+    let now = Utc::now().timestamp();
+    json!({
+        "txn":"call-1","jti":Uuid::new_v4(),"sub":person,"aud":SESSION,"iat":now,"exp":now+60,
+        "ath":access_token_hash(bearer),"scope":"apply","req_wl":"permits",
+        "tctx":{"audience":AUDIENCE,"serviceRole":"portal",
+            "declarationDigest":format!("sha256:{}", "a".repeat(64))},
+        "rctx":{"callerKind":"person","via":"page","signIn":"citizen","signInIssuer":PEOPLE,
+            "signInExternal":false}
+    })
+}
+
+#[tokio::test]
+async fn a_start_keeps_the_person_of_its_own_call_until_the_data_is_erased() {
+    let portal = Portal::open(true).await;
+    let bearer = portal.bearer("portal");
+    let first = portal.sign(&claims("person-1", &bearer));
+    let (status, admission) = portal.start("filing-1", &bearer, &[&first]).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{admission}");
+    let producer = portal.producer(&admission).await;
+    assert_eq!(
+        producer["person"],
+        json!({"issuer":PEOPLE,"subject":"person-1"})
+    );
+    // The service stays the caller. The person adds no authority.
+    assert_eq!(producer["caller"]["subject"], "portal");
+
+    // A repeat after a lost answer brings a fresh token and a fresh context.
+    let retry = portal.bearer("portal");
+    let context = portal.sign(&claims("person-1", &retry));
+    let (status, same) = portal.start("filing-1", &retry, &[&context]).await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    assert_eq!(same["run"], admission["run"]);
+    let other = portal.sign(&claims("person-2", &retry));
+    portal
+        .refused("filing-1", &retry, &[&other], "flow.request.conflict")
+        .await;
+    portal
+        .refused("filing-1", &retry, &[], "flow.request.conflict")
+        .await;
+
+    // Audit and status carry a keyed reference, never the person.
+    let run: Uuid = serde_json::from_value(admission["run"].clone()).unwrap();
+    let db = portal.flow.db.protected_session().await.unwrap();
+    let detail: Value = db
+        .query_one(
+            "SELECT detail FROM flow_audit_intents WHERE run_id=$1 AND action='admitted'",
+            &[&run],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert!(detail["person"].is_string());
+    let status = portal
+        .http
+        .get(format!("{}/v1/runs/{run}", portal.root))
+        .bearer_auth(&bearer)
+        .send()
+        .await
+        .unwrap();
+    assert!(status.status().is_success());
+    for text in [detail.to_string(), status.text().await.unwrap()] {
+        assert!(
+            !text.contains("person-1") && !text.contains(PEOPLE),
+            "{text}"
+        );
+    }
+
+    // Erasure takes the person with the input. The key still belongs to them.
+    db.execute(
+        "UPDATE flow_runs SET admitted_at=clock_timestamp()-interval '3 hours',state='completed',
+         terminal_receipt=gen_random_uuid(),ended_at=clock_timestamp()-interval '2 hours'",
+        &[],
+    )
+    .await
+    .unwrap();
+    portal.flow.db.expire_payloads().await.unwrap();
+    let left: String = db
+        .query_one(
+            "SELECT row_to_json(r)::text FROM flow_runs r WHERE run_id=$1",
+            &[&run],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert!(left.contains("\"producer\":null"), "{left}");
+    // A digest over the person would let a reader of the ledger test a guess.
+    assert!(left.contains("\"input_digest\":\"\""), "{left}");
+    assert!(
+        !left.contains("person-1") && !left.contains(PEOPLE),
+        "{left}"
+    );
+    let late = portal.bearer("portal");
+    let other = portal.sign(&claims("person-2", &late));
+    portal
+        .refused("filing-1", &late, &[&other], "flow.request.conflict")
+        .await;
+    let same = portal.sign(&claims("person-1", &late));
+    let (status, again) = portal.start("filing-1", &late, &[&same]).await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    assert_eq!(again["run"], admission["run"]);
+}
+
+#[tokio::test]
+async fn a_context_of_another_call_refuses_every_start() {
+    // Even this flow needs nobody. A wrong context is never passed over.
+    let portal = Portal::open(false).await;
+    for client in ["portal", "office"] {
+        let bearer = portal.bearer(client);
+        let good = claims("person-1", &bearer);
+        let changed = |pointer: &str, value: Value| {
+            let mut claims = good.clone();
+            *claims.pointer_mut(pointer).unwrap() = value;
+            portal.sign(&claims)
+        };
+        let now = Utc::now().timestamp();
+        let mut expired = good.clone();
+        expired["iat"] = json!(now - 200);
+        expired["exp"] = json!(now - 140);
+        let stranger = access_token_test_key(Algorithm::ES256);
+        let forged = sign_compact_jwt_with_key(
+            &stranger,
+            "txntoken+jwt",
+            stranger.kid.as_deref().unwrap(),
+            good.clone(),
+        );
+        for (case, context) in [
+            (
+                "other-product",
+                changed("/tctx/audience", json!("urn:example:documents")),
+            ),
+            (
+                "other-portal",
+                changed("/aud", json!("https://other.example")),
+            ),
+            ("expired", portal.sign(&expired)),
+            (
+                "other-bearer",
+                changed("/ath", json!(access_token_hash(&portal.bearer(client)))),
+            ),
+            ("forged", forged),
+            ("no-token", "person".to_owned()),
+        ] {
+            portal
+                .refused(
+                    &format!("{client}-{case}"),
+                    &bearer,
+                    &[&context],
+                    "call-context.invalid",
+                )
+                .await;
+        }
+        let good = portal.sign(&good);
+        portal
+            .refused(
+                &format!("{client}-twice"),
+                &bearer,
+                &[&good, &good],
+                "call-context.invalid",
+            )
+            .await;
+    }
+}
+
+#[tokio::test]
+async fn a_flow_that_needs_the_person_says_at_once_why_it_cannot_start() {
+    let portal = Portal::open(true).await;
+    let bearer = portal.bearer("portal");
+    for (case, code, context) in unproven(&portal, &bearer) {
+        let contexts: Vec<&str> = context.iter().map(String::as_str).collect();
+        portal.refused(case, &bearer, &contexts, code).await;
+    }
+    // The operator did not let this service name anybody, with or without proof.
+    let bearer = portal.bearer("office");
+    let context = portal.sign(&claims("person-1", &bearer));
+    for contexts in [vec![], vec![context.as_str()]] {
+        portal
+            .refused(
+                "office",
+                &bearer,
+                &contexts,
+                "flow.start.person-not-allowed",
+            )
+            .await;
+    }
+}
+
+#[tokio::test]
+async fn a_flow_that_needs_nobody_starts_without_keeping_an_unproven_person() {
+    let portal = Portal::open(false).await;
+    let bearer = portal.bearer("portal");
+    for (case, _, context) in unproven(&portal, &bearer) {
+        let contexts: Vec<&str> = context.iter().map(String::as_str).collect();
+        let (status, admission) = portal.start(case, &bearer, &contexts).await;
+        assert_eq!(status, StatusCode::ACCEPTED, "{case} {admission}");
+        let producer = portal.producer(&admission).await;
+        assert!(producer.get("person").is_none(), "{case} {producer}");
+    }
+    let bearer = portal.bearer("office");
+    let context = portal.sign(&claims("person-1", &bearer));
+    let (status, admission) = portal.start("office", &bearer, &[&context]).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{admission}");
+    assert!(portal.producer(&admission).await.get("person").is_none());
+}
+
+/// Contexts that verify and still do not prove who may receive something.
+fn unproven(portal: &Portal, bearer: &str) -> Vec<(&'static str, &'static str, Option<String>)> {
+    let mut acting = claims("person-1", bearer);
+    acting["tctx"]["actingFor"] = json!({"register":"urn:example:register",
+        "party":"00000000-0000-4000-8000-000000000001"});
+    let mut external = claims("person-1", bearer);
+    external["rctx"]["signInExternal"] = json!(true);
+    let mut unsaid = claims("person-1", bearer);
+    unsaid["rctx"]
+        .as_object_mut()
+        .unwrap()
+        .remove("signInExternal");
+    let mut machine = claims("client-1", bearer);
+    machine["rctx"] = json!({"callerKind":"service","via":"machine"});
+    vec![
+        ("nobody", "flow.start.person-required", None),
+        (
+            "machine",
+            "flow.start.person-required",
+            Some(portal.sign(&machine)),
+        ),
+        (
+            "acting",
+            "flow.start.person-acting-for",
+            Some(portal.sign(&acting)),
+        ),
+        (
+            "external",
+            "flow.start.person-external",
+            Some(portal.sign(&external)),
+        ),
+        (
+            "unsaid",
+            "flow.start.person-external",
+            Some(portal.sign(&unsaid)),
+        ),
+    ]
+}

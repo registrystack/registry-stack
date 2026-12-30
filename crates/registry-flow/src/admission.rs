@@ -3,6 +3,7 @@
 //! through an orchestration input, signal or activity receipt.
 
 use crate::{model::digest, Error, Result};
+use registry_platform_oidc::call_context::VerifiedCallContext;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
@@ -13,6 +14,65 @@ use serde_json::{json, Value};
 pub struct VerifiedCaller {
     pub issuer: String,
     pub subject: String,
+}
+
+/// The signed-in person behind a start, as the Document Store knows them: the
+/// issuer and subject of their product token. Only a verified call context
+/// establishes this, never the input or the calling service's own token.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct VerifiedPerson {
+    pub issuer: String,
+    pub subject: String,
+}
+
+/// What a start proves about the person behind it. A flow that needs nobody
+/// starts in every case, and keeps the person only when one is proven.
+pub(crate) enum Applicant {
+    /// Nobody is named: a machine, a hook, a calendar or a public page.
+    Unnamed,
+    /// The operator does not let this service name a person.
+    NotAllowed,
+    /// The person acts for somebody else, who may be the one concerned.
+    ActingFor,
+    /// The names come from an outside sign-in provider, or their origin was
+    /// not stated. No product token carries them.
+    External,
+    Proven(VerifiedPerson),
+}
+
+impl Applicant {
+    /// Judge a context after its signature, times, audience and token binding
+    /// were verified. `allowed` is the operator's setting for this service.
+    pub(crate) fn judge(allowed: bool, context: Option<&VerifiedCallContext>) -> Self {
+        if !allowed {
+            return Self::NotAllowed;
+        }
+        let Some((context, person)) = context.and_then(|c| Some((c, c.person()?))) else {
+            return Self::Unnamed;
+        };
+        if context.acting_for.is_some() {
+            return Self::ActingFor;
+        }
+        if person.sign_in_external != Some(false) {
+            return Self::External;
+        }
+        Self::Proven(VerifiedPerson {
+            issuer: person.sign_in_issuer.clone(),
+            subject: person.subject.clone(),
+        })
+    }
+
+    /// The person, or the reason why a flow that needs one cannot start.
+    pub(crate) fn require(&self) -> Result<&VerifiedPerson> {
+        match self {
+            Self::Proven(person) => Ok(person),
+            Self::Unnamed => Err(Error::PersonRequired),
+            Self::NotAllowed => Err(Error::PersonNotAllowed),
+            Self::ActingFor => Err(Error::PersonActingFor),
+            Self::External => Err(Error::PersonExternal),
+        }
+    }
 }
 
 /// Signed record lineage is independent of the public process projection.
@@ -87,8 +147,14 @@ fn opaque<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<String,
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields, tag = "kind", rename_all = "camelCase")]
 pub(crate) enum Producer {
-    Machine { caller: VerifiedCaller },
-    Hook { event: Box<VerifiedEvent> },
+    Machine {
+        caller: VerifiedCaller,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        person: Option<VerifiedPerson>,
+    },
+    Hook {
+        event: Box<VerifiedEvent>,
+    },
 }
 
 impl Producer {
@@ -99,8 +165,11 @@ impl Producer {
         legacy_document_start: bool,
     ) -> Result<()> {
         match self {
-            Self::Machine { caller } => {
+            Self::Machine { caller, person } => {
                 target["caller"] = serde_json::to_value(caller)?;
+                if let Some(person) = person {
+                    target["person"] = serde_json::to_value(person)?;
+                }
                 if legacy_document_start
                     && ["application", "name", "recipient", "contact"]
                         .iter()
@@ -113,6 +182,39 @@ impl Producer {
             Self::Hook { event } => target["producer"] = serde_json::to_value(event)?,
         }
         Ok(())
+    }
+}
+
+/// Everything the edge verified about one start.
+pub(crate) struct Evidence {
+    pub producer: Option<Producer>,
+    pub applicant: Applicant,
+}
+
+impl Evidence {
+    /// An embedded caller, which verified its principal itself.
+    pub(crate) fn none() -> Self {
+        Self {
+            producer: None,
+            applicant: Applicant::Unnamed,
+        }
+    }
+
+    pub(crate) fn machine(caller: VerifiedCaller, applicant: Applicant) -> Self {
+        let person = applicant.require().ok().cloned();
+        Self {
+            producer: Some(Producer::Machine { caller, person }),
+            applicant,
+        }
+    }
+
+    pub(crate) fn hook(event: VerifiedEvent) -> Self {
+        Self {
+            producer: Some(Producer::Hook {
+                event: Box::new(event),
+            }),
+            applicant: Applicant::Unnamed,
+        }
     }
 }
 
@@ -183,6 +285,7 @@ mod tests {
                 issuer: "https://issuer.example".into(),
                 subject: "clerk".into(),
             },
+            person: None,
         };
         let mut input = json!({"application":"record","name":"Example","recipient":"office","contact":"front desk"});
         for versioned in [false, true] {
@@ -210,6 +313,57 @@ mod tests {
             machine_plan(true).validate_admission("request", "intake", &input),
             Err(Error::Invalid)
         );
+    }
+
+    #[test]
+    fn a_person_is_kept_beside_the_caller_and_never_replaces_it() {
+        let caller = || VerifiedCaller {
+            issuer: "https://issuer.example".into(),
+            subject: "portal".into(),
+        };
+        let person = VerifiedPerson {
+            issuer: "https://issuer.example".into(),
+            subject: "person-1".into(),
+        };
+        let input = json!({"finding":"clear"});
+        let nobody = serde_json::to_value(Producer::Machine {
+            caller: caller(),
+            person: None,
+        })
+        .unwrap();
+        // A run without a person keeps the bytes it had before one could be named.
+        assert_eq!(
+            nobody,
+            json!({"kind":"machine","caller":{"issuer":"https://issuer.example","subject":"portal"}})
+        );
+        let named = serde_json::to_value(Producer::Machine {
+            caller: caller(),
+            person: Some(person),
+        })
+        .unwrap();
+        for (stored, expected) in [
+            (nobody, None),
+            (
+                named,
+                Some(json!({"issuer":"https://issuer.example","subject":"person-1"})),
+            ),
+        ] {
+            let digest = protected_digest(&input, Some(&stored)).unwrap();
+            let mut target = json!({});
+            restore(&input, Some(stored.clone()), &digest)
+                .unwrap()
+                .unwrap()
+                .protect(&input, &mut target, false)
+                .unwrap();
+            assert_eq!(target["caller"]["subject"], "portal");
+            assert_eq!(target.get("person"), expected.as_ref());
+            let mut forged = stored;
+            forged["person"] = json!({"issuer":"https://issuer.example","subject":"person-2"});
+            assert!(matches!(
+                restore(&input, Some(forged), &digest),
+                Err(Error::Incompatible)
+            ));
+        }
     }
 
     #[test]

@@ -28,6 +28,16 @@ pub enum Error {
     Missing,
     #[error("flow.request.conflict")]
     Conflict,
+    #[error("call-context.invalid")]
+    CallContextInvalid,
+    #[error("flow.start.person-required")]
+    PersonRequired,
+    #[error("flow.start.person-not-allowed")]
+    PersonNotAllowed,
+    #[error("flow.start.person-acting-for")]
+    PersonActingFor,
+    #[error("flow.start.person-external")]
+    PersonExternal,
     #[error("flow.deployment.incompatible")]
     Incompatible,
     #[error("flow.runtime.unavailable")]
@@ -39,6 +49,15 @@ pub type Result<T> = std::result::Result<T, Error>;
 // Keep database, file and audit details out of both HTTP problems and
 // durable activity results. An unconfirmed audit write blocks the action.
 impl Error {
+    /// Refusals that only a start gives, because of the call context.
+    pub(crate) const START: [Self; 5] = [
+        Self::CallContextInvalid,
+        Self::PersonRequired,
+        Self::PersonNotAllowed,
+        Self::PersonActingFor,
+        Self::PersonExternal,
+    ];
+
     pub(crate) fn io_unavailable(_may_include_private_path: std::io::Error) -> Self {
         Self::Unavailable
     }
@@ -272,6 +291,11 @@ pub trait Plan: Send + Sync {
     }
     /// Only a checked document storage call may complete a prior reservation.
     fn stores_document(&self, _trigger: &str, _step: &str) -> bool {
+        false
+    }
+    /// A step of this flow needs the person who applied, so its start must
+    /// prove one.
+    fn needs_person(&self, _trigger: &str) -> bool {
         false
     }
     /// Only legacy plans interpret the document request fields as protected start evidence.

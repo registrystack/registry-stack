@@ -18,7 +18,7 @@ listener:
   tlsTermination: development-loopback
 authentication:
   issuer: https://issuer.example/flow
-  audience: registry-flow
+  audience: urn:example:flow
   jwksSource:
     type: static
     documentRef: secret:env/FLOW_JWKS

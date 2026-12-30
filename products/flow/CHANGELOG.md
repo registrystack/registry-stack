@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- A portal can start a flow for a signed-in person, with proof. Flow verifies
+  Session's `Txn-Token` against `authentication.callContext` and keeps the
+  person's issuer and subject with the run, beside the calling service. The
+  operator allows it for each service with `mayNamePerson`, which is off by
+  default. The person adds no permission. A context that does not belong to
+  the call refuses the start with `call-context.invalid`. A flow that needs the
+  person refuses a start without proof at once, and says why.
+- The example runtime file uses the audience `urn:example:flow`. Session accepts
+  only an absolute URI as the audience of a product.
 - BREAKING: `flow check` refuses a document or message of format v1alpha2 that
   the host cannot install, and names the step and the remedy. This covers other
   settings, results or outcomes than the closed ones, fixed or optional values,

@@ -146,6 +146,11 @@ fn failed_attempt(error: Error) -> Observation {
         | Error::PageRequired
         | Error::Missing
         | Error::Conflict
+        | Error::CallContextInvalid
+        | Error::PersonRequired
+        | Error::PersonNotAllowed
+        | Error::PersonActingFor
+        | Error::PersonExternal
         | Error::Incompatible => Observation::Invalid,
     }
 }

@@ -156,6 +156,11 @@ class FlowCatalogTest(unittest.TestCase):
             "flow.access.denied": 403,
             "flow.run.not-visible": 404,
             "flow.request.conflict": 409,
+            "call-context.invalid": 400,
+            "flow.start.person-required": 403,
+            "flow.start.person-not-allowed": 403,
+            "flow.start.person-acting-for": 403,
+            "flow.start.person-external": 403,
             "flow.deployment.incompatible": 503,
             "flow.runtime.unavailable": 503,
         }

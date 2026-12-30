@@ -1291,6 +1291,15 @@
             }
           },
           {
+            "description": "Session's signed context for this exact call. It adds the signed-in person and grants no authority.",
+            "in": "header",
+            "name": "Txn-Token",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
             "in": "header",
             "name": "Idempotency-Key",
             "required": true,
@@ -1331,7 +1340,7 @@
                 }
               }
             },
-            "description": "A missing, repeated or invalid Idempotency-Key returns idempotency.key-invalid. Malformed JSON returns flow.request.malformed."
+            "description": "A missing, repeated or invalid Idempotency-Key returns idempotency.key-invalid. Malformed JSON returns flow.request.malformed. A Txn-Token that does not verify for this call returns call-context.invalid."
           },
           "401": {
             "content": {
@@ -1351,7 +1360,7 @@
                 }
               }
             },
-            "description": "Request refused"
+            "description": "Missing authority returns flow.access.denied. A flow that gives something to the person who applied returns flow.start.person-required when the call names nobody, flow.start.person-not-allowed when this service may not name a person, flow.start.person-acting-for when the context names a party the person acts for and flow.start.person-external when they signed in at an outside provider."
           },
           "404": {
             "content": {

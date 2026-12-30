@@ -148,6 +148,15 @@ impl FlowClient {
                 422 => Error::Invalid,
                 _ => Error::Unavailable,
             };
+            // These refusals of a start share a status with a general one.
+            let error = Error::START
+                .into_iter()
+                .find(|refusal| {
+                    key.is_some()
+                        && refusal.status() == status
+                        && problem.code == refusal.to_string()
+                })
+                .unwrap_or(error);
             if problem.status != status.as_u16()
                 || problem.trace_id != trace
                 || problem.code != error.to_string()

@@ -863,7 +863,9 @@ async fn run_installed(
             dispatch.site.providers(dispatch.clone())?,
         )
     };
-    let runtime = load(&cli.runtime)?.with_installation_posture(dispatch.site.report.clone());
+    let runtime = load(&cli.runtime)
+        .inspect_err(|error| *diagnostic = refusal::unnamed_person(error))?
+        .with_installation_posture(dispatch.site.report.clone());
     // The handoff journal and runtime share a single verified pool when
     // serving. A prior version can never choose a separate journal.
     let database = if dispatch.site.config.documents.is_none()
