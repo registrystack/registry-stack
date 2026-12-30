@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! An owner that answers in a given order, and a worker that keeps going.
 use super::*;
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::Mutex;
 use uuid::Uuid;
 
@@ -11,6 +11,7 @@ pub(super) struct Scripted {
     answers: Mutex<VecDeque<Option<Observation>>>,
     calls: Mutex<Vec<Mode>>,
     prepared: Option<Value>,
+    absent: Mutex<BTreeMap<String, usize>>,
     pub(super) left: tokio::sync::Notify,
 }
 
@@ -27,8 +28,14 @@ impl Scripted {
             answers: Mutex::new(answers.into_iter().collect()),
             calls: Mutex::new(Vec::new()),
             prepared,
+            absent: Mutex::default(),
             left: tokio::sync::Notify::new(),
         })
+    }
+
+    /// The next checks for this step get no answer.
+    pub(super) fn absent(&self, step: &str, checks: usize) {
+        self.absent.lock().unwrap().insert(step.into(), checks);
     }
 
     pub(super) fn modes(&self) -> Vec<Mode> {
@@ -38,6 +45,17 @@ impl Scripted {
 
 #[async_trait]
 impl Owner for Scripted {
+    async fn access(&self, request: &Invocation) -> Result<()> {
+        let step = request.protected["step"].as_str().unwrap_or_default();
+        match self.absent.lock().unwrap().get_mut(step) {
+            Some(left) if *left > 0 => {
+                *left -= 1;
+                Err(Error::Unavailable)
+            }
+            _ => Ok(()),
+        }
+    }
+
     async fn permits(&self, _: &Invocation) -> bool {
         true
     }
