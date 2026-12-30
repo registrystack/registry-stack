@@ -7,11 +7,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
-use std::str::FromStr;
 use std::sync::Arc;
 
 use chrono::{DateTime, Duration, SecondsFormat, Utc};
-use chrono_tz::Tz;
 use jsonschema::{Draft, JSONSchema};
 use serde_json::{Map as JsonMap, Value};
 use thiserror::Error;
@@ -32,6 +30,7 @@ use crate::rhai_runtime::{
 };
 use crate::values::Decimal;
 use registry_evidence_verifier::contracts::evidence_contract_accepts;
+use registry_platform_calendar::Zone;
 
 const MAXIMUM_PUBLIC_STRING_BYTES: usize = 1_024;
 const MAXIMUM_BUCKET_CODE_BYTES: usize = 128;
@@ -607,10 +606,9 @@ impl OfflineKernel {
         let timezone = requirement
             .observation_timezone
             .as_deref()
-            .map(Tz::from_str)
-            .transpose()
-            .map_err(|_| KernelError::Bundle)?
-            .unwrap_or(Tz::UTC);
+            .unwrap_or("UTC")
+            .parse::<Zone>()
+            .map_err(|_| KernelError::Bundle)?;
         let local = observed_at.with_timezone(&timezone);
         let parameters = serde_json::to_value(&requirement.derivation.parameters)
             .map_err(|_| KernelError::Bundle)?;
@@ -1454,6 +1452,46 @@ mod tests {
             !format!("{error:?}").contains(SCRIPT_CANARY),
             "provider values must not enter the protocol failure"
         );
+    }
+
+    #[test]
+    fn the_legal_local_date_follows_the_clocks_that_stopped_changing_in_2026() {
+        let kernel = OfflineKernel::compile(Arc::new(
+            Bundle::load(immutable_fixture("adult-status").path()).expect("the bundle loads"),
+        ))
+        .expect("the kernel compiles");
+        let mut requirement = kernel.bundle.config.requirements[0].clone();
+        for (timezone, observed, date) in [
+            // Morocco stays on UTC from 20 September 2026.
+            ("Africa/Casablanca", "2026-09-18T23:30:00Z", "2026-09-19"),
+            ("Africa/Casablanca", "2026-12-31T23:30:00Z", "2026-12-31"),
+            // British Columbia stays on -07 after 1 November 2026.
+            ("America/Vancouver", "2026-01-15T07:30:00Z", "2026-01-14"),
+            ("America/Vancouver", "2026-12-15T07:30:00Z", "2026-12-15"),
+        ] {
+            requirement.observation_timezone = Some(timezone.to_owned());
+            let script = kernel
+                .runtime
+                .compile_derivation(&format!(
+                    "fn derive(facts, selectors, evaluation_context) {{ [#{{ concept_id: \"same\", value: compare_dates(evaluation_context.legal_local_date, parse_date(\"{date}\")) == 0 }}] }}"
+                ))
+                .expect("the script compiles");
+            let values = kernel
+                .runtime
+                .derive(
+                    &script,
+                    &BTreeMap::new(),
+                    &Value::Object(JsonMap::new()),
+                    kernel
+                        .evaluation_context(&requirement, observed.parse().expect("time"))
+                        .expect("the context builds"),
+                )
+                .expect("the script runs");
+            assert!(
+                matches!(values[0].value, DerivedValue::Json(Value::Bool(true))),
+                "{timezone} at {observed} is on {date}"
+            );
+        }
     }
 
     #[test]

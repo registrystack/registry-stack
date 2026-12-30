@@ -14,5 +14,9 @@ workspace = true
 
 [dependencies]
 chrono.workspace = true
-chrono-tz.workspace = true
+jiff.workspace = true
+jiff-tzdb.workspace = true
 thiserror.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

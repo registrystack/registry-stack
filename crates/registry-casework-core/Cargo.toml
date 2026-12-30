@@ -16,7 +16,6 @@ registry-platform-httputil.workspace = true
 registry-review-protocol.workspace = true
 async-trait.workspace = true
 chrono = { workspace = true, features = ["serde"] }
-chrono-tz.workspace = true
 jsonschema.workspace = true
 registry-platform-calendar.workspace = true
 registry-platform-canonical-json.workspace = true

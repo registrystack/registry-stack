@@ -67,6 +67,7 @@ fn invalid_calendar_values_have_relative_diagnostics_and_never_resolve() {
         ("monday", "", "/weekdays"),
         ("UTC", "Hidden/Unknown", "/timezone"),
         ("UTC", "'+02:00'", "/timezone"),
+        ("UTC", "utc", "/timezone"),
         ("08:00", "8:00", "/at"),
         ("08:00", " 8:00", "/at"),
         ("08:00", "08:0", "/at"),
@@ -90,6 +91,8 @@ fn monday_is_local_and_the_utc_offset_and_rules_are_pinned() {
         ("Asia/Kathmandu", "2026-01-05T02:15:00Z", 20_700),
         ("America/New_York", "2026-01-05T13:00:00Z", -18_000),
         ("Pacific/Kiritimati", "2026-01-04T18:00:00Z", 50_400),
+        ("Africa/Casablanca", "2026-01-05T07:00:00Z", 3_600),
+        ("America/Vancouver", "2026-01-05T16:00:00Z", -28_800),
     ] {
         let s = schedule(zone, "monday", "08:00", 60);
         let slot = s.resolve(date("2026-01-05")).unwrap().unwrap();
@@ -97,9 +100,25 @@ fn monday_is_local_and_the_utc_offset_and_rules_are_pinned() {
         assert_eq!(slot.local_date, date("2026-01-05"));
         assert_eq!(slot.instant, utc(instant));
         assert_eq!(slot.offset_seconds, offset);
-        assert_eq!(slot.rules_revision, chrono_tz::IANA_TZDB_VERSION);
+        assert_eq!(
+            slot.rules_revision,
+            registry_platform_calendar::ZONE_DATA_VERSION
+        );
         assert_eq!(slot.rules_revision, RULES_REVISION);
         assert!(s.resolve(date("2026-01-06")).unwrap().is_none());
+    }
+}
+
+#[test]
+fn slots_follow_the_clocks_that_stopped_changing_in_2026() {
+    for (zone, instant, offset) in [
+        ("Africa/Casablanca", "2026-12-28T08:00:00Z", 0),
+        ("America/Vancouver", "2026-12-28T15:00:00Z", -25_200),
+    ] {
+        let s = schedule(zone, "monday", "08:00", 60);
+        let slot = s.resolve(date("2026-12-28")).unwrap().unwrap();
+        assert_eq!(slot.instant, utc(instant));
+        assert_eq!(slot.offset_seconds, offset);
     }
 }
 

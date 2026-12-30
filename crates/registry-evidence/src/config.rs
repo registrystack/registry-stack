@@ -6167,7 +6167,7 @@ impl RequirementConfig {
         validate_uri(&self.evidence_type)?;
         if let Some(timezone) = &self.observation_timezone {
             validate_string(timezone, 1, 128, "observation timezone")?;
-            chrono_tz::Tz::from_str(timezone).map_err(|_| {
+            registry_platform_calendar::Zone::from_str(timezone).map_err(|_| {
                 ConfigError::Invalid("observation timezone is not an IANA timezone")
             })?;
         }
@@ -14604,6 +14604,28 @@ outboundTls:
                     "{map}: startup refuses the document"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn an_observation_timezone_is_the_exact_iana_name() {
+        let valid = acceptance_bundle();
+        let staged = |timezone: &str| {
+            let staged = valid.replace(
+                "observationTimezone: Asia/Bangkok",
+                &format!("observationTimezone: {timezone}"),
+            );
+            EvidenceConfig::parse_yaml(staged.as_bytes()).map(|_| staged != valid)
+        };
+        for known in ["Africa/Casablanca", "Asia/Calcutta", "Canada/Pacific"] {
+            assert!(staged(known).expect("a known zone is accepted"), "{known}");
+        }
+        for unknown in ["asia/bangkok", "Mars/Olympus", "'+07:00'"] {
+            let error = staged(unknown).expect_err("an unknown zone is refused");
+            assert!(
+                format!("{error:?}").contains("observation timezone is not an IANA timezone"),
+                "{unknown}: {error:?}"
+            );
         }
     }
 

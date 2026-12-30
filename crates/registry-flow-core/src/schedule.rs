@@ -4,8 +4,7 @@
 //! Every calculation here takes its time from the caller.
 use crate::{problem, Basis, Checked, Diagnostic, Field, Fields, Type};
 use chrono::{DateTime, Datelike, Duration, NaiveDate, NaiveTime, Offset, Timelike, Utc};
-use chrono_tz::Tz;
-use registry_platform_calendar::resolve_local_instant;
+use registry_platform_calendar::{resolve_local_instant, Zone};
 use registry_platform_yaml::{BoundedU32, LocalId, UniqueList};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -53,7 +52,7 @@ pub fn incompatible<'a>(
 
 /// Compare the installed pin to this revision before calculating new slots.
 /// A recorded occurrence keeps its original instant and offset on replay.
-pub const RULES_REVISION: &str = chrono_tz::IANA_TZDB_VERSION;
+pub const RULES_REVISION: &str = registry_platform_calendar::ZONE_DATA_VERSION;
 
 #[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -227,7 +226,7 @@ impl Schedule {
         self.settings().map(|_| ())
     }
 
-    fn settings(&self) -> Checked<(NaiveTime, Tz)> {
+    fn settings(&self) -> Checked<(NaiveTime, Zone)> {
         if self.weekdays.is_empty() {
             return Err(problem(
                 "schedule.no-weekdays",
@@ -269,7 +268,7 @@ impl Schedule {
         self.weekdays.iter().any(|d| *d as u32 == day)
     }
 
-    fn slot(&self, date: NaiveDate, time: NaiveTime, zone: Tz) -> Checked<Option<Slot>> {
+    fn slot(&self, date: NaiveDate, time: NaiveTime, zone: Zone) -> Checked<Option<Slot>> {
         if !self.includes(date) {
             return Ok(None);
         }
@@ -369,7 +368,7 @@ fn out_of_range() -> Diagnostic {
     )
 }
 
-fn offset(zone: Tz, instant: DateTime<Utc>) -> i32 {
+fn offset(zone: Zone, instant: DateTime<Utc>) -> i32 {
     instant
         .with_timezone(&zone)
         .offset()
@@ -377,7 +376,7 @@ fn offset(zone: Tz, instant: DateTime<Utc>) -> i32 {
         .local_minus_utc()
 }
 
-fn transitions(zone: Tz, start: DateTime<Utc>, end: DateTime<Utc>) -> Checked<Vec<Transition>> {
+fn transitions(zone: Zone, start: DateTime<Utc>, end: DateTime<Utc>) -> Checked<Vec<Transition>> {
     // IANA changes occur on whole seconds. Probe each day of the pinned
     // rules and bisect changed spans to the first second of the new offset.
     let mut from = start

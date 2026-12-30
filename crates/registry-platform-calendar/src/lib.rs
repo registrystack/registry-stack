@@ -28,13 +28,14 @@
 mod calendar_limit;
 mod weekly;
 mod working_day;
+mod zone;
 
 pub use calendar_limit::*;
 pub use weekly::*;
 pub use working_day::*;
+pub use zone::*;
 
 use chrono::{DateTime, Days, LocalResult, NaiveDate, NaiveDateTime, NaiveTime, TimeZone, Utc};
-use chrono_tz::Tz;
 
 /// A calendar evaluation refused the input instead of guessing.
 #[derive(Clone, Debug, Eq, PartialEq, thiserror::Error)]
@@ -150,7 +151,7 @@ fn parse_hh_mm(value: &str) -> Option<NaiveTime> {
 fn local_instant(
     date: NaiveDate,
     time: NaiveTime,
-    timezone: Tz,
+    timezone: Zone,
 ) -> Result<DateTime<Utc>, CalendarEvaluationError> {
     match timezone.from_local_datetime(&NaiveDateTime::new(date, time)) {
         LocalResult::Single(value) => Ok(value.with_timezone(&Utc)),
@@ -165,7 +166,7 @@ fn local_instant(
 fn resolved_local_instant(
     date: NaiveDate,
     time: NaiveTime,
-    timezone: Tz,
+    timezone: Zone,
 ) -> Result<DateTime<Utc>, CalendarEvaluationError> {
     let local = NaiveDateTime::new(date, time);
     match timezone.from_local_datetime(&local) {
@@ -189,7 +190,7 @@ pub fn resolve_local_instant(
     timezone: &str,
 ) -> Result<DateTime<Utc>, CalendarEvaluationError> {
     let timezone = timezone
-        .parse::<Tz>()
+        .parse::<Zone>()
         .map_err(|_| CalendarEvaluationError::InvalidTimezone)?;
     resolved_local_instant(date, time, timezone)
 }
@@ -200,7 +201,7 @@ pub fn resolve_local_instant(
 /// `local` read as UTC, and a bisection over that day finds it exactly.
 fn first_instant_at_or_after(
     local: NaiveDateTime,
-    timezone: Tz,
+    timezone: Zone,
 ) -> Result<DateTime<Utc>, CalendarEvaluationError> {
     const DAY_SECONDS: i64 = 86_400;
     let wall = |seconds: i64| {
@@ -244,7 +245,7 @@ pub fn local_interval(
     end_time: &str,
     timezone: &str,
 ) -> Result<CalendarInterval, CalendarEvaluationError> {
-    let zone: Tz = timezone
+    let zone: Zone = timezone
         .parse()
         .map_err(|_| CalendarEvaluationError::InvalidTimezone)?;
     let date = parse_date(date).ok_or(CalendarEvaluationError::InvalidIntervalDate)?;
@@ -264,7 +265,7 @@ pub fn local_date(
     now: DateTime<Utc>,
     timezone: &str,
 ) -> Result<NaiveDate, CalendarEvaluationError> {
-    let zone: Tz = timezone
+    let zone: Zone = timezone
         .parse()
         .map_err(|_| CalendarEvaluationError::InvalidTimezone)?;
     Ok(now.with_timezone(&zone).date_naive())
@@ -299,7 +300,7 @@ fn day_interval(
     date: NaiveDate,
     start: NaiveTime,
     end: IntervalEnd,
-    timezone: Tz,
+    timezone: Zone,
 ) -> Result<CalendarInterval, CalendarEvaluationError> {
     let (end_date, end_time) = match end {
         IntervalEnd::SameDate(time) => (date, time),

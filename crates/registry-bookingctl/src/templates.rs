@@ -14,7 +14,7 @@ use std::borrow::Cow;
 
 use anyhow::{ensure, Result};
 use chrono::{Datelike, Days, NaiveDate, Offset, TimeDelta, TimeZone, Weekday};
-use chrono_tz::America::New_York;
+use registry_platform_calendar::Zone;
 
 #[cfg(test)]
 pub(super) const EXAMPLE_DATE: NaiveDate = example_date(10, 1);
@@ -105,8 +105,9 @@ fn next_new_york_fold(today: NaiveDate) -> Result<NaiveDate> {
     // Both fixtures keep their original UTC clock times. Verify the offset
     // change at precisely 06:00 UTC with the same timezone data as replay.
     let transition = fold.and_hms_opt(6, 0, 0).expect("valid UTC time");
+    let new_york: Zone = "America/New_York".parse()?;
     let offset_seconds = |instant| {
-        New_York
+        new_york
             .offset_from_utc_datetime(&instant)
             .fix()
             .local_minus_utc()

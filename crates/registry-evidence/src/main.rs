@@ -7,12 +7,10 @@ use std::{
     io::{Read as _, Write as _},
     path::{Component, Path, PathBuf},
     process::ExitCode,
-    str::FromStr,
     sync::Arc,
 };
 
 use chrono::{DateTime, NaiveDate, SecondsFormat, TimeZone, Utc};
-use chrono_tz::Tz;
 use clap::Parser;
 use p256::{ecdsa::SigningKey, elliptic_curve::Generate as _};
 use registry_evidence::cli::{Cli, Command, ExplainFormat, OutputFormat};
@@ -71,6 +69,7 @@ use registry_evidence_verifier::status_list::{
     CredentialStatusPolicy, StatusOutcome, StatusReference,
 };
 use registry_platform_audit::{require_audit_under, AuditError};
+use registry_platform_calendar::Zone;
 use registry_platform_config::{declared, DeclaredPosture, Posture, PostureSource};
 use registry_platform_crypto::{canonicalize_json, parse_json_strict, LocalJwkSigner, PrivateJwk};
 use registry_platform_yaml::{Report, Severity};
@@ -5758,10 +5757,9 @@ fn local_date_at_noon(local_date: &str, timezone: Option<&str>) -> Result<DateTi
         .and_hms_opt(12, 0, 0)
         .ok_or(CliError("fixture legal local date is invalid"))?;
     let timezone = timezone
-        .map(Tz::from_str)
-        .transpose()
-        .map_err(|_| CliError("fixture observation timezone is invalid"))?
-        .unwrap_or(Tz::UTC);
+        .unwrap_or("UTC")
+        .parse::<Zone>()
+        .map_err(|_| CliError("fixture observation timezone is invalid"))?;
     timezone
         .from_local_datetime(&local_noon)
         .single()

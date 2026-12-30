@@ -322,3 +322,24 @@ fn the_timezone_is_part_of_the_effective_model_and_the_revision() {
     let undeclared = compile(&date_interval_project("timestamp")).expect("no zone needed");
     assert!(effective(&undeclared).get("timezone").is_none());
 }
+
+#[test]
+fn today_follows_the_clocks_that_stopped_changing_in_2026() {
+    for (timezone, now, today) in [
+        // Morocco stays on UTC from 20 September 2026.
+        ("Africa/Casablanca", "2026-09-18T23:30:00Z", "2026-09-19"),
+        ("Africa/Casablanca", "2026-12-31T23:30:00Z", "2026-12-31"),
+        // British Columbia stays on -07 after 1 November 2026.
+        ("America/Vancouver", "2026-01-15T07:30:00Z", "2026-01-14"),
+        ("America/Vancouver", "2026-12-31T07:30:00Z", "2026-12-31"),
+    ] {
+        let mut source = date_interval_project("date");
+        source["project"]["timezone"] = json!(timezone);
+        let registry = compile(&source).expect("a known time zone compiles");
+        assert_eq!(
+            registry.local_date(now.parse().unwrap()),
+            Ok(today.parse().unwrap()),
+            "{timezone} at {now}"
+        );
+    }
+}

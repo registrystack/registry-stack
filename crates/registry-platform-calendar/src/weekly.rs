@@ -5,11 +5,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use chrono::{DateTime, Datelike, Days, NaiveDate, Utc, Weekday};
-use chrono_tz::Tz;
 
 use crate::{
     day_interval, parse_date, parse_hh_mm, parse_interval_end, CalendarEvaluationError,
-    HolidaySetRevision,
+    HolidaySetRevision, Zone,
 };
 
 /// Ten years is also the maximum authored opening-pattern span.
@@ -95,7 +94,7 @@ pub fn expand_weekly_openings(
     if pattern.weekdays.is_empty() {
         return Err(CalendarEvaluationError::NoPatternWeekdays);
     }
-    let timezone: Tz = pattern
+    let timezone: Zone = pattern
         .timezone
         .parse()
         .map_err(|_| CalendarEvaluationError::InvalidTimezone)?;
@@ -167,7 +166,7 @@ pub fn apply_exceptions_to_openings(
     timezone: &str,
     exceptions: &[CalendarException<'_>],
 ) -> Result<Vec<CalendarInterval>, CalendarEvaluationError> {
-    let timezone: Tz = timezone
+    let timezone: Zone = timezone
         .parse()
         .map_err(|_| CalendarEvaluationError::InvalidTimezone)?;
     let exceptions_by_id = parse_exceptions(exceptions, timezone)?;
@@ -206,7 +205,7 @@ struct ParsedException<'a> {
 
 fn parse_exceptions<'e>(
     exceptions: &[CalendarException<'e>],
-    timezone: Tz,
+    timezone: Zone,
 ) -> Result<BTreeMap<String, ParsedException<'e>>, CalendarEvaluationError> {
     let mut parsed = BTreeMap::new();
     for exception in exceptions {
@@ -236,7 +235,7 @@ fn parse_exceptions<'e>(
 
 fn parse_exception_times(
     exception: &CalendarException<'_>,
-    timezone: Tz,
+    timezone: Zone,
 ) -> Result<CalendarInterval, CalendarEvaluationError> {
     let date = parse_date(exception.date).ok_or(CalendarEvaluationError::InvalidExceptionDate {
         id: exception.id.to_owned(),
