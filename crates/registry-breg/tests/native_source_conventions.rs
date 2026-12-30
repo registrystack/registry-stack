@@ -1653,6 +1653,47 @@ fn a_project_with_more_than_a_hundred_mistakes_names_the_first_hundred() {
     assert!(last.message.contains("60"), "{}", last.message);
 }
 
+/// The size bound counts what the file says once every shared declaration is
+/// copied to the places that name it.
+#[test]
+fn a_project_whose_shared_declarations_expand_past_the_bound_is_refused() {
+    let mut source = facility();
+    source["recordTypes"]["directory-entry"]["fields"] = json!([
+        {"id":"code","typeRef":"code","classification":"internal"}
+    ]);
+    let mut sized = |length: usize| {
+        source["valueTypes"]["code"] =
+            json!({"type":"vocabulary-code","vocabulary":"code","values":["A".repeat(length)]});
+        assert!(bytes(&source).len() < registry_platform_yaml::MAXIMUM_DOCUMENT_BYTES);
+        source.clone()
+    };
+    read_project_yaml("registry.yaml", &bytes(&sized(300_000))).unwrap();
+    let mut large = sized(530_000);
+    let report = read_project_yaml("registry.yaml", &bytes(&large)).unwrap_err();
+    assert_eq!(mistakes(&report), [("yaml.too-large", "")], "{report}");
+    let message = &report.diagnostics()[0].message;
+    assert!(message.contains("rowBoundarySets"), "{message}");
+
+    large["extra"] = json!(1);
+    large["recordTypes"]["directory-entry"]["fields"][0]["typeRef"] = json!("missing");
+    large["recordTypes"]["directory-entry"]["fields"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id":"other","typeRef":"code","classification":"internal"}));
+    let report = read_project_yaml("registry.yaml", &bytes(&large)).unwrap_err();
+    assert_eq!(
+        mistakes(&report),
+        [
+            ("yaml.too-large", ""),
+            (
+                "breg.value-type.reference-invalid",
+                "/recordTypes/directory-entry/fields/0/typeRef"
+            ),
+        ],
+        "{report}"
+    );
+}
+
 /// Two mistakes planted in every Base Registry Engine example a checkout
 /// ships give exactly two diagnostics.
 #[test]
