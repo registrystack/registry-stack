@@ -46,9 +46,10 @@ const receiptLookups: Record<string, readonly string[]> = {
   'Registry Booking API': ['post /v1/appointments/receipt'],
 }
 // A settlement closes the key of an earlier request. A generated key would close nothing and
-// still answer closed, so these writes need the caller's original key too.
+// still report the request as closed, so these writes need the caller's original key too.
 const keySettlements: Record<string, readonly string[]> = {
   'Registry Stack Document Store API': ['post /v1/document-reservation-settlements', 'post /v1/documents/{documentId}/grant-settlements'],
+  'Registry Notifications API': ['post /v1/messages/settle'],
 }
 const actionReceiptFields = ['lookupReceipt', 'observeReceipt', 'settleReceipt']
 

@@ -19,6 +19,10 @@
   not know, as [API stability](../../docs/site/src/content/docs/reference/api-stability.mdx)
   states. Before, a service of a later release that adds one made each such call
   fail. The service still refuses an unknown member of a request.
+- Fixed: the TypeScript client requires `idempotencyKey` for `settleMessage`. In
+  nightly builds, a caller that left it out settled under a generated key. The
+  service then answered `prevented` although the original message could still be
+  accepted. Pass the key of the original submission.
 - Fixed: `notifications_http_requests_total` counts only successful answers as `2xx`.
   Before, it also counted a `1xx` or `3xx` answer there. Notifications has no route
   that sends one, so existing counts do not change.
