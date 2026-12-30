@@ -212,7 +212,7 @@ async fn give_as(keeper: Principal, api: &Api, letter: &Letter, grantee: Value) 
 }
 
 /// Give the person `subject` access and return the grant's id. `issuer` is
-/// the one the person signs in with, when the grant names it.
+/// the one the person signs in with, when the request names it.
 async fn give_person(api: &Api, letter: &Letter, subject: &str, issuer: Option<&str>) -> String {
     let mut grantee = json!({"subject": subject, "kind": "human"});
     if let Some(issuer) = issuer {
@@ -221,11 +221,12 @@ async fn give_person(api: &Api, letter: &Letter, subject: &str, issuer: Option<&
     let answer = give(api, letter, grantee).await;
     assert_eq!(answer.status, 201, "{}", text(&answer));
     let view = answer.json();
-    assert_eq!(view["grantee"]["signInIssuer"].as_str(), issuer);
+    let recorded = issuer.filter(|issuer| *issuer != TEST_ISSUER);
+    assert_eq!(view["grantee"]["signInIssuer"].as_str(), recorded);
     assert_eq!(
         view["grantee"].get("signInIssuer").is_some(),
-        issuer.is_some(),
-        "an answer names a sign-in issuer only when the grant does"
+        recorded.is_some(),
+        "an answer names a sign-in issuer only when it is another one than the token's"
     );
     view["id"].as_str().unwrap().to_owned()
 }
@@ -441,13 +442,13 @@ async fn people_of_three_issuers_hold_their_own_documents_keys_and_quota() {
     }
 }
 
-/// A grant that names no sign-in issuer is for people of the product's own
+/// A grant recorded without a sign-in issuer is for people of the product's own
 /// issuer. A context that names another one shows the reader is not.
 #[tokio::test]
 async fn a_grant_without_an_issuer_stays_closed_when_the_context_names_another_issuer() {
     let store = Store::new().await;
     let letter = store.letter(6).await;
-    give_person(&store.api, &letter, STAFF.subject, None).await;
+    give_person(&store.api, &letter, STAFF.subject, Some(TEST_ISSUER)).await;
     let refused = store.open(STAFF, PROVIDER, &letter).await;
     assert_like_missing(&store, &refused, STAFF, PROVIDER).await;
     assert_eq!(
@@ -460,6 +461,91 @@ async fn a_grant_without_an_issuer_stays_closed_when_the_context_names_another_i
         .call(Method::GET, &letter.content(), STAFF, None)
         .await;
     assert_eq!(plain.status, 200, "{}", text(&plain));
+}
+
+/// Where the store verifies call contexts, a grant to a person says where that
+/// person signs in. A grant to a service does not.
+#[tokio::test]
+async fn a_grant_to_a_person_that_names_no_issuer_is_refused_and_not_recorded() {
+    let store = Store::new().await;
+    let letter = store.letter(20).await;
+    let recorded = async || -> i64 {
+        store
+            .deployment
+            .scalar(
+                "SELECT (SELECT count(*) FROM documents_grants)
+                      + (SELECT count(*) FROM documents_idempotency)",
+            )
+            .await
+    };
+    let before = recorded().await;
+    let person = json!({"subject": STAFF.subject, "kind": "human"});
+    give(&store.api, &letter, person)
+        .await
+        .assert_problem(ProblemCode::RequestUnprocessable);
+    assert_eq!(recorded().await, before);
+    let service = json!({"subject": PARTNER_SERVICE.subject, "kind": "service"});
+    let given = give(&store.api, &letter, service).await;
+    assert_eq!(given.status, 201, "{}", text(&given));
+}
+
+/// A person of the token's own issuer needs no context to open a grant that
+/// names this issuer, because the grant is recorded without one.
+#[tokio::test]
+async fn a_grant_that_names_the_token_s_issuer_opens_for_its_person() {
+    let store = Store::new().await;
+    let letter = store.letter(21).await;
+    let grant = give_person(&store.api, &letter, STAFF.subject, Some(TEST_ISSUER)).await;
+    assert!(
+        store
+            .deployment
+            .scalar::<bool>("SELECT grantee_sign_in_issuer IS NULL FROM documents_grants")
+            .await
+    );
+    for call in [
+        None,
+        Some(direct(STAFF.subject, TEST_ISSUER)),
+        Some(through_function(STAFF.subject, TEST_ISSUER, None)),
+    ] {
+        let opened = store
+            .call(Method::GET, &letter.content(), STAFF, call.clone())
+            .await;
+        assert_eq!(opened.status, 200, "{}", text(&opened));
+        let own = store.call(Method::GET, GRANTS, STAFF, call).await.json();
+        assert_eq!(own["items"][0]["id"], grant.as_str());
+    }
+}
+
+/// The same request under its first key answers the grant it made, also when
+/// that was before the store verified call contexts.
+#[tokio::test]
+async fn an_earlier_grant_is_answered_again_under_its_key() {
+    let mut deployment =
+        Deployment::with_project(DATABASE_STORAGE, DISABLED_VERIFIER, &access_project()).await;
+    deployment.migrate().await;
+    let (prepared, api) = start(&deployment).await;
+    let letter = letter(&prepared, &api, 22).await;
+    let ask = async |api: &Api, key: &str| {
+        let body = json!({
+            "versionId": letter.version,
+            "grantee": {"subject": STAFF.subject, "kind": "human"},
+        });
+        let path = format!("/v1/documents/{}/grants", letter.document);
+        api.send_json(APP, Method::POST, &path, Some(key), &body)
+            .await
+    };
+    let first = ask(&api, "first").await;
+    assert_eq!(first.status, 201, "{}", text(&first));
+    drop((prepared, api));
+
+    let _signer = deployment.configure_call_context();
+    let (_prepared, api) = start(&deployment).await;
+    let again = ask(&api, "first").await;
+    assert_eq!(again.status, 201, "{}", text(&again));
+    assert_eq!(again.json(), first.json());
+    ask(&api, "second")
+        .await
+        .assert_problem(ProblemCode::RequestUnprocessable);
 }
 
 #[tokio::test]
@@ -498,8 +584,8 @@ async fn a_service_context_or_a_context_of_another_subject_supplies_no_issuer() 
 async fn the_list_of_own_grants_holds_only_grants_of_that_issuer_and_subject() {
     let store = Store::new().await;
     let letter = store.letter(14).await;
-    for issuer in [Some(OTHER_PROVIDER), Some(OTHER_PROVIDER), None] {
-        give_person(&store.api, &letter, READER.subject, issuer).await;
+    for issuer in [OTHER_PROVIDER, OTHER_PROVIDER, TEST_ISSUER] {
+        give_person(&store.api, &letter, READER.subject, Some(issuer)).await;
     }
     give_person(&store.api, &letter, "another-person", Some(PROVIDER)).await;
     let own = store.own_grants(READER, PROVIDER, "?limit=1").await;
@@ -586,7 +672,7 @@ async fn a_grant_to_a_service_names_no_sign_in_issuer() {
 async fn the_sign_in_issuer_migration_leaves_an_existing_grant_without_one() {
     let store = Store::new().await;
     let letter = store.letter(18).await;
-    give_person(&store.api, &letter, STAFF.subject, None).await;
+    give_person(&store.api, &letter, STAFF.subject, Some(TEST_ISSUER)).await;
     store
         .deployment
         .execute("ALTER TABLE documents_grants DROP COLUMN grantee_sign_in_issuer")
@@ -627,7 +713,7 @@ async fn only_the_person_who_holds_a_document_gives_access_and_removes_it() {
     let erase = format!("/v1/documents/{document}/erasure");
     let access = json!({
         "versionId": version,
-        "grantee": {"subject": READER.subject, "kind": "human"},
+        "grantee": {"signInIssuer": PROVIDER, "subject": READER.subject, "kind": "human"},
     });
     let given = store.post(&grants, "give", &access, CITIZEN, own()).await;
     assert_eq!(given.status, 201, "{}", text(&given));

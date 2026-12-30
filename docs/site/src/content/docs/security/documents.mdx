@@ -133,14 +133,14 @@ Covers `DOCUMENTS-SEC-57` to `DOCUMENTS-SEC-72` for dead-lettered verification j
 A person is known by the `iss` and the principal of their token. When Session's verified `Txn-Token` names another sign-in issuer than that `iss`, the person is also known by this issuer.
 
 - **Documents a person holds**: a document records the sign-in issuer of its custodian, and of the person who reserved it, when it is another one than the `iss`. Reading, listing, uploading, granting, removing, the quota and an `Idempotency-Key` all compare it. A document without a recorded sign-in issuer belongs to a person who signs in at the token's own issuer.
-- **Grants**: a grant with `grantee.signInIssuer` opens only for a person whose context names this issuer and the subject of the token. A grant without it opens for a person of the token's own issuer.
+- **Grants**: a grant records `grantee.signInIssuer` when it is another issuer than the token's, and then opens only for a person whose context names this issuer and the subject of the token. A grant without a recorded one opens for a person of the token's own issuer.
 - **The context**: it must name a person whose subject is the caller's own. For a grant that names a sign-in issuer, a context for a function that calls as a service, or with a selected party, does not count.
-- **Services that place documents**: under `custodian: person` the service names the sign-in issuer in `custodian.signInIssuer`, wherever `authentication.callContext` is configured.
+- **Who names it**: wherever `authentication.callContext` is configured, a service that places a document under `custodian: person` names the sign-in issuer in `custodian.signInIssuer`, and a grant to a person names it in `grantee.signInIssuer`. The store refuses a request without it and records nothing.
 - **With an outside provider**: give Session a [signing key](../../configure/session/#configure-call-context-signing) and the Document Store `authentication.callContext`. Without a context the store counts each person as one of the token's issuer.
 - **What you still trust**: Session states the sign-in issuer, and each provider keeps its subjects unique.
 
 {/* Evidence: products/documents/contracts/security-invariant-matrix.yaml DOCUMENTS-SEC-74;
-    crates/registry-documents-core/src/access.rs, SignIn, sign_in_issuer, is_principal, may_hold_documents, opens_grant_without_sign_in_issuer;
+    crates/registry-documents-core/src/access.rs, SignIn, sign_in_issuer, place_grant, is_principal, may_hold_documents, opens_grant_without_sign_in_issuer;
     crates/registry-documents/src/auth.rs, a_service_context_a_party_or_another_subject_supplies_no_sign_in_issuer;
     crates/registry-documents/src/service.rs, holds_grant_in, key_digest, reserve_inner, list;
     crates/registry-documents/tests/postgres_signed_in_reader.rs. */}

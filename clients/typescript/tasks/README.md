@@ -117,7 +117,7 @@ const doc = await documents.upload(file, { policy: 'named-share', label: 'Diplom
 await documents.waitUntilReady(doc.id, { timeoutMs: 60_000 })
 const blob = await documents.download(doc.id)
 saveBlob(blob, 'diploma.pdf')
-const grant = await documents.share(doc.id, { with: officeSubject })
+const grant = await documents.share(doc.id, { with: { subject: officeSubject, issuer: officeIssuer } })
 const { items: shares } = await documents.shares(doc.id)
 await documents.revoke(shares[0].id)
 await documents.requestErasure(doc.id)
@@ -132,6 +132,10 @@ await documents.call('listDocumentPolicies')   // every other operation stays re
   document for the person who called it passes `custodian: ctx.caller.person`. The request then
   also names the issuer that the person signs in with, which a Document Store that verifies call
   contexts requires.
+- **`share`** gives a person access. `with` names the subject and the issuer that the person signs in
+  with. A Document Store that verifies call contexts requires both. A subject alone does for any other
+  store, and for `kind: 'service'`. A grant opens only when both are right, so take them from one
+  source, such as the person's own sign-in or your staff directory.
 - **Keys.** `upload` and `share` use one key per request, or the one passed in `idempotencyKey`.
   After a failure whose outcome is unknown, the same request again reuses the key, so a
   reservation or a grant is not made twice. After a success, or a definite refusal, the next call

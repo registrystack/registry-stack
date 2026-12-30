@@ -377,6 +377,24 @@ pub fn place_custody(
     }
 }
 
+/// The sign-in issuer a new document grant records for its recipient.
+///
+/// `None` stands for the token's own issuer, also when the request names that
+/// one. Where a person may sign in at another issuer (`required`), a grant to a
+/// person must say which. A service does not sign in, so it names none.
+pub fn place_grant<'a>(
+    caller: &Caller,
+    grantee: ActorKind,
+    sign_in_issuer: Option<&'a str>,
+    required: bool,
+) -> Result<Option<&'a str>, ProblemCode> {
+    match (grantee, sign_in_issuer) {
+        (ActorKind::Service, Some(_)) => Err(ProblemCode::RequestUnprocessable),
+        (ActorKind::Human, None) if required => Err(ProblemCode::RequestUnprocessable),
+        (_, named) => Ok(named.filter(|issuer| *issuer != caller.issuer)),
+    }
+}
+
 impl Custody {
     /// The principal that holds the document.
     #[must_use]
@@ -1034,6 +1052,22 @@ mod tests {
                 place_custody(policy, &app(), ask),
                 Err(ProblemCode::RequestUnprocessable)
             );
+        }
+    }
+
+    #[test]
+    fn a_grant_says_where_the_person_it_is_for_signs_in() {
+        let refused = Err(ProblemCode::RequestUnprocessable);
+        for giver in [app(), citizen("citizen-1")] {
+            for (required, unnamed) in [(true, refused), (false, Ok(None))] {
+                let place = |kind, issuer| place_grant(&giver, kind, issuer, required);
+                assert_eq!(place(ActorKind::Human, None), unnamed);
+                // The token's own issuer is the one that `None` stands for.
+                assert_eq!(place(ActorKind::Human, Some(ISSUER)), Ok(None));
+                assert_eq!(place(ActorKind::Human, Some(PROVIDER)), Ok(Some(PROVIDER)));
+                assert_eq!(place(ActorKind::Service, None), Ok(None));
+                assert_eq!(place(ActorKind::Service, Some(ISSUER)), refused);
+            }
         }
     }
 

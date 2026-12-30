@@ -197,6 +197,16 @@ async fn an_uploaded_document_is_released_only_after_it_is_verified() {
     );
 }
 
+/// The reader as the recipient of a grant, in a store that verifies call
+/// contexts.
+fn reader_signed_in_here() -> serde_json::Value {
+    json!({
+        "signInIssuer": support::TEST_ISSUER,
+        "subject": READER.subject,
+        "kind": READER.kind,
+    })
+}
+
 fn call_context(caller: support::Principal, operation: &str) -> CallContextSigningInput {
     let function = CallContextFunction {
         function: operation.to_owned(),
@@ -237,13 +247,14 @@ async fn party_header_requires_context_on_document_reads_and_is_unsupported_on_g
     let signer = deployment.configure_call_context();
     let (prepared, api) = start(&deployment, &FakeVerifier::new("binding-a", APPROVE)).await;
     let (document, version) = ready(&prepared, &api, &pdf(600, 45)).await;
-    let grant = grant_id(
-        &api.grant(CITIZEN, &document, &version, READER.subject, None)
-            .await,
-    );
     let path = format!("/v1/documents/{document}");
     let download = format!("{path}/versions/{version}/content");
     let grants = format!("{path}/grants");
+    let access = json!({"versionId": version, "grantee": reader_signed_in_here()});
+    let grant = grant_id(
+        &api.send_json(CITIZEN, Method::POST, &grants, Some("give"), &access)
+            .await,
+    );
     let revoke = format!("/v1/document-grants/{grant}");
     let party = Uuid::new_v4().to_string();
     let request = |method, uri: &str| {
@@ -463,7 +474,7 @@ async fn document_writes_record_call_context_on_request_phase_only() {
 
     let issue = post(
         &format!("/v1/documents/{document}/grants"),
-        json!({"versionId": version, "grantee": {"subject": READER.subject, "kind": READER.kind}}),
+        json!({"versionId": version, "grantee": reader_signed_in_here()}),
     );
     let issued = send(CITIZEN, "grant-issue", issue).await;
     assert_eq!(issued.status, 201);

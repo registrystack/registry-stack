@@ -16,8 +16,8 @@
 
 use chrono::{DateTime, Utc};
 use registry_documents_core::{
-    grant_expiry_hours, ActorKind, Caller, DocumentGrantPage, DocumentGrantView, GrantState,
-    GranteeRef, IssueGrantRequest, ProblemCode, Receipt,
+    grant_expiry_hours, place_grant, ActorKind, Caller, DocumentGrantPage, DocumentGrantView,
+    GrantState, GranteeRef, IssueGrantRequest, ProblemCode, Receipt,
 };
 use registry_platform_authcommon::FailedCheck;
 use registry_platform_yaml::ExternalId;
@@ -265,10 +265,6 @@ impl DocumentService {
         {
             return Err(ProblemCode::DocumentVersionNotReleasable.into());
         }
-        // A service does not sign in, so no call could ever open such a grant.
-        if request.grantee.sign_in_issuer.is_some() && request.grantee.kind != ActorKind::Human {
-            return Err(ProblemCode::RequestUnprocessable.into());
-        }
         let policy = self
             .policy(&record.policy_id)
             .ok_or_else(|| ServiceError::concealed(FailedCheck::Visibility))?;
@@ -291,6 +287,17 @@ impl DocumentService {
             Replay::Fresh if lookup_only => return Ok(Receipt::Absent),
             Replay::Fresh => {
                 Self::refuse_erasing(&transaction, version_id).await?;
+                // Only for a new grant: a repeat answers the recorded one.
+                let sign_in_issuer = place_grant(
+                    caller,
+                    request.grantee.kind,
+                    request
+                        .grantee
+                        .sign_in_issuer
+                        .as_ref()
+                        .map(ExternalId::as_str),
+                    self.settings.verifies_call_contexts,
+                )?;
                 let grant_id = Uuid::new_v4();
                 transaction
                     .execute(
@@ -312,11 +319,7 @@ impl DocumentService {
                             &caller.subject,
                             &caller.profile_id.as_str(),
                             &hours,
-                            &request
-                                .grantee
-                                .sign_in_issuer
-                                .as_ref()
-                                .map(ExternalId::as_str),
+                            &sign_in_issuer,
                         ],
                     )
                     .await

@@ -7,21 +7,27 @@
   package. Keep the same subject values and use one claim per actor kind
   so existing custody and grants still resolve. `sub` stays valid, and
   only profiles with `actorKind: service` may use `client_id`.
-- BREAKING: the Document Store compares the sign-in provider of a person. A
+- BREAKING: the Document Store supports people who sign in at an outside
+  provider. A person is the subject and the issuer they sign in with. A
   document records the sign-in issuer of its custodian and of the person who
   reserved it, when a verified call context names another issuer than the token.
   Reading, listing, uploading, granting, removing, the quota and an
-  `Idempotency-Key` compare it. A grant can name the issuer in the optional
-  `grantee.signInIssuer`, and then opens only for a person whose call context
+  `Idempotency-Key` compare it. A grant that names another issuer than the
+  token's in `grantee.signInIssuer` opens only for a person whose call context
   names it. A document or grant without a sign-in issuer belongs to a person of
   the token's own issuer. `documentsctl apply` runs migrations 0105 and 0106.
 - BREAKING, only with `authentication.callContext`: a service that places a
   document under `custodian: person` must name where that person signs in, with
   `custodian.signInIssuer`. Without it `POST /v1/documents` answers
   `422 request.unprocessable`. For people of your own issuer, name that issuer.
+  The same holds for whoever gives a person access, service or person:
+  `POST /v1/documents/{documentId}/grants` needs `grantee.signInIssuer`. A grant
+  to a service names none, and the retry of an earlier grant under its key is
+  still answered.
   A person who places their own document, and `custodian: institution`, need nothing.
   With the TypeScript client, a function passes `custodian: ctx.caller.person` to
-  `documents.upload` and the client sends both members.
+  `documents.upload` and the client sends both members. `documents.share` takes
+  the same two members in `with`.
 - The Rust and Node.js clients ignore a member of an answer that they do
   not know, as [API stability](../../docs/site/src/content/docs/reference/api-stability.mdx)
   states. Before, a service of a later release that adds one made each such call

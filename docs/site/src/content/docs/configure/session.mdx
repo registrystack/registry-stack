@@ -489,6 +489,7 @@ The choice is session-wide, so a concurrent call to a register would go out in t
 
 While no party is chosen, a direct page call to a module declaring `product: documents` still carries a signed `Txn-Token` when Session has a [signing key](#configure-call-context-signing).
 It names the person and the issuer they signed in with, and no party. Document Store reads the sign-in issuer from it. A direct call to any other module carries no context.
+So declare `product: documents` on each module that reaches a Document Store. The store needs it to know where a person signed in.
 
 The chosen party stays on the session until replaced, cleared, or the session ends.
 Direct-call `Txn-Token` contexts expire 60 seconds after issue.
