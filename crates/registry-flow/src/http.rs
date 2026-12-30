@@ -672,7 +672,9 @@ impl IntoResponse for Error {
     fn into_response(self) -> Response {
         let status = match self {
             Error::Malformed | Error::IdempotencyKeyInvalid => StatusCode::BAD_REQUEST,
-            Error::Invalid | Error::PageRequired => StatusCode::UNPROCESSABLE_ENTITY,
+            Error::Invalid | Error::ReasonInvalid | Error::PageRequired => {
+                StatusCode::UNPROCESSABLE_ENTITY
+            }
             Error::Unauthenticated => StatusCode::UNAUTHORIZED,
             Error::Denied => StatusCode::FORBIDDEN,
             Error::Missing => StatusCode::NOT_FOUND,
@@ -690,6 +692,8 @@ impl IntoResponse for Error {
             "Send one Idempotency-Key header with 1 to 256 visible ASCII characters and no spaces."
         } else if self == Error::PageRequired {
             LOOKUP_REMEDY
+        } else if self == Error::ReasonInvalid {
+            REASON_REMEDY
         } else if status == StatusCode::SERVICE_UNAVAILABLE {
             "Retry with the same request identity."
         } else {

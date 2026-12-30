@@ -79,7 +79,7 @@
       "description": "Namespace for Registry Flow HTTP problem types. Each URI ends with the dotted error code.",
       "source": {
         "path": "crates/registry-flow/src/http.rs",
-        "sha256": "313f7b1443319b1cfccc4801ac5813207d9845f13add73b4727ff8ad2f4aedd3"
+        "sha256": "0d6ad120c923208aca85e1b6a3f2fa6a3b5be24a2643fe8d2ab0543e581cd0b8"
       }
     },
     {
@@ -92,7 +92,7 @@
       "description": "Check current authority, the request contract and the expected revision.",
       "source": {
         "path": "crates/registry-flow/src/model.rs",
-        "sha256": "04218797e69f88850d661cef5bc446b53a853b9f8f0c8e94f304b27165b036d1"
+        "sha256": "b445b7ddf4435c2ee7b854050763ebbd3f3a08eb236aa128932363e6103edce7"
       },
       "problem": {
         "code": "flow.access.denied",
@@ -111,7 +111,7 @@
       "description": "Check current authority, the request contract and the expected revision.",
       "source": {
         "path": "crates/registry-flow/src/model.rs",
-        "sha256": "04218797e69f88850d661cef5bc446b53a853b9f8f0c8e94f304b27165b036d1"
+        "sha256": "b445b7ddf4435c2ee7b854050763ebbd3f3a08eb236aa128932363e6103edce7"
       },
       "problem": {
         "code": "flow.access.unauthenticated",
@@ -130,7 +130,7 @@
       "description": "Retry with the same request identity.",
       "source": {
         "path": "crates/registry-flow/src/model.rs",
-        "sha256": "04218797e69f88850d661cef5bc446b53a853b9f8f0c8e94f304b27165b036d1"
+        "sha256": "b445b7ddf4435c2ee7b854050763ebbd3f3a08eb236aa128932363e6103edce7"
       },
       "problem": {
         "code": "flow.deployment.incompatible",
@@ -149,7 +149,7 @@
       "description": "Add \"page\": {} to the request to list runs. Open a run for its result.",
       "source": {
         "path": "crates/registry-flow/src/model.rs",
-        "sha256": "04218797e69f88850d661cef5bc446b53a853b9f8f0c8e94f304b27165b036d1"
+        "sha256": "b445b7ddf4435c2ee7b854050763ebbd3f3a08eb236aa128932363e6103edce7"
       },
       "problem": {
         "code": "flow.lookup.page-required",
@@ -168,7 +168,7 @@
       "description": "Check current authority, the request contract and the expected revision.",
       "source": {
         "path": "crates/registry-flow/src/model.rs",
-        "sha256": "04218797e69f88850d661cef5bc446b53a853b9f8f0c8e94f304b27165b036d1"
+        "sha256": "b445b7ddf4435c2ee7b854050763ebbd3f3a08eb236aa128932363e6103edce7"
       },
       "problem": {
         "code": "flow.request.conflict",
@@ -187,7 +187,7 @@
       "description": "Check current authority, the request contract and the expected revision.",
       "source": {
         "path": "crates/registry-flow/src/model.rs",
-        "sha256": "04218797e69f88850d661cef5bc446b53a853b9f8f0c8e94f304b27165b036d1"
+        "sha256": "b445b7ddf4435c2ee7b854050763ebbd3f3a08eb236aa128932363e6103edce7"
       },
       "problem": {
         "code": "flow.request.invalid",
@@ -206,7 +206,7 @@
       "description": "Check current authority, the request contract and the expected revision.",
       "source": {
         "path": "crates/registry-flow/src/model.rs",
-        "sha256": "04218797e69f88850d661cef5bc446b53a853b9f8f0c8e94f304b27165b036d1"
+        "sha256": "b445b7ddf4435c2ee7b854050763ebbd3f3a08eb236aa128932363e6103edce7"
       },
       "problem": {
         "code": "flow.request.malformed",
@@ -225,7 +225,7 @@
       "description": "Check current authority, the request contract and the expected revision.",
       "source": {
         "path": "crates/registry-flow/src/model.rs",
-        "sha256": "04218797e69f88850d661cef5bc446b53a853b9f8f0c8e94f304b27165b036d1"
+        "sha256": "b445b7ddf4435c2ee7b854050763ebbd3f3a08eb236aa128932363e6103edce7"
       },
       "problem": {
         "code": "flow.run.not-visible",
@@ -244,7 +244,7 @@
       "description": "Retry with the same request identity.",
       "source": {
         "path": "crates/registry-flow/src/model.rs",
-        "sha256": "04218797e69f88850d661cef5bc446b53a853b9f8f0c8e94f304b27165b036d1"
+        "sha256": "b445b7ddf4435c2ee7b854050763ebbd3f3a08eb236aa128932363e6103edce7"
       },
       "problem": {
         "code": "flow.runtime.unavailable",
@@ -263,7 +263,7 @@
       "description": "Send one Idempotency-Key header with 1 to 256 visible ASCII characters and no spaces.",
       "source": {
         "path": "crates/registry-flow/src/model.rs",
-        "sha256": "04218797e69f88850d661cef5bc446b53a853b9f8f0c8e94f304b27165b036d1"
+        "sha256": "b445b7ddf4435c2ee7b854050763ebbd3f3a08eb236aa128932363e6103edce7"
       },
       "problem": {
         "code": "idempotency.key-invalid",
@@ -7890,7 +7890,7 @@
       "description": "Registry Flow runtime configuration JSON Schema.",
       "source": {
         "path": "crates/registry-flow/src/schema.rs",
-        "sha256": "5603f65ea2db6cd4b97cc46b25a9b757edbd52202d8b06e31a541401bc33b39b"
+        "sha256": "6c7f967d040a4d366e18edff449ad7bd9981bf3be8119b4360051dabe161392e"
       },
       "artifact": {
         "path": "products/flow/generated/runtime/runtime.v1alpha1.schema.json",

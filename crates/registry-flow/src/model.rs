@@ -18,6 +18,9 @@ pub enum Error {
     IdempotencyKeyInvalid,
     #[error("flow.request.invalid")]
     Invalid,
+    /// An invalid command whose `reasonCode` is not in the closed list.
+    #[error("flow.request.invalid")]
+    ReasonInvalid,
     #[error("flow.lookup.page-required")]
     PageRequired,
     #[error("flow.access.unauthenticated")]
@@ -70,6 +73,11 @@ impl From<serde_json::Error> for Error {
 
 pub(crate) const MAX_JSON_BYTES: usize = 1_048_576;
 pub(crate) const MAX_LOOKUP_CURSOR: usize = 256;
+/// The reasons that a command can give.
+pub const COMMAND_REASONS: [&str; 4] =
+    ["requested", "incident", "receiver-recovered", "superseded"];
+pub(crate) const REASON_REMEDY: &str =
+    "Set reasonCode to requested, incident, receiver-recovered or superseded.";
 pub(crate) const LOOKUP_REMEDY: &str =
     r#"Add "page": {} to the request to list runs. Open a run for its result."#;
 
@@ -481,6 +489,8 @@ pub struct Command {
     pub command_id: Uuid,
     pub action: Action,
     pub expected_revision: i64,
+    /// Why this command was sent. It is kept in the audit record.
+    #[cfg_attr(feature = "schema", schemars(extend("enum" = COMMAND_REASONS)))]
     pub reason_code: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub report: Option<OfficerReport>,

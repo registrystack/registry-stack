@@ -5,7 +5,7 @@ use crate::{
     http::*,
     runtime::{RuntimeConfig, ENVELOPE},
     Admission, Command, LookupPage, Reference, Status, LOOKUP_REMEDY, MAX_JSON_BYTES,
-    MAX_LOOKUP_CURSOR,
+    MAX_LOOKUP_CURSOR, REASON_REMEDY,
 };
 use registry_platform_hooks::HookEnvelope;
 use registry_platform_yaml::{ExternalId, LocalId};
@@ -219,6 +219,10 @@ fn openapi() -> serde_json::Result<Value> {
                 "Invalid reference or cursor, or {} for an oversized array. {LOOKUP_REMEDY}",
                 crate::Error::PageRequired
             ));
+        }
+        if path == COMMAND {
+            op["responses"]["422"]["description"] =
+                json!(format!("The command does not fit the run. {REASON_REMEDY}"));
         }
         if path == START {
             op["responses"]["400"]["description"] = json!(format!(

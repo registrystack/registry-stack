@@ -99,6 +99,7 @@ FLOW_DELIVERY_TEST_DATABASE_URL="postgresql://postgres:$password@$endpoint/deliv
 # A damaged ledger or unfinished operation in one case must never be visible
 # to another. Each exact filter must run one test, even after a rename.
 ledger_tests=(
+	occurrence_tests::a_command_with_an_unknown_reason_changes_nothing
 	occurrence_tests::dates::office_waits_for_the_confirmed_date_across_restart
 	occurrence_tests::dates::office_waits_for_the_literal_date_across_restart
 	occurrence_tests::dates::restore_the_original_package_after_the_date_cost_change

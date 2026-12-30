@@ -568,6 +568,27 @@ async fn step(flow: &Flow, run: uuid::Uuid, invocation: i64, finalize: bool) -> 
     .unwrap()
 }
 
+#[tokio::test]
+async fn a_command_with_an_unknown_reason_changes_nothing() {
+    let (flow, caller, run, _dir) = customer_run(Arc::new(Controlled::default())).await;
+    let revision = flow.status(&caller, run).await.unwrap().revision;
+    let refused = flow
+        .command(
+            &caller,
+            run,
+            &Command {
+                action: Action::Reconcile,
+                command_id: uuid::Uuid::new_v4(),
+                expected_revision: revision,
+                reason_code: "checked".into(),
+                report: None,
+            },
+        )
+        .await;
+    assert!(matches!(refused, Err(Error::ReasonInvalid)));
+    assert_eq!(flow.status(&caller, run).await.unwrap().revision, revision);
+}
+
 async fn command(flow: &Flow, who: &Principal, run: uuid::Uuid, action: Action) {
     let revision = flow.status(who, run).await.unwrap().revision;
     flow.command(

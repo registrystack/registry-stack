@@ -532,11 +532,8 @@ impl Flow {
         if (command.action == Action::CloseUnverified) != command.report.is_some() {
             return Err(Error::Invalid);
         }
-        if !matches!(
-            command.reason_code.as_str(),
-            "requested" | "incident" | "receiver-recovered" | "superseded"
-        ) {
-            return Err(Error::Invalid);
+        if !crate::model::COMMAND_REASONS.contains(&command.reason_code.as_str()) {
+            return Err(Error::ReasonInvalid);
         }
         let actor = self.pseudonym("principal", &caller.subject)?;
         self.before("command", &actor).await?;

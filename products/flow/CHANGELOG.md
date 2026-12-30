@@ -48,6 +48,8 @@
   the process, if the action declares `conflict`. Nothing is sent to the
   register. The run stopped for an operator before. Without the path it still
   stops with `duplicate-business-key`.
+- A command with an unknown `reasonCode` is refused with the name of the field
+  and the four reasons. The OpenAPI document lists them.
 - `flow export` names the owner command that creates the report it needs, when it
   gets the report of another command. It said before that the report describes
   another project.

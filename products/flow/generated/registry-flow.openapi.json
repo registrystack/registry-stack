@@ -124,6 +124,13 @@
             "type": "integer"
           },
           "reasonCode": {
+            "description": "Why this command was sent. It is kept in the audit record.",
+            "enum": [
+              "requested",
+              "incident",
+              "receiver-recovered",
+              "superseded"
+            ],
             "type": "string"
           },
           "report": {
@@ -1815,7 +1822,7 @@
                 }
               }
             },
-            "description": "Request refused"
+            "description": "The command does not fit the run. Set reasonCode to requested, incident, receiver-recovered or superseded."
           },
           "503": {
             "content": {

@@ -289,7 +289,8 @@ flow-host --posture development --installation "$current/installation.yaml" \
 - Request a stop with `withdraw` or `cancel` as permitted. Use the same
   command prefix above with `command "$RUN_ID"` in place of `status "$RUN_ID"`.
   Supply JSON on standard input with a fresh `commandId` UUID, the observed
-  `expectedRevision`, `action` and a `reasonCode` such as `requested`.
+  `expectedRevision`, `action` and a `reasonCode`: `requested`, `incident`,
+  `receiver-recovered` or `superseded`.
   After a lost reply, use the same identity, content and ID. Check status
   again for the terminal receipt.
 - In v1alpha2, `suppressed` means no dispatch. An `abandoned` read may have

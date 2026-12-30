@@ -244,6 +244,32 @@ fn lookup_offers_complete_arrays_or_bounded_pages_of_status_links() {
     }
 }
 
+#[tokio::test]
+async fn a_command_with_an_unknown_reason_names_the_field_and_every_reason() {
+    use axum::response::IntoResponse;
+    let docs = registry_flow::schema::documents().unwrap();
+    let api: serde_json::Value =
+        serde_json::from_slice(&docs["registry-flow.openapi.json"]).unwrap();
+    let reasons = registry_flow::COMMAND_REASONS;
+    assert_eq!(
+        api["components"]["schemas"]["Command"]["properties"]["reasonCode"]["enum"],
+        serde_json::json!(reasons)
+    );
+    let response = registry_flow::Error::ReasonInvalid.into_response();
+    assert_eq!(response.status(), 422);
+    let body = axum::body::to_bytes(response.into_body(), 8192)
+        .await
+        .unwrap();
+    let problem: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(problem["code"], "flow.request.invalid");
+    let listed = &api["paths"]["/v1/runs/{run}/commands"]["post"]["responses"]["422"];
+    for text in [&problem["detail"], &listed["description"]] {
+        for word in ["reasonCode"].iter().chain(&reasons) {
+            assert!(text.as_str().unwrap().contains(word), "{word}");
+        }
+    }
+}
+
 #[test]
 fn operator_calendar_history_has_a_bounded_date_cursor_and_no_run_payload() {
     let docs = registry_flow::schema::documents().unwrap();
