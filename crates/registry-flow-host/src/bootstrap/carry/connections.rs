@@ -12,7 +12,11 @@ use std::time::Instant;
 use tokio::net::TcpListener;
 
 /// The host of `active` with one deployment carried over from `old`.
-fn carried(office: &Installation, old: Value, active: Value) -> Result<(Dispatch, Runtime)> {
+pub(super) fn carried(
+    office: &Installation,
+    old: Value,
+    active: Value,
+) -> Result<(Dispatch, Runtime)> {
     let (site, current) = office.load("active.yaml", active)?;
     let (earlier, prior) = office.load("earlier.yaml", old)?;
     let bound = carry(&site, earlier, &current, &prior, None)?;
@@ -25,7 +29,7 @@ fn carried(office: &Installation, old: Value, active: Value) -> Result<(Dispatch
 }
 
 /// A maintained project with one value of its manifest replaced.
-fn altered(source: &str, from: &str, to: &str) -> registry_flow_core::Project {
+pub(super) fn altered(source: &str, from: &str, to: &str) -> registry_flow_core::Project {
     let project =
         registry_flow_core::load(Path::new(env!("CARGO_MANIFEST_DIR")).join(source)).unwrap();
     let mut files = project.sources().clone();
@@ -36,7 +40,7 @@ fn altered(source: &str, from: &str, to: &str) -> registry_flow_core::Project {
 }
 
 /// A read whose approved address is part of the request itself.
-fn search(link: &str) -> Installation {
+pub(super) fn search(link: &str) -> Installation {
     let project = altered(
         "../../products/flow/integration/http_requests/search",
         "http://directory.invalid",
@@ -45,7 +49,7 @@ fn search(link: &str) -> Installation {
     Installation::new(project, "http-worker", "http")
 }
 
-fn search_rules() -> Value {
+pub(super) fn search_rules() -> Value {
     json!({"audience":"depot","operations":{"request":{"role":"http-worker","profile":"direct",
         "attemptTimeoutMilliseconds":2000,"variants":[{"settings":{"request":"search","version":"1"},
         "directHttp":{"enabled":true,"authentication":"none","destination":"unrestricted",
@@ -56,11 +60,11 @@ fn search_rules() -> Value {
             "maximumRequestBytes":1024,"maximumResponseBytes":256,"maximumRequestsPerMinute":60}}]}}})
 }
 
-fn item() -> Value {
+pub(super) fn item() -> Value {
     json!({"item":"paper","privateTag":"local-only"})
 }
 
-fn hours() -> Installation {
+pub(super) fn hours() -> Installation {
     let project = altered(
         "../../products/flow/examples/district-hours",
         "enquirer",
@@ -69,7 +73,7 @@ fn hours() -> Installation {
     Installation::new(project, "hours-reader", "partner")
 }
 
-fn hours_rules(endpoint: &str, bytes: u32, milliseconds: u32) -> Value {
+pub(super) fn hours_rules(endpoint: &str, bytes: u32, milliseconds: u32) -> Value {
     json!({"endpoint":endpoint,"audience":"partner","operations":{"hours":{
         "role":"hours-reader","profile":"direct","attemptTimeoutMilliseconds":milliseconds,
         "variants":[{"settings":{"version":"1"},"external":{
@@ -77,7 +81,7 @@ fn hours_rules(endpoint: &str, bytes: u32, milliseconds: u32) -> Value {
             "maximumResponseBytes":bytes}}]}}})
 }
 
-fn edited(mut provider: Value, fields: &[(&str, Value)]) -> Value {
+pub(super) fn edited(mut provider: Value, fields: &[(&str, Value)]) -> Value {
     for (name, value) in fields {
         direct(&mut provider)[*name] = value.clone();
     }
@@ -243,7 +247,7 @@ async fn every_attempt_of_a_carried_run_ends_at_the_active_time_limit() {
     assert_eq!(ended.await.unwrap(), Err(Error::Unavailable));
 }
 
-async fn plain(listener: &TcpListener, delay: u64, body: &str) -> String {
+pub(super) async fn plain(listener: &TcpListener, delay: u64, body: &str) -> String {
     let (socket, _) = listener.accept().await.unwrap();
     serve(socket, Duration::from_millis(delay), 200, body.into()).await
 }
@@ -269,11 +273,11 @@ async fn a_carried_read_uses_the_active_answer_size_and_time_limit() {
     let read = |bytes, milliseconds| hours_rules(&endpoint, bytes, milliseconds);
     // Earlier rules, active rules, delay of the peer and the outcome.
     let cases = [
-        (read(4096, 3000), read(64, 3000), 0, "invalid"),
+        (read(4096, 3000), read(64, 3000), 0, "unknown"),
         (read(64, 3000), read(4096, 3000), 0, "confirmed"),
         (read(4096, 3000), read(4096, 300), 900, "unknown"),
         (read(4096, 3000), read(4096, 3000), 900, "confirmed"),
-        (limited(256, 2000), limited(64, 2000), 0, "invalid"),
+        (limited(256, 2000), limited(64, 2000), 0, "unknown"),
         (limited(256, 2000), limited(256, 300), 900, "unknown"),
         (limited(256, 2000), limited(256, 2000), 900, "confirmed"),
     ];

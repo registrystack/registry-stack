@@ -920,6 +920,40 @@ async fn custom_method_ordered_segments_and_parts_manual_uncertainty_never_repla
         json!({"item":"a","verb":"PATCH"}),
     )
     .unwrap();
+    // Refused before the step is reserved.
+    f.request.protected["dispatchAttempt"] = json!(1);
+    assert!(matches!(
+        f.owner.prepare(&f.request).await,
+        Err(registry_flow::Error::Invalid)
+    ));
+    assert!(timeout(Duration::from_millis(30), l.accept())
+        .await
+        .is_err());
+}
+
+/// The credential is known only at the send, so its size is checked there.
+#[tokio::test]
+#[ignore = "requires disposable TLS fixture"]
+async fn a_credential_that_exceeds_the_approved_request_size_is_not_sent() {
+    let l = listener(LOCAL).await;
+    let mut policy = booking_grant();
+    policy["caBundleRef"] = json!("secret:file/ca.pem");
+    policy["verifiedFields"] = json!(["visit"]);
+    allow(&mut policy, &[&l]);
+    let origin = format!("https://{}", l.local_addr().unwrap());
+    let approved = |limit: usize| {
+        let mut spec = booking();
+        spec["limits"] = json!({"maximumRequestBytes":limit});
+        let values = json!({"applicationRef":"case"});
+        fixture(spec, policy.clone(), Some(origin.clone()), true, values).unwrap()
+    };
+    let mut limit = 64;
+    let mut f = approved(limit);
+    while f.owner.prepare(&f.request).await.is_err() {
+        limit += 1;
+        assert!(limit < 1024, "no size passes the check before the send");
+        f = approved(limit);
+    }
     f.prepare().await;
     assert!(matches!(f.dispatch().await, Observation::Invalid));
     assert!(timeout(Duration::from_millis(30), l.accept())
@@ -1214,6 +1248,21 @@ async fn private_version_requires_grant_source_scope_and_original_proof() {
         *f.request.protected.pointer_mut(path).unwrap() = bad;
         assert!(!f.owner.permits(&f.request).await, "{path}");
     }
+    // Only a dispatch reads the file, so only a dispatch needs room for it.
+    f.request.protected = saved;
+    f.request
+        .protected
+        .as_object_mut()
+        .unwrap()
+        .remove("prepared");
+    let length = "/steps/store/evidence/receipt/ready/length";
+    *f.request.protected.pointer_mut(length).unwrap() = json!(1_000_000);
+    f.prepare().await;
+    assert!(f.owner.permits(&f.request).await);
+    assert!(matches!(f.dispatch().await, Observation::NotDispatched));
+    let missing = Some(reply(404, json!({"requestKey":f.request.operation_key})));
+    let (asked, _) = exchange(&f, &l, true, Mode::Lookup, None, missing).await;
+    assert!(matches!(asked, Observation::NoReceipt));
     assert!(timeout(Duration::from_millis(30), l.accept())
         .await
         .is_err());
