@@ -52,10 +52,37 @@ fn check(exports: &[Value], more: &[&str]) -> (Option<i32>, Value) {
 }
 
 fn finding(body: &Value) -> (&str, &str, &str) {
-    let all = body["diagnostics"].as_array().unwrap();
+    // The report also holds the advice on the register action of this project.
+    let all: Vec<_> = body["diagnostics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|d| !d["code"].as_str().unwrap().starts_with("flow.action."))
+        .collect();
     assert_eq!(all.len(), 1, "{all:?}");
     let text = |key: &str| all[0][key].as_str().unwrap();
     (text("code"), text("path"), text("message"))
+}
+
+#[test]
+fn a_person_reads_which_results_of_the_register_have_no_path() {
+    let (exit, body) = check(&[], &["--deny-warnings"]);
+    assert_eq!(exit, Some(0), "advice is no reason to refuse a project");
+    let advice = body["diagnostics"].as_array().unwrap();
+    assert_eq!(advice.len(), 2);
+    for (found, result) in advice.iter().zip(["refused", "conflict"]) {
+        assert_eq!(
+            found["code"],
+            format!("flow.action.{result}-without-path").as_str()
+        );
+        assert_eq!(found["severity"], "warning");
+        assert_eq!(found["path"], "/renew");
+        assert_eq!(
+            found["source"]["file"],
+            format!("{PROJECT}/processes/service.bpmn").as_str()
+        );
+        assert_eq!(found["source"]["line"], 31);
+    }
 }
 
 #[test]

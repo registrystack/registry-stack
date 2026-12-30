@@ -26,6 +26,7 @@ mod model;
 mod native;
 pub mod nested;
 mod occurrence;
+mod outcomes;
 pub mod owner_review;
 pub mod proposal;
 pub use occurrence::{Change, Completion, Execution, Frame, Intent, Occurrence, Stimulus};

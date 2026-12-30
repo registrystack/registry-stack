@@ -257,6 +257,10 @@ each code in the process:
   be waiting, or its change can have been refused. A message on this
   path that somebody else changed the record can be wrong.
 
+`flow check` warns for each of the two codes that a register action can report
+and that has no path. Such a run stops and a person has to end it. Keep the
+warning if a person shall decide each case.
+
 Flow reads a record again before it sends the change. If somebody else changed
 the record since the run read it, Flow sends nothing and takes the `conflict`
 path. The business key is then free for another filing. Without that path the

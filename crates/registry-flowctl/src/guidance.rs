@@ -120,6 +120,9 @@ pub(super) fn inspect(action: &Action, root: &Path, body: &mut Value) -> Errors 
         let plan = result.project.as_ref().ok().map(|p| &p.plan);
         findings.extend(target::check(plan, target.as_deref(), body));
         findings.extend(templates::check(plan, template_contracts, body));
+        if let Ok(project) = &result.project {
+            findings.extend(authoring::register_advice(root, project));
+        }
     }
     let p = match result.project {
         Ok(p) => p,

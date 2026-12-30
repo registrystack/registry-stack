@@ -48,6 +48,12 @@
   the process, if the action declares `conflict`. Nothing is sent to the
   register. The run stopped for an operator before. Without the path it still
   stops with `duplicate-business-key`.
+- `flow check` warns when a register action can be refused or meet a conflict and
+  the process has no path for that, because a person then has to end the run.
+  The warning names the step and its position in the file. It also warns when
+  `evidenceSeconds` is longer than the 7 days for which a register keeps its
+  answer by default. A project can keep these warnings, and `--deny-warnings`
+  does not fail on them.
 - A changed label in the register no longer stops the flows that use it. The
   revision of the whole register is not a condition. Each step checks what it
   uses: its fields with their types, the right to filter by them, and the

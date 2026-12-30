@@ -148,14 +148,29 @@ pub(crate) struct Query {
     facts: Authoring,
 }
 
-pub fn analyze(path: &Path, point: Option<(&str, &str)>, scaffold: Option<&str>) -> Analysis {
-    let root = if path.file_name().is_some_and(|s| s == "flow.yaml") {
+fn directory(path: &Path) -> &Path {
+    if path.file_name().is_some_and(|s| s == "flow.yaml") {
         path.parent()
             .filter(|v| !v.as_os_str().is_empty())
             .unwrap_or(Path::new("."))
     } else {
         path
-    };
+    }
+}
+
+/// The advice on register actions, with the files as the caller named them.
+pub fn register_advice(path: &Path, project: &Project) -> Errors {
+    let mut advice = project.register_advice();
+    for d in &mut advice {
+        if let Some(source) = &mut d.finding.source {
+            source.file = directory(path).join(&source.file).display().to_string();
+        }
+    }
+    advice
+}
+
+pub fn analyze(path: &Path, point: Option<(&str, &str)>, scaffold: Option<&str>) -> Analysis {
+    let root = directory(path);
     // Attribute inventory failures to the project directory just like
     // failures reported after the files have been read.
     let mut result = match native::read_files(root, false) {
