@@ -110,10 +110,10 @@ class ProductsTable(unittest.TestCase):
             self.assertEqual(sorted(controls), expected if checks else [])
             self.assertEqual(bool(checks), product["tier"] == "primary" and product["verifiesTokens"])
 
-    def test_fifteen_unique_runtimes(self):
+    def test_fourteen_unique_runtimes(self):
         ids = [p["id"] for p in self.products]
         self.assertEqual(len(ids), len(set(ids)), "duplicate product id")
-        self.assertEqual(len(ids), 15)
+        self.assertEqual(len(ids), 14)
         self.assertNotIn("coordinator", ids)
 
     def test_supporting_runtimes_name_a_primary_parent(self):
@@ -2752,7 +2752,7 @@ class FirstHourReceiptTests(unittest.TestCase):
                     })
 
     def test_diagnostics_inapplicable_for_public_index_and_supporting_runtimes(self):
-        for product in ("discovery", "breg-mcp"):
+        for product in ("discovery", "registry-mcp"):
             with self.subTest(product=product):
                 report = self.report(self.cell(product=product))
                 self.assertEqual(report["verdicts"]["diagnostics"], "INAPPLICABLE")

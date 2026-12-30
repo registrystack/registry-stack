@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# `breg-mcp` reaches the Base Registry Engine only as a citizen's delegated
+# The BReg binding of `registry-mcp` reaches the Base Registry Engine only as a citizen's delegated
 # agent. Every outbound call carries a token exchanged for the verified inbound
 # token, and the tools it serves read, draft, and edit that citizen's own change
 # request and nothing else.

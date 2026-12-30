@@ -99,13 +99,7 @@ unreached:
     observedOn: "origin/main cd83550e, journey run 20261127021546-ddef"
     reason: "Discovery verifies no token and keeps no database, so the reader's own provider and PostgreSQL have nothing to serve it. Its tutorial packages from a publication origin served by products/discovery/tutorial/publication_server.py, which a journey does not run."
   - journey: own-provider
-    product: breg-mcp
-    step: prepare
-    basis: observed
-    observedOn: "origin/main cd83550e, journey run 20261127021546-ddef"
-    reason: "Supporting runtime. It starts beside its parent and is added to the journey when the parent's cell passes."
-  - journey: own-provider
-    product: breg-review
+    product: confirmation
     step: prepare
     basis: observed
     observedOn: "origin/main cd83550e, journey run 20261127021546-ddef"
@@ -135,13 +129,7 @@ unreached:
     observedOn: "origin/main cd83550e, journey run 20261127021546-ddef"
     reason: "Supporting runtime. It starts beside its parent and is added to the journey when the parent's cell passes."
   - journey: rstack-dev
-    product: breg-mcp
-    step: init
-    basis: observed
-    observedOn: "origin/main cd83550e, journey run 20261127014337-dc92"
-    reason: "Supporting runtime. It has no rstack dev plan type and starts beside its parent."
-  - journey: rstack-dev
-    product: breg-review
+    product: confirmation
     step: init
     basis: observed
     observedOn: "origin/main cd83550e, journey run 20261127014337-dc92"
@@ -171,13 +159,7 @@ unreached:
     observedOn: "origin/main cd83550e, journey run 20261127014337-dc92"
     reason: "Supporting runtime. It has no rstack dev plan type and starts beside its parent."
   - journey: promote
-    product: breg-mcp
-    step: input
-    basis: observed
-    observedOn: "origin/main cd83550e, journey run 20261127023442-18b4 against own-provider run 20261127021546-ddef"
-    reason: "Supporting runtime. It is promoted with its parent."
-  - journey: promote
-    product: breg-review
+    product: confirmation
     step: input
     basis: observed
     observedOn: "origin/main cd83550e, journey run 20261127023442-18b4 against own-provider run 20261127021546-ddef"

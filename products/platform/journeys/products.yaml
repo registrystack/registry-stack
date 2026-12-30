@@ -1,5 +1,5 @@
 # The product column of the acceptance journeys: every runtime binary that loads
-# a runtime file on `main`, one row each. The list matches the fifteen runtime
+# a runtime file on `main`, one row each. The list matches the fourteen runtime
 # formats in products/platform/config-formats.yaml.
 #
 # tier: primary    the journeys start it and walk it to a first call.
@@ -163,24 +163,13 @@ products:
     t2:
       rstackDev: inapplicable-public-index
       ownProvider: inapplicable-public-index
-  - id: breg-mcp
+  - id: confirmation
     tier: supporting
     parent: breg
-    binary: breg-mcp
-    crate: registry-breg-mcp
+    binary: confirmation
+    crate: registry-confirmation
     ctl: registry-bregctl
-    cargoPackages: [registry-breg-mcp]
-    cargoFeatures: []
-    usesPostgres: false
-    verifiesTokens: true
-    rstackDevPlan: false
-  - id: breg-review
-    tier: supporting
-    parent: breg
-    binary: breg-review
-    crate: registry-breg-review
-    ctl: registry-bregctl
-    cargoPackages: [registry-breg-review]
+    cargoPackages: [registry-confirmation]
     cargoFeatures: []
     usesPostgres: false
     verifiesTokens: true

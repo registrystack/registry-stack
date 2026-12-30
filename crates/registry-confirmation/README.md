@@ -210,7 +210,7 @@ finds its key still spent and the first receipt gone, so the page answers
   request carries one valid W3C version 00 `traceparent` header, both its `request` and
   `response` entries (including `refused` and `unfinished`) record that
   trace identifier as optional `record.traceId`. Absent, duplicate or malformed
-  headers omit it. Pair entries by [local correlation](https://docs.registrystack.org/configure/breg-mcp/#trace-ids-in-the-audit-journal).
+  headers omit it. Pair entries by [local correlation](https://docs.registrystack.org/configure/citizen-chat-assistant/#trace-ids-in-the-audit-journal).
   The page generates no fallback trace, never persists
   span identifiers or raw trace headers, and never reflects `traceparent` or
   `tracestate`. It names people

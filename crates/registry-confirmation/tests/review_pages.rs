@@ -1715,7 +1715,7 @@ async fn production_refuses_an_http_authorization_redirect_at_startup() {
         .expect("production must refuse HTTP authorization");
     assert_eq!(
         error.to_string(),
-        "/signIn/issuer [breg.posture.review-http-authorization-endpoint] The authorization endpoint discovered from signIn.issuer is plain http; it is accepted only when the process declares development. Publish an https authorization_endpoint in the issuer's discovery document. For a laptop or test run, start it with `rstack dev`, or declare development with REGISTRY_STACK_POSTURE=development or --posture development."
+        "/signIn/issuer [confirmation.posture.http-authorization-endpoint] The authorization endpoint discovered from signIn.issuer is plain http; it is accepted only when the process declares development. Publish an https authorization_endpoint in the issuer's discovery document. For a laptop or test run, start it with `rstack dev`, or declare development with REGISTRY_STACK_POSTURE=development or --posture development."
     );
 }
 

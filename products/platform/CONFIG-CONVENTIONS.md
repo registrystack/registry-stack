@@ -149,6 +149,7 @@ prefix, and is unique across the stack.**
 | `BReg` | `breg` |
 | `RStack` | `rstack` |
 | `Casework` | `casework` |
+| `Confirmation` | `confirmation` |
 | `Documents` | `documents` |
 | `Booking` | `booking` |
 | `Notifications` | `notifications` |
@@ -161,8 +162,9 @@ prefix, and is unique across the stack.**
 | `Platform` | `platform` |
 
 Supporting services take their parent product's prefix and add their own name
-to the format (`BRegMcpRuntimeConfig` is `breg/mcp-runtime`,
-`EvidenceOid4vciRuntimeConfig` is `evidence/oid4vci-runtime`).
+to the format (`EvidenceOid4vciRuntimeConfig` is `evidence/oid4vci-runtime`,
+`PlatformMcpRuntimeConfig` is `platform/mcp-runtime`). Registry Confirmation
+has a prefix of its own, because the page is not tied to one source by name.
 *Why:* a kind names the file without its path; `Fixture` alone would be
 ambiguous in a repository that holds three products.
 *Enforced by:* the format registry lint (pattern and uniqueness).
@@ -1390,7 +1392,7 @@ format.
 
 | Rule | Where | Reason |
 |---|---|---|
-| CFG-DIAG-3 (`insecure-url`) | `adapter.runtime.insecure-origin`, `breg.review-runtime.plain-http-endpoint`, `authentication.insecure-http` (`bregctl`), `evidence.client.base-url-not-https` | Released codes that scripts may match; a code is never reused for a different condition, and changing one is a rename. |
+| CFG-DIAG-3 (`insecure-url`) | `adapter.runtime.insecure-origin`, `authentication.insecure-http` (`bregctl`), `evidence.client.base-url-not-https` | Released codes that scripts may match; a code is never reused for a different condition, and changing one is a rename. |
 | Instant naming (hooks) | `deliveryTime` and `X-Registry-Delivery-Time` in hooks | A signed protocol field; the name is part of what the receiver verifies, so it keeps `Time` where every other instant ends in `At`. |
 | CFG-VAL-6 | BReg tooling `journeyFileSha256`, `migrationPlanSha256`, `sqlSha256`, `signingInputSha256` | Tooling reports that predate the rule and write the bare digest under a `...Sha256` name. |
 | CFG-VAL-6 | Booking `admissionHash` | Released API member. |

@@ -326,12 +326,12 @@ pub(crate) fn known_role_product(product: &str) -> bool {
         product,
         "adapter"
             | "breg"
-            | "breg-mcp"
             | "casework"
             | "discovery"
             | "documents"
             | "evidence"
             | "flow"
+            | "mcp"
             | "notifications"
             | "document-generation"
             | "booking"

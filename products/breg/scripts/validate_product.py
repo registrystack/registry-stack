@@ -83,9 +83,9 @@ FORBIDDEN_EMBEDDED_ROLES = {
     "migration-credential",
 }
 POSTGRES_ENTRYPOINT = PRODUCT_ROOT / "scripts/test-postgres.sh"
-# The citizen review page and gateway link the runtime only under their own
+# The confirmation page and the gateway binding link the runtime only under their own
 # PostgreSQL test feature, so their suites run in the product's lane.
-POSTGRES_TEST_PACKAGES = frozenset({"registry-breg", "registry-breg-review", "registry-breg-mcp"})
+POSTGRES_TEST_PACKAGES = frozenset({"registry-breg", "registry-confirmation", "registry-breg-mcp"})
 POSTGRES_POSTURE_TEST_COMMAND = (
     "cargo test --locked -p registry-bregctl --features postgres-test --test cli "
     "posture_tests::"
