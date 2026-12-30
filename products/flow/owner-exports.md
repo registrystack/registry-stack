@@ -61,7 +61,10 @@ same native owner explanation for either version.
 
 Omit `settlement` and `reconciliationIntervalSeconds` for a read. For a
 v1alpha2 office task, confirm that the owner can reconcile a request by
-its key before choosing `"settlement": "by-key"`. Set
+its key before choosing `"settlement": "by-key"`. Casework can. An owner that
+keeps the key also gets `"protection": "business-key"` and more than one
+attempt. Use `"protection": "none"` with one attempt only for an owner that
+could act twice on the same request. Set
 `reconciliationIntervalSeconds` to a positive interval within
 `windowSeconds`. The renewal review example uses 30 seconds. The
 offline export checks the mapping against the supplied definition.

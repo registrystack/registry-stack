@@ -130,9 +130,9 @@
         "recipient": "licensing",
         "recovery": {
           "evidenceSeconds": 86400,
-          "maximumAttempts": 1,
+          "maximumAttempts": 3,
           "method": "lookup",
-          "protection": "none",
+          "protection": "business-key",
           "retryDelaySeconds": 5,
           "windowSeconds": 3600
         },
@@ -281,9 +281,9 @@
         "recipient": "licensing",
         "recovery": {
           "evidenceSeconds": 86400,
-          "maximumAttempts": 1,
+          "maximumAttempts": 3,
           "method": "lookup",
-          "protection": "none",
+          "protection": "business-key",
           "retryDelaySeconds": 5,
           "windowSeconds": 3600
         },
@@ -661,9 +661,9 @@
         "recipient": "licensing",
         "recovery": {
           "evidenceSeconds": 86400,
-          "maximumAttempts": 1,
+          "maximumAttempts": 3,
           "method": "lookup",
-          "protection": "none",
+          "protection": "business-key",
           "retryDelaySeconds": 5,
           "windowSeconds": 3600
         },

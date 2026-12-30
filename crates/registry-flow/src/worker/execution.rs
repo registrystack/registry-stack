@@ -2038,7 +2038,20 @@ impl Flow {
                 if absent && (a.mode != Mode::Lookup || acceptance.is_some()) {
                     return hold(tx, ticket, key, "invalid-evidence").await;
                 }
-                if recheck && a.mode != Mode::Dispatch && a.binding.kind != Kind::Read {
+                let retry = !closing
+                    && (a.binding.kind == Kind::Read || absent && a.binding.business_uniqueness)
+                    && a.attempts < a.binding.maximum_attempts
+                    && now < cutoff;
+                // The order of a person leaves the approved attempts and time
+                // as they are. Any other hold still keeps the request back.
+                let goes_on = recheck
+                    && retry
+                    && load(&tx, run)
+                        .await?
+                        .holds
+                        .get(key)
+                        .is_none_or(|h| h.iter().all(|r| r == "unknown"));
+                if recheck && !goes_on && a.mode != Mode::Dispatch && a.binding.kind != Kind::Read {
                     let reason = if now >= cutoff {
                         "recovery-expired"
                     } else if absent {
@@ -2051,11 +2064,6 @@ impl Flow {
                     return hold(tx, ticket, key, reason).await;
                 }
                 if acceptance.is_none() {
-                    let retry = !closing
-                        && (a.binding.kind == Kind::Read
-                            || absent && a.binding.business_uniqueness)
-                        && a.attempts < a.binding.maximum_attempts
-                        && now < cutoff;
                     if !retry && a.binding.kind == Kind::Read && !stopping {
                         // Only the checked operation can designate a synthetic route.
                         // A missing receipt, a denial or a malformed response never does.

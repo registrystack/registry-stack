@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! A call that certainly never left costs no attempt. Each test requires its
 //! own empty disposable PostgreSQL ledger.
+use super::absent_owner::{accepted, until_called};
 use super::scripted::{disposition, work, Scripted};
 use super::*;
 use uuid::Uuid;
@@ -23,11 +24,20 @@ pub(super) async fn write_once(
     kind: Kind,
     window: i64,
 ) -> (Flow, Principal, Uuid, tempfile::TempDir) {
+    write(owner, kind, window, 1).await
+}
+
+async fn write(
+    owner: Arc<Scripted>,
+    kind: Kind,
+    window: i64,
+    attempts: i16,
+) -> (Flow, Principal, Uuid, tempfile::TempDir) {
     let office = kind == Kind::Review;
     let mut files = recovery::project(office);
     let mut source: Value = serde_json::from_slice(&files[recovery::PROVIDER]).unwrap();
     let op = &mut source["operations"]["check"][0];
-    op["recovery"]["maximumAttempts"] = json!(1);
+    op["recovery"]["maximumAttempts"] = json!(attempts);
     op["recovery"]["retryDelaySeconds"] = json!(1);
     op["recovery"]["windowSeconds"] = json!(window);
     let mut input = json!({"finding":"clear"});
@@ -61,7 +71,7 @@ pub(super) async fn write_once(
     );
     let mut binding = customer_binding(true);
     binding.kind = kind;
-    binding.maximum_attempts = 1;
+    binding.maximum_attempts = attempts;
     binding.retry_delay_seconds = 1;
     binding.attempt_timeout_milliseconds = 1000;
     binding.recovery_seconds = window;
@@ -128,6 +138,92 @@ async fn an_office_question_that_never_left_is_asked_again_with_its_only_attempt
     assert_eq!(owner.modes(), [Mode::Dispatch; 3]);
     assert_eq!(attempts(&flow, run).await, 1);
     assert!(flow.db.inspect().await.unwrap().blocked.is_empty());
+}
+
+/// An answer that never came, and an office that then looks for the request.
+fn lost_and_unknown() -> [Option<Observation>; 2] {
+    [Some(Observation::Unknown), Some(Observation::NoReceipt)]
+}
+
+#[tokio::test]
+async fn an_office_question_that_its_office_does_not_know_is_sent_again() {
+    let owner = Scripted::new([
+        Some(Observation::Unknown),
+        // The office is still away. That says nothing about the request.
+        Some(Observation::Unknown),
+        Some(Observation::NoReceipt),
+        accepted(7200),
+    ]);
+    let (flow, _, run, _dir) = write(owner.clone(), Kind::Review, 60, 3).await;
+    until_called(&flow, run, &owner, 4).await;
+    assert_eq!(
+        owner.modes(),
+        [Mode::Dispatch, Mode::Lookup, Mode::Lookup, Mode::Dispatch]
+    );
+    assert_eq!(attempts(&flow, run).await, 2);
+    assert!(flow.db.inspect().await.unwrap().blocked.is_empty());
+}
+
+#[tokio::test]
+async fn an_order_to_check_again_still_leads_to_the_next_send() {
+    let owner = Scripted::new([
+        Some(Observation::Unknown),
+        Some(Observation::NoReceipt),
+        accepted(7200),
+    ]);
+    let (flow, caller, run, _dir) = write(owner.clone(), Kind::Review, 60, 3).await;
+    let mut at = until_called(&flow, run, &owner, 1).await;
+    command(&flow, &caller, run, Action::Reconcile).await;
+    while owner.modes().len() < 3 {
+        assert!(at < 60, "the question is never sent again");
+        if let Turn::Wait(ms) = step(&flow, run, at, false).await {
+            tokio::time::sleep(std::time::Duration::from_millis(ms.min(2000) + 20)).await;
+        }
+        at += 1;
+    }
+    assert_eq!(
+        owner.modes(),
+        [Mode::Dispatch, Mode::Lookup, Mode::Dispatch]
+    );
+    assert_eq!(attempts(&flow, run).await, 2);
+    assert!(flow.db.inspect().await.unwrap().blocked.is_empty());
+}
+
+#[tokio::test]
+async fn an_answer_that_is_not_the_office_never_sends_a_question_again() {
+    // Each of these may hide a request that its office already has.
+    let owner = Scripted::new(
+        std::iter::repeat_with(|| Some(Observation::Unknown))
+            .take(3)
+            .chain([accepted(7200)]),
+    );
+    let (flow, _, run, _dir) = write(owner.clone(), Kind::Review, 60, 3).await;
+    until_called(&flow, run, &owner, 4).await;
+    assert_eq!(
+        owner.modes(),
+        [Mode::Dispatch, Mode::Lookup, Mode::Lookup, Mode::Lookup]
+    );
+    assert_eq!(attempts(&flow, run).await, 1);
+}
+
+#[tokio::test]
+async fn an_office_question_leaves_only_as_often_as_its_contract_allows() {
+    let owner = Scripted::new(
+        lost_and_unknown()
+            .into_iter()
+            .chain(lost_and_unknown())
+            .chain(std::iter::repeat_with(|| Some(Observation::NoReceipt)).take(20)),
+    );
+    let (flow, caller, run, _dir) = write(owner.clone(), Kind::Review, 8, 2).await;
+    work(&flow, run, &mut 1).await;
+    let sent = owner
+        .modes()
+        .iter()
+        .filter(|m| **m == Mode::Dispatch)
+        .count();
+    assert_eq!((sent, attempts(&flow, run).await), (2, 2));
+    // The office still does not know it, so a person has to look.
+    assert_eq!(flow.status(&caller, run).await.unwrap().state, "blocked");
 }
 
 #[tokio::test]

@@ -72,8 +72,8 @@
           },
           "recovery": {
             "method": "lookup",
-            "protection": "none",
-            "maximumAttempts": 1,
+            "protection": "business-key",
+            "maximumAttempts": 3,
             "retryDelaySeconds": 5,
             "windowSeconds": 3600,
             "evidenceSeconds": 86400
@@ -160,8 +160,8 @@
           },
           "recovery": {
             "method": "lookup",
-            "protection": "none",
-            "maximumAttempts": 1,
+            "protection": "business-key",
+            "maximumAttempts": 3,
             "retryDelaySeconds": 5,
             "windowSeconds": 3600,
             "evidenceSeconds": 86400
@@ -462,8 +462,8 @@
           },
           "recovery": {
             "method": "lookup",
-            "protection": "none",
-            "maximumAttempts": 1,
+            "protection": "business-key",
+            "maximumAttempts": 3,
             "retryDelaySeconds": 5,
             "windowSeconds": 3600,
             "evidenceSeconds": 86400

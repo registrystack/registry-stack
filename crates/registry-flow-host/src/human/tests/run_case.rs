@@ -51,7 +51,7 @@ fn office(policy: &ReviewPolicyClosure) -> Office {
             "message":{"type":"string","maximumLength":2000,"basis":"confirmed",
                 "optional":true,"on":["approved","changes-requested"]}},
         "origins":{},
-        "recovery":{"method":"lookup","protection":"none","maximumAttempts":1,
+        "recovery":{"method":"lookup","protection":"business-key","maximumAttempts":3,
             "retryDelaySeconds":5,"windowSeconds":3600,"evidenceSeconds":86400,
             "settlement":"by-key","reconciliationIntervalSeconds":30}
     }))
@@ -74,12 +74,12 @@ fn office(policy: &ReviewPolicyClosure) -> Office {
             role: "refund-worker".into(),
             kind: registry_flow::Kind::Review,
             owner_expiry: false,
-            maximum_attempts: 1,
+            maximum_attempts: 3,
             retry_delay_seconds: 5,
             attempt_timeout_milliseconds: 3000,
             recovery_seconds: 3600,
             receipt_seconds: 86400,
-            business_uniqueness: false,
+            business_uniqueness: true,
         },
         operation,
         name: "offices.review".into(),

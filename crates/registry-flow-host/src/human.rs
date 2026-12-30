@@ -4,7 +4,8 @@
 use crate::binding::Context;
 use registry_casework_client::{
     BearerToken, CaseworkAuth, CaseworkClient, CaseworkClientConfig, CaseworkClientError,
-    ReviewContextPolicy, ReviewPolicyClosure, ReviewPurpose, ReviewResultResponse,
+    CaseworkProblemCode, ReviewContextPolicy, ReviewPolicyClosure, ReviewPurpose,
+    ReviewResultResponse,
 };
 use registry_flow::{Acceptance, Binding, Error, Invocation, Mode, Observation, Owner, Result};
 use registry_flow_core::{Activity, Basis, Field, Mapping, Operation, Type};
