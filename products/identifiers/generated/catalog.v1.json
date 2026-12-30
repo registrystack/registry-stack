@@ -7053,7 +7053,7 @@
       },
       "artifact": {
         "path": "products/casework/generated/project/project.schema.json",
-        "sha256": "706c701a4f7233881e014144445b97d39d9aab5956094c4d6abd392fa2b36617",
+        "sha256": "31c3a6a87865588d0625c25fb2f040569b8d93eb9cc4480f6bdf822ea14b33d5",
         "mediaType": "application/schema+json"
       }
     },
@@ -7089,7 +7089,7 @@
       },
       "artifact": {
         "path": "products/casework/generated/runtime/runtime.schema.json",
-        "sha256": "ebff94f4a02707211df7c45192565d40ebe607417a6d20193c87ce8d5a3dcca1",
+        "sha256": "9620f2cf59fb6d3617eadfdf653d55fea0957d55c782ce37fd8519ca665d8874",
         "mediaType": "application/schema+json"
       }
     },
@@ -8362,7 +8362,7 @@
       },
       "artifact": {
         "path": "products/platform/generated/dev/dev.v1alpha1.schema.json",
-        "sha256": "ef3d3b83f4ebf0b3058d60f503dd74ad2ec75fbb61f8bde4c613f7b8e56674f8",
+        "sha256": "8a9e748f7bfccfb5c7009535160c1b90bede51429c758a18d51d268200ae0bfd",
         "mediaType": "application/schema+json"
       }
     },
