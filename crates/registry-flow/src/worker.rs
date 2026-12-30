@@ -889,16 +889,11 @@ impl Flow {
             {
                 // Nothing left, so nothing is spent. The recovery time alone
                 // ends the tries.
-                let dispatch = a.mode == Mode::Dispatch;
-                let unspent = i16::from(dispatch);
-                // An earlier request may still have left. Then stopping asks
-                // its owner instead of counting this one.
+                let unspent = i16::from(a.mode == Mode::Dispatch);
                 tx.execute(
-                    "UPDATE flow_effects SET attempts=attempts-$3,phase=CASE
-                         WHEN $4 AND (attempts>$3 OR first_handed_at IS NOT NULL)
-                         THEN 'retryable' ELSE 'unsent' END
+                    "UPDATE flow_effects SET phase='unsent',attempts=attempts-$3
                      WHERE run_id=$1 AND step=$2",
-                    &[&run, &step, &unspent, &dispatch],
+                    &[&run, &step, &unspent],
                 )
                 .await?;
                 if stopping {
@@ -910,29 +905,10 @@ impl Flow {
                         .map_err(|_invalid_retry_schedule| Error::Invalid)?;
                 }
             }
-            Observation::Busy {
-                retry_after_seconds,
-            } if a.acceptance.is_none() && a.mode == Mode::Dispatch => {
-                // Keep the fact that a request may have been taken, although
-                // no attempt is spent.
-                tx.execute(
-                    "UPDATE flow_effects SET phase='retryable',attempts=attempts-1,
-                         first_handed_at=coalesce(first_handed_at,clock_timestamp())
-                     WHERE run_id=$1 AND step=$2",
-                    &[&run, &step],
-                )
-                .await?;
-                delay = if stopping {
-                    0
-                } else {
-                    let usual = policy
-                        .retry
-                        .delay_after(a.attempts, None, 0)
-                        .map_err(|_invalid_retry_schedule| Error::Invalid)?;
-                    usual.max(asked_wait(retry_after_seconds) * 1000)
-                };
-            }
-            Observation::Unknown | Observation::NoReceipt | Observation::Refused => {
+            Observation::Unknown
+            | Observation::NoReceipt
+            | Observation::Refused
+            | Observation::Busy { .. } => {
                 let absent = matches!(observation, Observation::NoReceipt);
                 if absent && (a.mode != Mode::Lookup || a.acceptance.is_some()) {
                     return block(tx, ticket, "invalid-evidence").await;
@@ -1037,11 +1013,6 @@ impl Flow {
         )
         .await
     }
-}
-
-/// The wait that a busy receiver asked for. The recovery time bounds it too.
-fn asked_wait(retry_after_seconds: Option<u64>) -> i64 {
-    retry_after_seconds.map_or(0, |seconds| seconds.min(86_400) as i64)
 }
 
 fn evidence_expired(kind: Kind, acceptance: &Acceptance, now: DateTime<Utc>) -> bool {

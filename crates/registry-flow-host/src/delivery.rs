@@ -35,7 +35,6 @@ use crate::binding::{Connection, Context};
 
 mod directory;
 mod dispatch;
-pub(crate) use dispatch::dispatch_mode;
 mod file;
 mod install;
 mod returns;

@@ -259,6 +259,15 @@ async fn exercise_approval(revoke_pending: bool) {
             .await,
         Err(Failure::NoReceipt)
     ));
+    // Nobody listens there, so nothing was asked. The same request follows
+    // once the service is back.
+    let away = support::renderer(&support::closed_origin());
+    assert!(matches!(
+        protected
+            .render(&command, &away, &issuer.render(), Mode::First)
+            .await,
+        Err(Failure::NotSent)
+    ));
     let content = protected
         .render(&command, &renderer, &issuer.render(), Mode::First)
         .await
@@ -815,10 +824,7 @@ async fn verify_refusal(
         Err(Failure::NoReceipt)
     ));
     // Nobody listens there, so the request never left.
-    let closed = {
-        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        support::sender(&format!("http://{}", port.local_addr().unwrap()))
-    };
+    let closed = support::sender(&support::closed_origin());
     assert!(matches!(
         closed
             .exchange(&refusal, &issuer.notices(), Mode::First, None)

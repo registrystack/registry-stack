@@ -120,13 +120,18 @@ fn results(op: &Operation) -> Option<(Index<Field>, &'static [&'static str])> {
     Some((all, statuses))
 }
 
+/// Only a document and a message may leave out how they recover.
+pub(crate) fn has_defaults(op: &Operation) -> bool {
+    matches!(
+        op.activity,
+        Activity::RenderDocument | Activity::SendMessage
+    )
+}
+
 /// Fill in what a v1alpha2 document or message leaves out. Everything else is
 /// kept as written, so a formal return without `recovery` stays refused.
 pub(crate) fn fill(op: &mut Operation) {
-    if !matches!(
-        op.activity,
-        Activity::RenderDocument | Activity::SendMessage
-    ) {
+    if !has_defaults(op) {
         return;
     }
     if op.activity == Activity::SendMessage {

@@ -38,9 +38,9 @@
 - A call that certainly never left the host uses up no attempt. The next try
   follows after the usual delay, until the recovery time of the operation ends.
   Before, such a call counted, so an operation with one attempt was never made.
-  An answer that asks to wait (429) costs no attempt either. The same request
-  follows under the same key after the wait it asked for. Stopping the run
-  still asks the receiver.
+  In format v1alpha2, an answer to a message or a document that asks to wait
+  (429) costs no attempt either. The same request follows under the same key
+  after the wait it asked for. Stopping the run still asks the receiver.
 - Flow defaults to production. [Prepare a fresh database](../../crates/registry-flow/README.md#prepare-a-production-database)
   with distinct migration and serving logins. Existing preview ledgers stay
   in development. Keep using `--posture development` for those ledgers.

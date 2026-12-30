@@ -158,6 +158,16 @@ pub struct Deployment {
     db: Option<(tokio_postgres::Client, String)>,
 }
 
+/// An address where nobody listens.
+pub fn closed_origin() -> String {
+    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    format!("http://{}", port.local_addr().unwrap())
+}
+
+pub fn renderer(origin: &str) -> DocumentGenerationClient {
+    DocumentGenerationClient::new(DocumentGenerationClientConfig::new(origin), PEER).unwrap()
+}
+
 pub fn sender(origin: &str) -> Sender {
     Sender::new(
         "messaging.counter",
@@ -315,11 +325,7 @@ impl Deployment {
     }
 
     pub fn render_client(&self) -> DocumentGenerationClient {
-        DocumentGenerationClient::new(
-            DocumentGenerationClientConfig::new(self.port.origin()),
-            PEER,
-        )
-        .unwrap()
+        renderer(&self.port.origin())
     }
 
     pub fn package_digest(&self) -> &str {

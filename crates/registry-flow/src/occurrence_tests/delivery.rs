@@ -112,16 +112,27 @@ async fn limited(
     (flow, caller, run, dir)
 }
 
+/// The run waits for an operator. Its deadline can still schedule a turn.
+async fn stopped(flow: &Flow, caller: &Principal, run: Uuid, at: &mut i64, reason: &str) {
+    assert!(!matches!(work(flow, run, at).await, Turn::Done(_)));
+    let status = flow.status(caller, run).await.unwrap();
+    assert_eq!(status.reason.as_deref(), Some(reason));
+}
+
+async fn ended(flow: &Flow, caller: &Principal, run: Uuid, at: &mut i64) {
+    let turn = work(flow, run, at).await;
+    let status = flow.status(caller, run).await.unwrap();
+    assert!(matches!(turn, Turn::Done(_)), "{:?}", status.reason);
+}
+
 #[tokio::test]
 async fn a_first_refusal_was_not_sent_and_cancelling_asks_nobody() {
     let owner = Scripted::new([Some(Observation::Refused)]);
     let (flow, caller, run, _dir) = started(owner.clone(), false).await;
     let mut at = 1;
-    assert!(matches!(work(&flow, run, &mut at).await, Turn::Blocked));
-    let status = flow.status(&caller, run).await.unwrap();
-    assert_eq!(status.reason.as_deref(), Some("not-sent"));
+    stopped(&flow, &caller, run, &mut at, "not-sent").await;
     command(&flow, &caller, run, Action::Cancel).await;
-    assert!(matches!(work(&flow, run, &mut at).await, Turn::Done(_)));
+    ended(&flow, &caller, run, &mut at).await;
     assert_eq!(owner.modes(), [Mode::Dispatch]);
     assert_eq!(disposition(&flow, run).await, "suppressed");
 }
@@ -138,9 +149,9 @@ async fn a_refused_first_try_can_be_sent_after_its_cause_was_corrected() {
     ]);
     let (flow, caller, run, _dir) = limited(owner.clone(), false, 1).await;
     let mut at = 1;
-    assert!(matches!(work(&flow, run, &mut at).await, Turn::Blocked));
+    stopped(&flow, &caller, run, &mut at, "not-sent").await;
     command(&flow, &caller, run, Action::Reconcile).await;
-    assert!(matches!(work(&flow, run, &mut at).await, Turn::Done(_)));
+    ended(&flow, &caller, run, &mut at).await;
     assert_eq!(owner.modes(), [Mode::Dispatch, Mode::Dispatch]);
     assert_eq!(disposition(&flow, run).await, "committed");
 }
@@ -158,9 +169,9 @@ async fn a_message_that_never_left_goes_with_its_only_attempt() {
             completed_at: None,
         }),
     ]);
-    let (flow, _caller, run, _dir) = limited(owner.clone(), false, 1).await;
+    let (flow, caller, run, _dir) = limited(owner.clone(), false, 1).await;
     let mut at = 1;
-    assert!(matches!(work(&flow, run, &mut at).await, Turn::Done(_)));
+    ended(&flow, &caller, run, &mut at).await;
     assert_eq!(
         owner.modes(),
         [Mode::Dispatch, Mode::Dispatch, Mode::Dispatch, Mode::Lookup]
@@ -180,10 +191,10 @@ async fn a_busy_receiver_gets_the_same_message_after_the_wait_it_asked_for() {
             completed_at: None,
         }),
     ]);
-    let (flow, _caller, run, _dir) = limited(owner.clone(), false, 1).await;
+    let (flow, caller, run, _dir) = limited(owner.clone(), false, 1).await;
     let started = std::time::Instant::now();
     let mut at = 1;
-    assert!(matches!(work(&flow, run, &mut at).await, Turn::Done(_)));
+    ended(&flow, &caller, run, &mut at).await;
     // The usual delay is one second.
     assert!(started.elapsed() >= std::time::Duration::from_millis(2900));
     assert_eq!(owner.modes(), [Mode::Dispatch, Mode::Dispatch]);
@@ -203,7 +214,7 @@ async fn cancelling_after_a_busy_receiver_closes_the_key() {
     // It waits as long as the receiver asked.
     assert!(matches!(work(&flow, run, &mut at).await, Turn::Wait(_)));
     command(&flow, &caller, run, Action::Cancel).await;
-    assert!(matches!(work(&flow, run, &mut at).await, Turn::Done(_)));
+    ended(&flow, &caller, run, &mut at).await;
     assert_eq!(owner.modes(), [Mode::Dispatch, Mode::Close]);
     assert_eq!(disposition(&flow, run).await, "prevented");
 }
@@ -218,11 +229,9 @@ async fn a_later_refusal_leaves_the_first_try_open_and_cancelling_closes_the_key
     ]);
     let (flow, caller, run, _dir) = started(owner.clone(), false).await;
     let mut at = 1;
-    assert!(matches!(work(&flow, run, &mut at).await, Turn::Blocked));
-    let status = flow.status(&caller, run).await.unwrap();
-    assert_eq!(status.reason.as_deref(), Some("unknown"));
+    stopped(&flow, &caller, run, &mut at, "unknown").await;
     command(&flow, &caller, run, Action::Cancel).await;
-    assert!(matches!(work(&flow, run, &mut at).await, Turn::Done(_)));
+    ended(&flow, &caller, run, &mut at).await;
     assert_eq!(
         owner.modes(),
         [Mode::Dispatch, Mode::Lookup, Mode::Dispatch, Mode::Close]
@@ -254,11 +263,9 @@ async fn a_try_that_a_dead_worker_handed_over_stays_the_first_one() {
     .await
     .unwrap();
     at += 1;
-    assert!(matches!(work(&flow, run, &mut at).await, Turn::Blocked));
-    let status = flow.status(&caller, run).await.unwrap();
-    assert_eq!(status.reason.as_deref(), Some("unknown"));
+    stopped(&flow, &caller, run, &mut at, "unknown").await;
     command(&flow, &caller, run, Action::Cancel).await;
-    assert!(matches!(work(&flow, run, &mut at).await, Turn::Done(_)));
+    ended(&flow, &caller, run, &mut at).await;
     assert_eq!(owner.modes().last(), Some(&Mode::Close));
 }
 
@@ -281,7 +288,7 @@ async fn cancelling_a_letter_closes_its_key_although_its_owner_has_none() {
     .await
     .unwrap();
     at += 1;
-    assert!(matches!(work(&flow, run, &mut at).await, Turn::Done(_)));
+    ended(&flow, &caller, run, &mut at).await;
     assert_eq!(owner.modes(), [Mode::Dispatch, Mode::Close]);
     assert_eq!(disposition(&flow, run).await, "prevented");
 }
@@ -301,9 +308,9 @@ async fn only_an_answer_without_a_receipt_permits_the_same_letter_again() {
             completed_at: None,
         }),
     ]);
-    let (flow, _caller, run, _dir) = started(owner.clone(), true).await;
+    let (flow, caller, run, _dir) = started(owner.clone(), true).await;
     let mut at = 1;
-    assert!(matches!(work(&flow, run, &mut at).await, Turn::Done(_)));
+    ended(&flow, &caller, run, &mut at).await;
     assert_eq!(
         owner.modes(),
         [Mode::Dispatch, Mode::Lookup, Mode::Lookup, Mode::Dispatch]

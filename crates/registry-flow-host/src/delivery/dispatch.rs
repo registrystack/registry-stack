@@ -339,6 +339,12 @@ impl Delivery {
                         // table is the authoritative receipt for this operation.
                         Err(Failure::NoReceipt) => return Ok(Observation::NoReceipt),
                         Err(Failure::Refused) => return Ok(Observation::Refused),
+                        Err(Failure::NotSent) => return Ok(Observation::NotDispatched),
+                        Err(Failure::Busy(retry_after_seconds)) => {
+                            return Ok(Observation::Busy {
+                                retry_after_seconds,
+                            })
+                        }
                         Err(error) => return Err(failure(error)),
                     }
                 };
@@ -649,7 +655,7 @@ impl Delivery {
 }
 
 /// The first request of a key, or the same one again.
-pub(crate) async fn dispatch_mode(
+async fn dispatch_mode(
     journal: &Handoff<'_>,
     parent: &str,
     keys: &[&str],

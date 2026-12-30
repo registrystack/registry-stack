@@ -399,8 +399,18 @@ async fn historical_acceptance(
     Ok(expired.then_some(value))
 }
 
+/// What an authorized recheck decides anew: the access, or a first request
+/// that its owner refused and that nobody has.
 fn access_hold(reason: &str) -> bool {
-    matches!(reason, "authority-denied" | "owner-unavailable")
+    matches!(
+        reason,
+        "authority-denied" | "owner-unavailable" | "not-sent"
+    )
+}
+
+/// The wait that a busy receiver asked for. The recovery time bounds it too.
+fn asked_wait(retry_after_seconds: Option<u64>) -> i64 {
+    retry_after_seconds.map_or(0, |seconds| seconds.min(86_400) as i64)
 }
 
 fn clear_access_hold(state: &mut Execution, key: &str) -> bool {
@@ -476,7 +486,6 @@ pub(crate) async fn mark_rechecks(
         }
         let recoverable = |r: &str| {
             access_hold(r)
-                || !handed && r == "not-sent"
                 || handed
                     && matches!(
                         r,
@@ -1600,7 +1609,7 @@ impl Flow {
                 )
                 .await?;
                 phase = if stopping { "unknown" } else { "unsent" };
-                delay = delay.max(super::asked_wait(retry_after_seconds));
+                delay = delay.max(asked_wait(retry_after_seconds));
             }
             Observation::ConditionRefused
                 if a.first
