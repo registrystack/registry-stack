@@ -372,6 +372,23 @@ async fn carried_and_new_requests_share_the_active_request_limit() {
     assert!(quiet.await.is_err());
 }
 
+/// The peer takes the connection and never answers the handshake.
+#[tokio::test]
+#[ignore = "requires disposable TLS fixture"]
+async fn a_carried_call_that_never_connects_in_time_counts_as_not_sent() {
+    let (office, rules, listener) = live_booking().await;
+    let (before, runtime) = installed(&office, rules.clone());
+    let first = request(&before, &runtime, application()).await;
+    let brief = edited(rules.clone(), &[("connectTimeoutMilliseconds", json!(100))]);
+    let (host, _) = carried(&office, rules, brief).unwrap();
+    let silent = async {
+        let _connection = listener.accept().await.unwrap();
+        sleep(Duration::from_millis(400)).await;
+    };
+    let (observed, ()) = tokio::join!(host.observe(&first, Mode::Dispatch, None), silent);
+    assert!(matches!(observed, Observation::NotDispatched));
+}
+
 #[tokio::test]
 #[ignore = "requires disposable TLS fixture"]
 async fn a_carried_write_trusts_only_the_active_certificates() {
