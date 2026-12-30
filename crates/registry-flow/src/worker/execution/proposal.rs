@@ -271,12 +271,18 @@ pub(super) async fn record(
     } else {
         // The signed delivery has not been acknowledged. A competing actor's
         // real submission can now be admitted independently on redelivery.
-        tx.execute(
-            "DELETE FROM flow_proposal_submissions WHERE run_id=$1 AND step=$2",
-            &[&request.run, &request.step],
-        )
-        .await?;
+        release(tx, request).await?;
     }
+    Ok(())
+}
+
+/// Free the slot of a submission that provably never left.
+pub(super) async fn release(tx: &Transaction<'_>, request: &Invocation) -> Result<()> {
+    tx.execute(
+        "DELETE FROM flow_proposal_submissions WHERE run_id=$1 AND step=$2 AND committed_digest IS NULL",
+        &[&request.run, &request.step],
+    )
+    .await?;
     Ok(())
 }
 

@@ -108,10 +108,16 @@ fn incompatible_delivery(_rejected_binding: registry_flow_delivery::Failure) -> 
 }
 
 /// Only the v1alpha2 worker keeps an earlier request apart from one that never
-/// left or found its receiver busy. For v1alpha1 both stay unknown.
+/// left or found its receiver busy, and waits for the account that sent it. For
+/// v1alpha1 all of them stay unknown.
 fn known_to_format(v2: bool, observation: Observation) -> Observation {
     match observation {
-        Observation::NotDispatched | Observation::Busy { .. } | Observation::Refused if !v2 => {
+        Observation::NotDispatched
+        | Observation::Busy { .. }
+        | Observation::OtherAccount
+        | Observation::Refused
+            if !v2 =>
+        {
             Observation::Unknown
         }
         observation => observation,
@@ -123,7 +129,12 @@ fn a_request_of_the_v1alpha1_format_that_never_left_stays_unknown() {
     let busy = Observation::Busy {
         retry_after_seconds: None,
     };
-    for answer in [Observation::NotDispatched, busy, Observation::Refused] {
+    for answer in [
+        Observation::NotDispatched,
+        busy,
+        Observation::OtherAccount,
+        Observation::Refused,
+    ] {
         assert!(matches!(
             known_to_format(false, answer),
             Observation::Unknown
