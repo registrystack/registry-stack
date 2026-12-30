@@ -91,6 +91,19 @@ impl Database {
         Ok(())
     }
 
+    /// Keep the receipts that a redelivered activity can still ask for.
+    pub(crate) async fn trim_receipts(&self, ticket: Ticket, kept: i64) -> Result<()> {
+        self.client()
+            .await?
+            .execute(
+                "DELETE FROM flow_activity_receipts
+                WHERE run_id=$1 AND generation=$2 AND invocation<$3",
+                &[&ticket.run, &ticket.generation, &(ticket.invocation - kept)],
+            )
+            .await?;
+        Ok(())
+    }
+
     async fn expire_history(&self, engine: &Client) -> Result<()> {
         let due=self.client().await?.query(
             "SELECT r.run_id,r.generation FROM flow_runs r JOIN flow_retention p USING(activation_id)

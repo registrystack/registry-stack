@@ -21,7 +21,7 @@ use registry_platform_posture::Posture;
 use serde_json::{json, Value};
 use std::{
     collections::BTreeMap,
-    sync::Arc,
+    sync::{Arc, PoisonError},
     time::{Duration, Instant, SystemTime},
 };
 
@@ -434,9 +434,35 @@ async fn recover(engine: &Engine, interval: Duration) -> std::convert::Infallibl
     let mut sweep = tokio::time::interval(interval);
     sweep.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut failing: Option<(Instant, Instant)> = None;
+    let mut incomplete: Option<Instant> = None;
     loop {
         sweep.tick().await;
-        match (engine.sweep().await, failing) {
+        let began = Instant::now();
+        let work = engine.sweep();
+        tokio::pin!(work);
+        let outcome = loop {
+            match tokio::time::timeout(REPEAT, &mut work).await {
+                Ok(outcome) => break outcome,
+                Err(_still_running) => tracing::warn!(
+                    seconds = began.elapsed().as_secs(),
+                    "The recovery sweep is still running"
+                ),
+            }
+        };
+        if let Ok(report) = &outcome {
+            if report.unavailable + report.stalled > 0
+                && incomplete.is_none_or(|logged| logged.elapsed() >= REPEAT)
+            {
+                tracing::warn!(
+                    unavailable = report.unavailable,
+                    stalled = report.stalled,
+                    stalled_seconds = report.stalled_seconds,
+                    "The recovery sweep left work behind and will try it again"
+                );
+                incomplete = Some(Instant::now());
+            }
+        }
+        match (outcome, failing) {
             (Ok(_), None) => {}
             (Ok(_), Some((since, _))) => {
                 tracing::warn!(
@@ -703,18 +729,55 @@ async fn metrics(State(api): State<Arc<Api>>, headers: HeaderMap) -> Result<impl
         )
         .map_err(|_invalid_metric_sample| Error::Unavailable)?;
     }
-    view.header(
-        "flow_late_checks_total",
-        Some("Checks started later than the permitted delay since this worker started"),
-        MetricKind::Counter,
-    )
-    .map_err(|_invalid_metric_definition| Error::Unavailable)?;
-    view.sample(
-        "flow_late_checks_total",
-        &[],
-        api.flow.late.load(std::sync::atomic::Ordering::Relaxed),
-    )
-    .map_err(|_invalid_metric_sample| Error::Unavailable)?;
+    let (completed, sweep) = *api
+        .flow
+        .swept
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    let late = api.flow.late.load(std::sync::atomic::Ordering::Relaxed);
+    for (name, help, kind, value) in [
+        (
+            "flow_late_checks_total",
+            "Checks started later than the permitted delay since this worker started",
+            MetricKind::Counter,
+            i64::try_from(late),
+        ),
+        (
+            "flow_sweep_age_seconds",
+            "Seconds since the last completed recovery sweep",
+            MetricKind::Gauge,
+            i64::try_from(completed.elapsed().as_secs()),
+        ),
+        (
+            "flow_sweep_unavailable",
+            "Steps that the last recovery sweep left to the next one",
+            MetricKind::Gauge,
+            i64::try_from(sweep.unavailable),
+        ),
+        (
+            "flow_stalled_runs",
+            "Runs that stand still and could not get a new execution",
+            MetricKind::Gauge,
+            i64::try_from(sweep.stalled),
+        ),
+        (
+            "flow_stalled_seconds",
+            "Seconds since the oldest stalled run was due",
+            MetricKind::Gauge,
+            Ok(sweep.stalled_seconds),
+        ),
+        (
+            "flow_unsettled_writes",
+            "Writes with a lost reply that a person must check at the destination",
+            MetricKind::Gauge,
+            i64::try_from(sweep.unsettled),
+        ),
+    ] {
+        view.header(name, Some(help), kind)
+            .map_err(|_invalid_metric_definition| Error::Unavailable)?;
+        view.sample(name, &[], value.unwrap_or(i64::MAX))
+            .map_err(|_invalid_metric_sample| Error::Unavailable)?;
+    }
     Ok(([(header::CONTENT_TYPE, CONTENT_TYPE)], view.finish()))
 }
 
@@ -727,7 +790,9 @@ impl IntoResponse for Error {
             Error::Denied => StatusCode::FORBIDDEN,
             Error::Missing => StatusCode::NOT_FOUND,
             Error::Conflict => StatusCode::CONFLICT,
-            Error::Incompatible | Error::Unavailable => StatusCode::SERVICE_UNAVAILABLE,
+            Error::Incompatible | Error::HistoryUnsupported | Error::Unavailable => {
+                StatusCode::SERVICE_UNAVAILABLE
+            }
         };
         let code = self.to_string();
         let trace = http::TraceContext::server_created();

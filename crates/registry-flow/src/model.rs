@@ -30,6 +30,8 @@ pub enum Error {
     Conflict,
     #[error("flow.deployment.incompatible")]
     Incompatible,
+    #[error("flow.deployment.history-unsupported")]
+    HistoryUnsupported,
     #[error("flow.runtime.unavailable")]
     Unavailable,
 }
@@ -57,7 +59,8 @@ impl Error {
 }
 
 impl From<tokio_postgres::Error> for Error {
-    fn from(_may_quote_row: tokio_postgres::Error) -> Self {
+    fn from(may_quote_row: tokio_postgres::Error) -> Self {
+        crate::db::note_disconnect(&may_quote_row);
         Error::Unavailable
     }
 }

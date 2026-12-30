@@ -124,7 +124,7 @@ def installation(owners, endpoint, env, raw):
 
 
 def check_plan(plan, site, package, pin, raw):
-    assert plan["packageDigest"] == package and plan["interpreterVersion"] == "2.0.0"
+    assert plan["packageDigest"] == package and plan["interpreterVersion"] == "2.1.0"
     assert plan["definitions"]["stock_check"] == pin
     assert plan["operations"] == ["register.read"] and not plan["eventTriggers"]
     schedules = plan["schedules"]

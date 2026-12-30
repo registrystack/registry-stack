@@ -785,6 +785,14 @@ async fn stopped_manual_booking_without_a_close_operation_parks() {
         step(&flow, run, tick + 1, false).await,
         Turn::Blocked
     ));
+    // Every sweep still names it to the operator.
+    let engine = engine::Engine::start(flow.clone(), std::time::Duration::from_secs(3600))
+        .await
+        .unwrap();
+    for _ in 0..2 {
+        assert_eq!(engine.sweep().await.unwrap().unsettled, 1);
+    }
+    engine.stop().await.unwrap();
     assert_eq!(*owner.calls.lock().unwrap(), [Mode::Dispatch]);
     assert!(flow.status(&caller, run).await.unwrap().receipt.is_none());
 }

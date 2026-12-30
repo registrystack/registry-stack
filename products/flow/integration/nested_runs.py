@@ -186,7 +186,7 @@ def install(args, root, stack):
     host = issuance_runs.create_host(args, root, env, address, origin, hook, roles, tested["digest"])
     host.cli("migrate")
     plan = host.cli("plan")
-    assert plan["packageDigest"] == tested["digest"] and plan["interpreterVersion"] == "2.0.0"
+    assert plan["packageDigest"] == tested["digest"] and plan["interpreterVersion"] == "2.1.0"
     assert set(plan["operations"]) == {"register.read", "offices.review"}
     checked = tested["plan"]
     steps = plan["processes"]["renewal"]["steps"]

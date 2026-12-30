@@ -108,7 +108,7 @@ def install(args, root, stack, *, conditional=False, prepare=None, loss=None):
     write(root / "runtime.yaml", runtime)
     host.cli("migrate")
     plan = host.cli("plan")
-    assert plan["packageDigest"] == digest and plan["interpreterVersion"] == "2.0.0"
+    assert plan["packageDigest"] == digest and plan["interpreterVersion"] == "2.1.0"
     wanted = {"register.read", "offices.review"}
     if conditional:
         wanted.add("register.action")

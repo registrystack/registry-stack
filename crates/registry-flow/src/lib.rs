@@ -25,7 +25,7 @@ pub use service::Flow;
 
 pub const ENGINE_VERSION: &str = "duroxide-0.2.1/pg-0.2.0";
 pub const INTERPRETER_VERSION: &str = "1.0.0";
-pub const INTERPRETER_VERSION_V2: &str = "2.0.0";
+pub const INTERPRETER_VERSION_V2: &str = "2.1.0";
 mod installed;
 pub use installed::{Deployment, ExclusiveTarget, InstalledPlan, Standalone};
 pub mod cli;

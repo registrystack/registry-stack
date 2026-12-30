@@ -535,7 +535,11 @@ impl Runtime {
         use tracing_subscriber::{
             filter::LevelFilter, layer::SubscriberExt, util::SubscriberInitExt,
         };
+        let limit = crate::engine::limit_log();
         let _ = tracing_subscriber::registry()
+            .with(tracing_subscriber::filter::dynamic_filter_fn(
+                move |line, _| limit(line),
+            ))
             .with(
                 tracing_subscriber::filter::Targets::new()
                     .with_target("duroxide", LevelFilter::WARN)

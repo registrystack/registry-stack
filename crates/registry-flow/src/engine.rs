@@ -1,25 +1,57 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use crate::{
-    db::audit, Error, Flow, Result, ENGINE_VERSION, INTERPRETER_VERSION, INTERPRETER_VERSION_V2,
+    db::{audit, intent, watch_disconnect},
+    worker::execution::checked_request,
+    Error, Flow, Result, ENGINE_VERSION, INTERPRETER_VERSION, INTERPRETER_VERSION_V2,
 };
 use duroxide::{
     runtime::{
         registry::{ActivityRegistry, VersionPolicy},
         Runtime, RuntimeOptions,
     },
-    Client, OrchestrationContext, OrchestrationRegistry, OrchestrationStatus,
+    Client, OrchestrationContext, OrchestrationRegistry, OrchestrationStatus, PruneOptions,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use std::{sync::Arc, time::Duration};
+use std::{
+    collections::{HashMap, HashSet},
+    future::Future,
+    sync::{Arc, Mutex, PoisonError},
+    time::{Duration, Instant},
+};
 use tokio_postgres::Transaction;
 use uuid::Uuid;
 
 const PROCESS: &str = "RegistryFlow";
 const ACTIVITY: &str = "flow-advance-v1";
 const FINALIZE: &str = "flow-finalize-v1";
+const TRIM: &str = "flow-trim-v1";
 const WAKE: &str = "flow-wake-v1";
+
+/// Activities in one history before the run continues in a new one. The
+/// number belongs to the interpreter version: a replay must change histories
+/// at the same place.
+const HISTORY_TURNS: i64 = 32;
+/// How long an activity repeats its work while the database is away. A
+/// restart of the database fits. A longer absence ends the execution, and
+/// the sweep starts its successor.
+const RECONNECT: Duration = Duration::from_secs(60);
+/// A replaced execution made progress if it finished this many activities.
+const PROGRESS_TURNS: i64 = 8;
+/// The delay of each replacement without progress in between. After the last
+/// one the run waits for an operator.
+const REPLACEMENT_DELAY_SECONDS: [i64; 3] = [0, 60, 300];
+
+/// A run that has done nothing for this long beyond the permitted delay, and
+/// that this process has seen unchanged for this long, is stalled. A call of
+/// an owner takes a minute at most.
+pub(crate) const STALLED: Duration = Duration::from_secs(600);
+/// The limit of one step of the sweep. A statement of the ledger has its own
+/// shorter one, a call of the engine provider has none.
+const STEP: Duration = Duration::from_secs(60);
+/// Steps in a row without a database connection that end a sweep early.
+const LOST_STEPS: u8 = 3;
 
 // $1 is the permitted delay in milliseconds.
 const LATE: &str = "COALESCE(wait_revision=revision
@@ -31,6 +63,9 @@ const SUPPORTED: &[(&str, &str)] = &[
     (ENGINE_VERSION, INTERPRETER_VERSION),
     (ENGINE_VERSION, INTERPRETER_VERSION_V2),
 ];
+
+/// Interpreter versions of earlier history forms. Their ledgers are refused.
+pub(crate) const RETIRED: &[&str] = &["2.0.0"];
 
 pub(crate) fn supported(engine: &str, interpreter: &str) -> bool {
     SUPPORTED.contains(&(engine, interpreter))
@@ -85,12 +120,30 @@ pub(crate) enum Turn {
 
 // Replay contains only opaque IDs, control outcomes and elapsed durations.
 // Do not read a clock, package, mutable configuration or database here.
+// The ledger holds everything a run needs, so a new history starts from the
+// ticket alone. Unread wakes move along with it.
 async fn orchestrate(
     ctx: OrchestrationContext,
     mut ticket: Ticket,
 ) -> std::result::Result<Option<Uuid>, String> {
     let mut activity = ACTIVITY;
+    let version = ctx.orchestration_version();
+    let first = ticket.invocation;
     loop {
+        if version != INTERPRETER_VERSION
+            && ticket.invocation - first >= HISTORY_TURNS
+            && activity == ACTIVITY
+        {
+            ctx.schedule_activity_typed::<_, ()>(TRIM, &ticket).await?;
+            // An unversioned successor would resolve to no registration.
+            return ctx
+                .continue_as_new_versioned(
+                    version,
+                    serde_json::to_string(&ticket).map_err(|e| e.to_string())?,
+                )
+                .await
+                .map(|_never_resolves| None);
+        }
         let turn: Turn = ctx.schedule_activity_typed(activity, &ticket).await?;
         ticket.invocation += 1;
         activity = ACTIVITY;
@@ -123,15 +176,61 @@ pub struct Engine {
     client: Client,
     flow: Flow,
     margin_ms: i64,
+    /// Overdue runs with the revision and the time of their first sight.
+    pub(crate) overdue: Mutex<HashMap<Uuid, (i64, Instant)>>,
+    /// Writes without an answer that this process has already reported.
+    unsettled: Mutex<HashSet<String>>,
 }
 
-#[derive(Default, Debug, Serialize)]
+#[derive(Clone, Copy, Default, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Sweep {
     pub delivered: usize,
+    pub replaced: usize,
     pub interrupted: usize,
     pub unavailable: usize,
     pub audit_exported: usize,
+    /// Runs that the engine calls running although nothing moves them, and
+    /// that no new execution could take up.
+    pub stalled: usize,
+    pub stalled_seconds: i64,
+    /// Writes that may have arrived, where only a person can find out.
+    pub unsettled: usize,
+    #[serde(skip)]
+    lost: u8,
+}
+
+impl Sweep {
+    /// One step for one run or one table. A step that fails or hangs is left
+    /// to the next sweep and keeps no other from its turn. Without a database
+    /// the sweep ends early.
+    async fn step<T>(&mut self, work: impl Future<Output = Result<T>>) -> Result<Option<T>> {
+        let limited = async {
+            tokio::time::timeout(STEP, work)
+                .await
+                .unwrap_or(Err(Error::Unavailable))
+        };
+        let (result, lost) = watch_disconnect(limited).await;
+        self.lost = if lost && result.is_err() {
+            self.lost + 1
+        } else {
+            0
+        };
+        match result {
+            Ok(value) => Ok(Some(value)),
+            Err(error) if self.lost >= LOST_STEPS => Err(error),
+            Err(_left_to_the_next_sweep) => {
+                self.unavailable += 1;
+                Ok(None)
+            }
+        }
+    }
+}
+
+enum Repair {
+    None,
+    Replaced,
+    Interrupted,
 }
 
 /// Interrupt only the observed generation and revision. Both the sweeper and
@@ -164,6 +263,94 @@ pub(crate) async fn interrupt(
     Ok(changed)
 }
 
+/// Continue a run whose execution ended or stalled without it, for example
+/// because the engine could not commit a turn. The successor reads the
+/// ledger, which alone decides whether a request is sent, looked up or closed.
+/// Return nothing when only an operator may go on.
+async fn replace(
+    flow: &Flow,
+    tx: &Transaction<'_>,
+    ticket: Ticket,
+    revision: i64,
+) -> Result<Option<Repair>> {
+    let Some(run) = tx
+        .query_opt(
+            "SELECT activation_id,(SELECT count(*) FROM flow_activity_receipts a
+               WHERE a.run_id=r.run_id AND a.generation=r.generation) AS turns
+            FROM flow_runs r WHERE run_id=$1 AND generation=$2 AND revision=$3
+              AND ended_at IS NULL AND NOT interrupted FOR UPDATE",
+            &[&ticket.run, &ticket.generation, &revision],
+        )
+        .await?
+    else {
+        return Ok(Some(Repair::None));
+    };
+    // A write that may have left and has no owner to ask needs a person. So
+    // does a request that the installed procedure no longer explains.
+    let Some(plan) = flow.plans.get(&run.get::<_, Uuid>("activation_id")) else {
+        return Ok(None);
+    };
+    for effect in tx
+        .query(
+            "SELECT * FROM flow_effects WHERE run_id=$1 AND occurrence_id IS NOT NULL
+             AND disposition IS NULL AND first_handed_at IS NOT NULL",
+            &[&ticket.run],
+        )
+        .await?
+    {
+        let settlement = checked_request(&effect, ticket.run)
+            .ok()
+            .and_then(|request| Some(request.selected(plan.as_ref())?.recovery.settlement));
+        if settlement.is_none_or(|by| by == Some(registry_flow_core::Settlement::Manual)) {
+            return Ok(None);
+        }
+    }
+    let repeats = if run.get::<_, i64>("turns") >= PROGRESS_TURNS {
+        0
+    } else {
+        tx.query_opt(
+            "SELECT (detail->>'repeats')::bigint FROM flow_audit_intents
+             WHERE run_id=$1 AND action='execution-replaced'
+               AND (detail->>'generation')::bigint=$2",
+            &[&ticket.run, &ticket.generation],
+        )
+        .await?
+        .map_or(0, |row| row.get::<_, i64>(0) + 1)
+    };
+    let Some(delay) = usize::try_from(repeats)
+        .ok()
+        .and_then(|n| REPLACEMENT_DELAY_SECONDS.get(n))
+    else {
+        return Ok(None);
+    };
+    let generation = ticket.generation + 1;
+    tx.execute(
+        "UPDATE flow_runs SET generation=$2,started_at=NULL,revision=revision+1,
+        check_expected_at=NULL,wait_revision=NULL WHERE run_id=$1",
+        &[&ticket.run, &generation],
+    )
+    .await?;
+    // An execution that is not quite over ends at the generation fence.
+    intent(tx, ticket.run, &format!("retire:{}", ticket.generation)).await?;
+    let start = format!("start:{generation}");
+    intent(tx, ticket.run, &start).await?;
+    tx.execute(
+        "UPDATE flow_outbox SET next_attempt_at=clock_timestamp()+$3::bigint*interval '1 second'
+        WHERE run_id=$1 AND intent=$2",
+        &[&ticket.run, &start, delay],
+    )
+    .await?;
+    audit(
+        tx,
+        ticket.run,
+        "execution-replaced",
+        "worker",
+        json!({"generation":generation,"repeats":repeats}),
+    )
+    .await?;
+    Ok(Some(Repair::Replaced))
+}
+
 /// A stop longer than the permitted delay leaves appointments behind. Their
 /// runs go on with the next check, so say once how many there are.
 async fn report_late(flow: &Flow, margin_ms: i64) -> Result<()> {
@@ -186,10 +373,33 @@ async fn report_late(flow: &Flow, margin_ms: i64) -> Result<()> {
         tracing::warn!(
             runs,
             late_seconds = row.get::<_, i64>(1),
-            "Flow was away for longer than the permitted delay. Waiting runs go on."
+            "Checks are due for longer than the permitted delay. Their runs go on now."
         );
     }
     Ok(())
+}
+
+/// While the database is away the engine reports each failed poll, several
+/// times a second. Keep the first lines of each kind and drop the others
+/// until the next minute.
+pub(crate) fn limit_log() -> impl Fn(&tracing::Metadata<'_>) -> bool {
+    const LINES: u32 = 10;
+    const MINUTE: Duration = Duration::from_secs(60);
+    let seen = Mutex::new(HashMap::new());
+    move |line| {
+        if !line.is_event() || !line.target().starts_with("duroxide") {
+            return true;
+        }
+        let mut seen = seen.lock().unwrap_or_else(PoisonError::into_inner);
+        let (since, lines) = seen
+            .entry(line.callsite())
+            .or_insert_with(|| (Instant::now(), 0));
+        if since.elapsed() >= MINUTE {
+            (*since, *lines) = (Instant::now(), 0);
+        }
+        *lines += 1;
+        *lines <= LINES
+    }
 }
 
 fn startup_unavailable(_engine_not_running: duroxide::runtime::RuntimeStartError) -> Error {
@@ -218,13 +428,46 @@ impl Engine {
                     {
                         return Err(Error::Incompatible.to_string());
                     }
-                    handler
-                        .tick(ticket, finalizing, margin_ms, ctx.orchestration_version())
-                        .await
-                        .map_err(|e| e.to_string())
+                    // An error ends the execution. A finished activity or an
+                    // open lease makes the repetition safe. A stop cuts this
+                    // loop off, and the engine delivers the activity again.
+                    let began = Instant::now();
+                    let mut pause = Duration::from_millis(250);
+                    loop {
+                        let work = handler.tick(
+                            ticket,
+                            finalizing,
+                            margin_ms,
+                            ctx.orchestration_version(),
+                        );
+                        match watch_disconnect(work).await {
+                            (Err(Error::Unavailable), true) if began.elapsed() < RECONNECT => {
+                                tokio::time::sleep(pause).await;
+                                pause = (pause * 2).min(Duration::from_secs(5));
+                            }
+                            (result, _) => return result.map_err(|e| e.to_string()),
+                        }
+                    }
                 }
             });
         }
+        let (ledger, client) = (flow.clone(), Client::new(provider.clone()));
+        builder = builder.register_typed(TRIM, move |_ctx, ticket: Ticket| {
+            let (ledger, client) = (ledger.clone(), client.clone());
+            async move {
+                // What remains is removed at the next change of history.
+                let pruned = client
+                    .prune_executions(&ticket.instance(), PruneOptions::default())
+                    .await
+                    .map(drop)
+                    .map_err(provider_unavailable);
+                let trimmed = ledger.db.trim_receipts(ticket, HISTORY_TURNS).await;
+                if pruned.and(trimmed).is_err() {
+                    tracing::warn!(run = %ticket.run, "The finished history of a run was not removed");
+                }
+                Ok(())
+            }
+        });
         report_late(&flow, margin_ms).await?;
         let registry = registry();
         let runtime = Runtime::prepare(
@@ -244,6 +487,8 @@ impl Engine {
             client: Client::new(provider),
             flow,
             margin_ms,
+            overdue: Mutex::default(),
+            unsettled: Mutex::default(),
         })
     }
 
@@ -256,8 +501,10 @@ impl Engine {
         Ok(())
     }
 
-    /// The recorded state answers without reading the history, whose size
-    /// grows with the length of a wait.
+    /// The state recorded for the current execution answers without reading
+    /// its history. The provider stores the end of an execution, its state and
+    /// the start of its successor in one transaction, so a continued one is
+    /// always followed by another.
     async fn running(&self, instance: &str) -> Result<bool> {
         if let Ok(info) = self.client.get_instance_info(instance).await {
             return Ok(matches!(info.status.as_str(), "Running" | "ContinuedAsNew"));
@@ -342,10 +589,11 @@ impl Engine {
 
     /// Invoked on startup and once per recovery interval. Only the engine
     /// fires process timers. Work without an execution is fenced, never
-    /// advanced, and so is overdue work of the first interpreter.
+    /// advanced, and so is overdue work of the first interpreter. The second
+    /// interpreter gets a new execution as long as that can help.
     pub async fn sweep(&self) -> Result<Sweep> {
-        crate::schedule::sweep(&self.flow).await?;
         let mut report = Sweep::default();
+        report.step(crate::schedule::sweep(&self.flow)).await?;
         let pending = self
             .flow
             .db
@@ -372,20 +620,17 @@ impl Engine {
                 generation,
                 invocation: 1,
             };
-            match self
-                .relay(
+            let relayed = report
+                .step(self.relay(
                     ticket,
                     &part,
                     row.get::<_, bool>(3) || generation != row.get::<_, i64>(2),
                     recorded(&row),
-                )
-                .await
-            {
-                Ok(true) => report.delivered += 1,
-                Ok(false) => {}
-                Err(_relay_unconfirmed) => report.unavailable += 1,
-            }
+                ))
+                .await?;
+            report.delivered += usize::from(relayed == Some(true));
         }
+        // An activity in progress has no appointment, only its start.
         let runs = self
             .flow
             .db
@@ -393,45 +638,183 @@ impl Engine {
             .await?
             .query(
                 &format!(
-                    "SELECT run_id,generation,revision,interpreter_version<>$2 AND {LATE}
+                    "SELECT run_id,generation,revision,interpreter_version,{LATE},
+                    extract(epoch FROM clock_timestamp()-COALESCE(check_expected_at,
+                      CASE WHEN state='running' THEN COALESCE(checked_at,started_at) END))::bigint
                     FROM flow_runs WHERE ended_at IS NULL AND NOT interrupted
                       AND started_at IS NOT NULL"
                 ),
-                &[&self.margin_ms, &INTERPRETER_VERSION_V2],
+                &[&self.margin_ms],
             )
             .await?;
+        let stalled = self.stalled(&runs);
         for row in runs {
             let ticket = Ticket {
                 run: row.get(0),
                 generation: row.get(1),
                 invocation: 1,
             };
-            let revision: i64 = row.get(2);
-            let overdue: bool = row.get(3);
-            let discrepancy = match self.running(&ticket.instance()).await {
-                Ok(running) => !running || overdue,
-                Err(_state_unconfirmed) => {
-                    report.unavailable += 1;
-                    overdue
-                }
+            let second = row.get::<_, &str>(3) == INTERPRETER_VERSION_V2;
+            let overdue = if second {
+                stalled.contains(&ticket.run)
+            } else {
+                row.get(4)
             };
-            if discrepancy {
-                let mut client = self.flow.db.client().await?;
-                let tx = client.transaction().await?;
-                if interrupt(&tx, ticket, revision, overdue).await? {
-                    report.interrupted += 1;
+            let repair = report
+                .step(self.repair(ticket, row.get(2), second, overdue))
+                .await?;
+            match repair {
+                Some(Repair::Replaced) => report.replaced += 1,
+                Some(Repair::Interrupted) => report.interrupted += 1,
+                Some(Repair::None) | None if second && overdue => {
+                    report.stalled += 1;
+                    report.stalled_seconds = report.stalled_seconds.max(row.get(5));
                 }
-                tx.commit().await?;
+                Some(Repair::None) | None => {}
             }
         }
-        match self.flow.export_audit().await {
-            Ok(n) => report.audit_exported = n,
-            Err(_export_unconfirmed) => report.unavailable += 1,
+        if let Some(n) = report.step(self.unsettled()).await? {
+            report.unsettled = n;
         }
-        if self.flow.db.expire(&self.client).await.is_err() {
-            report.unavailable += 1;
+        if let Some(n) = report.step(self.flow.export_audit()).await? {
+            report.audit_exported = n;
         }
+        report.step(self.flow.db.expire(&self.client)).await?;
+        *self
+            .flow
+            .swept
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = (Instant::now(), report);
         Ok(report)
+    }
+
+    /// A write with manual settlement whose reply was lost waits for a person.
+    /// Say once what to check, with the key that `close-unverified` expects.
+    async fn unsettled(&self) -> Result<usize> {
+        let effects = self
+            .flow
+            .db
+            .client()
+            .await?
+            .query(
+                "SELECT e.*,r.activation_id FROM flow_effects e JOIN flow_runs r USING(run_id)
+                WHERE r.ended_at IS NULL AND e.occurrence_id IS NOT NULL AND e.kind='other'
+                  AND e.phase IN ('unknown','reserved') AND e.first_handed_at IS NOT NULL
+                  AND e.disposition IS NULL AND e.evidence IS NULL
+                  AND (e.leased_until IS NULL OR e.leased_until<=clock_timestamp())",
+                &[],
+            )
+            .await?;
+        let mut found = HashSet::new();
+        for effect in effects {
+            let run: Uuid = effect.get("run_id");
+            let Some(plan) = self.flow.plans.get(&effect.get::<_, Uuid>("activation_id")) else {
+                continue;
+            };
+            let request = checked_request(&effect, run)?;
+            if !request.selected(plan.as_ref()).is_some_and(|operation| {
+                operation.recovery.settlement == Some(registry_flow_core::Settlement::Manual)
+            }) {
+                continue;
+            }
+            let step = format!("{run}/{}", request.step);
+            let occurrence = self.flow.pseudonym("occurrence-status-v1", &step)?;
+            if !self
+                .unsettled
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .contains(&occurrence)
+            {
+                tracing::warn!(
+                    %run,
+                    occurrence,
+                    operation = request.operation,
+                    destination = request.destination,
+                    sent_at = %effect.get::<_, chrono::DateTime<chrono::Utc>>("first_handed_at"),
+                    "A request may have arrived, but its reply was lost. Check at the destination. Flow does not send it again."
+                );
+            }
+            found.insert(occurrence);
+        }
+        let number = found.len();
+        *self
+            .unsettled
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = found;
+        Ok(number)
+    }
+
+    /// The runs of the second interpreter that stand still although the
+    /// engine had time to take them up. A start, an outage or a full queue
+    /// can leave many overdue runs behind, which soon go on by themselves.
+    fn stalled(&self, runs: &[tokio_postgres::Row]) -> HashSet<Uuid> {
+        let limit = self.margin_ms / 1000 + STALLED.as_secs() as i64;
+        let mut known = self.overdue.lock().unwrap_or_else(PoisonError::into_inner);
+        let earlier = std::mem::take(&mut *known);
+        let mut stalled = HashSet::new();
+        for row in runs {
+            if row.get::<_, &str>(3) != INTERPRETER_VERSION_V2
+                || row.get::<_, Option<i64>>(5).is_none_or(|age| age < limit)
+            {
+                continue;
+            }
+            let (run, revision) = (row.get(0), row.get(2));
+            let since = match earlier.get(&run) {
+                Some((seen, since)) if *seen == revision => *since,
+                _ => Instant::now(),
+            };
+            known.insert(run, (revision, since));
+            if since.elapsed() >= STALLED {
+                stalled.insert(run);
+            }
+        }
+        stalled
+    }
+
+    /// `overdue` blocks a run of the first interpreter. A run of the second
+    /// one keeps waiting when it is stalled and no new execution can help.
+    async fn repair(
+        &self,
+        ticket: Ticket,
+        revision: i64,
+        second: bool,
+        overdue: bool,
+    ) -> Result<Repair> {
+        let running = match self.running(&ticket.instance()).await {
+            Ok(running) => running,
+            Err(_state_unconfirmed) if overdue => true,
+            Err(error) => return Err(error),
+        };
+        if running && !overdue {
+            return Ok(Repair::None);
+        }
+        let mut client = self.flow.db.client().await?;
+        let tx = client.transaction().await?;
+        let replaced = if second {
+            replace(&self.flow, &tx, ticket, revision).await?
+        } else {
+            None
+        };
+        let repair = match replaced {
+            Some(repair) => repair,
+            None if second && running => Repair::None,
+            None if interrupt(&tx, ticket, revision, overdue).await? => Repair::Interrupted,
+            None => Repair::None,
+        };
+        tx.commit().await?;
+        match repair {
+            Repair::None => {}
+            Repair::Replaced => tracing::warn!(
+                run = %ticket.run,
+                stalled = running,
+                "The execution of a run ended or stalled. A new one continues the run."
+            ),
+            Repair::Interrupted => tracing::warn!(
+                run = %ticket.run,
+                "The execution of a run ended. An operator must reconcile the run."
+            ),
+        }
+        Ok(repair)
     }
 }
 
@@ -443,7 +826,7 @@ mod tests {
     fn exact_registry_does_not_select_latest() {
         let registry = registry();
         assert!(registry.resolve_version(PROCESS).is_none());
-        for v in ["1.0.0", "2.0.0"] {
+        for v in ["1.0.0", "2.1.0"] {
             assert!(supported(ENGINE_VERSION, v));
             assert!(registry
                 .resolve_handler_exact(PROCESS, &v.parse().unwrap())
@@ -452,7 +835,40 @@ mod tests {
         for v in ["", "latest", "1.0", "1.0.1", "2.0.0-rc.1", "3.0.0"] {
             assert!(!supported(ENGINE_VERSION, v));
         }
-        assert!(!supported("duroxide-0.2.1/pg-0.2.1", "2.0.0"));
+        assert!(!supported("duroxide-0.2.1/pg-0.2.1", "2.1.0"));
+    }
+
+    #[test]
+    fn a_repeated_engine_line_is_limited_and_the_first_ones_are_kept() {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        use tracing_subscriber::layer::SubscriberExt;
+        struct Lines(Arc<AtomicU32>);
+        impl<S: tracing::Subscriber> tracing_subscriber::Layer<S> for Lines {
+            fn on_event(
+                &self,
+                _: &tracing::Event<'_>,
+                _: tracing_subscriber::layer::Context<'_, S>,
+            ) {
+                self.0.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+        let (seen, limit) = (Arc::new(AtomicU32::new(0)), limit_log());
+        let subscriber = tracing_subscriber::registry()
+            .with(tracing_subscriber::filter::dynamic_filter_fn(
+                move |line, _| limit(line),
+            ))
+            .with(Lines(seen.clone()));
+        tracing::subscriber::with_default(subscriber, || {
+            for _ in 0..50 {
+                tracing::warn!(target: "duroxide::runtime", "a failed poll");
+            }
+            assert_eq!(seen.swap(0, Ordering::Relaxed), 10);
+            tracing::warn!(target: "duroxide::runtime", "another line");
+            for _ in 0..50 {
+                tracing::warn!(target: "registry_flow", "a line of Flow");
+            }
+            assert_eq!(seen.load(Ordering::Relaxed), 51);
+        });
     }
 }
 

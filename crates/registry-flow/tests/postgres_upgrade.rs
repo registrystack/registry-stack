@@ -502,13 +502,13 @@ async fn selected_interpreter(root: &Path, db: &Database, user: &Principal) {
         .await
         .unwrap()
         .get::<_, String>(0),
-        "2.0.0"
+        "2.1.0"
     );
     assert!(db.inspect().await.unwrap().blocked.is_empty());
     let engine = Engine::start(flow.clone(), Duration::from_secs(10))
         .await
         .unwrap();
-    for (id, version) in [(queued, "1.0.0"), (run, "2.0.0")] {
+    for (id, version) in [(queued, "1.0.0"), (run, "2.1.0")] {
         let result = wait(&flow, &engine, user, id, "completed").await;
         assert_eq!(result.output, Some(json!({"band":"higher"})));
         assert_eq!(

@@ -25,10 +25,32 @@
   recovery sweep no longer delays requests. A stop signal ends the service
   within ten seconds.
 - A v2 run goes on after a pause longer than `maximumDelaySeconds`. Before,
-  every waiting run was blocked and needed `reconcile`. Flow looks up a request
-  whose reply was lost, and sends nothing again without an answer of the owner.
-  The log names the pause and the number of waiting runs. The metric
-  `flow_late_checks_total` counts late checks.
+  each run whose next check fell into the pause was blocked and needed
+  `reconcile`. Flow looks up a write whose reply was lost and does not send it
+  again without an answer of the owner. A plain read may be repeated. A pause
+  longer than the recovery time of a call that was sent still leaves that call
+  to an operator. The log gives the number of late runs and the longest delay.
+  The metric `flow_late_checks_total` counts late checks.
+- A lost database connection no longer blocks a v2 run. A step repeats its
+  work for up to a minute. If the engine ends an execution all the same, the
+  recovery sweep starts a new one, which continues from the ledger. After
+  three new executions without progress the run waits for `reconcile`. A write
+  that only a person can settle is never repeated this way.
+- A v2 run that stands still although the engine calls it running gets a new
+  execution too. The metrics `flow_stalled_runs` and `flow_stalled_seconds`
+  report the runs where this is not possible. `flow_sweep_age_seconds` and
+  `flow_sweep_unavailable` show whether the recovery sweep does its work.
+  `flow_unsettled_writes` counts the writes a person must check, and the log
+  names each one.
+- The history of a v2 run stays small however long it waits. Before, each
+  check made the history longer until the run failed.
+- A hint that arrives while a check is running makes the next check due at
+  once. Before, the run waited for its usual interval.
+- BREAKING: The interpreter for v2 is now `2.1.0` and cannot continue a run of
+  `2.0.0`. `migrate`, `plan`, `apply` and `serve` refuse a ledger that holds
+  such a run, open or ended, with `flow.deployment.history-unsupported` and
+  change nothing. Finish the open runs on the earlier version. Then start this
+  version with a new database and keep the old one for its records.
 - Flow defaults to production. [Prepare a fresh database](../../crates/registry-flow/README.md#prepare-a-production-database)
   with distinct migration and serving logins. Existing preview ledgers stay
   in development. Keep using `--posture development` for those ledgers.

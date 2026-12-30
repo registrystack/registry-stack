@@ -743,12 +743,17 @@ async fn v2_refuses_conflicting_bound_completion_field() {
     completion_projection(false).await;
 }
 
+mod database_faults;
 mod dates;
+mod desk;
 mod external;
 mod fair_lookup;
 mod independent;
 mod late_start;
+mod long_wait;
 mod lookup;
 mod not_dispatched;
+mod planned_stop;
+mod replaced_execution;
 mod scripted;
 mod status;
