@@ -149,11 +149,15 @@ roles:
             .unwrap()
     }
 
-    fn checked(&self, args: &[&str], code: i32) -> Vec<Value> {
+    fn report(&self, args: &[&str], code: i32) -> Value {
         let output = self.with_runtime(&[&["check", "--format", "json"][..], args].concat());
         assert_eq!(output.status.code(), Some(code), "{output:?}");
         assert!(output.stderr.is_empty());
-        let mut report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        serde_json::from_slice(&output.stdout).unwrap()
+    }
+
+    fn checked(&self, args: &[&str], code: i32) -> Vec<Value> {
+        let mut report = self.report(args, code);
         serde_json::from_value(report["diagnostics"].take()).unwrap()
     }
 
@@ -226,7 +230,9 @@ fn last_line(output: &Output) -> String {
 fn a_fitting_installation_passes_the_check_and_starts() {
     for deployment in [Deployment::notify(), Deployment::nested()] {
         deployment.write();
-        assert!(deployment.checked(&["--deny-warnings"], 0).is_empty());
+        let report = deployment.report(&["--deny-warnings"], 0);
+        assert_eq!(report["diagnostics"], json!([]));
+        assert_eq!(report["packageCompared"], true);
         let compared = deployment.with_runtime(&["check"]);
         assert_eq!(last_line(&compared), "0 errors, 0 warnings in 2 files");
         let started = deployment.with_runtime(&["capabilities"]);
@@ -249,6 +255,15 @@ fn a_check_without_a_runtime_file_ends_by_saying_what_it_did_not_compare() {
     let last = last_line(&output);
     assert!(last.contains("package was not compared"), "{last}");
     assert!(last.contains("--runtime FILE"), "{last}");
+
+    let output = deployment
+        .host()
+        .args(["check", "--format", "json"])
+        .output()
+        .unwrap();
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["ok"], true);
+    assert_eq!(report["packageCompared"], false);
     deployment.close();
 }
 
@@ -269,7 +284,9 @@ fn one_check_finds_a_key_source_and_the_missing_work_limits() {
     );
     deployment.runtime["authentication"]["jwksSource"]["type"] = json!("test-issuer");
     deployment.write();
-    let found = deployment.checked(&[], 1);
+    let report = deployment.report(&[], 1);
+    assert_eq!(report["packageCompared"], true);
+    let found: Vec<Value> = serde_json::from_value(report["diagnostics"].clone()).unwrap();
     let codes: Vec<&Value> = found
         .iter()
         .filter(|finding| finding["severity"] == "error")
@@ -461,6 +478,7 @@ fn a_package_that_is_not_the_approved_one_is_named_in_the_runtime_file() {
         "/package/root",
         "approved digest",
     );
+    assert_eq!(deployment.report(&[], 1)["packageCompared"], false);
     deployment.close();
 }
 
@@ -479,7 +497,8 @@ fn a_comparison_that_did_not_run_is_never_reported_as_passed() {
         "",
         "--environment",
     );
-    deployment.checked(&["--deny-warnings"], 1);
+    let denied = deployment.report(&["--deny-warnings"], 1);
+    assert_eq!(denied["packageCompared"], false);
     let filled = deployment
         .host()
         .env("FLOW_PACKAGE_PATH", package.as_str().unwrap())
@@ -495,5 +514,6 @@ fn a_comparison_that_did_not_run_is_never_reported_as_passed() {
     let broken = deployment.with_runtime(&["check"]);
     assert_eq!(broken.status.code(), Some(1));
     assert!(last_line(&broken).contains("package was not compared"));
+    assert_eq!(deployment.report(&[], 1)["packageCompared"], false);
     deployment.close();
 }

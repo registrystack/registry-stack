@@ -266,6 +266,8 @@ names, and compares the package with the installation. It needs no secret. It
 finds, for example, a missing `workLimits` and states the numbers to write. Add
 `--environment` when one of the files takes a value from the environment.
 Otherwise the check warns that it did not compare the package.
+A program that reads `--format json` finds the same answer in
+`packageCompared`: rely on `ok` for the package only when it is `true`.
 Startup still opens the provider contracts and the credentials, which this check
 does not.
 

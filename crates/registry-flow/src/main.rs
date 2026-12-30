@@ -43,6 +43,7 @@ async fn main() -> ExitCode {
                         report: file.report_with(ENVELOPE.kind, runtime::check(&file)),
                         unavailable: file.unavailable,
                         note: None,
+                        package_compared: None,
                     }
                 },
             )

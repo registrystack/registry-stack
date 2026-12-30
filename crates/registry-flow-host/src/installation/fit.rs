@@ -306,6 +306,7 @@ pub fn check_files(
             report: site.report_with(ENVELOPE.kind, []),
             unavailable: site.unavailable,
             note: Some("The package was not compared with this installation. To compare it, add --runtime FILE before check."),
+            package_compared: Some(false),
         };
     };
     let file = runtime::inspect(runtime, posture, environment);
@@ -318,6 +319,7 @@ pub fn check_files(
         || in_runtime
             .iter()
             .any(|found| found.path.starts_with("/package") || found.path == "/service");
+    let mut compared = false;
     let note = match (&site.loaded, &file.loaded) {
         (Some(installed), Some(configured)) if !refused => {
             if site.defers_within("")
@@ -336,6 +338,7 @@ pub fn check_files(
             } else {
                 match open_package(&file, &configured.config) {
                     Ok((plan, roles)) => {
+                        compared = true;
                         in_installation.extend(refusal(&site, &installed.config, &plan, &roles));
                     }
                     Err(problem) => in_runtime.push(*problem),
@@ -351,6 +354,7 @@ pub fn check_files(
         report,
         unavailable: site.unavailable || file.unavailable,
         note,
+        package_compared: Some(compared),
     }
 }
 

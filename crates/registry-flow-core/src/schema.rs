@@ -21,6 +21,10 @@ struct FlowReport {
     examples: Option<Index<Progress>>,
     objects: Option<Index<Value>>,
     review: Option<Review>,
+    /// Whether `flow-host check` compared the package with the installation.
+    /// The findings do not cover the package when this is false.
+    #[serde(rename = "packageCompared")]
+    package_compared: Option<bool>,
     diagnostics: Vec<Diagnostic>,
 }
 

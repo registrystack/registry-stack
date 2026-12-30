@@ -159,6 +159,9 @@
   warning when a file takes a value from the environment and `--environment` is
   not given. Without `--runtime`, the text report ends by saying that the
   package was not compared.
+- The JSON report of `flow-host check` has a member `packageCompared`. It is
+  `false` when the check did not compare the package with the installation, so
+  a report with `"ok": true` then covers only the files it read.
 - The project schema states the form of a process `file`:
   `processes/<name>.bpmn`.
 - `POST /v1/flows/{flow}/runs` now returns HTTP 400 with
