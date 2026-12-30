@@ -3,13 +3,13 @@
 //! The test issuer supplies bounded task grants; BReg owns Proposal ownership,
 //! target authorization, current disclosure and every lifecycle transition.
 
-#[path = "support/breg_service.rs"]
+#[path = "support/citizen/breg_service.rs"]
 mod breg_service;
-#[path = "support/citizen_project.rs"]
+#[path = "support/citizen/citizen_project.rs"]
 mod citizen_project;
-#[path = "support/gateway.rs"]
+#[path = "support/citizen/gateway.rs"]
 mod gateway;
-#[path = "support/mock_registry.rs"]
+#[path = "../../registry-breg-mcp/tests/support/mock_registry.rs"]
 mod mock_registry;
 #[path = "../../registry-breg-review/tests/support/mod.rs"]
 mod review_support;
@@ -333,7 +333,7 @@ async fn native_citizen_gateway_and_review_share_engine_owned_authority() {
     .replace("algorithms: [EdDSA]", "algorithms: [ES256]");
     std::fs::write(&config, doc).unwrap();
     let gateway_process = Process::start(
-        Path::new(env!("CARGO_BIN_EXE_breg-mcp")),
+        Path::new(env!("CARGO_BIN_EXE_registry-mcp")),
         &config,
         gateway_port,
     )

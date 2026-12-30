@@ -29,7 +29,7 @@ use axum::{
     routing::post,
     Router,
 };
-use registry_breg_mcp::{config::RuntimeConfig, runtime};
+use registry_mcp::{config::RuntimeConfig, runtime};
 use registry_platform_crypto::{generate_private_jwk, GeneratedKeyAlgorithm, PrivateJwk};
 use registry_platform_testing::{
     ExchangeProfile, TestActorKind, TestAuthorizationServer, TestClient,
@@ -63,17 +63,17 @@ pub const ADDRESS_B: &str = "5b0a3c1e-2d4f-4a6b-8c9d-0e1f2a3b4c5d";
 /// that contains it has leaked a secret.
 pub const AUDIT_KEY: &str = "harness-audit-hash-key-0123456789abcdef0123456789abcdef";
 
-/// The per-citizen and per-client token buckets the gateway starts with.
+/// The per-principal and per-client token buckets the gateway starts with.
 #[derive(Clone, Copy)]
 pub struct Limits {
-    pub per_citizen_burst: u32,
+    pub per_principal_burst: u32,
     pub per_client_burst: u32,
 }
 
 impl Default for Limits {
     fn default() -> Self {
         Self {
-            per_citizen_burst: 100,
+            per_principal_burst: 100,
             per_client_burst: 100,
         }
     }
@@ -253,7 +253,7 @@ impl Harness {
 }
 
 /// Load the runtime configuration at `path` and serve the gateway it
-/// describes on `listener`, exactly as `breg-mcp serve` would.
+/// describes on `listener`, exactly as `registry-mcp serve` would.
 pub async fn serve(listener: tokio::net::TcpListener, path: &Path) {
     let loaded = RuntimeConfig::load_with_posture(
         path,
@@ -263,10 +263,9 @@ pub async fn serve(listener: tokio::net::TcpListener, path: &Path) {
         },
     )
     .expect("runtime configuration loads");
-    let app =
-        runtime::build_with_posture(&loaded.config, &loaded.posture, loaded.development.as_ref())
-            .await
-            .expect("gateway builds");
+    let app = runtime::build_with_posture(&loaded)
+        .await
+        .expect("gateway builds");
     tokio::spawn(async move {
         axum::serve(listener, app).await.expect("gateway serves");
     });
@@ -369,8 +368,9 @@ pub struct Document<'a> {
 
 pub fn document(values: &Document<'_>) -> String {
     format!(
-        r#"apiVersion: id.registrystack.org/formats/breg/mcp-runtime/v1alpha1
-kind: BRegMcpRuntimeConfig
+        r#"apiVersion: id.registrystack.org/formats/platform/mcp-runtime/v1alpha1
+kind: PlatformMcpRuntimeConfig
+name: Citizen assistant
 listener:
   bind: {listen}
   tlsTermination: loopback-plaintext
@@ -389,39 +389,44 @@ resourceServer:
         uri: {jwks}
       algorithms: [EdDSA]
       allowedClients: [{CHAT_HOST}]
-registry:
-  baseUrl: {registry}
-  accessProfile: citizen-agent
-  audience: {AUDIENCE}
-  scopes: [{SCOPE}]
-  attemptTimeoutMilliseconds: 5000
-exchange:
-  tokenEndpoint: {token_endpoint}
-  clientId: {GATEWAY}
-  privateKeyRef: secret:file/gateway-key
-  assertionAudience: {issuer}
-service:
-  name: Address correction
-  description: Correct the postal address the registry holds for you.
-  disclosure: The assistant you use will see your current address and the correction you request.
-  details:
-    recordType: person-address
-  application:
-    action: correct-address
-    targetInput: address
-  reviewBaseUrl: {review}
 audit:
   hashKeyRef: secret:file/audit-key
   destination: file
   path: {audit}
   retentionDays: 90
 rateLimits:
-  perCitizen:
+  perPrincipal:
     requestsPerMinute: 1
-    burst: {citizen_burst}
+    burst: {principal_burst}
   perClient:
     requestsPerMinute: 1
     burst: {client_burst}
+bindings:
+  - name: citizen-registry
+    tools: [describe_service, get_my_details, start_application, update_application, prepare_review, get_application_status, list_applications]
+    provider:
+      type: breg
+      registry:
+        baseUrl: {registry}
+        accessProfile: citizen-agent
+        audience: {AUDIENCE}
+        scopes: [{SCOPE}]
+        attemptTimeoutMilliseconds: 5000
+      exchange:
+        tokenEndpoint: {token_endpoint}
+        clientId: {GATEWAY}
+        privateKeyRef: secret:file/gateway-key
+        assertionAudience: {issuer}
+      service:
+        name: Address correction
+        description: Correct the postal address the registry holds for you.
+        disclosure: The assistant you use will see your current address and the correction you request.
+        details:
+          recordType: person-address
+        application:
+          action: correct-address
+          targetInput: address
+        reviewBaseUrl: {review}
 "#,
         listen = values.listen,
         secrets = values.secrets.display(),
@@ -432,7 +437,7 @@ rateLimits:
         token_endpoint = values.token_endpoint,
         review = values.review,
         audit = values.audit.display(),
-        citizen_burst = values.limits.per_citizen_burst,
+        principal_burst = values.limits.per_principal_burst,
         client_burst = values.limits.per_client_burst,
     )
 }

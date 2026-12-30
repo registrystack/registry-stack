@@ -5,9 +5,9 @@
 //! authorization server issues and exchanges the tokens, and a stand-in
 //! registry records everything the gateway sends.
 
-#[path = "support/gateway.rs"]
+#[path = "support/citizen/gateway.rs"]
 mod gateway;
-#[path = "support/mock_registry.rs"]
+#[path = "../../registry-breg-mcp/tests/support/mock_registry.rs"]
 mod mock_registry;
 
 use gateway::{
@@ -45,6 +45,27 @@ fn challenge(response: &reqwest::Response) -> String {
         .to_str()
         .expect("ascii challenge")
         .to_owned()
+}
+
+/// The chat host reads these instructions before it calls any tool: which
+/// service it acts for, that the citizen is the signed-in user, and that an
+/// application is never submitted in the chat.
+#[tokio::test]
+async fn the_instructions_name_the_service_the_citizen_and_the_review_page() {
+    let harness = Harness::start(Limits::default()).await;
+    let client = connect(&harness.resource, &harness.token(CITIZEN_A)).await;
+    let instructions = client
+        .peer_info()
+        .and_then(|info| info.instructions.clone())
+        .expect("the gateway sends instructions");
+    assert!(
+        instructions.contains(
+            "Address correction\n\nCorrect the postal address the registry holds for you.\n\n\
+             The citizen is always the signed-in user. Applications are submitted only on the \
+             review page prepare_review returns."
+        ),
+        "{instructions}"
+    );
 }
 
 #[tokio::test]
@@ -179,7 +200,7 @@ async fn the_tool_listing_never_offers_the_target_or_owner() {
     let info = client.peer_info().expect("server info");
     assert_eq!(
         info.server_info.as_ref().map(|server| server.name.as_str()),
-        Some("breg-mcp")
+        Some("registry-mcp")
     );
     let tools = client.list_all_tools().await.expect("tools list");
     let mut names: Vec<&str> = tools.iter().map(|tool| tool.name.as_ref()).collect();
@@ -430,7 +451,7 @@ async fn no_token_or_key_material_leaves_the_gateway() {
 #[tokio::test]
 async fn each_citizen_and_each_client_is_rate_limited() {
     let harness = Harness::start(Limits {
-        per_citizen_burst: 2,
+        per_principal_burst: 2,
         per_client_burst: 100,
     })
     .await;
@@ -453,7 +474,7 @@ async fn each_citizen_and_each_client_is_rate_limited() {
     );
 
     let harness = Harness::start(Limits {
-        per_citizen_burst: 100,
+        per_principal_burst: 100,
         per_client_burst: 2,
     })
     .await;
@@ -639,7 +660,7 @@ async fn a_wrong_host_or_any_origin_is_refused_before_authentication() {
     // One call per citizen and per client: a refusal that reached the
     // resource server would spend the only allowance there is.
     let harness = Harness::start(Limits {
-        per_citizen_burst: 1,
+        per_principal_burst: 1,
         per_client_burst: 1,
     })
     .await;
@@ -942,7 +963,7 @@ async fn missing_and_invalid_credentials_challenge_before_any_recovery_exchange(
 
 #[tokio::test]
 async fn built_gateway_reports_and_audits_its_posture_behind_a_loopback_proxy() {
-    use registry_breg_mcp::{config::RuntimeConfig, runtime};
+    use registry_mcp::{config::RuntimeConfig, runtime};
     use registry_platform_config::{DeclaredPosture, Posture, PostureSource};
     use registry_platform_crypto::{generate_private_jwk, GeneratedKeyAlgorithm};
     use registry_platform_testing::{jwks_from_private_jwk, sign_compact_jwt_with_key};
@@ -990,13 +1011,7 @@ async fn built_gateway_reports_and_audits_its_posture_behind_a_loopback_proxy() 
             },
         )
         .unwrap();
-        let app = runtime::build_with_posture(
-            &loaded.config,
-            &loaded.posture,
-            loaded.development.as_ref(),
-        )
-        .await
-        .unwrap();
+        let app = runtime::build_with_posture(&loaded).await.unwrap();
         let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         let ready = registry_platform_httputil::reqwest_client()
             .get(format!("http://{address}/ready"))
@@ -1031,460 +1046,6 @@ async fn built_gateway_reports_and_audits_its_posture_behind_a_loopback_proxy() 
         let text = std::fs::read_to_string(&audit).unwrap();
         let mark: Value = serde_json::from_str(text.lines().next().expect("tool audit")).unwrap();
         assert_eq!(mark["posture"], posture.as_str());
-        task.abort();
-    }
-}
-
-/// A gateway document with a static key set that production accepts, with
-/// `jwks_source` as its key source and `audit_member` added to its audit block,
-/// loaded under development.
-fn development_loaded(
-    root: &std::path::Path,
-    jwks_source: &str,
-    audit_member: &str,
-) -> registry_platform_config::LoadedRuntimeConfig<registry_breg_mcp::config::RuntimeConfig> {
-    use registry_platform_config::{DeclaredPosture, Posture, PostureSource};
-    use registry_platform_crypto::{generate_private_jwk, GeneratedKeyAlgorithm};
-    use registry_platform_testing::jwks_from_private_jwk;
-
-    let key = generate_private_jwk(GeneratedKeyAlgorithm::Es256).unwrap();
-    let secrets = gateway::write_secrets(root, &key);
-    gateway::write_secret(&secrets, "jwks", &jwks_from_private_jwk(&key).to_string());
-    let path = root.join("runtime.yaml");
-    let audit = root.join("audit.jsonl");
-    let source_text = gateway::document(&gateway::Document {
-        listen: "127.0.0.1:8110",
-        resource: "https://citizen-assistant.example.invalid/mcp",
-        issuer: "https://login.example.invalid",
-        jwks: "https://login.example.invalid/jwks",
-        registry: "http://127.0.0.1:1/",
-        token_endpoint: "http://127.0.0.1:1/token",
-        review: "https://review.example.invalid",
-        secrets: &secrets,
-        audit: &audit,
-        limits: Limits::default(),
-    })
-    .replace(
-        "type: uri\n        uri: https://login.example.invalid/jwks",
-        &format!("type: {jwks_source}\n        documentRef: secret:file/jwks"),
-    )
-    .replace("algorithms: [EdDSA]", "algorithms: [ES256]")
-    .replace("audit:\n", &format!("audit:\n{audit_member}"));
-    std::fs::write(&path, source_text).unwrap();
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
-    registry_breg_mcp::config::RuntimeConfig::load_with_posture(
-        &path,
-        DeclaredPosture {
-            posture: Posture::Development,
-            source: PostureSource::Flag,
-        },
-    )
-    .expect("development loads the document")
-}
-
-fn production_report() -> registry_platform_config::PostureReport {
-    use registry_platform_config::{DeclaredPosture, Posture, PostureReport, PostureSource};
-    PostureReport::new(DeclaredPosture {
-        posture: Posture::Production,
-        source: PostureSource::Flag,
-    })
-}
-
-#[tokio::test]
-async fn production_refuses_a_development_loaded_audit_key_custody() {
-    let directory = private_scratch().unwrap();
-    let root = directory.path().canonicalize().unwrap();
-    let loaded = development_loaded(&root, "static", "  hashKeyCustody: development-generated\n");
-    let error =
-        registry_breg_mcp::runtime::build_with_posture(&loaded.config, &production_report(), None)
-            .await
-            .expect_err("production refuses a development-generated audit key");
-    let text = error.to_string();
-    assert!(
-        text.contains("production refuses development settings")
-            && text.contains("platform.posture.generated-audit-key at /audit/hashKeyCustody")
-            && text.contains("rstack dev"),
-        "{text}"
-    );
-}
-
-#[tokio::test]
-async fn a_witness_that_does_not_match_the_report_is_refused() {
-    let directory = private_scratch().unwrap();
-    let root = directory.path().canonicalize().unwrap();
-    let loaded = development_loaded(&root, "test-issuer", "");
-    for (posture, development) in [
-        (&production_report(), loaded.development.as_ref()),
-        (&loaded.posture, None),
-    ] {
-        let error =
-            registry_breg_mcp::runtime::build_with_posture(&loaded.config, posture, development)
-                .await
-                .expect_err("a mismatched witness is refused");
-        assert!(
-            error
-                .to_string()
-                .contains("the development witness does not match the declared posture"),
-            "{error}"
-        );
-    }
-}
-
-#[tokio::test]
-async fn gateway_loads_a_two_entry_issuer_set_and_verifies_a_token_from_each_entry() {
-    use registry_breg_mcp::{config::RuntimeConfig, runtime};
-    use registry_platform_config::{DeclaredPosture, Posture, PostureSource};
-    use registry_platform_crypto::{generate_private_jwk, GeneratedKeyAlgorithm};
-    use registry_platform_testing::{jwks_from_private_jwk, sign_compact_jwt_with_key};
-
-    const ISSUER_A: &str = "https://issuer-a.example.test";
-    const ISSUER_B: &str = "https://issuer-b.example.test";
-    let key_a = generate_private_jwk(GeneratedKeyAlgorithm::Es256).unwrap();
-    let key_b = generate_private_jwk(GeneratedKeyAlgorithm::Es256).unwrap();
-    let gateway_key = generate_private_jwk(GeneratedKeyAlgorithm::Es384).unwrap();
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
-    let resource = format!("https://{address}/mcp");
-    let directory = private_scratch().unwrap();
-    let root = directory.path().canonicalize().unwrap();
-    let secrets = gateway::write_secrets(&root, &gateway_key);
-    gateway::write_secret(
-        &secrets,
-        "jwks-a",
-        &jwks_from_private_jwk(&key_a).to_string(),
-    );
-    gateway::write_secret(
-        &secrets,
-        "jwks-b",
-        &jwks_from_private_jwk(&key_b).to_string(),
-    );
-    let audit = root.join("audit.jsonl");
-    let path = root.join("runtime.yaml");
-    let yaml = format!(
-        r#"apiVersion: id.registrystack.org/formats/breg/mcp-runtime/v1alpha1
-kind: BRegMcpRuntimeConfig
-listener:
-  bind: {address}
-  tlsTermination: loopback-plaintext
-secretProviders:
-  file:
-    root: {secrets}
-resourceServer:
-  resource: {resource}
-  requiredScopes: [{scope}]
-  issuers:
-    primary:
-      issuer: {ISSUER_A}
-      audience: {resource}
-      jwksSource:
-        type: static
-        documentRef: secret:file/jwks-a
-      algorithms: [ES256]
-      allowedClients: [chat-a]
-    partner:
-      issuer: {ISSUER_B}
-      audience: api://partner-breg-mcp
-      jwksSource:
-        type: static
-        documentRef: secret:file/jwks-b
-      accessTokenType: JWT
-      scopeClaim: scp
-      algorithms: [ES256]
-      allowedClients: [chat-b]
-registry:
-  baseUrl: http://127.0.0.1:1/
-  accessProfile: citizen-agent
-  audience: {audience}
-  scopes: [{scope}]
-exchange:
-  tokenEndpoint: http://127.0.0.1:1/token
-  clientId: {gateway}
-  privateKeyRef: secret:file/gateway-key
-  assertionAudience: {ISSUER_A}
-service:
-  name: Address correction
-  description: Correct the postal address the registry holds for you.
-  disclosure: The assistant you use will see your current address and the correction you request.
-  details:
-    recordType: person-address
-  application:
-    action: correct-address
-    targetInput: address
-  reviewBaseUrl: https://review.example.test
-audit:
-  hashKeyRef: secret:file/audit-key
-  destination: file
-  path: {audit}
-  retentionDays: 90
-rateLimits:
-  perCitizen:
-    requestsPerMinute: 60
-    burst: 100
-  perClient:
-    requestsPerMinute: 600
-    burst: 100
-"#,
-        secrets = secrets.display(),
-        scope = gateway::SCOPE,
-        audience = gateway::AUDIENCE,
-        gateway = gateway::GATEWAY,
-        audit = audit.display(),
-    );
-    std::fs::write(&path, yaml).unwrap();
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
-    let loaded = RuntimeConfig::load_with_posture(
-        &path,
-        DeclaredPosture {
-            posture: Posture::Production,
-            source: PostureSource::Flag,
-        },
-    )
-    .expect("two-entry breg-mcp runtime loads");
-    let app =
-        runtime::build_with_posture(&loaded.config, &loaded.posture, loaded.development.as_ref())
-            .await
-            .expect("two-entry breg-mcp builds");
-    let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-
-    let token_a = sign_compact_jwt_with_key(
-        &key_a,
-        "at+jwt",
-        key_a.kid.as_deref().unwrap(),
-        json!({
-            "iss": ISSUER_A, "sub": "citizen-a", "aud": resource, "client_id": "chat-a",
-            "scope": gateway::SCOPE, "iat": now(), "exp": now() + 300,
-        }),
-    );
-    let client_a = connect(&format!("http://{address}/mcp"), &token_a).await;
-    let answer_a = call(&client_a, "describe_service", json!({})).await;
-    assert_ne!(answer_a.is_error, Some(true), "{answer_a:?}");
-    client_a.cancel().await.expect("client A closes");
-
-    let token_b = sign_compact_jwt_with_key(
-        &key_b,
-        "JWT",
-        key_b.kid.as_deref().unwrap(),
-        json!({
-            "iss": ISSUER_B, "sub": "citizen-b", "aud": "api://partner-breg-mcp",
-            "azp": "chat-b", "scp": gateway::SCOPE, "iat": now(), "exp": now() + 300,
-        }),
-    );
-    let client_b = connect(&format!("http://{address}/mcp"), &token_b).await;
-    let answer_b = call(&client_b, "describe_service", json!({})).await;
-    assert_ne!(answer_b.is_error, Some(true), "{answer_b:?}");
-    client_b.cancel().await.expect("client B closes");
-
-    task.abort();
-}
-
-#[tokio::test]
-async fn production_and_development_refusals_preserve_status_and_posture_detail() {
-    use registry_breg_mcp::{config::RuntimeConfig, runtime};
-    use registry_platform_config::{DeclaredPosture, Posture, PostureSource};
-    use registry_platform_crypto::{generate_private_jwk, GeneratedKeyAlgorithm};
-    use registry_platform_testing::{jwks_from_private_jwk, sign_compact_jwt_with_key};
-
-    const ISSUER: &str = "https://issuer.example.test";
-    let key = generate_private_jwk(GeneratedKeyAlgorithm::Es256).unwrap();
-    let gateway_key = generate_private_jwk(GeneratedKeyAlgorithm::Es384).unwrap();
-    let client = registry_platform_httputil::reqwest_client();
-
-    for posture in [Posture::Production, Posture::Development] {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = listener.local_addr().unwrap();
-        let resource = format!("https://{address}/mcp");
-        let directory = private_scratch().unwrap();
-        let root = directory.path().canonicalize().unwrap();
-        let secrets = gateway::write_secrets(&root, &gateway_key);
-        gateway::write_secret(&secrets, "jwks", &jwks_from_private_jwk(&key).to_string());
-        let audit = root.join("audit.jsonl");
-        let path = root.join("runtime.yaml");
-        let yaml = format!(
-            r#"apiVersion: id.registrystack.org/formats/breg/mcp-runtime/v1alpha1
-kind: BRegMcpRuntimeConfig
-listener:
-  bind: {address}
-  tlsTermination: loopback-plaintext
-secretProviders:
-  file:
-    root: {secrets}
-resourceServer:
-  resource: {resource}
-  requiredScopes: [{scope}]
-  issuers:
-    primary:
-      issuer: {ISSUER}
-      audience: {resource}
-      jwksSource:
-        type: static
-        documentRef: secret:file/jwks
-      algorithms: [ES256]
-      allowedClients: [chat-host]
-      clientActorKinds: {{chat-host: human}}
-registry:
-  baseUrl: http://127.0.0.1:1/
-  accessProfile: citizen-agent
-  audience: {audience}
-  scopes: [{scope}]
-exchange:
-  tokenEndpoint: http://127.0.0.1:1/token
-  clientId: {gateway}
-  privateKeyRef: secret:file/gateway-key
-  assertionAudience: {ISSUER}
-service:
-  name: Address correction
-  description: Correct the postal address the registry holds for you.
-  disclosure: The assistant you use will see your current address and the correction you request.
-  details:
-    recordType: person-address
-  application:
-    action: correct-address
-    targetInput: address
-  reviewBaseUrl: https://review.example.test
-audit:
-  hashKeyRef: secret:file/audit-key
-  destination: file
-  path: {audit}
-  retentionDays: 90
-rateLimits:
-  perCitizen:
-    requestsPerMinute: 60
-    burst: 100
-  perClient:
-    requestsPerMinute: 600
-    burst: 100
-"#,
-            secrets = secrets.display(),
-            scope = gateway::SCOPE,
-            audience = gateway::AUDIENCE,
-            gateway = gateway::GATEWAY,
-            audit = audit.display(),
-        );
-        std::fs::write(&path, yaml).unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
-        let loaded = RuntimeConfig::load_with_posture(
-            &path,
-            DeclaredPosture {
-                posture,
-                source: PostureSource::Flag,
-            },
-        )
-        .expect("breg-mcp runtime loads");
-        let app = runtime::build_with_posture(
-            &loaded.config,
-            &loaded.posture,
-            loaded.development.as_ref(),
-        )
-        .await
-        .expect("breg-mcp builds");
-        let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-
-        let dev_marked_token = sign_compact_jwt_with_key(
-            &key,
-            "at+jwt",
-            key.kid.as_deref().unwrap(),
-            json!({
-                "iss": ISSUER,
-                "sub": "citizen-a",
-                "aud": resource,
-                "client_id": "chat-host",
-                "scope": gateway::SCOPE,
-                "iat": now(),
-                "exp": now() + 300,
-                registry_platform_oidc::POSTURE_CLAIM: "development",
-            }),
-        );
-        let url = format!("http://{address}/mcp");
-        let body = json!({
-            "jsonrpc": "2.0",
-            "id": 1,
-            "method": "tools/call",
-            "params": {"name": "describe_service", "arguments": {}}
-        });
-        let dev_resp = client
-            .post(&url)
-            .header(header::ACCEPT, "application/json, text/event-stream")
-            .bearer_auth(&dev_marked_token)
-            .json(&body)
-            .send()
-            .await
-            .unwrap();
-        if posture == Posture::Production {
-            assert_eq!(dev_resp.status(), StatusCode::UNAUTHORIZED);
-            assert!(dev_resp.headers().contains_key(header::WWW_AUTHENTICATE));
-            let json_body: Value = dev_resp.json().await.unwrap();
-            assert_eq!(
-                json_body["code"],
-                "platform.task-grant.development-assertion"
-            );
-            assert!(
-                json_body.get("failedCheck").is_none(),
-                "production refusal must not expose failedCheck: {json_body}"
-            );
-        } else {
-            assert_eq!(dev_resp.status(), StatusCode::OK);
-        }
-
-        let conflict = sign_compact_jwt_with_key(
-            &key,
-            "at+jwt",
-            key.kid.as_deref().unwrap(),
-            json!({
-                "iss": ISSUER,
-                "sub": "citizen-a",
-                "aud": resource,
-                "client_id": "chat-host",
-                "scope": gateway::SCOPE,
-                "iat": now(),
-                "exp": now() + 300,
-                "registry_actor_kind": "service",
-            }),
-        );
-        let response = client
-            .post(&url)
-            .header(header::ACCEPT, "application/json, text/event-stream")
-            .bearer_auth(conflict)
-            .json(&body)
-            .send()
-            .await
-            .unwrap();
-        let golden: Value = serde_json::from_str(include_str!(
-            "../../registry-mcp-edge/tests/golden/refusals.json"
-        ))
-        .unwrap();
-        assert_eq!(response.status(), StatusCode::FORBIDDEN);
-        assert!(!response.headers().contains_key(header::WWW_AUTHENTICATE));
-        let mut refusal: Value = response.json().await.unwrap();
-        assert_eq!(
-            refusal.as_object_mut().unwrap().remove("failedCheck"),
-            (posture == Posture::Development).then(|| json!("actor-kind"))
-        );
-        assert_eq!(refusal, golden["actor-kind-malformed"]["body"]);
-
-        let host_resp = client
-            .post(&url)
-            .header(header::HOST, "evil.example.test")
-            .header(header::ACCEPT, "application/json, text/event-stream")
-            .json(&body)
-            .send()
-            .await
-            .unwrap();
-        assert_eq!(host_resp.status(), StatusCode::FORBIDDEN);
-        assert!(host_resp.headers().get(header::WWW_AUTHENTICATE).is_none());
-        let json_body: Value = host_resp.json().await.unwrap();
-        assert_eq!(json_body["code"], "forbidden");
-        if posture == Posture::Production {
-            assert!(
-                json_body.get("failedCheck").is_none(),
-                "production host refusal must not expose failedCheck: {json_body}"
-            );
-        } else {
-            assert_eq!(
-                json_body["failedCheck"], "host-origin",
-                "development host refusal must name host-origin: {json_body}"
-            );
-        }
-
         task.abort();
     }
 }

@@ -423,29 +423,27 @@ fn development_lists_http_published_endpoints() {
 }
 
 #[tokio::test]
-async fn production_report_cannot_be_paired_with_a_development_witness() {
-    use registry_platform_config::{DeclaredPosture, Posture, PostureReport, PostureSource};
+async fn a_witness_that_does_not_match_the_report_is_refused() {
+    use registry_platform_config::PostureReport;
     let dir = private_fixture_directory().unwrap();
     let path = dir.path().canonicalize().unwrap().join("runtime.json");
     write_runtime(&path, &citizen());
-    let mut loaded = RuntimeConfig::load_with_posture(
-        &path,
-        DeclaredPosture {
-            posture: Posture::Development,
-            source: PostureSource::Flag,
-        },
-    )
-    .unwrap();
-    loaded.posture = PostureReport::new(DeclaredPosture {
-        posture: Posture::Production,
-        source: PostureSource::Flag,
-    });
-    let error = registry_mcp::runtime::build_with_posture(&loaded)
-        .await
-        .unwrap_err();
-    assert!(error
-        .to_string()
-        .contains("the development witness does not match the declared posture"));
+    let load = || RuntimeConfig::load_with_posture(&path, declared(Posture::Development)).unwrap();
+    let mut production_report = load();
+    production_report.posture = PostureReport::new(declared(Posture::Production));
+    let mut no_witness = load();
+    no_witness.development = None;
+    for loaded in [production_report, no_witness] {
+        let error = registry_mcp::runtime::build_with_posture(&loaded)
+            .await
+            .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("the development witness does not match the declared posture"),
+            "{error}"
+        );
+    }
 }
 
 #[test]
