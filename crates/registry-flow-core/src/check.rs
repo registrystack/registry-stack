@@ -3,7 +3,7 @@
 //! common fields. Matched parallel joins collect all guaranteed arm fields.
 use crate::{
     fields::{field_name, local, qualified, selection},
-    problem, Activity, Basis, Checked, Diagnostic, Field, Fields, FlowProvider, Index, Kind,
+    problem, words, Activity, Basis, Checked, Diagnostic, Field, Fields, FlowProvider, Index, Kind,
     Mapping, Method, Operation, Origin, Plan, Process, Protection, Step, Type,
 };
 use registry_platform_config::{
@@ -13,31 +13,37 @@ use registry_platform_config::{
 use registry_platform_yaml::{LocalId, UniqueList};
 use std::collections::{BTreeSet, VecDeque};
 
-fn invalid(at: &str) -> Diagnostic {
-    problem(
-        "mapping.invalid",
-        at,
-        "This source is absent, unavailable on a route, or incompatible with the required type.",
-        "Choose a permitted field of the declared type available on every incoming route.",
+fn invalid(at: &str, message: &str, fix: &str) -> Diagnostic {
+    problem("mapping.invalid", at, message, fix)
+}
+fn graph(at: &str, message: &str, fix: &str) -> Diagnostic {
+    problem("route.invalid", at, message, fix)
+}
+fn origin_error(at: &str, message: &str, fix: &str) -> Diagnostic {
+    problem("mapping.origin", at, message, fix)
+}
+fn missing(at: &str, message: &str, fix: &str) -> Diagnostic {
+    problem("operation.unavailable", at, message, fix)
+}
+/// An owner writes a contract. The author of a flow can only replace it.
+fn contract(operation: &str) -> Diagnostic {
+    let what = if operation.is_empty() {
+        "This contract".to_owned()
+    } else {
+        format!("The contract of the operation \"{operation}\"")
+    };
+    missing(
+        operation,
+        &format!("{what} is incomplete or contradicts itself."),
+        "Export the contract again from the product that owns it, and do not change it by hand.",
     )
 }
-fn graph(at: &str) -> Diagnostic {
-    problem("route.invalid",at,"This route is incomplete, ambiguous, cyclic or unreachable.","Connect one start to named ends. Use exclusive splits and explicit merges, and cover every result once.")
-}
-fn origin_error(at: &str) -> Diagnostic {
-    problem(
-        "mapping.origin",
-        at,
-        "The field does not originate from the required operation, submission or decision.",
-        "Select the exact checked producer and retain its reviewed inputs.",
-    )
-}
-fn missing(at: &str) -> Diagnostic {
-    problem(
-        "operation.unavailable",
-        at,
-        "This operation, selection or admission rule is unavailable.",
-        "Install a matching version and select its allowed settings and roles.",
+/// The installation decides about service roles and accounts, not the flow.
+fn unassigned(process: &str) -> Diagnostic {
+    missing(
+        process,
+        "The installation gives this process no service role that covers its products.",
+        "Ask the operator to assign the roles that flow.yaml names under callers and asService.",
     )
 }
 
@@ -149,7 +155,7 @@ pub(crate) fn check_provider(provider: &FlowProvider, v2: bool) -> Checked<()> {
     if !selection(&provider.version)
         || provider.events.len() + provider.requests.len() + provider.operations.len() > 512
     {
-        return Err(missing(""));
+        return Err(contract(""));
     }
     for (name, t) in provider.events.iter().chain(provider.requests.iter()) {
         if !local(name)
@@ -163,12 +169,12 @@ pub(crate) fn check_provider(provider: &FlowProvider, v2: bool) -> Checked<()> {
                 .values()
                 .any(|f| !f.on.is_empty() || f.basis == Basis::Unclassified)
         {
-            return Err(missing(""));
+            return Err(contract(""));
         }
     }
     for (name, ops) in &provider.operations {
         if !local(name) || ops.is_empty() || ops.len() > 128 {
-            return Err(missing(""));
+            return Err(contract(""));
         }
         let mut selections = BTreeSet::new();
         for op in ops {
@@ -183,7 +189,7 @@ pub(crate) fn check_provider(provider: &FlowProvider, v2: bool) -> Checked<()> {
                 || op.wait.is_some()
             {
                 if provider.capability_version.is_none() {
-                    return Err(missing(name));
+                    return Err(contract(name));
                 }
                 crate::proposal::validate(op, &provider.provider)?;
             }
@@ -289,7 +295,11 @@ pub(crate) fn check_provider(provider: &FlowProvider, v2: bool) -> Checked<()> {
                             .is_none_or(|o| o.decision.is_some() || o.basis.is_some())
                     }))
             {
-                return Err(origin_error(name));
+                return Err(origin_error(
+                    name,
+                    &format!("The contract of the operation \"{name}\" names no confirmed key for the record that it changes."),
+                    "Export the contract again from the product that owns it, and do not change it by hand.",
+                ));
             }
             if (read != (r.method == Method::Read))
                 || (!read && r.protection == Protection::None && r.maximum_attempts.get() > 1)
@@ -396,7 +406,7 @@ pub(crate) fn check_provider(provider: &FlowProvider, v2: bool) -> Checked<()> {
                             })
                 })
             {
-                return Err(missing(name));
+                return Err(contract(name));
             }
         }
     }
@@ -465,8 +475,8 @@ impl Plan {
         claims: &Index<serde_json::Value>,
         facts: &Index<IdentityFacts>,
     ) -> Checked<RoleAuthority> {
-        let p = self.processes.get(process).ok_or_else(|| missing(""))?;
-        let absent = || missing(&p.id);
+        let p = self.processes.get(process).ok_or_else(|| unassigned(""))?;
+        let absent = || unassigned(&p.id);
         let service = p.definition.as_service.as_ref().ok_or_else(absent)?;
         let mut targets = Index::new();
         for alias in &service.products {
@@ -498,9 +508,9 @@ impl Plan {
         for p in self.processes.values() {
             let role = |id: &LocalId| {
                 let assignment = assign_roles(roles, &[id.to_string()])
-                    .map_err(|_private_role_assignment| missing(&p.id))?;
+                    .map_err(|_private_role_assignment| unassigned(&p.id))?;
                 if assignment.actor_kind != ActorKind::Service {
-                    return Err(missing(&p.id));
+                    return Err(unassigned(&p.id));
                 }
                 Ok(assignment)
             };
@@ -514,11 +524,11 @@ impl Plan {
                 for product in &s.products {
                     let provider = &self.contracts[product.as_str()].provider;
                     let kind =
-                        crate::provider_role_product(provider).ok_or_else(|| missing(&p.id))?;
+                        crate::provider_role_product(provider).ok_or_else(|| unassigned(&p.id))?;
                     if !assigned.profiles.contains_key(product.as_str())
                         && !assigned.profiles.contains_key(kind)
                     {
-                        return Err(missing(&p.id));
+                        return Err(unassigned(&p.id));
                     }
                 }
             }
@@ -543,30 +553,112 @@ impl Plan {
         let (alias, key) = start
             .reference
             .split_once('.')
-            .ok_or_else(|| missing(&p.start))?;
+            .ok_or_else(|| self.no_connection(&p.start, &start.reference))?;
         let roles = p.definition.callers.as_ref().map(|c| &c.machine.roles);
         let event = start.kind == Kind::Event;
-        if event && roles.is_some() || !event && roles.is_none_or(|r| r.is_empty()) {
-            return Err(missing(&p.start));
+        if event && roles.is_some() {
+            return Err(missing(
+                &p.start,
+                "An event starts this flow, so no system may call it.",
+                &format!("Remove callers from {} in flow.yaml.", p.id),
+            ));
+        }
+        if !event && roles.is_none_or(|r| r.is_empty()) {
+            return Err(missing(
+                &p.start,
+                "A request starts this flow, and flow.yaml does not say who may send it.",
+                &format!(
+                    "Name at least one role in callers.machine.roles of {} in flow.yaml.",
+                    p.id
+                ),
+            ));
         }
         if !event && alias == "local" {
-            return self
-                .local
-                .get(key)
-                .cloned()
-                .ok_or_else(|| missing(&p.start));
+            return self.local.get(key).cloned().ok_or_else(|| {
+                missing(
+                    &p.start,
+                    &format!("The project has no request \"{key}\"."),
+                    &format!("Add contracts/requests/{key}.schema.json or name another request."),
+                )
+            });
         }
-        let contract = self.contracts.get(alias).ok_or_else(|| missing(&p.start))?;
-        let trigger = if event {
-            contract.events.get(key)
+        let contract = self
+            .contracts
+            .get(alias)
+            .ok_or_else(|| self.no_connection(&p.start, alias))?;
+        let (kind, triggers) = if event {
+            ("event", &contract.events)
         } else {
-            contract.requests.get(key)
-        }
-        .ok_or_else(|| missing(&p.start))?;
+            ("request", &contract.requests)
+        };
+        let trigger = triggers.get(key).ok_or_else(|| {
+            missing(
+                &p.start,
+                &format!("The connection \"{alias}\" has no {kind} \"{key}\"."),
+                &if triggers.is_empty() {
+                    "Start the flow through a connection that offers one.".to_owned()
+                } else {
+                    format!("Use one of: {}.", words::listed(triggers.keys()))
+                },
+            )
+        })?;
         if event && start.settings.get("version") != Some(&trigger.version) {
-            return Err(missing(&p.start));
+            return Err(missing(
+                &p.start,
+                &format!("The event {alias}.{key} does not have the version that is named here."),
+                &format!("Use version=\"{}\".", trigger.version),
+            ));
         }
         Ok(trigger.fields.clone())
+    }
+
+    fn no_connection(&self, at: &str, alias: &str) -> Diagnostic {
+        missing(
+            at,
+            &format!("There is no connection \"{alias}\"."),
+            &if self.contracts.is_empty() {
+                "Add the connection and its contract to flow.yaml.".to_owned()
+            } else {
+                format!(
+                    "Use one of the connections in flow.yaml: {}. Or add this one with its contract.",
+                    words::listed(self.contracts.keys())
+                )
+            },
+        )
+    }
+
+    /// Say which part of the call the installed contracts do not have.
+    fn no_operation(&self, step: &Step) -> Diagnostic {
+        let (alias, name) = step
+            .reference
+            .split_once('.')
+            .unwrap_or((step.reference.as_str(), ""));
+        let Some(contract) = self.contracts.get(alias) else {
+            return self.no_connection(&step.id, alias);
+        };
+        let Some(variants) = contract.operations.get(name) else {
+            return missing(
+                &step.id,
+                &format!("The connection \"{alias}\" has no operation \"{name}\"."),
+                &if contract.operations.is_empty() {
+                    "Use a connection that offers operations.".to_owned()
+                } else {
+                    format!("Use one of: {}.", words::listed(contract.operations.keys()))
+                },
+            );
+        };
+        missing(
+            &step.id,
+            &format!(
+                "The operation {} is not offered with {}.",
+                step.reference,
+                words::settings(&step.settings)
+            ),
+            &format!(
+                "Use one of: {}.",
+                words::choices(variants.iter().map(|op| &op.settings))
+            ),
+        )
     }
 
     pub(crate) fn origin(
@@ -578,7 +670,17 @@ impl Plan {
         actual: &str,
         at: &str,
     ) -> Checked<()> {
-        let error = || origin_error(at);
+        let error = || {
+            let name = at.split_once('.').map_or(at, |(_, name)| name);
+            origin_error(
+                at,
+                &format!(
+                    "The value of \"{name}\" has to be {}.",
+                    words::required(self, p, required)
+                ),
+                "Take it from there, and leave the inputs of that step as they were reviewed.",
+            )
+        };
         let actual = p.direct_source(actual).ok_or_else(error)?;
         let (id, field) = actual.split_once('.').ok_or_else(error)?;
         let producer = p.source_step(id).ok_or_else(error)?;
@@ -684,7 +786,16 @@ impl Plan {
                 .inputs
                 .get(name)
                 .and_then(Mapping::source)
-                .ok_or_else(|| origin_error(&at))?;
+                .ok_or_else(|| {
+                    origin_error(
+                        &at,
+                        &format!(
+                            "The value of \"{name}\" has to be {}.",
+                            words::required(self, p, upstream)
+                        ),
+                        "Take it from there.",
+                    )
+                })?;
             self.origin(p, fields, bindings, upstream, source, &at)?;
         }
         Ok(())
@@ -826,17 +937,51 @@ impl Plan {
         fields: &Fields,
     ) -> Checked<CheckedCall<'a>> {
         let id = &step.id;
-        let op = self.operation(step).ok_or_else(|| missing(id))?;
+        let op = self
+            .operation(step)
+            .ok_or_else(|| self.no_operation(step))?;
         let alias = step.reference.split_once('.').unwrap().0;
-        if op.activity.human() != (step.kind == Kind::User)
-            || self.callable(&p.id).is_none()
-                && !p
-                    .definition
-                    .as_service
-                    .as_ref()
-                    .is_some_and(|s| s.products.iter().any(|v| v.as_str() == alias))
-        {
-            return Err(missing(id));
+        if op.activity.human() != (step.kind == Kind::User) {
+            return Err(if op.activity.human() {
+                missing(
+                    id,
+                    &format!(
+                        "People answer {}, and this step is a service task.",
+                        step.reference
+                    ),
+                    "Make it a user task.",
+                )
+            } else {
+                missing(
+                    id,
+                    &format!(
+                        "{} runs by itself, and this step is a user task.",
+                        step.reference
+                    ),
+                    "Make it a service task.",
+                )
+            });
+        }
+        if self.callable(&p.id).is_none() {
+            let Some(service) = &p.definition.as_service else {
+                return Err(missing(
+                    id,
+                    &format!(
+                        "The process has no service role to use the connection \"{alias}\" with."
+                    ),
+                    &format!(
+                        "Add asService with a role and the products [{alias}] to {} in flow.yaml.",
+                        p.id
+                    ),
+                ));
+            };
+            if !service.products.iter().any(|v| v.as_str() == alias) {
+                return Err(missing(
+                    id,
+                    &format!("The service role of the process does not cover the connection \"{alias}\"."),
+                    &format!("Add {alias} to asService.products of {} in flow.yaml.", p.id),
+                ));
+            }
         }
         if let Some(timer) = p.timers.get(id) {
             if !op.enforces_expiry {
@@ -885,7 +1030,19 @@ impl Plan {
                     }
                 }))
         {
-            return Err(origin_error(id));
+            let known: BTreeSet<_> = op.requires.iter().map(|o| o.group.as_str()).collect();
+            return Err(origin_error(
+                id,
+                &format!(
+                    "{} does not take the evidence that this step names with flow:source.",
+                    step.reference
+                ),
+                &if known.is_empty() {
+                    "Remove flow:source.".to_owned()
+                } else {
+                    format!("Use flow:source only for: {}.", words::listed(known))
+                },
+            ));
         }
         for (k, f) in &op.inputs {
             let at = format!("{id}.{k}");
@@ -896,12 +1053,30 @@ impl Plan {
                     if let Some(required) = constraint {
                         self.origin(p, fields, &mut groups, required, source, &at)?
                     }
-                    let from = available(fields, source).ok_or_else(|| invalid(&at))?;
+                    let unfit = || {
+                        let given = Some(Mapping::From(source.clone()));
+                        match words::input(p, fields, k, f, given.as_ref(), constraint.is_none()) {
+                            Some(fault) => invalid(&at, &fault.message, &fault.fix),
+                            None => invalid(
+                                &at,
+                                &format!("The input \"{k}\" cannot be filled."),
+                                "Choose another value.",
+                            ),
+                        }
+                    };
+                    let from = available(fields, source).ok_or_else(unfit)?;
                     if self.capability_version.is_some()
                         && op.exclusive_key.as_ref() == Some(k)
                         && (from.basis != Basis::Confirmed || from.optional)
                     {
-                        return Err(origin_error(&at));
+                        return Err(origin_error(
+                            &at,
+                            &format!(
+                                "The input \"{k}\" says which record changes, and {} is not confirmed or not always there.",
+                                words::value(p, source)
+                            ),
+                            "Take it from the start or from a step that reads the record.",
+                        ));
                     }
                     if from.basis == Basis::Proposed
                         && self.contracts[alias].capability_version.is_some()
@@ -915,20 +1090,42 @@ impl Plan {
                                     })
                             }))
                     {
-                        return Err(origin_error(&at));
+                        return Err(origin_error(
+                            &at,
+                            &format!(
+                                "The input \"{k}\" takes confirmed values only, and {} is an answer that nobody has confirmed.",
+                                words::value(p, source)
+                            ),
+                            "Let an office or a register confirm the value first.",
+                        ));
                     }
                     if self.composition.is_some() && from.is_nested() {
                         crate::nested::projection_shape(from, f, &at)?;
                     } else if !f.accepts_type(from) {
-                        return Err(invalid(&at));
+                        return Err(unfit());
                     }
                 }
-                Some(Mapping::Value(v)) if constraint.is_none() && f.literal(v).is_some() => {}
-                _ => return Err(invalid(&at)),
+                given => {
+                    if let Some(fault) = words::input(p, fields, k, f, given, constraint.is_none())
+                    {
+                        return Err(invalid(&at, &fault.message, &fault.fix));
+                    }
+                }
             }
         }
         if let Some(extra) = step.inputs.keys().find(|k| !op.inputs.contains_key(*k)) {
-            return Err(invalid(&format!("{id}.{extra}")));
+            return Err(invalid(
+                &format!("{id}.{extra}"),
+                &format!("{} has no input \"{extra}\".", step.reference),
+                &if op.inputs.is_empty() {
+                    "Remove it. This operation takes no inputs.".to_owned()
+                } else {
+                    format!(
+                        "Remove it, or use one of: {}.",
+                        words::listed(op.inputs.keys())
+                    )
+                },
+            ));
         }
         // Prerequisites constrain order and provenance without adding a field
         // to the recipient disclosure (for example an active document grant).
@@ -955,36 +1152,77 @@ impl Plan {
                     .ok()?;
                 Some(candidate)
             });
-            let chosen = candidates.next().ok_or_else(|| origin_error(&at))?;
+            let needed = words::required(self, p, required);
+            let chosen = candidates.next().ok_or_else(|| {
+                origin_error(
+                    &at,
+                    &format!("{} needs {needed}, and that is not known here.", step.reference),
+                    "Lead every path to this step through the step that gives it, with the same inputs.",
+                )
+            })?;
             if candidates.next().is_some() {
-                return Err(origin_error(&at));
+                return Err(origin_error(
+                    &at,
+                    &format!(
+                        "{} needs {needed}, and several steps give it.",
+                        step.reference
+                    ),
+                    &format!(
+                        "Name the step with <flow:source role=\"{}\" step=\"...\"/>.",
+                        required.group
+                    ),
+                ));
             }
             // Several fields of a finding can share a role. A separate
             // required finding needs its own completed question, regardless
             // of identical policy names, returned fields or status codes.
             let producer = &chosen[required.group.as_str()];
-            if self
-                .operation(p.source_step(producer).ok_or_else(|| origin_error(&at))?)
+            if p.source_step(producer)
+                .and_then(|producer| self.operation(producer))
                 .is_some_and(|source| source.activity == Activity::AskAnOffice)
                 && answer_roles
                     .insert(producer.clone(), &required.group)
                     .is_some_and(|role| role != &required.group)
             {
-                return Err(origin_error(&at));
+                return Err(origin_error(
+                    &at,
+                    &format!(
+                        "{} needs a separate answer for \"{}\", and {} already gives another one.",
+                        step.reference,
+                        required.group,
+                        words::step(p, producer)
+                    ),
+                    "Ask the office in a step of its own for each answer.",
+                ));
             }
             groups = chosen;
         }
         let initiator = if let Some(source) = &op.initiator {
             let at = format!("{id}.initiator");
-            let producer = groups
-                .get(source.group.as_str())
-                .ok_or_else(|| origin_error(&at))?;
+            let unknown = || {
+                format!(
+                    "{} needs the person who started the case: {}.",
+                    step.reference,
+                    words::required(self, p, source)
+                )
+            };
+            let producer = groups.get(source.group.as_str()).ok_or_else(|| {
+                origin_error(
+                    &at,
+                    &unknown(),
+                    "Take the other inputs of this step from the same record.",
+                )
+            })?;
             let key = format!("{producer}.{}", source.field);
             self.origin(p, fields, &mut groups, source, &key, &at)?;
             if available(fields, &key).is_none_or(|f| {
                 f.kind != Type::Reference || f.basis != Basis::Confirmed || f.optional
             }) {
-                return Err(invalid(&at));
+                return Err(invalid(
+                    &at,
+                    &unknown(),
+                    "Use a record that always holds a confirmed reference to that person.",
+                ));
             }
             Some(key)
         } else {
@@ -1016,7 +1254,13 @@ impl Plan {
         })
     }
 
-    fn check_decision(&self, step: &Step, fields: &Fields, inputs: &mut Fields) -> Checked<Fields> {
+    fn check_decision(
+        &self,
+        p: &Process,
+        step: &Step,
+        fields: &Fields,
+        inputs: &mut Fields,
+    ) -> Checked<Fields> {
         let d = self.decisions.get(&step.reference).ok_or_else(|| {
             problem(
                 "decision.unknown",
@@ -1026,7 +1270,37 @@ impl Plan {
             )
         })?;
         for (name, ty) in &d.inputs {
-            let fail = || invalid(&format!("{}.{name}", step.id));
+            let fail = || {
+                // A table takes every value of the type. Its rules are checked later.
+                let port = Field {
+                    kind: *ty,
+                    optional: true,
+                    ..Field::default()
+                };
+                let fault = |why: &str, fix: &str| {
+                    invalid(
+                        &format!("{}.{name}", step.id),
+                        &format!("The input \"{name}\" of the table cannot be filled: {why}."),
+                        fix,
+                    )
+                };
+                match step.inputs.get(name) {
+                    None => fault("it has no value", "Take it from an earlier step."),
+                    Some(Mapping::Value(_)) => {
+                        fault("it takes no fixed value", "Take it from an earlier step.")
+                    }
+                    Some(Mapping::From(path)) => match available(fields, path) {
+                        None => fault(
+                            &words::absent(p, fields, path),
+                            "Choose a value that is known on every path to this step.",
+                        ),
+                        Some(from) => fault(
+                            &words::mismatch(&port, from, &words::value(p, path)),
+                            "Choose a value that fits.",
+                        ),
+                    },
+                }
+            };
             let source = step
                 .inputs
                 .get(name)
@@ -1039,8 +1313,19 @@ impl Plan {
             }
             inputs.insert(name.clone(), source.clone());
         }
-        if inputs.len() != step.inputs.len() {
-            return Err(invalid(&step.id));
+        if let Some(extra) = step.inputs.keys().find(|k| !d.inputs.contains_key(*k)) {
+            return Err(invalid(
+                &step.id,
+                &format!("The table {} has no input \"{extra}\".", step.reference),
+                &if d.inputs.is_empty() {
+                    "Remove it. This table takes no inputs.".to_owned()
+                } else {
+                    format!(
+                        "Remove it, or use one of: {}.",
+                        words::listed(d.inputs.keys())
+                    )
+                },
+            ));
         }
         if self.composition.is_some() {
             return d.prove_outputs(inputs);
@@ -1070,25 +1355,59 @@ impl Plan {
             None => self.trigger(p)?,
         };
         if let Some(s) = &p.definition.as_service {
-            if s.products.is_empty()
-                || s.products.iter().any(|a| {
-                    !self.contracts.contains_key(a.as_str())
-                        || self.composition.is_none()
-                            && !p.steps.values().any(|step| {
-                                matches!(step.kind, Kind::Service | Kind::User)
-                                    && step
-                                        .reference
-                                        .split_once('.')
-                                        .is_some_and(|(alias, _)| alias == a.as_str())
-                            })
-                })
-            {
-                return Err(missing(&p.id));
+            if s.products.is_empty() {
+                return Err(missing(
+                    &p.id,
+                    "asService.products of this process is empty in flow.yaml.",
+                    "List the connections that its steps use, or remove asService.",
+                ));
+            }
+            let calls = || {
+                p.steps
+                    .values()
+                    .filter(|step| matches!(step.kind, Kind::Service | Kind::User))
+                    .filter_map(|step| Some((step, step.reference.split_once('.')?.0)))
+            };
+            for product in s.products.iter().map(|a| a.as_str()) {
+                if !self.contracts.contains_key(product) {
+                    return Err(missing(
+                        &p.id,
+                        &format!("asService.products names \"{product}\", and flow.yaml has no such connection."),
+                        &format!("Use a connection from flow.yaml: {}.", words::listed(self.contracts.keys())),
+                    ));
+                }
+                if self.composition.is_none() && !calls().any(|(_, alias)| alias == product) {
+                    // A wrong name in a step leaves its connection unused.
+                    if let Some((step, alias)) =
+                        calls().find(|(_, alias)| !self.contracts.contains_key(*alias))
+                    {
+                        return Err(self.no_connection(&step.id, alias));
+                    }
+                    return Err(missing(
+                        &p.id,
+                        &format!("asService.products names \"{product}\", and no step of this process uses it."),
+                        &format!("Remove {product} from asService.products of {} in flow.yaml.", p.id),
+                    ));
+                }
             }
         }
-        for id in p.timers.keys() {
-            if p.steps.get(id).is_none_or(|s| s.kind != Kind::User) {
-                return Err(graph(id));
+        for (id, timer) in &p.timers {
+            match p.steps.get(id) {
+                Some(step) if step.kind == Kind::User => {}
+                Some(_) => return Err(graph(
+                    id,
+                    "This step cannot have a deadline.",
+                    "Attach the timer to a step that a person or an office answers, or remove it.",
+                )),
+                None => {
+                    return Err(graph(
+                        &timer.id,
+                        &format!(
+                            "This deadline is attached to \"{id}\", and there is no such step."
+                        ),
+                        "Attach it to a step that a person or an office answers, or remove it.",
+                    ))
+                }
             }
         }
         // Only a direct office question carries a private answer into the
@@ -1118,7 +1437,7 @@ impl Plan {
             let step = &p.steps[&id];
             let path = regions.get(&id).cloned().unwrap_or_default();
             if !seen.insert(id.clone()) {
-                return Err(graph(&id));
+                return Err(returns(&id));
             }
             scopes.node(self, query, p, step, &state);
             let incoming = step.incoming.len();
@@ -1133,7 +1452,7 @@ impl Plan {
                 _ => incoming == 1 && outgoing == 1,
             };
             if !valid {
-                return Err(graph(&id));
+                return Err(misconnected(p, step, &state));
             }
             let mut hidden = None;
             let mut evidence = Vec::new();
@@ -1143,12 +1462,18 @@ impl Plan {
                 Kind::Callable | Kind::Event | Kind::Request => p.input.clone(),
                 Kind::Call => self.call_outputs(p, step, &state)?,
                 Kind::Wait => {
-                    self.check_wait(step, &state)?;
+                    self.check_wait(p, step, &state)?;
                     Fields::new()
                 }
-                Kind::Local if self.capability_version.is_none() => return Err(missing(&id)),
+                Kind::Local if self.capability_version.is_none() => {
+                    return Err(missing(
+                        &id,
+                        "This project does not support a step that prepares values.",
+                        "Add capabilityVersion: 2 to flow.yaml.",
+                    ))
+                }
                 Kind::Local => crate::local::check(self, p, step, &state, &mut decision_inputs)?,
-                Kind::Decide => self.check_decision(step, &state, &mut decision_inputs)?,
+                Kind::Decide => self.check_decision(p, step, &state, &mut decision_inputs)?,
                 Kind::Service | Kind::User => {
                     let checked = self
                         .check_call(p, step, &state)
@@ -1171,7 +1496,15 @@ impl Plan {
                                     .is_some_and(|c| c.field == format!("{id}.status"))
                             })
                         {
-                            return Err(graph(&id));
+                            let codes = fields["status"].codes.iter().map(|code| code.as_str());
+                            return Err(graph(
+                                &id,
+                                &format!(
+                                    "This step can end in several ways ({}), and no gateway after it asks how it ended.",
+                                    words::listed(codes)
+                                ),
+                                &format!("Put a gateway directly after it, with one path for each code of {id}.status."),
+                            ));
                         }
                     }
                     fields.clone()
@@ -1191,12 +1524,38 @@ impl Plan {
                         }
                     }
                     for (name, map) in &step.inputs {
-                        if map
-                            .source()
-                            .and_then(|k| available(&state, k))
-                            .is_none_or(|f| !f.publish || f.optional)
-                        {
-                            return Err(invalid(&format!("{id}.{name}")));
+                        let refused = |why: &str, fix: &str| {
+                            invalid(
+                                &format!("{id}.{name}"),
+                                &format!("The output \"{name}\" cannot be given: {why}."),
+                                fix,
+                            )
+                        };
+                        let Some(path) = map.source() else {
+                            return Err(refused(
+                                "it takes no fixed value",
+                                "Take it from an earlier step.",
+                            ));
+                        };
+                        let value = words::value(p, path);
+                        match available(&state, path) {
+                            None => {
+                                return Err(refused(
+                                    &words::absent(p, &state, path),
+                                    "Choose a value that is known on every path to this end.",
+                                ))
+                            }
+                            Some(f) if !f.publish => return Err(refused(
+                                &format!("{value} is not released for the outside"),
+                                "Choose a value that its owner publishes, or remove this output.",
+                            )),
+                            Some(f) if f.optional => {
+                                return Err(refused(
+                                    &format!("{value} is not always there"),
+                                    "Choose a value that is always there, or remove this output.",
+                                ))
+                            }
+                            Some(_) => {}
                         }
                     }
                     self.check_end(p, step, &state)?
@@ -1231,7 +1590,11 @@ impl Plan {
                 state.insert(format!("{prefix}.{name}"), f);
             }
             if state.len() > 1024 {
-                return Err(graph(&id));
+                return Err(graph(
+                    &id,
+                    "The steps up to here give more than 1024 values.",
+                    "Move a part of the flow into a procedure of its own.",
+                ));
             }
             let exits = branches(p, step, &state)?;
             for edge in &step.outgoing {
@@ -1269,7 +1632,11 @@ impl Plan {
                     .insert(target.id.clone(), next_path.clone())
                     .is_some_and(|prior| prior != next_path)
                 {
-                    return Err(graph(&target.id));
+                    return Err(graph(
+                        &target.id,
+                        "Paths from different parallel branches meet here.",
+                        "Lead each branch to the gateway that joins them, and merge paths only inside one branch.",
+                    ));
                 }
                 if target.incoming.len() > 1 {
                     let entry = partial
@@ -1322,7 +1689,7 @@ impl Plan {
             if !p.steps[&fork].reference.is_empty()
                 || branches.len() != p.steps[&fork].outgoing.len()
             {
-                return Err(graph(&fork));
+                return Err(unjoined(&fork));
             }
             p.steps.get_mut(&fork).unwrap().reference.clone_from(&join);
             p.steps.get_mut(&join).unwrap().reference = fork;
@@ -1332,10 +1699,14 @@ impl Plan {
             .values()
             .find(|s| matches!(s.kind, Kind::Fork | Kind::Join) && s.reference.is_empty())
         {
-            return Err(graph(&open.id));
+            return Err(if seen.contains(&open.id) {
+                unjoined(&open.id)
+            } else {
+                unreached(p, &seen, &open.id)
+            });
         }
         if let Some(id) = p.steps.keys().find(|s| !seen.contains(*s)) {
-            return Err(graph(id));
+            return Err(unreached(p, &seen, id));
         }
         // Paths can be costed once every fork has its matching join.
         if self.capability_version.is_some() {
@@ -1375,31 +1746,220 @@ fn intersect(left: &mut Fields, right: &Fields) {
         true
     })
 }
+fn returns(at: &str) -> Diagnostic {
+    graph(
+        at,
+        "A path from a later step leads back here, and a flow only runs forward.",
+        "Remove the path that leads back. To repeat a part, make it a procedure and call it repeatedly.",
+    )
+}
+fn unjoined(at: &str) -> Diagnostic {
+    graph(
+        at,
+        "Not every parallel branch reaches the same joining gateway.",
+        "Lead every branch from this split to one gateway that joins them.",
+    )
+}
+
+/// The steps that lead directly to a step.
+fn earlier<'a>(p: &'a Process, id: &str) -> impl Iterator<Item = &'a str> + 'a {
+    let incoming = &p.steps[id].incoming;
+    incoming.iter().map(move |e| p.routes[e].source.as_str())
+}
+
+/// Every step that a run can come to, without looking at values.
+fn reachable(p: &Process) -> BTreeSet<String> {
+    let mut reached = BTreeSet::new();
+    let mut open = vec![p.start.as_str()];
+    while let Some(id) = open.pop() {
+        if reached.insert(id.to_owned()) {
+            open.extend(
+                p.steps[id]
+                    .outgoing
+                    .iter()
+                    .map(|e| p.routes[e].target.as_str()),
+            );
+            open.extend(p.timers.get(id).map(|timer| timer.id.as_str()));
+        }
+    }
+    reached
+}
+
+/// Name the first step of the part that no path reaches, not one behind it.
+fn unreached(p: &Process, seen: &BTreeSet<String>, any: &str) -> Diagnostic {
+    let mut at = any;
+    let mut visited = BTreeSet::new();
+    while visited.insert(at) {
+        match earlier(p, at).find(|source| !seen.contains(*source)) {
+            Some(source) => at = source,
+            // A deadline has no path of its own. It is reached with its step.
+            None => match p.timers.iter().find(|(_, timer)| timer.id == at) {
+                Some((host, _)) => at = host,
+                None => {
+                    return graph(
+                        at,
+                        "No path leads to this step.",
+                        "Draw a path from an earlier step to it, or remove it.",
+                    )
+                }
+            },
+        }
+    }
+    // Every way back ends in a circle. Its entrance also has a path from outside.
+    for _ in 0..visited.len() {
+        if earlier(p, at).any(|source| seen.contains(source)) {
+            break;
+        }
+        match earlier(p, at).next() {
+            Some(source) => at = source,
+            None => break,
+        }
+    }
+    returns(at)
+}
+
+/// Why a step has the wrong number of paths for its kind.
+fn misconnected(p: &Process, step: &Step, state: &Fields) -> Diagnostic {
+    let fail = |message: &str, fix: &str| graph(&step.id, message, fix);
+    // A path from a step that never runs is not the fault of its target.
+    let reached = reachable(p);
+    if let Some(lost) = earlier(p, &step.id).find(|id| !reached.contains(*id)) {
+        return unreached(p, &reached, lost);
+    }
+    let begins = matches!(
+        step.kind,
+        Kind::Callable | Kind::Event | Kind::Request | Kind::Timer
+    );
+    let splits = matches!(step.kind, Kind::Fork | Kind::Split);
+    let merges = matches!(step.kind, Kind::Join | Kind::Merge);
+    match (step.incoming.len(), step.outgoing.len()) {
+        (1.., _) if begins => fail(
+            "A path leads into this event, and a flow only starts here.",
+            "Lead the path to a later step.",
+        ),
+        (_, 1..) if step.kind == Kind::End => fail(
+            "A path leaves this end.",
+            "Remove the path, or replace the end by a step.",
+        ),
+        (_, 0) if step.kind != Kind::End => fail(
+            "No path leaves this step.",
+            "Draw a path from it to the next step or to an end.",
+        ),
+        (2.., _) if splits => fail(
+            "Several paths lead into this gateway, and it also splits.",
+            "Put a gateway before it that brings the paths together.",
+        ),
+        (_, 2..) if merges => fail(
+            "Several paths leave this gateway, and it also brings paths together.",
+            "Put a gateway after it that splits the paths.",
+        ),
+        (_, 1) if splits => match branches(p, step, state) {
+            Err(uncovered) => uncovered,
+            Ok(_) => fail(
+                "Only one path leaves this gateway, so there is nothing to choose.",
+                "Remove the gateway, or draw the other paths.",
+            ),
+        },
+        (0 | 1, _) if merges => fail(
+            "Only one path leads into this gateway, so there is nothing to bring together.",
+            "Remove the gateway, or lead the other paths into it.",
+        ),
+        (2.., _) => fail(
+            "Several paths lead directly into this step.",
+            "Bring them together in a gateway before it, or give each path an end of its own.",
+        ),
+        (_, 2..) => fail(
+            "Several paths leave this step, and nothing chooses between them.",
+            "Put a gateway after it, and draw the paths from the gateway.",
+        ),
+        _ => fail(
+            "The flow ends here while other parallel branches are still open.",
+            "Lead every branch to the gateway that joins them, and put the end after it.",
+        ),
+    }
+}
+
 type Branches = Index<(String, UniqueList<LocalId>)>;
 fn branches(p: &Process, step: &Step, state: &Fields) -> Checked<Branches> {
     let mut exits = Index::new();
-    let fail = || graph(&step.id);
-    let mut tested = None;
+    let fail = |message: String, fix: &str| graph(&step.id, &message, fix);
+    let mut tested: Option<&String> = None;
     let mut remaining = BTreeSet::new();
     for edge in &step.outgoing {
         let condition = &p.routes[edge].condition;
         let default = step.default.as_ref() == Some(edge);
         let conditional = step.kind == Kind::Split && !default;
+        let target = words::step(p, &p.routes[edge].target);
         if conditional != condition.is_some() {
-            return Err(fail());
+            return Err(if conditional {
+                fail(
+                    format!("The path to {target} does not say when it is taken."),
+                    "Give it a condition, or make it the default path of this gateway.",
+                )
+            } else if default {
+                fail(
+                    format!("The path to {target} is the default path and has a condition."),
+                    "Remove the condition. The default path is taken when no other path fits.",
+                )
+            } else {
+                fail(
+                    format!("The path to {target} has a condition, and only a gateway can choose."),
+                    "Remove the condition, or put a gateway before the path.",
+                )
+            });
         }
         if let Some(c) = condition {
-            let f = available(state, &c.field).ok_or_else(fail)?;
+            let asked = words::value(p, &c.field);
+            let f = available(state, &c.field).ok_or_else(|| {
+                fail(
+                    format!(
+                        "The path to {target} cannot be chosen: {}.",
+                        words::absent(p, state, &c.field)
+                    ),
+                    "Ask for a value that is known on every path to this gateway.",
+                )
+            })?;
             if f.kind != Type::Code || f.optional {
-                return Err(fail());
+                return Err(fail(
+                    format!("The path to {target} asks for {asked}, and that is not always one code of a list."),
+                    "Ask for the status of a step, or let a decision table give a code first.",
+                ));
             }
             if tested.is_none() {
                 tested = Some(&c.field);
                 remaining.extend(f.codes.iter().cloned());
             }
-            let code = LocalId::new(&c.code).map_err(|_invalid_case_code| fail())?;
-            if tested != Some(&c.field) || !remaining.remove(&code) {
-                return Err(fail());
+            if let Some(first) = tested.filter(|first| **first != c.field) {
+                return Err(fail(
+                    format!(
+                        "The paths ask for two different values: {} and {asked}.",
+                        words::value(p, first)
+                    ),
+                    "Ask for one value here, and for the other one in a second gateway.",
+                ));
+            }
+            let unknown = || {
+                fail(
+                    format!(
+                        "The path to {target} waits for \"{}\", and {asked} is never that.",
+                        c.code
+                    ),
+                    &format!(
+                        "Use one of its codes: {}.",
+                        words::listed(f.codes.iter().map(|code| code.as_str()))
+                    ),
+                )
+            };
+            let code = LocalId::new(&c.code).map_err(|_invalid_case_code| unknown())?;
+            if !remaining.remove(&code) {
+                return Err(if f.codes.contains(&code) {
+                    fail(
+                        format!("Two paths are taken for the same result \"{code}\" of {asked}."),
+                        "Keep one path for each result.",
+                    )
+                } else {
+                    unknown()
+                });
             }
             exits.insert(
                 edge.clone(),
@@ -1408,18 +1968,35 @@ fn branches(p: &Process, step: &Step, state: &Fields) -> Checked<Branches> {
         }
     }
     if let Some(edge) = &step.default {
-        if !step.outgoing.contains(edge) || remaining.is_empty() {
-            return Err(fail());
+        if !step.outgoing.contains(edge) {
+            return Err(fail(
+                format!("The default path \"{edge}\" does not leave this gateway."),
+                "Name one of its own paths as the default path, or remove the default.",
+            ));
         }
+        let Some(tested) = tested.filter(|_| !remaining.is_empty()) else {
+            return Err(fail(
+                "The default path is never taken, because the other paths cover every result."
+                    .into(),
+                "Remove the default path, or one of the others.",
+            ));
+        };
         exits.insert(
             edge.clone(),
             (
-                tested.ok_or_else(fail)?.clone(),
+                tested.clone(),
                 UniqueList::new(remaining.into_iter().collect()).unwrap(),
             ),
         );
-    } else if !remaining.is_empty() {
-        return Err(fail());
+    } else if let Some(tested) = tested.filter(|_| !remaining.is_empty()) {
+        return Err(fail(
+            format!(
+                "No path is taken for the result {} of {}.",
+                words::listed(remaining.iter().map(|code| code.as_str())),
+                words::value(p, tested)
+            ),
+            "Draw a path for each of these results, or make one path the default path.",
+        ));
     }
     Ok(exits)
 }

@@ -2,9 +2,9 @@
 //! Versioned project declarations. Service grants belong to roots, never to
 //! an imported definition. A projection and a private receipt are independent.
 use crate::{
-    check::available, fields::field_name, problem, schedule::Schedule, Basis, Callers, Checked,
-    CopyOrigin, Diagnostic, Expectation, Field, Fields, FlowExample, FlowProject, Index, Kind,
-    Mapping, Plan, Process, ProcessFile, Service, Step, Type, Wait,
+    check::available, fields::field_name, problem, schedule::Schedule, words, Basis, Callers,
+    Checked, CopyOrigin, Diagnostic, Expectation, Field, Fields, FlowExample, FlowProject, Index,
+    Kind, Mapping, Plan, Process, ProcessFile, Service, Step, Type, Wait,
 };
 use registry_platform_yaml::{BoundedU32, Digest, LocalId, ProjectIdentity, UniqueList};
 use serde::{Deserialize, Serialize};
@@ -235,9 +235,18 @@ pub struct Composition {
     pub(crate) start_inputs: Index<Index<crate::Origin>>,
 }
 
-fn invalid(id: &str) -> Diagnostic {
-    problem("call.contract",id, "The procedure declaration, inputs or returned data do not match this call.",
-        "Use an unprivileged callable with a typed input for each argument and one compatible return per end. Export only available fields and verified sources.")
+fn invalid(id: &str, message: &str, fix: &str) -> Diagnostic {
+    problem("call.contract", id, message, fix)
+}
+
+fn other_start(id: &str, field: &str) -> Diagnostic {
+    invalid(
+        id,
+        &format!(
+            "This step needs \"{field}\" from another start than the other steps of this process."
+        ),
+        "Use steps of the same start together, and move this one into a process of its own.",
+    )
 }
 
 impl Composition {
@@ -277,21 +286,35 @@ impl ProjectV2 {
                 c.schedule_rules_revision = Some(crate::schedule::RULES_REVISION);
             }
             if let Some(interface) = p.callable {
-                if p.callers.is_some()
-                    || p.as_service.is_some()
-                    || p.run_deadline_days.is_some()
-                    || interface.returns.is_empty()
+                if p.callers.is_some() || p.as_service.is_some() || p.run_deadline_days.is_some() {
+                    return Err(invalid(
+                        &key,
+                        &format!("The procedure \"{key}\" runs with the rights and the deadline of the flow that calls it."),
+                        "Remove callers, asService and runDeadlineDays from it, or remove callable.",
+                    ));
+                }
+                if interface.returns.is_empty()
                     || interface.returns.len() > 128
                     || interface.inputs.len() > 128
-                    || interface.inputs.iter().any(|(name, f)| {
-                        !field_name(name)
-                            || !f.contract_field(true, false)
-                            || !f.on.is_empty()
-                            || f.basis == Basis::Unclassified
-                            || f.constant && f.basis == Basis::Confirmed
-                    })
                 {
-                    return Err(invalid(&key));
+                    return Err(invalid(
+                        &key,
+                        &format!("The procedure \"{key}\" needs 1 to 128 returns and at most 128 inputs."),
+                        "List one entry under callable.returns for each end of the procedure.",
+                    ));
+                }
+                if let Some((name, _)) = interface.inputs.iter().find(|(name, f)| {
+                    !field_name(name)
+                        || !f.contract_field(true, false)
+                        || !f.on.is_empty()
+                        || f.basis == Basis::Unclassified
+                        || f.constant && f.basis == Basis::Confirmed
+                }) {
+                    return Err(invalid(
+                        &key,
+                        &format!("The input \"{name}\" of the procedure \"{key}\" is not described completely."),
+                        "Give it a name of letters and digits, a type with its limits, and a basis. A confirmed input cannot be constant.",
+                    ));
                 }
                 c.interfaces.insert(key.to_string(), interface);
             }
@@ -313,7 +336,11 @@ impl ProjectV2 {
         }
         for (alias, import) in self.imports {
             if processes.contains_key(&alias) {
-                return Err(invalid(&alias));
+                return Err(invalid(
+                    &alias,
+                    &format!("\"{alias}\" is the name of a process and of an import."),
+                    "Rename one of them.",
+                ));
             }
             c.imports.insert(alias.to_string(), import);
         }
@@ -513,17 +540,31 @@ impl Plan {
         state: &Fields,
         item: Option<(&str, &str)>,
     ) -> Checked<Fields> {
-        let error = || invalid(&step.id);
+        let error = || {
+            invalid(
+                &step.id,
+                &format!("The procedure {} cannot be called here.", step.reference),
+                "Check its entry under callable in flow.yaml.",
+            )
+        };
         let c = self.callable(&step.reference).ok_or_else(error)?;
         for (key, field) in &c.inputs {
-            let valid = match step.inputs.get(key) {
-                None => field.optional,
-                Some(Mapping::From(k)) => available(state, k)
-                    .is_some_and(|v| field.accepts_type(v) && (!field.publish || v.publish)),
-                Some(Mapping::Value(v)) => field.literal(v).is_some(),
-            };
-            if !valid {
-                return Err(invalid(&format!("{}.{key}", step.id)));
+            let at = format!("{}.{key}", step.id);
+            let given = step.inputs.get(key);
+            if let Some(fault) = words::input(parent, state, key, field, given, true) {
+                return Err(invalid(&at, &fault.message, &fault.fix));
+            }
+            if let Some(path) = given.and_then(Mapping::source).filter(|path| {
+                field.publish && available(state, path).is_some_and(|from| !from.publish)
+            }) {
+                return Err(invalid(
+                    &at,
+                    &format!(
+                        "The procedure may give the input \"{key}\" to the outside, and {} is not released for that.",
+                        words::value(parent, path)
+                    ),
+                    "Choose a value that its owner publishes, or remove publish from the input of the procedure.",
+                ));
             }
         }
         let origins = self
@@ -538,7 +579,16 @@ impl Plan {
                 .inputs
                 .get(field)
                 .and_then(Mapping::source)
-                .ok_or_else(|| invalid(&at))?;
+                .ok_or_else(|| {
+                    invalid(
+                        &at,
+                        &format!(
+                            "The value of \"{field}\" has to be {}.",
+                            words::required(self, parent, origin)
+                        ),
+                        "Take it from there.",
+                    )
+                })?;
             // An item is not a step or an owner. Check the original collection
             // operation and the named confirmed member separately. No derived
             // projection, sibling or position can stand in for the producer.
@@ -554,7 +604,14 @@ impl Plan {
                     || available(state, source)
                         .is_none_or(|f| f.basis != Basis::Confirmed || f.optional)
                 {
-                    return Err(invalid(&at));
+                    return Err(invalid(
+                        &at,
+                        &format!(
+                            "The input \"{field}\" needs the confirmed \"{}\" of the row.",
+                            origin.field
+                        ),
+                        "Take that field directly from the row of the list.",
+                    ));
                 }
                 list_origin = origin.clone();
                 list_origin.field = parent
@@ -570,8 +627,8 @@ impl Plan {
             self.origin(parent, state, &mut producers, origin, source, &at)
                 .map_err(|mut d| {
                     if let (Some(provider),Some(operation))=(&origin.provider,&origin.operation){
-                        d.finding.message=format!("{}/{} needs {field} from the same verified {provider}.{operation} as the other {} inputs.",parent.id,step.id,origin.group);
-                        d.finding.suggested_action="Map the original confirmed field through the procedure call. Use the same producer for the complete group.".into();
+                        d.finding.message=format!("The input \"{field}\" has to come from {provider}.{operation}, and from the same step as the other values of that record.");
+                        d.finding.suggested_action="Take it directly from the step that calls this operation, and take the other values of the record from the same step.".into();
                         return d;
                     }
                     let trigger = origin.trigger.as_ref().map(|t| {
@@ -579,9 +636,9 @@ impl Plan {
                         format!(" from {}.{name} version {}", t.provider, t.version)
                     }).unwrap_or_default();
                     d.finding.message = format!(
-                        "{}/{} calls {}. Input {field} requires the original start.{}{trigger}.",
-                        parent.id,step.id,step.reference,origin.field);
-                    let reason = "Check the admitting trigger and map its verified field through every caller. A field of the same type cannot supply that proof.";
+                        "The input \"{field}\" of {} has to be start.{}{trigger}.",
+                        step.reference,origin.field);
+                    let reason = "Take it from the start, and pass it on through every procedure in between. Another field of the same type does not count.";
                     d.finding.suggested_action = reason.into();
                     d.mapping = Some(Box::new(crate::authoring::MappingAdvice {
                         process: parent.id.clone(), step: step.id.clone(), input: field.clone(),
@@ -595,8 +652,19 @@ impl Plan {
                     d
                 })?;
         }
-        if step.inputs.keys().any(|k| !c.inputs.contains_key(k)) {
-            return Err(error());
+        if let Some(extra) = step.inputs.keys().find(|k| !c.inputs.contains_key(*k)) {
+            return Err(invalid(
+                &step.id,
+                &format!("The procedure {} has no input \"{extra}\".", step.reference),
+                &if c.inputs.is_empty() {
+                    "Remove it. This procedure takes no inputs.".to_owned()
+                } else {
+                    format!(
+                        "Remove it, or use one of: {}.",
+                        words::listed(c.inputs.keys())
+                    )
+                },
+            ));
         }
         self.composition
             .as_ref()
@@ -609,20 +677,51 @@ impl Plan {
         let Some(c) = self.callable(&p.id) else {
             return Ok(Fields::new());
         };
-        let fail = || invalid(&step.id);
         let ret = c
             .returns
             .iter()
             .find(|(k, _)| k.as_str() == step.id)
             .map(|(_, v)| v)
-            .ok_or_else(fail)?;
-        if !step.inputs.is_empty() || ret.fields.len() > 128 || ret.sources.len() > 128 {
-            return Err(fail());
+            .ok_or_else(|| {
+                invalid(
+                    &step.id,
+                    "flow.yaml does not say what the procedure returns at this end.",
+                    &format!("Add \"{}\" to callable.returns of {}.", step.id, p.id),
+                )
+            })?;
+        if !step.inputs.is_empty() {
+            return Err(invalid(
+                &step.id,
+                "The end of a procedure names no outputs in the drawing.",
+                &format!(
+                    "Remove them here, and list them under callable.returns of {} in flow.yaml.",
+                    p.id
+                ),
+            ));
+        }
+        if ret.fields.len() > 128 || ret.sources.len() > 128 {
+            return Err(invalid(
+                &step.id,
+                "The procedure returns more than 128 values or sources at this end.",
+                "Return only what the caller uses.",
+            ));
         }
         let mut fields = Fields::new();
         for (name, f) in &ret.fields {
-            let at = || invalid(&format!("{}.{name}", step.id));
-            let original = available(state, &f.from).ok_or_else(at)?;
+            let at = |why: &str, fix: &str| {
+                invalid(
+                    &format!("{}.{name}", step.id),
+                    &format!("The procedure cannot return \"{name}\" at this end: {why}."),
+                    fix,
+                )
+            };
+            let value = words::value(p, &f.from);
+            let original = available(state, &f.from).ok_or_else(|| {
+                at(
+                    &words::absent(p, state, &f.from),
+                    "Choose a value that is known on every path to this end.",
+                )
+            })?;
             let mut field = f.shape.clone();
             if field.basis == Basis::Unclassified {
                 field.basis = original.basis;
@@ -633,14 +732,37 @@ impl Plan {
                 || field.constant
                 || !field.on.is_empty()
                 || !field.contract_field(true, true)
-                || !field.accepts_type(original)
-                || field.publish && !original.publish
             {
-                return Err(at());
+                return Err(at(
+                    "flow.yaml does not describe it completely",
+                    "Give it a type with its limits, and another name than outcome. It cannot be optional, constant or limited to a result.",
+                ));
+            }
+            if !field.accepts_type(original) {
+                return Err(at(
+                    &words::mismatch(&field, original, &value),
+                    "Choose a value that fits, or correct its type in flow.yaml.",
+                ));
+            }
+            if field.publish && !original.publish {
+                return Err(at(
+                    &format!("{value} is not released for the outside"),
+                    "Remove publish, or choose a value that its owner publishes.",
+                ));
             }
             fields.insert(name.clone(), field);
         }
-        for source in ret.sources.values() {
+        for (name, source) in &ret.sources {
+            let fail = || {
+                invalid(
+                    &step.id,
+                    &format!(
+                        "The procedure cannot return the source \"{name}\" at this end: {} did not run on every path, or it is no such source.",
+                        words::step(p, source.step.as_str())
+                    ),
+                    "Name a step that a person or a service answers on every path to this end. For a call, name one of its own sources as well.",
+                )
+            };
             let producer = p.steps.get(source.step.as_str()).ok_or_else(fail)?;
             match (&source.source, producer.kind) {
                 (None, Kind::User | Kind::Service)
@@ -664,14 +786,26 @@ impl Plan {
         Ok(fields)
     }
 
-    pub(crate) fn check_wait(&self, step: &Step, state: &Fields) -> Checked<()> {
-        match &step.wait {
-            Some(Wait::Delay(_)|Wait::Instant(_))=>Ok(()),
-            Some(Wait::Field(k)) if available(state,k).is_some_and(|f| f.kind==Type::Instant
-                && f.basis==Basis::Confirmed && !f.optional)=>Ok(()),
-            _=>Err(problem("wait.instant",&step.id,"A wait requires a guaranteed, confirmed instant.",
-                "Select a non-optional confirmed instant on every route or supply a fixed duration or instant."))
-        }
+    pub(crate) fn check_wait(&self, p: &Process, step: &Step, state: &Fields) -> Checked<()> {
+        let Some(Wait::Field(path)) = &step.wait else {
+            return Ok(());
+        };
+        let why = match available(state, path) {
+            None => words::absent(p, state, path),
+            Some(f) if f.kind == Type::Instant && f.basis == Basis::Confirmed && !f.optional => {
+                return Ok(())
+            }
+            Some(_) => format!(
+                "{} is no confirmed date with a time that is always there",
+                words::value(p, path)
+            ),
+        };
+        Err(problem(
+            "wait.instant",
+            &step.id,
+            &format!("This wait has no time to end: {why}."),
+            "Choose a confirmed date with a time that every path gives, or write a fixed time or duration.",
+        ))
     }
 
     // Follow the checked dependency set without expanding the whole graph.
@@ -711,7 +845,7 @@ impl Plan {
                         return Ok(());
                     }
                     if old.trigger.is_some() {
-                        return Err(invalid(site));
+                        return Err(other_start(site, &origin.field));
                     }
                 }
                 let mut pin = origin.clone();
@@ -739,7 +873,7 @@ impl Plan {
             {
                 if let Some(other) = inputs.get(&origin.field) {
                     if serde_json::json!(other) != serde_json::json!(origin) {
-                        return Err(invalid(site));
+                        return Err(other_start(site, &origin.field));
                     }
                 }
                 inputs.insert(origin.field.clone(), origin.clone());
@@ -762,7 +896,13 @@ impl Plan {
                     )?;
                 }
             } else if matches!(step.kind, Kind::User | Kind::Service) {
-                let op = self.operation(step).ok_or_else(|| invalid(&step.id))?;
+                let op = self.operation(step).ok_or_else(|| {
+                    invalid(
+                        &step.id,
+                        &format!("The operation {} is not there.", step.reference),
+                        "Choose an operation of a connection in flow.yaml.",
+                    )
+                })?;
                 for (port, mapping) in &step.inputs {
                     if let Some(origin) = op.origins.get(port) {
                         inherit(&mut inputs, origin, mapping.source(), &step.id)?;
@@ -862,6 +1002,61 @@ impl Plan {
         Ok(())
     }
 
+    /// Every pending process has a call that cannot be resolved. Name the call
+    /// that is wrong itself, not one that only leads to it.
+    fn blocked(&self, pending: &Index<Process>) -> Diagnostic {
+        let fault = |p: &Process, step: &Step, message: &str, fix: &str| {
+            problem("call.graph", &step.id, message, fix).at(&p.definition.file)
+        };
+        for p in pending.values() {
+            for step in p.steps.values().filter(|step| step.kind == Kind::Call) {
+                let name = &step.reference;
+                if self.callable(name).is_some() {
+                    continue;
+                }
+                if pending.contains_key(name) || self.processes.contains_key(name) {
+                    return fault(
+                        p,
+                        step,
+                        &format!("\"{name}\" starts on its own, so no step can call it."),
+                        &format!("Call another procedure, or give {name} an entry callable in flow.yaml instead of callers and asService."),
+                    );
+                }
+                let known = self.composition.iter().flat_map(|c| c.interfaces.keys());
+                let known = words::listed(known);
+                return fault(
+                    p,
+                    step,
+                    &format!("There is no procedure \"{name}\"."),
+                    &if known.is_empty() {
+                        "Add a process with an entry callable to flow.yaml.".to_owned()
+                    } else {
+                        format!("Use one of: {known}.")
+                    },
+                );
+            }
+        }
+        // Every call leads to a pending procedure, so following them ends in a
+        // circle after at most one step for each of them.
+        let next = |p: &Process| {
+            let waits = |s: &&Step| s.kind == Kind::Call && pending.contains_key(&s.reference);
+            p.steps.values().find(waits).map(|s| s.id.clone())
+        };
+        let mut p = pending.values().next().expect("a blocked process");
+        for _ in 0..pending.len() {
+            let id = next(p).expect("a blocked process waits for a pending one");
+            p = &pending[&p.steps[&id].reference];
+        }
+        let id = next(p).expect("a blocked process waits for a pending one");
+        let step = &p.steps[&id];
+        fault(
+            p,
+            step,
+            &format!("The procedure \"{}\" leads back to this call, so it would never end.", step.reference),
+            "Remove one of the calls in the circle. To run a part again, call its procedure repeatedly.",
+        )
+    }
+
     /// Check children before callers. Each checked body is charged every time
     /// it is called. No expansion of the process graph into copied activities.
     pub(crate) fn prepare_composition(
@@ -882,23 +1077,7 @@ impl Plan {
                 })
                 .map(|(key, _)| key.clone());
             let Some(key) = resolvable else {
-                let p = pending.values().next().unwrap();
-                let step = p
-                    .steps
-                    .values()
-                    .find(|s| {
-                        s.kind == Kind::Call
-                            && (self.callable(&s.reference).is_none()
-                                || !self.processes.contains_key(&s.reference))
-                    })
-                    .unwrap();
-                return Err(problem(
-                    "call.graph",
-                    &step.id,
-                    "The call is unresolved, recursive or names an independently admitted process.",
-                    "Select a declared, acyclic callable or a verified local import.",
-                )
-                .at(&p.definition.file));
+                return Err(self.blocked(&pending));
             };
             let mut p = pending.remove(&key).unwrap();
             let file = p.definition.file.clone();
@@ -948,8 +1127,19 @@ impl Plan {
             let mut outputs = Fields::new();
             if let Some(c) = self.callable(&key) {
                 let ends: Vec<_> = p.steps.values().filter(|s| s.kind == Kind::End).collect();
+                // Every end has its return. Only a return without an end is left.
                 if ends.len() != c.returns.len() {
-                    return Err(invalid(&key).at("flow.yaml"));
+                    let extra = c.returns.keys().map(|k| k.as_str());
+                    let extra = extra.filter(|k| ends.iter().all(|end| end.id != *k));
+                    return Err(invalid(
+                        &key,
+                        &format!(
+                            "callable.returns of \"{key}\" names {}, and the procedure has no such end.",
+                            words::listed(extra)
+                        ),
+                        "Remove the entry, or draw the end.",
+                    )
+                    .at("flow.yaml"));
                 }
                 let mut on: Index<Vec<LocalId>> = Index::new();
                 for end in &ends {
@@ -960,10 +1150,21 @@ impl Plan {
                                 || !prev.accepts_type(shape)
                                 || shape.publish != prev.publish
                         }) {
-                            return Err(invalid(&end.id).at(&file));
+                            return Err(invalid(
+                                &end.id,
+                                &format!("The returned value \"{field}\" has another type here than at another end."),
+                                "Give it the same type and publish at every end, or use two names.",
+                            )
+                            .at(&file));
                         }
                         on.entry(field.clone()).or_default().push(
-                            LocalId::new(&end.id).map_err(|_invalid_end_id| invalid(&end.id))?,
+                            LocalId::new(&end.id).map_err(|_invalid_end_id| {
+                                invalid(
+                                    &end.id,
+                                    "Flow cannot use the ID of this end.",
+                                    "Begin the ID with a lowercase letter. Use lowercase letters, digits, _ and -.",
+                                )
+                            })?,
                         );
                     }
                 }

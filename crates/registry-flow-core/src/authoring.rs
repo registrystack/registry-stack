@@ -5,8 +5,8 @@
 use crate::{
     check::{available, check_provider},
     fields::qualified,
-    native, problem, Diagnostic, Errors, Field, Fields, Index, Kind, Mapping, Operation, Origin,
-    Plan, Process, Project, Route, Step, Trigger, Type,
+    native, problem, words, Diagnostic, Errors, Field, Fields, Index, Kind, Mapping, Operation,
+    Origin, Plan, Process, Project, Route, Step, Trigger, Type,
 };
 use registry_platform_config::sha256_uri;
 use serde::Serialize;
@@ -813,7 +813,8 @@ impl Query {
             }
             return original;
         }
-        let mut implicated = BTreeSet::<String>::new();
+        // What is wrong with each input, in one sentence.
+        let mut implicated = Index::<String>::new();
         let mut related = Index::<BTreeSet<String>>::new();
         // Inspect origin bindings independently. A disagreement identifies the
         // consuming fields, never a preferred producer or a new grant.
@@ -821,27 +822,25 @@ impl Query {
         for (name, field) in &op.inputs {
             let required = op.origins.get(name);
             let port = format!("{}.{name}", step.id);
-            let Some(input) = step.inputs.get(name) else {
-                if !field.optional {
-                    implicated.insert(name.clone());
-                }
-                continue;
-            };
-            let Some(from) = input.source() else {
-                if required.is_some()
-                    || !matches!(input,Mapping::Value(value) if field.literal(value).is_some())
-                {
-                    implicated.insert(name.clone());
-                }
-                continue;
-            };
-            if available(state, from).is_none_or(|f| !field.accepts_type(f)) {
-                implicated.insert(name.clone());
+            let given = step.inputs.get(name);
+            if let Some(fault) = words::input(p, state, name, field, given, required.is_none()) {
+                implicated.insert(name.clone(), fault.message);
             }
+            let Some(from) = given.and_then(Mapping::source) else {
+                continue;
+            };
             if let Some(origin) = required {
                 let mut bindings = Index::new();
                 if let Err(d) = plan.origin(p, state, &mut bindings, origin, from, &port) {
-                    implicated.insert(name.clone());
+                    let fault = if d.field == port {
+                        d.message.clone()
+                    } else {
+                        format!(
+                            "The input \"{name}\" takes a value of a step that has a wrong input itself, {}.",
+                            words::value(p, &d.field)
+                        )
+                    };
+                    implicated.entry(name.clone()).or_insert(fault);
                     if d.field != port {
                         related.entry(name.clone()).or_default().insert(d.field);
                     }
@@ -860,7 +859,12 @@ impl Query {
         for group in groups.values().filter(|g| g.len() > 1) {
             let ports: Vec<_> = group.values().flatten().collect();
             for name in &ports {
-                implicated.insert((*name).clone());
+                implicated.entry((*name).clone()).or_insert_with(|| {
+                    format!(
+                        "The inputs {} have to come from the same step, and they do not.",
+                        words::listed(&ports)
+                    )
+                });
                 for other in ports.iter().filter(|other| *other != name) {
                     related
                         .entry((*name).clone())
@@ -871,7 +875,9 @@ impl Query {
         }
         if let Some((id, name)) = original.field.split_once('.') {
             if id == step.id && op.inputs.contains_key(name) {
-                implicated.insert(name.into());
+                implicated
+                    .entry(name.into())
+                    .or_insert_with(|| original.message.clone());
             }
         }
         if implicated.is_empty() {
@@ -882,8 +888,8 @@ impl Query {
         let mut results = Vec::new();
         let mut implicated: Vec<_> = implicated.into_iter().collect();
         // Keep the first rejection from the checker as the primary diagnostic.
-        implicated.sort_by_key(|name| original.field != format!("{}.{name}", step.id));
-        for name in implicated {
+        implicated.sort_by_key(|(name, _)| original.field != format!("{}.{name}", step.id));
+        for (name, fault) in implicated {
             let mut d = original.clone();
             let port = format!("{}.{name}", step.id);
             d.object_id = step.id.clone();
@@ -900,38 +906,6 @@ impl Query {
             let candidates = choices.get(&name).cloned().unwrap_or_default();
             let mut expected = op.inputs[&name].clone();
             let origin = op.origins.get(&name).cloned();
-            let mut required = match origin.as_ref() {
-                Some(o) => {
-                    let source = match (&o.provider, &o.operation, &o.decision) {
-                        (Some(provider), Some(operation), _) => {
-                            let alias = plan
-                                .contracts
-                                .iter()
-                                .find(|(_, c)| &c.provider == provider)
-                                .map(|(a, _)| a)
-                                .unwrap_or(provider);
-                            format!("{alias}.{operation}")
-                        }
-                        (_, _, Some(decision)) => decision.to_string(),
-                        _ => "the verified start".into(),
-                    };
-                    let selected = o
-                        .settings
-                        .iter()
-                        .map(|(k, v)| format!(" {k}={v}"))
-                        .collect::<String>();
-                    format!(
-                        " from {source}{} ({}{})",
-                        selected,
-                        o.field,
-                        o.code
-                            .as_ref()
-                            .map(|s| format!(" = {s}"))
-                            .unwrap_or_default()
-                    )
-                }
-                None => String::new(),
-            };
             // Expose an availability condition only when all verified
             // substitutions agree. No first-choice inference across roles.
             let mut conditions = candidates
@@ -943,13 +917,6 @@ impl Query {
                 .filter(|on| !on.is_empty() && conditions.all(|other| other == *on))
             {
                 expected.on.clone_from(on);
-                required.push_str(&format!(
-                    " on {}",
-                    on.iter()
-                        .map(|v| v.as_str())
-                        .collect::<Vec<_>>()
-                        .join(" or ")
-                ));
             }
             let complete = exhaustive && !multiple;
             // The structured advice retains every verified source. Bound
@@ -966,7 +933,7 @@ impl Query {
                 ""
             };
             let reason = if multiple {
-                format!("Several inputs disagree, including {port}. Check the original filing, its version and the inputs together, then run flow check again. No single edit is established.")
+                format!("Correct {port} together with the other inputs of this step that are reported, then run flow check again. Values of one record come from the same step. No single edit is enough.")
             } else if !exhaustive {
                 let mut note = format!("The search for {port} is incomplete. {NARROW}");
                 if !preview.is_empty() {
@@ -976,17 +943,14 @@ impl Query {
             } else {
                 match candidates.as_slice(){
                     [only]=>format!("Use {only} for {port}. Replace the mapping with <flow:input name=\"{name}\" from=\"{only}\"/> and run flow check again."),
-                    []=>"No one-field substitution passes the call. Check the upstream route, required proof and common filing revision.".into(),
-                    _=>format!("Choose one verified source for {port} and run flow check again. Choices include {preview}{more}."),
+                    []=>match &origin {
+                        Some(o)=>format!("No value that is known here fits. Lead every path to this step through the step that gives {}.",words::required(plan,p,o)),
+                        None=>"No value that is known here fits. Add a step before this one that gives it.".into(),
+                    },
+                    _=>format!("Choose one value for {port} and run flow check again. Choices include {preview}{more}."),
                 }
             };
-            let kind = serde_json::to_value(expected.kind).unwrap_or_default();
-            d.finding.message = format!(
-                "{} / {port} requires a {}{required}. {}",
-                p.id,
-                kind.as_str().unwrap_or("typed field"),
-                original.message
-            );
+            d.finding.message = fault;
             d.finding.suggested_action = reason.clone();
             let from = step
                 .inputs
