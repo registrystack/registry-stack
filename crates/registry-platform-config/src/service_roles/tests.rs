@@ -353,6 +353,44 @@ fn every_reader_of_roles_refuses_the_product_name_for_several_projects() {
 }
 
 #[test]
+fn a_second_register_names_every_role_and_the_key_of_the_first_one() {
+    let service = |projects: &str| {
+        roles(&format!(
+            "products: {{breg: {{projects: {projects}}}}}
+roles:
+  clerk: {{actorKind: human, accessProfiles: {{breg: [staff]}}}}
+  public: {{actorKind: service, accessProfiles: {{breg: [open]}}}}
+"
+        ))
+    };
+    assert!(service("{births: {path: births}}").is_ok());
+    let report = service("{births: {path: births}, land: {path: land}}").unwrap_err();
+    assert_eq!(report.diagnostics().len(), 2, "{report}");
+    for (diagnostic, (role, line)) in report
+        .diagnostics()
+        .iter()
+        .zip([("clerk", 5), ("public", 6)])
+    {
+        assert_eq!(diagnostic.code, "rstack.service.role-project");
+        assert_eq!(
+            diagnostic.path,
+            format!("/roles/{role}/accessProfiles/breg")
+        );
+        let source = diagnostic.source.as_ref().unwrap();
+        assert_eq!(source.file, "service.yaml");
+        assert_eq!(source.line, Some(line));
+        assert_eq!(
+            diagnostic.message,
+            format!("Role {role} uses the key breg, and this service has several BReg projects: births, land. The key does not say which one the role means.")
+        );
+        assert_eq!(
+            diagnostic.suggested_action,
+            format!("In service.yaml, under accessProfiles of role {role}, replace breg with the ID of each project the role needs: births, land. This includes the project that breg meant when it was the only one.")
+        );
+    }
+}
+
+#[test]
 fn every_check_of_roles_asks_for_the_product_name_of_the_only_project() {
     let document = |projects: &str| {
         decode_role_document(
@@ -374,7 +412,16 @@ fn every_check_of_roles_asks_for_the_product_name_of_the_only_project() {
         };
         assert_eq!(diagnostic.code, "identity.deployment.unknown-product");
         assert_eq!(diagnostic.path, "/roles/clerk/accessProfiles/births");
-        assert!(diagnostic.suggested_action.starts_with("Write breg."));
+        assert_eq!(
+            diagnostic.message,
+            "Role clerk uses the project ID births, and births is the only BReg project of this service."
+        );
+        assert!(
+            diagnostic.suggested_action.starts_with(
+                "In service.yaml, under accessProfiles of role clerk, replace births with breg."
+            ),
+            "{diagnostic:?}"
+        );
     }
     // A deployment can give its instances names of its own.
     assert!(one

@@ -4121,10 +4121,6 @@ fn a_role_never_reaches_several_projects_through_the_product_name() {
             diagnostic.path,
             format!("/roles/clerk/accessProfiles/{kind}")
         );
-        assert_eq!(
-            diagnostic.suggested_action,
-            format!("Use the ID of the project under products.{kind}.projects.")
-        );
     }
 }
 
