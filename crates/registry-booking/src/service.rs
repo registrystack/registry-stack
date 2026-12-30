@@ -3638,7 +3638,10 @@ fn exact_time_slots(
         // to the first grid point in the requested/horizon intersection so a
         // short page never walks years of an otherwise valid pattern.
         let lower = interval.start.max(from).max(earliest);
-        let delta_seconds = (lower - interval.start).num_seconds().max(0);
+        // Round up before counting whole-second increments. Even one
+        // nanosecond past a grid point puts that start below the bound.
+        let delta = lower - interval.start;
+        let delta_seconds = delta.num_seconds() + i64::from(delta.subsec_nanos() != 0);
         let increment_seconds = increment.num_seconds();
         let steps = (delta_seconds + increment_seconds - 1) / increment_seconds;
         let Some(mut slot_start) = interval
@@ -4506,6 +4509,34 @@ mod tests {
             AvailabilityEntry::Slot { free, .. } => *free == 2,
             _ => false,
         }));
+    }
+
+    #[test]
+    fn fractional_bounds_preserve_the_exact_slot_grid() {
+        let starts = |from, to, now| {
+            exact_time_slots(
+                &exact(),
+                &members(1),
+                &[],
+                &[interval(2, 4)],
+                &LedgerSnapshot { claims: Vec::new() },
+                from,
+                to,
+                now,
+            )
+            .iter()
+            .map(entry_instant)
+            .collect::<Vec<_>>()
+        };
+        let tick = TimeDelta::nanoseconds(1);
+        assert_eq!(starts(at(3, 0), at(3, 30), at(2, 0)), [at(3, 0)]);
+        assert_eq!(
+            starts(at(3, 0) - tick, at(3, 30) + tick, at(1, 0)),
+            [at(3, 0), at(3, 30)]
+        );
+        assert_eq!(starts(at(3, 0) + tick, at(4, 0), at(1, 0)), [at(3, 30)]);
+        // The same lower bound can come from the one-hour lead time.
+        assert_eq!(starts(at(2, 0), at(4, 0), at(2, 0) + tick), [at(3, 30)]);
     }
 
     #[test]

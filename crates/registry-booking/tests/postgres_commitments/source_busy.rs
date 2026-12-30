@@ -91,6 +91,77 @@ async fn apply(http: &Router, token: &str, profile: &str, body: Value) -> (Statu
 }
 
 #[tokio::test]
+async fn fractional_search_and_allocation_agree_at_imported_busy_boundaries() {
+    let mut fx = fixture().await;
+    let mut profiles = profiles();
+    profiles.remove("calendar-b");
+    fx.http = source_router(&fx, &profiles);
+    let slot = pinned_now() + TimeDelta::hours(5);
+    let step = TimeDelta::minutes(30);
+    // The busy period covers the first microsecond of this slot. A search
+    // starting half a second later no longer reads it in the snapshot.
+    let request = reconciliation(
+        0,
+        "fresh",
+        slot,
+        json!([{
+            "externalUid": "busy-boundary",
+            "externalRevision": "sequence:1",
+            "resource": "station-1",
+            "start": slot - step,
+            "end": slot + TimeDelta::microseconds(1)
+        }]),
+    );
+    let token = operational_token("calendar-importer", BUSY_SCOPE);
+    let (status, applied) = apply(&fx.http, &token, "calendar-a", request).await;
+    assert_eq!(status, StatusCode::OK, "{applied}");
+
+    let before = slot - step * 2;
+    let next = slot + step;
+    for (start, expected) in [
+        (before, vec![before, next]),
+        (slot + TimeDelta::milliseconds(500), vec![next]),
+    ] {
+        let uri = format!(
+            "/v1/availability?offering={OFFERING}&start={}&end={}",
+            start.to_rfc3339_opts(SecondsFormat::AutoSi, true),
+            stamp(next + step)
+        );
+        let (status, page) = fx.get(&uri, &fx.reader).await;
+        assert_eq!(status, StatusCode::OK, "{page}");
+        let starts: Vec<_> = page["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|item| moment(item, "start"))
+            .collect();
+        assert_eq!(starts, expected);
+    }
+    for (start, key, expected) in [
+        (slot, "overlap", StatusCode::CONFLICT),
+        (
+            next + TimeDelta::nanoseconds(1),
+            "off-grid",
+            StatusCode::UNPROCESSABLE_ENTITY,
+        ),
+        (before, "before", StatusCode::CREATED),
+        (next, "next", StatusCode::CREATED),
+    ] {
+        let mut request = admission(&fx, OFFERING, start);
+        request["start"] = json!(start);
+        let (status, response) = fx
+            .post(
+                "/v1/appointments",
+                &fx.agent,
+                key,
+                json!({"admission": request}),
+            )
+            .await;
+        assert_eq!(status, expected, "{response}");
+    }
+}
+
+#[tokio::test]
 async fn source_owned_reconciliation_is_cas_bounded_private_and_capacity_effective() {
     let fx = fixture().await;
     let first = first_slot(&fx, OFFERING, 300, 700).await;
