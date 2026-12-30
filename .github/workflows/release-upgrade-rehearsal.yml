@@ -7,7 +7,8 @@ name: RegistryStack Release Upgrade Rehearsal
 # writes real state with them, upgrades that state with the binaries built
 # from this source, and fails when state is no longer served or a row is lost.
 # The run requires a published predecessor at or above that floor and fails
-# without one.
+# without one, except when the latest published release predates the new
+# installation boundary at v0.63.0.
 on:
   pull_request:
     branches:
@@ -69,36 +70,13 @@ jobs:
           persist-credentials: false
           submodules: false
 
-      - name: Cache Cargo registry
-        uses: Swatinem/rust-cache@770a4141d216c808f6a0edd5ce7e70f2a7731e2f # v2
-        with:
-          shared-key: workspace-registry
-          cache-targets: false
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-
-      - name: Install cosign
-        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
-        with:
-          cosign-release: v3.0.6
-
       - name: Install uv
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: "0.11.16"
 
-      - name: Build the binaries under test
-        shell: bash
-        run: |
-          set -euo pipefail
-          cargo build --locked --profile ci \
-            -p registry-evidence -p registry-evidencectl \
-            -p registry-notifications -p registry-notificationsctl \
-            -p registry-casework -p registry-caseworkctl \
-            -p registry-booking -p registry-bookingctl \
-            -p registry-breg -p registry-bregctl --features registry-breg/runtime --bins
-
-      - name: Rehearse the upgrade from verified release assets
-        id: upgrade
+      - name: Select the published predecessor
+        id: target
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -110,8 +88,46 @@ jobs:
             from_tag=(--from-tag "${FROM_TAG}")
           fi
           uv run --no-project --with PyYAML==6.0.2 \
+            python3 release/scripts/rehearse-upgrade.py --select-for-ci "${GITHUB_OUTPUT}" "${from_tag[@]}"
+
+      - name: Cache Cargo registry
+        if: steps.target.outputs.from_tag != 'new-installation'
+        uses: Swatinem/rust-cache@770a4141d216c808f6a0edd5ce7e70f2a7731e2f # v2
+        with:
+          shared-key: workspace-registry
+          cache-targets: false
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Install cosign
+        if: steps.target.outputs.from_tag != 'new-installation'
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        with:
+          cosign-release: v3.0.6
+
+      - name: Build the binaries under test
+        if: steps.target.outputs.from_tag != 'new-installation'
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo build --locked --profile ci \
+            -p registry-evidence -p registry-evidencectl \
+            -p registry-notifications -p registry-notificationsctl \
+            -p registry-casework -p registry-caseworkctl \
+            -p registry-booking -p registry-bookingctl \
+            -p registry-breg -p registry-bregctl --features registry-breg/runtime --bins
+
+      - name: Rehearse the upgrade from verified release assets
+        if: steps.target.outputs.from_tag != 'new-installation'
+        id: upgrade
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FROM_TAG: ${{ steps.target.outputs.from_tag }}
+        run: |
+          set -euo pipefail
+          uv run --no-project --with PyYAML==6.0.2 \
             python3 release/scripts/rehearse-upgrade.py \
-            "${from_tag[@]}" \
+            --from-tag "${FROM_TAG}" \
             --casework-v053-migration \
             --platform linux-amd64 \
             --to-bin-dir target/ci \
@@ -120,6 +136,7 @@ jobs:
             --report "${RUNNER_TEMP}/upgrade-rehearsal-report.json"
 
       - name: Check the upgrade report
+        if: steps.target.outputs.from_tag != 'new-installation'
         shell: bash
         run: |
           set -euo pipefail
@@ -130,6 +147,7 @@ jobs:
             def version: ltrimstr("v") | split(".") | map(tonumber);
             . as $report |
             (.from | test("^v[0-9]+[.][0-9]+[.][0-9]+$")) and
+            (.from | version) >= [0, 63, 0] and
             .fromProvenance == "cosign and SHA256SUMS verified" and
             .omitted == {} and
             (.legs["breg-answers"] |

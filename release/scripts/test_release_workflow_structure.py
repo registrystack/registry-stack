@@ -3577,6 +3577,63 @@ class MirrorBuildkitWorkflowStructureTest(unittest.TestCase):
 
 
 class SupportingWorkflowStructureTest(unittest.TestCase):
+    def test_upgrade_selection_requires_a_published_release_and_follows_the_boundary(self) -> None:
+        _, document = workflow("release-upgrade-rehearsal.yml")
+        steps = document["jobs"]["rehearse"]["steps"]
+        self.assertTrue(steps[1]["uses"].startswith("astral-sh/setup-uv@"))
+        target = steps[2]
+        self.assertEqual(target["id"], "target")
+        self.assertEqual(target["shell"], "bash")
+        self.assertIn("uv run --no-project --with PyYAML==6.0.2", target["run"])
+        for step in steps[3:-1]:
+            self.assertEqual(step.get("if"), "steps.target.outputs.from_tag != 'new-installation'", step["name"])
+        upgrade = next(step for step in steps if step.get("id") == "upgrade")
+        self.assertEqual(upgrade["env"]["FROM_TAG"], "${{ steps.target.outputs.from_tag }}")
+        self.assertIn('--from-tag "${FROM_TAG}"', upgrade["run"])
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            scripts = root / "release/scripts"
+            scripts.mkdir(parents=True)
+            for name in ("rehearse-upgrade.py", "release_roster.py", "breg_answers.py"):
+                (scripts / name).write_bytes((ROOT / "release/scripts" / name).read_bytes())
+            manifests = root / "release/manifests"
+            manifests.mkdir()
+            (manifests / "registry-stack-test.yaml").write_text(
+                "stack:\n  version: 0.62.0\n  status: released\n")
+            gh = root / "gh"
+            gh.write_text('#!/usr/bin/env bash\nset -euo pipefail\ncat releases.json\n')
+            gh.chmod(0o755)
+            for version, published, requested, expected in (
+                ("0.63.0", "v0.62.0", "", "new-installation"),
+                ("0.63.1", "v0.62.0", "", "new-installation"),
+                ("0.63.1", "v0.63.0", "", "v0.63.0"),
+                ("0.64.0", "v0.63.0", "", "v0.63.0"),
+                ("0.64.0", "v0.63.0", "v0.62.0", None),
+                ("0.63.1", "v0.62.0", "v0.63.0", None),
+                ("0.63.0", None, "", None), ("0.63.0", "", "", None),
+                ("0.63.1", "invalid", "", None), ("0.64.0", "", "v0.63.0", None),
+            ):
+                with self.subTest(version=version, published=published, requested=requested):
+                    (root / "Cargo.toml").write_text(f'workspace.package.version = "{version}"\n')
+                    releases = root / "releases.json"
+                    if published is None:
+                        releases.unlink(missing_ok=True)
+                    elif published == "invalid":
+                        releases.write_text("invalid json")
+                    else:
+                        releases.write_text(json.dumps([{"tagName": published}] if published else []))
+                    output = root / "output"
+                    output.write_text("")
+                    result = subprocess.run(
+                        ["bash", "-c", target["run"]], cwd=root,
+                        env={"PATH": f"{root}:{os.environ['PATH']}", "GITHUB_OUTPUT": str(output), "FROM_TAG": requested},
+                        capture_output=True, text=True, timeout=10, check=False,
+                    )
+                    self.assertEqual(result.returncode == 0, expected is not None, result.stderr)
+                    self.assertEqual(output.read_text().strip(), f"from_tag={expected}" if expected else "")
+                    message = f"nothing to rehearse: v{version} is for new installations only"
+                    self.assertEqual(message in result.stdout, expected == "new-installation")
+
     def test_upgrade_rehearsal_retains_only_the_report_even_on_failure(self) -> None:
         _, document = workflow("release-upgrade-rehearsal.yml")
         steps = document["jobs"]["rehearse"]["steps"]
@@ -3657,7 +3714,7 @@ class SupportingWorkflowStructureTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "upgrade-rehearsal-report.json"
             for predecessor, version, answers, accepted in (
-                ("v0.62.0", "0.63.0", skipped, True), ("v0.62.0", "0.63.0", "passed", False),
+                ("v0.62.0", "0.63.0", skipped, False), ("v0.62.0", "0.63.0", "passed", False),
                 ("v0.62.0", "0.63.0", "not compared: ", False), ("v0.62.0", "0.63.0", "not run", False),
                 ("v0.62.0", "0.63.0", None, False),
                 ("v0.63.0", "0.63.0", skipped, True), ("v0.63.0", "0.63.1", skipped, False),

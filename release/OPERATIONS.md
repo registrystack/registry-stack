@@ -1428,8 +1428,22 @@ project by hand, following the
 and verify a fresh synthetic assertion before cutover. The current rehearsal
 starts at the later floor named below.
 
-Before 1.0, the forward path covers the immediate predecessor and follows the
-documented state boundary for each product. From v0.49.0, Evidence and
+Install v0.63.0 from scratch. Upgrades from v0.62.0 are unsupported.
+When the latest eligible published release is older than v0.63.0 and the
+target is v0.63.0 or later, the workflow reports the target version and stops
+before the build. For v0.63.0 the line reads
+`nothing to rehearse: v0.63.0 is for new installations only`.
+Expect no upgrade report. Verify a fresh installation separately.
+The same rule applies if an abandoned tag makes v0.63.1 the first release
+across this boundary. As soon as a v0.63.x release is public, require the
+full rehearsal from it. An empty or unreadable release list fails the job.
+If a manifest records a release from v0.63.0 through the target version
+as released but the public list shows only older eligible versions,
+the job stops with an error. Check the publication record before retrying.
+
+For releases that support upgrades before 1.0, the forward path covers the
+immediate predecessor and follows the documented state boundary for each
+product. From v0.49.0, Evidence and
 Messaging upgrade in place.
 Operators normally upgrade one release at a time.
 A patch release does not move the floor of its minor line, so its rehearsal
@@ -1478,8 +1492,10 @@ gh workflow run release-upgrade-rehearsal.yml \
 ```
 
 `FORWARD_PATH_FLOOR` in `release/scripts/rehearse-upgrade.py` names the
-earliest predecessor covered by this rehearsal, `v0.62.0`. The script refuses
-an earlier `--from-tag`.
+earliest predecessor covered by this rehearsal, `v0.63.0`. An earlier
+`--from-tag` can only select the new installation exception above, and only
+when it names the latest eligible published release. It never starts an
+upgrade from that version.
 `v0.43.0` continued the forward state path from `v0.42.0`; `v0.44.0` retained
 Evidence and Messaging state while starting the product baselines described
 below; `v0.45.0` retained Messaging state and moved Evidence projects to Adapter
@@ -1501,8 +1517,8 @@ baseline and refuse a pre-1.0 ledger. The earlier `v0.40.0` fresh-install bounda
 the newest release manifest recorded as `status: released` below the first
 release of the
 workspace version's minor line, or newer than the workspace version.
-The workflow fails if it cannot find a published predecessor at or above
-the floor or if it selects no leg. The script also refuses `--fetch-only`
+Outside the fresh installation described above, the workflow fails if it
+cannot find a published predecessor at or above the floor or if it selects no leg. The script also refuses `--fetch-only`
 when there is no eligible release to download.
 
 `v0.44.0` starts Casework and Scheduling at a fresh baseline: each installs

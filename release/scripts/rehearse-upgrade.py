@@ -18,9 +18,9 @@ appointment and the availability view still agree and no table lost a row.
 Notifications checks the corrected dispatch job shape after the upgrade. A product
 that publishes no asset for the platform is omitted, and the report says why.
 
-The forward state path floor only ever names a published release, so a run
-that finds no published release at or above it is refused: there is no
-predecessor to rehearse from. A run that selects no leg is refused too.
+The first published release from v0.63.0 onward requires a new installation.
+Rehearsals resume from that release. They fail if the list of published
+releases is unavailable or empty, or if the run selects no leg.
 
 Only the release download reaches the network. PostgreSQL runs in one
 disposable, loopback-bound container, and every credential is synthetic,
@@ -93,7 +93,10 @@ FIPS_LIBRARY = re.compile(r"^libaws_lc_fips_[A-Za-z0-9_]+\.dylib$")
 # the workspace version: the forward state path then starts at that release,
 # and this source reads no state an earlier release wrote.
 # release/OPERATIONS.md records what each earlier step of that path did.
-FORWARD_PATH_FLOOR = (0, 62, 0)
+# Only crossing this boundary starts fresh. The normal forward path floor
+# keeps moving on subsequent releases.
+NEW_INSTALLATION_BOUNDARY = (0, 63, 0)
+FORWARD_PATH_FLOOR = (0, 63, 0)
 # BReg v0.63.0 does not serve a package that an earlier release sealed. Every
 # later release serves the untouched package of its predecessor, or moves this
 # floor on purpose.
@@ -101,9 +104,6 @@ BREG_UNTOUCHED_PACKAGE_FIRST_PREDECESSOR = (0, 63, 0)
 # The comparison of the answers is an entry of its own in the legs of the
 # report, so that a run without it does not read as one that passed it.
 BREG_ANSWERS_LEG = "breg-answers"
-
-STACK_VERSION = re.compile(r"\Astack:\n(?:  .*\n)*?  version: (\S+)\n")
-STACK_RELEASED = re.compile(r"\Astack:\n(?:  .*\n)*?  status: released\n")
 
 BINARIES = (
     "evidence", "evidencectl", "messaging", "messagingctl", "breg", "bregctl",
@@ -205,10 +205,8 @@ def check_forward_path(from_tag: str, version: str) -> None:
         raise RehearsalError(
             f"refusing {from_tag}: before 1.0 a release reads only the state its "
             "immediate predecessor wrote, and this source reads no state written "
-            f"before {floor}. Bring the state to {floor} first through each "
-            "intermediate release; a product whose release starts a fresh baseline "
-            "installs on fresh state instead, as the upgrade "
-            "section of release/OPERATIONS.md describes"
+            f"before {floor}. A release that starts a new baseline installs on fresh state. "
+            "See the upgrade section of release/OPERATIONS.md"
         )
 
 
@@ -220,14 +218,19 @@ def released_versions(repo: Path) -> list[str]:
     source succeeds.
     """
 
+    import yaml
+
     versions = []
     for path in sorted((repo / "release/manifests").glob("registry-stack-*.yaml")):
-        manifest = path.read_text(encoding="utf-8")
-        match = STACK_VERSION.match(manifest)
-        if match is None:
+        try:
+            manifest = load_yaml(path)
+        except yaml.YAMLError as error:
+            raise RehearsalError(f"invalid release manifest {path.name}") from error
+        stack = manifest.get("stack") if isinstance(manifest, dict) else None
+        if not isinstance(stack, dict) or not isinstance(stack.get("version"), str):
             raise RehearsalError(f"release manifest {path.name} names no stack version")
-        if STACK_RELEASED.match(manifest) is not None:
-            versions.append(match.group(1))
+        if stack.get("status") == "released":
+            versions.append(stack["version"])
     return versions
 
 
@@ -3486,9 +3489,42 @@ def rehearse_evidence(work: Path, keys: Keys, tls: Path, old: Side, new: Side,
 
 
 def published_tags() -> list[str]:
-    output = run(["gh", "release", "list", "--repo", REPOSITORY, "--limit", "100",
-                  "--exclude-drafts", "--exclude-pre-releases", "--json", "tagName"]).stdout
-    return [entry["tagName"] for entry in json.loads(output)]
+    entries = run_json(["gh", "release", "list", "--repo", REPOSITORY, "--limit", "100",
+                        "--exclude-drafts", "--exclude-pre-releases", "--json", "tagName"])
+    if not isinstance(entries, list) or not all(
+        isinstance(entry, dict) and isinstance(entry.get("tagName"), str) for entry in entries
+    ):
+        raise RehearsalError("invalid published release list")
+    return [entry["tagName"] for entry in entries]
+
+
+def rehearsal_start(args: argparse.Namespace, version: str, released: list[str]) -> str | None:
+    """Only the live published predecessor can establish a fresh installation."""
+    requested = args.from_tag
+    if requested and not args.select_for_ci and (
+            args.fetch_only or args.from_bin_dir or parse_tag(requested) >= NEW_INSTALLATION_BOUNDARY):
+        check_forward_path(requested, version)
+        return requested
+
+    published = published_tags()
+    latest = select_from_tag(published, version)
+    if args.select_for_ci and requested and requested not in published:
+        raise RehearsalError("the requested starting tag is absent from the published release list")
+    if (not args.fetch_only and not args.from_bin_dir and requested in (None, latest)
+            and parse_tag(latest) < NEW_INSTALLATION_BOUNDARY <= parse_version(version)):
+        for recorded in released:
+            if NEW_INSTALLATION_BOUNDARY <= parse_version(recorded) <= parse_version(version):
+                raise RehearsalError(
+                    f"the manifest records v{recorded} as released but it is missing "
+                    "from the published release list. Publish it again, or correct its record "
+                    "in release/manifests/.")
+        return None
+    if not requested and not args.from_bin_dir and parse_tag(latest) < FORWARD_PATH_FLOOR:
+        raise RehearsalError(
+            "no release from v{}.{}.{} onward is published, so there is no predecessor "
+            "to rehearse workspace version {} from".format(*FORWARD_PATH_FLOOR, version))
+    check_forward_path(requested or latest, version)
+    return requested or latest
 
 
 def download_assets(tag: str, download: Path, patterns: list[str],
@@ -3607,9 +3643,11 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     parser.add_argument("--from-tag",
                         help="published release to upgrade from; defaults to the newest "
                              "release at or below the workspace version")
-    parser.add_argument("--platform", choices=PLATFORMS, required=True,
+    parser.add_argument("--select-for-ci", type=Path, metavar="OUTPUT",
+                        help="write the selected release tag or new-installation to the workflow output file and stop")
+    parser.add_argument("--platform", choices=PLATFORMS,
                         help="release asset platform matching this host")
-    parser.add_argument("--work-dir", type=Path, required=True,
+    parser.add_argument("--work-dir", type=Path,
                         help="new directory for the rehearsal's state and logs")
     parser.add_argument("--container-name", default="registry-upgrade-rehearsal-postgres",
                         help="name of the disposable PostgreSQL container")
@@ -3620,6 +3658,12 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
                              "them; their provenance is NOT verified")
     parser.add_argument("--report", type=Path, help="write the JSON report here")
     args = parser.parse_args(argv)
+    if args.select_for_ci:
+        if args.fetch_only or args.from_bin_dir or args.to_bin_dir or args.report or args.compact_set:
+            parser.error("--select-for-ci only selects a published predecessor")
+        return args
+    if not args.platform or not args.work_dir:
+        parser.error("--platform and --work-dir are required for a rehearsal or download")
     if args.fetch_only and args.from_bin_dir is not None:
         parser.error("--fetch-only downloads the release, so it refuses --from-bin-dir")
     if args.compact_set and (not args.fetch_only or args.product):
@@ -3638,16 +3682,20 @@ def main(argv: list[str]) -> int:
     if not args.fetch_only:
         report["legs"] = legs
     status = 0
+    skipped = False
     try:
         version = workspace_version(ROOT)
-        check_floor_is_current(released_versions(ROOT), version)
-        from_tag = args.from_tag or select_from_tag(published_tags(), version)
-        if (args.from_tag is None and args.from_bin_dir is None
-                and parse_tag(from_tag) < FORWARD_PATH_FLOOR):
-            raise RehearsalError(
-                "no release from v{}.{}.{} onward is published, so there is no predecessor "
-                "to rehearse workspace version {} from".format(*FORWARD_PATH_FLOOR, version))
-        check_forward_path(from_tag, version)
+        released = released_versions(ROOT)
+        check_floor_is_current(released, version)
+        from_tag = rehearsal_start(args, version, released)
+        skipped = from_tag is None
+        if args.select_for_ci:
+            with args.select_for_ci.open("a", encoding="utf-8") as output:
+                print(f"from_tag={from_tag or 'new-installation'}", file=output)
+        if skipped:
+            print(f"nothing to rehearse: v{version} is for new installations only")
+        if args.select_for_ci or skipped:
+            return 0
         products, omitted = select_products(args.product, args.platform, args.from_bin_dir is None)
         if not products:
             raise RehearsalError("no predecessor leg is selected: " + "; ".join(
@@ -3744,7 +3792,7 @@ def main(argv: list[str]) -> int:
         print(f"error: {exc}", file=sys.stderr)
         status = 1
     finally:
-        if args.report and not args.fetch_only:
+        if args.report and not args.fetch_only and not skipped:
             try:
                 args.report.write_text(json.dumps(report, indent=2, sort_keys=True) + "\n")
             except OSError as exc:
