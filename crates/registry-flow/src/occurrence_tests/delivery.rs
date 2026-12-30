@@ -256,6 +256,127 @@ async fn a_busy_receiver_gets_the_same_message_after_the_wait_it_asked_for() {
     assert_eq!(disposition(&flow, run).await, "committed");
 }
 
+fn accepted() -> Option<Observation> {
+    Some(Observation::Confirmed {
+        output: json!({"status":"accepted","message":"fixture:message-1"}),
+        evidence: json!({"kept":true}),
+        completed_at: None,
+    })
+}
+
+/// Let the given time pass for the only operation of this disposable run.
+async fn pass(flow: &Flow, run: Uuid, hours: i32) {
+    let db = flow.db.protected_session().await.unwrap();
+    db.execute(
+        "UPDATE flow_effects SET
+            first_handed_at=first_handed_at-make_interval(hours=>$2),
+            next_check=next_check-make_interval(hours=>$2),
+            recovery_until=recovery_until-make_interval(hours=>$2) WHERE run_id=$1",
+        &[&run, &hours],
+    )
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn a_message_waits_a_whole_day_for_a_receiver_that_asked_for_it() {
+    let owner = Scripted::new([
+        Some(Observation::Busy {
+            retry_after_seconds: Some(86_400),
+        }),
+        accepted(),
+    ]);
+    let (flow, caller, run, _dir) = limited(owner.clone(), false, 1).await;
+    let mut at = 1;
+    assert!(matches!(work(&flow, run, &mut at).await, Turn::Wait(_)));
+    let status = flow.status(&caller, run).await.unwrap();
+    assert_eq!(status.state, "waiting");
+    assert_eq!(status.reason.as_deref(), Some("owner-busy"));
+    let next = status.check_expected_at.unwrap() - Utc::now();
+    assert!(next > Duration::hours(23), "{next}");
+    // The recovery time of this message is one minute.
+    pass(&flow, run, 25).await;
+    at += 1;
+    ended(&flow, &caller, run, &mut at).await;
+    assert_eq!(owner.modes(), [Mode::Dispatch, Mode::Dispatch]);
+    assert_eq!(disposition(&flow, run).await, "committed");
+}
+
+#[tokio::test]
+async fn a_wait_that_the_receiver_asked_for_is_not_taken_from_the_recovery_time() {
+    let owner = Scripted::new([
+        Some(Observation::Unknown),
+        Some(Observation::NoReceipt),
+        Some(Observation::Busy {
+            retry_after_seconds: Some(120),
+        }),
+        accepted(),
+    ]);
+    let (flow, caller, run, _dir) = started(owner.clone(), false).await;
+    let mut at = 1;
+    assert!(matches!(work(&flow, run, &mut at).await, Turn::Wait(_)));
+    let db = flow.db.protected_session().await.unwrap();
+    let kept: bool = db
+        .query_one(
+            "SELECT next_check>=clock_timestamp()+interval '110 seconds'
+                AND recovery_until>next_check AND first_handed_at IS NOT NULL
+             FROM flow_effects WHERE run_id=$1",
+            &[&run],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert!(kept);
+    db.execute(
+        "UPDATE flow_effects SET next_check=clock_timestamp() WHERE run_id=$1",
+        &[&run],
+    )
+    .await
+    .unwrap();
+    at += 1;
+    ended(&flow, &caller, run, &mut at).await;
+    assert_eq!(disposition(&flow, run).await, "committed");
+}
+
+#[tokio::test]
+async fn a_message_outlasts_a_receiver_that_is_away_for_three_hours() {
+    let owner = Scripted::new([accepted()]);
+    owner.absent("question", usize::MAX);
+    let (flow, caller, run, _dir) = started(owner.clone(), false).await;
+    let mut at = 1;
+    for _ in 0..4 {
+        step(&flow, run, at, false).await;
+        at += 1;
+    }
+    let status = flow.status(&caller, run).await.unwrap();
+    assert_eq!(status.reason.as_deref(), Some("owner-unavailable"));
+    pass(&flow, run, 3).await;
+    owner.absent("question", 0);
+    ended(&flow, &caller, run, &mut at).await;
+    assert_eq!(owner.modes(), [Mode::Dispatch]);
+    assert_eq!(disposition(&flow, run).await, "committed");
+}
+
+#[tokio::test]
+async fn a_refusal_after_a_busy_answer_was_not_sent_either() {
+    let owner = Scripted::new([
+        Some(Observation::Busy {
+            retry_after_seconds: None,
+        }),
+        Some(Observation::Refused),
+        prevented(),
+    ]);
+    let (flow, caller, run, _dir) = limited(owner.clone(), false, 1).await;
+    let mut at = 1;
+    stopped(&flow, &caller, run, &mut at, "not-sent").await;
+    command(&flow, &caller, run, Action::Cancel).await;
+    command(&flow, &caller, run, Action::Reconcile).await;
+    ended(&flow, &caller, run, &mut at).await;
+    // The receiver was busy once, so it is asked to close the key.
+    assert_eq!(owner.modes(), [Mode::Dispatch, Mode::Dispatch, Mode::Close]);
+    assert_eq!(disposition(&flow, run).await, "prevented");
+}
+
 #[tokio::test]
 async fn cancelling_after_a_busy_receiver_closes_the_key() {
     let owner = Scripted::new([
