@@ -398,8 +398,8 @@ pub(crate) fn recovery_issue(
     None
 }
 
-/// Fill in what the author left out. Only the delivery steps of the
-/// v1alpha2 format have defaults.
+/// Fill in what the author left out. Only some activities of the v1alpha2
+/// format have defaults.
 pub(crate) fn recovery_contract(
     op: &mut crate::Operation,
     name: &str,
@@ -412,7 +412,7 @@ pub(crate) fn recovery_contract(
     op.recovery.left_out.then(|| recovery::Issue {
         at: "/recovery".into(),
         message: format!("\"{name}\" does not say how a lost answer is recovered."),
-        fix: "Write recovery. Only a step of format v1alpha2 that makes, stores or opens a document, or sends a message, may leave it out."
+        fix: "Write recovery. Only a step of format v1alpha2 that makes, stores or opens a document, sends a message, asks an office or runs a register action may leave it out."
             .into(),
     })
 }

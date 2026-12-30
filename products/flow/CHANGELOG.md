@@ -49,6 +49,10 @@
   values in the review. After a lost answer it asks with the first key. Only an
   answer without a receipt permits the same request again. Cancelling closes
   the key, so a late request cannot arrive.
+- An office question, a decision and a register action of format v1alpha2 need no
+  `recovery` either. Flow tries them up to 3 times, 5 seconds apart, within one
+  hour, asks an office for the answer every 30 seconds, and prints the values in
+  the summary.
 - `flow check` warns with `flow.operation.sent-once` when a step may leave only
   once, although its owner recognises a repeated request by its key. The sentence
   says what to change. A warning refuses nothing. With `--deny-warnings` it does,

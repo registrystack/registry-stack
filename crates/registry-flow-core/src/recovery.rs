@@ -15,6 +15,12 @@ const ATTEMPTS: u32 = 10;
 const DELAY_SECONDS: u32 = 120;
 const WINDOW_SECONDS: u32 = 3_600;
 const RECEIPT_SECONDS: u32 = 86_400;
+/// A person waits behind an office or a register action. Their owner answers at
+/// once that it never got the request, so the repeat follows soon.
+const PROMPT_ATTEMPTS: u32 = 3;
+const PROMPT_DELAY_SECONDS: u32 = 5;
+/// How often Flow asks an office whether a person has answered.
+const OFFICE_CHECK_SECONDS: u32 = 30;
 /// A form gives at most 128 values too.
 pub const MAXIMUM_VALUES: usize = 128;
 
@@ -45,9 +51,9 @@ fn issue(at: &str, message: String, fix: impl Into<String>) -> Option<Issue> {
 }
 
 impl Recovery {
-    /// What stands for a block that the contract does not have. Only the
-    /// delivery steps may leave it out. `left_out` keeps the fact for the check
-    /// and the review.
+    /// What stands for a block that the contract does not have, before `fill`
+    /// knows the activity. `left_out` keeps the fact for the check and the
+    /// review.
     pub(crate) fn left_out() -> Self {
         Self {
             settlement: None,
@@ -259,9 +265,8 @@ fn results(op: &Operation) -> Option<(Index<Field>, Vec<&'static str>)> {
     Some((all, statuses))
 }
 
-/// The steps that make, keep or open a document, or send a message. Only they
-/// may leave out how they recover.
-pub fn has_defaults(op: &Operation) -> bool {
+/// The steps that make, keep or open a document, or send a message.
+pub fn delivers(op: &Operation) -> bool {
     matches!(
         op.activity,
         Activity::RenderDocument
@@ -271,20 +276,49 @@ pub fn has_defaults(op: &Operation) -> bool {
     )
 }
 
-/// Fill in what a v1alpha2 delivery step leaves out. Everything else is kept as
+/// Only a step whose owner keeps the key of a request may leave out how it
+/// recovers. The two activities of an office share one owner.
+pub(crate) fn has_defaults(op: &Operation) -> bool {
+    delivers(op) || prompt(op)
+}
+
+fn asks_an_office(op: &Operation) -> bool {
+    matches!(
+        op.activity,
+        Activity::AskAnOffice | Activity::RequestDecision
+    )
+}
+
+fn prompt(op: &Operation) -> bool {
+    asks_an_office(op) || op.activity == Activity::RunRegistryAction
+}
+
+/// Fill in what a v1alpha2 operation leaves out. Everything else is kept as
 /// written.
 pub(crate) fn fill(op: &mut Operation) {
     if !has_defaults(op) {
         return;
     }
+    if op.recovery.left_out {
+        // Flow keeps a rendered document itself, so there is no key to close.
+        if op.activity != Activity::RenderDocument {
+            op.recovery.settlement = Some(Settlement::ByKey);
+        }
+        if prompt(op) {
+            op.recovery.maximum_attempts =
+                BoundedU32::new(PROMPT_ATTEMPTS).expect("a bounded default");
+            op.recovery.retry_delay_seconds =
+                BoundedU32::new(PROMPT_DELAY_SECONDS).expect("a bounded default");
+        }
+        if asks_an_office(op) {
+            op.recovery.reconciliation_interval_seconds =
+                Some(BoundedU32::new(OFFICE_CHECK_SECONDS).expect("a bounded default"));
+        }
+    }
     if op.activity == Activity::SendMessage {
         op.settings
             .entry("evidence".into())
             .or_insert_with(|| "accepted".into());
-    }
-    // A render needs no closing, because a repeat leaves nothing at its owner.
-    if op.recovery.left_out && op.activity != Activity::RenderDocument {
-        op.recovery.settlement = Some(Settlement::ByKey);
     }
     // A contract that only adds the outcome of a refusal gets the rest filled in.
     if op.outputs.is_empty() || op.outputs.len() == 1 && refusal(op).is_some() {
@@ -363,7 +397,7 @@ pub(crate) fn settlement_issue(op: &Operation, name: &str) -> Option<Issue> {
 /// The complete closed shape of a delivery step: its settings, its
 /// results and the values it takes. The host refuses every other shape.
 pub fn delivery_issue(op: &Operation, name: &str) -> Option<Issue> {
-    has_defaults(op).then_some(())?;
+    delivers(op).then_some(())?;
     let Some((_, statuses)) = results(op) else {
         return issue(
             "/settings/evidence",
@@ -628,7 +662,7 @@ fn value_issue(op: &Operation, name: &str) -> Option<Issue> {
 /// source.
 pub(crate) fn fixed_value_issue(plan: &Plan, step: &Step) -> Option<Issue> {
     plan.operation(step)
-        .filter(|op| has_defaults(op) && !fills_a_template(op))?;
+        .filter(|op| delivers(op) && !fills_a_template(op))?;
     let (key, _) = step
         .inputs
         .iter()
@@ -651,7 +685,7 @@ pub(crate) fn sent_once(op: &Operation, name: &str) -> Option<Issue> {
             "Leave out recovery in the contract. The product fills in one hour of careful retries."
         }
         Activity::AskAnOffice | Activity::RequestDecision => {
-            "In the mapping of this office, set protection to business-key and maximumAttempts to 3. Export the contract again and approve its new bytes."
+            "In the mapping of this office, leave out recovery, or set protection to business-key and maximumAttempts to 3. Export the contract again and approve its new bytes."
         }
         _ => return None,
     };
@@ -666,7 +700,7 @@ pub(crate) fn sent_once(op: &Operation, name: &str) -> Option<Issue> {
 /// The rules that need the whole flow. The check and the host both ask them
 /// for every delivery step.
 pub fn step_issue(plan: &Plan, process: &Process, step: &Step) -> Option<Issue> {
-    let op = plan.operation(step).filter(|op| has_defaults(op))?;
+    let op = plan.operation(step).filter(|op| delivers(op))?;
     plan.composition.as_ref()?;
     let name = called(step);
     if process.timers.contains_key(&step.id) {
