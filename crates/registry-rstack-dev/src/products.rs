@@ -6529,9 +6529,9 @@ struct CaseworkFacts {
     /// Each context provider's ID with the profile its policy names for the
     /// `service-status` capability, when it names one.
     context_providers: BTreeMap<String, Option<String>>,
-    /// Whether every review policy reads the reviewed source, so that Casework
-    /// opens no queue without a context provider.
-    reviews_need_source: bool,
+    /// The provider of the first review policy, when every policy reads the
+    /// reviewed source, so that Casework opens no queue without it.
+    source_provider: Option<String>,
 }
 
 struct CaseworkInspection {
@@ -6578,12 +6578,15 @@ fn casework_report_facts(report: &Value) -> Result<CaseworkFacts> {
         profiles: principals,
         trusted_producers: casework_trusted_producers(report)?,
         context_providers: casework_context_providers(report)?,
-        reviews_need_source: report["reviewPolicies"].as_array().is_some_and(|policies| {
-            !policies.is_empty()
-                && policies
+        source_provider: report["reviewPolicies"]
+            .as_array()
+            .filter(|policies| {
+                policies
                     .iter()
                     .all(|policy| policy["context"]["mode"] == "current-source")
-        }),
+            })
+            .and_then(|policies| policies.first()?["context"]["provider"].as_str())
+            .map(str::to_owned),
     })
 }
 
@@ -6840,9 +6843,10 @@ fn require_paired_context_provider(
     facts: &CaseworkFacts,
 ) -> plan::SemanticResult<()> {
     let Some((id, profile)) = facts
-        .context_providers
-        .first_key_value()
-        .filter(|_| facts.reviews_need_source && bindings.casework_context_provider.is_none())
+        .source_provider
+        .as_ref()
+        .filter(|_| bindings.casework_context_provider.is_none())
+        .and_then(|id| facts.context_providers.get_key_value(id))
     else {
         return Ok(());
     };
@@ -7499,7 +7503,7 @@ fn schema_people_for(
                 step.step_id, step.journey_id
             ),
             format!(
-                "Set the step's claims.principal to the subject of `{person}` in dev.yaml, or name the person it acts as in the step's actor."
+                "In tests/journeys.yaml, set the step's claims.principal to the subject that `{person}` has in dev.yaml, or name the person it acts as in the step's actor."
             ),
         )?;
         bindings.push(SchemaPerson {
@@ -8593,7 +8597,7 @@ mod tests {
             profiles: BTreeMap::from([("reviewer".to_owned(), principal.to_owned())]),
             trusted_producers: BTreeMap::new(),
             context_providers: BTreeMap::new(),
-            reviews_need_source: false,
+            source_provider: None,
         };
 
         let plan = authority_plan(json!({}), json!({}));
@@ -9120,13 +9124,13 @@ mod tests {
         let facts = |modes: &[&str]| {
             let policies: Vec<_> = modes
                 .iter()
-                .map(|mode| json!({"context": {"mode": mode}}))
+                .map(|mode| json!({"context": {"mode": mode, "provider": "proposal-context"}}))
                 .collect();
             casework_report_facts(&json!({
                 "apiVersion": "id.registrystack.org/formats/casework/report/v1",
                 "kind": "CaseworkReport", "command": "explain", "status": "complete", "ok": true,
                 "reviewPolicies": policies, "accessProfiles": [], "trustedProducers": [],
-                "contextProviders": [{
+                "contextProviders": [{"id": "archive", "serviceProfiles": {}}, {
                     "id": "proposal-context", "serviceProfiles": {"service-status": "status-reader"}
                 }]
             }))
