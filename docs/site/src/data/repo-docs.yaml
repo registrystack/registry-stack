@@ -70,7 +70,7 @@ repos:
     local: ../..
     openapi: products/casework/generated/registry-casework.openapi.json
 
-  # The Base Registry Engine citizen services, breg-mcp and breg-review, have
+  # The citizen services beside it, registry-mcp and confirmation, have
   # no entry here: they publish no OpenAPI document and no client bindings, and
   # their tutorial, configure, and operate pages are hand-authored. The MCP tool
   # reference lives on the configure page.

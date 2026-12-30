@@ -514,7 +514,7 @@ test('selects Casework routes, sidebar, and API from the docset product manifest
     const docsetBreg = docsetSidebar.find((item) => item.label === 'Base Registry Engine');
     assert.ok(docsetBreg, id);
     const connections = docsetBreg.items.find((item) => item.label === 'Connect other services');
-    assert.equal(connections.items.some((item) => item.slug === 'configure/breg-mcp'), hasBregServices, id);
+    assert.equal(connections.items.some((item) => item.slug === 'configure/citizen-chat-assistant'), hasBregServices, id);
     // The BReg facility API is published by the current docset and by release
     // docsets from v0.42.0 onward, archived or not.
     assert.equal(hasBregOpenApi, id === 'latest' || id === 'v0.42.0' || id === 'v0.44.0' || id === 'v0.48.0' || id === 'v0.49.0', id);

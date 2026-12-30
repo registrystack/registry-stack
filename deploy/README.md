@@ -50,7 +50,7 @@ The single-server preparation stores retained application volumes below `/var/li
 | Optional object storage | Operator-owned S3-compatible service. See the [SeaweedFS profile](examples/seaweedfs/README.md). |
 | Extension endpoints | Partner-built OCI images. Bind their names and paths in the chart's `extensions` values and deploy them as a [separate release of the same chart](examples/intake-status/README.md). |
 
-Booking, Discovery, Document Generation and the BReg MCP and review and Evidence OID4VCI images have their own release contracts. They have no modules in this chart. Check the selected release manifest for Adapter binaries or images and any other additional services.
+Booking, Discovery, Document Generation and Evidence OID4VCI images have their own release contracts. They have no modules in this chart. Check the selected release manifest for Adapter binaries or images and any other additional services.
 
 ## Install one Ubuntu server
 

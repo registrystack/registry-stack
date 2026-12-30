@@ -41,7 +41,7 @@ For an update, take every component that `rstack components list` shows as insta
 | --- | --- |
 | `adapter` | `adapterctl`, `adapter` |
 | `booking` | `bookingctl`, `booking` |
-| `breg` | `bregctl`, `breg`, `breg-mcp`, `breg-review` |
+| `breg` | `bregctl`, `breg`, `registry-mcp`, `confirmation` |
 | `casework` | `caseworkctl`, `casework` |
 | `compact` | `registry-compact` (Linux amd64 only) |
 | `discovery` | `discoveryctl`, `discovery` |
@@ -67,7 +67,7 @@ curl -fsSLO "$base/SHA256SUMS"
 curl -fsSLO "$base/registry-stack-$tag-SHA256SUMS.sigstore.json"
 curl -fsSLO "$base/registry-stack-$tag-release-manifest.json"
 curl -fsSLO "$base/rstack-$tag-install.sh"
-curl -fsSLO "$base/{rstack,bregctl,breg,breg-mcp,breg-review}-$tag-linux-amd64"
+curl -fsSLO "$base/{rstack,bregctl,breg,registry-mcp,confirmation}-$tag-linux-amd64"
 ```
 
 `SHA256SUMS` lists the checksum of every file in the release.

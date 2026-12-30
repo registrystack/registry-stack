@@ -41,7 +41,8 @@ const withBookingAndDocumentGeneration = {
 };
 const withoutBookingAndDocumentGeneration = withoutNotifications;
 
-// Registry Messaging, breg-mcp, and breg-review first ship in v0.38.0
+// Registry Messaging and the citizen services, then breg-mcp and breg-review,
+// first ship in v0.38.0
 // (release_roster.MESSAGING_FIRST_RELEASE and BREG_SERVICES_FIRST_RELEASE).
 // The prepared release docset copies the current docset's products, so the
 // latest docset names them, and no docset archived before v0.38.0 does.
@@ -256,7 +257,7 @@ test('every gated page exists and maps to its route', () => {
     '/reference/apis/registry-notifications/',
     '/security/notifications/',
   ]);
-  assert.deepEqual(productRoutes('registry-breg-services'), ['/configure/breg-mcp/']);
+  assert.deepEqual(productRoutes('registry-breg-services'), ['/configure/citizen-chat-assistant/']);
   assert.deepEqual(productRoutes('registry-booking'), [
     '/start/booking/',
     '/tutorials/first-booking/',
@@ -328,12 +329,12 @@ test('drops a gated product\'s pages and CLI references from the docs collection
     assert.equal(isEntryGatedOut(id, withoutNotifications), false, id);
   }
   assert.deepEqual(omittedCliBinaries(withoutNotifications), [
-    'breg-mcp', 'breg-review', 'booking', 'bookingctl', 'registry-document-generation',
+    'confirmation', 'booking', 'bookingctl', 'registry-document-generation',
     'notifications', 'notificationsctl', 'coordinator', 'coordinatorctl', 'flow', 'documents', 'documentsctl',
     'adapter', 'adapter-job', 'adapterctl', 'registry-transform',
   ]);
   assert.deepEqual(omittedCliBinaries(withNotifications), [
-    'breg-mcp', 'breg-review', 'booking', 'bookingctl', 'registry-document-generation', 'coordinator', 'coordinatorctl', 'flow', 'documents', 'documentsctl',
+    'confirmation', 'booking', 'bookingctl', 'registry-document-generation', 'coordinator', 'coordinatorctl', 'flow', 'documents', 'documentsctl',
     'adapter', 'adapter-job', 'adapterctl', 'registry-transform',
   ]);
 });
@@ -356,7 +357,7 @@ test('drops Registry Booking\'s and Registry Document Generation\'s pages and CL
     assert.equal(isEntryGatedOut(id, withoutBookingAndDocumentGeneration), false, id);
   }
   assert.deepEqual(omittedCliBinaries(withBookingAndDocumentGeneration), [
-    'breg-mcp', 'breg-review', 'notifications', 'notificationsctl', 'coordinator', 'coordinatorctl', 'flow', 'documents', 'documentsctl',
+    'confirmation', 'notifications', 'notificationsctl', 'coordinator', 'coordinatorctl', 'flow', 'documents', 'documentsctl',
     'adapter', 'adapter-job', 'adapterctl', 'registry-transform',
   ]);
 });
@@ -364,10 +365,8 @@ test('drops Registry Booking\'s and Registry Document Generation\'s pages and CL
 test('drops the citizen services\' pages and CLI references from the docs collection', () => {
   for (const id of [
     ...PRODUCT_PAGES['registry-breg-services'],
-    'reference/cli/breg-mcp',
-    'reference/cli/breg-mcp/serve',
-    'reference/cli/breg-review',
-    'reference/cli/breg-review/check',
+    'reference/cli/confirmation',
+    'reference/cli/confirmation/check',
   ]) {
     assert.equal(isEntryGatedOut(id, withoutBregServices), true, id);
     assert.equal(isEntryGatedOut(id, withBregServices), false, id);
@@ -401,7 +400,7 @@ test('drops Registry Coordinator\'s pages and CLI references from the docs colle
     assert.equal(isEntryGatedOut(id, withoutCoordinator), false, id);
   }
   assert.deepEqual(omittedCliBinaries(withCoordinator), [
-    'breg-mcp', 'breg-review', 'booking', 'bookingctl', 'registry-document-generation', 'notifications', 'notificationsctl',
+    'confirmation', 'booking', 'bookingctl', 'registry-document-generation', 'notifications', 'notificationsctl',
     'flow', 'documents', 'documentsctl', 'adapter', 'adapter-job', 'adapterctl', 'registry-transform',
   ]);
 });
@@ -584,7 +583,7 @@ for (const page of [
     }
     const resolved = resolveDocsetProductRegions(source, withoutBregServices);
     assert.doesNotMatch(resolved, /DocsetProduct/, 'every region must be closed and unnested');
-    assert.doesNotMatch(resolved, /breg-mcp|breg-review|first-citizen-mcp|citizen chat assistant|citizen gateway|review page/i);
+    assert.doesNotMatch(resolved, /registry-mcp|`confirmation`|CONFIRMATION_LOG|first-citizen-mcp|citizen chat assistant|citizen gateway|review page/i);
     assert.doesNotMatch(resolveDocsetProductRegions(source, withBregServices), /DocsetProduct/);
   });
 }

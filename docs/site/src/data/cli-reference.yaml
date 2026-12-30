@@ -12,4 +12,4 @@ status: current
 last_reviewed: 2026-12-28
 unreviewed_binaries:
   [adapter, adapter-job, adapterctl, documents, documentsctl, evidence-oid4vp, flow, manifest, registry-mcp, registry-session, registry-transform, rstack, discovery, discoveryctl]
-source_build_only_binaries: [adapter-job, registry-mcp, registry-transform]
+source_build_only_binaries: [adapter-job, registry-transform]

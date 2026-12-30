@@ -477,7 +477,7 @@ For additional instances, repeat `--facts` as in
 [several instances of one product](#several-instances-of-one-product).
 
 The command covers BReg, Casework, Evidence, Notifications, Booking, Document Store, Document Generation,
-Adapter, Evidence OID4VCI, both roles of Evidence OID4VP, BReg MCP and Registry MCP.
+Adapter, Evidence OID4VCI, both roles of Evidence OID4VP, and Registry MCP.
 Run `rstack identity generate thunderid --help` for the configuration flags. For Document Store, omit `--documents-project` to read
 the package named by its runtime configuration. Supply Document Generation's
 package with `--document-generation-package` and the Adapter's payment configuration with
@@ -502,11 +502,11 @@ for both. The merge refuses these two roles on the same audience with
 {/* Evidence: crates/registry-thunderid-tooling/src/identity_generate.rs, generate_to_directory_with_expected_issuer();
     crates/registry-thunderid-tooling/src/identity_facts.rs, merge_with_audiences(). */}
 
-BReg MCP and Registry MCP facts describe inbound caller admission from
+Registry MCP facts describe inbound caller admission from
 `resourceServer.issuers.<id>` and `resourceServer.requiredScopes`. Outbound RFC 8693
 `actor_token` delegation in `exchange`, and the downstream `trustedActors` in BReg and
 `delegatedStaffReaders` in Casework, are configured outside hosted generation. BReg facts cover
-the target resource that `breg-review` calls. The review service signs people in with a
+the target resource that `confirmation` calls. It signs people in with a
 confidential `private_key_jwt` client. Evidence OID4VCI facts describe inbound offer callers.
 Declare the adapter's outbound machine client in the deployment file and assign an Evidence
 role from `service.yaml`.

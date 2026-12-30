@@ -31,7 +31,7 @@ The `registry-platform-*` crates are shared primitives. Integration maintainers 
 composition service over explicit product bindings and the Live Adapter HTTP
 contract. Platform owns its neutral `registry-mcp-edge` primitive; product
 maintainers own each provider's authority and disclosure semantics.
-`registry-breg-mcp`, `registry-breg-review`, `registry-evidence-oid4vci`, and
+`registry-breg-mcp`, `registry-confirmation`, `registry-evidence-oid4vci`, and
 `registry-evidence-oid4vp` remain supporting services beside their product,
 not products of their own.
 
@@ -74,8 +74,8 @@ not products of their own.
 | `crates/registry-breg-client-py` | Internal PyO3 binding used to assemble the unified Python client |
 | `crates/registry-mcp-edge` | Product-neutral MCP transport, verified caller, per-binding authorization and fail-closed audit |
 | `crates/registry-mcp` | Integration-owned MCP supporting service over explicit native product and Live Adapter bindings; no inherited product authority |
-| `crates/registry-breg-mcp` | Citizen-facing MCP gateway beside the Base Registry Engine and the `breg-mcp` binary |
-| `crates/registry-breg-review` | Server-rendered citizen review page for BReg Proposal drafts and the `breg-review` binary |
+| `crates/registry-breg-mcp` | BReg binding of `registry-mcp`: the citizen tools, their token exchange and the outbound client boundary. A library without a program |
+| `crates/registry-confirmation` | Registry Confirmation: the server-rendered page where a person checks and submits a BReg Proposal draft, and the `confirmation` binary |
 | `crates/registry-linkml` | LinkML reader and embedded PublicSchema snapshot behind `bregctl init --from publicschema` |
 | `crates/registry-casework-core` | Source-neutral Casework review model, HTTP DTOs, transitions, and read-only context contract |
 | `crates/registry-casework-breg` | Read-only BReg Proposal context provider for exact human disclosure and service status |
@@ -139,7 +139,7 @@ not products of their own.
 Before editing an area, read its owning guide:
 
 - `registry-breg*`, `registry-bregctl`, `registry-breg-mcp`,
-  `registry-breg-review`, `registry-linkml`: `products/breg/AGENTS.md`
+  `registry-confirmation`, `registry-linkml`: `products/breg/AGENTS.md`
 - `registry-evidence*`, `registry-evidencectl`, `registry-language-server`:
   `products/evidence/AGENTS.md`
 - `registry-casework*`, `registry-caseworkctl`, `registry-review-*`:
@@ -202,23 +202,23 @@ erase-expired --apply` for manual erasure), never a credential lifecycle. No Evi
 crate depends on `registry-breg`, and `registry-breg` never depends on the
 `registry-evidence` runtime crate.
 
-`registry-breg-mcp` (`breg-mcp`) and `registry-breg-review` (`breg-review`)
-are supporting services beside the engine. The gateway serves MCP to a chat
+`registry-breg-mcp`, the BReg binding of the `registry-mcp` gateway, and
+`registry-confirmation` (`confirmation`) support the engine. The gateway serves MCP to a chat
 host acting for one verified citizen and adds no registry semantics: it
 verifies the chat host's token as a protected resource, exchanges it for a
 delegated registry token on every call, never forwards the inbound token, and
 writes an application's target record and owner from the citizen's own linked
 record and the token subject, never from tool arguments. Every disclosure or
-change decision is the registry's, under its agent access profile. The review
-page is where a citizen submits a draft the gateway prepared. Both depend on
-the engine only through `registry-breg-client`; no product crate depends on
-either, and neither depends on the other or on `registry-breg` outside
+change decision is the registry's, under its agent access profile. Registry
+Confirmation is the page where a citizen submits a draft the gateway prepared. Both depend on
+the engine only through `registry-breg-client`; only `registry-mcp` depends on
+the binding, no product crate depends on either, and neither depends on the other or on `registry-breg` outside
 dev-dependencies. `crates/registry-breg-mcp/clippy.toml` disallows the client
 methods the gateway must never reach, and
 `products/breg/scripts/check-mcp-gateway-boundary.sh` proves that list still
 resolves and refuses. The gateway's ignored `native_citizen` test composes
-independently built `breg`, `bregctl`, and `breg-review` executables over
-public HTTP (`BREG_BIN`, `BREGCTL_BIN`, `BREG_REVIEW_NATIVE_BIN`,
+independently built `breg`, `bregctl`, and `confirmation` executables over
+public HTTP (`BREG_BIN`, `BREGCTL_BIN`, `CONFIRMATION_NATIVE_BIN`,
 `BREG_TEST_DATABASE_URL`) in the BReg `postgres` CI lane.
 
 **Evidence** (`registry-evidence`, one crate and one `evidence` binary) is a

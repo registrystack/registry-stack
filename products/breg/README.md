@@ -263,7 +263,7 @@ database, and the administrator installs `btree_gist`.
 - [Delegate invitation codes](https://docs.registrystack.org/configure/breg-delegate-invitation/)
 - [Statistical datasets](https://docs.registrystack.org/configure/breg-statistics/)
 - [Task grants for governed writes](https://docs.registrystack.org/reference/breg-task-grants/)
-- [Citizen MCP gateway](https://docs.registrystack.org/configure/breg-mcp/)
+- [Citizen MCP gateway](https://docs.registrystack.org/configure/citizen-chat-assistant/)
 - [Event records](https://docs.registrystack.org/configure/breg-event-records/)
 - [Portable metadata contract](https://docs.registrystack.org/reference/breg-api/)
 - [Evidence lookup exporter](https://docs.registrystack.org/configure/breg-evidence/)
@@ -293,7 +293,7 @@ For bounded institutional-agent authority and current-status checks, see
 [task grants for governed writes](https://docs.registrystack.org/reference/breg-task-grants/).
 For a chat assistant that reads a citizen's own data and prepares a
 Proposal draft the citizen submits themselves, see the
-[citizen MCP gateway](https://docs.registrystack.org/configure/breg-mcp/).
+[citizen MCP gateway](https://docs.registrystack.org/configure/citizen-chat-assistant/).
 The separate `household-history` fixture proves correction batches and retained
 snapshot answers through the same compiler and runtime.
 The additional `spatial-service-sites` project covers governed Point queries

@@ -328,8 +328,8 @@ Each product applies its own policy to HTTP issuers and key URIs on loopback.
 
 - Base Registry Engine (BReg), Casework, Booking, Notifications and the Document Store
   accept an HTTP issuer or configured key URI on IPv4 or IPv6 loopback in either posture.
-- The BReg and Registry MCP gateways accept loopback HTTP issuers and configured key URIs.
-- BReg Review accepts a loopback HTTP sign-in issuer in either posture.
+- The Registry MCP gateway accepts loopback HTTP issuers and configured key URIs.
+- Registry Confirmation accepts a loopback HTTP sign-in issuer in either posture.
 - Evidence accepts an HTTP issuer or configured key URI on loopback under any assurance profile.
   Only the `local` profile permits the explicit HTTP opt-in for a host beyond loopback.
 - The OID4VCI front end accepts a published `http://127.0.0.1:PORT` credential issuer only under
@@ -337,9 +337,8 @@ Each product applies its own policy to HTTP issuers and key URIs on loopback.
 
 {/* Evidence: crates/registry-platform-config/src/blocks.rs, OidcIssuerConfig;
     crates/registry-casework/src/config.rs, loopback_issuer_http_needs_no_setting_in_production;
-    crates/registry-breg-mcp/src/config.rs, resource_server_finding;
     crates/registry-mcp/src/config.rs, ResourceServerConfigError;
-    crates/registry-breg-review/src/config.rs, SignInConfig;
+    crates/registry-confirmation/src/config.rs, SignInConfig;
     crates/registry-evidence/src/config.rs, deployable_profiles_refuse_non_loopback_http_and_the_insecure_http_opt_in;
     crates/registry-evidence-oid4vci/src/config.rs, supervised_local_development_findings. */}
 

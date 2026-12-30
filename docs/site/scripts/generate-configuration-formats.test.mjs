@@ -97,8 +97,8 @@ test('gates formats by the docset product that publishes them', async () => {
   assert.equal(product('notifications').docsetProduct, 'registry-notifications');
   assert.equal(product('breg').docsetProduct, null);
   const formats = rows(document);
-  assert.equal(formats.get('breg/mcp-runtime').docsetProduct, 'registry-breg-services');
-  assert.equal(formats.get('breg/review-runtime').docsetProduct, 'registry-breg-services');
+  assert.equal(product('confirmation').docsetProduct, 'registry-breg-services');
+  assert.equal(formats.get('platform/mcp-runtime').docsetProduct, 'registry-breg-services');
   assert.equal(formats.get('breg/runtime').docsetProduct, null);
   const docsets = parse(await readFile(new URL('../src/data/docsets.yaml', import.meta.url), 'utf8'));
   const latest = docsets.docsets.find((entry) => entry.id === docsets.current);
@@ -238,19 +238,9 @@ async function withRegistry(text, action) {
 
 const entry = (fields, current = 'none') => [
   'formats:',
-  '  - id: breg/mcp-runtime',
-  '    product: breg',
+  '  - id: platform/mcp-runtime',
+  '    product: platform',
   '    title: Gateway runtime',
-  '    files: [runtime.yaml]',
-  '    syntax: yaml',
-  '    audience: operator',
-  '    stability: experimental',
-  '    current: none',
-  '    schema: none',
-  '    check: none',
-  '  - id: breg/review-runtime',
-  '    product: breg',
-  '    title: Review runtime',
   '    files: [runtime.yaml]',
   '    syntax: yaml',
   '    audience: operator',

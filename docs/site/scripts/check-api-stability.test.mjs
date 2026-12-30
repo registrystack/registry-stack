@@ -45,8 +45,7 @@ const GROUPED_EXPERIMENTAL_LABELS = [
 ];
 
 const EXACT_EXPERIMENTAL_LABELS = {
-  'breg/mcp-runtime': '`breg-mcp`',
-  'breg/review-runtime': '`breg-review`',
+  'confirmation/runtime': '`ConfirmationRuntimeConfig`',
   'evidence/oid4vci-runtime': '`evidence-oid4vci`',
   'evidence/oid4vp-runtime': '`evidence-oid4vp`',
   'platform/mcp-runtime': '`registry-mcp`',

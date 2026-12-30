@@ -436,7 +436,7 @@ const bregRewriteMoves = [
   ['/explanation/breg-field-encryption/', '/configure/breg-field-encryption/'],
   ['/tutorials/review-registry-changes/', '/tutorials/change-a-registry-with-an-action/'],
   ['/tutorials/build-a-breg-production-candidate/', '/operate/breg/'],
-  ['/tutorials/first-citizen-mcp/', '/configure/breg-mcp/'],
+  ['/tutorials/first-citizen-mcp/', '/configure/citizen-chat-assistant/'],
   ['/tutorials/deploy-evidence-from-breg/', '/configure/breg-evidence/'],
   ['/explanation/governed-registry-actions/', '/configure/breg-actions/'],
   ['/explanation/native-field-patterns/', '/configure/breg/'],
@@ -445,7 +445,7 @@ const bregRewriteMoves = [
   ['/explanation/deriving-a-registry-from-a-model/', '/tutorials/derive-a-registry-from-publicschema/'],
   ['/explanation/openfn-adaptors/', '/start/concepts/'],
   ['/operate/breg-requirements/', '/operate/breg/'],
-  ['/operate/breg-mcp/', '/configure/breg-mcp/'],
+  ['/operate/breg-mcp/', '/configure/citizen-chat-assistant/'],
 ];
 
 /**
@@ -882,8 +882,8 @@ export default defineConfig({
                 { label: 'Export a lookup for Evidence', slug: 'configure/breg-evidence' },
                 { label: 'Show data from another registry', slug: 'configure/breg-external-views' },
                 { label: 'Review changes in Casework', slug: 'tutorials/review-breg-changes-in-casework' },
-                // Show the chat assistant only in docsets that publish breg-mcp.
-                ...(hasBregServices ? [{ label: 'Citizen chat assistant', slug: 'configure/breg-mcp' }] : []),
+                // Show the chat assistant only in docsets that publish the citizen services.
+                ...(hasBregServices ? [{ label: 'Citizen chat assistant', slug: 'configure/citizen-chat-assistant' }] : []),
               ],
             },
             {

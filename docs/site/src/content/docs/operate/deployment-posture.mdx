@@ -137,7 +137,7 @@ A process running in `production` enforces four boundaries:
 - **Development-marked tokens and task grants.** A production runtime refuses a verified token or
   task grant that carries the `registry_posture: "development"` claim, recording
   `task-grant-claims` as the operator-side failed check:
-  - Base Registry Engine, Registry Booking, Registry Evidence, `registry-mcp`, and `breg-mcp`
+  - Base Registry Engine, Registry Booking, Registry Evidence, and `registry-mcp`
     answer HTTP 401 with problem code `platform.task-grant.development-assertion` and a `Bearer`
     challenge.
   - Registry Casework, Registry Notifications, Document Store, Registry Document Generation,
