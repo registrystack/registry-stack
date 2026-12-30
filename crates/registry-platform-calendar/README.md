@@ -30,6 +30,15 @@ opens a little later. Elapsed seconds compare the same way, and the bounds of
 limits that follow each other add up. The rule is careful: it accepts 24 days
 inside one month and refuses 25.
 
+`Zone` is a timezone by its exact IANA name, for use wherever `chrono` takes a
+timezone. Its rules come from the `jiff-tzdb` data compiled into the binary,
+never from the operating system, so one release gives one answer everywhere.
+`ZONE_DATA_VERSION` names that data. Later clock changes arrive with a new
+version of `jiff-tzdb`. Run `cargo update -p jiff-tzdb` at the root, and once
+more with `--manifest-path crates/registry-flow/Cargo.toml`, because Flow has
+its own lock file. A test in each workspace names the version and fails until
+you change it there. Read the IANA news first.
+
 `local_date(now, timezone)` returns the calendar date at an instant in a named
 IANA timezone. A product that answers "today" uses it so that one deployment
 has one today, which changes at local midnight.

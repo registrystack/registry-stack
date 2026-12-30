@@ -3,9 +3,8 @@
 //! Limits counted in calendar days, months or years, to the end of a last day.
 
 use chrono::{DateTime, Datelike, Days, Months, NaiveDate, NaiveTime, Utc};
-use chrono_tz::Tz;
 
-use crate::{resolved_local_instant, CalendarEvaluationError};
+use crate::{resolved_local_instant, CalendarEvaluationError, Zone};
 
 /// The most calendar days one limit holds.
 pub const MAXIMUM_LIMIT_CALENDAR_DAYS: u32 = 3_650;
@@ -77,7 +76,7 @@ impl CalendarLimit {
         timezone: &str,
     ) -> Result<CalendarLimitEnd, CalendarEvaluationError> {
         const OUTSIDE: CalendarEvaluationError = CalendarEvaluationError::CalendarLimitOutsideYears;
-        let timezone: Tz = timezone
+        let timezone: Zone = timezone
             .parse()
             .map_err(|_| CalendarEvaluationError::InvalidTimezone)?;
         // chrono panics when it reads a local date at the edge of its own
@@ -539,7 +538,7 @@ mod tests {
     #[test]
     fn in_every_zone_the_end_separates_the_last_day_from_the_next() {
         let second = TimeDelta::seconds(1);
-        for zone in chrono_tz::TZ_VARIANTS {
+        for zone in Zone::all() {
             let name = zone.name();
             let mut anchor = instant("2026-01-01T11:00:00Z");
             while anchor < instant("2028-01-01T00:00:00Z") {
@@ -663,7 +662,7 @@ mod tests {
             let range = i64::from(limit.least_seconds())..=i64::from(limit.most_seconds());
             (limit, range)
         });
-        let check = |zones: &[Tz]| {
+        let check = |zones: &[Zone]| {
             for zone in zones {
                 let name = zone.name();
                 for start in ["2011-01-01T12:00:00Z", "2027-01-01T12:00:00Z"] {
@@ -686,8 +685,9 @@ mod tests {
                 }
             }
         };
+        let zones = Zone::all();
         std::thread::scope(|scope| {
-            for zones in chrono_tz::TZ_VARIANTS.chunks(chrono_tz::TZ_VARIANTS.len().div_ceil(8)) {
+            for zones in zones.chunks(zones.len().div_ceil(8)) {
                 scope.spawn(|| check(zones));
             }
         });

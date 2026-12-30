@@ -269,7 +269,6 @@ base64 = { version = "0.23", default-features = false, features = ["std"] }
 bytes = { version = "1" }
 chacha20poly1305 = { version = "0.11", default-features = false, features = ["alloc"] }
 chrono = { version = "0.4" }
-chrono-tz = { version = "0.10.4" }
 cms = { version = "0.2.3" }
 clap = { version = "4", features = ["derive", "env"] }
 criterion = { version = "0.8", features = ["html_reports", "async_tokio"] }
@@ -298,8 +297,11 @@ icu_normalizer = { version = "~2.2.0", default-features = false, features = ["co
 icu_properties = { version = "~2.2.0", default-features = false, features = ["compiled_data"] }
 inquire = { version = "0.9.4" }
 ipnet = { version = "2" }
-# The time type of `sigstore-verify`, which compiles it with its defaults.
+# The time type of `sigstore-verify`, which compiles it with its defaults, and
+# the zone rules of `registry-platform-calendar`. That crate reads only the data
+# compiled in from `jiff-tzdb`, never the files that the defaults can find.
 jiff = { version = "1", default-features = false, features = ["serde", "std"] }
+jiff-tzdb = { version = "1" }
 # Default features pull an HTTP client for remote $ref resolution and a command
 # line parser for the bundled CLI. Every consumer here compiles schemas it
 # already holds in memory, so neither belongs in the dependency graph.

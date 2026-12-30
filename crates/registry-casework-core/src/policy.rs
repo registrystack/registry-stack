@@ -558,7 +558,11 @@ pub fn clock_policy_findings(
             "this weekday is already listed",
             "List each working weekday once.",
         );
-        if calendar.timezone.parse::<chrono_tz::Tz>().is_err() {
+        if calendar
+            .timezone
+            .parse::<registry_platform_calendar::Zone>()
+            .is_err()
+        {
             findings.push(
                 "casework.calendar.unknown-timezone",
                 format!("{at}/timezone"),
@@ -1067,6 +1071,67 @@ mod tests {
             autumn.at_risk_at,
             Some(instant("2026-11-01T01:30:00-04:00"))
         );
+    }
+
+    #[test]
+    fn a_due_time_follows_the_clocks_that_stopped_changing_in_2026() {
+        let mut clock = deadline();
+        let ClockPolicy::Stage {
+            after, due_time, ..
+        } = &mut clock
+        else {
+            unreachable!()
+        };
+        after.working_days = 2;
+        "17:00".clone_into(due_time);
+        for (timezone, anchor, due) in [
+            // Morocco stays on UTC from 20 September 2026.
+            (
+                "Africa/Casablanca",
+                "2026-09-10T09:00:00Z",
+                "2026-09-12T16:00:00Z",
+            ),
+            (
+                "Africa/Casablanca",
+                "2026-12-29T09:00:00Z",
+                "2026-12-31T17:00:00Z",
+            ),
+            // British Columbia stays on -07 after 1 November 2026.
+            (
+                "America/Vancouver",
+                "2026-01-13T20:00:00Z",
+                "2026-01-16T01:00:00Z",
+            ),
+            (
+                "America/Vancouver",
+                "2026-12-01T20:00:00Z",
+                "2026-12-04T00:00:00Z",
+            ),
+        ] {
+            let mut calendar = new_york_every_day();
+            timezone.clone_into(&mut calendar.timezone);
+            let evaluation =
+                evaluate_stage_clock(&clock, &calendar, &no_holidays(), instant(anchor)).unwrap();
+            assert_eq!(evaluation.due_at, instant(due), "{timezone}");
+        }
+    }
+
+    #[test]
+    fn a_calendar_timezone_is_the_exact_iana_name() {
+        let queues = BTreeSet::from(["overdue-review".to_owned()]);
+        let findings = |timezone: &str| {
+            let mut calendar = office_calendar();
+            timezone.clone_into(&mut calendar.timezone);
+            clock_policy_findings(&[calendar], &[deadline()], &queues)
+        };
+        for known in ["Asia/Bangkok", "Asia/Calcutta", "Canada/Pacific"] {
+            assert_eq!(findings(known), [], "{known}");
+        }
+        for unknown in ["asia/bangkok", "Mars/Olympus", "+07:00"] {
+            let found = findings(unknown);
+            assert_eq!(found.len(), 1, "{unknown}: {found:?}");
+            assert_eq!(found[0].code, "casework.calendar.unknown-timezone");
+        }
     }
 
     #[test]

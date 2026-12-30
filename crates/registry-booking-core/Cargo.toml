@@ -16,7 +16,6 @@ schema = ["dep:schemars", "registry-platform-yaml/schema", "registry-platform-co
 
 [dependencies]
 chrono = { workspace = true, features = ["serde"] }
-chrono-tz.workspace = true
 registry-platform-calendar.workspace = true
 registry-platform-canonical-json.workspace = true
 registry-platform-config.workspace = true

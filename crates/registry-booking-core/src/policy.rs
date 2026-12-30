@@ -3023,6 +3023,29 @@ holdPolicy:
     }
 
     #[test]
+    fn openings_follow_the_clocks_that_stopped_changing_in_2026() {
+        let mut document = serde_json::to_value(minimal_exact_time_policy()).unwrap();
+        document["openings"]["counter-hours"]["effectiveFrom"] = "2026-01-01".into();
+        let policy: BookingPolicy = serde_json::from_value(document).unwrap();
+        for (timezone, opening) in [
+            // Morocco stays on UTC from 20 September 2026.
+            ("Africa/Casablanca", "2026-09-18T08:00:00Z"),
+            ("Africa/Casablanca", "2026-12-31T09:00:00Z"),
+            // British Columbia stays on -07 after 1 November 2026.
+            ("America/Vancouver", "2026-01-15T17:00:00Z"),
+            ("America/Vancouver", "2026-12-31T16:00:00Z"),
+        ] {
+            let opening: DateTime<Utc> = opening.parse().unwrap();
+            let open =
+                crate::location_open_intervals(&policy, "north-counter", timezone, &[]).unwrap();
+            assert!(
+                open.iter().any(|interval| interval.start == opening),
+                "{timezone} opens at 09:00 local time, {opening}"
+            );
+        }
+    }
+
+    #[test]
     fn multi_day_reservations_use_elapsed_minutes_and_continuous_local_openings() {
         let mut document = serde_json::to_value(minimal_exact_time_policy()).unwrap();
         document["offerings"]["registry-update-30"]["exactTime"]["durationSelection"] = serde_json::json!({

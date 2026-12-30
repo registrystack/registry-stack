@@ -5,9 +5,8 @@
 use std::collections::BTreeSet;
 
 use chrono::{DateTime, Datelike, Days, NaiveDate, NaiveTime, Utc, Weekday};
-use chrono_tz::Tz;
 
-use crate::{parse_date, resolved_local_instant, CalendarEvaluationError};
+use crate::{parse_date, resolved_local_instant, CalendarEvaluationError, Zone};
 
 /// Ten years is the maximum authored working-day offset evaluated locally.
 pub const MAXIMUM_WORKING_DAY_OFFSET: u32 = 3_650;
@@ -105,7 +104,7 @@ pub fn evaluate_working_day_deadline(
 
     let timezone = calendar
         .timezone
-        .parse::<Tz>()
+        .parse::<Zone>()
         .map_err(|_| CalendarEvaluationError::InvalidTimezone)?;
     let due_time = parse_due_time(rule.due_time)?;
     let holidays = parse_holidays(calendar.holiday_revision.dates)?;

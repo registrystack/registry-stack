@@ -642,7 +642,11 @@ impl BookingFacts {
             .map(|location| location.id.as_str())
             .collect();
         for location in &self.locations {
-            if location.timezone.parse::<chrono_tz::Tz>().is_err() {
+            if location
+                .timezone
+                .parse::<registry_platform_calendar::Zone>()
+                .is_err()
+            {
                 findings.push(finding(
                     format!(
                         "/locations/{}/timezone",
@@ -2256,6 +2260,10 @@ holdPolicy:
             ),
             (
                 RECORDS_HEAD.replace("Asia/Bangkok", "Mars/Olympus"),
+                "/locations/north-counter/timezone booking.records.unknown-timezone",
+            ),
+            (
+                RECORDS_HEAD.replace("Asia/Bangkok", "asia/bangkok"),
                 "/locations/north-counter/timezone booking.records.unknown-timezone",
             ),
             (

@@ -130,6 +130,14 @@
   documentation of the installed version. You can edit or delete it. When a
   `service.yaml` already exists in the parent directory or in the directory
   given, `init` links to the steps that add the new project to that service.
+- Fixed: due times and reminders follow the current clocks. Casework contained
+  the time zone data of March 2025 and now contains IANA 2026f. Times were one
+  hour wrong in Morocco and Western Sahara since
+  20 September 2026, in British Columbia, Alberta, the Northwest Territories,
+  Manitoba and Cuba since 1 November 2026, and for one hour on each day that
+  the clocks change in Moldova.
+  Upgrade all replicas together. A stored due time stays as it is until you
+  recompute the review clocks of its task.
 
 ## 0.62.0
 
