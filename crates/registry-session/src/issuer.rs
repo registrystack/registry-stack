@@ -57,6 +57,8 @@ struct KindClient {
 
 /// The token side of every kind of sign-in.
 pub struct HttpIssuer {
+    /// The issuer whose tokens the products accept (`issuer.id`).
+    id: String,
     kinds: HashMap<String, KindClient>,
     peer_policy: PeerPolicy,
     /// Source reads require access tokens for a single, exact audience.
@@ -241,6 +243,7 @@ impl HttpIssuer {
             );
         }
         let issuer = Self {
+            id: issuer.to_owned(),
             kinds,
             peer_policy,
             machine: crate::check::machine_door::MachineVerifier::new(config, jwks, peer_policy),
@@ -365,6 +368,7 @@ fn exchange_scope_mismatch(
 
 fn exchange_token_accepted(
     token: &BearerToken,
+    issuer: &str,
     resource: &str,
     subject: &str,
     requested_scopes: &[String],
@@ -397,6 +401,7 @@ fn exchange_token_accepted(
     jwt_claims(text).is_some_and(|claims| {
         access_claims_check(&claims, resource, peer, require_single_audience)
             == AccessTokenCheck::Matches
+            && claims.get("iss").and_then(Value::as_str) == Some(issuer)
             && claims.get("sub").and_then(Value::as_str) == Some(subject)
             && exchange_scope_claim_accepted(claims.get("scope"), requested_scopes)
             && exchange_scope_claim_accepted(claims.get("scp"), requested_scopes)
@@ -674,6 +679,7 @@ impl Redeemer for HttpIssuer {
         }
         if !exchange_token_accepted(
             &issued.access_token,
+            &self.id,
             resource,
             &identity.subject,
             requested_scopes,
@@ -1459,12 +1465,54 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn exchange_token_accepted_refuses_every_issuer_but_the_configured_one() {
+        let accepted = |claims: Value| {
+            exchange_token_accepted(
+                &jwt(&claims),
+                "https://id.example",
+                "https://api.example/person",
+                "person-1",
+                &[],
+                PEER_POLICY,
+                false,
+            )
+        };
+        let claims = json!({
+            "iss": "https://id.example", "aud": "https://api.example/person", "sub": "person-1",
+        });
+        assert!(accepted(claims.clone()));
+        for issuer in [
+            json!("https://provider.example"),
+            json!("https://id.example/"),
+            json!(""),
+            json!(["https://id.example"]),
+            Value::Null,
+        ] {
+            let mut claims = claims.clone();
+            claims["iss"] = issuer;
+            assert!(!accepted(claims.clone()), "{claims}");
+        }
+        let mut unnamed = claims;
+        unnamed.as_object_mut().expect("claims").remove("iss");
+        assert!(!accepted(unnamed));
+    }
+
+    #[test]
     fn exchange_token_accepted_refuses_widened_or_malformed_scope_and_scp_claims() {
         let resource = "https://api.example/person";
         let subject = "person-1";
         let requested = vec!["records:read".to_owned()];
-        let check = |claims: Value, scopes: &[String]| {
-            exchange_token_accepted(&jwt(&claims), resource, subject, scopes, PEER_POLICY, false)
+        let check = |mut claims: Value, scopes: &[String]| {
+            claims["iss"] = json!("https://id.example");
+            exchange_token_accepted(
+                &jwt(&claims),
+                "https://id.example",
+                resource,
+                subject,
+                scopes,
+                PEER_POLICY,
+                false,
+            )
         };
 
         assert!(check(

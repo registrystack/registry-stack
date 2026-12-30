@@ -28,6 +28,15 @@ async fn setup_with_product_scopes(options: Options, scopes: &str) -> (Harness, 
     (harness, provider.expect("external provider"))
 }
 
+/// A product token as the product issuer signs it, naming that issuer unless
+/// `claims` says otherwise.
+fn product_jwt(harness: &Harness, mut claims: Value) -> String {
+    if claims.get("iss").is_none() {
+        claims["iss"] = json!(harness.issuer.origin());
+    }
+    harness.issuer.machine_jwt("at+jwt", claims)
+}
+
 #[tokio::test]
 async fn one_browser_hop_exchanges_the_verified_identity_for_all_audiences() {
     let (harness, provider) = setup(Options::default()).await;
@@ -193,15 +202,15 @@ async fn the_callback_and_id_token_are_bound_to_the_kind_provider() {
 #[tokio::test]
 async fn refusing_the_second_exchange_keeps_even_the_first_audience_out_of_the_store() {
     let (harness, _) = setup(Options::default()).await;
-    let wrong_subject = harness.issuer.machine_jwt(
-        "at+jwt",
+    let wrong_subject = product_jwt(
+        &harness,
         json!({
             "sub": "someone-else",
             "aud": CASEWORK_AUDIENCE,
         }),
     );
-    let wrong_audience = harness.issuer.machine_jwt(
-        "at+jwt",
+    let wrong_audience = product_jwt(
+        &harness,
         json!({
             "sub": "person",
             "aud": PERSON_AUDIENCE,
@@ -237,14 +246,46 @@ async fn refusing_the_second_exchange_keeps_even_the_first_audience_out_of_the_s
 }
 
 #[tokio::test]
+async fn an_exchanged_token_of_another_issuer_refuses_the_whole_sign_in() {
+    let (harness, provider) = setup(Options::default()).await;
+    let token = |issuer: Value| {
+        product_jwt(
+            &harness,
+            json!({"iss": issuer, "sub": "person", "aud": CASEWORK_AUDIENCE}),
+        )
+    };
+    // The sign-in provider's own name is not the product issuer's either.
+    for issuer in [
+        json!(provider.origin()),
+        json!(format!("{}/", harness.issuer.origin())),
+        Value::Null,
+    ] {
+        harness
+            .issuer
+            .exchange_answers(vec![json!({}), json!({"access_token": token(issuer)})]);
+        let answer = harness.sign_in_attempt("/staff/", "person").await;
+        assert_eq!(answer.status, StatusCode::BAD_REQUEST);
+        assert!(answer.cookie_pair(SESSION_COOKIE).is_none());
+        assert_eq!(harness.store.session_count().await.expect("store"), 0);
+        assert_eq!(harness.issuer.take_exchange_requests().len(), 2);
+    }
+    harness.issuer.exchange_answers(vec![
+        json!({}),
+        json!({"access_token": token(json!(harness.issuer.origin()))}),
+    ]);
+    harness.sign_in("/staff/", "person").await;
+    assert_eq!(harness.store.session_count().await.expect("store"), 1);
+}
+
+#[tokio::test]
 async fn casework_source_exchange_requires_the_source_to_be_the_only_audience() {
     let (harness, _) = setup(Options {
         source_reads: true,
         ..Options::default()
     })
     .await;
-    let token = harness.issuer.machine_jwt(
-        "at+jwt",
+    let token = product_jwt(
+        &harness,
         json!({
             "sub": "reviewer",
             "aud": [PERSON_AUDIENCE, CASEWORK_AUDIENCE],
@@ -526,48 +567,48 @@ async fn widened_exchange_response_or_claim_scope_refuses_the_whole_sign_in() {
         format!("{{{PERSON_AUDIENCE}: [records:read], {CASEWORK_AUDIENCE}: [casework:work]}}");
     let (harness, _) = setup_with_product_scopes(Options::default(), &scopes).await;
 
-    let widened_jwt_string = harness.issuer.machine_jwt(
-        "at+jwt",
+    let widened_jwt_string = product_jwt(
+        &harness,
         json!({
             "sub": "person",
             "aud": CASEWORK_AUDIENCE,
             "scope": "casework:work casework:admin",
         }),
     );
-    let widened_jwt_array = harness.issuer.machine_jwt(
-        "at+jwt",
+    let widened_jwt_array = product_jwt(
+        &harness,
         json!({
             "sub": "person",
             "aud": CASEWORK_AUDIENCE,
             "scope": ["casework:work", "casework:admin"],
         }),
     );
-    let malformed_jwt_scope = harness.issuer.machine_jwt(
-        "at+jwt",
+    let malformed_jwt_scope = product_jwt(
+        &harness,
         json!({
             "sub": "person",
             "aud": CASEWORK_AUDIENCE,
             "scope": 42,
         }),
     );
-    let widened_jwt_scp_string = harness.issuer.machine_jwt(
-        "at+jwt",
+    let widened_jwt_scp_string = product_jwt(
+        &harness,
         json!({
             "sub": "person",
             "aud": CASEWORK_AUDIENCE,
             "scp": "casework:work casework:admin",
         }),
     );
-    let widened_jwt_scp_array = harness.issuer.machine_jwt(
-        "at+jwt",
+    let widened_jwt_scp_array = product_jwt(
+        &harness,
         json!({
             "sub": "person",
             "aud": CASEWORK_AUDIENCE,
             "scp": ["casework:work", "casework:admin"],
         }),
     );
-    let malformed_jwt_scp = harness.issuer.machine_jwt(
-        "at+jwt",
+    let malformed_jwt_scp = product_jwt(
+        &harness,
         json!({
             "sub": "person",
             "aud": CASEWORK_AUDIENCE,
@@ -596,16 +637,16 @@ async fn widened_exchange_response_or_claim_scope_refuses_the_whole_sign_in() {
     }
 
     // Matching exact response and claim scopes succeeds.
-    let exact_person = harness.issuer.machine_jwt(
-        "at+jwt",
+    let exact_person = product_jwt(
+        &harness,
         json!({
             "sub": "person",
             "aud": PERSON_AUDIENCE,
             "scope": "records:read",
         }),
     );
-    let exact_casework = harness.issuer.machine_jwt(
-        "at+jwt",
+    let exact_casework = product_jwt(
+        &harness,
         json!({
             "sub": "person",
             "aud": CASEWORK_AUDIENCE,
@@ -630,16 +671,16 @@ async fn exchange_returning_fewer_scopes_than_requested_refuses_the_whole_sign_i
         "{{{PERSON_AUDIENCE}: [records:read], {CASEWORK_AUDIENCE}: [casework:work, casework:read]}}"
     );
     let (harness, _) = setup_with_product_scopes(Options::default(), &scopes).await;
-    let narrowed_claim = harness.issuer.machine_jwt(
-        "at+jwt",
+    let narrowed_claim = product_jwt(
+        &harness,
         json!({"sub": "person", "aud": CASEWORK_AUDIENCE, "scope": "casework:work"}),
     );
-    let narrowed_scp = harness.issuer.machine_jwt(
-        "at+jwt",
+    let narrowed_scp = product_jwt(
+        &harness,
         json!({"sub": "person", "aud": CASEWORK_AUDIENCE, "scp": ["casework:work"]}),
     );
-    let narrowed_claim_exact_response = harness.issuer.machine_jwt(
-        "at+jwt",
+    let narrowed_claim_exact_response = product_jwt(
+        &harness,
         json!({"sub": "person", "aud": CASEWORK_AUDIENCE, "scope": "casework:read"}),
     );
     for second_answer in [
@@ -699,8 +740,8 @@ async fn exchange_scope_mismatch_log_names_audience_missing_and_extra_but_no_tok
         "{{{PERSON_AUDIENCE}: [records:read], {CASEWORK_AUDIENCE}: [casework:mismatch-kept, casework:mismatch-missing]}}"
     );
     let (harness, _) = setup_with_product_scopes(Options::default(), &scopes).await;
-    let token = harness.issuer.machine_jwt(
-        "at+jwt",
+    let token = product_jwt(
+        &harness,
         json!({
             "sub": "person",
             "aud": CASEWORK_AUDIENCE,
@@ -791,32 +832,32 @@ async fn invalid_scope_from_one_audience_exchange_refuses_the_whole_sign_in() {
 async fn empty_exchange_scope_request_refuses_any_returned_response_or_claim_scope() {
     // S3: a token claim or response scope holding any scope with an empty request is refused.
     let (harness, _) = setup(Options::default()).await;
-    let scoped_claim = harness.issuer.machine_jwt(
-        "at+jwt",
+    let scoped_claim = product_jwt(
+        &harness,
         json!({
             "sub": "person",
             "aud": PERSON_AUDIENCE,
             "scope": "records:read",
         }),
     );
-    let scoped_array_claim = harness.issuer.machine_jwt(
-        "at+jwt",
+    let scoped_array_claim = product_jwt(
+        &harness,
         json!({
             "sub": "person",
             "aud": PERSON_AUDIENCE,
             "scope": ["records:read"],
         }),
     );
-    let scoped_scp_claim = harness.issuer.machine_jwt(
-        "at+jwt",
+    let scoped_scp_claim = product_jwt(
+        &harness,
         json!({
             "sub": "person",
             "aud": PERSON_AUDIENCE,
             "scp": "records:read",
         }),
     );
-    let scoped_scp_array_claim = harness.issuer.machine_jwt(
-        "at+jwt",
+    let scoped_scp_array_claim = product_jwt(
+        &harness,
         json!({
             "sub": "person",
             "aud": PERSON_AUDIENCE,
@@ -840,8 +881,8 @@ async fn empty_exchange_scope_request_refuses_any_returned_response_or_claim_sco
     }
 
     // Empty string scope claim or omitted scope claim is accepted for an empty request.
-    let empty_scope_claim = harness.issuer.machine_jwt(
-        "at+jwt",
+    let empty_scope_claim = product_jwt(
+        &harness,
         json!({
             "sub": "person",
             "aud": PERSON_AUDIENCE,

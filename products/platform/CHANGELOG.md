@@ -16,6 +16,10 @@
   machine or webhook function reaches it with its service role. Only a public
   function or a development preview could use such a module before. Session still
   refuses it when a function lists the module under `asCaller`.
+- Session refuses a sign-in at a separate provider if the `iss` claim of an
+  exchanged product token is not `issuer.id`, letter for letter. Before, it did
+  not compare them. If such sign-ins stop, set `issuer.id` to the name that the
+  issuer writes into its tokens.
 - `@registrystack/client/products/flow` is a typed client for Flow. Like the
   Notifications client, it is for servers and functions only.
 - BREAKING: A function in `service.yaml` can reach Flow. List `flow` in its
