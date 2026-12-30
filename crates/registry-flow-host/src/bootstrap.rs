@@ -549,13 +549,30 @@ impl Site {
         Ok(())
     }
 
-    /// Take the rules for reaching a partner from the active installation.
-    /// `check_prior` has already compared what each earlier request says.
+    fn evidence(&self) -> impl Iterator<Item = &crate::evidence::Config> {
+        self.config
+            .providers
+            .values()
+            .flat_map(|provider| provider.operations.values())
+            .flat_map(|grant| grant.variants.iter().flatten())
+            .filter_map(|variant| variant.evidence.as_ref())
+    }
+
+    /// Take the rules for reaching a partner from the active installation, and
+    /// add the Evidence keys that it revokes. `check_prior` has already
+    /// compared what each earlier request says.
     fn follow(&mut self, active: &Self) -> Result<()> {
+        let revoked = active
+            .evidence()
+            .flat_map(crate::evidence::Config::revoked_keys)
+            .collect();
         for (alias, provider) in &mut self.config.providers {
             for (name, grant) in &mut provider.operations {
                 let binding = grant.attempt_timeout_milliseconds;
                 for variant in grant.variants.iter_mut().flatten() {
+                    if let Some(evidence) = &mut variant.evidence {
+                        evidence.revoke(&revoked);
+                    }
                     if variant.external.is_none() && variant.direct_http.is_none() {
                         continue;
                     }

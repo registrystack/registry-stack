@@ -73,6 +73,10 @@
   go on. For a fixed numeric address outside the allowed networks, the
   activation itself is refused. So is one that removes a connection an open run
   needs.
+- An open run carried over an upgrade no longer trusts an Evidence key that the
+  active installation lists as revoked. The list of the earlier installation
+  still applies too. Flow refuses an answer signed with such a key, holds the
+  run and gives the reason in its log.
 - A size limit of the installation no longer blocks a direct HTTP write for
   good. A request over `maximumRequestBytes` stays on this host and uses up no
   attempt. An answer over `maximumResponseBytes` leaves the write unclear,

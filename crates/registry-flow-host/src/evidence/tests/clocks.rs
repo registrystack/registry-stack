@@ -133,13 +133,13 @@ async fn receive(socket: &mut TcpStream) -> (String, Vec<u8>) {
     (head, body)
 }
 
-fn installed(site: &Value, p: &Plan, keys: &std::path::Path, issuer: &Issuer) -> Arc<dyn Owner> {
+fn installed(config: &Config, p: &Plan, keys: &std::path::Path, issuer: &Issuer) -> Arc<dyn Owner> {
     let process = &p.processes["service"];
     let step = &process.steps["check"];
     let binding = binding();
     let endpoint = format!("http://{}", issuer.listener.local_addr().unwrap());
     install(
-        &serde_json::from_value(site.clone()).unwrap(),
+        config,
         Context {
             plan: p,
             process,
@@ -162,6 +162,14 @@ fn installed(site: &Value, p: &Plan, keys: &std::path::Path, issuer: &Issuer) ->
 
 /// One attempt against the issuer and everything that it logs.
 fn observe(site: impl FnOnce(&mut Issuer) -> Value, times: Times) -> (Observation, String) {
+    observe_as(site, |site| serde_json::from_value(site).unwrap(), times)
+}
+
+fn observe_as(
+    site: impl FnOnce(&mut Issuer) -> Value,
+    config: impl FnOnce(Value) -> Config,
+    times: Times,
+) -> (Observation, String) {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -173,7 +181,7 @@ fn observe(site: impl FnOnce(&mut Issuer) -> Value, times: Times) -> (Observatio
             let mut issuer = Issuer::start(&keys).await;
             let site = site(&mut issuer);
             let p = plan(&site);
-            let owner = installed(&site, &p, &keys, &issuer);
+            let owner = installed(&config(site), &p, &keys, &issuer);
             let (mut request, _) = make_request(&p, &issuer.facts);
             request.protected["prepared"] = owner.prepare(&request).await.unwrap().unwrap();
             tokio::select! {
@@ -187,6 +195,34 @@ fn observe(site: impl FnOnce(&mut Issuer) -> Value, times: Times) -> (Observatio
 /// A signed answer to the approved question.
 fn answer(times: Times) -> (Observation, String) {
     observe(|issuer| config(&issuer.facts), times)
+}
+
+/// The answer of an issuer whose key the active installation has revoked.
+#[test]
+fn an_answer_signed_with_a_key_revoked_since_is_refused_and_the_log_says_why() {
+    let kid = PrivateJwk::parse(ISSUER_KEY).unwrap().kid.clone().unwrap();
+    let config = |revoked: &[String]| {
+        let revoked = revoked.iter().cloned().collect();
+        move |site: Value| {
+            let mut config: Config = serde_json::from_value(site).unwrap();
+            let pinned = pin(&config).unwrap();
+            config.revoke(&revoked);
+            // The request of the earlier run keeps its approved profile.
+            assert_eq!(pin(&config).unwrap(), pinned);
+            config
+        }
+    };
+    let other = "A".repeat(43);
+    let site = |issuer: &mut Issuer| super::config(&issuer.facts);
+    let (accepted, log) = observe_as(site, config(std::slice::from_ref(&other)), ahead(0));
+    assert!(matches!(accepted, Observation::Confirmed { .. }), "{log}");
+    let (refused, log) = observe_as(site, config(&[other, kid.clone()]), ahead(0));
+    assert!(matches!(refused, Observation::Invalid), "{log}");
+    assert!(
+        log.contains("signing key") && log.contains("verifier.check"),
+        "{log}"
+    );
+    assert!(!log.contains(&kid), "{log}");
 }
 
 /// The status of a credential, read through the private operations.

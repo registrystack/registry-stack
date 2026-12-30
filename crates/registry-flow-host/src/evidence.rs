@@ -4,7 +4,8 @@
 use crate::binding::Context;
 use chrono::{DateTime, Utc};
 use registry_evidence_client::{
-    AssuranceProfile, EvidenceClient, EvidenceClientConfig, EvidenceClientError, PeerPolicy,
+    AssuranceProfile, EvidenceClient, EvidenceClientConfig, EvidenceClientError, JwksDocument,
+    PeerPolicy,
 };
 use registry_flow::{Acceptance, Binding, Error, Invocation, Mode, Observation, Owner, Result};
 use registry_flow_core::{
@@ -63,6 +64,10 @@ pub struct Config {
     pub(crate) jwks_ref: SecretReference,
     jwks_digest: Digest,
     revoked_key_ids: UniqueList<ExternalId>,
+    /// Revoked by the active installation after an earlier run was admitted.
+    /// The approved profile of that run keeps its digest.
+    #[serde(skip)]
+    revoked_since: BTreeSet<String>,
     #[serde(
         default,
         deserialize_with = "present",
@@ -94,6 +99,19 @@ pub fn check_contract(config: &Config, op: &Operation, provider: &str) -> Result
 }
 
 impl Config {
+    /// Every key that this installation refuses to trust.
+    pub(crate) fn revoked_keys(&self) -> BTreeSet<String> {
+        self.revoked_key_ids
+            .iter()
+            .map(ToString::to_string)
+            .chain(self.revoked_since.iter().cloned())
+            .collect()
+    }
+
+    pub(crate) fn revoke(&mut self, keys: &BTreeSet<String>) {
+        self.revoked_since.extend(keys.iter().cloned());
+    }
+
     pub(crate) fn local_assurance(&self) -> bool {
         self.assurance_profile == AssuranceProfile::Local
     }
@@ -190,7 +208,7 @@ pub(crate) fn install(config: &Config, ctx: Context<'_>, prior: bool) -> Result<
     if sha256_uri(bytes) != config.jwks_digest.as_str() {
         return Err(Error::Incompatible);
     }
-    let keys = serde_json::from_value(
+    let keys: JwksDocument = serde_json::from_value(
         parse_json_strict_within(
             bytes,
             ParseLimits {
@@ -201,17 +219,20 @@ pub(crate) fn install(config: &Config, ctx: Context<'_>, prior: bool) -> Result<
         .map_err(|_invalid_jwks_json| Error::Incompatible)?,
     )
     .map_err(|_invalid_key_set| Error::Incompatible)?;
+    // A key outside the pinned set is never trusted, so the client's bounded
+    // list only needs the later revocations that concern this set.
+    let mut revoked = config.revoked_keys();
+    revoked.retain(|id| {
+        config.revoked_key_ids.iter().any(|own| own.as_str() == id)
+            || keys.keys.iter().any(|key| key["kid"] == id.as_str())
+    });
     let timeout = Duration::from_millis(ctx.binding.attempt_timeout_milliseconds);
     let client = EvidenceClient::new(
         EvidenceClientConfig::new(
             ctx.endpoint,
             ctx.token,
             keys,
-            config
-                .revoked_key_ids
-                .iter()
-                .map(ToString::to_string)
-                .collect(),
+            revoked.into_iter().collect(),
             ctx.peer,
         )
         .with_attempt_timeout(timeout)
