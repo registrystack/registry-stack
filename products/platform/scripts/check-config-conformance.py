@@ -556,9 +556,9 @@ ROWS: tuple[Row, ...] = (
         ),
     ),
     Row(
-        product="breg-mcp",
-        loader_sources=("crates/registry-breg-mcp/src",),
-        runtime_schema="products/breg/generated/mcp-runtime/mcp-runtime.schema.json",
+        product="registry-mcp",
+        loader_sources=("crates/registry-mcp/src",),
+        runtime_schema="products/platform/generated/mcp-runtime/mcp-runtime.schema.json",
         shared_blocks=(
             "AccessTokenType",
             "AuditKeyCustody",
@@ -579,23 +579,23 @@ ROWS: tuple[Row, ...] = (
             "Url",
         ),
         reference_refusal=TestRef(
-            "crates/registry-breg-mcp/src/config.rs",
+            "crates/registry-mcp/tests/citizen_configuration.rs",
             "runtime_loader_refuses_environment_expressions_in_secret_references",
         ),
         authored_refusal=Exemption(
-            "the citizen service reads runtime configuration and registry HTTP metadata, "
+            "the gateway reads runtime configuration and product HTTP metadata, "
             "not authored package files"
         ),
         digest_mismatch=Exemption(
-            "the citizen service owns no installed package; the separate BReg runtime "
+            "the gateway owns no installed package; each product it reaches "
             "verifies the package it serves"
         ),
         rust_blocks=(
             RustBlock(
-                "crates/registry-breg-mcp/src/config.rs", "RuntimeConfig", "listener", "PrivateListenerConfig",
+                "crates/registry-mcp/src/config.rs", "RuntimeConfig", "listener", "PrivateListenerConfig",
             ),
             RustBlock(
-                "crates/registry-breg-mcp/src/config.rs", "RuntimeConfig", "secret_providers", "SecretProvidersConfig",
+                "crates/registry-mcp/src/config.rs", "RuntimeConfig", "secret_providers", "SecretProvidersConfig",
             ),
             RustBlock(
                 "crates/registry-mcp-edge/src/config.rs", "AuditConfig", "key", "AuditKeyConfig",
@@ -603,9 +603,9 @@ ROWS: tuple[Row, ...] = (
         ),
     ),
     Row(
-        product="breg-review",
-        loader_sources=("crates/registry-breg-review/src",),
-        runtime_schema="products/breg/generated/review-runtime/review-runtime.schema.json",
+        product="confirmation",
+        loader_sources=("crates/registry-confirmation/src",),
+        runtime_schema="products/breg/generated/confirmation-runtime/runtime.schema.json",
         shared_blocks=(
             "EnvironmentSecretProviderConfig",
             "FileSecretProviderConfig",
@@ -617,7 +617,7 @@ ROWS: tuple[Row, ...] = (
             "TlsTermination",
         ),
         reference_refusal=TestRef(
-            "crates/registry-breg-review/src/config.rs",
+            "crates/registry-confirmation/src/config.rs",
             "runtime_loader_refuses_environment_expressions_in_secret_references",
         ),
         authored_refusal=Exemption(
@@ -630,13 +630,13 @@ ROWS: tuple[Row, ...] = (
         ),
         rust_blocks=(
             RustBlock(
-                "crates/registry-breg-review/src/config.rs", "RuntimeConfig", "listener", "PrivateListenerConfig",
+                "crates/registry-confirmation/src/config.rs", "RuntimeConfig", "listener", "PrivateListenerConfig",
             ),
             RustBlock(
-                "crates/registry-breg-review/src/config.rs", "RuntimeConfig", "secret_providers", "SecretProvidersConfig",
+                "crates/registry-confirmation/src/config.rs", "RuntimeConfig", "secret_providers", "SecretProvidersConfig",
             ),
             RustBlock(
-                "crates/registry-breg-review/src/config.rs", "AuditConfig", "key", "AuditKeyConfig",
+                "crates/registry-confirmation/src/config.rs", "AuditConfig", "key", "AuditKeyConfig",
             ),
         ),
     ),
@@ -726,7 +726,7 @@ ROWS: tuple[Row, ...] = (
 
 EXPECTED_PRODUCTS = frozenset(
     {"document-generation", "discovery", "evidence", "breg", "casework", "booking",
-     "notifications", "breg-mcp", "breg-review", "evidence-oid4vci",
+     "notifications", "registry-mcp", "confirmation", "evidence-oid4vci",
      "documents", "adapter", "session"}
 )
 

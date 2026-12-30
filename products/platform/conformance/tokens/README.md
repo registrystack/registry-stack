@@ -172,5 +172,4 @@ cargo test --locked -p registry-adapter -p registry-mcp-edge -p registry-documen
 cargo test --locked -p registry-evidence-oid4vp --lib token_characterisation -- --nocapture
 cargo test --locked -p registry-confirmation --test review_pages token_characterisation -- --nocapture
 cargo test --locked -p registry-mcp --test serve production_and_development_refusals_preserve_status_and_posture_detail
-cargo test --locked -p registry-breg-mcp --test mcp_gateway production_and_development_refusals_preserve_status_and_posture_detail
 ```

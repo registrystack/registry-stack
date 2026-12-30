@@ -98,6 +98,7 @@ PREFIXES = {
     "breg": "BReg",
     "rstack": "RStack",
     "casework": "Casework",
+    "confirmation": "Confirmation",
     "documents": "Documents",
     "booking": "Booking",
     "notifications": "Notifications",

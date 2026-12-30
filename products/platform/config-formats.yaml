@@ -565,87 +565,35 @@ formats:
       - pointer: /destinations/hooks/*/allowedPrivateCidrs
         whenOmitted: refused
     restrictingMembers: [/authentication/oidc/issuers/*/allowedClients, /authentication/oidc/issuers/*/assertionIssuers]
-  - id: breg/mcp-runtime
-    product: breg
-    title: Citizen MCP gateway runtime configuration
+  - id: confirmation/runtime
+    product: confirmation
+    title: Registry Confirmation runtime configuration
     files: [runtime.yaml]
     syntax: yaml
     audience: operator
     stability: experimental
     current:
-      apiVersion: id.registrystack.org/formats/breg/mcp-runtime/v1alpha1
-      kind: BRegMcpRuntimeConfig
+      apiVersion: id.registrystack.org/formats/confirmation/runtime/v1alpha1
+      kind: ConfirmationRuntimeConfig
       checkedBy:
-        file: crates/registry-breg-mcp/src/config.rs
+        file: crates/registry-confirmation/src/config.rs
         symbol: RUNTIME_API_VERSION
     target:
-      apiVersion: id.registrystack.org/formats/breg/mcp-runtime/v1alpha1
-      kind: BRegMcpRuntimeConfig
+      apiVersion: id.registrystack.org/formats/confirmation/runtime/v1alpha1
+      kind: ConfirmationRuntimeConfig
     schema:
-      path: products/breg/generated/mcp-runtime/mcp-runtime.schema.json
-      id: https://id.registrystack.org/schemas/breg/mcp-runtime/mcp-runtime.v1alpha1.schema.json
+      path: products/breg/generated/confirmation-runtime/runtime.schema.json
+      id: https://id.registrystack.org/schemas/confirmation/runtime/runtime.v1alpha1.schema.json
       origin: generated
-      generator: cargo run -p registry-breg-mcp --features schema --example mcp-runtime-schema -- --output products/breg/generated/mcp-runtime
-      driftCheck: crates/registry-breg-mcp/src/schema.rs
+      generator: cargo run -p registry-confirmation --features schema --example confirmation-runtime-schema -- --output products/breg/generated/confirmation-runtime
+      driftCheck: crates/registry-confirmation/src/schema.rs
     reader:
-      crate: registry-breg-mcp
-      file: crates/registry-breg-mcp/src/config.rs
+      crate: registry-confirmation
+      file: crates/registry-confirmation/src/config.rs
       function: load
       type: RuntimeConfig
-    check: breg-mcp --runtime-config {file} check
-    example: products/breg/examples/mcp-runtime/runtime.yaml
-    conformance:
-      requiredText: /resourceServer/issuers/main/issuer
-      optionalText: /audit/path
-      integer: /rateLimits/perCitizen/requestsPerMinute
-      boolean: none
-    securityMembers:
-      - pointer: /listener/bind
-        whenOmitted: refused
-      - pointer: /resourceServer/issuers/*/algorithms
-        whenOmitted: refused
-      - pointer: /resourceServer/issuers/*/allowedClients
-        whenOmitted: refused
-      - pointer: /resourceServer/issuers/*/allowInsecureHttp
-        whenOmitted: closed
-      - pointer: /resourceServer/requiredScopes
-        whenOmitted: refused
-      - pointer: /registry/accessProfile
-        whenOmitted: refused
-      - pointer: /registry/scopes
-        whenOmitted: refused
-      - pointer: /rateLimits
-        whenOmitted: refused
-    restrictingMembers: [/resourceServer/issuers/*/algorithms, /resourceServer/issuers/*/allowedClients, /resourceServer/requiredScopes]
-  - id: breg/review-runtime
-    product: breg
-    title: Citizen review page runtime configuration
-    files: [runtime.yaml]
-    syntax: yaml
-    audience: operator
-    stability: experimental
-    current:
-      apiVersion: id.registrystack.org/formats/breg/review-runtime/v1alpha1
-      kind: BRegReviewRuntimeConfig
-      checkedBy:
-        file: crates/registry-breg-review/src/config.rs
-        symbol: RUNTIME_API_VERSION
-    target:
-      apiVersion: id.registrystack.org/formats/breg/review-runtime/v1alpha1
-      kind: BRegReviewRuntimeConfig
-    schema:
-      path: products/breg/generated/review-runtime/review-runtime.schema.json
-      id: https://id.registrystack.org/schemas/breg/review-runtime/review-runtime.v1alpha1.schema.json
-      origin: generated
-      generator: cargo run -p registry-breg-review --features schema --example review-runtime-schema -- --output products/breg/generated/review-runtime
-      driftCheck: crates/registry-breg-review/src/schema.rs
-    reader:
-      crate: registry-breg-review
-      file: crates/registry-breg-review/src/config.rs
-      function: load
-      type: RuntimeConfig
-    check: breg-review --runtime-config {file} check
-    example: products/breg/examples/review-runtime/runtime.yaml
+    check: confirmation --runtime-config {file} check
+    example: products/breg/examples/confirmation-runtime/runtime.yaml
     conformance:
       requiredText: /signIn/issuer
       optionalText: /audit/path

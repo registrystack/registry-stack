@@ -1832,13 +1832,6 @@ fn every_facts_command_is_called_with_the_selected_issuer() {
             None,
         ),
         (
-            "breg-mcp",
-            "breg-mcp",
-            "RSTACK_BREG_MCP_BIN",
-            "--breg-mcp-runtime-config",
-            None,
-        ),
-        (
             "mcp",
             "registry-mcp",
             "RSTACK_MCP_BIN",
@@ -1983,15 +1976,13 @@ fn a_missing_product_binary_is_reported() {
         stderr.contains("registry-mcp") && stderr.contains("RSTACK_MCP_BIN"),
         "{stderr}"
     );
-    // The Document Store tool installs through rstack; registry-mcp does not.
+    // registry-mcp has no component of its own: it comes with BReg.
     assert!(stderr.contains("Run rstack install documents."), "{stderr}");
-    assert!(!stderr.contains("rstack install mcp"), "{stderr}");
     assert!(
-        stderr.contains(
-            "mcp (registry-mcp) is missing. The tool is not installable through rstack yet."
-        ),
+        stderr.contains("Run rstack install breg if its release includes this optional binary."),
         "{stderr}"
     );
+    assert!(!stderr.contains("rstack install mcp"), "{stderr}");
 }
 
 #[test]

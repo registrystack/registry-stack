@@ -35,10 +35,8 @@ source exchange and source disclosure profile.
 
 ## Check and serve
 
-This foundation increment is source-build-only. `registry-mcp` has no numbered-release
-asset, installer, `rstack` component or container image, and stays held out of the
-release roster until that packaging work is approved and implemented. Build it from
-the exact Registry Stack source revision you intend to operate.
+Numbered releases ship `registry-mcp` from v0.63.0, with an installer of its own, and
+`rstack install breg` adds it. It is experimental and has no container image in v0.63.0.
 
 Check the [example and golden workspace](../../products/platform/examples/mcp-runtime/README.md)
 before serving. An operator-built binary uses an absolute runtime configuration path:
@@ -169,7 +167,7 @@ Redirects, automatic pagination and automatic retries are disabled.
 The non-personal declaration is an operator constraint, not a data classifier or a personal-data grant.
 Personal access and external writes require their own downstream authority and recovery contracts.
 
-The source-built Adapter binding reads its machine token once at startup. On
+The Adapter binding reads its machine token once at startup. On
 expiry, replace the referenced token and restart; automatic acquisition and
 renewal are not implemented. Do not extend token lifetime as a workaround.
 A maintained short-lived client-credentials option remains readiness work.

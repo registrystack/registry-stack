@@ -843,7 +843,7 @@ fn endpoint_findings(
         };
         if !secure {
             findings.push(Finding::new(
-                "confirmation.runtime.plain-http-endpoint",
+                "confirmation.runtime.insecure-url",
                 pointer,
                 "the endpoint uses plain http, which is accepted only on a loopback host",
                 "Write an https URL or a plain http loopback URL.",
@@ -1647,7 +1647,7 @@ audit:
         ] {
             refused(
                 &document().replace(from, to),
-                "confirmation.runtime.plain-http-endpoint",
+                "confirmation.runtime.insecure-url",
                 path,
             );
         }
@@ -1656,7 +1656,7 @@ audit:
             .loopback_listener());
         refused(
             &development().replace("http://127.0.0.1:9000", "http://id.example"),
-            "confirmation.runtime.plain-http-endpoint",
+            "confirmation.runtime.insecure-url",
             "/signIn/issuer",
         );
         // Sign-in sends client credentials to the token endpoint, so the page
@@ -1686,7 +1686,7 @@ audit:
         for host in ["localhost.", "app.localhost", "[::ffff:10.0.0.1]"] {
             refused(
                 &development().replace("http://127.0.0.1:9000", &format!("http://{host}:9000")),
-                "confirmation.runtime.plain-http-endpoint",
+                "confirmation.runtime.insecure-url",
                 "/signIn/issuer",
             );
         }
@@ -1710,7 +1710,7 @@ audit:
         assert_eq!(
             findings_of(&source),
             [
-                ("confirmation.runtime.plain-http-endpoint", "/signIn/issuer"),
+                ("confirmation.runtime.insecure-url", "/signIn/issuer"),
                 (
                     "confirmation.runtime.endpoint-query-or-fragment",
                     "/registry/baseUrl"

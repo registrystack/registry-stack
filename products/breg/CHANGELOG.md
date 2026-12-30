@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+- BREAKING: `breg-review` is now Registry Confirmation, with the program
+  `confirmation`. It is still the experimental page where a signed-in person
+  checks and submits a draft, and it works with BReg only. In its runtime file,
+  write `apiVersion: id.registrystack.org/formats/confirmation/runtime/v1alpha1`
+  and `kind: ConfirmationRuntimeConfig`. Set `CONFIRMATION_LOG` instead of
+  `BREG_REVIEW_LOG`. Audit entries use the schema
+  `registry-confirmation-audit/v1`, the event `confirmation` and new
+  pseudonyms. Problem and finding codes start with `confirmation.`, and
+  everyone signs in once more. `bregctl confirmation` replaces
+  `bregctl review`, with `--confirmation-bin` or `CONFIRMATION_BIN`.
+- BREAKING: `bregctl mcp` now starts `registry-mcp`, found with
+  `--registry-mcp-bin` or `REGISTRY_MCP_BIN`. The `breg-mcp` program is gone.
+  The Platform changelog has the new runtime file. `rstack install breg`
+  installs `registry-mcp` and `confirmation`. v0.63.0 publishes no container
+  image for either.
+
 - BREAKING: `listener.tlsTermination` is now required in the BReg runtime file.
   BReg and `bregctl` refuse a `listener.bind` that it and
   `listener.networkExposure` do not allow, with `breg.runtime.public-bind`.

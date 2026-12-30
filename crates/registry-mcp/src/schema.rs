@@ -318,13 +318,18 @@ mod tests {
         assert!(report.has_errors());
     }
 
+    /// The tools line of the committed example.
+    const TOOLS: &str = "tools: [describe_service, get_my_details, start_application, \
+                         update_application, prepare_review, get_application_status, \
+                         list_applications]";
+
     #[test]
     fn schema_and_reader_agree_on_local_runtime_constraints() {
         let validator = validator();
         for (from, to, accepted) in [
             ("name: Citizen registry assistant", "name: ''", false),
-            ("tools: [get_my_details]", "tools: []", false),
-            ("tools: [get_my_details]", "tools: [not/a/tool]", false),
+            (TOOLS, "tools: []", false),
+            (TOOLS, "tools: [not/a/tool]", false),
             ("requestsPerMinute: 30", "requestsPerMinute: 0", false),
             ("burst: 10", "burst: 1000000", true),
             ("burst: 10", "burst: 1000001", false),
