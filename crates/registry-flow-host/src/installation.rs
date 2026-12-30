@@ -372,7 +372,8 @@ impl Installation {
             .providers
             .iter()
             .filter_map(|(alias, provider)| {
-                let product = registry_flow_core::provider_role_product(provider.provider.as_str())?;
+                let product =
+                    registry_flow_core::provider_role_product(provider.provider.as_str())?;
                 Some((alias.as_str(), product))
             })
             .collect();
