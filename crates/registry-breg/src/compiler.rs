@@ -4872,15 +4872,20 @@ fn resolve_vocabulary_codes(
         .filter(|(_, value)| !known.contains(value))
         .map(|(index, value)| match LocalId::new(value.as_str()) {
             Ok(_) => format!("`{value}`"),
-            Err(_not_an_identifier) => format!("number {} in the list", index + 1),
+            Err(_not_an_identifier) => format!("entry {} of `values`", index + 1),
         })
         .collect::<Vec<_>>();
     if unknown.is_empty() {
         return Ok(());
     }
     Err(VocabularyProblem::UnknownCodes(format!(
-        "vocabulary `{vocabulary}` has no code {}; correct the code, or add it to the vocabulary",
-        unknown.join(", ")
+        "vocabulary `{vocabulary}` does not have {}; correct the code, or add it {}",
+        unknown.join(", "),
+        if vocabulary == crate::consent::RECIPIENTS_VOCABULARY {
+            "as an organization under `recipients`"
+        } else {
+            "to the vocabulary"
+        }
     )))
 }
 
@@ -7399,7 +7404,7 @@ fn unusable_tombstone_grant_findings(
             findings.push(Diagnostic::finding(
                 "breg.access.tombstone-grant-unusable",
                 format!("recordTypes[id={}].mutationPolicy.tombstone", entity.id),
-                &format!("access profile `{id}` grants tombstone, but `mutationPolicy.tombstone: proposal-required` refuses every direct tombstone and a Proposal cannot tombstone a Record, so nobody can; remove `tombstone` from the grant, or from `mutationPolicy` to allow it"),
+                &format!("access profile `{id}` grants tombstone, but `mutationPolicy.tombstone: proposal-required` refuses every direct tombstone and a Proposal cannot tombstone a Record, so nobody can; to keep it so, remove `tombstone` from the grant, or the whole grant if it holds nothing else; to allow it, remove `tombstone` from `mutationPolicy`"),
             ));
         }
     }

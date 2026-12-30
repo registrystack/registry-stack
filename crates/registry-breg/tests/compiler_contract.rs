@@ -5613,7 +5613,7 @@ fn assert_field_option_diagnostics(failure: &CompileFailure, expected: &[(&str, 
             "option `{option}` is incompatible with field type `{field_type}`"
         )));
         assert!(diagnostic.message.contains(&format!(
-            "Remove `{option}` or choose a field type that accepts it: `"
+            "Remove `{option}`, or choose a type that accepts it, if it is allowed here: `"
         )));
         assert!(!diagnostic.message.contains(FIELD_OPTION_CANARY));
     }

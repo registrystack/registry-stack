@@ -491,7 +491,7 @@
                 },
                 "values": {
                   "default": [],
-                  "description": "Accept only these codes, each one a code of the vocabulary. Omit to accept\nall codes of the vocabulary.",
+                  "description": "Accept only these codes, each one a code of the vocabulary. Omit, or leave\nempty, to accept all codes of the vocabulary.",
                   "items": {
                     "type": "string"
                   },
@@ -2315,7 +2315,7 @@
             },
             "values": {
               "default": [],
-              "description": "Accept only these codes, each one a code of the vocabulary. Omit to accept\nall codes of the vocabulary.",
+              "description": "Accept only these codes, each one a code of the vocabulary. Omit, or leave\nempty, to accept all codes of the vocabulary.",
               "items": {
                 "type": "string"
               },
@@ -4870,7 +4870,7 @@
             },
             "values": {
               "default": [],
-              "description": "Accept only these codes, each one a code of the vocabulary. Omit to accept\nall codes of the vocabulary.",
+              "description": "Accept only these codes, each one a code of the vocabulary. Omit, or leave\nempty, to accept all codes of the vocabulary.",
               "items": {
                 "type": "string"
               },
@@ -5698,7 +5698,7 @@
         },
         "values": {
           "default": [],
-          "description": "Accept only these codes, each one a code of the vocabulary. Omit to accept\nall codes of the vocabulary.",
+          "description": "Accept only these codes, each one a code of the vocabulary. Omit, or leave\nempty, to accept all codes of the vocabulary.",
           "items": {
             "type": "string"
           },
