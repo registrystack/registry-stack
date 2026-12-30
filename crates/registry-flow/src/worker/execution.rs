@@ -511,9 +511,28 @@ fn awaits(reason: &str) -> bool {
     reason == "settling" || reason.starts_with(REPEATING)
 }
 
-/// The wait that a busy receiver asked for. The recovery time bounds it too.
-fn asked_wait(retry_after_seconds: Option<u64>) -> chrono::Duration {
-    chrono::Duration::seconds(retry_after_seconds.map_or(0, |seconds| seconds.min(86_400) as i64))
+/// The wait that a busy receiver asked for, and up to one minute more, so that
+/// the runs that wait for the same receiver come back one after the other.
+fn asked_wait(retry_after_seconds: Option<u64>, random: u64) -> chrono::Duration {
+    let asked = retry_after_seconds.map_or(0, |seconds| seconds.min(31_536_000)) * 1000;
+    chrono::Duration::milliseconds((asked + random % (asked / 4).clamp(1, 60_000)) as i64)
+}
+
+#[test]
+fn a_busy_receiver_gets_at_least_the_wait_it_asked_for() {
+    let wait = |seconds, random| asked_wait(seconds, random).num_milliseconds();
+    assert_eq!(wait(None, 7), 0);
+    assert_eq!(wait(Some(4), 0), 4_000);
+    assert_eq!(wait(Some(4), 999), 4_999);
+    assert_eq!(wait(Some(4), 1_000), 4_000);
+    assert_eq!(wait(Some(86_400), 59_999), 86_459_999);
+    assert_eq!(wait(Some(86_400), 60_000), 86_400_000);
+}
+
+/// Whether every earlier request of this operation was refused or never left.
+/// Each of them gave its attempt back, and only those did.
+fn nothing_taken(earlier_attempts: i16) -> bool {
+    earlier_attempts == 0
 }
 
 fn clear_access_hold(state: &mut Execution, key: &str) -> bool {
@@ -1183,7 +1202,11 @@ impl Flow {
         let attempts: i16 = effect.get("attempts");
         // A request that certainly never left costs no attempt. What it was
         // prepared with stays, so its next try is not the first one.
-        let first = attempts == 0 && request.protected.get("prepared").is_none();
+        let first = attempts == 0
+            && request.protected.get("prepared").is_none()
+            && effect
+                .get::<_, Option<DateTime<Utc>>>("first_handed_at")
+                .is_none();
         let deadline: DateTime<Utc> = effect.get("recovery_until");
         if mode == Mode::Dispatch && attempts >= policy.maximum_attempts {
             return hold(tx, ticket, &request.step, "attempt-budget").await;
@@ -1273,11 +1296,11 @@ impl Flow {
         let never_handed = current
             .get::<_, Option<DateTime<Utc>>>("first_handed_at")
             .is_none();
-        // Nothing of the call left, or it only asks. An absent owner uses up
-        // no time of it.
-        let patient = mode == Mode::Dispatch
-            && operation.wait.is_none()
-            && (never_handed || plain_read(operation));
+        // The owner has nothing of the call, or the call only asks. An absent
+        // owner uses up no time of it.
+        let open = never_handed || nothing_taken(attempts);
+        let patient =
+            mode == Mode::Dispatch && operation.wait.is_none() && (open || plain_read(operation));
         if let Err(e) = access {
             let mut reason = match e {
                 Error::Unavailable if !audited => "audit-unavailable",
@@ -1405,9 +1428,9 @@ impl Flow {
                 };
             }
         }
-        // The recovery time begins when something may leave for the first time.
-        // A read that waited for an absent owner gets it again.
-        let deadline = if patient && (never_handed || repeating(&current).is_some()) {
+        // The recovery time begins with the first request that the owner may
+        // take. A read that waited for an absent owner gets it again.
+        let deadline = if patient && (open || repeating(&current).is_some()) {
             observed + chrono::Duration::seconds(binding.recovery_seconds)
         } else {
             deadline
@@ -1771,8 +1794,9 @@ impl Flow {
                         return hold(tx, ticket, key, "invalid-evidence").await;
                     }
                     // This reply accounts only for this attempt. Older sends
-                    // still require an authorized original-key observation.
-                    if !a.first {
+                    // that the owner may have taken still require an
+                    // authorized original-key observation.
+                    if !(a.first || refused && nothing_taken(a.attempts - 1)) {
                         return hold(tx, ticket, key, "unknown").await;
                     }
                 }
@@ -1836,7 +1860,27 @@ impl Flow {
                 )
                 .await?;
                 phase = if stopping { "unknown" } else { "unsent" };
-                delay = delay.max(asked_wait(retry_after_seconds));
+                let wait;
+                (absent_since, wait) = repeat(&e, "owner-busy", now, a.binding.retry_delay_seconds);
+                reason = Some(absent_since.as_str());
+                delay = wait.max(asked_wait(
+                    retry_after_seconds,
+                    Uuid::new_v4().as_u64_pair().1,
+                ));
+                // The time that the owner asked for is not taken from the
+                // recovery time of an earlier request.
+                if !proposal_wait {
+                    let end = timestamp(load(&tx, run).await?.deadline)?;
+                    cutoff = if nothing_taken(a.attempts - 1) {
+                        end
+                    } else {
+                        let kept = e
+                            .get::<_, Option<DateTime<Utc>>>("first_handed_at")
+                            .unwrap_or(now)
+                            + chrono::Duration::seconds(a.binding.receipt_seconds);
+                        (cutoff + delay).min(kept).min(end).max(cutoff)
+                    };
+                }
             }
             Observation::ConditionRefused
                 if a.first
