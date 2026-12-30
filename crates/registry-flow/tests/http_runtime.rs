@@ -332,13 +332,28 @@ async fn run_quote(versioned: bool, migration: Option<&str>, restore: Option<&st
         let problem = response.json::<Value>().await.unwrap();
         assert_eq!(problem["code"], expected);
     }
-    assert_eq!(
-        request("start", json!({"level":"3"}))
-            .await
-            .unwrap()
-            .status(),
-        422
-    );
+    for (input, field) in [
+        (json!({"level":"private-value"}), json!("/level")),
+        (
+            json!({"level":3,"private-name":"private-value"}),
+            Value::Null,
+        ),
+    ] {
+        let response = request("start", input).await.unwrap();
+        assert_eq!(response.status(), 422);
+        let problem = response.json::<Value>().await.unwrap();
+        assert_eq!(problem["code"], "flow.request.invalid");
+        assert_eq!(problem["fieldPath"], field);
+        assert!(!problem.to_string().contains("private"), "{problem}");
+    }
+    let refused = request("read", json!({"level":"3"})).await.unwrap();
+    assert_eq!(refused.status(), 403);
+    assert!(refused
+        .json::<Value>()
+        .await
+        .unwrap()
+        .get("fieldPath")
+        .is_none());
     let response = request("start", level.clone()).await.unwrap();
     assert_eq!(response.status(), 202);
     let admission = response.json::<Admission>().await.unwrap();

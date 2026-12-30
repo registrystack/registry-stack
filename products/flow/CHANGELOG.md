@@ -193,6 +193,12 @@
   Send the header once with 1 to 256 visible ASCII characters and no spaces.
   Malformed JSON still returns `flow.request.malformed`. The Rust client
   distinguishes invalid keys with `Error::IdempotencyKeyInvalid`.
+- `POST /v1/flows/{flow}/runs` names the input field when it refuses a start
+  with HTTP 422. The problem has `fieldPath`, for example `/level`, when a
+  declared field is missing or has a value outside its type. A field inside a
+  list is named without its row. The answer repeats no value and no field name
+  that the flow does not declare, and only a caller who may start the flow gets
+  it. The code stays `flow.request.invalid`.
 - BREAKING: Rebuild projects with a collection map and update the nested installation types before replacing an earlier Flow source preview.
   Work on a copy. In affected installation variants, rename `kind` to `type`
   inside `delivery`, `register.collection.request` and `register.proposal.request`.
