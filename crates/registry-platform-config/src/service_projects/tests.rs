@@ -223,6 +223,52 @@ fn every_refused_project_is_reported_without_the_owners_findings() {
 }
 
 #[test]
+fn a_role_can_name_a_connection_to_a_system_outside_the_service() {
+    // Several registers, whose keys must be project IDs, do not change this.
+    let source = format!(
+        "{TWO_REGISTERS}roles:
+  by-kind: {{actorKind: service, accessProfiles: {{partner: [work]}}}}
+  by-connection: {{actorKind: service, accessProfiles: {{laboratory: [work]}}}}
+  misspelled: {{actorKind: service, accessProfiles: {{labratory: [work]}}}}
+  other-connection: {{actorKind: service, accessProfiles: {{form: [work]}}}}
+"
+    );
+    let mut service = Service::new(&source);
+    service.answer(
+        "steps",
+        "check",
+        flow(json!({
+            "form": {"provider": "service.check-a-well"},
+            "laboratory": {"provider": "partner.laboratory"},
+        })),
+    );
+    assert_eq!(
+        service
+            .findings()
+            .iter()
+            .map(|finding| (finding.code.as_str(), finding.path.as_str()))
+            .collect::<Vec<_>>(),
+        [
+            (
+                PROFILES_NOT_COMPARED,
+                "/roles/misspelled/accessProfiles/labratory"
+            ),
+            (
+                PROFILES_NOT_COMPARED,
+                "/roles/other-connection/accessProfiles/form"
+            ),
+        ]
+    );
+
+    // The connections of a project that was not read are unknown.
+    service.answer("steps", "check", Err(ReviewToolFailure::Unavailable));
+    let [finding] = &service.findings()[..] else {
+        panic!("expected one finding");
+    };
+    assert_eq!(finding.code, PROJECT_NOT_CHECKED);
+}
+
+#[test]
 fn the_warnings_of_an_owner_are_counted_and_not_repeated() {
     let warning = |code: &str, member: Option<(&str, Value)>| {
         let mut warning = json!({

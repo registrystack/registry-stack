@@ -25,7 +25,7 @@ use std::sync::{Mutex, OnceLock};
 use std::thread;
 
 mod flow_contracts;
-use flow_contracts::{FlowContracts, Owner};
+use flow_contracts::{FlowContracts, Owner, OUTSIDE_SYSTEM};
 mod templates;
 
 /// How many owning tools run at once.
@@ -210,10 +210,32 @@ pub fn check_projects(
         })
     };
 
+    // The names of these connections are unknown while a Flow project could
+    // not be read, which is already reported.
+    let all_flows_read = products
+        .iter()
+        .zip(&checks)
+        .all(|(product, check)| product.product != "flow" || check.is_ok())
+        && contracts.iter().all(|(_, contracts)| contracts.is_ok());
+    let outside = |key: &str| {
+        key == OUTSIDE_SYSTEM
+            || !all_flows_read
+            || contracts
+                .iter()
+                .filter_map(|(_, contracts)| contracts.as_ref().ok())
+                .any(|contracts| contracts.outside.contains(key))
+    };
     let mut profiles_not_stated = BTreeSet::new();
     if let Some(roles) = &roles {
-        profiles_not_stated =
-            compare_profiles(service, products, roles, &projects, &checks, &mut findings);
+        profiles_not_stated = compare_profiles(
+            service,
+            products,
+            roles,
+            &projects,
+            &checks,
+            outside,
+            &mut findings,
+        );
     }
     // An owner that refuses its project or is missing is already reported.
     if products
@@ -672,6 +694,7 @@ fn compare_profiles(
     roles: &RoleDocument,
     projects: &[(&Product, ProjectFacts)],
     checks: &[Result<Value, ReviewToolFailure>],
+    outside: impl Fn(&str) -> bool,
     findings: &mut Vec<Diagnostic>,
 ) -> BTreeSet<String> {
     let named = |key: &str| {
@@ -733,6 +756,7 @@ fn compare_profiles(
             if candidates.is_empty()
                 && !products.is_empty()
                 && roles.product_of_only_project(key).is_none()
+                && !outside(key)
             {
                 findings.push(service.diagnostic_at_key(
                     Severity::Warning,
@@ -743,7 +767,7 @@ fn compare_profiles(
                         escape_pointer_segment(key)
                     ),
                     &format!("The service names no project {key}, so the access profiles of this role were not compared."),
-                    "Correct the name, or add the project under products in service.yaml.",
+                    "Correct the name, or add the project under products in service.yaml. For a system outside the service, use partner or the name of its connection in the Flow project.",
                 ));
             }
         }
