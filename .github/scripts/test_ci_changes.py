@@ -949,7 +949,7 @@ class RustGateInventoryTest(unittest.TestCase):
             cargo() {
                 local database="${FLOW_DELIVERY_TEST_DATABASE_URL:-${FLOW_TEST_DATABASE_URL:-}}"
                 case "${database##*/}" in
-                    installed|posture|production)
+                    installed|posture|calendar|production)
                         [[ "$database" == postgresql://flow_worker:* ]] || exit 1
                         [[ "$FLOW_TEST_MIGRATION_URL" == postgresql://flow_owner:*@"${database##*@}" ]] || exit 1
                         if [[ "${database##*/}" == production ]]; then
@@ -983,7 +983,7 @@ class RustGateInventoryTest(unittest.TestCase):
                 f"-p registry-flow-host --features schema --lib bootstrap::carry::{test} -- --ignored --exact"
             )
         runtime = "test --locked --manifest-path crates/registry-flow/Cargo.toml --features postgres-test"
-        expected.extend(["installed;", "posture;", "production;", "restored;"])
+        expected.extend(["installed;", "posture;", "calendar;", "production;", "restored;"])
         expected.append(
             "installed test --locked --manifest-path crates/registry-flow/Cargo.toml "
             "-p registry-flow-host --features schema --lib "
@@ -992,6 +992,10 @@ class RustGateInventoryTest(unittest.TestCase):
         expected.append(
             f"posture {runtime} --test postgres_posture "
             "migration_pins_production_before_activation_and_limits_both_drivers -- --ignored --exact"
+        )
+        expected.append(
+            f"calendar {runtime} --lib "
+            "schedule::postgres::the_production_worker_settles_a_due_date -- --ignored --exact"
         )
         expected.append(
             f"production {runtime} --test http_runtime "

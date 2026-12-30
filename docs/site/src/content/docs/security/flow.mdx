@@ -76,6 +76,7 @@ Use the [permit simulation](../../start/flow/) to try both decisions offline.
 - As the **developer**, [check the process](../../configure/flow/) against the exported contracts.
   Compare the calls for approval and refusal.
   Keep credentials and service addresses out of the portable package, which includes the project sources and compiled plan.
+  Your approval covers a schedule's rule, for example every working day at 8:00 in Casablanca, not the version of the time zone data.
 - As the **operator**, check the package digest, service roles and grants for each operation against the [permissions on the host](https://github.com/registrystack/registry-stack/blob/main/products/flow/activities.md#review-a-selection).
   Supply endpoints and credential references separately on the host.
   An offline check grants no access.
@@ -86,7 +87,7 @@ Use the [permit simulation](../../start/flow/) to try both decisions offline.
 
 {/* Evidence: crates/registry-flow/src/service/lookup.rs lookup_visible ReadOwn ReadAll, crates/registry-flow/src/http.rs no-store */}
 
-{/* Evidence: crates/registry-flow-core/src/package.rs Project::files approved_digest, crates/registry-flow-host/src/installation.rs validate_plan, crates/registry-flow-host/src/installation/target.rs ServiceRoles, crates/registry-flow/src/runtime.rs secret_providers, crates/registry-flow/src/service.rs visible_status ReadResult */}
+{/* Evidence: crates/registry-flow-core/src/package.rs Project::files with_schedule_rules approved_digest, crates/registry-flow-host/src/installation.rs validate_plan, crates/registry-flow-host/src/installation/target.rs ServiceRoles, crates/registry-flow/src/runtime.rs secret_providers, crates/registry-flow/src/service.rs visible_status ReadResult */}
 
 ## If the register's reply is missing
 

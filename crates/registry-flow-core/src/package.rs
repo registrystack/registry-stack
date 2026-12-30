@@ -4,6 +4,7 @@ use registry_platform_canonical_json::canonicalize_json;
 use registry_platform_config::package::{
     plan_package, verify_package, write_package, PackageErrorKind, PackageLimits,
 };
+use serde_json::Value;
 use std::{io::ErrorKind, path::Path};
 
 const OUTPUT_FIX: &str =
@@ -78,6 +79,24 @@ impl Project {
         )
         .map_err(|_may_quote_package_paths| vec![error()])
     }
+    /// Restore the timezone rules named by an approved package before matching
+    /// its digest. A later release brings later rules and keeps the approval.
+    /// The digest covers the name, so an altered one matches no approval. Only
+    /// the form of the name is checked: no release can list the later ones.
+    pub fn with_schedule_rules(mut self, approved: Option<String>) -> Result<Self, Errors> {
+        let named = |rules: &String| {
+            matches!(rules.as_bytes(), [year @ .., b'a'..=b'z']
+                if year.len() == 4 && year.iter().all(u8::is_ascii_digit))
+        };
+        if approved.is_some() != self.plan.schedule_rules().is_some() || !approved.iter().all(named)
+        {
+            return Err(vec![error()]);
+        }
+        if let Some(c) = &mut self.plan.composition {
+            c.schedule_rules_revision = approved;
+        }
+        Ok(self)
+    }
     /// Match recompiled sources against an independent approval. Older
     /// packages charged each absolute wait the full execution ceiling. Only
     /// accept that calculation when the entire canonical digest matches.
@@ -130,7 +149,13 @@ pub fn verify(directory: impl AsRef<Path>, approved_digest: &str) -> Result<Proj
     }
     let mut files = read_files(dir, true)?;
     let plan = files.remove("plan.json").ok_or_else(fail)?;
-    let project = load_sources(files)?.match_digest(approved_digest)?;
+    let compiled: Value = serde_json::from_slice(&plan).map_err(|_may_quote_plan| fail())?;
+    let rules = compiled["composition"]["scheduleRulesRevision"]
+        .as_str()
+        .map(String::from);
+    let project = load_sources(files)?
+        .with_schedule_rules(rules)?
+        .match_digest(approved_digest)?;
     if project.files()?.get("plan.json") != Some(&plan) {
         return Err(fail());
     }

@@ -219,7 +219,7 @@ pub struct Composition {
     #[serde(skip_serializing_if = "Index::is_empty")]
     pub schedules: Index<Schedule>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub schedule_rules_revision: Option<&'static str>,
+    pub schedule_rules_revision: Option<String>,
     pub definitions: Index<String>,
     pub products: Index<BTreeSet<String>>,
     pub returns: Index<Fields>,
@@ -274,7 +274,7 @@ impl ProjectV2 {
                     d
                 })?;
                 c.schedules.insert(key.to_string(), schedule);
-                c.schedule_rules_revision = Some(crate::schedule::RULES_REVISION);
+                c.schedule_rules_revision = Some(crate::schedule::RULES_REVISION.into());
             }
             if let Some(interface) = p.callable {
                 if p.callers.is_some()
@@ -334,6 +334,14 @@ impl ProjectV2 {
 impl Plan {
     pub fn schedule(&self, process: &str) -> Option<&Schedule> {
         self.composition.as_ref()?.schedules.get(process)
+    }
+
+    /// The timezone rules this plan was checked with, present with a schedule.
+    pub fn schedule_rules(&self) -> Option<&str> {
+        self.composition
+            .as_ref()?
+            .schedule_rules_revision
+            .as_deref()
     }
 
     pub fn callable(&self, id: &str) -> Option<&Callable> {

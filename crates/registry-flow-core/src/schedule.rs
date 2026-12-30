@@ -50,8 +50,8 @@ pub fn incompatible<'a>(
     mismatches
 }
 
-/// Compare the installed pin to this revision before calculating new slots.
-/// A recorded occurrence keeps its original instant and offset on replay.
+/// The IANA data release that every new slot is calculated with. A recorded
+/// occurrence keeps its original instant, offset and revision on replay.
 pub const RULES_REVISION: &str = registry_platform_calendar::ZONE_DATA_VERSION;
 
 #[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
@@ -181,7 +181,14 @@ pub struct Transition {
 impl Schedule {
     /// Offline input must describe a real slot. The example clock can be
     /// later than the slot without altering the projection used by the run.
-    pub(crate) fn example_start(&self, input: &Value, at: Option<i64>) -> Checked<i64> {
+    /// A package approved under other timezone rules keeps its instant, which
+    /// the current rules can have moved on that date.
+    pub(crate) fn example_start(
+        &self,
+        input: &Value,
+        at: Option<i64>,
+        current_rules: bool,
+    ) -> Checked<i64> {
         let invalid = || {
             problem(
                 "schedule.example",
@@ -194,12 +201,18 @@ impl Schedule {
             .as_str()
             .and_then(|d| d.parse().ok())
             .ok_or_else(invalid)?;
-        let slot = self.resolve(day)?.ok_or_else(invalid)?;
-        if input["scheduledAt"]
+        let mut slot = self.resolve(day)?.ok_or_else(invalid)?;
+        let scheduled = input["scheduledAt"]
             .as_str()
-            .and_then(|t| t.parse::<DateTime<Utc>>().ok())
-            != Some(slot.instant)
+            .and_then(|t| t.parse::<DateTime<Utc>>().ok());
+        if let Some(moved) = scheduled
+            .map(|t| t - slot.instant)
+            .filter(|moved| !current_rules && moved.abs() < Duration::days(1))
         {
+            slot.instant += moved;
+            slot.cutoff += moved;
+        }
+        if scheduled != Some(slot.instant) {
             return Err(problem(
                 "schedule.example",
                 "input.scheduledAt",

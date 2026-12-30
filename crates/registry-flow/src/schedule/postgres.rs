@@ -1,19 +1,18 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Opt-in regression using the private TLS PostgreSQL and test_clock fixture
 //! in products/flow/integration/services.py. No clock changes on product hosts.
+use super::tests::{approved_under_earlier_rules, daily, install, EARLIER, ID};
 use super::*;
 use crate::{
+    db::upgrade::Approval,
     engine::{Ticket, Turn},
-    Action, Command, Database, Deployment, Permission, Principal, Standalone,
-    INTERPRETER_VERSION_V2,
+    Action, Command, Database, Permission, Plan, Principal, Standalone, INTERPRETER_VERSION_V2,
 };
 use registry_platform_audit::{AuditDestination, AuditProfile, AuditWriter, FileDestination};
 use registry_platform_posture::Posture;
 use serde_json::json;
 use std::{env, fs, path::PathBuf, sync::Arc};
 use zeroize::Zeroizing;
-
-const ID: &str = "due_licences";
 
 fn installed(state: State, time: &str) -> Arc<InstalledPlan> {
     let source =
@@ -46,26 +45,7 @@ fn installed(state: State, time: &str) -> Arc<InstalledPlan> {
         );
     files.insert("examples/weekly.json".into(), example.into_bytes());
     let source = registry_flow_core::load_sources(files).unwrap();
-    let root = tempfile::tempdir().unwrap();
-    let path = root.path().join("package");
-    let digest = source.build(&path).unwrap();
-    let deployment: Deployment = serde_json::from_value(json!({
-        "institution":"office","policyRevision":"fixture","eventSources":{},
-        "schedules":{(ID):state},
-        "roles":{
-            "clerk":{"actorKind":"service","accessProfiles":{"flow":["intake"]}},
-            "licence-reader":{"actorKind":"service","accessProfiles":{"breg":["licences"]}}
-        },
-        "providers":{"breg.licences":source.plan.provider_digests["register"]},
-        "bindings":{"register.read":{
-            "destination":"read","audience":"fixture","role":"licence-reader","kind":"read",
-            "ownerExpiry":false,"maximumAttempts":2,"retryDelaySeconds":1,
-            "attemptTimeoutMilliseconds":1000,"recoverySeconds":60,"receiptSeconds":3600,
-            "businessUniqueness":false
-        }}
-    }))
-    .unwrap();
-    Arc::new(InstalledPlan::verify(path, &digest, deployment).unwrap())
+    Arc::new(install(&source, state).unwrap())
 }
 
 async fn clock(db: &Database, stamp: &std::path::Path, at: &str) {
@@ -100,6 +80,15 @@ async fn apply(db: &Database, plan: &InstalledPlan, previous: Option<Uuid>) -> R
 }
 
 async fn start(db: &Database, plan: Arc<InstalledPlan>, log: &std::path::Path) -> Flow {
+    start_after(db, plan, vec![], log).await
+}
+
+async fn start_after(
+    db: &Database,
+    plan: Arc<InstalledPlan>,
+    prior: Vec<Arc<dyn Plan>>,
+    log: &std::path::Path,
+) -> Flow {
     let journal = AuditWriter::open(
         AuditDestination::File(FileDestination::new(log.join(Uuid::new_v4().to_string())).unwrap()),
         Posture::Development,
@@ -113,7 +102,7 @@ async fn start(db: &Database, plan: Arc<InstalledPlan>, log: &std::path::Path) -
         db.clone(),
         "calendar",
         plan,
-        vec![],
+        prior,
         Arc::new(Standalone),
         journal,
         hasher,
@@ -486,4 +475,230 @@ async fn calendar_ledger() {
         json!({"scheduledAt":"2027-11-14T06:30:00Z","localDate":"2027-11-14"})
     );
     assert!(apply(&db, &folded, Some(f)).await.is_err());
+}
+
+/// The time of day for a daily schedule with a late window of one day. The last
+/// date is due, and no other one becomes due while a test runs.
+fn an_hour_ago() -> String {
+    (Utc::now() - Duration::hours(1))
+        .format("%H:%M")
+        .to_string()
+}
+
+/// The ledger as the earlier rules left it: one start decided one hour before
+/// the instant that the current rules give for the same local date.
+#[tokio::test]
+async fn later_zone_data_continues_the_schedule_and_keeps_decided_starts() {
+    let db = Database::local(&env::var("FLOW_TEST_DATABASE_URL").unwrap())
+        .await
+        .unwrap()
+        .with_retention(
+            serde_json::from_value(json!({
+                "payloadSeconds":3600,"historySeconds":3600,"auditSeconds":86400,"backupSeconds":86400
+            }))
+            .unwrap(),
+        );
+    db.migrate().await.unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let mut client = db.client().await.unwrap();
+    let at = an_hour_ago();
+    let source = approved_under_earlier_rules(&at);
+    let plan = Arc::new(install(&source, State::Enabled).unwrap());
+    let a = apply(&db, &plan, None).await.unwrap();
+    let flow = start(&db, plan.clone(), dir.path()).await;
+
+    let now: DateTime<Utc> = client
+        .query_one("SELECT clock_timestamp()", &[])
+        .await
+        .unwrap()
+        .get(0);
+    let schedule = source.plan.schedule("weekly_check").unwrap();
+    let due = schedule
+        .enumerate(now - Duration::days(3), now, None, 8)
+        .unwrap();
+    let [.., moved, next] = due.as_slice() else {
+        panic!("a daily schedule has two slots in three days")
+    };
+    let decided = Slot {
+        instant: moved.instant - Duration::hours(1),
+        offset_seconds: 3_600,
+        rules_revision: EARLIER,
+        ..moved.clone()
+    };
+    let tx = client.transaction().await.unwrap();
+    let row = tx
+        .query_one("SELECT * FROM flow_schedules FOR UPDATE", &[])
+        .await
+        .unwrap();
+    let first = Cursor::read(&row)
+        .unwrap()
+        .record(&tx, flow.package(), now, &decided, "admitted", Some(&flow))
+        .await
+        .unwrap()
+        .unwrap();
+    // The run stays open and waits for a stored time. It no longer counts as
+    // the predecessor, so the next date is not an overlap.
+    let waits = decided.instant + Duration::days(30);
+    tx.execute("UPDATE flow_runs SET due_at=$1", &[&waits])
+        .await
+        .unwrap();
+    tx.execute(
+        "UPDATE flow_schedules SET cutover=$1,cursor_date=$2,rules_revision=$3",
+        &[&decided.instant, &decided.local_date, &EARLIER],
+    )
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+
+    let slots = async |label: &str| {
+        let rows = db
+            .client()
+            .await
+            .unwrap()
+            .query(
+                "SELECT s.scheduled_at,s.offset_seconds,s.rules_revision,s.outcome,r.input,s.run_id,
+                        r.due_at,r.ended_at
+                 FROM flow_schedule_slots s LEFT JOIN flow_runs r USING(run_id)
+                 ORDER BY s.local_date",
+                &[],
+            )
+            .await
+            .unwrap();
+        let expected = [
+            (decided.instant, 3_600, EARLIER, decided.input()),
+            (next.instant, 0, RULES_REVISION, next.input()),
+        ];
+        assert_eq!(rows.len(), expected.len(), "{label}");
+        for (row, (instant, offset, rules, input)) in rows.iter().zip(expected) {
+            assert_eq!(row.get::<_, DateTime<Utc>>(0), instant, "{label}");
+            assert_eq!(row.get::<_, i32>(1), offset, "{label}");
+            assert_eq!(row.get::<_, &str>(2), rules, "{label}");
+            assert_eq!(row.get::<_, &str>(3), "admitted", "{label}");
+            assert_eq!(row.get::<_, Value>(4), input, "{label}");
+        }
+        assert_eq!(rows[0].get::<_, Uuid>(5), first.run, "{label}");
+        assert_eq!(rows[0].get::<_, DateTime<Utc>>(6), waits, "{label}");
+        for row in rows {
+            assert!(row.get::<_, Option<DateTime<Utc>>>(7).is_none(), "{label}");
+        }
+    };
+    sweep(&flow).await.unwrap();
+    slots("the next date follows the later rules").await;
+
+    // Offer the decided dates again. Each keeps its one start.
+    client
+        .execute(
+            "UPDATE flow_schedules SET cursor_date=NULL,last_run=NULL",
+            &[],
+        )
+        .await
+        .unwrap();
+    sweep(&flow).await.unwrap();
+    slots("a decided date never starts again").await;
+
+    // Activate a package built with the later rules while both cases are open.
+    let source = daily(&at, Duration::zero());
+    let successor = Arc::new(install(&source, State::Enabled).unwrap());
+    assert_eq!(report(&successor)["approvedRulesRevision"], RULES_REVISION);
+    let package = successor.package();
+    let prior = plan as Arc<dyn Plan>;
+    db.activate_with_priors(
+        package,
+        &package.binding_revision().unwrap(),
+        "calendar",
+        Some(a),
+        "operator",
+        std::slice::from_ref(&prior),
+    )
+    .await
+    .unwrap();
+    slots("a new package keeps the decided dates").await;
+    client
+        .execute(
+            "UPDATE flow_schedules SET cursor_date=NULL,last_run=NULL,cutover=$1",
+            &[&decided.instant],
+        )
+        .await
+        .unwrap();
+    let flow = start_after(&db, successor, vec![prior], dir.path()).await;
+    sweep(&flow).await.unwrap();
+    slots("a new package never starts a decided date again").await;
+}
+
+/// Production serves with a login that may update two columns of the calendar.
+/// Every other test here connects as the owner.
+#[tokio::test]
+#[ignore = "requires a fresh split-role PostgreSQL database"]
+async fn the_production_worker_settles_a_due_date() {
+    let runtime = env::var("FLOW_TEST_DATABASE_URL").unwrap();
+    let endpoint = url::Url::parse(&runtime).unwrap();
+    let connect = async |url: &str, migration| {
+        Database::local(url)
+            .await
+            .unwrap()
+            .with_posture(Posture::Production, endpoint.username(), migration)
+            .unwrap()
+            .with_retention(
+                serde_json::from_value(json!({
+                    "payloadSeconds":3600,"historySeconds":3600,"auditSeconds":86400,"backupSeconds":86400
+                }))
+                .unwrap(),
+            )
+    };
+    let owner = connect(&env::var("FLOW_TEST_MIGRATION_URL").unwrap(), true).await;
+    let worker = connect(&runtime, false).await;
+    owner.migrate().await.unwrap();
+    let plan = Arc::new(
+        install(
+            &approved_under_earlier_rules(&an_hour_ago()),
+            State::Enabled,
+        )
+        .unwrap(),
+    );
+    let package = plan.package();
+    owner
+        .activate_reviewed(
+            package,
+            &package.binding_revision().unwrap(),
+            "calendar",
+            None,
+            "operator",
+            Approval {
+                expected_ledger: Some(worker.inspect().await.unwrap().ledger),
+                priors: &[],
+                blocked: &[],
+            },
+        )
+        .await
+        .unwrap();
+    // Exactly one date is due since then, at any time of the day.
+    owner
+        .client()
+        .await
+        .unwrap()
+        .execute(
+            "UPDATE flow_schedules SET cutover=clock_timestamp()-interval '1 day'",
+            &[],
+        )
+        .await
+        .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let flow = start(&worker, plan.clone(), dir.path()).await;
+    sweep(&flow).await.unwrap();
+    sweep(&flow).await.unwrap();
+    let rows = worker
+        .client()
+        .await
+        .unwrap()
+        .query(
+            "SELECT s.outcome,s.rules_revision,s.run_id=c.last_run,s.local_date=c.cursor_date
+             FROM flow_schedule_slots s JOIN flow_schedules c USING(schedule_id)",
+            &[],
+        )
+        .await
+        .unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].get::<_, &str>(0), "admitted");
+    assert_eq!(rows[0].get::<_, &str>(1), RULES_REVISION);
+    assert!(rows[0].get::<_, bool>(2) && rows[0].get::<_, bool>(3));
 }

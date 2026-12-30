@@ -33,6 +33,8 @@ pub struct Deployment {
 struct Artifact {
     #[serde(default)]
     limits: Option<Value>,
+    #[serde(default, rename = "scheduleRulesRevision")]
+    schedule_rules_revision: Option<String>,
     deployment: Deployment,
     sources: BTreeMap<String, String>,
 }
@@ -153,7 +155,8 @@ impl InstalledPlan {
             return Err(Error::Incompatible);
         }
         let project = project
-            .match_digest(&package.package_digest)
+            .with_schedule_rules(archive.schedule_rules_revision)
+            .and_then(|project| project.match_digest(&package.package_digest))
             .map_err(incompatible_project)?;
         if !project.test().diagnostics.is_empty() {
             return Err(Error::Incompatible);
@@ -300,6 +303,9 @@ impl InstalledPlan {
         let mut archive = json!({"deployment":deployment,"sources":sources});
         if plan.composition.is_some() {
             archive["limits"] = json!(core::Bounds::LIMITS);
+        }
+        if let Some(rules) = plan.schedule_rules() {
+            archive["scheduleRulesRevision"] = json!(rules);
         }
         let bytes = canonicalize_json(&archive).map_err(Error::invalid_canonical_input)?;
         Ok(Self {

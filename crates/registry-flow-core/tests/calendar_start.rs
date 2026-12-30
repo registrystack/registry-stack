@@ -258,6 +258,124 @@ fn the_verified_package_pins_rules_and_preview_uses_the_same_calendar() {
     assert!(plain.get("schedules").is_none() && plain.get("scheduleRulesRevision").is_none());
 }
 
+/// The data before Morocco stayed on UTC from 20 September 2026.
+const EARLIER: &str = "2025b";
+
+/// A project whose example holds 08:00 in Casablanca as `EARLIER` resolved it.
+fn before_the_clock_change() -> Index<Vec<u8>> {
+    let p = load(PROJECT).unwrap();
+    let mut files = change(&p, ROOT, "Asia/Manila", "Africa/Casablanca");
+    let example = std::str::from_utf8(&files[EXAMPLE])
+        .unwrap()
+        .replace("T00:0", "T07:0");
+    files.insert(EXAMPLE.into(), example.into_bytes());
+    files
+}
+
+#[test]
+fn an_approved_package_stays_valid_when_later_rules_move_its_example() {
+    let files = before_the_clock_change();
+    // An author at work sees that the clock changed.
+    let sources = load_sources(files.clone()).unwrap();
+    assert_eq!(sources.plan.schedule_rules(), Some(RULES_REVISION));
+    let findings = sources.test().diagnostics;
+    assert_eq!(findings.len(), 1);
+    assert_eq!(findings[0].code, "flow.schedule.example");
+
+    let folder = tempfile::tempdir().unwrap();
+    let dir = folder.path().join("package");
+    let approved = load_sources(files.clone())
+        .unwrap()
+        .with_schedule_rules(Some(EARLIER.into()))
+        .unwrap()
+        .build(&dir)
+        .unwrap();
+    let checked = verify(&dir, &approved).unwrap();
+    assert_eq!(checked.plan.schedule_rules(), Some(EARLIER));
+    assert_eq!(checked.digest().unwrap(), approved);
+    // The next start follows the later rules.
+    let slot = checked
+        .plan
+        .schedule(WEEKLY)
+        .unwrap()
+        .resolve("2027-01-11".parse().unwrap())
+        .unwrap()
+        .unwrap();
+    assert_eq!(slot.rules_revision, RULES_REVISION);
+    assert_eq!(slot.input()["scheduledAt"], "2027-01-11T08:00:00Z");
+
+    // The digest covers the name of the rules, and nothing else is excused.
+    let named = |files: &Index<Vec<u8>>, rules: Option<&str>| {
+        load_sources(files.clone())
+            .unwrap()
+            .with_schedule_rules(rules.map(Into::into))
+            .and_then(|p| p.match_digest(&approved))
+    };
+    named(&files, Some(EARLIER)).unwrap();
+    for rules in [None, Some("2025a"), Some(RULES_REVISION)] {
+        assert!(named(&files, rules).is_err(), "{rules:?}");
+    }
+    let mut altered = files.clone();
+    altered.get_mut(BPMN).unwrap().push(b'\n');
+    assert!(named(&altered, Some(EARLIER)).is_err());
+    for to in ["2025a", RULES_REVISION] {
+        let plan = dir.join("plan.json");
+        let bytes = std::fs::read(&plan).unwrap();
+        let text = std::str::from_utf8(&bytes).unwrap();
+        assert!(text.contains(EARLIER));
+        std::fs::write(&plan, text.replace(EARLIER, to)).unwrap();
+        assert!(verify(&dir, &approved).is_err(), "{to}");
+        std::fs::write(&plan, bytes).unwrap();
+    }
+    verify(&dir, &approved).unwrap();
+}
+
+#[test]
+fn the_named_rules_have_the_form_of_a_release_and_need_no_list() {
+    let project = || load(PROJECT).unwrap();
+    // A package can come from a release that this one has never seen.
+    for rules in ["2025b", "2026f", "2027a", "2031z"] {
+        project().with_schedule_rules(Some(rules.into())).unwrap();
+    }
+    for rules in [
+        "",
+        "2025",
+        "2025B",
+        "2025bb",
+        "25b",
+        "02025b",
+        "202b5",
+        " 2025b",
+        "2025b ",
+        "2025b\n",
+        "٢٠٢٥b",
+        "latest",
+    ] {
+        assert!(
+            project().with_schedule_rules(Some(rules.into())).is_err(),
+            "{rules:?}"
+        );
+    }
+    assert!(project().with_schedule_rules(None).is_err());
+    let plain = || load("../../products/flow/examples/waiting-room").unwrap();
+    plain().with_schedule_rules(None).unwrap();
+    assert!(plain().with_schedule_rules(Some(EARLIER.into())).is_err());
+}
+
+#[test]
+fn earlier_rules_do_not_excuse_an_example_on_another_day() {
+    let mut files = before_the_clock_change();
+    let example = std::str::from_utf8(&files[EXAMPLE])
+        .unwrap()
+        .replace("2027-01-04T07", "2027-01-05T09");
+    files.insert(EXAMPLE.into(), example.into_bytes());
+    let project = load_sources(files)
+        .unwrap()
+        .with_schedule_rules(Some(EARLIER.into()))
+        .unwrap();
+    assert_eq!(project.test().diagnostics[0].code, "flow.schedule.example");
+}
+
 #[test]
 fn schedule_is_visible_in_owner_review_and_schedule_only_changes() {
     let p = load(PROJECT).unwrap();
@@ -304,4 +422,24 @@ fn importing_a_checked_child_never_brings_its_suppliers_schedule() {
         imported.plan.composition.as_ref().unwrap().schedules.len(),
         1
     );
+}
+
+#[test]
+fn a_child_of_a_supplier_approved_under_earlier_rules_still_imports() {
+    let tmp = tempfile::tempdir().unwrap();
+    let package = tmp.path().join("service.flowpkg");
+    load_sources(before_the_clock_change())
+        .unwrap()
+        .with_schedule_rules(Some(EARLIER.into()))
+        .unwrap()
+        .export_callable(&package)
+        .unwrap();
+    let root = Path::new(PROJECT);
+    let imported = Project::import_callable(root, &package, "check", "reused").unwrap();
+    assert!(imported.test().diagnostics.is_empty());
+    assert_eq!(imported.plan.schedule_rules(), Some(RULES_REVISION));
+
+    let text = std::fs::read_to_string(&package).unwrap();
+    std::fs::write(&package, text.replace(EARLIER, "2025a")).unwrap();
+    assert!(Project::import_callable(root, &package, "check", "reused").is_err());
 }

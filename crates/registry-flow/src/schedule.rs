@@ -9,7 +9,7 @@ use crate::{
 use chrono::{DateTime, Duration, NaiveDate, Utc};
 use deadpool_postgres::Transaction;
 use registry_flow_core::schedule::{Due, Schedule, Slot, RULES_REVISION};
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::collections::BTreeMap;
 use tokio_postgres::Row;
 use uuid::Uuid;
@@ -56,6 +56,37 @@ fn outcome(
     })
 }
 
+/// The operator's view of an installed calendar. When the two revisions
+/// differ, a start can have moved since the package was approved.
+pub(crate) fn report(plan: &InstalledPlan) -> Value {
+    let checked = plan.checked();
+    json!({
+        "state":plan.schedules,
+        "definitions":checked.composition.as_ref().map(|c| &c.schedules),
+        "approvedRulesRevision":checked.schedule_rules(),
+        "rulesRevision":RULES_REVISION
+    })
+}
+
+/// The slot as it was decided on this local date. Its time stands, also when
+/// later timezone rules move the date. The same rules must give the same time.
+fn recorded(
+    slot: &Slot,
+    instant: DateTime<Utc>,
+    offset_seconds: i32,
+    rules_revision: &str,
+) -> Result<Slot> {
+    let recorded = Slot {
+        instant,
+        offset_seconds,
+        ..slot.clone()
+    };
+    if rules_revision == slot.rules_revision && recorded != *slot {
+        return Err(Error::Conflict);
+    }
+    Ok(recorded)
+}
+
 struct Cursor {
     activation: Uuid,
     process: String,
@@ -69,9 +100,9 @@ struct Cursor {
 impl Cursor {
     fn read(row: &Row) -> Result<Self> {
         let schedule: Schedule = serde_json::from_value(row.get("definition"))?;
-        if row.get::<_, &str>("schedule_id") != schedule.id.as_str()
-            || row.get::<_, &str>("rules_revision") != RULES_REVISION
-        {
+        // The rules named at activation can be older than this release. Settled
+        // dates keep theirs and the next date follows the rules of this release.
+        if row.get::<_, &str>("schedule_id") != schedule.id.as_str() {
             return Err(Error::Incompatible);
         }
         Ok(Self {
@@ -183,17 +214,19 @@ impl Cursor {
             )
             .await?
         {
-            if row.get::<_, DateTime<Utc>>("scheduled_at") != slot.instant
-                || row.get::<_, i32>("offset_seconds") != slot.offset_seconds
-                || row.get::<_, &str>("rules_revision") != slot.rules_revision
-                || row.get::<_, &str>("process_id") != self.process
-            {
+            let recorded = recorded(
+                slot,
+                row.get("scheduled_at"),
+                row.get("offset_seconds"),
+                row.get("rules_revision"),
+            )?;
+            if row.get::<_, &str>("process_id") != self.process {
                 return Err(Error::Conflict);
             }
             let Some(run) = row.get::<_, Option<Uuid>>("run_id") else {
                 return Ok(None);
             };
-            if row.get::<_, &str>("request_digest") != request
+            if row.get::<_, &str>("request_digest") != digest(&recorded.input())?
                 || row.get::<_, &str>("admission_key") != key
             {
                 return Err(Error::Conflict);
@@ -367,10 +400,7 @@ pub(crate) async fn sweep(flow: &Flow) -> Result<()> {
             &[&p.institution,&p.project,&schedule.id.as_str(),&flow.active],
         ).await?.ok_or(Error::Incompatible)?;
         let mut cursor = Cursor::read(&row)?;
-        if cursor.process != *process
-            || cursor.schedule != *schedule
-            || composition.schedule_rules_revision != Some(RULES_REVISION)
-        {
+        if cursor.process != *process || cursor.schedule != *schedule {
             return Err(Error::Incompatible);
         }
         let now = tx.query_one("SELECT clock_timestamp()", &[]).await?.get(0);
