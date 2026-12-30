@@ -7337,11 +7337,11 @@
       "description": "Evidence frozen Version 1 contract and configuration schemas, written as YAML.",
       "source": {
         "path": "products/evidence/contracts/bundle.schema.yaml",
-        "sha256": "5c48a26e41168807cfb569106b02c0433309b8c496e261b98de499939123489d"
+        "sha256": "1bdd05fe20ffeceb36ae711652b44e67591e7bb252347ea294c68dfd651f2057"
       },
       "artifact": {
         "path": "products/evidence/contracts/bundle.schema.yaml",
-        "sha256": "5c48a26e41168807cfb569106b02c0433309b8c496e261b98de499939123489d",
+        "sha256": "1bdd05fe20ffeceb36ae711652b44e67591e7bb252347ea294c68dfd651f2057",
         "mediaType": "application/yaml"
       }
     },
@@ -8268,7 +8268,7 @@
       "description": "Checked Registry Session browser route inventory JSON Schema.",
       "source": {
         "path": "crates/registry-session/src/schema.rs",
-        "sha256": "94ea9ee204f7c8c6c2a85626ad427e8bced7e8cf16a27d1ffbb4b6a3843aaccd"
+        "sha256": "5a0edf8d836d5ee0e8d1009b75f92f4e17317f2b9e10125d0927dbff8b1e7c25"
       },
       "artifact": {
         "path": "products/platform/generated/session-runtime/session-route-inventory.v1alpha1.schema.json",
@@ -8286,11 +8286,11 @@
       "description": "Registry Stack session service runtime configuration JSON Schema.",
       "source": {
         "path": "crates/registry-session/src/schema.rs",
-        "sha256": "94ea9ee204f7c8c6c2a85626ad427e8bced7e8cf16a27d1ffbb4b6a3843aaccd"
+        "sha256": "5a0edf8d836d5ee0e8d1009b75f92f4e17317f2b9e10125d0927dbff8b1e7c25"
       },
       "artifact": {
         "path": "products/platform/generated/session-runtime/session-runtime.schema.json",
-        "sha256": "5049d2262b9da191ac7f452e739edf3c836875b421b267b819f093105eed8ee9",
+        "sha256": "18047cf67b67911d14929dc457e2080d6a113223da0e0bbd717d65de34ef0019",
         "mediaType": "application/schema+json"
       }
     },
