@@ -363,6 +363,9 @@ module's declared `product` alone:
   `tctx.actingFor` into a per-request `Txn-Token` (60 s lifetime on direct
   calls, capped at `min(iat + 60, ceil(wall_now + remaining))` on pass swaps)
   and attach `Registry-Acting-For`.
+- While no party is chosen, a direct page call to `documents` carries a
+  `Txn-Token` that names the person and their sign-in issuer. No other direct
+  call without a party carries a context.
 - `asService` pass swaps omit the party from the signed context and headers.
 - Direct page calls or `asCaller` swaps to any other module (including
   a module with no declared `product`) and Casework

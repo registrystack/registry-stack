@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- With a call context signing key, Session signs a `Txn-Token` for every direct
+  page call to a module that declares `product: documents`, also while no party
+  is chosen. It names the person and the issuer they signed in with.
 - `rstack dev` can send Casework task events to a webhook function of the same
   service with `bindings.caseworkHooks`. The new `task-notices` example turns
   them into emails through Registry Notifications.
