@@ -249,7 +249,7 @@ impl Proposal {
         require(seen.len() == outputs.len())
     }
 
-    pub(super) fn grant(&self, meta: &BRegMetadata, profile: &str, op: &Operation) -> Result<()> {
+    pub(super) fn grant(&self, meta: &BRegMetadata, profile: &str, op: &Operation) -> Checked<()> {
         let mut inventory = meta.proposal_actions().iter().filter(|a| {
             a.action_identifier() == self.action.as_str()
                 && a.access_profile() == profile
@@ -264,10 +264,10 @@ impl Proposal {
             .iter()
             .find(|a| a.identifier() == self.action.as_str() && a.access_profile() == profile)
             .ok_or(Error::Denied)?;
-        require(
-            action.definition_revision() == self.definition_revision.as_str()
-                && action.mode() == BRegActionMode::Proposal,
-        )?;
+        if action.definition_revision() != self.definition_revision.as_str() {
+            return Err(Unfit::changed(Changed::Action(self.action.to_string())));
+        }
+        require(action.mode() == BRegActionMode::Proposal)?;
         match &self.request {
             ProposalRequest::Current { fields, filing, .. } => {
                 if let Some(f) = filing {

@@ -47,6 +47,10 @@ to return one fixed status must export only that status. The operator fixes
 the source, registry revision, route, dataset, record type, permitted
 fields and one of the following selections.
 
+The registry revision is the one that the contract was exported from. A
+later revision of the register is no obstacle, as long as the fields, the
+rights and the action that the step uses stay what the contract states.
+
 | Selection | Inputs and result | Owner check |
 | --- | --- | --- |
 | Record | Typed ID, optionally an exact revision. Return the declared fields and any requested identity and revision. | Use the current row, pin the current revision, or read the retained revision under an explicit history grant. |

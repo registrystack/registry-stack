@@ -375,6 +375,79 @@ async fn a_missing_grant_stops_the_step_and_asks_nothing() {
     }
 }
 
+/// The register as somebody edited it after the contract was approved.
+fn edited(edit: impl FnOnce(&mut Value)) -> Value {
+    let mut register = metadata();
+    register["revision"] = json!(ContentDigest::for_bytes(b"edited"));
+    edit(&mut register);
+    // The register still describes itself completely.
+    registry_breg_client::BRegMetadata::from_slice(register.to_string().as_bytes()).unwrap();
+    register
+}
+
+fn with_note(schema: Value) -> Value {
+    edited(|register| {
+        let push = |register: &mut Value, list: &str, item: Value| {
+            let list = register.pointer_mut(list).unwrap();
+            list.as_array_mut().unwrap().push(item);
+        };
+        let field = json!({"id":"note","apiName":"note","label":"Note","schema":schema,
+            "required":false,"nullable":false,"readOnly":false,"removable":false});
+        push(register, "/operations/0/fields", field);
+        push(register, "/operations/0/readableFields", json!("note"));
+        push(register, "/recordTypes/0/readableFields", json!("note"));
+    })
+}
+
+#[tokio::test]
+async fn an_edit_that_the_step_does_not_use_changes_nothing() {
+    for register in [
+        edited(|_| {}),
+        edited(|r| {
+            r.pointer_mut("/operations/0").unwrap()["recordTypeLabel"] = json!("Permits to fish");
+            r.pointer_mut("/operations/0/fields/1").unwrap()["label"] = json!("Name");
+        }),
+        // A field that no step reads appears, and later has another type.
+        with_note(json!({"type":"string","maxLength":80})),
+        with_note(json!({"type":"integer"})),
+    ] {
+        let answer = Some(rows(&[FOUND], Value::Null));
+        let (observed, lists) = search(register, answer, "L-100").await;
+        let Observation::Confirmed { output, .. } = observed else {
+            panic!("the search still works")
+        };
+        assert_eq!(output["status"], "one");
+        assert_eq!(lists.len(), 1);
+    }
+}
+
+#[tokio::test]
+async fn a_used_field_with_another_type_stops_the_step_and_is_named() {
+    for (place, name) in [(0, "number"), (1, "holder")] {
+        let changed = edited(|r| {
+            r.pointer_mut("/operations/0/fields").unwrap()[place]["schema"] =
+                json!({"type":"integer"});
+        });
+        let answer = Some(rows(&[FOUND], Value::Null));
+        let (observed, lists) = search(changed.clone(), answer, "L-100").await;
+        assert!(matches!(observed, Observation::Invalid), "{name}");
+        assert!(lists.is_empty(), "{name}");
+
+        let (client, _) = serve(changed, None).await;
+        let owner = register(client);
+        let error = owner.preflight().await.unwrap_err();
+        let problem = owner
+            .config
+            .preflight_problem("register.find", &error)
+            .unwrap();
+        assert_eq!(problem.code, "flow.register.contract-changed");
+        assert!(
+            problem.message.contains(&format!("the field {name} ")),
+            "{name}"
+        );
+    }
+}
+
 #[test]
 fn an_installation_names_exactly_what_the_contract_states() {
     let check = |config: Value, contract: Value| {

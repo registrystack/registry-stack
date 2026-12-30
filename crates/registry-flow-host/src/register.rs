@@ -13,7 +13,7 @@ use registry_review_protocol::{canonical_bytes, ContentDigest, HumanIdentity, Su
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use uuid::Uuid;
 
 mod config;
@@ -49,6 +49,51 @@ struct Submission {
 
 fn require(condition: bool) -> Result<()> {
     condition.then_some(()).ok_or(Error::Invalid)
+}
+
+/// A part of the register that a step uses and that is no longer what the
+/// approved contract states.
+#[derive(Clone, Debug)]
+pub(crate) enum Changed {
+    Field(String),
+    Action(String),
+}
+
+/// Why the register does not allow a step.
+#[derive(Debug)]
+struct Unfit {
+    error: Error,
+    changed: Option<Changed>,
+}
+type Checked<T> = std::result::Result<T, Unfit>;
+
+impl Unfit {
+    fn changed(changed: Changed) -> Self {
+        Self {
+            error: Error::Invalid,
+            changed: Some(changed),
+        }
+    }
+}
+
+impl From<Error> for Unfit {
+    fn from(error: Error) -> Self {
+        Self {
+            error,
+            changed: None,
+        }
+    }
+}
+
+impl From<Unfit> for Error {
+    fn from(unfit: Unfit) -> Self {
+        unfit.error
+    }
+}
+
+fn check_field(api: &ExternalId, fits: bool) -> Checked<()> {
+    fits.then_some(())
+        .ok_or_else(|| Unfit::changed(Changed::Field(api.to_string())))
 }
 
 fn check_id(value: &str) -> Result<()> {
@@ -398,13 +443,35 @@ impl Register {
         {
             return Err(Error::Incompatible);
         }
+        // The revision of the whole register is no condition. It changes with
+        // every label. Each step checks the parts that it uses.
         let meta = response.value;
-        if meta.registry_identifier() != self.config.source.as_str()
-            || meta.registry_revision() != self.config.registry_revision.as_str()
-        {
+        if meta.registry_identifier() != self.config.source.as_str() {
             return Err(Error::Incompatible);
         }
         Ok(meta)
+    }
+
+    async fn check_grants(&self) -> Checked<()> {
+        if let Some(action) = &self.config.action {
+            action.grant(self).await?;
+            action.check_readers(self).await?;
+            return Ok(());
+        }
+        let meta = self.metadata(&self.client, &self.profile).await?;
+        if let Some(proposal) = &self.config.proposal {
+            proposal.grant(&meta, &self.profile, &self.export)
+        } else if let Some(collection) = &self.config.collection {
+            collection.grant(&meta, &self.profile, &self.export)
+        } else if let Some(lookup) = &self.config.lookup {
+            lookup.grant(&meta, &self.profile, &self.export).map(|_| ())
+        } else {
+            self.config.read.as_ref().ok_or(Error::Incompatible)?.grant(
+                &meta,
+                &self.profile,
+                &self.export.outputs,
+            )
+        }
     }
 
     async fn attempt(
@@ -508,25 +575,13 @@ fn validate(fields: &Fields, value: &Value) -> Result<()> {
 #[async_trait::async_trait]
 impl Owner for Register {
     async fn preflight(&self) -> Result<()> {
-        if let Some(action) = &self.config.action {
-            action.grant(self).await?;
-            action.check_readers(self).await.map(|_| ())
-        } else {
-            let meta = self.metadata(&self.client, &self.profile).await?;
-            if let Some(proposal) = &self.config.proposal {
-                proposal.grant(&meta, &self.profile, &self.export)
-            } else if let Some(collection) = &self.config.collection {
-                collection.grant(&meta, &self.profile, &self.export)
-            } else if let Some(lookup) = &self.config.lookup {
-                lookup.grant(&meta, &self.profile, &self.export).map(|_| ())
-            } else {
-                self.config.read.as_ref().ok_or(Error::Incompatible)?.grant(
-                    &meta,
-                    &self.profile,
-                    &self.export.outputs,
-                )
+        self.check_grants().await.map_err(|unfit| {
+            if let Some(changed) = unfit.changed {
+                // Keep the first finding for the message of a refused start.
+                let _first = self.config.changed.get_or_init(|| changed);
             }
-        }
+            unfit.error
+        })
     }
 
     async fn permits(&self, request: &Invocation) -> bool {

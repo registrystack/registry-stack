@@ -91,7 +91,7 @@ impl Lookup {
         meta: &'a BRegMetadata,
         profile: &str,
         op: &Operation,
-    ) -> Result<&'a BRegMetadataOperation> {
+    ) -> Checked<&'a BRegMetadataOperation> {
         let (route, kind) = (self.route.as_str(), self.record_type.as_str());
         let grant = collection::only_grant(
             meta,
@@ -104,10 +104,10 @@ impl Lookup {
         require(meta.record_surface(kind) == Some((route, self.dataset.as_str())))?;
         for (name, api) in &self.fields {
             let field = collection::readable(grant, api)?;
-            require(read::schema_matches(
-                &op.outputs[name.as_str()],
-                field.schema(),
-            ))?;
+            check_field(
+                api,
+                read::schema_matches(&op.outputs[name.as_str()], field.schema()),
+            )?;
         }
         let query = grant.query().ok_or(Error::Denied)?;
         require(

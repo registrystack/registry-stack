@@ -213,7 +213,7 @@ pub(super) fn may_compare(
     grant: &BRegMetadataOperation,
     equals: &BTreeMap<ExternalId, ExternalId>,
     inputs: &Fields,
-) -> Result<()> {
+) -> Checked<()> {
     let query = grant.query().ok_or(Error::Denied)?;
     require(
         grant.read_path().is_none()
@@ -232,12 +232,15 @@ pub(super) fn may_compare(
             .iter()
             .find(|f| f.api_name() == api.as_str())
             .ok_or(Error::Denied)?;
+        check_field(
+            api,
+            read::schema_matches(&inputs[name.as_str()], field.schema()),
+        )?;
         require(
-            read::schema_matches(&inputs[name.as_str()], field.schema())
-                && query
-                    .filterable_fields
-                    .iter()
-                    .any(|f| f.api_name == api.as_str() && supports_equality(&f.operators)),
+            query
+                .filterable_fields
+                .iter()
+                .any(|f| f.api_name == api.as_str() && supports_equality(&f.operators)),
         )?;
     }
     Ok(())
@@ -404,7 +407,7 @@ impl Collection {
         Ok(())
     }
 
-    pub(super) fn grant(&self, meta: &BRegMetadata, profile: &str, op: &Operation) -> Result<()> {
+    pub(super) fn grant(&self, meta: &BRegMetadata, profile: &str, op: &Operation) -> Checked<()> {
         let collection = self.record_type.as_str();
         let route = self.route.as_str();
         let selected = self.selection();
@@ -444,15 +447,17 @@ impl Collection {
         for (name, api) in &self.fields {
             let field = readable(grant, api)?;
             let child = &rows[name.as_str()];
-            require(if child.kind == Type::Collection {
+            let fits = if child.kind == Type::Collection {
                 matches_child(child, field.schema())
             } else {
                 read::schema_matches(child, field.schema())
-            })?;
+            };
+            check_field(api, fits)?;
         }
         if matches!(self.request, CollectionRequest::Batch { .. }) {
             // Batch Get cannot use $select. Require the complete, exact profile.
-            return require(grant.readable_fields().len() == selected.len());
+            require(grant.readable_fields().len() == selected.len())?;
+            return Ok(());
         }
         let query = grant.query().ok_or(Error::Denied)?;
         require(
@@ -463,12 +468,12 @@ impl Collection {
                     .all(|name| query.selectable_fields.iter().any(|f| f.api_name == *name)),
         )?;
         if let CollectionRequest::Relationship { path, .. } = &self.request {
-            return require(
+            require(
                 grant
                     .read_path()
                     .is_some_and(|p| p.identifier() == path.as_str())
                     && query.required_filters.is_empty(),
-            );
+            )?;
         }
         if let CollectionRequest::Query { equals, snapshot } = &self.request {
             require(query.kind == if *snapshot { "snapshot" } else { "list" })?;

@@ -29,6 +29,8 @@ struct Server {
     script: Arc<Mutex<Vec<Answer>>>,
     /// The key and the body of each action call.
     calls: Arc<Mutex<Vec<(String, String)>>>,
+    /// What the register says about itself.
+    metadata: Arc<Mutex<Value>>,
 }
 
 fn metadata() -> Value {
@@ -94,7 +96,8 @@ async fn serve() -> (BaseRegistryClient, Server) {
     let origin = format!("http://{}/", listener.local_addr().unwrap());
     let script = Arc::new(Mutex::new(Vec::new()));
     let calls = Arc::new(Mutex::new(Vec::new()));
-    let (answers, seen) = (script.clone(), calls.clone());
+    let described = Arc::new(Mutex::new(metadata()));
+    let (answers, seen, metadata) = (script.clone(), calls.clone(), described.clone());
     tokio::spawn(async move {
         loop {
             let (mut stream, _) = listener.accept().await.unwrap();
@@ -113,7 +116,7 @@ async fn serve() -> (BaseRegistryClient, Server) {
             let mut body = vec![0; length];
             stream.read_exact(&mut body).await.unwrap();
             let answer = if head.starts_with("GET /v1/registry") {
-                Some((200, "application/json", metadata()))
+                Some((200, "application/json", metadata.lock().unwrap().clone()))
             } else {
                 assert!(head.starts_with("POST /v1/actions/add-item"), "{head}");
                 seen.lock().unwrap().push((
@@ -141,7 +144,12 @@ async fn serve() -> (BaseRegistryClient, Server) {
             .with_maximum_mutation_retries(0),
     )
     .unwrap();
-    (client, Server { script, calls })
+    let server = Server {
+        script,
+        calls,
+        metadata: described,
+    };
+    (client, server)
 }
 
 fn register(client: BaseRegistryClient, codes: &[&str]) -> Register {
@@ -271,6 +279,88 @@ async fn a_mapped_refusal_is_a_result_after_the_register_prevents_any_commit() {
         };
         assert_eq!((sent, settled), (&key, &key));
         assert_eq!(settlement, &format!("{{\"settleReceipt\":{command}}}"));
+    }
+}
+
+/// Another definition of the whole register, with or without the word of the
+/// register that a prepared call still means the same.
+fn edited(continues: bool) -> Value {
+    let mut register = metadata();
+    register["revision"] = json!(ContentDigest::for_bytes(b"edited"));
+    register["actions"][0]["display"] = json!({"label":"Add one item"});
+    if continues {
+        register["actions"][0]["continuesFrom"] = json!([{
+            "registryRevision":ContentDigest::for_bytes(b"registry"),
+            "revision":ContentDigest::for_bytes(b"action")}]);
+    }
+    register
+}
+
+#[tokio::test]
+async fn a_changed_label_does_not_stop_an_action() {
+    let (client, server) = serve().await;
+    *server.metadata.lock().unwrap() = edited(false);
+    let owner = register(client, ALL);
+    let request = prepared(&owner).await;
+    server.script.lock().unwrap().push(Answer::Receipt);
+    let observed = owner.observe(&request, Mode::Dispatch, None).await;
+    assert!(matches!(observed, Observation::Confirmed { .. }));
+    assert_eq!(server.calls.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn a_prepared_action_goes_on_only_if_the_register_says_it_means_the_same() {
+    for continues in [true, false] {
+        let (client, server) = serve().await;
+        let owner = register(client, ALL);
+        let request = prepared(&owner).await;
+        *server.metadata.lock().unwrap() = edited(continues);
+        server.script.lock().unwrap().push(Answer::Receipt);
+        let observed = owner.observe(&request, Mode::Dispatch, None).await;
+        let sent = server.calls.lock().unwrap().len();
+        if continues {
+            assert!(matches!(observed, Observation::Confirmed { .. }));
+            assert_eq!(sent, 1);
+        } else {
+            assert!(matches!(observed, Observation::Invalid));
+            assert_eq!(sent, 0);
+        }
+    }
+}
+
+#[tokio::test]
+async fn an_added_field_is_no_obstacle_when_the_register_continues_the_action() {
+    let (client, server) = serve().await;
+    let owner = register(client, ALL);
+    let mut described = edited(true);
+    described["actions"][0]["revision"] = json!(ContentDigest::for_bytes(b"added field"));
+    *server.metadata.lock().unwrap() = described;
+    owner.preflight().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_changed_action_stops_the_step_and_names_what_changed() {
+    let mut other_rule = edited(false);
+    other_rule["actions"][0]["revision"] = json!(ContentDigest::for_bytes(b"other rule"));
+    let mut other_type = other_rule.clone();
+    let input = &mut other_type["actions"][0]["inputs"][0];
+    input["schema"] = json!({"type":"integer","minimum":1,"maximum":9});
+    input["fieldType"] = json!({"type":"integer","minimum":1,"maximum":9});
+    for (described, named) in [
+        (other_rule, "the action add-item "),
+        (other_type, "the field label "),
+    ] {
+        registry_breg_client::BRegMetadata::from_slice(described.to_string().as_bytes()).unwrap();
+        let (client, server) = serve().await;
+        *server.metadata.lock().unwrap() = described;
+        let owner = register(client, ALL);
+        let error = owner.preflight().await.unwrap_err();
+        assert!(matches!(error, Error::Invalid));
+        let problem = owner
+            .config
+            .preflight_problem("register.add", &error)
+            .unwrap();
+        assert!(problem.message.contains(named), "{named}");
     }
 }
 

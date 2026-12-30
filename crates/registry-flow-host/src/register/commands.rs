@@ -289,9 +289,7 @@ impl Commands {
 
     fn grant(&self, meta: &BRegMetadata) -> Result<BRegProposalGetBinding> {
         let config = &self.config;
-        if meta.registry_identifier() != config.source.as_str()
-            || meta.registry_revision() != config.registry_revision.as_str()
-        {
+        if meta.registry_identifier() != config.source.as_str() {
             return Err(Error::Incompatible);
         }
         let mut grants = meta.proposal_actions().iter().filter(|g| {

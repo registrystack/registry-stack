@@ -166,7 +166,18 @@ impl Action {
         )
     }
 
-    pub(super) async fn grant(&self, host: &Register) -> Result<BRegActionBinding> {
+    /// The register says for which earlier definitions a prepared call still
+    /// means the same. An added optional field is such a change.
+    fn continues(&self, host: &Register, binding: &BRegActionBinding) -> bool {
+        let approved = self.definition_revision.as_str();
+        binding.definition_revision() == approved
+            || binding.continues_from().iter().any(|earlier| {
+                earlier.definition_revision() == approved
+                    && earlier.registry_revision() == host.config.registry_revision.as_str()
+            })
+    }
+
+    pub(super) async fn grant(&self, host: &Register) -> Checked<BRegActionBinding> {
         let metadata = host.metadata(&host.client, &host.profile).await?;
         let binding = metadata
             .select_action(self.name.as_str(), &host.profile)
@@ -176,10 +187,23 @@ impl Action {
             .iter()
             .find(|action| action.identifier() == self.name.as_str())
             .ok_or(Error::Denied)?;
+        for (api, name) in &self.inputs {
+            let input = d.inputs().iter().find(|v| v.api_name() == api.as_str());
+            let field = &host.export.inputs[name.as_str()];
+            check_field(
+                api,
+                input.is_some_and(|input| {
+                    read::schema_matches(field, input.schema())
+                        && (!input.required() || !field.optional)
+                }),
+            )?;
+        }
+        if !self.continues(host, &binding) {
+            return Err(Unfit::changed(Changed::Action(self.name.to_string())));
+        }
         require(
             binding.mode() == BRegActionMode::Immediate
                 && !binding.is_handler()
-                && binding.definition_revision() == self.definition_revision.as_str()
                 && d.attachments().is_empty()
                 && binding.target_conditions_path().is_some() != self.targets.is_empty()
                 && binding
@@ -200,18 +224,6 @@ impl Action {
                     f.api_name() == api.as_str() && f.required() && f.schema()["type"] == "string"
                 }))?;
             }
-        }
-        for (api, name) in &self.inputs {
-            let input = d
-                .inputs()
-                .iter()
-                .find(|v| v.api_name() == api.as_str())
-                .ok_or(Error::Incompatible)?;
-            let field = &host.export.inputs[name.as_str()];
-            require(
-                read::schema_matches(field, input.schema())
-                    && (!input.required() || !field.optional),
-            )?;
         }
         for (api, target) in &self.targets {
             require(binding.reference_inputs().iter().any(|r| {
@@ -466,7 +478,7 @@ impl Action {
             Mode::Dispatch => {
                 let invocation = host
                     .client
-                    .recover_action(&binding, &frozen, &command.inputs, &command.key)
+                    .recover_continued_action(&binding, &frozen, &command.inputs, &command.key)
                     .map_err(|_unverified_action_replay| Error::Invalid)?;
                 let sent = host
                     .client

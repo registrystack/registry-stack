@@ -19,6 +19,9 @@ pub struct Config {
     pub(crate) collection: Option<Collection>,
     pub(super) proposal: Option<Proposal>,
     pub(crate) lookup: Option<Lookup>,
+    /// What the last check found changed in the register.
+    #[serde(skip)]
+    pub(super) changed: Arc<OnceLock<Changed>>,
 }
 
 impl Config {
@@ -31,7 +34,8 @@ impl Config {
             == 1
     }
 
-    /// Name the grants that a refused step needs. The register does not say
+    /// Name what changed in the register, or the grants that a refused step
+    /// needs. The register does not say
     /// which one is missing, so this lists them all.
     pub(crate) fn preflight_problem(
         &self,
@@ -42,6 +46,24 @@ impl Config {
             return None;
         }
         let (alias, name) = operation.split_once('.')?;
+        if let Some(changed) = self.changed.get() {
+            let message = match changed {
+                Changed::Field(field) => {
+                    format!(
+                        "The register no longer defines the field {field} as the contract states."
+                    )
+                }
+                Changed::Action(action) => {
+                    format!("The register no longer defines the action {action} as the contract states.")
+                }
+            };
+            return Some(registry_platform_yaml::Diagnostic::error(
+                "flow.register.contract-changed",
+                format!("/providers/{alias}/operations/{name}"),
+                message,
+                "Export the contract from the current register, adapt the process if it needs that, and have the contract approved again.",
+            ));
+        }
         let list = |names: Vec<&str>| names.join(", ");
         let (message, fix) = if let Some(lookup) = &self.lookup {
             (

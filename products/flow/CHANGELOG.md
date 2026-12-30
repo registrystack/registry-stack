@@ -48,6 +48,11 @@
   the process, if the action declares `conflict`. Nothing is sent to the
   register. The run stopped for an operator before. Without the path it still
   stops with `duplicate-business-key`.
+- A changed label in the register no longer stops the flows that use it. The
+  revision of the whole register is not a condition. Each step checks what it
+  uses: its fields with their types, the right to filter by them, and the
+  definition of its action. The host refuses a changed one with
+  `flow.register.contract-changed` and names the field or the action.
 - A register action also takes its `conflict` path when somebody else changed
   the record after the run read it. Nothing is sent and the business key stays
   free. Without the path the run stops with `condition-refused`. It stopped

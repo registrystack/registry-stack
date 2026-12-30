@@ -279,7 +279,12 @@ impl Read {
         require(outputs.len() == op.outputs.len())
     }
 
-    pub(super) fn grant(&self, meta: &BRegMetadata, profile: &str, outputs: &Fields) -> Result<()> {
+    pub(super) fn grant(
+        &self,
+        meta: &BRegMetadata,
+        profile: &str,
+        outputs: &Fields,
+    ) -> Checked<()> {
         let grant = permitted_fields(
             meta,
             profile,
@@ -295,7 +300,10 @@ impl Read {
                 .iter()
                 .find(|f| f.api_name() == api.as_str())
                 .ok_or(Error::Denied)?;
-            require(schema_matches(&outputs[out.as_str()], descriptor.schema()))?;
+            check_field(
+                api,
+                schema_matches(&outputs[out.as_str()], descriptor.schema()),
+            )?;
         }
         if let Some(f) = &self.filing {
             let expected = f.descriptor()?;
@@ -304,7 +312,7 @@ impl Read {
                 .iter()
                 .any(|v| v == expected.as_str())
             {
-                return Err(Error::Denied);
+                return Err(Error::Denied.into());
             }
         }
         Ok(())
