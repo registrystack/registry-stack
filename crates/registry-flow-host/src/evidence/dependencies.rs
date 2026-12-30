@@ -26,11 +26,22 @@ pub(super) fn request_digest(
 
 /// Called on selection::select's projection immediately before dispatch.
 /// Never gate a lookup or closure on the continued validity of a finding.
-pub(crate) fn require_dependencies(
+/// Returns what to record when the request may not be sent now.
+pub(crate) fn unsent(
     plan: &Plan,
     selected: &Invocation,
     now: DateTime<Utc>,
-) -> Result<()> {
+) -> Option<Observation> {
+    match require_dependencies(plan, selected, now) {
+        Ok(()) => None,
+        // The clock of this host is behind the finding. Nothing was sent, so
+        // the next try may follow.
+        Err(Error::Unavailable) => Some(Observation::NotDispatched),
+        Err(_unusable_finding) => Some(Observation::Invalid),
+    }
+}
+
+fn require_dependencies(plan: &Plan, selected: &Invocation, now: DateTime<Utc>) -> Result<()> {
     if plan.composition.is_none()
         || !plan.contracts.values().any(|p| {
             p.operations
@@ -495,6 +506,16 @@ processes:
             require_dependencies(&plan, &selected, now + TimeDelta::seconds(1)),
             Err(Error::Invalid)
         );
+    }
+
+    /// Only a clock can put this right, so the attempt must not count.
+    #[test]
+    fn a_request_whose_finding_is_dated_too_far_ahead_was_not_sent() {
+        let (plan, selected, now) = after_wait(None, true);
+        let at = |seconds| unsent(&plan, &selected, now + TimeDelta::seconds(seconds));
+        assert!(matches!(at(-90), Some(Observation::NotDispatched)));
+        assert!(at(0).is_none());
+        assert!(matches!(at(1), Some(Observation::Invalid)));
     }
 
     #[test]
