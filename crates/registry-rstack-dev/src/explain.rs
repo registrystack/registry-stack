@@ -34,6 +34,9 @@ pub(super) struct BregFacts {
     pub review_authorities: BTreeSet<String>,
     /// Required scopes for compiled status grants, keyed by Action, review authority, and profile.
     pub review_status_scopes: ReviewStatusScopes,
+    /// The clients each status profile names. A profile that names none
+    /// admits every client.
+    pub review_status_clients: BTreeMap<String, BTreeSet<String>>,
     /// Profiles granting current review context, keyed by Action.
     pub review_context_profiles: ReviewContextProfiles,
     /// Published readable context fields, keyed by Action and human-eligible profile.
@@ -174,8 +177,12 @@ fn facts_from_reports(access: &Value, model: &Value) -> Result<BregFacts> {
                         .any(|field| field["encrypted"] == true),
             )
         })?;
-    let (review_status_scopes, review_context_profiles, review_context_fields) =
-        review_permissions(access)?;
+    let ReviewPermissions {
+        status_scopes: review_status_scopes,
+        status_clients: review_status_clients,
+        context_profiles: review_context_profiles,
+        context_fields: review_context_fields,
+    } = review_permissions(access)?;
     Ok(BregFacts {
         principal_claims: strings(&contract["principalClaims"])
             .context("bregctl explain access did not report claimContract.principalClaims")?,
@@ -192,6 +199,7 @@ fn facts_from_reports(access: &Value, model: &Value) -> Result<BregFacts> {
         actions: ids(model, "actions")?,
         review_authorities: ids(model, "reviewAuthorities")?,
         review_status_scopes,
+        review_status_clients,
         review_context_profiles,
         review_context_fields,
         statistical_datasets: statistical_readers(access)?,
@@ -269,16 +277,16 @@ fn evidence_lookup_profiles(access: &Value) -> BTreeSet<String> {
 type ReviewContextProfiles = BTreeMap<String, BTreeSet<String>>;
 type ReviewContextFields = BTreeMap<(String, String), BTreeSet<String>>;
 
-fn review_permissions(
-    access: &Value,
-) -> Result<(
-    ReviewStatusScopes,
-    ReviewContextProfiles,
-    ReviewContextFields,
-)> {
-    let mut status_grants = BTreeMap::new();
-    let mut context_profiles = BTreeMap::<_, BTreeSet<_>>::new();
-    let mut context_fields = BTreeMap::new();
+#[derive(Default)]
+struct ReviewPermissions {
+    status_scopes: ReviewStatusScopes,
+    status_clients: BTreeMap<String, BTreeSet<String>>,
+    context_profiles: ReviewContextProfiles,
+    context_fields: ReviewContextFields,
+}
+
+fn review_permissions(access: &Value) -> Result<ReviewPermissions> {
+    let mut found = ReviewPermissions::default();
     for action in access["actions"]["actions"]
         .as_array()
         .into_iter()
@@ -312,7 +320,8 @@ fn review_permissions(
                     .as_str()
                     .is_none_or(|kind| kind == "human");
             if reads_context {
-                context_profiles
+                found
+                    .context_profiles
                     .entry(action.to_owned())
                     .or_default()
                     .insert(profile.to_owned());
@@ -322,7 +331,8 @@ fn review_permissions(
                     "an explained BReg review permission has no readableContextFields list",
                 )?;
                 ensure!(
-                    context_fields
+                    found
+                        .context_fields
                         .insert((action.to_owned(), profile.to_owned()), fields)
                         .is_none(),
                     "bregctl explain access returned duplicate human review permissions"
@@ -331,14 +341,17 @@ fn review_permissions(
             if let Some(authority) = status_authority {
                 let scopes = strings(&permission["requiredScopes"])
                     .context("an explained BReg status grant has no required scope list")?;
-                status_grants.insert(
+                let clients = strings(&permission["requesterClients"])
+                    .context("an explained BReg status grant has no requester client list")?;
+                found.status_scopes.insert(
                     (action.to_owned(), authority.to_owned(), profile.to_owned()),
                     scopes,
                 );
+                found.status_clients.insert(profile.to_owned(), clients);
             }
         }
     }
-    Ok((status_grants, context_profiles, context_fields))
+    Ok(found)
 }
 
 fn strings(value: &Value) -> Option<BTreeSet<String>> {
@@ -394,7 +407,8 @@ mod tests {
                         {"profileId": "service-reader", "actorKind": "service",
                          "operations": ["get-review-context"], "readableContextFields": ["summary"]},
                         {"profileId": "status-reader", "reviewAuthority": "casework",
-                         "operations": ["get-review-status"], "requiredScopes": ["read-status"]}
+                         "operations": ["get-review-status"], "requiredScopes": ["read-status"],
+                         "requesterClients": ["context-status"]}
                     ]}}
                 }]}
             }
@@ -439,6 +453,10 @@ mod tests {
                 review_context_fields: BTreeMap::from([(
                     ("correct-status".to_owned(), "reviewer".to_owned()),
                     set(&["summary", "supportingDocument"])
+                )]),
+                review_status_clients: BTreeMap::from([(
+                    "status-reader".to_owned(),
+                    set(&["context-status"])
                 )]),
                 review_status_scopes: BTreeMap::from([(
                     (

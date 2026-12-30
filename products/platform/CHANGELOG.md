@@ -73,7 +73,8 @@
   `bindings.bregReviewAuthorities` and `bindings.caseworkContextProviders`,
   with one entry for each authority and provider of the plan. Each entry has
   its own machine identity and credentials. A missing entry, an unknown entry
-  or an identity that two entries share is refused. The single forms
+  or an identity that two entries share is refused. A status identity that can
+  also use the status profile of another pair is refused as well. The single forms
   `bregReviewAuthority` and `caseworkContextProvider` do not change.
 - BREAKING: `rstack service check` and `rstack service plan` run the offline
   check of every project that the service names, with the tool that owns it.
