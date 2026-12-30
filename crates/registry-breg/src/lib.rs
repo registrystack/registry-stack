@@ -69,6 +69,7 @@ pub mod correlation;
 #[cfg(feature = "runtime")]
 pub mod cursor;
 pub mod data;
+pub mod declared_assets;
 pub mod derived_sql;
 pub mod diagnostics;
 pub mod disclosure;

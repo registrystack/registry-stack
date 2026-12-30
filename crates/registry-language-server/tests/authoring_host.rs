@@ -679,3 +679,60 @@ fn removing_a_rule_that_withholds_records_is_a_gap() {
     assert_eq!(result["partial"], true, "{result}");
     assert_eq!(result["readable"], "unknown", "{result}");
 }
+
+#[test]
+fn a_register_with_a_hook_script_or_an_evidence_contract_is_compiled() {
+    macro_rules! evidence {
+        ($path:literal) => {
+            (
+                $path,
+                include_str!(concat!(
+                    "../../../products/breg/acceptance/farmer-landholding-evidence/",
+                    $path
+                )),
+            )
+        };
+    }
+    let labelled = include_str!("../../../products/breg/fixtures/authoring-display/registry.yaml");
+    let hooked = labelled.replace(
+        "          type: url\n          destinationId: entry-events",
+        "          type: rhai\n          script: hooks/created.rhai\n          abi: registry.hook-handler/v1",
+    );
+    assert_ne!(hooked, labelled);
+    let hook = vec![
+        ("registry.yaml", hooked.as_str()),
+        (
+            "hooks/created.rhai",
+            "fn handle(ctx) { #{\"answer\": \"none\"} }",
+        ),
+    ];
+    let contract = vec![
+        evidence!("registry.yaml"),
+        evidence!("scripts/register-landholding.rhai"),
+        evidence!("scripts/check-procedure.rhai"),
+        evidence!("evidence/farmer-contracts.json"),
+    ];
+    for mut files in [hook, contract] {
+        let review = |files: &[(&str, &str)], ok| {
+            let snapshot = |basis| Snapshot {
+                selection: "registry.yaml".into(),
+                basis,
+                files: files
+                    .iter()
+                    .map(|(path, text)| File::source((*path).into(), text, 0))
+                    .collect(),
+            };
+            host(
+                REVIEW,
+                json!({"protocol":PROTOCOL,"before":snapshot(Basis::Saved),
+                    "after":snapshot(Basis::Review)}),
+                ok,
+            )
+        };
+        let result = review(&files, true);
+        assert_eq!(result["partial"], false, "{result}");
+        // The compiler needs the file, so its absence is no comparison.
+        files.pop();
+        assert_eq!(review(&files, false)["error"]["code"], "unavailable");
+    }
+}

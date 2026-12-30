@@ -4638,38 +4638,15 @@ fn package_compiler_assets(
     Ok(assets)
 }
 
-/// The script owned by a local hook. URL handlers own no program.
-fn hook_handler_source_path(hook: &crate::contract::HookSource) -> Option<&str> {
-    crate::proposal_hooks::handler_source_path(hook.handler.as_ref()?)
-}
-
 fn validate_declared_package_assets(
     project: &RegistryProject,
     modules: &[RegistryModule],
     project_assets: &[PackageSourceFile],
     module_sources: &[PackageModuleSource],
 ) -> Result<()> {
-    let declared_project = project
-        .functions
+    let declared_project = crate::declared_assets::project_assets(project)
         .iter()
-        .map(|function| function.source.as_str())
-        .chain(
-            project
-                .evidence_providers
-                .iter()
-                .map(|provider| provider.contracts.as_str()),
-        )
-        .chain(
-            project
-                .entities
-                .iter()
-                .flat_map(|entity| entity.hooks.iter())
-                .filter_map(hook_handler_source_path),
-        )
-        .chain(
-            crate::proposal_hooks::source_hooks(&project.actions)
-                .filter_map(|(_, hook)| crate::proposal_hooks::handler_source_path(&hook.handler)),
-        )
+        .map(|asset| asset.path)
         .collect::<BTreeSet<_>>();
     let supplied_project = project_assets
         .iter()
@@ -4687,23 +4664,10 @@ fn validate_declared_package_assets(
         let source = sources_by_id
             .get(module.id.as_str())
             .ok_or(PackageError::Derivation)?;
-        let mut declared = module
-            .functions
+        let declared = crate::declared_assets::module_assets(module)
             .iter()
-            .map(|function| function.source.as_str())
+            .map(|asset| asset.path)
             .collect::<BTreeSet<_>>();
-        declared.extend(
-            crate::proposal_hooks::source_hooks(&module.actions)
-                .filter_map(|(_, hook)| crate::proposal_hooks::handler_source_path(&hook.handler)),
-        );
-        for entity in &module.entities {
-            declared.extend(entity.derived.iter().map(|derived| derived.sql.as_str()));
-            declared.extend(entity.hooks.iter().filter_map(hook_handler_source_path));
-        }
-        for extension in &module.extend_entities {
-            declared.extend(extension.derived.iter().map(|derived| derived.sql.as_str()));
-            declared.extend(extension.hooks.iter().filter_map(hook_handler_source_path));
-        }
         let supplied = source
             .assets
             .iter()

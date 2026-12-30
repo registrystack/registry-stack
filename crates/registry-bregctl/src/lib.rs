@@ -19,6 +19,7 @@ use clap::{ArgGroup, Args, CommandFactory, FromArgMatches, Parser, Subcommand, V
 use registry_breg::activation_notice::ActivationNotice;
 use registry_breg::compiler::module_digest_with_assets;
 use registry_breg::contract::{FieldTypeSource, ModuleAssetSource, ModuleLockSource};
+use registry_breg::declared_assets::{self, DeclaredAsset, DeclaredAssetKind};
 use registry_breg::migration_plan::open_work::{
     classify_open_work, review_authority_absent_warning, OpenWorkDecision,
 };
@@ -48,7 +49,6 @@ use registry_breg::{
 };
 use registry_platform_canonical_json::{canonicalize_json, parse_json_strict};
 use registry_platform_config::PackageDigestMismatch;
-use registry_platform_hooks::HookHandlerSource;
 use serde::Serialize;
 use serde_json::{json, Value};
 
@@ -12657,27 +12657,7 @@ fn load_project_planner_asset_files(
     project_directory: &SafeDir,
     project: &RegistryProject,
 ) -> Result<CapturedAssets, Diagnostic> {
-    let mut paths = BTreeMap::new();
-    for (action, hook) in registry_breg::proposal_hooks::source_hooks(&project.actions) {
-        collect_hook_script(
-            Some(&hook.handler),
-            &format!("actions[{action}].execution.proposal.hooks[{}]", hook.id),
-            &mut paths,
-        );
-    }
-    for function in &project.functions {
-        let location = format!("actionPlans[{}].source", function.id);
-        paths.insert(function.source.clone(), location);
-    }
-    for entity in &project.entities {
-        for hook in &entity.hooks {
-            collect_hook_script(
-                hook.handler.as_ref(),
-                &format!("recordTypes[{}].hooks[{}]", entity.id, hook.id),
-                &mut paths,
-            );
-        }
-    }
+    let paths = declared_scripts(declared_assets::project_assets(project));
     let mut capture = load_planner_asset_files(project_directory, paths)?;
     let assets = &mut capture.assets;
     for provider in &project.evidence_providers {
@@ -12735,29 +12715,19 @@ fn load_module_asset_files(
     module_id: &str,
     module: &RegistryModule,
 ) -> Result<CapturedAssets, Diagnostic> {
+    let declared = declared_assets::module_assets(module);
     let mut paths = BTreeSet::new();
-    for entity in &module.entities {
-        for derived in &entity.derived {
-            validate_module_sql_asset_path(module_id, &derived.sql)?;
-            if !paths.insert(derived.sql.clone()) {
-                return Err(diagnostic(
-                    "breg.source.module-asset-duplicate",
-                    &format!("modules/{module_id}/module.yaml"),
-                    "derived SQL assets must be unique within a module",
-                ));
-            }
+    for asset in &declared {
+        if asset.kind != DeclaredAssetKind::DerivedSql {
+            continue;
         }
-    }
-    for extension in &module.extend_entities {
-        for derived in &extension.derived {
-            validate_module_sql_asset_path(module_id, &derived.sql)?;
-            if !paths.insert(derived.sql.clone()) {
-                return Err(diagnostic(
-                    "breg.source.module-asset-duplicate",
-                    &format!("modules/{module_id}/module.yaml"),
-                    "derived SQL assets must be unique within a module",
-                ));
-            }
+        validate_module_sql_asset_path(module_id, asset.path)?;
+        if !paths.insert(asset.path.to_owned()) {
+            return Err(diagnostic(
+                "breg.source.module-asset-duplicate",
+                &format!("modules/{module_id}/module.yaml"),
+                "derived SQL assets must be unique within a module",
+            ));
         }
     }
     let mut assets = paths
@@ -12794,45 +12764,7 @@ fn load_module_asset_files(
             Ok(CapturedModuleAssetSource { path, bytes })
         })
         .collect::<Result<Vec<_>, _>>()?;
-    let mut planner_paths = BTreeMap::new();
-    for (action, hook) in registry_breg::proposal_hooks::source_hooks(&module.actions) {
-        collect_hook_script(
-            Some(&hook.handler),
-            &format!(
-                "modules[{module_id}].actions[{action}].execution.proposal.hooks[{}]",
-                hook.id
-            ),
-            &mut planner_paths,
-        );
-    }
-    for function in &module.functions {
-        let location = format!("modules[{module_id}].actionPlans[{}].source", function.id);
-        planner_paths.insert(function.source.clone(), location);
-    }
-    for entity in &module.entities {
-        for hook in &entity.hooks {
-            collect_hook_script(
-                hook.handler.as_ref(),
-                &format!(
-                    "modules[{module_id}].recordTypes[{}].hooks[{}]",
-                    entity.id, hook.id
-                ),
-                &mut planner_paths,
-            );
-        }
-    }
-    for extension in &module.extend_entities {
-        for hook in &extension.hooks {
-            collect_hook_script(
-                hook.handler.as_ref(),
-                &format!(
-                    "modules[{module_id}].extendRecordTypes[{}].hooks[{}]",
-                    extension.entity, hook.id
-                ),
-                &mut planner_paths,
-            );
-        }
-    }
+    let planner_paths = declared_scripts(declared);
     let planner_capture = load_planner_asset_files(module_directory, planner_paths)?;
     assets.extend(planner_capture.assets);
     assets.sort_by(|left, right| left.path.cmp(&right.path));
@@ -12842,14 +12774,14 @@ fn load_module_asset_files(
     })
 }
 
-fn collect_hook_script(
-    handler: Option<&HookHandlerSource>,
-    declaring_path: &str,
-    planner_paths: &mut BTreeMap<String, String>,
-) {
-    if let Some(HookHandlerSource::Rhai { script, .. }) = handler {
-        planner_paths.insert(script.clone(), format!("{declaring_path}.handler.script"));
-    }
+/// Each declared script with the member a diagnostic names. When several
+/// members name one script, that is the last of them.
+fn declared_scripts(declared: Vec<DeclaredAsset<'_>>) -> BTreeMap<String, String> {
+    declared
+        .into_iter()
+        .filter(|asset| asset.kind == DeclaredAssetKind::Script)
+        .map(|asset| (asset.path.to_owned(), asset.declared_at))
+        .collect()
 }
 
 /// Read the Rhai planner scripts declared by one authoring source through the

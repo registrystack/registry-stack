@@ -261,7 +261,7 @@ relative to the same root. A missing name never triggers a disk read.
   Do not send credentials, operator secrets, live rows, private keys or
   files beyond the user's selection.
 
-A locked BReg module can depend on Rhai plans and derived SQL. To verify
+A locked BReg module can depend on Rhai plans, hook scripts and derived SQL. To verify
 its digest the host must already be authorized to supply the exact bytes
 of those files as sources. A filename is enough for path navigation only.
 When the disk or snapshot inventory lacks required bytes, access evidence
@@ -287,8 +287,9 @@ Each accepts a single JSON object on standard input with `protocol` set to
 as for source questions. Keep these commands separate from cursor requests.
 
 - For a Function load or refresh, send `snapshot` to `--authoring-prepare`.
-  Include the service declaration, the register sources and their checked
-  modules and Rhai plan sources. The `revision` covers the whole capture.
+  Include the service declaration, the register sources, their checked
+  modules and every file those declare: Rhai plans, hook scripts, derived
+  SQL and Evidence contracts. The `revision` covers the whole capture.
   The sorted `dependencies` list names only the service and source files
   consumed to prepare its declared registers. A register can still supply
   types after a Function loses access. Use the Function's `products` and

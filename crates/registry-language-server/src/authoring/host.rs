@@ -4,7 +4,9 @@
 use super::{service, Basis, Failure, Snapshot, BUILD, PROTOCOL};
 use registry_breg::{
     access_comparison::{compare_consent, compare_profile, AccessChangeDirection},
-    compile_project_with_assets, contract, CompileProfile, CompiledRegistry,
+    compile_project_with_assets, contract,
+    declared_assets::{module_assets, project_assets, read_declared_assets, DeclaredAsset},
+    CompileProfile, CompiledRegistry,
 };
 use registry_platform_config::service_compiler::{
     access_report::{AccessReport, ChangeMember, Declaration, Direction},
@@ -52,29 +54,21 @@ fn registry(
     // Use only the references selected by the owner and the exact bytes in
     // the capture. Script compilation never invokes an entry point.
     let mut assets = vec![];
-    for function in &project.functions {
-        let path = format!("{dir}{}", function.source);
-        if dependencies.insert(path.clone()) {
-            assets.push(contract::ModuleAssetSource {
-                module: None,
-                path: function.source.clone(),
-                bytes: snapshot.source(&path)?.text()?.into_bytes(),
-            });
-        }
-    }
+    let mut read =
+        |module: Option<&str>, root: &str, declared: &[DeclaredAsset<'_>]| -> Result<(), Failure> {
+            let found = read_declared_assets(module, declared, |path| {
+                let file = snapshot.source(&format!("{root}{path}")).ok()?;
+                file.text().ok().map(String::into_bytes)
+            })
+            .ok_or(Failure::Unavailable)?;
+            dependencies.extend(found.iter().map(|asset| format!("{root}{}", asset.path)));
+            assets.extend(found);
+            Ok(())
+        };
+    read(None, dir, &project_assets(&project))?;
     for module in &modules {
         let root = format!("{dir}modules/{}/", module.id);
-        let declared = registry_breg::rhai_planner::authoring::module_assets(module, |_, name| {
-            snapshot
-                .source(&format!("{root}{name}"))
-                .ok()?
-                .text()
-                .ok()
-                .map(String::into_bytes)
-        })
-        .ok_or(Failure::Unavailable)?;
-        dependencies.extend(declared.iter().map(|asset| format!("{root}{}", asset.path)));
-        assets.extend(declared);
+        read(Some(&module.id), &root, &module_assets(module))?;
     }
     let compiled =
         compile_project_with_assets(&project, &modules, &assets, CompileProfile::Authoring)

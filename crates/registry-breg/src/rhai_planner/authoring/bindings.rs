@@ -5,9 +5,10 @@
 use super::{analyze, Analysis, Context, Kind};
 use crate::contract::{
     parse_module_yaml, parse_project_yaml, ActionPlanSource, ActionSource, FieldGenerationSource,
-    FieldSource, FieldTypeSource, FunctionCapabilitySource, FunctionSource, ModuleAssetSource,
-    ModuleLockSource, Operation, RegistryModule, ACTION_PLAN_ABI_V1,
+    FieldSource, FieldTypeSource, FunctionCapabilitySource, FunctionSource, ModuleLockSource,
+    Operation, RegistryModule, ACTION_PLAN_ABI_V1,
 };
+use crate::declared_assets::read_declared_assets;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// A declaration address in registry.yaml or the named module's module.yaml.
@@ -80,8 +81,8 @@ pub fn bindings(
     bindings_with_assets(root, modules, |_, _| None)
 }
 
-/// Check the same module closure as the compiler. Only a locked digest
-/// needs the declared script and derived SQL bytes, supplied by the admitted inventory.
+/// Check the same module closure as the compiler. Only a locked digest needs
+/// the bytes of the files the module declares, supplied by the admitted inventory.
 pub fn module_matches(
     module: &RegistryModule,
     lock: &ModuleLockSource,
@@ -93,58 +94,11 @@ pub fn module_matches(
     let Some(digest) = &lock.digest else {
         return true;
     };
-    module_assets(module, asset).is_some_and(|assets| {
+    let declared = crate::declared_assets::module_assets(module);
+    let read = |path: &str| asset(&module.id, path);
+    read_declared_assets(Some(&module.id), &declared, read).is_some_and(|assets| {
         *digest == crate::compiler::module_digest_with_assets(module, &assets)
     })
-}
-
-/// Resolve only declared sources supplied by the host. A name-only asset
-/// cannot prove a locked module or participate in a compiled comparison.
-pub fn module_assets(
-    module: &RegistryModule,
-    asset: impl Fn(&str, &str) -> Option<Vec<u8>>,
-) -> Option<Vec<ModuleAssetSource>> {
-    let mut seen = BTreeSet::new();
-    let mut assets = vec![];
-    let derived = module
-        .entities
-        .iter()
-        .flat_map(|entity| &entity.derived)
-        .chain(
-            module
-                .extend_entities
-                .iter()
-                .flat_map(|extension| &extension.derived),
-        );
-    for field in derived {
-        let path = &field.sql;
-        if !crate::compiler::valid_relative_sql_path(path) || !seen.insert(path) {
-            return None;
-        }
-        let bytes = asset(&module.id, path)?;
-        if bytes.is_empty() || bytes.len() > crate::derived_sql::MAX_DERIVED_SQL_BYTES {
-            return None;
-        }
-        assets.push(ModuleAssetSource {
-            module: Some(module.id.clone()),
-            path: path.clone(),
-            bytes,
-        });
-    }
-    for function in &module.functions {
-        if !seen.insert(&function.source) {
-            continue;
-        }
-        if !crate::plan::valid_function_path(&function.source) {
-            return None;
-        }
-        assets.push(ModuleAssetSource {
-            module: Some(module.id.clone()),
-            path: function.source.clone(),
-            bytes: asset(&module.id, &function.source)?,
-        });
-    }
-    Some(assets)
 }
 
 /// Resolve callers with the exact bytes of any digest-pinned module plans.
