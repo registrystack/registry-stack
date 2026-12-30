@@ -368,7 +368,8 @@ Runtime-file changes always need a person.
 **Across releases a person decides, with one exception.** When the candidate comes from another
 release than the active package, the answer is yes only for a rebuild of the same source with the
 same packaged files and the same schema, after a trial installation in your database changed nothing
-else. From v0.62.0 to v0.63.0 it is always no, because v0.63.0 writes other files and adds a table.
+else. This exception does not cover the move from v0.62.0 to v0.63.0.
+[Start v0.63.0 on a fresh database](../advanced/upgrade-and-retire/#prepare-breg-for-v0630).
 Read [what a yes does not say](../advanced/upgrade-and-retire/#activate-a-rebuilt-package-without-a-person)
 before you let a deploy job use it.
 
@@ -472,9 +473,10 @@ two packages:
 When `plan` reports `resumesActivationId`, it compares none of this. The `apply` finishes the stopped
 activation and gives lost grants back.
 
-**A package that waits while you move to v0.63.0.** `plan` and `apply` of v0.63.0 refuse a package
-that v0.62.0 or earlier built, with `apply.package.build-mismatch`, and change nothing. Build it
-again with `bregctl` v0.63.0, on top of the active package. The first package that you build with
+**Packages built before v0.63.0.** `plan` and `apply` of v0.63.0 refuse a package
+that v0.62.0 or earlier built, with `apply.package.build-mismatch`, and change nothing.
+Keep pending work on the original installation. [Prepare a fresh v0.63.0 installation](../advanced/upgrade-and-retire/#prepare-breg-for-v0630).
+The first package that you build with
 v0.63.0 also adds a table to BReg's own schema, for the earlier registers under which a prepared
 Action command may still be sent.
 

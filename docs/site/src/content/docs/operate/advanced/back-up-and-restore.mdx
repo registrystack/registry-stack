@@ -131,19 +131,26 @@ with swept copies through the remaining payload and receipt periods.
 
 ### Audit files
 
-No database backup holds a product's audit files. Ship them to append-only storage as the
-retention guides describe, so the archive, not the host, is the audit record:
+Database backups exclude audit files.
+Ship them to append-only storage following the retention guides for
 [BReg](../../breg-retention/#keep-the-audit-journal),
 [Casework](../../casework-retention/#keep-the-audit-file),
 [Evidence](../../evidence-audit/#ship-audit-to-append-only-storage), and
 [Notifications](../../notifications/#watch-the-journal-and-metrics).
 
-For Booking and Notifications, preserve the active file and every sealed segment of both the service and operator streams.
-If `audit.path` is `audit.ndjson`, the operator file is `audit.schedulingctl.ndjson` for Booking and `audit.messagingctl.ndjson` for Notifications.
-Keep the earlier audit files with their deployment. A restore never replaces the live audit directory. Apply the same rule to `evidence-oid4vci` when it uses a file destination;
-when it uses stdout, the collector's retained stream is the journal.
+With file audit, Booking and Notifications each keep separate service and operator files.
+For each service, archive the active file at `audit.path` and the operator file beside it, including every sealed segment of both.
+For example, if the service file is `audit.ndjson`, collect `audit.schedulingctl.ndjson` for Booking and `audit.messagingctl.ndjson` for Notifications.
+These names apply on a fresh installation.
+Ship both streams before the writer removes sealed segments older than `audit.retentionDays`.
+With `audit.destination` set to `stdout`, retain the service's stdout and the operator command's stderr.
 
-{/* Evidence: crates/registry-platform-audit/src/writer.rs, for_process();
+Never replace the live audit directory during a restore.
+Apply the same rule to `evidence-oid4vci` when it uses a file destination.
+When it uses stdout, the collector's retained stream is the journal.
+
+{/* Evidence: crates/registry-platform-audit/src/writer.rs, for_process(), renamed_commands_keep_their_existing_audit_streams(), apply_retention();
+    crates/registry-booking/src/runtime.rs, open_audit();
     crates/registry-notifications/src/runtime.rs, open_audit(). */}
 
 {/* Evidence: crates/registry-breg/src/field_encryption.rs, module docs and
@@ -618,6 +625,14 @@ An attempted or unfinished exchange can remain in the audit journal even though 
 
 If Registry Flow sends to this service, stop Flow before the restore. Before Flow goes on, look for its requests without an answer: [a request that is sent again](https://github.com/registrystack/registry-stack/blob/main/crates/registry-flow/README.md#send-a-request-again) can have a second effect.
 
+For a Messaging backup from v0.62.0 or earlier, use the matching release and its restore procedure.
+See [Restore Registry Messaging for v0.62.0](https://docs.registrystack.org/v/0.62.0/operate/advanced/back-up-and-restore/#restore-registry-messaging).
+Keep the sender stopped if you cannot account for every send since the backup or reconcile its outcome.
+`notificationsctl` rejects the old Messaging runtime file.
+
+{/* Evidence: crates/registry-notifications/src/config.rs, a_predecessor_runtime_requires_the_new_envelope;
+    crates/registry-notificationsctl/src/lib.rs, messages and load_runtime. */}
+
 Stop every `notifications` runtime. If the current database survives, preserve it unchanged. Restore
 the dump into a separate fresh database provisioned as
 [Provision PostgreSQL](../../notifications/#provision-postgresql) describes. Point a copy of the backed-up
@@ -677,11 +692,8 @@ deliver.
 A message that was queued in the backup may have been sent before the restore. The restored
 database cannot show this, and an ordinary start sends the message again.
 
-This step needs `notificationsctl` from v0.63.0 or later. If the backup is from v0.61.0 or v0.62.0, use
-the newer `notificationsctl` for this step only, with the backed-up runtime file and no upgrade: these
-releases have the same database schema. The matching release can run the restored service afterwards.
-For an older backup, upgrade the restored database first, with Notifications stopped, and then run this
-step.
+Use the `notificationsctl` that matches the Notifications backup, from v0.63.0 or later.
+For an older Messaging backup, [follow the original release's procedure](#restore-registry-notifications).
 
 Before the first start, enter the current time. `FILE` must be the runtime file that points at the
 restored database, because the command cannot tell a restored queue from a live one:
@@ -793,8 +805,8 @@ Stop that isolated Evidence instance.
    Bypass caches and [check each recorded index on a fresh signed list](../../../configure/verify-an-evidence-answer/#check-a-credentials-status)
    without submitting either change again.
    Confirm that the first credential is suspended and the second is revoked.
-5. For Notifications, keep the restored runtime stopped until reconciliation succeeds. For an upgrade
-   rehearsal, first make the project and runtime-file changes the target release's notes list on
+5. For Notifications, keep the restored runtime stopped until reconciliation succeeds. For a supported
+   upgrade rehearsal, first make the project and runtime-file changes the target release's notes list on
    the drill copy, and build the package again with the target release's `notificationsctl package`
    when they call for it, as v0.40.0 does;
    [Upgrade in this order](../upgrade-and-retire/#upgrade-in-this-order) gives the sequence. Then

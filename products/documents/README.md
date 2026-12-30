@@ -7,8 +7,9 @@ A document policy governs custody and access. A document grant names one
 recipient, one version, and an expiry.
 
 The product is in Beta and pre-1.0. Registry Stack releases ship `documents`
-and `documentsctl` from v0.57.0, with an installer, an `rstack` component, and
-the `documents` container image. The reference Helm chart in `deploy/` has an
+and `documentsctl` from v0.57.0, with an installer and an `rstack` component.
+From v0.63.0, both are in the [shared container images](../../release/SERVICE-RUNTIME.md).
+The reference Helm chart in `deploy/` has an
 opt-in Document Store entry. Custody, PostgreSQL and S3 storage, upload with
 digest and length checks, content verification on dispatch, document grants, and release of a verified
 version are implemented and served behind OAuth access-token verification,

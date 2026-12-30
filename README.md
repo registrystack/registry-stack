@@ -82,7 +82,7 @@ Choose the products you need. Each has its own deployment contract and tools.
   Docs: [Registry Adapter](products/adapter/README.md).
 - **Document Store:** holds document bytes in custody for an owning system
   and releases one exact, verified version to the recipient a document grant
-  names. In Beta: binaries, installer and container image ship from v0.57.0.
+  names. In Beta: binaries and installer ship from v0.57.0.
   Docs: [Document Store](products/documents/README.md).
 
 Registry Evidence reads its sources through reviewed Adapter pack routes, such
@@ -164,9 +164,10 @@ names. For other products and the BReg citizen services, find their installers
 and check binary availability for your platform in the assets for your
 [release tag](https://github.com/registrystack/registry-stack/releases).
 
-Container images for `breg`, `casework`, `booking`,
-`notifications`, `registry-document-generation`, `evidence`, `evidence-oid4vci`, and `discovery`
-are published as `ghcr.io/registrystack/<name>:<tag>`. See
+From v0.63.0, the servers and operator commands share the container images
+`ghcr.io/registrystack/registry-service-runtime` and
+`ghcr.io/registrystack/registry-service-tools`. `registry-session`,
+`functions-host` and `registry-compact` keep their own. See
 [platform support](https://docs.registrystack.org/dev/explanation/known-limitations/#platform-support)
 for runtime and installer requirements.
 Check the [verified release inventory](release/VERIFY.md#verify-release-identity-and-image-bindings)

@@ -178,13 +178,13 @@ The route `POST /v1/review-submissions/work` returns the admission and
 recovery window. Use `lookup_review_work_acceptance` to read it without
 redelivery. Use `close_review_work` with the original producer and inputs to
 withdraw. The same key and work ID stay reserved after erasure, so do not
-put personal data in either one. Apply migration 0214 and upgrade every
-replica before submitting independent work.
+put personal data in either one. Before submitting independent work, [provision a fresh Casework database](#package-activate-and-recover)
+with migration 0214 and run the same release on every replica.
 
 ### Decide from a complete set of findings
 
 An approval can depend on a single finding and a finding for every member
-of a relationship. Apply migration 0215 and restart all replicas. Use
+of a relationship. Check that the fresh database includes migration 0215. Use
 `CaseworkClient::group_review_policy` to check for
 `Registry-Review-Group` with value `registry.review.group.v1` on each
 authenticated policy response.
@@ -250,8 +250,8 @@ A refusal, an unavailable owner or missing evidence leaves the outcome
 unresolved. HTTP 410 cannot prove cancellation. Close only within the
 original receipt and evidence windows. A legacy key whose entire history
 was erased before the first close cannot establish what happened earlier.
-Apply migration 0213 and upgrade every serving replica before relying on
-this operation. After a restore, reconcile closes made since the backup
+This operation requires migration 0213 on the fresh database and the same
+Casework release on every serving replica. After a restore, reconcile closes made since the backup
 before admitting new work.
 
 ### Limit a public refusal reason

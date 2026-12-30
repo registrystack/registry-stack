@@ -353,12 +353,20 @@ error, or sets `applied: true` under `--format json`.
 
 ## Watch the journal and metrics
 
-File audit logs (`audit.path`) fsync every accepted entry, rotate at `audit.rotateBytes`, and
-delete sealed segments after `audit.retentionDays` (ship off-host before deletion, `stdout` mode
-is best-effort). `notificationsctl` keeps the existing sibling `<stem>.messagingctl<ext>` file (or stderr in
-`stdout` mode), so operators need write permission in the audit directory. A failed audit writer
-stays unhealthy (`503` on `/ready`) until restart. If an outcome entry fails after DB commit, the
-DB write stands. Audited operations write a `*.requested` entry first (an operation that stops
+With file audit, give operators write permission in the audit directory.
+For the starter's `audit.ndjson`, `notificationsctl` writes `audit.messagingctl.ndjson` in the same directory, including on a fresh installation.
+Both writers sync each accepted entry to disk and rotate at `audit.rotateBytes`.
+Ship both active files and every sealed segment to append-only storage before local retention removes segments older than `audit.retentionDays`.
+With `audit.destination` set to `stdout`, collection is best effort.
+Collect the service's stdout and the operator command's stderr.
+
+{/* Evidence: products/notifications/examples/starter/runtime.example.yaml, audit;
+    crates/registry-platform-audit/src/writer.rs, for_process(), apply_retention();
+    crates/registry-notifications/src/runtime.rs, open_audit(). */}
+
+A failed audit writer stays unhealthy (`503` on `/ready`) until restart.
+If the outcome entry fails after the database commits, the write stands.
+Audited operations write a `*.requested` entry first (an operation that stops
 early leaves `unfinished` under its request event or `notifications.operation`), covering
 `notifications.runtime.started`, `package.activation.finished`,
 `message.{accepted,refused,replayed,quarantined,settled,receipt-read}`, `messages.parked`,

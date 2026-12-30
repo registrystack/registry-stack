@@ -6,7 +6,7 @@ K3s server.
 Keep existing Registry Coordinator cases, data and backups on the original
 installation. Use its matching chart, operator and recovery guide. There is
 no supported migration to Registry Flow. Start new Flow projects separately.
-Flow is a single-office development preview built from source.
+Flow is a single-office development preview. Its programs ship from v0.63.0.
 
 It is outside the Registry Stack 1.0 compatibility promise. Release tags carry
 this folder in the source tree, and no packaged chart is published as a release

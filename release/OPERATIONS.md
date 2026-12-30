@@ -1545,11 +1545,10 @@ record a `confirmed` answer. The requester must receive HTTP 200 and an
 submission digest. The runtime audit must keep every earlier byte and append
 the committed claim and decision in order for the same review and task.
 
-For the v0.62.0 to v0.63.0 transition follow the
-[copy, restart and recovery procedure](exercises/product-names.md). Include
-the [corresponding warnings](exercises/product-name-warnings.yaml) when
-preparing the minor release. Match every change to its product changelog
-and the exact heading in the unreleased notes.
+For v0.63.0 include the [product name warnings](exercises/product-name-warnings.yaml)
+in the minor release. Match each change to its product changelog and the exact
+heading in the unreleased notes. Run the [product name exercise](exercises/product-names.md)
+with new databases and disposable data. Keep v0.62.0 installations separate.
 
 In the Booking leg, the starting release initializes the
 `standalone-exact-time` starter, activates its package, applies its supply records, and creates one confirmed appointment and one live hold through the runtime

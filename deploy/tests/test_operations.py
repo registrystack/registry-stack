@@ -22,7 +22,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from stack_operator import (
     CommandFailed, CommandTimedOut, Installation, OperationError, activation_action,
     command_output, main, operator_reference,
-    rendered_operation, require_install_retry, release_values, successor_job_values, verify_active,
+    rendered_operation, require_install_retry, require_supported_bundle_workloads,
+    release_values, successor_job_values, verify_active,
     verify_backup_receipt, ordinary_recorded_values, refuse_retired_workload,
 )
 
@@ -43,6 +44,16 @@ def fake_clock():
 
 
 class NotificationsTransitionTest(unittest.TestCase):
+    def test_existing_messaging_stays_on_its_original_installation(self):
+        for check in (refuse_retired_workload, require_supported_bundle_workloads):
+            with self.subTest(check=check.__name__):
+                with self.assertRaises(OperationError) as refused:
+                    check({"messaging": {"enabled": True}})
+                message = str(refused.exception)
+                self.assertIn("original chart and operator", message)
+                self.assertIn("notifications", message)
+                self.assertIn("fresh v0.63.0 installation", message)
+
     def test_ignore_only_disabled_recorded_defaults(self):
         recorded = {"coordinator": {"enabled": False}, "messaging": {"enabled": False},
                     "breg": {"enabled": True}}

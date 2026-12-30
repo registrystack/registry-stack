@@ -394,7 +394,8 @@ Set the key to the period callers need to look up a booking again.
 
 ## Upgrade
 
-Before 1.0, upgrade one release at a time. Install the next release and run `plan` to check pending changes.
+Use a fresh database for v0.63.0. Keep existing work on its original installation.
+For supported upgrades before 1.0, upgrade one release at a time. Install the next release and run `plan` to check pending changes.
 If a change is pending, take a backup and run `apply --backup` with its reference before restarting `serve`.
 A runtime refuses to start against an older schema.
 

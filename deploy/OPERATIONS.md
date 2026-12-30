@@ -216,6 +216,11 @@ For K3s control-plane recovery, take and export an embedded-etcd snapshot and pr
 
 ## Upgrade a release
 
+Use v0.63.0 for fresh installations only. Keep v0.62.0 and earlier
+installations on their matching chart and recovery procedures. The steps
+below apply to compatible changes, including a package change within
+one release.
+
 Read the target [Registry Stack release notes](https://github.com/registrystack/registry-stack/releases) and rehearse on an isolated restored copy before the maintenance window. Rebuild the other product packages against the exact active baseline and rebuild App Kit with the matching client. Rebuild the BReg package against the exact active baseline only when the target release's `bregctl plan` with the active package does not report `pending: false` with `appliesUnattended: true`, which happens when the release changes the tables BReg's engine owns, computes other row policies, or no longer rebuilds the active package to the same bytes; otherwise the new image is the whole BReg step. Build the BReg successor with `bregctl test --baseline-package <active package>` and `bregctl package --baseline-package <active package>`. Keep `project.version`, because BReg refuses a changed version for the life of the database. A change other than a compatible addition needs a reviewed migration. Follow the [BReg reviewed migration procedure](https://docs.registrystack.org/operate/breg-changes/). For Casework or Booking versions that require a fresh database, follow the product's cutover procedure and preserve the source database for reconciliation.
 
 For a composed release, stage the other products as described under
@@ -311,16 +316,11 @@ each affected product. The Helm chart is a reference deployment. Rehearse
 the composed cutover and recovery on isolated infrastructure before relying
 on them. [Verify a release](../release/VERIFY.md) · [Chart release target](helm/registry-stack/README.md#which-release-the-chart-targets) · [Tested scope](helm/registry-stack/README.md#tested-scope)
 
-When upgrading a chart with a `messaging` section, first use the original
-chart and operator to stop the sender. Reconcile uncertain sends and retain
-the database, audit history, package and credentials. Keep a rollback copy of
-the old values. In a separate copy, move the settings to `notifications`,
-set `notifications.serve` to `false`, and select the matching Notifications
-image and runtime configuration. Preserve existing claim and Secret names.
-Check the rendered workload names, mount paths and NetworkPolicy selectors.
-Keep the original sender stopped when starting the replacement. The operator
-refuses active legacy settings in a recorded release. Use the ordinary chart
-procedure for that transition before resuming operator-managed upgrades.
+If your Helm values contain the earlier `messaging` section, keep that
+installation on its original chart and operator. Use its recovery procedure
+to reconcile uncertain sends and retain its database, audit history, package
+and credentials. Renaming the section to `notifications` does not provide an
+upgrade to v0.63.0. Use `notifications` on a fresh v0.63.0 installation.
 
 Render the Notifications and Document Store operations as separate
 named Jobs. Keep their operation flags off in the serving values and retain the operation

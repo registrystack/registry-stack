@@ -1655,8 +1655,17 @@ or `COMMENT ON ROLE` statement in the diagnostic and retry the deployment.
 
 ## Upgrade the release
 
-Read the target release notes and rehearse the upgrade on a restored copy
-first. Prepare the successor as the [Helm upgrade](../../OPERATIONS.md#upgrade-a-release)
+**Use v0.63.0 for fresh installations only.** Keep v0.62.0 and earlier
+installations on their original recipe and recovery procedure.
+
+The steps below are for an isolated rehearsal only. Use a disposable copy
+of the example with synthetic data. Point every path and Compose command
+at that copy, including the backup, database volumes and runtime files.
+Discard the copy after the rehearsal. Do not apply these steps to a live
+installation or reuse the resulting state for a new installation.
+
+Read the target release notes. Prepare the successor as the
+[Helm upgrade](../../OPERATIONS.md#upgrade-a-release)
 describes: step 5 rebuilds the BReg package against the active one. Keep
 `project.version`, and follow the
 [BReg reviewed migration procedure](https://docs.registrystack.org/operate/breg-changes/)
@@ -1762,9 +1771,9 @@ before BReg starts.
    ```
 
    BReg requires `listener.tlsTermination` in its runtime file from v0.63.0 on,
-   and v0.62.0 refuses it. First add the line to the two BReg runtime files. You
-   can repeat this block, and a file that has the line keeps its value. The backup
-   from step 2 holds the files of the old release:
+   and v0.62.0 refuses it. Add the line to the disposable copy's two BReg
+   runtime files. You can repeat this block. A file that has the line keeps
+   its value. The backup from step 2 holds the files of the old release.
 
    <!-- upgrade: base-listener -->
    ```bash
