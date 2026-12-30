@@ -58,6 +58,10 @@ late writer from staging them again. Neither migration changes operation keys
 or restarts recovery clocks. An earlier build may already have cleared bytes
 for an unfinished second store. The migration cannot reconstruct those files.
 Investigate such a run against owner receipts before any separate remedy.
+`handoff-spent-v1` removes the request digest of every attempt whose request
+was erased, because the digest of a message covers its address. The spent key
+stays, so a repeat is still recognised. The serving login needs the permission
+to change that column, and `flow-host migrate` grants it.
 
 Follow the [runtime guide](../registry-flow/README.md) for prior deployments,
 retention and operator reconciliation.
