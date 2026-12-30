@@ -434,6 +434,34 @@ fn every_check_of_roles_asks_for_the_product_name_of_the_only_project() {
 }
 
 #[test]
+fn an_unassigned_role_can_name_a_system_outside_the_service() {
+    let found = |products: &str, key: &str, assigned: &[&str]| {
+        let source = format!(
+            "{HEADER}{products}roles: {{worker: {{actorKind: service, accessProfiles: {{{key}: [work]}}}}}}\n"
+        );
+        let document = decode_role_document("service.yaml", source.as_bytes()).unwrap();
+        let assigned = assigned.iter().copied().collect();
+        [
+            document.validate_references(&assigned, |_, _| None),
+            document.validate_development_references(&assigned, |_, _| None),
+        ]
+        .map(|checked| checked.is_err())
+    };
+    let register = "products: {breg: {projects: {births: {path: births}}}}\n";
+    let with_flow = "products: {flow: {projects: {steps: {path: steps}}}}\n";
+    for products in ["", register, with_flow] {
+        assert_eq!(found(products, "partner", &[]), [false; 2], "{products}");
+        // Someone who holds the role needs a token for that system.
+        assert_eq!(found(products, "partner", &["worker"]), [true; 2]);
+    }
+    assert_eq!(found(with_flow, "laboratory", &[]), [false; 2]);
+    assert_eq!(found(with_flow, "laboratory", &["worker"]), [true; 2]);
+    for products in ["", register] {
+        assert_eq!(found(products, "laboratory", &[]), [true; 2], "{products}");
+    }
+}
+
+#[test]
 fn a_connection_takes_the_profiles_of_its_own_project() {
     let service = |roles: &str| {
         let source = format!(
