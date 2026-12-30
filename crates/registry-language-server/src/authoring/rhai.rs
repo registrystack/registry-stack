@@ -384,7 +384,7 @@ pub(super) fn query(
     if request.operation == Operation::References {
         if let Some(target) = response.target.clone() {
             if cursor.is_some() {
-                index::references_to(request, snapshot, response, &target)?;
+                index::query_target(request, snapshot, response, &target)?;
             }
             references(snapshot, &calls, &target, response);
         }

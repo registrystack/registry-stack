@@ -262,7 +262,7 @@ fn location(
 struct Site<'a> {
     kind: &'static str,
     key: &'a str,
-    /// The register that owns an access profile. The service owns other names.
+    /// The project that owns an access profile. The service owns other names.
     owner: Option<&'a Binding>,
     range: Range,
     definition: bool,
@@ -283,6 +283,7 @@ impl Site<'_> {
 
 /// One product a Function names, with the roles it can carry there.
 struct Reach<'a> {
+    product: &'a ProductRef,
     binding: &'a Binding,
     range: Option<Range>,
     roles: &'a [LocalId],
@@ -377,6 +378,7 @@ impl<'a> Service<'a> {
         let mut reaches = vec![];
         for product in &function.as_caller {
             reaches.push(Reach {
+                product,
                 binding: self.binding(product)?,
                 range: item(node, "asCaller", product.name.as_str()),
                 roles: page,
@@ -387,6 +389,7 @@ impl<'a> Service<'a> {
             let service = node.get("asService").ok_or(Failure::Unavailable)?;
             for product in &authority.products {
                 reaches.push(Reach {
+                    product,
                     binding: self.binding(product)?,
                     range: item(service, "products", product.name.as_str()),
                     roles: std::slice::from_ref(&authority.role),
@@ -407,22 +410,43 @@ impl<'a> Service<'a> {
             .ok_or(Failure::Unavailable)
     }
 
-    /// The access profiles a role carries at a register it reaches.
-    fn profiles(&self, role: &str, binding: &Binding) -> &'a [String] {
-        if binding.product != "breg" {
-            return &[];
-        }
+    /// The access profiles a role carries at a product it reaches.
+    fn profiles(&self, role: &str, product: &ProductRef) -> &'a [String] {
         self.declaration
             .roles
             .get(role)
-            .and_then(|r| r.get(&binding.product))
+            .and_then(|r| r.get(product.role_key()))
             .map(Vec::as_slice)
             .unwrap_or_default()
     }
 
+    /// The products other than BReg that a service name reaches. Only BReg
+    /// grants are read here, so an answer about access has to name the rest.
+    fn other_products(&self, target: &Identity) -> Result<BTreeSet<&'a str>, Failure> {
+        let mut products = BTreeSet::new();
+        for function in &self.declaration.functions {
+            let name = function.id.as_str();
+            if target.kind == "function" && target.key != name {
+                continue;
+            }
+            let (_, node) = *self.functions.get(name).ok_or(Failure::Unavailable)?;
+            for reach in self.reaches(function, node)? {
+                let concerned = match target.kind.as_str() {
+                    "role" => reach.roles.iter().any(|role| role.as_str() == target.key),
+                    "binding" => reach.binding.instance == target.key,
+                    _ => true,
+                };
+                if concerned && reach.binding.product != "breg" {
+                    products.insert(reach.binding.product.as_str());
+                }
+            }
+        }
+        Ok(products)
+    }
+
     /// Visit each declared name in a fixed order: roles, products, then each
     /// Function with the names it uses. Functions that share a role share the
-    /// tokens of its profiles, so those are visited once for each register.
+    /// tokens of its profiles, so those are visited once for each project.
     fn sites(&self, mut visit: impl FnMut(Site<'a>)) -> Result<(), Failure> {
         let mut site = |kind, key, owner, range: Option<Range>, definition| {
             if let Some(range) = range {
@@ -474,17 +498,15 @@ impl<'a> Service<'a> {
                 site("binding", &reach.binding.instance, None, reach.range, false);
                 for role in reach.roles {
                     let role = role.as_str();
-                    if reach.binding.product != "breg"
-                        || !carried.insert((role, reach.binding.instance.as_str()))
-                    {
+                    if !carried.insert((role, reach.binding.instance.as_str())) {
                         continue;
                     }
-                    let profiles = self.profiles(role, reach.binding);
+                    let profiles = self.profiles(role, reach.product);
                     let tokens = self
                         .roles
                         .get(role)
                         .and_then(|(_, node)| node.get("accessProfiles"))
-                        .map(|p| list(p, "breg"))
+                        .map(|p| list(p, reach.product.role_key()))
                         .unwrap_or_default();
                     let tokens = tokens
                         .iter()
@@ -520,7 +542,7 @@ impl<'a> Service<'a> {
                     continue;
                 }
                 for role in reach.roles {
-                    for profile in self.profiles(role.as_str(), reach.binding) {
+                    for profile in self.profiles(role.as_str(), reach.product) {
                         let route = Route {
                             function,
                             node,
@@ -1204,7 +1226,7 @@ pub(super) fn references(snapshot: &Snapshot, response: &mut Response) -> Result
     let entry = &snapshot.selection;
     let text = snapshot.source(entry)?.text()?;
     let declaration = read(entry, &text)?;
-    if target.product == "breg" && target.kind == "access-profile" {
+    if target.kind == "access-profile" {
         let bindings = projects(entry, &declaration)?;
         let root = syntax(&text)?;
         let service = Service::new(entry, &declaration, &bindings, &root)?;
@@ -1335,6 +1357,21 @@ pub(super) fn query(
             ) {
                 return Ok(());
             }
+        } else if target.product != "breg" {
+            // The native index of the owning project holds this profile. Its
+            // grants are not read here, so no answer about access is given.
+            let reason = match request.operation {
+                Operation::Definition | Operation::Hover | Operation::References => {
+                    return super::index::query_target(request, snapshot, response, &target);
+                }
+                Operation::Access | Operation::Impact => {
+                    format!("{}-access-not-analysed", target.product)
+                }
+                _ => "service-operation-unsupported".into(),
+            };
+            response.coverage.status = Status::Unavailable;
+            gap(response, &reason);
+            return Ok(());
         }
         target
     } else {
@@ -1353,6 +1390,11 @@ pub(super) fn query(
     if matches!(request.operation, Operation::Impact) {
         gap(response, "declarations-only");
         gap(response, "owner-comparison-unavailable");
+    }
+    if let Some(service) = service.as_ref().filter(|_| target.product == "service") {
+        for product in service.other_products(&target)? {
+            gap(response, &format!("{product}-access-not-analysed"));
+        }
     }
     for binding in bindings.iter().filter(|b| b.product == "breg") {
         if target.product == "breg"
@@ -1380,7 +1422,7 @@ pub(super) fn query(
         if target.kind == "access-profile" {
             match request.operation {
                 Operation::References => {
-                    return super::index::references_to(request, snapshot, response, &target);
+                    return super::index::query_target(request, snapshot, response, &target);
                 }
                 Operation::Definition | Operation::Hover => {
                     let range = register.profile(&target.key).map(|(_, _, range)| range);

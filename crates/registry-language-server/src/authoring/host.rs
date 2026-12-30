@@ -132,6 +132,7 @@ pub(super) fn prepare(data: &[u8]) -> Result<Value, Failure> {
     }
     let mut functions = BTreeMap::new();
     let mut others = BTreeSet::new();
+    let mut members = BTreeMap::new();
     for function in &service.functions {
         let context = contexts.get(&function.id).ok_or(Failure::Unavailable)?;
         let caller = &function.as_caller;
@@ -148,6 +149,7 @@ pub(super) fn prepare(data: &[u8]) -> Result<Value, Failure> {
             }),
         );
         for reference in caller.iter().chain(delegated) {
+            members.insert(reference.name.as_str(), reference.member.as_str());
             if reference.kind != ProductKind::Breg {
                 others.insert(reference.kind.as_str());
             }
@@ -155,7 +157,7 @@ pub(super) fn prepare(data: &[u8]) -> Result<Value, Failure> {
     }
     Ok(
         json!({"protocol":PROTOCOL,"build":BUILD,"revision":revision,"service":path,"registers":registers,
-        "functions":functions,"products":others,"dependencies":dependencies}),
+        "functions":functions,"members":members,"products":others,"dependencies":dependencies}),
     )
 }
 

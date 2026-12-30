@@ -502,7 +502,7 @@ fn answer(
 /// Follow a token resolved by another provider back into the native index.
 /// The cursor belongs to the original provider. The native lookup must use
 /// the complete identity, including any service instance and module.
-pub(super) fn references_to(
+pub(super) fn query_target(
     request: &Request,
     snapshot: &Snapshot,
     response: &mut Response,

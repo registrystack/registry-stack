@@ -1087,6 +1087,67 @@ fn named_casework_projects_leave_the_rest_of_the_service_answerable() {
 }
 
 #[test]
+fn access_names_each_reached_product_that_is_not_analysed() {
+    for names in OFFICES {
+        let service = offices(names);
+        for operation in ["access", "impact"] {
+            for (target, unread) in [
+                (service_target("function", "inbox"), true),
+                (service_target("role", "clerk"), true),
+                (service_target("binding", "north-office"), true),
+                (service_target("function", "search-licences"), false),
+                (service_target("role", "public-searcher"), false),
+            ] {
+                let result = office_query(&service, operation, target.clone());
+                let reasons = result["coverage"]["reasons"].as_array().unwrap();
+                assert_eq!(
+                    reasons.contains(&json!("casework-access-not-analysed")),
+                    unread,
+                    "{operation} {target} {result}"
+                );
+                if unread {
+                    assert_eq!(result["coverage"]["status"], "partial", "{result}");
+                    assert_eq!(count(&result, "facts"), 0, "{result}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_role_leads_to_the_casework_profile_it_carries() {
+    for names in OFFICES {
+        let service = offices(names);
+        let profile = json!({"target":{"product":"casework","service":"app/service.yaml",
+            "instance":"north-office","project":"north-office/casework.yaml",
+            "kind":"access-profile","key":"staff"}});
+        let row = service.lines().position(|l| l.contains("[staff]")).unwrap();
+        for selector in [position(&service, "staff]"), profile.clone()] {
+            let definition = office_query(&service, "definition", selector.clone());
+            assert_eq!(definition["target"], profile["target"], "{definition}");
+            assert_eq!(count(&definition, "locations"), 1, "{definition}");
+            assert_eq!(
+                definition["locations"][0]["file"],
+                "north-office/casework.yaml"
+            );
+
+            let uses = office_query(&service, "references", selector.clone());
+            assert_eq!(count(&uses, "locations"), 1, "{names:?} {uses}");
+            assert_eq!(uses["locations"][0]["file"], "app/service.yaml");
+            assert_eq!(uses["locations"][0]["range"]["start"]["line"], row);
+        }
+        for operation in ["access", "impact"] {
+            let result = office_query(&service, operation, position(&service, "staff]"));
+            assert_eq!(result["coverage"]["status"], "unavailable", "{result}");
+            assert_eq!(
+                result["coverage"]["reasons"],
+                json!(["casework-access-not-analysed"])
+            );
+        }
+    }
+}
+
+#[test]
 fn a_function_names_the_casework_project_it_reaches() {
     for names in OFFICES {
         let service = offices(names);

@@ -292,7 +292,9 @@ as for source questions. Keep these commands separate from cursor requests.
   The sorted `dependencies` list names only the service and source files
   consumed to prepare its declared registers. A register can still supply
   types after a Function loses access. Use the Function's `products` and
-  `serviceProducts` to determine which client members to expose.
+  `serviceProducts` to determine which client members to expose. `members`
+  gives the generated client member of each product those two name, so a host
+  does not derive it from the name.
   The generator also receives each Function's declared collection names,
   connection names and kinds, and secret binding names. No values, connection
   endpoints or webhook credentials are needed. Keep this input in the host.
@@ -360,6 +362,8 @@ features it uses before offering an answer.
 An access fact shows the value of a fixed row condition only if it is `true`,
 `false`, `active` or `inactive`. Any other value is withheld and reported as a
 gap. A handler is `empty` if its file is blank or holds only `export {}`.
+Only BReg grants are read. If a name in the service reaches another product,
+the answer names it as a gap, such as `casework-access-not-analysed`.
 
 Use `enabled` for this selection and `coverage.relationships` for the kinds of
 evidence searched. Only `complete` can mean a complete empty result within that

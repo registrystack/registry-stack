@@ -295,6 +295,45 @@ functions:
 }
 
 #[test]
+fn prepare_names_the_client_member_of_each_reference() {
+    let service = |projects: &str, product: &str| {
+        SERVICE
+            .replace(
+                "products:\n",
+                &format!("products:\n  casework: {{projects: {{{projects}}}}}\n"),
+            )
+            .replace(
+                "asCaller: [licences]",
+                &format!("asCaller: [licences, {product}]"),
+            )
+            .replace(
+                "breg: [licence-holder]",
+                &format!("breg: [licence-holder]\n      {product}: [staff]"),
+            )
+    };
+    let one = prepare(&renewal(&service(
+        "north-office: {path: north}",
+        "casework",
+    )));
+    assert_eq!(
+        one["members"],
+        json!({"casework":"casework", "licences":"licences"})
+    );
+    let several = prepare(&renewal(&service(
+        "north-office: {path: north}, south-office: {path: south}",
+        "north-office",
+    )));
+    assert_eq!(
+        several["members"],
+        json!({"licences":"licences", "north-office":"northOffice"})
+    );
+    assert_eq!(
+        several["functions"]["renew"]["products"],
+        json!({"licences":"breg", "north-office":"casework"})
+    );
+}
+
+#[test]
 fn prepare_lists_only_consumed_sources_but_revises_the_entire_capture() {
     let mut snapshot = renewal(SERVICE);
     snapshot
