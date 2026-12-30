@@ -1558,10 +1558,10 @@
       "additionalProperties": false,
       "properties": {
         "digest": {
-          "$ref": "#/$defs/ContentDigest"
+          "$ref": "#/$defs/Digest"
         },
         "id": {
-          "type": "string"
+          "$ref": "#/$defs/LocalId"
         },
         "version": {
           "type": "string"
