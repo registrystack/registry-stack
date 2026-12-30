@@ -487,11 +487,20 @@ fn a_changed_limit_is_neither_gained_nor_lost() {
 }
 
 #[test]
-fn a_field_that_no_reviewer_may_read_is_named() {
+fn a_field_that_stops_being_required_counts_as_changed() {
     let fixture = Fixture::new();
-    fixture.register(
-        &Fixture::second_schema(),
-        json!({"id":"entry-review"}),
+    let mut schema = Fixture::first_schema();
+    schema["required"] = json!(["address"]);
+    schema["properties"]["address"]["required"] = json!([]);
+    let schema = with_revision(schema);
+    fixture.register(&schema, json!({"id":"entry-review"}), &["title", "address"]);
+    let (_, report) = fixture.refresh(&[]);
+    let shown = &report["policies"][0];
+    assert_eq!(shown["fieldsGained"], json!([]));
+    assert_eq!(shown["fieldsLost"], json!([]));
+    assert_eq!(shown["fieldsChanged"], json!(["address.street", "title"]));
+}
+
 #[test]
 fn a_schema_file_that_another_policy_uses_is_never_rewritten() {
     let fixture = Fixture::new();
@@ -541,6 +550,12 @@ fn a_schema_file_that_another_policy_uses_is_never_rewritten() {
     }
 }
 
+#[test]
+fn a_field_that_no_reviewer_may_read_is_named() {
+    let fixture = Fixture::new();
+    fixture.register(
+        &Fixture::second_schema(),
+        json!({"id":"entry-review"}),
         &["title", "address"],
     );
     let (exit, report) = fixture.refresh(&[]);
