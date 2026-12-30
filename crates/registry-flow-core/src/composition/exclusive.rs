@@ -28,6 +28,9 @@ pub(super) struct Summary {
     // occurs on many exclusive paths. Only unconditional paths can preclaim.
     claims: BTreeMap<Claim, Option<Command>>,
     approvals: BTreeSet<String>,
+    // A register action without a key has no claim. The owner approves a
+    // change for each item only under a key, so no list may repeat it.
+    unkeyed: bool,
     groups: Index<Vec<(String, Command)>>,
 }
 
@@ -80,12 +83,32 @@ fn argument<'a>(step: &'a Step, field: &str) -> Option<&'a str> {
 }
 
 impl Plan {
+    /// Whether an office decides at the operation that this origin names.
+    pub(crate) fn from_decision(&self, origin: &crate::Origin) -> bool {
+        self.contracts.values().any(|owner| {
+            origin.provider.as_ref() == Some(&owner.provider)
+                && origin
+                    .operation
+                    .as_ref()
+                    .and_then(|name| owner.operations.get(name.as_str()))
+                    .is_some_and(|variants| {
+                        variants
+                            .iter()
+                            .any(|o| o.activity == Activity::RequestDecision)
+                    })
+        })
+    }
+
     fn exclusive_uses(&self, p: &Process, step: &Step) -> Checked<Summary> {
         let mut uses = Summary::default();
         let error = || conflict(step);
         if step.kind == Kind::Call {
             let c = self.composition.as_ref().unwrap();
             let child = &c.exclusive[&step.reference];
+            uses.unkeyed = child.unkeyed;
+            if child.unkeyed && matches!(step.control, Some(Control::Items { .. })) {
+                return Err(error());
+            }
             for claim in &child.approvals {
                 if let Some(input) = argument(step, claim).and_then(|a| p.direct_source(a)) {
                     uses.approvals.insert(input.to_owned());
@@ -134,6 +157,7 @@ impl Plan {
             }
         } else if let Some(op) = self.operation(step) {
             let Some(key) = &op.exclusive_key else {
+                uses.unkeyed = op.activity == Activity::RunRegistryAction;
                 return Ok(uses);
             };
             let (alias, _) = step.reference.split_once('.').ok_or_else(error)?;
@@ -179,19 +203,7 @@ impl Plan {
                 if self
                     .operation(producer)
                     .is_some_and(|o| o.activity == Activity::RequestDecision)
-                    || producer.kind == Kind::Callable
-                        && self.contracts.values().any(|owner| {
-                            origin.provider.as_ref() == Some(&owner.provider)
-                                && origin
-                                    .operation
-                                    .as_ref()
-                                    .and_then(|name| owner.operations.get(name.as_str()))
-                                    .is_some_and(|variants| {
-                                        variants
-                                            .iter()
-                                            .any(|o| o.activity == Activity::RequestDecision)
-                                    })
-                        })
+                    || producer.kind == Kind::Callable && self.from_decision(origin)
                 {
                     uses.approvals.insert(source.to_owned());
                 }
@@ -209,6 +221,7 @@ impl Plan {
             .filter(|s| matches!(s.kind, Kind::Service | Kind::Call))
         {
             let uses = self.exclusive_uses(p, step)?;
+            result.unkeyed |= uses.unkeyed;
             if uses.claims.is_empty() {
                 continue;
             }

@@ -80,7 +80,7 @@ fn check_binding(op: &core::Operation, b: &Binding, timed: bool) -> Result<()> {
         CallExternal | HttpRequest if op.recovery.method == core::Method::Read => Kind::Read,
         AskAnOffice => Kind::Answer,
         RequestDecision => Kind::Review,
-        RunRegistryAction if op.exclusive_key.is_some() => Kind::Exclusive,
+        RunRegistryAction => Kind::Exclusive,
         NotifyASystem | SendMessage => Kind::Notification,
         _ => Kind::Other,
     };

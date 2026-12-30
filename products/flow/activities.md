@@ -225,6 +225,15 @@ Each successful creation remains a separate BReg commit. The transfer
 updates both balances in one BReg action. A stale second condition prevents
 both changes. Do not rely on transactionality across separate actions.
 
+`exclusiveKey` names the input that identifies the case. Flow reserves its
+value for the first run, and no other run can use the same action with that
+value. Leave `exclusiveKey` out when a later run may change the register for
+the same case again, such as a second report about one well. Each step still
+sends its request under its own key, so a repeat after a lost reply changes the
+register once. The contract keeps `protection: business-key`. An action that
+rests on an office's decision needs `exclusiveKey`, and so does an action for
+each item of a list.
+
 If a response is lost, look up the original command. A repeat requires
 confirmed absence, durable owner uniqueness and remaining time and
 attempts. A refused identity stays spent. Never change the key to

@@ -198,6 +198,14 @@ fn register(client: BaseRegistryClient, codes: &[&str]) -> Register {
     }
 }
 
+#[tokio::test]
+async fn an_action_without_a_business_key_can_be_installed() {
+    let (client, _) = serve().await;
+    let mut owner = register(client, ALL);
+    owner.export.exclusive_key = None;
+    check_contract(&owner.config, &owner.export, "breg.records").unwrap();
+}
+
 async fn prepared(owner: &Register) -> Invocation {
     let mut request = Invocation {
         run: Uuid::new_v4(),

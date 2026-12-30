@@ -44,6 +44,10 @@
   returned fields that rest on a value nobody confirmed. Migration 13 adds the
   column that keeps them. Run `registry-flow migrate` before you start this
   version.
+- `exclusiveKey` of a register action is optional. Without it, a second run can
+  change the register for the same case. A repeat of one step still changes it
+  once. An action that rests on an office's decision and an action for each
+  item of a list keep the key.
 - A register action can change a record that an earlier register action of the
   run created or changed, without a `read-record` step in between. The host
   refused such a process before, at installation.

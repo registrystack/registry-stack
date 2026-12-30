@@ -107,8 +107,7 @@ impl Action {
     pub(super) fn check(&self, op: &Operation) -> Result<()> {
         require(
             op.settings.get("action").map(String::as_str) == Some(self.name.as_str())
-                && !self.effects.is_empty()
-                && op.exclusive_key.is_some(),
+                && !self.effects.is_empty(),
         )?;
         let mut inputs = BTreeSet::new();
         for field in self.inputs.values() {

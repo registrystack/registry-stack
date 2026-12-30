@@ -320,7 +320,7 @@ impl Provider {
             }
             Activity::RequestDecision => Kind::Review,
             Activity::AskAnOffice => Kind::Answer,
-            Activity::RunRegistryAction if operation.exclusive_key.is_some() => Kind::Exclusive,
+            Activity::RunRegistryAction => Kind::Exclusive,
             Activity::SendMessage | Activity::NotifyASystem => Kind::Notification,
             _ => Kind::Other,
         };

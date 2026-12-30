@@ -537,3 +537,78 @@ fn first_slot_preflights_every_confirmed_member_once_and_stop_blocks_the_next() 
         assert!(settled.claims.is_empty() && settled.intents.is_empty());
     }
 }
+
+const STOCK: &str = "contracts/providers/breg.stock.json";
+
+/// The same project with an edit to every register action of its contract.
+fn edited(mut files: Index<Vec<u8>>, edit: &dyn Fn(&mut Value)) -> Index<Vec<u8>> {
+    let mut book: Value = serde_json::from_slice(&files[STOCK]).unwrap();
+    for op in book["operations"]["action"].as_array_mut().unwrap() {
+        edit(op);
+    }
+    files.insert(STOCK.into(), serde_json::to_vec(&book).unwrap());
+    files
+}
+
+fn unkeyed(files: Index<Vec<u8>>) -> Index<Vec<u8>> {
+    edited(files, &|op| {
+        let op = op.as_object_mut().unwrap();
+        op.remove("exclusiveKey").unwrap();
+        op.remove("perItem");
+    })
+}
+
+#[test]
+fn an_action_without_a_key_reserves_nothing_and_keeps_its_own_identity() {
+    let both = fork(&command("left", "first"), &command("right", "second"));
+    let files = unkeyed(project(&both, None, false));
+    let plan = load_sources(files).unwrap().plan;
+    let change = plan
+        .decide(&admitted(&plan, "same", "same"), 0, Stimulus::Wake)
+        .unwrap();
+    assert!(change.claims.is_empty());
+    let keys: Vec<_> = change
+        .intents
+        .iter()
+        .map(|intent| {
+            intent
+                .occurrence
+                .effect("office", "shelves", "book.action", "store", "business")
+                .unwrap()
+        })
+        .collect();
+    assert_eq!(keys.len(), 2);
+    assert_ne!(keys[0], keys[1]);
+}
+
+#[test]
+fn an_action_without_a_key_still_needs_a_register_that_knows_a_repeat() {
+    let one = command("left", "first")
+        + r#"<sequenceFlow id="entry" sourceRef="start" targetRef="left"/>
+      <sequenceFlow id="finish" sourceRef="left" targetRef="done"/>"#;
+    let files = edited(unkeyed(project(&one, None, false)), &|op| {
+        op["recovery"]["protection"] = json!("none");
+    });
+    let errors = load_sources(files).expect_err("a repeat could change the register twice");
+    assert_eq!(errors[0].code, "flow.operation.recovery");
+}
+
+#[test]
+fn a_list_cannot_repeat_an_action_without_the_grant_for_each_item() {
+    refused(unkeyed(items("serial", "row.serial", true)));
+    refused(unkeyed(items("first", "start.first", false)));
+}
+
+#[test]
+fn an_action_that_rests_on_a_decision_keeps_its_key() {
+    let source = registry_flow_core::load("../../products/flow/examples/renewal-sites").unwrap();
+    let mut files = source.sources().clone();
+    files.retain(|name, _| !name.starts_with("examples/"));
+    let path = "contracts/providers/breg.licensing.json";
+    let mut book: Value = serde_json::from_slice(&files[path]).unwrap();
+    let action = book["operations"]["action"][0].as_object_mut().unwrap();
+    action.remove("exclusiveKey").unwrap();
+    files.insert(path.into(), serde_json::to_vec(&book).unwrap());
+    let errors = load_sources(files).expect_err("one decision allows one change");
+    assert_eq!(errors[0].code, "flow.exclusive.decision");
+}

@@ -302,18 +302,30 @@ pub(crate) fn check_provider(provider: &FlowProvider, v2: bool) -> Checked<()> {
                 http.validate(&op.inputs, &op.outputs, r)?;
             }
             if provider.capability_version.is_some()
-                && ((op.activity == Activity::RunRegistryAction) != op.exclusive_key.is_some()
-                    || op.exclusive_key.as_ref().is_some_and(|k| {
-                        op.inputs.get(k).is_none_or(|f| {
+                && op.activity == Activity::RunRegistryAction
+                && r.protection != Protection::BusinessKey
+            {
+                return Err(problem(
+                    "operation.recovery",
+                    name,
+                    "Without business-key protection a repeated request could change the register twice.",
+                    "Set recovery.protection to business-key. Flow sends a repeat of one step under one key, also when the contract names no exclusiveKey.",
+                ));
+            }
+            if provider.capability_version.is_some()
+                && op.exclusive_key.as_ref().is_some_and(|k| {
+                    op.activity != Activity::RunRegistryAction
+                        || op.inputs.get(k).is_none_or(|f| {
                             f.optional
                                 || f.constant
                                 || matches!(f.basis, Basis::Proposed | Basis::Derived)
                                 || matches!(f.kind, Type::Collection | Type::Boolean)
-                        }) || op
+                        })
+                        || op
                             .origins
                             .get(k)
                             .is_none_or(|o| o.decision.is_some() || o.basis.is_some())
-                    }))
+                })
             {
                 return Err(origin_error(name));
             }
@@ -912,6 +924,22 @@ impl Plan {
                 }))
         {
             return Err(origin_error(id));
+        }
+        if self.contracts[alias].capability_version.is_some()
+            && op.activity == Activity::RunRegistryAction
+            && op.exclusive_key.is_none()
+            && op
+                .origins
+                .values()
+                .chain(&op.requires)
+                .any(|origin| self.from_decision(origin))
+        {
+            return Err(problem(
+                "exclusive.decision",
+                id,
+                "This action rests on an office's decision, and its contract names no exclusiveKey.",
+                "Name the reference to the subject of the decision as exclusiveKey, so that one decision allows one change.",
+            ));
         }
         for (k, f) in &op.inputs {
             let at = format!("{id}.{k}");
