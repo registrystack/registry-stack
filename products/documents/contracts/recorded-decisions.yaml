@@ -742,9 +742,14 @@ decisions:
       settlement answers what the key created before and undoes nothing. It
       does not re-run the policy, because a changed policy would otherwise
       keep a cancelled request open, and it tells the caller only about its
-      own key.
+      own key. A closed key is a row that stays, so one caller closes at most
+      100 keys in a minute. Beyond that the service answers 429
+      idempotency.closing-limit-exceeded, records nothing and leaves the key
+      open. A key that is closed already, or that created something, is
+      answered without counting.
     evidence:
       - {path: crates/registry-documents/tests/postgres_documents.rs, name: a_repeat_after_a_lost_answer_gives_one_document_and_one_grant}
       - {path: crates/registry-documents/tests/postgres_documents.rs, name: a_closed_key_refuses_every_later_reservation_and_grant}
       - {path: crates/registry-documents/tests/postgres_documents.rs, name: a_write_and_a_closing_of_one_key_agree_on_one_outcome}
       - {path: crates/registry-documents/tests/postgres_documents.rs, name: a_request_the_policy_does_not_admit_can_still_be_closed}
+      - {path: crates/registry-documents/tests/postgres_documents.rs, name: a_caller_that_closes_too_many_keys_waits_and_no_key_is_closed_by_the_refusal}

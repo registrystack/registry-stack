@@ -201,14 +201,10 @@ async fn a_document_that_is_still_checked_after_its_upload_is_asked_for_again() 
     assert_eq!((status.state.as_str(), status.reason), ("waiting", None));
 }
 
-/// The check goes on after the cancel. The scripted owner fails the test at any
-/// call beyond these.
-async fn cancelled_while_checked(answer: Option<Observation>, end: &str) {
-    let owner = Scripted::new([
-        Some(Observation::Pending),
-        Some(Observation::Pending),
-        answer,
-    ]);
+/// The owner first closes nothing after the cancel. The scripted owner fails
+/// the test at any call beyond these.
+async fn cancelled_after(open: Observation, answer: Option<Observation>, end: &str) {
+    let owner = Scripted::new([Some(Observation::Pending), Some(open), answer]);
     let (flow, caller, run, _dir) = started(owner.clone()).await;
     let mut at = 1;
     while owner.modes().is_empty() {
@@ -225,12 +221,19 @@ async fn cancelled_while_checked(answer: Option<Observation>, end: &str) {
 
 #[tokio::test]
 async fn a_cancel_while_a_document_is_checked_records_the_one_that_was_kept() {
-    cancelled_while_checked(ready(), "committed").await;
+    cancelled_after(Observation::Pending, ready(), "committed").await;
 }
 
 #[tokio::test]
 async fn a_cancel_while_a_document_is_checked_can_find_that_nothing_is_kept() {
-    cancelled_while_checked(prevented(), "prevented").await;
+    cancelled_after(Observation::Pending, prevented(), "prevented").await;
+}
+
+/// The Document Store closes only so many keys in a minute. Its refusal says
+/// nothing about the key, so Flow asks again and never counts it as closed.
+#[tokio::test]
+async fn a_cancel_that_the_store_cannot_take_yet_asks_again_later() {
+    cancelled_after(Observation::Unknown, prevented(), "prevented").await;
 }
 
 /// A cancel takes no access back, so it must name what stands.

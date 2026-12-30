@@ -58,7 +58,7 @@ use uuid::Uuid;
 
 use super::{
     key_digest, record_key, replay, request_digest, unavailable, DocumentService, OperatorScope,
-    Replay, ServiceError,
+    Replay, ServiceError, Spending,
 };
 use crate::audit::OPERATOR_ACTION_EVENT;
 use crate::erasure::ErasureStore;
@@ -446,7 +446,14 @@ impl DocumentService {
             generation: Some(expected + 1),
             answer,
         };
-        let recorded = record_key(&transaction, &key, &digest, Some(item.resource()), days).await;
+        let recorded = record_key(
+            &transaction,
+            &key,
+            &digest,
+            Spending::Created(item.resource()),
+            days,
+        )
+        .await;
         let committed = match recorded {
             Ok(()) => transaction.commit().await.map_err(|error| {
                 let rolled_back = error

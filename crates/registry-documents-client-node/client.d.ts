@@ -144,6 +144,7 @@ export type DocumentsProblemCode =
   | 'document-version.not-releasable'
   | 'document.content-type-not-allowed'
   | 'document.too-large'
+  | 'idempotency.closing-limit-exceeded'
   | 'idempotency.expired'
   | 'idempotency.key-invalid'
   | 'idempotency.key-reused'

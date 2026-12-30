@@ -1239,3 +1239,14 @@ fn failure(error: DocumentsClientError) -> Failure {
         _ => Failure::Unavailable,
     }
 }
+
+#[test]
+fn a_key_that_the_store_leaves_open_for_now_is_neither_closed_nor_refused() {
+    let limited = DocumentsClientError::Problem {
+        status: 429,
+        code: ProblemCode::IdempotencyClosingLimitExceeded,
+        current_generation: None,
+        trace_id: None,
+    };
+    assert_eq!(failure(limited), Failure::Unavailable);
+}

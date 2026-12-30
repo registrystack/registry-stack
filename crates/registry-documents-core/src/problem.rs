@@ -35,6 +35,7 @@ pub const DOCUMENT_POLICY_UNKNOWN_PROBLEM: &str = "document-policy.unknown";
 pub const DOCUMENT_VERSION_NOT_RELEASABLE_PROBLEM: &str = "document-version.not-releasable";
 pub const DOCUMENT_CONTENT_TYPE_NOT_ALLOWED_PROBLEM: &str = "document.content-type-not-allowed";
 pub const DOCUMENT_TOO_LARGE_PROBLEM: &str = "document.too-large";
+pub const IDEMPOTENCY_CLOSING_LIMIT_EXCEEDED_PROBLEM: &str = "idempotency.closing-limit-exceeded";
 pub const IDEMPOTENCY_EXPIRED_PROBLEM: &str = "idempotency.expired";
 pub const IDEMPOTENCY_KEY_INVALID_PROBLEM: &str = "idempotency.key-invalid";
 pub const IDEMPOTENCY_KEY_REUSED_PROBLEM: &str = "idempotency.key-reused";
@@ -74,6 +75,7 @@ pub enum ProblemCode {
     DocumentVersionNotReleasable,
     DocumentContentTypeNotAllowed,
     DocumentTooLarge,
+    IdempotencyClosingLimitExceeded,
     IdempotencyExpired,
     IdempotencyKeyInvalid,
     IdempotencyKeyReused,
@@ -114,6 +116,7 @@ impl ProblemCode {
         Self::DocumentVersionNotReleasable,
         Self::DocumentContentTypeNotAllowed,
         Self::DocumentTooLarge,
+        Self::IdempotencyClosingLimitExceeded,
         Self::IdempotencyExpired,
         Self::IdempotencyKeyInvalid,
         Self::IdempotencyKeyReused,
@@ -154,6 +157,7 @@ impl ProblemCode {
             Self::DocumentVersionNotReleasable => DOCUMENT_VERSION_NOT_RELEASABLE_PROBLEM,
             Self::DocumentContentTypeNotAllowed => DOCUMENT_CONTENT_TYPE_NOT_ALLOWED_PROBLEM,
             Self::DocumentTooLarge => DOCUMENT_TOO_LARGE_PROBLEM,
+            Self::IdempotencyClosingLimitExceeded => IDEMPOTENCY_CLOSING_LIMIT_EXCEEDED_PROBLEM,
             Self::IdempotencyExpired => IDEMPOTENCY_EXPIRED_PROBLEM,
             Self::IdempotencyKeyInvalid => IDEMPOTENCY_KEY_INVALID_PROBLEM,
             Self::IdempotencyKeyReused => IDEMPOTENCY_KEY_REUSED_PROBLEM,
@@ -204,6 +208,7 @@ impl ProblemCode {
             Self::DocumentVersionNotReleasable => 409,
             Self::DocumentContentTypeNotAllowed => 422,
             Self::DocumentTooLarge => 422,
+            Self::IdempotencyClosingLimitExceeded => 429,
             Self::IdempotencyExpired => 410,
             Self::IdempotencyKeyInvalid => 400,
             Self::IdempotencyKeyReused => 409,
@@ -246,6 +251,7 @@ impl ProblemCode {
             Self::DocumentVersionNotReleasable => "Document version not releasable",
             Self::DocumentContentTypeNotAllowed => "Content type not allowed",
             Self::DocumentTooLarge => "Document too large",
+            Self::IdempotencyClosingLimitExceeded => "Too many keys closed",
             Self::IdempotencyExpired => "Idempotency window expired",
             Self::IdempotencyKeyInvalid => "Idempotency key invalid",
             Self::IdempotencyKeyReused => "Idempotency key reused",
@@ -290,6 +296,7 @@ impl ProblemCode {
             Self::DocumentVersionNotReleasable => "The document version is not ready for release. Read its status and try again once it is ready.",
             Self::DocumentContentTypeNotAllowed => "The declared media type is not one the document policy allows.",
             Self::DocumentTooLarge => "The declared length exceeds the document policy maximum.",
+            Self::IdempotencyClosingLimitExceeded => "The caller closed too many keys within a minute, and this one stays open. Send the same request again after the interval in Retry-After.",
             Self::IdempotencyExpired => {
                 "The stored response for this idempotency key has expired. Reconcile the original submission before choosing a new key."
             }
@@ -337,7 +344,7 @@ mod tests {
 
     #[test]
     fn the_vocabulary_is_complete_and_closed() {
-        assert_eq!(ProblemCode::ALL.len(), 35);
+        assert_eq!(ProblemCode::ALL.len(), 36);
         for code in ProblemCode::ALL {
             assert_eq!(ProblemCode::from_code(code.code()), Some(*code));
         }
@@ -481,6 +488,7 @@ mod tests {
         for (code, status) in [
             (ProblemCode::AuthenticationRefused, 401),
             (ProblemCode::CustodyNotPermitted, 403),
+            (ProblemCode::IdempotencyClosingLimitExceeded, 429),
             (ProblemCode::IdempotencyExpired, 410),
             (ProblemCode::IdempotencyKeyReused, 409),
             (ProblemCode::ProfileNotAuthorized, 403),

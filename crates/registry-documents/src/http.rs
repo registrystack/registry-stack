@@ -18,7 +18,7 @@ use axum::http::header::{
     AUTHORIZATION, CACHE_CONTROL, CONTENT_DISPOSITION, CONTENT_LENGTH, CONTENT_TYPE, LOCATION,
     RETRY_AFTER, WWW_AUTHENTICATE,
 };
-use axum::http::{HeaderMap, StatusCode, Uri};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, Uri};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post, put};
@@ -52,7 +52,7 @@ use crate::auth::{AuthenticationError, DocumentsAuthenticator, RequestRefusal};
 use crate::metrics::{serve_metrics, MetricsState, METRICS_PATH};
 use crate::service::{
     DocumentService, OperatorAction, PageRequest, ReadTarget, RefusalCode, Representative,
-    ServiceError, WorkItem,
+    ServiceError, WorkItem, CLOSING_WINDOW_SECONDS,
 };
 use crate::store::PostgresStore;
 use registry_platform_config::{Posture, PostureReport};
@@ -279,12 +279,15 @@ fn problem_response_naming(problem: ProblemCode, current_generation: Option<u64>
                 .expect("the bearer challenge is a valid header value"),
         );
     }
-    if status == StatusCode::SERVICE_UNAVAILABLE {
-        response.headers_mut().insert(
-            RETRY_AFTER,
-            "5".parse()
-                .expect("the retry interval is a valid header value"),
-        );
+    let retry_after = match status {
+        StatusCode::SERVICE_UNAVAILABLE => Some(5),
+        StatusCode::TOO_MANY_REQUESTS => Some(CLOSING_WINDOW_SECONDS),
+        _ => None,
+    };
+    if let Some(seconds) = retry_after {
+        response
+            .headers_mut()
+            .insert(RETRY_AFTER, HeaderValue::from(seconds));
     }
     response
 }
@@ -1761,9 +1764,14 @@ mod tests {
     }
 
     #[test]
-    fn service_unavailable_tells_the_caller_when_to_retry() {
-        let response = problem_response(ProblemCode::ServiceUnavailable);
-        assert_eq!(response.headers().get(RETRY_AFTER).unwrap(), "5");
+    fn a_refusal_for_now_tells_the_caller_when_to_retry() {
+        for (problem, seconds) in [
+            (ProblemCode::ServiceUnavailable, "5"),
+            (ProblemCode::IdempotencyClosingLimitExceeded, "60"),
+        ] {
+            let response = problem_response(problem);
+            assert_eq!(response.headers().get(RETRY_AFTER).unwrap(), seconds);
+        }
     }
 
     /// A route that authenticates the bearer token as every document route

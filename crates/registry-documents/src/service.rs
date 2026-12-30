@@ -753,6 +753,43 @@ fn request_digest(body: &impl serde::Serialize) -> Result<String, ServiceError> 
     Ok(hex::encode(Sha256::digest(canonical)))
 }
 
+/// How many keys one caller may close within [`CLOSING_WINDOW_SECONDS`]. A
+/// closed key is a row that stays for ever, so nobody may write them without
+/// end. A caller that cancels more waits, and every earlier request of its
+/// keys stays answered.
+const CLOSED_KEYS_PER_WINDOW: i64 = 100;
+/// The sliding time that limit counts over. `Retry-After` names it.
+pub(crate) const CLOSING_WINDOW_SECONDS: u32 = 60;
+
+/// Refuse another closed key while `closed_by` has reached the limit. The lock
+/// keeps two closings of one caller from counting the same rows.
+async fn check_closing_limit(
+    transaction: &tokio_postgres::Transaction<'_>,
+    closed_by: &str,
+) -> Result<(), ServiceError> {
+    transaction
+        .execute(
+            "SELECT pg_advisory_xact_lock(hashtextextended($1, 2))",
+            &[&closed_by],
+        )
+        .await
+        .map_err(|error| unavailable("closing limit lock", &error))?;
+    let recent: i64 = transaction
+        .query_one(
+            "SELECT count(*) FROM documents_idempotency
+              WHERE closed_by = $1
+                AND created_at > clock_timestamp() - make_interval(secs => $2)",
+            &[&closed_by, &f64::from(CLOSING_WINDOW_SECONDS)],
+        )
+        .await
+        .and_then(|row| row.try_get(0))
+        .map_err(|error| unavailable("closing limit count", &error))?;
+    if recent >= CLOSED_KEYS_PER_WINDOW {
+        return Err(ProblemCode::IdempotencyClosingLimitExceeded.into());
+    }
+    Ok(())
+}
+
 /// What an idempotency key already records.
 enum Replay {
     /// The key is new; the operation runs and records it.
@@ -822,24 +859,33 @@ async fn replay(
     Ok(Replay::Repeat(resource))
 }
 
-/// Record that `key` created `resource`, or that its caller closed it when
-/// there is none. A replay is answered for the retention period; after it the
-/// row stays, holding only digests and the resource id, so the key stays
-/// spent and answers `idempotency.expired`.
+/// What an idempotency key is spent on.
+enum Spending<'a> {
+    Created(Uuid),
+    ClosedBy(&'a str),
+}
+
+/// Record what `key` is spent on. A replay is answered for the retention
+/// period; after it the row stays, holding only digests and the resource id,
+/// so the key stays spent and answers `idempotency.expired`.
 async fn record_key(
     transaction: &tokio_postgres::Transaction<'_>,
     key: &str,
     request: &str,
-    resource: Option<Uuid>,
+    spending: Spending<'_>,
     days: i32,
 ) -> Result<(), ServiceError> {
+    let (resource, closed_by) = match spending {
+        Spending::Created(resource) => (Some(resource), None),
+        Spending::ClosedBy(caller) => (None, Some(caller)),
+    };
     transaction
         .execute(
             "INSERT INTO documents_idempotency
-                 (key_digest, request_digest, resource_id, created_at, expires_at)
-             VALUES ($1, $2, $3, transaction_timestamp(),
-                     transaction_timestamp() + make_interval(days => $4))",
-            &[&key, &request, &resource, &days],
+                 (key_digest, request_digest, resource_id, closed_by, created_at, expires_at)
+             VALUES ($1, $2, $3, $4, transaction_timestamp(),
+                     transaction_timestamp() + make_interval(days => $5))",
+            &[&key, &request, &resource, &closed_by, &days],
         )
         .await
         .map_err(|error| unavailable("idempotency insert", &error))?;
@@ -1179,7 +1225,10 @@ impl DocumentService {
             .await?;
         let result = async {
             let key = key_digest(caller, RESERVE_OPERATION, key);
-            let Some(document_id) = self.close_key(&key, &request_digest(request)?).await? else {
+            let Some(document_id) = self
+                .close_key(caller, &key, &request_digest(request)?)
+                .await?
+            else {
                 return Ok(Settlement::Closed);
             };
             let client = self.client().await?;
@@ -1209,7 +1258,14 @@ impl DocumentService {
     /// Spend `key` on nothing, or answer the resource it already created.
     /// The lock is the one the write takes, so a write under way ends first
     /// and one that comes later finds the key closed.
-    async fn close_key(&self, key: &str, request: &str) -> Result<Option<Uuid>, ServiceError> {
+    /// Only a key that this closes counts against the caller's limit.
+    async fn close_key(
+        &self,
+        caller: &Caller,
+        key: &str,
+        request: &str,
+    ) -> Result<Option<Uuid>, ServiceError> {
+        let closed_by = self.actor_reference(caller)?;
         let days = i32::try_from(self.settings.idempotency_days)
             .map_err(|error| unavailable("idempotency retention", &error))?;
         let mut client = self.client().await?;
@@ -1230,7 +1286,9 @@ impl DocumentService {
             }
             Some(spent) => spent.resource,
             None => {
-                record_key(&transaction, key, request, None, days).await?;
+                check_closing_limit(&transaction, &closed_by).await?;
+                let spending = Spending::ClosedBy(&closed_by);
+                record_key(&transaction, key, request, spending, days).await?;
                 None
             }
         };
@@ -1498,7 +1556,14 @@ impl DocumentService {
             )
             .await
             .map_err(|error| unavailable("version insert", &error))?;
-        record_key(&transaction, &key, &digest, Some(document_id), days).await?;
+        record_key(
+            &transaction,
+            &key,
+            &digest,
+            Spending::Created(document_id),
+            days,
+        )
+        .await?;
         let record = Self::record_in(&*transaction, document_id)
             .await?
             .ok_or_else(|| unavailable("reservation read", &"the reserved document is missing"))?;

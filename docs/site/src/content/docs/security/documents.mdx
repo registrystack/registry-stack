@@ -83,6 +83,7 @@ or `POST /v1/documents/{documentId}/grant-settlements`.
 - `status: closed` is final. The key creates nothing, also for the original request if it arrives later: it answers `410 idempotency.expired`.
 - `status: found` returns what the key had already created. Settling never revokes a grant or erases a document.
 - `410 idempotency.expired` means that the key did create something, and its answer is no longer kept. It never means closed. Reconcile the outcome with the custodian.
+- `429 idempotency.closing-limit-exceeded` means that this caller closed 100 keys within a minute. The key stays open. Send the same request again after the seconds in `Retry-After`.
 - Settling checks the token and the access profile, then only the key, its caller and the body. It does not check the document policy again, so a changed policy cannot keep a cancelled request open. It shows a caller only what that caller created.
 
 {/* Evidence: crates/registry-documents/src/service.rs, reservation_receipt, reserve_inner, key_digest,
