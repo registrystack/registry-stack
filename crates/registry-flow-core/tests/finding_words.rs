@@ -580,3 +580,65 @@ fn a_call_of_a_procedure_says_which_side_is_wrong() {
         );
     }
 }
+
+#[test]
+fn a_file_that_does_not_belong_says_which_names_differ() {
+    says(
+        "quote",
+        &[(QUOTE, r#"<process id="quote""#, r#"<process id="quot""#)],
+        Said(
+            "flow.project.file",
+            r#"The process in this file has the ID "quot", and flow.yaml calls it "quote"."#,
+            "Use the same ID in both places.",
+        ),
+    );
+    says(
+        "quote",
+        &[(
+            "examples/quote-missing.json",
+            r#""process": "quote""#,
+            r#""process": "qote""#,
+        )],
+        Said(
+            "flow.project.file",
+            r#"This example is for the process "qote", and flow.yaml has no such process."#,
+            r#"Use one of: "quote"."#,
+        ),
+    );
+    says(
+        "documents",
+        &[(
+            FLOW,
+            "connections:\n",
+            "connections:\n  extra: messaging.counter\n",
+        )],
+        Said(
+            "flow.project.file",
+            r#"The connection "notices" uses the contract messaging.counter, and another connection already does."#,
+            "Keep one connection for each contract",
+        ),
+    );
+}
+
+#[test]
+fn a_wrong_example_value_is_named_but_never_repeated() {
+    let example = "examples/quote-ordinary.json";
+    for (after, message, advice) in [
+        (
+            r#""level": "private""#,
+            r#"The value of "level" does not fit."#,
+            "Write a whole number from 0 to 99.",
+        ),
+        (
+            r#""level": 3, "private": 1"#,
+            "There is a field that does not belong here.",
+            r#"Use only: "level"."#,
+        ),
+    ] {
+        let project = project("quote", &[(example, r#""level": 3"#, after)]).unwrap();
+        let found = &project.test().diagnostics[0];
+        assert_eq!(found.code, "flow.value.invalid");
+        assert_eq!(found.message, message);
+        assert_eq!(found.suggested_action, advice);
+    }
+}

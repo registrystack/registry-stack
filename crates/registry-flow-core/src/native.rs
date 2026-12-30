@@ -3,8 +3,8 @@ use crate::{
     check::check_provider,
     decision,
     fields::{local, qualified, RequestSchema},
-    problem, recovery, xml, Diagnostic, Errors, FlowExample, FlowProject, FlowProvider, Index,
-    Kind, Plan,
+    problem, recovery, words, xml, Diagnostic, Errors, FlowExample, FlowProject, FlowProvider,
+    Index, Kind, Plan,
 };
 use registry_platform_canonical_json::{parse_json_strict_within, ParseLimits};
 use registry_platform_config::{read_project_check_acceptances, sha256_uri, AuthoredExpressions};
@@ -93,6 +93,10 @@ fn file_error(file: &str) -> Diagnostic {
     problem("project.file","","The project contains an unreadable, missing, unreferenced or unsafe file.","Use regular files inside the project with their declared names and remove unrelated files.").at(file)
 }
 
+fn refused(file: &str, message: &str, fix: &str) -> Diagnostic {
+    problem("project.file", "", message, fix).at(file)
+}
+
 fn project_io(file: &str, error: std::io::Error) -> Errors {
     vec![problem(
         "io.read",
@@ -118,8 +122,8 @@ fn unavailable(file: &str) -> Errors {
     vec![problem(
         "io.read",
         "",
-        "A required project source could not be read.",
-        "Restore the declared file with its original name or correct the reference.",
+        "The project uses this file, and it is not there.",
+        "Add the file with this name, or correct the place that names it.",
     )
     .at(file)]
 }
@@ -252,8 +256,8 @@ pub(crate) fn decode<T: DeserializeOwned>(
             vec![problem(
                 "project.json",
                 "",
-                "The document is not bounded strict JSON.",
-                "Use a single JSON object with unique keys and exact numbers.",
+                "This file is no valid JSON, or it has a name twice or a number that is not exact.",
+                "Write one JSON object. Use each name once in an object, and whole numbers up to 9007199254740991.",
             )
             .at(file)]
         })?;
@@ -422,7 +426,11 @@ fn validate_provider(
     v2: bool,
 ) -> Result<FlowProvider, Errors> {
     if export.provider != provider || export.version.is_empty() {
-        return Err(vec![file_error(name)]);
+        return Err(vec![refused(
+            name,
+            &format!("This file is not the contract of {provider}, or it names no version."),
+            &format!("Export the contract of {provider} again and save it here."),
+        )]);
     }
     for (operation, variants) in &mut export.operations {
         for op in variants.iter_mut() {
@@ -526,7 +534,13 @@ pub(crate) fn decode_profiles<T: DeserializeOwned>(
 }
 fn text<'a>(files: &'a Index<Vec<u8>>, name: &str) -> Result<&'a str, Errors> {
     let data = files.get(name).ok_or_else(|| unavailable(name))?;
-    std::str::from_utf8(data).map_err(|_source_not_utf8| vec![file_error(name)])
+    std::str::from_utf8(data).map_err(|_source_not_utf8| {
+        vec![refused(
+            name,
+            "This file is no UTF-8 text.",
+            "Save it again as UTF-8.",
+        )]
+    })
 }
 
 fn project_manifest(
@@ -581,7 +595,6 @@ pub(crate) fn load_nested(
 pub(crate) fn manifest(
     root: &[u8],
 ) -> Result<(Decoded<FlowProject>, Option<crate::Composition>), Errors> {
-    let fail = || vec![file_error(ROOT)];
     // Read a single envelope with both supported project versions. Dispatch
     // using the declared version before decoding fields, even when another
     // diagnostic is present. Never infer a version from a decoding failure.
@@ -680,7 +693,7 @@ pub(crate) fn manifest(
             }
             (value, Some(c))
         }
-        _ => return Err(fail()),
+        _ => return Err(vec![file_error(ROOT)]),
     };
     let decoded = Decoded { value, document };
     let manifest = &decoded.value;
@@ -689,7 +702,11 @@ pub(crate) fn manifest(
         || manifest.processes.is_empty()
         || manifest.processes.len() > 64
     {
-        return Err(fail());
+        return Err(vec![refused(
+            ROOT,
+            "The project needs a version and between 1 and 64 processes.",
+            "Set project.version to 1 to 128 characters, and list the processes.",
+        )]);
     }
     for (group, ids) in [
         ("processes", manifest.processes.keys().collect::<Vec<_>>()),
@@ -777,12 +794,15 @@ pub(crate) fn load_analyzed(
     budget: &mut crate::imports::Budget,
     query: &mut crate::authoring::Query,
 ) -> Result<Project, Errors> {
-    let fail = || vec![file_error(ROOT)];
     if files.len() > 512
         || files.values().any(|d| d.len() > MAXIMUM_DOCUMENT_BYTES)
         || files.values().map(Vec::len).sum::<usize>() > 24 * MAXIMUM_DOCUMENT_BYTES
     {
-        return Err(fail());
+        return Err(vec![refused(
+            ROOT,
+            "The project has more than 512 files, or its files are too large.",
+            "Remove files that the project does not use, or divide it into several projects.",
+        )]);
     }
     let (decoded, composition) = project_manifest(&files, false)?;
     let v2 = composition.is_some();
@@ -823,7 +843,14 @@ pub(crate) fn load_analyzed(
                 decode::<FlowExample>(name, bytes, &EXAMPLE_FORMAT)?.value
             };
             if !manifest.processes.contains_key(&e.process) {
-                return Err(vec![file_error(name)]);
+                return Err(vec![refused(
+                    name,
+                    &format!(
+                        "This example is for the process \"{}\", and flow.yaml has no such process.",
+                        e.process
+                    ),
+                    &format!("Use one of: {}.", words::listed(manifest.processes.keys())),
+                )]);
             }
             examples.insert(name.clone(), e);
             consumed.insert(name.clone());
@@ -833,12 +860,27 @@ pub(crate) fn load_analyzed(
         }
     }
     for (alias, provider) in manifest.connections {
-        if !qualified(&provider) || alias.as_str() == "local" {
-            return Err(fail());
+        if alias.as_str() == "local" {
+            return Err(vec![refused(
+                ROOT,
+                "A connection cannot have the name \"local\". It stands for this project.",
+                "Give the connection another name.",
+            )]);
+        }
+        if !qualified(&provider) {
+            return Err(vec![refused(
+                ROOT,
+                &format!("The connection \"{alias}\" names no contract that Flow can find."),
+                "Write the name of the contract, a word, a dot and a word, as its file in contracts/providers has it.",
+            )]);
         }
         let name = format!("contracts/providers/{provider}.json");
         if !consumed.insert(name.clone()) {
-            return Err(fail());
+            return Err(vec![refused(
+                ROOT,
+                &format!("The connection \"{alias}\" uses the contract {provider}, and another connection already does."),
+                "Keep one connection for each contract, and use it in every step.",
+            )]);
         }
         let bytes = files.get(&name).ok_or_else(|| unavailable(&name))?;
         let mut contract = provider_contract(&name, bytes, &provider, v2)
@@ -941,7 +983,11 @@ pub(crate) fn load_analyzed(
     }
     for name in manifest.decisions {
         if !named(&name, "decisions/", ".dmn") {
-            return Err(fail());
+            return Err(vec![refused(
+                ROOT,
+                "The list of decisions names a file that is no decision table of this project.",
+                "Use decisions/<id>.dmn. The ID has lowercase letters, digits, _ and -.",
+            )]);
         }
         consumed.insert(name.clone());
         let read = if v2 {
@@ -950,15 +996,26 @@ pub(crate) fn load_analyzed(
             decision::read
         };
         let d = read(&name, text(&files, &name)?).map_err(|d| vec![d.at(&name)])?;
-        if plan.decisions.insert(d.id.clone(), d).is_some() {
-            return Err(vec![file_error(&name)]);
+        if let Some(other) = plan.decisions.insert(d.id.clone(), d) {
+            return Err(vec![refused(
+                &name,
+                &format!(
+                    "The decision table in {} has the same ID, \"{}\".",
+                    other.file, other.id
+                ),
+                "Give each decision table an ID of its own.",
+            )]);
         }
     }
     if let Some(c) = &mut plan.composition {
         for (name, script) in &c.scripts {
             let file = &script.file;
             if !named(file, "scripts/", ".rhai") || !consumed.insert(file.clone()) {
-                return Err(vec![file_error(file)]);
+                return Err(vec![refused(
+                    ROOT,
+                    &format!("The script \"{name}\" has no file of its own in scripts."),
+                    "Use scripts/<name>.rhai, and one file for each script.",
+                )]);
             }
             let source = files.get(file).ok_or_else(|| unavailable(file))?;
             let pins = crate::script::Pins::new(source, Default::default());
@@ -972,14 +1029,25 @@ pub(crate) fn load_analyzed(
             || key == origin.source.as_str()
             || origin.version.is_empty()
         {
-            return Err(fail());
+            return Err(vec![refused(
+                ROOT,
+                &format!("The entry \"{key}\" under copies does not describe a copied decision table."),
+                "Use the ID of a decision table of this project. Name another ID as its source, and the version that was copied.",
+            )]);
         }
     }
     let mut used = BTreeSet::new();
     let mut diagnostics = Vec::new();
     for (key, decl) in manifest.processes {
         if !consumed.insert(decl.file.clone()) {
-            return Err(fail());
+            return Err(vec![refused(
+                ROOT,
+                &format!(
+                    "The process \"{key}\" uses {}, and another process already does.",
+                    decl.file
+                ),
+                "Give each process a file of its own.",
+            )]);
         }
         let affected = || {
             examples
@@ -1006,7 +1074,14 @@ pub(crate) fn load_analyzed(
             }
         };
         if p.id != key.as_str() {
-            return Err(vec![file_error(&decl.file)]);
+            return Err(vec![refused(
+                &decl.file,
+                &format!(
+                    "The process in this file has the ID \"{}\", and flow.yaml calls it \"{key}\".",
+                    p.id
+                ),
+                "Use the same ID in both places.",
+            )]);
         }
         if let Some(request) = p.steps[&p.start].reference.strip_prefix("local.") {
             let name = format!("contracts/requests/{request}.schema.json");

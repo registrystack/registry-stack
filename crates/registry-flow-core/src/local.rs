@@ -4,7 +4,7 @@
 use crate::{
     check::available,
     fields::{field_name, local, validate},
-    nested, problem,
+    nested, problem, words,
     xml::{attr, children, mapping, reject, shape},
     Basis, Checked, Field, Fields, Index, Kind, Mapping, Plan, Process, Progress, Step, Type,
 };
@@ -73,6 +73,9 @@ fn bad(id: &str) -> crate::Diagnostic {
         "The local operation has an incompatible source, predicate or bound.",
         "Use a complete, bounded selection and map available fields of the declared type.",
     )
+}
+fn refused(id: &str, message: &str, fix: &str) -> crate::Diagnostic {
+    problem("local.invalid", id, message, fix)
 }
 fn name<'a>(n: Node<'a, '_>, key: &str) -> Checked<&'a str> {
     attr(n, key).and_then(|s| if field_name(s) { Ok(s) } else { Err(reject(n)) })
@@ -464,15 +467,32 @@ pub(crate) fn check(
     state: &Fields,
     decision_inputs: &mut Fields,
 ) -> Checked<Fields> {
-    let error = || bad(&step.id);
     let inputs = step
         .inputs
         .iter()
         .map(|(key, m)| {
-            let field = m
-                .source()
-                .and_then(|s| available(state, s))
-                .ok_or_else(error)?;
+            let what = if key == ITEMS_INPUT {
+                "The list".to_owned()
+            } else {
+                format!("The input \"{key}\"")
+            };
+            let Some(source) = m.source() else {
+                return Err(refused(
+                    &step.id,
+                    &format!("{what} takes no fixed value."),
+                    "Take it from an earlier step.",
+                ));
+            };
+            let field = available(state, source).ok_or_else(|| {
+                refused(
+                    &step.id,
+                    &format!(
+                        "{what} cannot be filled: {}.",
+                        words::absent(p, state, source)
+                    ),
+                    "Choose a value that is known on every path to this step.",
+                )
+            })?;
             Ok((key.clone(), field.clone()))
         })
         .collect::<Checked<Fields>>()?;
@@ -501,17 +521,38 @@ pub(crate) fn check(
             }
             Some(Index::from([(d.output.clone(), d.prove(fields).ok()?)]))
         };
-        return infer_each(p, step, &inputs, decide).ok_or_else(|| failure.unwrap_or_else(error));
+        return infer_each(p, step, &inputs, decide).ok_or_else(|| {
+            failure.unwrap_or_else(|| {
+                refused(
+                    &step.id,
+                    "This step cannot work through the rows of its list.",
+                    "Take one list that is always there, use only fields of its rows and the other inputs, and set maxItems and maxBytes at least as high as the limits of the list.",
+                )
+            })
+        });
     };
     if !one_collection(&inputs) {
-        return Err(error());
+        return Err(refused(
+            &step.id,
+            "This step takes more than one list.",
+            "Take one list, and prepare the others in steps of their own.",
+        ));
     }
     let mut outputs = Fields::new();
     for (key, op) in ops {
         let at = format!("{}.{key}", step.id);
         let field = match op {
             Transform::Project(src) => {
-                let mut field = inputs.get(src).ok_or_else(error)?.clone();
+                let mut field = inputs
+                    .get(src)
+                    .ok_or_else(|| {
+                        refused(
+                            &step.id,
+                            &format!("\"{key}\" copies the input \"{src}\", and this step has no such input."),
+                            "Add the input, or copy another one.",
+                        )
+                    })?
+                    .clone();
                 field.on = Default::default();
                 field
             }
@@ -519,7 +560,13 @@ pub(crate) fn check(
                 let source = inputs
                     .get(&f.items)
                     .filter(|s| !s.optional)
-                    .ok_or_else(|| bad(&at))?;
+                    .ok_or_else(|| {
+                        refused(
+                            &at,
+                            &format!("\"{key}\" needs a list that is always there."),
+                            "Name an input of this step that holds such a list.",
+                        )
+                    })?;
                 nested::flatten_shape(
                     source,
                     &f.child,
@@ -529,7 +576,13 @@ pub(crate) fn check(
                     &at,
                 )?
             }
-            _ => op.infer_selection(&inputs).ok_or_else(|| bad(&at))?,
+            _ => op.infer_selection(&inputs).ok_or_else(|| {
+                refused(
+                    &at,
+                    &format!("\"{key}\" cannot be worked out from the inputs of this step."),
+                    "Take a list that is always there, and compare a field of its rows with a value of the same type.",
+                )
+            })?,
         };
         outputs.insert(key.clone(), field);
     }

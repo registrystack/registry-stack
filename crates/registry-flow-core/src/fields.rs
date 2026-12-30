@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-use crate::{problem, Basis, Checked, Field, Fields, Index, Type};
+use crate::{problem, words, Basis, Checked, Field, Fields, Index, Type};
 use registry_platform_yaml::{BoundedU32, LocalId, UniqueList};
 use serde::Deserialize;
 use serde_json::Value;
@@ -273,17 +273,23 @@ impl Field {
 /// Validate the complete projection, including the absence of fields restricted
 /// to another result. Never return response values in a diagnostic.
 pub(crate) fn validate(fields: &Fields, v: &Value, step: &str) -> Checked<()> {
-    let error = |field: &str| {
-        problem(
-            "value.invalid",
-            field,
-            "A field is missing, unexpected or outside its declared type.",
-            "Supply exactly the fields permitted by this result and their declared types.",
-        )
+    let error = |at: &str, message: &str, fix: &str| problem("value.invalid", at, message, fix);
+    let known = || {
+        if fields.is_empty() {
+            "Leave the object empty.".to_owned()
+        } else {
+            format!("Use only: {}.", words::listed(fields.keys()))
+        }
     };
-    let obj = v.as_object().ok_or_else(|| error(step))?;
+    let obj = v
+        .as_object()
+        .ok_or_else(|| error(step, "This is no object with named fields.", &known()))?;
     if obj.keys().any(|k| !fields.contains_key(k)) {
-        return Err(error(step));
+        return Err(error(
+            step,
+            "There is a field that does not belong here.",
+            &known(),
+        ));
     }
     for (name, field) in fields {
         let active = field.on.is_empty()
@@ -291,15 +297,32 @@ pub(crate) fn validate(fields: &Fields, v: &Value, step: &str) -> Checked<()> {
                 .on
                 .iter()
                 .any(|c| v.get("status").and_then(Value::as_str) == Some(c.as_str()));
-        if !match obj.get(name) {
-            None => !active || field.optional,
-            Some(v) if active && field.is_nested() => {
-                crate::nested::validate(field, v, &format!("{step}.{name}"))?;
-                true
+        let at = || format!("{step}.{name}");
+        match obj.get(name) {
+            None if !active || field.optional => {}
+            None => {
+                return Err(error(
+                    &at(),
+                    &format!("The field \"{name}\" is missing."),
+                    "Add it with a value.",
+                ))
             }
-            Some(v) => active && field.accepts(v),
-        } {
-            return Err(error(&format!("{step}.{name}")));
+            Some(_) if !active => {
+                return Err(error(
+                    &at(),
+                    &format!("The field \"{name}\" does not belong to this result."),
+                    "Remove it, or choose the result that has it.",
+                ))
+            }
+            Some(v) if field.is_nested() => crate::nested::validate(field, v, &at())?,
+            Some(v) if field.accepts(v) => {}
+            Some(_) => {
+                return Err(error(
+                    &at(),
+                    &format!("The value of \"{name}\" does not fit."),
+                    &format!("Write {}.", words::allowed(field)),
+                ))
+            }
         }
     }
     Ok(())

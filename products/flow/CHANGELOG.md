@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Findings of `flow check` name the step by its title, say in one sentence what
+  is wrong and say what to do. This covers paths, values, operations, calls of
+  procedures, drawings that cannot be read, files of the project and values of
+  an example. The codes stay the same.
 - BREAKING: `flow check` refuses a document or message of format v1alpha2 that
   the host cannot install, and names the step and the remedy. This covers other
   settings, results or outcomes than the closed ones, fixed or optional values,
