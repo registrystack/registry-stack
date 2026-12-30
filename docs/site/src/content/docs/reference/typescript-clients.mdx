@@ -237,7 +237,7 @@ A party can be a person, such as a child. Its ID now reaches the function host, 
 
 A function that does not call `ctx.chosenParty()` behaves as before.
 The call throws `function.party-unknown` when Session or its gateway configuration is older than this feature, and for a machine, webhook or public call.
-In tests, `fakeContext` acts in the person's own name. Pass `chosenParty: () => ({ register, party })` to test a party.
+In tests, `fakeContext` acts in the person's own name, and `ctx.chosenParty()` throws for any other caller. Pass `chosenParty: () => ({ register, party })` to test a party.
 
 {/* Evidence: crates/registry-session/src/wire.rs CALL_ACTING_FOR_HEADER;
     crates/registry-session/src/check.rs acting_for_header, a_page_cannot_name_the_party_of_its_call;
