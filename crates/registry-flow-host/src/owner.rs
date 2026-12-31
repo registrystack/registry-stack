@@ -97,7 +97,9 @@ impl Recipient {
                 | Failure::NotSent
                 | Failure::Busy(..),
             ) => Observation::Unknown,
-            Err(Failure::Denied | Failure::InactiveGrant) => Observation::Denied,
+            Err(Failure::Denied | Failure::NotAllowed | Failure::InactiveGrant) => {
+                Observation::Denied
+            }
             Err(
                 Failure::Binding
                 | Failure::InvalidEvidence

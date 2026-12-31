@@ -478,7 +478,7 @@ impl Commands {
             Ok(receipt) => Ok(self
                 .committed(request, held, prior, &receipt)
                 .unwrap_or(Observation::Unknown)),
-            Err(SendError::Denied) => Ok(Observation::Denied),
+            Err(SendError::NotAllowed) => Ok(Observation::Refused),
             Err(SendError::Problem(code)) => {
                 let Some(candidate) = Refusal::candidate(code) else {
                     return Ok(Observation::Unknown);

@@ -397,11 +397,20 @@ impl Site {
     }
 
     fn token(&self, operation: &str) -> Result<Arc<dyn TokenProvider>> {
-        if let Some(account) = self.account(operation) {
-            return Ok(Arc::new(account));
+        self.token_from(operation, &self.resolver)
+    }
+
+    /// Reads the token, or the client, from the given secret providers.
+    fn token_from(
+        &self,
+        operation: &str,
+        resolver: &Arc<SecretResolver>,
+    ) -> Result<Arc<dyn TokenProvider>> {
+        if let Some(client) = &self.grant(operation)?.private_key_jwt {
+            return Ok(Arc::new(self.accounts.get(client, resolver)));
         }
         Ok(Arc::new(Credential {
-            resolver: self.resolver.clone(),
+            resolver: resolver.clone(),
             reference: self
                 .grant(operation)?
                 .token_ref
@@ -443,7 +452,10 @@ impl Site {
 
     /// An earlier installation signs in with the present token or client, its
     /// key, scopes and resource. `check_prior` has admitted every one of them.
+    /// From here on it shares the present clients. Until then it has its own,
+    /// because the same reference can lead to another secret there.
     fn adopt_credentials(&mut self, active: &Site) {
+        self.accounts = active.accounts.clone();
         for (alias, provider) in &mut self.config.providers {
             for (name, grant) in &mut provider.operations {
                 if let Ok(present) = active.grant(&format!("{alias}.{name}")) {
@@ -455,10 +467,11 @@ impl Site {
     }
 
     /// The open requests of `operation` were sent with the credential of an
-    /// earlier installation. The token or client that follows it must be the
-    /// same account. A token that has ended still names its account.
-    async fn same_account(&self, earlier: &Site, operation: &str) -> Result<()> {
-        let Ok(token) = earlier.token(operation)?.bearer_token().await else {
+    /// earlier installation, which gives this token. The token or client that
+    /// follows it must be the same account. A token that has ended still names
+    /// its account.
+    async fn same_account(&self, earlier: Arc<dyn TokenProvider>, operation: &str) -> Result<()> {
+        let Ok(token) = earlier.bearer_token().await else {
             return Err(self.refuse_switch(operation, SwitchProblem::EarlierWithoutToken));
         };
         let Some(account) = Caller::of(token).id().cloned() else {
@@ -605,6 +618,7 @@ impl Site {
             prior: None,
             owner,
             plan: runtime.plan.clone(),
+            v2: checked.composition.is_some(),
         })
     }
 
@@ -873,6 +887,8 @@ struct BoundOwner {
     prior: Option<Box<Site>>,
     owner: ProductOwner,
     plan: Arc<registry_flow::InstalledPlan>,
+    /// The worker of this package keeps a request apart that never left.
+    v2: bool,
 }
 
 impl BoundOwner {
@@ -931,6 +947,23 @@ impl BoundOwner {
             _ => None,
         }
     }
+}
+
+/// Whether the worker takes this answer to a first dispatch as proof that its
+/// owner has nothing, or gives the attempt back, which says the same later. It
+/// speaks for one try alone. An owner may take a request and then deny the
+/// account a further call of the same try, so after a denial such an answer
+/// proves nothing.
+fn counts_as_unsent(answer: &Observation) -> bool {
+    matches!(
+        answer,
+        Observation::NotDispatched
+            | Observation::Busy { .. }
+            | Observation::Refused
+            | Observation::RecipientIssuerUnknown
+            | Observation::OtherAccount
+            | Observation::ReturnUnavailable
+    )
 }
 
 struct Dispatch {
@@ -1105,22 +1138,39 @@ impl Owner for Dispatch {
                     }
                 }
                 crate::on_behalf(request, async {
+                    let v2 = self.bound(request).is_some_and(|bound| bound.v2);
+                    let ask = || async {
+                        match owner.observe(&selected, mode, accepted).await {
+                            // The v1alpha1 worker knows no refusal of one request.
+                            Observation::Refused if !v2 => Observation::Denied,
+                            answer => answer,
+                        }
+                    };
                     let since = Instant::now();
-                    let answer = owner.observe(&selected, mode, accepted).await;
+                    let answer = ask().await;
                     if !matches!(answer, Observation::Denied | Observation::Refused) {
                         return answer;
                     }
                     match self.renewed(request, since).await {
                         _ if !self.repeatable(request, mode) => answer,
-                        Ok(true) => owner.observe(&selected, mode, accepted).await,
+                        Ok(true) => {
+                            let again = ask().await;
+                            if mode == Mode::Dispatch
+                                && matches!(answer, Observation::Denied)
+                                && counts_as_unsent(&again)
+                            {
+                                Observation::Unknown
+                            } else {
+                                again
+                            }
+                        }
                         Ok(false) => answer,
-                        // The owner has judged a token, and nobody can say yet
-                        // whether a fresh one fares better.
-                        Err(_no_fresh_token) if mode == Mode::Dispatch => {
-                            let v2 = self
-                                .bound(request)
-                                .is_some_and(|b| b.plan.checked().composition.is_some());
-                            crate::known_to_format(v2, Observation::NotDispatched)
+                        // Nobody can say yet whether a fresh token fares better.
+                        // Only a refused request took nothing for certain.
+                        Err(_no_fresh_token)
+                            if mode == Mode::Dispatch && matches!(answer, Observation::Refused) =>
+                        {
+                            Observation::NotDispatched
                         }
                         Err(_no_fresh_token) => Observation::Unknown,
                     }
@@ -1348,8 +1398,12 @@ async fn run_installed(
         cli.command,
         Operation::Plan { .. } | Operation::Apply { .. }
     );
+    let revision = runtime.plan.package().binding_revision()?;
+    // Per version, the operations that signed in differently from now.
+    let mut switched = BTreeMap::from([(revision.clone(), Vec::new())]);
+    let mut earlier_tokens = Vec::new();
     owners.insert(
-        runtime.plan.package().binding_revision()?,
+        revision,
         dispatch.site.bind(
             &runtime,
             database.as_ref(),
@@ -1371,22 +1425,21 @@ async fn run_installed(
             .get(i)
             .map(|p| Site::load(p, posture, diagnostic))
             .transpose()?;
-        if let Some(site) = &mut old {
-            site.resolver = dispatch.site.resolver.clone();
-            site.accounts = dispatch.site.accounts.clone();
-        }
+        // Its contracts and keys come from the present secret providers. Only
+        // its tokens and clients lie where that installation kept them.
+        let own = old
+            .as_mut()
+            .map(|site| std::mem::replace(&mut site.resolver, dispatch.site.resolver.clone()));
         let site = old.as_ref().unwrap_or(&dispatch.site);
         let prior =
             site.load_runtime(&path, cli.posture.as_deref(), dispatch.clone(), diagnostic)?;
-        if let Some(site) = &mut old {
-            let switched = check_prior(&dispatch.site, site, &runtime, &prior, diagnostic)?;
-            if proposed {
-                // The earlier credential is needed until the approval, and not
-                // afterwards. Each request then compares its own account.
-                for operation in &switched {
-                    dispatch.site.same_account(site, operation).await?;
-                }
+        let revision = prior.plan.package().binding_revision()?;
+        if let (Some(site), Some(own)) = (&mut old, &own) {
+            let moved = check_prior(&dispatch.site, site, &runtime, &prior, diagnostic)?;
+            for operation in moved.iter().filter(|_| proposed) {
+                earlier_tokens.push((operation.clone(), site.token_from(operation, own)?));
             }
+            switched.insert(revision.clone(), moved);
             site.adopt_credentials(&dispatch.site);
         } else {
             dispatch.site.validate(
@@ -1397,7 +1450,6 @@ async fn run_installed(
             )?;
         }
         let site = old.as_ref().unwrap_or(&dispatch.site);
-        let revision = prior.plan.package().binding_revision()?;
         let bound = site.bind(&prior, database.as_ref(), Deployment::Prior, diagnostic);
         if bound.is_err() && diagnostic.is_none() {
             *diagnostic = site.refusal.get().cloned();
@@ -1408,6 +1460,22 @@ async fn run_installed(
             return Err(Error::Incompatible);
         }
         previous.push(prior.plan);
+    }
+    if !earlier_tokens.is_empty() {
+        let ledger = runtime.database(false).await?;
+        let active = ledger.active_binding_revision().await?;
+        // The earlier credential is needed until the approval, and not
+        // afterwards: `apply` of the active version has compared the accounts
+        // of every operation that signs in there as it does now.
+        let approved = active.and_then(|revision| switched.remove(&revision));
+        for (operation, token) in earlier_tokens {
+            if approved
+                .as_ref()
+                .is_none_or(|moved| moved.contains(&operation))
+            {
+                dispatch.site.same_account(token, &operation).await?;
+            }
+        }
     }
     if proposed || matches!(cli.command, Operation::Serve { .. }) {
         for bound in owners.values() {

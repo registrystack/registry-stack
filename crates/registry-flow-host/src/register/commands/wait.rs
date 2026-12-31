@@ -10,7 +10,10 @@ use registry_breg_client::{
     BRegProposalDisposition as Disposition, BRegProposalObservation, BRegProposalState as State,
     BRegProposalSubmission,
 };
-use registry_flow_core::proposal::{Until, Wait};
+use registry_flow_core::{
+    proposal::{Until, Wait, PUBLIC_REASON},
+    Fields,
+};
 
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Resolution {
@@ -204,6 +207,17 @@ pub(super) fn reconcile(
     }
 }
 
+/// The reviewer's words for the person who asked. The client accepts a decision
+/// only beside the outcome it states, and only text that its owner may release.
+pub(super) fn public_reason<'a>(
+    outputs: &Fields,
+    proof: &'a BRegProposalObservation,
+) -> Option<&'a str> {
+    let decision = proof.decision.as_ref()?;
+    outputs.get(PUBLIC_REASON)?;
+    decision.public_reason.as_deref()
+}
+
 pub(super) fn remaining(limit: u64, used: Option<usize>) -> Result<u64> {
     limit
         .checked_sub(used.ok_or(Error::Invalid)? as u64)
@@ -272,6 +286,9 @@ impl Commands {
                     "revision":revision,"submissionVersion":held.version});
                 if let Some(id) = ask {
                     output["askId"] = json!(id);
+                }
+                if let Some(reason) = public_reason(&self.export.outputs, &proof) {
+                    output[PUBLIC_REASON] = json!(reason);
                 }
                 let mut evidence = json!({"effectDigest":held.effect,"current":submission.current});
                 if status == "applied" {

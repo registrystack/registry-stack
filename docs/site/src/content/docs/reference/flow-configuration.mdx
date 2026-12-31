@@ -223,14 +223,14 @@ The task takes no direct inputs.
 
 | Activity | Selection | What the result establishes |
 | --- | --- | --- |
-| `await-proposal` | Keep the Proposal ID, submission version and revision together. | Wait for `applied` before announcing a change. Attach a timer for the path when nobody has decided in time, or a condition event for the path when an earlier read changes. |
+| `await-proposal` | Keep the Proposal ID, submission version and revision together. | Wait for `applied` before announcing a change. The optional output `publicReason` gives the reason of a refusal, if the reviewer released one. Attach a timer for the path when nobody has decided in time, or a condition event for the path when an earlier read changes. |
 | `proposal-operation` | For manual application, select `command: apply` with a separate Apply grant. | Check settlement again after the command. |
 | `check-evidence` | Bind the question to the verified applicant and filing. | Only `verified` supplies the Boolean answer and validity interval. A false answer differs from `not-established`. |
 | `request-presentation` | Check the holder, audience and purpose in the profile. | Distinguish `verified` from `declined`, `not-verified` and `presentation-expired`. |
 | `offer-credential` | Choose `until: issued` to wait for issuance. | Branch on `issued` or `offer-expired`. |
 | `check-credential-status` | Use a protected credential reference and `statusPolicy: required`. | Returns `current`, `suspended` or `revoked`. A policy of `not-checked` returns only `not-checked`. |
 
-{/* Evidence: crates/registry-flow-core/tests/proposal.rs settlement_and_automatic_modes_do_not_export_ready_or_invent_approval and products/flow/integration/proposal_address/README.md and products/flow/integration/evidence_journey/project.py usableUntil and crates/registry-flow-core/src/evidence.rs StatusPolicy and crates/registry-flow-core/tests/evidence.rs no_credential_status_without_a_protected_source_and_explicit_policy */}
+{/* Evidence: crates/registry-flow-core/tests/proposal.rs settlement_and_automatic_modes_do_not_export_ready_or_invent_approval a_wait_can_pass_on_the_public_reason_that_the_register_may_leave_out and products/flow/integration/proposal_address/README.md and products/flow/integration/evidence_journey/project.py usableUntil and crates/registry-flow-core/src/evidence.rs StatusPolicy and crates/registry-flow-core/tests/evidence.rs no_credential_status_without_a_protected_source_and_explicit_policy */}
 
 ### HTTP requests and notifications
 

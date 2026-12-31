@@ -507,6 +507,46 @@ fn the_owner_must_confirm_the_disposition_for_this_version() {
 }
 
 #[test]
+fn the_public_reason_comes_from_the_decision_and_only_if_the_contract_lists_it() {
+    use registry_breg_client::BRegProposalObservation;
+    use registry_flow_core::{
+        proposal::{PUBLIC_REASON, PUBLIC_REASON_BYTES},
+        Fields,
+    };
+    assert_eq!(
+        PUBLIC_REASON_BYTES as usize,
+        registry_review_protocol::MAXIMUM_PUBLIC_REASON_BYTES
+    );
+    let mut outputs: Fields = serde_json::from_value(json!({
+        "status":{"type":"code","codes":["applied","rejected"],"basis":"confirmed"},
+        "publicReason":{"type":"string","maximumLength":2000,"maximumUtf8Bytes":2000,
+            "optional":true,"on":["rejected","changes-requested"],"basis":"confirmed"}
+    }))
+    .unwrap();
+    let observed = |decision: Value| -> BRegProposalObservation {
+        let mut value = json!({"id":ID,"actionId":"amend","actionRevision":effect(),
+            "effectDigest":effect(),"submissionVersion":1,"revision":3,"disposition":"rejected"});
+        value["decision"] = decision;
+        serde_json::from_value(value).unwrap()
+    };
+    let decided = json!({"status":"rejected","decidedAt":"2027-04-04T09:00:00Z"});
+    let mut explained = decided.clone();
+    let longest = "é".repeat(PUBLIC_REASON_BYTES as usize / 2);
+    explained["publicReason"] = json!(longest);
+    let proof = observed(explained);
+    let text = wait::public_reason(&outputs, &proof).unwrap();
+    assert_eq!(text, longest);
+    assert!(validate(&outputs, &json!({"status":"rejected","publicReason":text})).is_ok());
+    // A refusal without a reason is still a refusal.
+    assert_eq!(wait::public_reason(&outputs, &observed(decided)), None);
+    assert!(validate(&outputs, &json!({"status":"rejected"})).is_ok());
+    assert_eq!(wait::public_reason(&outputs, &observed(Value::Null)), None);
+    // A run stores no words that its author did not ask for.
+    outputs.remove(PUBLIC_REASON);
+    assert_eq!(wait::public_reason(&outputs, &proof), None);
+}
+
+#[test]
 fn an_approval_that_nobody_used_in_time_asks_for_a_new_submission() {
     let mut expired = submission();
     expired["review"] = json!({"state":"expired","resultId":ASK});

@@ -150,6 +150,25 @@ pub const HANDLE: [&str; 3] = ["proposalId", "revision", "submissionVersion"];
 /// The results of a command. The handle comes with the first one only.
 pub const RESULTS: [&str; 3] = ["committed", "refused", "conflict"];
 
+/// The reviewer's public reason. A wait passes it on if its contract lists it.
+pub const PUBLIC_REASON: &str = "publicReason";
+/// The longest reason that an owner releases, in UTF-8 bytes.
+pub const PUBLIC_REASON_BYTES: u32 = 2000;
+
+/// The register promises no reason, so the output is optional. It must hold
+/// the longest one, because a shorter limit would stop a decided run.
+fn public_reason(f: &Field) -> bool {
+    f.kind == Type::String
+        && f.basis == Basis::Confirmed
+        && f.optional
+        && !f.constant
+        && f.minimum_chars() <= 1
+        && f.string_limits()
+            .is_some_and(|(chars, bytes)| chars.min(bytes) >= PUBLIC_REASON_BYTES)
+        && f.on.iter().map(LocalId::as_str).collect::<BTreeSet<_>>()
+            == BTreeSet::from(["changes-requested", "rejected"])
+}
+
 /// The handle in the one shape that `validate` accepts.
 pub(crate) fn handle_fields(provider: &str, action: &str, on: &[&str]) -> Option<Fields> {
     let mut fields = json!({
@@ -397,7 +416,13 @@ pub fn validate(op: &Operation, provider: &str) -> Result<(), Diagnostic> {
             "Bind the complete handle and any ask to one confirmed producer for this Action.",
         ));
     }
-    if op.outputs.len() != HANDLE.len() + 1 + usize::from(ask)
+    let reason = op
+        .wait
+        .is_some()
+        .then(|| op.outputs.get(PUBLIC_REASON))
+        .flatten();
+    if op.outputs.len() != HANDLE.len() + 1 + usize::from(ask) + usize::from(reason.is_some())
+        || !reason.is_none_or(public_reason)
         || !handle(&op.outputs, provider, action, on)
         || !op.outputs.get("status").is_some_and(|f| {
             confirmed(f, Type::Code, &[])
@@ -410,7 +435,7 @@ pub fn validate(op: &Operation, provider: &str) -> Result<(), Diagnostic> {
     {
         return Err(invalid(
             "outputs",
-            "Project only the confirmed status, handle and conditional ask identifier.",
+            "Project only the confirmed status, handle and conditional ask identifier. A wait can add publicReason, an optional confirmed string of 2000 characters and bytes on rejected and changes-requested.",
         ));
     }
     Ok(())

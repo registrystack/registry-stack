@@ -150,6 +150,8 @@ async fn ended(flow: &Flow, caller: &Principal, run: Uuid, at: &mut i64) {
     assert!(matches!(turn, Turn::Done(_)), "{:?}", status.reason);
 }
 
+/// The tests of a refusal start with an owner that has said so. The host shows
+/// which answers of a product mean it.
 #[tokio::test]
 async fn a_first_refusal_was_not_sent_and_cancelling_asks_nobody() {
     let owner = Scripted::new([Some(Observation::Refused)]);
@@ -754,6 +756,24 @@ async fn a_stopped_message_to_a_busy_receiver_is_never_sent_again() {
         limit: None,
     };
     stopped_after(busy, &[Mode::Dispatch, Mode::Close], "prevented").await;
+}
+
+#[tokio::test]
+async fn a_stopped_message_that_may_have_been_taken_asks_its_owner() {
+    let calls = [Mode::Dispatch, Mode::Close];
+    stopped_after(Observation::Unknown, &calls, "prevented").await;
+}
+
+#[tokio::test]
+async fn a_stopped_document_that_may_have_been_taken_asks_its_owner() {
+    let owner = Scripted::new([Some(Observation::Unknown), prevented()]);
+    let (flow, caller, run, _dir) = started(owner.clone(), true).await;
+    let mut at = 1;
+    called(&flow, run, &mut at, &owner, 1).await;
+    command(&flow, &caller, run, Action::Cancel).await;
+    ended(&flow, &caller, run, &mut at).await;
+    assert_eq!(owner.modes(), [Mode::Dispatch, Mode::Close]);
+    assert_eq!(disposition(&flow, run).await, "prevented");
 }
 
 #[tokio::test]

@@ -570,7 +570,8 @@ def values(journey, existing):
     return {key: all_fields[key] for key in journey.fields}
 
 
-def hosted_setup(args, service, root, env, journey, existing, stack):
+def hosted_setup(args, service, root, env, journey, existing, stack, adapt=None):
+    """Activate the journey. `adapt` may change the installation and the runtime file before that."""
     import hosted
     report = hosted.run([args.flow_bin_dir / "flow", "build", root / "flow",
                          "--output", root / "package", "--format", "json"], env)
@@ -589,6 +590,8 @@ def hosted_setup(args, service, root, env, journey, existing, stack):
     settings["clients"][CLIENT] = dict(role=CLIENT, scopes={"flow:start": "start",
                                                           "flow:own": "read-own",
                                                           "flow:result": "read-result"})
+    if adapt:
+        adapt(config, settings)
     write(root / "runtime.yaml", settings)
     write(root / "service.yaml", dict(apiVersion="id.registrystack.org/formats/rstack/service/v1alpha1",
                                       kind="RStackService", roles=roles))

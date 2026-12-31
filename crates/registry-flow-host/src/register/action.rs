@@ -20,6 +20,47 @@ fn refused(mode: Mode, status: Option<u16>, code: Option<BRegProblemCode>) -> bo
         && code == Some(BRegProblemCode::PreconditionFailed)
 }
 
+/// What a 401 or 403 to the invocation proves. A page of something in between
+/// does not say what became of the request.
+fn denied_write(
+    mode: Mode,
+    status: Option<u16>,
+    code: Option<BRegProblemCode>,
+) -> Option<Observation> {
+    (mode == Mode::Dispatch && matches!(status, Some(401 | 403))).then(|| {
+        if not_allowed(status, code) {
+            Observation::Refused
+        } else {
+            Observation::Unknown
+        }
+    })
+}
+
+#[test]
+fn only_the_register_says_that_it_did_not_allow_an_action() {
+    let missing_right = Some(BRegProblemCode::ProfileNotAuthorized);
+    let denied = |status, code| denied_write(Mode::Dispatch, Some(status), code);
+    assert!(matches!(
+        denied(403, missing_right),
+        Some(Observation::Refused)
+    ));
+    assert!(matches!(
+        denied(401, Some(BRegProblemCode::AuthenticationRefused)),
+        Some(Observation::Refused)
+    ));
+    // A code of another status, and an answer without any.
+    assert!(matches!(
+        denied(401, missing_right),
+        Some(Observation::Unknown)
+    ));
+    assert!(matches!(denied(403, None), Some(Observation::Unknown)));
+    assert!(denied(404, None).is_none());
+    // A lookup that is denied leaves open what the invocation before it did.
+    for mode in [Mode::Lookup, Mode::Close] {
+        assert!(denied_write(mode, Some(403), missing_right).is_none());
+    }
+}
+
 // The client gets its token and its connection before it sends anything.
 fn never_left(mode: Mode, error: &BaseRegistryClientError) -> bool {
     mode == Mode::Dispatch
@@ -589,7 +630,8 @@ impl Action {
                 Ok(Observation::NoReceipt)
             }
             Err(error) if never_left(mode, &error) => Ok(Observation::NotDispatched),
-            Err(error) => Ok(crate::failed_attempt(breg_error(error))),
+            Err(error) => Ok(denied_write(mode, error.status(), error.problem_code())
+                .unwrap_or_else(|| crate::failed_attempt(breg_error(error)))),
         }
     }
 }

@@ -34,6 +34,9 @@ class ProposalCommands(unittest.TestCase):
                 else:
                     self.assertEqual(op["wait"]["until"], "resolution")
                     self.assertEqual(op["wait"]["applicationMode"], "manual")
+                    reason = op["outputs"]["publicReason"]
+                    self.assertTrue(reason["optional"])
+                    self.assertEqual(reason["on"], ["rejected", "changes-requested"])
             self.assertEqual(guards["revise"], 'resolution.status = "changes-requested"')
             self.assertEqual(guards["resolution"], 'add.status = "committed"')
             self.assertEqual(guards["add"], 'retry.status = "committed"')

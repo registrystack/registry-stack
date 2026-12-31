@@ -20,6 +20,8 @@ uses `assess.outcome` to choose a route. A clear finding reaches a
 14-day wait. The example advances the clock by 1,209,600 seconds. A blocked
 finding reaches `referred` immediately. Both traces include the call path.
 A wait has no recipient and sends no request.
+A return field always has a value. An optional value, such as a public reason,
+can leave a service at its own end event but not a procedure.
 
 The summary describes start roles, decisions, recipients, fields, limits and
 endings for each service. Each external request counts once, even if delivery

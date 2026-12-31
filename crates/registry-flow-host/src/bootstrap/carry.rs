@@ -420,6 +420,34 @@ async fn host(paths: &(PathBuf, PathBuf), command: Operation) -> Result<Value> {
     .await
 }
 
+/// Plan a version with the installations of the earlier ones, or apply it with
+/// the digest of its plan.
+pub(super) async fn upgrade(
+    paths: &(PathBuf, PathBuf),
+    prior: &[&(PathBuf, PathBuf)],
+    approved: Option<&str>,
+) -> Result<Value> {
+    let (runtimes, installations): (Vec<_>, Vec<_>) =
+        prior.iter().map(|paths| (*paths).clone()).unzip();
+    let command = match approved {
+        Some(digest) => apply(&json!({ "planDigest": digest }), &runtimes),
+        None => plan(&runtimes),
+    };
+    let cli = Cli {
+        posture: Some("development".into()),
+        runtime: paths.0.clone(),
+        command,
+    };
+    run_with_prior(cli, &paths.1, &installations).await
+}
+
+/// Let the installation read its secrets from another directory.
+pub(super) fn secrets_in(installation: &Path, root: &Path) {
+    let mut document: Value = serde_json::from_slice(&fs::read(installation).unwrap()).unwrap();
+    document["secretProviders"]["file"]["root"] = json!(root);
+    fs::write(installation, document.to_string()).unwrap();
+}
+
 fn plan(prior: &[PathBuf]) -> Operation {
     Operation::Plan {
         prior: prior.to_vec(),
@@ -505,7 +533,9 @@ fn rebuilding_a_prior_plan_requires_current_grants_and_pins_the_route() {
     dir.close().unwrap();
 }
 
-async fn activate_original(original: &(PathBuf, PathBuf)) -> (Database, Arc<Api>, Principal) {
+pub(super) async fn activate_original(
+    original: &(PathBuf, PathBuf),
+) -> (Database, Arc<Api>, Principal) {
     host(original, Operation::Migrate).await.unwrap();
     let first = host(original, plan(&[])).await.unwrap();
     host(original, apply(&first, &[])).await.unwrap();
@@ -520,7 +550,7 @@ async fn activate_original(original: &(PathBuf, PathBuf)) -> (Database, Arc<Api>
     (db, api, user)
 }
 
-async fn admit(api: &Api, user: &Principal) -> uuid::Uuid {
+pub(super) async fn admit(api: &Api, user: &Principal) -> uuid::Uuid {
     api.flow
         .admit(
             user,

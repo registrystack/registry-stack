@@ -36,6 +36,8 @@ run_case() {
 run_case endpoint bootstrap::carry::changed_endpoint_must_not_strand_a_prior_run
 run_case projection bootstrap::carry::changed_projection_must_not_strand_a_prior_run
 run_case original bootstrap::carry::open_runs_require_the_original_installation
+run_case token bootstrap::account::tests::the_earlier_token_is_needed_until_the_move_to_a_client_is_applied
+run_case clients bootstrap::account::tests::an_earlier_client_is_read_from_its_own_secret_providers
 run_case repeatable bootstrap::carry::activation_rechecks_admission_under_repeatable_read
 
 # Production uses two ordinary logins. A superuser fixture would hide missing
@@ -104,6 +106,7 @@ ledger_tests=(
 	occurrence_tests::absent_owner::a_change_waits_for_a_register_that_is_away
 	occurrence_tests::absent_owner::a_change_waits_for_a_token_and_is_then_sent_once
 	occurrence_tests::absent_owner::a_question_keeps_its_own_time_while_the_office_is_away
+	occurrence_tests::absent_owner::a_stopped_question_that_may_have_been_taken_asks_its_office
 	occurrence_tests::absent_owner::a_stopped_run_asks_an_absent_owner_again_without_spinning
 	occurrence_tests::absent_owner::accepted_work_without_an_answer_is_held_after_one_last_question
 	occurrence_tests::absent_owner::an_absent_office_cannot_extend_the_time_of_a_question
@@ -147,6 +150,8 @@ ledger_tests=(
 	occurrence_tests::delivery::a_refused_message_takes_the_path_that_the_author_drew_for_it
 	occurrence_tests::delivery::a_refused_repeat_does_not_hand_the_message_to_another_account
 	occurrence_tests::delivery::a_stop_records_a_message_that_was_accepted_before_it
+	occurrence_tests::delivery::a_stopped_document_that_may_have_been_taken_asks_its_owner
+	occurrence_tests::delivery::a_stopped_message_that_may_have_been_taken_asks_its_owner
 	occurrence_tests::delivery::a_stopped_message_that_never_left_is_never_sent
 	occurrence_tests::delivery::a_stopped_message_to_a_busy_receiver_is_never_sent_again
 	occurrence_tests::delivery::a_stopped_message_waits_for_the_account_that_sent_it

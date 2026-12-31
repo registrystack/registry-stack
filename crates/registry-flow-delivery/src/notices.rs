@@ -493,18 +493,21 @@ impl Sender {
     }
 }
 
-/// The owner authorizes and prepares a submission before it stores anything, so
-/// a typed refusal of the caller or of the request took nothing, and a refused connection carried
-/// none. Its limit takes nothing either, but Notifications counts before it
+/// The owner checks the account and prepares a submission before it stores
+/// anything, so a typed refusal of either took nothing, and a refused connection
+/// carried none. Its limit takes nothing either, but Notifications counts before it
 /// looks for the key, so it says nothing about an earlier request. An answer
 /// without a typed code can come from something in between, which may have
 /// passed the request on.
 fn submission_failure(error: NotificationsClientError) -> Failure {
     match error {
         NotificationsClientError::Problem {
-            status: 400 | 401 | 403 | 404 | 405 | 413 | 415 | 422,
+            status: 400 | 404 | 405 | 413 | 415 | 422,
             ..
         } => Failure::Refused,
+        NotificationsClientError::Problem {
+            status: 401 | 403, ..
+        } => Failure::NotAllowed,
         NotificationsClientError::Problem {
             status: 429,
             code,
@@ -590,6 +593,11 @@ mod tests {
             };
             assert_eq!(submission_failure(taken), Failure::Unknown);
         }
+        // Notifications checks the account first. A read of the message that it
+        // denies says nothing about the submission before it.
+        let denied = || answer(403, ProblemCode::ProfileNotAuthorized);
+        assert_eq!(submission_failure(denied()), Failure::NotAllowed);
+        assert_eq!(failure(denied()), Failure::Denied);
         // The read after an accepted submission has its own rule. Neither a
         // limit nor a closed port says there that the message never left.
         assert_eq!(failure(limit()), Failure::Unavailable);
@@ -605,9 +613,13 @@ mod tests {
             kind: TransportKind::Timeout,
         };
         assert_eq!(submission_failure(lost), Failure::Unknown);
-        for status in [401, 403, 422] {
+        for (status, expected) in [
+            (401, Failure::NotAllowed),
+            (403, Failure::NotAllowed),
+            (422, Failure::Refused),
+        ] {
             let refused = answer(status, ProblemCode::ReceiptUnresolved);
-            assert_eq!(submission_failure(refused), Failure::Refused);
+            assert_eq!(submission_failure(refused), expected);
         }
         // The lookup after either of them is what permits the same request.
         let absent = answer(409, ProblemCode::ReceiptUnresolved);

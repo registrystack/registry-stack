@@ -618,6 +618,24 @@ impl Database {
         })
     }
 
+    /// The binding revision of the version that this ledger runs.
+    pub async fn active_binding_revision(&self) -> Result<Option<String>> {
+        let client = self.client().await?;
+        let active = activation::active_activation(&**client, &layout())
+            .await
+            .map_err(unverified_ledger)?;
+        let Some(active) = active else {
+            return Ok(None);
+        };
+        let row = client
+            .query_opt(
+                "SELECT binding_revision FROM flow_packages WHERE activation_id=$1",
+                &[&active.activation_id],
+            )
+            .await?;
+        Ok(row.map(|row| row.get(0)))
+    }
+
     /// Refuse a stale plan, wrong database, changed role, or incompatible
     /// history before admitting any runs under a new activation.
     pub async fn activate(

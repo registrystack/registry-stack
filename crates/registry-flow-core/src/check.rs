@@ -1286,7 +1286,7 @@ impl Plan {
                         if map
                             .source()
                             .and_then(|k| available(&state, k))
-                            .is_none_or(|f| !f.publish || f.optional)
+                            .is_none_or(|f| !f.publish)
                         {
                             return Err(invalid(&format!("{id}.{name}")));
                         }

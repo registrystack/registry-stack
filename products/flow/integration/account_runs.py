@@ -123,6 +123,23 @@ def channel(service):
             worker.join(timeout=5)
 
 
+def command(host, admission, action):
+    """Give the run a command of the operator and wait until it is taken."""
+    token = dict(cancel="CANCELLER", reconcile="RECONCILER")[action]
+
+    def post():
+        # The worker may write the next revision between the status and the command.
+        body = dict(action=action, commandId=str(uuid.uuid4()), reasonCode="incident",
+                    expectedRevision=host.status(admission)["revision"])
+        code, answer, _ = exchange(host.origin, admission["statusLink"] + "/commands",
+                                   {"Authorization": "Bearer " + host.env[token]}, method="POST",
+                                   body=body, expected=(200, 409))
+        assert code == 200 or answer["code"] == "flow.request.conflict"
+        return code == 200
+
+    wait_for(post, 30)
+
+
 class Case:
     def __init__(self, host, service, vault, state, name):
         self.host, self.service, self.vault, self.state, self.name = host, service, vault, state, name
@@ -146,19 +163,7 @@ class Case:
             assert done.wait(60), self.state.failures
 
     def command(self, action):
-        token = dict(cancel="CANCELLER", reconcile="RECONCILER")[action]
-
-        def post():
-            # The worker may write the next revision between the status and the command.
-            body = dict(action=action, commandId=str(uuid.uuid4()), reasonCode="incident",
-                        expectedRevision=self.host.status(self.admission)["revision"])
-            code, answer, _ = exchange(self.host.origin, self.admission["statusLink"] + "/commands",
-                                       {"Authorization": "Bearer " + self.host.env[token]}, method="POST",
-                                       body=body, expected=(200, 409))
-            assert code == 200 or answer["code"] == "flow.request.conflict"
-            return code == 200
-
-        wait_for(post, 30)
+        command(self.host, self.admission, action)
 
     def settled(self):
         """The run has ended, or it names the changed account as its reason to wait."""

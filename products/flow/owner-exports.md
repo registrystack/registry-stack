@@ -236,7 +236,8 @@ and the types.
   `retry`, `cancel` or `apply` under `proposal.command`. Select action
   inputs only for `start`, `edit`, `revise` and `rebase`.
 - `await-proposal` takes a `wait` whose `applicationMode` matches the
-  action.
+  action. To [pass on the reason of a refusal](activities.md#wait-for-a-reviewed-change),
+  write the output `publicReason`. It is the one output that the mapping may name.
 - After `start`, state one origin for `proposalId`. The other two parts of
   the handle follow from the same step. Give all three yourself when that
   step uses other names.

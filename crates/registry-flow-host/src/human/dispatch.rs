@@ -32,6 +32,21 @@ pub(super) fn may_send_again(body: &Body, error: &CaseworkClientError) -> bool {
         )
 }
 
+/// What a failed create proves. A refused connection carried nothing. Casework
+/// checks the account before it opens a review, so its own refusal opened none.
+/// It speaks for this request alone.
+pub(super) fn unopened(error: CaseworkClientError) -> Result<Observation> {
+    match error {
+        CaseworkClientError::Transport {
+            kind: TransportKind::Connect,
+        } => Ok(Observation::NotDispatched),
+        CaseworkClientError::Problem {
+            status: 401 | 403, ..
+        } => Ok(Observation::Refused),
+        error => Err(owner_error(error)),
+    }
+}
+
 impl Office {
     async fn bearer(&self) -> Result<BearerToken> {
         self.token.bearer_token().await.map_err(crate::no_token)
@@ -207,10 +222,7 @@ impl Office {
                     .await
                 {
                     Ok(r) => r.value,
-                    Err(CaseworkClientError::Transport {
-                        kind: TransportKind::Connect,
-                    }) => return Ok(Observation::NotDispatched),
-                    Err(error) => return Err(owner_error(error)),
+                    Err(error) => return unopened(error),
                 };
                 return Ok(Observation::Accepted(self.acceptance(r, body, &receipt)?));
             }
@@ -227,10 +239,7 @@ impl Office {
         };
         let (accepted, timed) = match created {
             Ok(accepted) => accepted,
-            Err(CaseworkClientError::Transport {
-                kind: TransportKind::Connect,
-            }) => return Ok(Observation::NotDispatched),
-            Err(error) => return Err(owner_error(error)),
+            Err(error) => return unopened(error),
         };
         require(
             !accepted.request_id.is_nil()

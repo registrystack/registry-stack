@@ -73,6 +73,13 @@ pub(crate) fn foreign(error: &BaseRegistryClientError) -> bool {
     }
 }
 
+/// The register itself refused the account of a write. It checks the account
+/// before it writes anything, so this write took nothing. An answer without a
+/// code of the register can come from something in between.
+fn not_allowed(status: Option<u16>, code: Option<registry_breg_client::BRegProblemCode>) -> bool {
+    matches!(status, Some(401 | 403)) && code.is_some_and(|code| Some(code.status()) == status)
+}
+
 pub(crate) fn breg_error(error: BaseRegistryClientError) -> Error {
     if let BaseRegistryClientError::Token(missing) = error {
         return crate::no_token(missing);

@@ -4,7 +4,7 @@ use crate::{
     bootstrap::{carry, check_prior, Deployment, Dispatch, Runtime, Site},
     caller::{tokens, Caller},
 };
-use registry_flow::{Error, Invocation, Mode, Observation, Owner, Plan};
+use registry_flow::{Acceptance, Error, Invocation, Mode, Observation, Owner, Plan};
 use registry_platform_config::SecretProvider;
 use registry_platform_testing::{
     fixtures, CapturedDiagnosticLogs, TestAuthorizationServer, TestClient,
@@ -349,6 +349,7 @@ fn host(root: &Path, office: &Peer, issuer: &Peer) -> (Dispatch, Invocation) {
     request.call = plan.invocation("notify", &call).unwrap();
     request.step = call.step;
     request.binding_revision = runtime.plan.package().binding_revision().unwrap();
+    request.protected["process"] = json!("notify");
     let by_revision = OnceLock::new();
     let owners = BTreeMap::from([(request.binding_revision.clone(), bound)]);
     assert!(by_revision.set(owners).is_ok());
@@ -443,13 +444,101 @@ async fn an_owner_that_refuses_the_token_waits_while_no_fresh_one_comes() {
     host.access(&request).await.unwrap();
     request.protected["prepared"] = host.prepare(&request).await.unwrap().unwrap();
     issuer.answers(503, json!({}));
-    // Neither a refusal that holds the run nor a second request. This package
-    // has the first format, which knows no request that took nothing.
+    // Neither a refusal that holds the run nor a second request.
     for (mode, asked) in [(Mode::Dispatch, 1), (Mode::Lookup, 2)] {
         let answer = host.observe(&request, mode, None).await;
         assert!(matches!(answer, Observation::Unknown));
         assert_eq!((office.asked(), issuer.asked()), (asked, 2));
     }
+}
+
+/// An owner whose tries end as listed. It may have taken a request and denied
+/// a further call of the same try, as a store does that checks a new access.
+struct Tries(Mutex<Vec<Observation>>);
+
+#[async_trait]
+impl Owner for Tries {
+    async fn permits(&self, _: &Invocation) -> bool {
+        true
+    }
+
+    async fn observe(&self, _: &Invocation, _: Mode, _: Option<&Acceptance>) -> Observation {
+        self.0.lock().unwrap().remove(0)
+    }
+}
+
+/// The answer to a first dispatch, for a worker that counts a request which
+/// never left as unsent.
+async fn dispatched(tries: Vec<Observation>, signs_in: bool) -> Observation {
+    dispatched_by(true, tries, signs_in).await
+}
+
+async fn dispatched_by(v2: bool, tries: Vec<Observation>, signs_in: bool) -> Observation {
+    let dir = carry::fixture();
+    let root = dir.path().canonicalize().unwrap();
+    let office = Peer::start(500, json!({})).await;
+    let issuer = Peer::start(200, granted("first")).await;
+    let (mut host, request) = host(&root, &office, &issuer);
+    host.access(&request).await.unwrap();
+    if !signs_in {
+        issuer.answers(503, json!({}));
+    }
+    let bound = host.by_revision.get_mut().unwrap();
+    let bound = bound.get_mut(&request.binding_revision).unwrap();
+    bound.v2 = v2;
+    let step = bound.plan.checked().processes["notify"].steps[&request.step].clone();
+    let owner = Arc::new(Tries(Mutex::new(tries)));
+    bound
+        .owner
+        .install_component("notify", &step, owner.clone())
+        .unwrap();
+    let answer = host.observe(&request, Mode::Dispatch, None).await;
+    assert!(owner.0.lock().unwrap().is_empty());
+    answer
+}
+
+#[tokio::test]
+async fn a_denied_account_leaves_open_whether_its_request_was_taken() {
+    let answer = dispatched(vec![Observation::Denied], false).await;
+    assert!(matches!(answer, Observation::Unknown));
+    for again in [
+        Observation::NotDispatched,
+        Observation::Busy {
+            retry_after_seconds: Some(1),
+            limit: None,
+        },
+        Observation::Refused,
+        Observation::RecipientIssuerUnknown,
+        Observation::OtherAccount,
+        Observation::ReturnUnavailable,
+    ] {
+        let answer = dispatched(vec![Observation::Denied, again], true).await;
+        assert!(matches!(answer, Observation::Unknown));
+    }
+    let answer = dispatched(vec![Observation::Denied, Observation::Denied], true).await;
+    assert!(matches!(answer, Observation::Denied));
+}
+
+/// What the host makes of a refusal. The tests of each owner module show which
+/// answers are one.
+#[tokio::test]
+async fn a_refused_request_counts_as_unsent() {
+    let answer = dispatched(vec![Observation::Refused], false).await;
+    assert!(matches!(answer, Observation::NotDispatched));
+    let tries = vec![Observation::Refused, Observation::NotDispatched];
+    let answer = dispatched(tries, true).await;
+    assert!(matches!(answer, Observation::NotDispatched));
+}
+
+/// The v1alpha1 worker shows a missing right by its own name and sends nothing
+/// again by itself.
+#[tokio::test]
+async fn a_missing_right_of_a_v1alpha1_request_is_a_denial() {
+    let tries = vec![Observation::Refused, Observation::Refused];
+    let answer = dispatched_by(false, tries, true).await;
+    assert!(matches!(answer, Observation::Denied));
+    let answer = dispatched_by(false, vec![Observation::Refused], false).await;
+    assert!(matches!(answer, Observation::Unknown));
 }
 
 /// An earlier installation with a token, and the next one with a client.
@@ -512,7 +601,8 @@ async fn an_upgrade_may_go_from_a_token_to_a_client_of_the_same_account() {
         }
         let switched = check_prior(&active, &old, &current, &prior, &mut None).unwrap();
         assert_eq!(switched, ["receiver.notify"]);
-        let answer = active.same_account(&old, &switched[0]).await;
+        let token = old.token(&switched[0]).unwrap();
+        let answer = active.same_account(token, &switched[0]).await;
         let Some((error, reason)) = refused else {
             answer.unwrap();
             // What is open goes on with the client. The token has served.
@@ -564,7 +654,8 @@ async fn an_upgrade_may_go_back_to_a_token_of_the_same_account() {
         secret(&root, "token", token);
         let switched = check_prior(&active, &old, &current, &prior, &mut None).unwrap();
         assert_eq!(switched, ["receiver.notify"]);
-        let answer = active.same_account(&old, &switched[0]).await;
+        let token = old.token(&switched[0]).unwrap();
+        let answer = active.same_account(token, &switched[0]).await;
         let Some(reason) = refused else {
             answer.unwrap();
             old.adopt_credentials(&active);
@@ -580,4 +671,96 @@ async fn an_upgrade_may_go_back_to_a_token_of_the_same_account() {
             "/providers/receiver/operations/notify/tokenRef"
         );
     }
+}
+
+/// Each installation keeps its secrets in a directory of its own.
+#[tokio::test]
+#[ignore = "requires a fresh loopback FLOW_TEST_DATABASE_URL"]
+async fn the_earlier_token_is_needed_until_the_move_to_a_client_is_applied() {
+    let dir = carry::fixture();
+    let root = dir.path().canonicalize().unwrap();
+    let vault = root.join("vault");
+    fs::create_dir(&vault).unwrap();
+    let issuer = Peer::start(200, granted(tokens::RENEWED)).await;
+    secret(&root, "token", tokens::FLOW);
+    let original = carry::deployment(&root, "1", false);
+    carry::changed(&original, |receiver| {
+        receiver["operations"]["notify"]["tokenRef"] = json!("secret:file/token");
+    });
+    let next = |version| {
+        let paths = carry::deployment(&root, version, false);
+        carry::changed(&paths, |receiver| sign_in_with_client(receiver, &issuer));
+        carry::secrets_in(&paths.1, &vault);
+        paths
+    };
+    let (second, third) = (next("2"), next("3"));
+    // The new installation knows the token of the first one nowhere.
+    for entry in fs::read_dir(&root).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_file() && !path.ends_with("token") {
+            fs::copy(&path, vault.join(path.file_name().unwrap())).unwrap();
+        }
+    }
+    secret(&vault, "client", CLIENT);
+    secret(&vault, "key", fixtures::ED25519_PRIVATE_JWK);
+    let (_db, api, user) = carry::activate_original(&original).await;
+    carry::admit(&api, &user).await;
+
+    fs::remove_file(root.join("token")).unwrap();
+    let answer = carry::upgrade(&second, &[&original], None).await;
+    assert!(matches!(answer, Err(Error::Denied)));
+    secret(&root, "token", tokens::FLOW);
+    let report = carry::upgrade(&second, &[&original], None).await.unwrap();
+    let approved = report["planDigest"].as_str();
+    carry::upgrade(&second, &[&original], approved)
+        .await
+        .unwrap();
+
+    // Nobody needs the token now, for this version or for a later one that
+    // keeps the client.
+    fs::remove_file(root.join("token")).unwrap();
+    let again = carry::upgrade(&second, &[&original], None).await.unwrap();
+    assert_eq!(again["inventory"]["incompatible"], json!([]));
+    carry::upgrade(&third, &[&original, &second], None)
+        .await
+        .unwrap();
+}
+
+/// Two earlier installations name the same client in secret providers of their
+/// own. Each one is asked for itself.
+#[tokio::test]
+#[ignore = "requires a fresh loopback FLOW_TEST_DATABASE_URL"]
+async fn an_earlier_client_is_read_from_its_own_secret_providers() {
+    let dir = carry::fixture();
+    let root = dir.path().canonicalize().unwrap();
+    let vault = root.join("vault");
+    fs::create_dir(&vault).unwrap();
+    let issuer = Peer::start(200, granted(tokens::RENEWED)).await;
+    secret(&root, "client", CLIENT);
+    secret(&root, "key", fixtures::ED25519_PRIVATE_JWK);
+    secret(&root, "token", tokens::FLOW);
+    let with_client = |version| {
+        let paths = carry::deployment(&root, version, false);
+        carry::changed(&paths, |receiver| sign_in_with_client(receiver, &issuer));
+        paths
+    };
+    let (original, second) = (with_client("1"), with_client("2"));
+    let third = carry::deployment(&root, "3", false);
+    carry::changed(&third, |receiver| {
+        receiver["operations"]["notify"]["tokenRef"] = json!("secret:file/token");
+    });
+    carry::secrets_in(&second.1, &vault);
+    let (_db, api, user) = carry::activate_original(&original).await;
+    carry::admit(&api, &user).await;
+
+    carry::upgrade(&third, &[&original], None).await.unwrap();
+    // The second one has no client in its own directory. That of the first
+    // does not stand in for it.
+    let answer = carry::upgrade(&third, &[&original, &second], None).await;
+    assert!(matches!(answer, Err(Error::Denied)));
+    secret(&vault, "client", CLIENT);
+    secret(&vault, "key", fixtures::ED25519_PRIVATE_JWK);
+    carry::upgrade(&third, &[&original, &second], None)
+        .await
+        .unwrap();
 }

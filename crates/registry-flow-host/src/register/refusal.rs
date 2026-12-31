@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! When a refusal may become a business result. Actions and proposal
 //! commands share these rules, so neither can accept a weaker answer.
+use super::not_allowed;
 use registry_breg_client::{BRegProblemCode, BaseRegistryClientError};
 
 /// A typed failure of the send is only a candidate. Confirm it only
@@ -38,7 +39,7 @@ impl Refusal {
 #[derive(Debug)]
 pub(super) enum SendError {
     Problem(BRegProblemCode),
-    Denied,
+    NotAllowed,
     Unknown,
 }
 impl SendError {
@@ -46,8 +47,8 @@ impl SendError {
         if error.is_outcome_unknown() || crate::register::foreign(error) {
             return Self::Unknown;
         }
-        if matches!(error.status(), Some(401 | 403)) {
-            return Self::Denied;
+        if not_allowed(error.status(), error.problem_code()) {
+            return Self::NotAllowed;
         }
         match error.problem_code() {
             Some(code) if Some(code.status()) == error.status() => Self::Problem(code),

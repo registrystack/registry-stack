@@ -86,6 +86,10 @@ pub enum Failure {
     /// Speaks for this request alone. An earlier one may have been taken.
     #[error("the owner refused the request before it took anything")]
     Refused,
+    /// The owner itself did not allow the write, or a read before it. Speaks for
+    /// this request alone, like `Refused`. A denial after the write is `Denied`.
+    #[error("the owner did not allow the request and took nothing")]
+    NotAllowed,
     /// Speaks for this request alone, like `Refused`.
     #[error("the request never reached the owner")]
     NotSent,

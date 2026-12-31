@@ -205,6 +205,113 @@ fn existing_current_read_can_supply_a_renamed_handle_only_as_one_group() {
     assert!(!accepts(&p));
 }
 
+/// The reviewer's public reason, as a wait may pass it on.
+fn reason() -> Value {
+    json!({"type":"string","maximumLength":2000,"maximumUtf8Bytes":2000,"optional":true,
+        "on":["rejected","changes-requested"],"basis":"confirmed"})
+}
+
+#[test]
+fn a_wait_can_pass_on_the_public_reason_that_the_register_may_leave_out() {
+    let with = |verb, field: Value| {
+        let mut provider = descriptor(verb);
+        provider["operations"]["step"][0]["outputs"]["publicReason"] = field;
+        accepts(&provider)
+    };
+    assert!(with("wait", reason()));
+    for (member, value, valid) in [
+        ("nonblankWithoutControls", json!(true), true),
+        ("on", json!(["changes-requested", "rejected"]), true),
+        ("publish", json!(true), true),
+        ("optional", json!(false), false),
+        ("basis", json!("proposed"), false),
+        ("on", json!(["rejected"]), false),
+        (
+            "on",
+            json!(["rejected", "changes-requested", "applied"]),
+            false,
+        ),
+        ("maximumLength", json!(1999), false),
+        ("maximumUtf8Bytes", json!(1999), false),
+        ("minimumLength", json!(2), false),
+    ] {
+        let mut field = reason();
+        field[member] = value.clone();
+        assert_eq!(with("wait", field), valid, "{member} {value}");
+    }
+    // A command settles before anybody has reviewed the change.
+    let mut committed = reason();
+    committed["on"] = json!(["committed"]);
+    assert!(!with("submit", reason()) && !with("submit", committed));
+}
+
+/// The end that a refused applicant reads gives the reason, if there is one.
+#[test]
+fn an_end_leaves_out_an_optional_reason_that_nobody_gave() {
+    let files = |publish: bool| {
+        let mut files = load("../registry-flowctl/tests/fixtures/proposal")
+            .unwrap()
+            .sources()
+            .clone();
+        let mut register: Value = serde_json::from_slice(&files[REGISTER]).unwrap();
+        let mut field = reason();
+        field["publish"] = json!(publish);
+        register["operations"]["eligible"][0]["outputs"]["publicReason"] = field;
+        files.insert(REGISTER.into(), serde_json::to_vec(&register).unwrap());
+        let bpmn = String::from_utf8(files[CHANGE].clone()).unwrap();
+        let end = r#"<endEvent id="eligible_rejected" name="eligible_rejected">"#;
+        assert!(bpmn.contains(end));
+        let output = r#"<extensionElements><flow:output name="reason" from="eligible.publicReason"/></extensionElements>"#;
+        files.insert(
+            CHANGE.into(),
+            bpmn.replace(end, &format!("{end}{output}")).into_bytes(),
+        );
+        files
+    };
+    assert!(load_sources(files(false)).is_err());
+    let project = load_sources(files(true)).unwrap();
+    let plan = &project.plan;
+    for given in [Some("The house number is missing."), None] {
+        let handle = json!({"proposalId":"change-7","revision":2,"submissionVersion":1});
+        let start = plan
+            .begin(
+                "one",
+                "address_change",
+                &json!({"proposalId":"change-7","revision":2}),
+                0,
+            )
+            .unwrap();
+        let mut change = plan.decide(&start, 0, Stimulus::Wake).unwrap();
+        let mut read = handle.clone();
+        read["status"] = json!("loaded");
+        read["state"] = json!("submitted");
+        let mut refused = handle;
+        refused["status"] = json!("rejected");
+        if let Some(text) = given {
+            refused["publicReason"] = json!(text);
+        }
+        for (now, output) in [(1, read), (2, refused)] {
+            change = plan
+                .decide(
+                    &change.state,
+                    now,
+                    Stimulus::Verified {
+                        key: change.intents[0].occurrence.key().unwrap(),
+                        output,
+                        receipt: format!("receipt-{now}"),
+                    },
+                )
+                .unwrap();
+        }
+        assert_eq!(
+            change.state.progress.end.as_deref(),
+            Some("eligible_rejected")
+        );
+        let expected = given.map_or(json!({}), |text| json!({"reason":text}));
+        assert_eq!(change.state.progress.output, expected);
+    }
+}
+
 const REGISTER: &str = "contracts/providers/breg.registry.json";
 const CHANGE: &str = "processes/change.bpmn";
 
