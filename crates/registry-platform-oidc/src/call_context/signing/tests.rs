@@ -17,8 +17,9 @@ use registry_platform_crypto::{
 use serde_json::{json, Map, Value};
 
 use super::{
-    CallContextCall, CallContextFunction, CallContextPerson, CallContextService, CallContextSigner,
-    CallContextSignerConfigError, CallContextSigningError, CallContextSigningInput,
+    CallContextCall, CallContextDetails, CallContextFunction, CallContextPerson,
+    CallContextService, CallContextSigner, CallContextSignerConfigError, CallContextSigningError,
+    CallContextSigningInput,
 };
 use crate::call_context::tests::{
     INVALID_DECLARATION_DIGESTS, SYNTHETIC_BARE_DIGEST, SYNTHETIC_DIGEST,
@@ -1784,4 +1785,44 @@ async fn ml_dsa_65_txn_token_is_refused_by_access_token_verifier() {
         .verify(signed.as_str())
         .await
         .expect_err("access-token verifier must refuse an ML-DSA-65 Txn-Token");
+}
+
+#[tokio::test]
+async fn details_are_signed_beside_the_input_and_only_when_given() {
+    let signer = CallContextSigner::from_private_jwk(TRUST_DOMAIN, generate_es256_key("ctx-k1"))
+        .expect("signer");
+    let verifier = build_verifier_from_signers(&[&signer]);
+    let person = person_function_input("submit-form", PRODUCT_AUDIENCE, Some("lookup"), None);
+    let machine = machine_input(None, Some("lookup"));
+    let details = CallContextDetails {
+        context_id: Some("context-1".to_owned()),
+        sign_in_external: Some(false),
+    };
+
+    let signed = signer
+        .sign_detailed_at(&person, &details, SYNTHETIC_BEARER, NOW, NOW + 60)
+        .await
+        .expect("sign with details");
+    let verified = verifier
+        .verify_token_at(signed.as_str(), PRODUCT_AUDIENCE, SYNTHETIC_BEARER, NOW)
+        .expect("verify");
+    assert_eq!(verified.context_id.as_deref(), Some("context-1"));
+    assert_eq!(verified.person().unwrap().sign_in_external, Some(false));
+
+    let plain = signer
+        .sign_at(&person, SYNTHETIC_BEARER, NOW, NOW + 60)
+        .await
+        .expect("sign without details");
+    let (_, payload, _) = decode_compact_parts(plain.as_str());
+    assert!(payload.get("jti").is_none() && payload["rctx"].get("signInExternal").is_none());
+
+    assert_eq!(
+        signer
+            .sign_detailed_at(&machine, &details, SYNTHETIC_BEARER, NOW, NOW + 60)
+            .await
+            .expect_err("a service has no sign-in"),
+        CallContextSigningError::InvalidClaims(CallContextValidationError::DisallowedClaim(
+            "rctx.signInExternal"
+        ))
+    );
 }

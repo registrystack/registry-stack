@@ -647,6 +647,16 @@ fn one_function(
             findings.push(function_product_not_callable(&pointer, product));
             continue;
         }
+        if !product.takes_person_token() {
+            findings.push(Finding::new(
+                "platform.session-runtime.function-as-caller-product",
+                &pointer,
+                "Flow takes no token of a person, so a function cannot reach it as its caller",
+                "Name the module in asService.products. Flow still learns which signed-in \
+                 person called the function.",
+            ));
+            continue;
+        }
         // The check keeps, at each call, only the products whose module
         // admits the caller's kind: a module no caller kind is admitted to
         // would never be reached.
@@ -1378,7 +1388,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn preview_service_only_module_admits_no_person() {
+    fn service_only_module_admits_no_person() {
         let runtime = development_service_runtime();
         let without_keys = runtime
             .replace(
@@ -1386,7 +1396,7 @@ pub(crate) mod tests {
                 "products: [{product: review, module: casework}]",
             )
             .replace("      requiredScopes: {permits: [records:lookup]}\n", "");
-        let loaded = load(&without_keys).expect("a preview service-only module loads");
+        let loaded = load(&without_keys).expect("a service-only module loads");
         let casework = loaded
             .modules
             .iter()
@@ -1398,19 +1408,63 @@ pub(crate) mod tests {
             .audience_set("staff")
             .contains(&"https://casework.example/api"));
 
+        // The module is still refused when no function reaches it, and when a
+        // function reaches it for its caller.
+        for unreachable in [
+            without_keys.replace("module: casework}]", "module: breg}]"),
+            without_keys.replace(
+                "{product: documents, module: documents}]",
+                "{product: documents, module: documents}, {product: review, module: casework}]",
+            ),
+        ] {
+            found(
+                &unreachable,
+                &code("empty-module-sign-ins"),
+                "/modules/2/signIns",
+            );
+        }
+    }
+
+    /// A hosted Session whose page function starts a flow with its service role.
+    pub(crate) fn hosted_flow_runtime() -> String {
+        with_service_scope_map("{flow: [flow:start]}")
+            .replace(
+                "functions:\n",
+                "  - id: flow\n    product: flow\n    prefix: /api/flow/\n    audience: urn:example:flow\n    signIns: []\nfunctions:\n",
+            )
+            .replace(
+                "products: [{product: permits, module: breg}]",
+                "products: [{product: flow, module: flow}]",
+            )
+    }
+
+    #[test]
+    fn a_hosted_page_function_reaches_flow_without_giving_a_person_its_audience() {
+        let runtime = hosted_flow_runtime();
+        assert!(!runtime.contains("cookieNamespace:"));
+        let loaded = load(&runtime).expect("a hosted Session with a Flow module loads");
+        assert!(!loaded.preview_root());
+        assert!(loaded.functions()[0].admits_page("citizen"));
+        for kind in ["citizen", "staff"] {
+            assert!(!loaded.audience_set(kind).contains(&"urn:example:flow"));
+        }
+
+        // Flow takes no token of a person, so its module admits nobody and no
+        // function reaches it for its caller.
+        for admitted in ["", "    signIns: [citizen]\n"] {
+            refused(
+                &runtime.replace("    signIns: []\n", admitted),
+                &code("module-takes-no-person"),
+                "/modules/3/signIns",
+            );
+        }
         found(
-            &without_keys
-                .lines()
-                .filter(|line| !line.starts_with("cookieNamespace:"))
-                .collect::<Vec<_>>()
-                .join("\n"),
-            &code("empty-module-sign-ins"),
-            "/modules/2/signIns",
-        );
-        found(
-            &without_keys.replace("module: casework}]", "module: breg}]"),
-            &code("empty-module-sign-ins"),
-            "/modules/2/signIns",
+            &runtime.replace(
+                "{product: documents, module: documents}]",
+                "{product: documents, module: documents}, {product: flow, module: flow}]",
+            ),
+            &code("function-as-caller-product"),
+            "/functions/entries/renew/asCaller/2/module",
         );
     }
 
@@ -2599,7 +2653,7 @@ pub(crate) mod tests {
         use crate::config::ModuleProduct;
 
         // Compact case list: (product kind, project dir, manifest file, function reference).
-        const CALLABLE: [(&str, &str, &str, &str); 8] = [
+        const CALLABLE: [(&str, &str, &str, &str); 9] = [
             ("adapter", "adapter", "project.yaml", "adapter"),
             ("breg", "registry", "registry.yaml", "permits"),
             ("casework", "casework", "casework.yaml", "casework"),
@@ -2618,10 +2672,12 @@ pub(crate) mod tests {
                 "document-generation",
             ),
             ("booking", "booking", "booking.yaml", "booking"),
+            ("flow", "flow", "flow.yaml", "flow"),
         ];
 
         // 1. Real service compiler validator accepts all callable products under
-        //    both asCaller and asService.products, and refuses evidence-oid4vp.
+        //    asService.products and those that take a person's token under
+        //    asCaller, and refuses evidence-oid4vp.
         let directory = tempfile::tempdir().expect("tempdir");
         let root = directory.path().canonicalize().expect("canonicalize");
         for (_, dir, manifest, _) in CALLABLE {
@@ -2661,22 +2717,30 @@ products:
   notifications: {{path: notifications}}
   documentGeneration: {{path: document-generation}}
   booking: {{path: booking}}
+  flow:
+    projects:
+      permit-renewal: {{path: flow}}
 roles:
   worker:
     actorKind: service
     accessProfiles:
 {access_profiles}"
         );
-        let all_refs = CALLABLE
-            .iter()
-            .map(|(_, _, _, reference)| *reference)
-            .collect::<Vec<_>>()
-            .join(", ");
+        let refs = |without: &str| {
+            CALLABLE
+                .iter()
+                .map(|(_, _, _, reference)| *reference)
+                .filter(|reference| *reference != without)
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        let all_refs = refs("");
+        let caller_refs = refs("flow");
         let service_path = root.join("service.yaml");
         fs::write(
             &service_path,
             format!(
-                "{service_base}functions:\n  call-all:\n    asCaller: [{all_refs}]\n    asService: {{role: worker, products: [{all_refs}]}}\n    callers: {{page: {{}}}}\n"
+                "{service_base}functions:\n  call-all:\n    asCaller: [{caller_refs}]\n    asService: {{role: worker, products: [{all_refs}]}}\n    callers: {{page: {{}}}}\n"
             ),
         )
         .expect("write service.yaml");
@@ -2697,8 +2761,13 @@ roles:
             .iter()
             .map(|product| product.kind.as_str())
             .collect();
-        assert_eq!(compiler_as_caller.len(), CALLABLE.len());
-        assert_eq!(compiler_as_service, compiler_as_caller);
+        assert_eq!(compiler_as_service.len(), CALLABLE.len());
+        assert_eq!(
+            compiler_as_service
+                .difference(&compiler_as_caller)
+                .collect::<Vec<_>>(),
+            [&"flow"]
+        );
 
         // Compiler refuses evidence-oid4vp both under products: and in function authority lists.
         let with_verifier_product = service_base
@@ -2758,9 +2827,12 @@ roles:
                 "breg" | "documents" => "person".to_owned(),
                 _ => format!("urn:example:{name}"),
             };
-            let module_yaml = format!(
-                "  - id: {module_id}\n    product: {name}\n    prefix: /api/test-{name}/\n    audience: {audience}\n    signIns: [citizen]\n"
-            );
+            let module_yaml = |sign_ins: &str| {
+                format!("  - id: {module_id}\n    product: {name}\n    prefix: /api/test-{name}/\n    audience: {audience}\n    signIns: [{sign_ins}]\n")
+            };
+            // Flow admits no person, so only a function's service role reaches it.
+            let for_service = module_yaml(if name == "flow" { "" } else { "citizen" });
+            let module_yaml = module_yaml("citizen");
             let caller_doc = with_function()
                 .replace("functions:\n", &format!("{module_yaml}functions:\n"))
                 .replace(
@@ -2768,16 +2840,28 @@ roles:
                     &format!("[{{product: {alias}, module: {module_id}}}]"),
                 );
             let service_doc = with_service_scope_map(&format!("{{{alias}: [scope:read]}}"))
-                .replace("functions:\n", &format!("{module_yaml}functions:\n"))
+                .replace("functions:\n", &format!("{for_service}functions:\n"))
                 .replace(
                     "products: [{product: permits, module: breg}]",
                     &format!("products: [{{product: {alias}, module: {module_id}}}]"),
                 );
 
-            if compiler_as_caller.contains(name) {
-                assert_eq!(findings_of(&caller_doc), Vec::<(String, String)>::new());
-                let loaded_caller = load(&caller_doc).expect("callable asCaller loads");
-                let product = loaded_caller
+            if compiler_as_service.contains(name) {
+                if compiler_as_caller.contains(name) {
+                    assert_eq!(findings_of(&caller_doc), Vec::<(String, String)>::new());
+                    assert!(load(&caller_doc).is_ok());
+                    session_as_caller.insert(name);
+                } else {
+                    found(
+                        &caller_doc,
+                        &code("function-as-caller-product"),
+                        "/functions/entries/renew/asCaller/0/module",
+                    );
+                }
+
+                assert_eq!(findings_of(&service_doc), Vec::<(String, String)>::new());
+                let loaded_service = load(&service_doc).expect("callable asService loads");
+                let product = loaded_service
                     .modules
                     .iter()
                     .find(|module| module.id.as_str() == module_id)
@@ -2787,10 +2871,6 @@ roles:
                     product.callable_product_kind().map(|kind| kind.as_str()),
                     Some(name)
                 );
-                session_as_caller.insert(name);
-
-                assert_eq!(findings_of(&service_doc), Vec::<(String, String)>::new());
-                assert!(load(&service_doc).is_ok());
                 session_as_service.insert(name);
             } else {
                 assert_eq!(ModuleProduct::EvidenceOid4vp.callable_product_kind(), None);

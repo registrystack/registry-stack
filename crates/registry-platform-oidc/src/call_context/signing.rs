@@ -263,9 +263,21 @@ pub struct CallContextSigningInput {
     pub call: CallContextCall,
 }
 
+/// Claims beside a [`CallContextSigningInput`] that only some products read.
+/// The default signs none of them.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct CallContextDetails {
+    /// Identifier of this one context (`jti`), fresh for each context.
+    pub context_id: Option<String>,
+    /// Whether the person signed in at an external identity provider
+    /// (`rctx.signInExternal`). Refused on a service's call.
+    pub sign_in_external: Option<bool>,
+}
+
 impl CallContextSigningInput {
     fn to_claims(
         &self,
+        details: &CallContextDetails,
         trust_domain: &str,
         ath: String,
         issued_at: i64,
@@ -273,7 +285,7 @@ impl CallContextSigningInput {
     ) -> CallContextClaims {
         let mut claims = CallContextClaims {
             txn: self.call_id.clone(),
-            jti: None,
+            jti: details.context_id.clone(),
             sub: String::new(),
             aud: trust_domain.to_owned(),
             iat: issued_at,
@@ -296,7 +308,7 @@ impl CallContextSigningInput {
                 via: CallVia::Page,
                 sign_in: None,
                 sign_in_issuer: None,
-                sign_in_external: None,
+                sign_in_external: details.sign_in_external,
                 caller_role: None,
             },
         };
@@ -642,11 +654,31 @@ impl CallContextSigner {
         issued_at: i64,
         expires_at: i64,
     ) -> Result<SignedCallContext, CallContextSigningError> {
+        self.sign_detailed_at(
+            input,
+            &CallContextDetails::default(),
+            bearer,
+            issued_at,
+            expires_at,
+        )
+        .await
+    }
+
+    /// Sign as [`Self::sign_at`] does, with `details` beside the input.
+    pub async fn sign_detailed_at(
+        &self,
+        input: &CallContextSigningInput,
+        details: &CallContextDetails,
+        bearer: &str,
+        issued_at: i64,
+        expires_at: i64,
+    ) -> Result<SignedCallContext, CallContextSigningError> {
         if !is_valid_signing_bearer(bearer) {
             return Err(CallContextSigningError::InvalidBearer);
         }
 
         let claims = input.to_claims(
+            details,
             &self.trust_domain,
             access_token_hash(bearer),
             issued_at,
