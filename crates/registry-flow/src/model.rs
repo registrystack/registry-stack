@@ -94,9 +94,9 @@ impl From<serde_json::Error> for Error {
 }
 
 pub(crate) const MAX_JSON_BYTES: usize = 1_048_576;
-/// The status of a run names each of its open requests, so a reply can be
-/// larger than a request.
-pub(crate) const MAX_REPLY_BYTES: usize = 2 * MAX_JSON_BYTES;
+/// The status of a run names every request that it made, beside its result, so
+/// a reply can be larger than a request.
+pub(crate) const MAX_REPLY_BYTES: usize = 4 * MAX_JSON_BYTES;
 pub(crate) const MAX_LOOKUP_CURSOR: usize = 256;
 pub(crate) const LOOKUP_REMEDY: &str =
     r#"Add "page": {} to the request to list runs. Open a run for its result."#;

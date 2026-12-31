@@ -33,7 +33,7 @@ fn mapping(activity: &str) -> Value {
                 "settings":{"policy":"refund","version":"1"},
                 "inputs":{},"origins":{},
                 "outputs":{"status":{"type":"code","basis":"confirmed","codes":codes}},
-                "recovery":{"method":"lookup","protection":"none","maximumAttempts":1,
+                "recovery":{"method":"lookup","protection":"business-key","maximumAttempts":3,
                     "retryDelaySeconds":5,"windowSeconds":3600,"evidenceSeconds":86400,
                     "settlement":"by-key","reconciliationIntervalSeconds":30}},
             "inputs":{"amount":"amount","reason":"reason"},"outputs":{}
