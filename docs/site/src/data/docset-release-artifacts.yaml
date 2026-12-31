@@ -32,3 +32,8 @@ products:
   registry-flow: flow
   registry-documents: documents
   registry-adapter: adapter
+# From the release named, a product ships under another artifact. Earlier
+# docsets keep the name above. List the releases in order.
+renamed:
+  v0.63.0:
+    registry-breg-services: registry-mcp

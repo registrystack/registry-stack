@@ -1324,6 +1324,26 @@ version = "1.0.0"
                 if not succeeds:
                     self.assertIn("docset v1.1.0 product unshipped-example", result.stderr)
 
+    def test_prepare_reads_the_artifact_name_of_the_release(self) -> None:
+        data_dir = self.repo.root / "docs/site/src/data"
+        artifacts_path = data_dir / "docset-release-artifacts.yaml"
+        docsets_path = data_dir / "docsets.yaml"
+        docsets = yaml.safe_load(docsets_path.read_text(encoding="utf-8"))
+        selected = next(item for item in docsets["docsets"] if item["id"] == "v1.1.0")
+        selected["products"]["renamed-example"] = {
+            "version": "v1.1.0", "ref": self.repo.candidate,
+        }
+        write_yaml(docsets_path, docsets)
+        write_json(data_dir / "generated/docsets.json", docsets)
+        artifacts = yaml.safe_load(artifacts_path.read_text(encoding="utf-8"))
+        artifacts["products"]["renamed-example"] = "earlier-example"
+        for first, succeeds in (("v1.1.0", True), ("v1.2.0", False)):
+            with self.subTest(first=first):
+                artifacts["renamed"] = {first: {"renamed-example": "registry-docs"}}
+                write_yaml(artifacts_path, artifacts)
+                result = self.prepare()
+                self.assertEqual(0 if succeeds else 1, result.returncode, result.stderr)
+
     def test_prepare_rejects_unreleased_label_for_shipped_product(self) -> None:
         docsets_path = self.repo.root / "docs/site/src/data/docsets.yaml"
         docsets = yaml.safe_load(docsets_path.read_text(encoding="utf-8"))
