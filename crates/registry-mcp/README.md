@@ -36,7 +36,7 @@ source exchange and source disclosure profile.
 ## Check and serve
 
 Numbered releases ship `registry-mcp` from v0.63.0, with an installer of its own, and
-`rstack install breg` adds it. It is experimental and has no container image in v0.63.0.
+`rstack install breg` adds it. It is experimental.
 
 Check the [example and golden workspace](../../products/platform/examples/mcp-runtime/README.md)
 before serving. An operator-built binary uses an absolute runtime configuration path:

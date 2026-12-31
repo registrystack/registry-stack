@@ -265,8 +265,8 @@ discovery works in production only if the discovered `authorization_endpoint` is
 ## Run, proxy, and operate
 
 Install both with `rstack install breg`. Check offline (exit 0 ok, 1 refusal, 2 usage, 3 unreadable,
-`--format json`, `--deny-warnings`, `--environment`), then serve. v0.63.0 publishes no container image
-for either. In an image you build, bind `0.0.0.0` with `networkExposure: container-private`.
+`--format json`, `--deny-warnings`, `--environment`), then serve.
+In a container, bind `0.0.0.0` with `networkExposure: container-private`.
 
 ```sh
 registry-mcp --runtime-config /etc/registry-mcp/runtime.yaml check
