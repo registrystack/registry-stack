@@ -419,6 +419,43 @@ def remaining(ledger, blocked):
     return seconds
 
 
+def move_cutoff(ledger, run, cutoff, seconds):
+    with ledger.transaction():
+        ledger.execute("SET TRANSACTION READ WRITE")
+        [(moved,)] = ledger.execute("""
+            UPDATE registry_flow.flow_effects SET recovery_until = recovery_until + %s * interval '1 second'
+            WHERE run_id=%s AND recovery_until=%s::timestamptz RETURNING recovery_until::text
+        """, (seconds, run, cutoff)).fetchall()
+    return moved
+
+
+def refuse_early_closure(host, ledger, admission):
+    """Ask while the cutoff is certainly ahead, however slow this machine is."""
+    def reservation():
+        [row] = ledger.execute("""
+            SELECT r.revision, e.lease_epoch, e.leased_until IS NULL OR e.leased_until <= clock_timestamp()
+            FROM registry_flow.flow_runs r JOIN registry_flow.flow_effects e USING (run_id) WHERE r.run_id=%s
+        """, (admission["run"],)).fetchall()
+        return row
+
+    headers = {"Authorization": "Bearer " + host.env["RECONCILER"]}
+    _, _, cutoff = held_write(held(host, admission, lost=True))
+    ahead = move_cutoff(ledger, admission["run"], cutoff, 3600)
+    try:
+        for _ in range(10):
+            blocked = held(host, admission, lost=True)
+            before = reservation()
+            _, result, _ = exchange(host.origin, admission["statusLink"] + "/commands", headers, method="POST",
+                                    body=unverified_command(blocked), expected=(409,))
+            assert result["code"] == "flow.request.conflict"
+            # A worker tick also causes a conflict. Without one, only the cutoff is left as the reason.
+            if before == reservation() and before[0] == blocked["revision"] and before[2]:
+                return
+    finally:
+        move_cutoff(ledger, admission["run"], ahead, -3600)
+    raise AssertionError("the worker never left the write alone")
+
+
 def close_unverified(host, ledger, admission, blocked):
     wait_for(lambda: remaining(ledger, blocked) <= 0, 30)
     command, result = officer_command(host, admission, close=True)
@@ -453,15 +490,8 @@ def submit(args, root, stack, partner, first):
             receipts.append((name, values, admission, receipt))
         lost = dict(parcel, target=second + "/parcels", item="lost")
         pending = admit(host, "submit", "lost", lost)
-        blocked = held(host, pending, lost=True)
-        if remaining(ledger, blocked) > 2:
-            headers = {"Authorization": "Bearer " + host.env["RECONCILER"]}
-            exchange(host.origin, pending["statusLink"] + "/commands", headers, method="POST",
-                     body=unverified_command(blocked), expected=(409,))
-            assert remaining(ledger, blocked) > 0
-            print("Refused officer closure before the recovery cutoff", flush=True)
-        else:
-            print("Early closure probe missed its cutoff window", flush=True)
+        refuse_early_closure(host, ledger, pending)
+        print("Refused officer closure before the recovery cutoff", flush=True)
         before = effect(ledger, plan, pending, "submit", lost, 1)
         assert before[2:] == (None, None, None)
         expected.append((before[0], second, "SUBMIT", "lost", None))

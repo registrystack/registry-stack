@@ -400,11 +400,13 @@ async fn replace(
     let known = run.get::<_, Option<i32>>("restarts").unwrap_or(0);
     let generation = ticket.generation + 1;
     tx.execute(
-        "UPDATE flow_runs SET generation=$2,started_at=NULL,revision=revision+1,
+        "UPDATE flow_runs SET generation=$2,started_at=NULL,
         check_expected_at=NULL,wait_revision=NULL WHERE run_id=$1",
         &[&ticket.run, &generation],
     )
     .await?;
+    // A person who decides about the run learns nothing from a new execution.
+    crate::worker::quiet(tx, ticket.run, false).await?;
     // An execution that is not quite over ends at the generation fence.
     intent(tx, ticket.run, &format!("retire:{}", ticket.generation)).await?;
     let start = format!("start:{generation}");

@@ -228,7 +228,7 @@ fn an_answer_signed_with_a_key_revoked_since_is_refused_and_the_log_says_why() {
     let (accepted, log) = observe_as(site, config(std::slice::from_ref(&other)), ahead(0));
     assert!(matches!(accepted, Observation::Confirmed { .. }), "{log}");
     let (refused, log) = observe_as(site, config(&[other, kid.clone()]), ahead(0));
-    assert!(matches!(refused, Observation::Invalid), "{log}");
+    assert!(matches!(refused, Observation::UntrustedKey), "{log}");
     assert!(
         log.contains("signing key") && log.contains("verifier.check"),
         "{log}"
@@ -312,7 +312,7 @@ fn an_earlier_run_trusts_no_later_key_without_the_active_installation() {
         after_the_change(both, foreign),
         after_the_change(both, revoked),
     ] {
-        assert!(matches!(refused, Ok(Observation::Invalid)));
+        assert!(matches!(refused, Ok(Observation::UntrustedKey)));
     }
 }
 

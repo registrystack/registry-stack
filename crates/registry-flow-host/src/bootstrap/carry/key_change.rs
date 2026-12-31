@@ -234,7 +234,7 @@ impl Case {
     }
 
     fn is_held(&self, active: &Paths, prior: &[Paths]) {
-        self.reaches(active, prior, "blocked", Some("invalid-evidence"));
+        self.reaches(active, prior, "blocked", Some("untrusted-key"));
     }
 }
 
