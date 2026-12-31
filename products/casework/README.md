@@ -146,8 +146,9 @@ read the exact result by request ID. A 410 reports lost evidence.
 ### Ask for independent reviews of the same filing
 
 Use `CaseworkClient::work_review_policy` to check the pinned policy and its
-`Registry-Review-Work: registry.review.work.v1` capability. A policy with
-legacy `requiredAnswers` or formal corrections cannot accept this contract.
+`Registry-Review-Work: registry.review.work.v1` capability. Approvals with
+`requiredAnswers` accept independent work. Office corrections require the
+separate correction contract.
 
 Create a `ReviewWorkSubmission` for each request. Keep the official filing
 in the subject and supply the actual procedure and step with round 1. Choose
@@ -157,6 +158,20 @@ over the whole submission, including the ID and any deadline. Supply it
 in `Registry-Review-Submission-Digest` with the original `Idempotency-Key`.
 Casework checks the digest before admission. Independent requests for the
 same filing version, policy and step must carry the same subject digest.
+
+For an approval with `requiredAnswers`, use a `ReviewAnswerSubmission` as
+the submitted snapshot. Put the visible fields in `display`. In `answers`,
+give each role its own `requestId`, `resultId` and `submissionDigest` from
+independent work on that filing. Casework checks these at admission and at
+each approval. For one producer, record and policy, a newer filing revision
+displaces all older answers. On the same filing a fresh question displaces
+only the answer for its procedure and step, even while the new task is open.
+Replaying the original submission recovers its receipt without changing this order.
+
+Pause submissions while applying migration 0218 and upgrading every replica.
+Ask again for any independent answers admitted before the upgrade that you
+need as proof. Their original tasks and receipts keep working, but Casework
+cannot establish their order through prior erasures.
 
 Call `create_or_recover_review_work` with that submission, key and digest.
 The route `POST /v1/review-submissions/work` returns the admission and
