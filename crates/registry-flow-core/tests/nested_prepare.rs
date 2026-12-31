@@ -33,6 +33,57 @@ fn plan() -> Plan {
     load_sources(fixture()).unwrap().plan
 }
 
+fn with_visit_times(field: Value) -> Index<Vec<u8>> {
+    let mut files = fixture();
+    let mut provider: Value = serde_json::from_slice(&files[PROVIDER]).unwrap();
+    provider["requests"]["inspect"]["fields"]["buildings"]["items"]["visit"] = field;
+    files.insert(PROVIDER.into(), serde_json::to_vec(&provider).unwrap());
+    replace(
+        &mut files,
+        XML,
+        r#"<flow:input name="siteRef""#,
+        r#"<flow:input name="time" from="site.visit"/>
+            <flow:project name="visitedAt" from="time"/>
+            <flow:input name="siteRef""#,
+    );
+    files
+}
+
+#[test]
+fn each_local_row_keeps_its_instant() {
+    let files = with_visit_times(json!({"type":"instant","basis":"confirmed"}));
+    let plan = load_sources(files).unwrap().plan;
+    let mut data = input();
+    for (i, row) in data["buildings"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .enumerate()
+    {
+        row["visit"] = json!(format!("2027-01-03T08:00:0{i}.123456789Z"));
+    }
+    let start = plan.begin("walk", "inspect", &data, 0).unwrap();
+    let end = wake(&plan, &start, 0);
+    for i in 0..3 {
+        assert_eq!(
+            end.progress.values["groups.byBuilding"][i]["visitedAt"],
+            data["buildings"][i]["visit"]
+        );
+    }
+}
+
+#[test]
+fn an_oversized_local_result_names_its_field() {
+    let files = with_visit_times(json!({"type":"string","basis":"confirmed","maximumLength":3000}));
+    let errors = load_sources(files).unwrap_err();
+    assert!(
+        errors
+            .iter()
+            .any(|e| e.code == "flow.local.invalid" && e.message.contains("visitedAt")),
+        "{errors:?}"
+    );
+}
+
 #[test]
 fn one_row_per_child_in_owner_order_and_one_summary_per_parent() {
     let plan = plan();

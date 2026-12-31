@@ -162,21 +162,56 @@ fn value_bound(f: &Field) -> u64 {
         Type::Integer => 22,
         Type::Decimal => 66,
         Type::Date => 12,
+        // The scalar work allowance is part of the approved plan.
         Type::Instant => 1_048_576,
         Type::Collection => u64::from(f.maximum_bytes.unwrap().get()),
     }
 }
 
 pub(crate) fn object_bound(fields: &Index<Field>) -> u64 {
+    object_bytes(fields, value_bound)
+}
+
+fn object_bytes(fields: &Fields, size: fn(&Field) -> u64) -> u64 {
     // Field names are closed ASCII identifiers. Reserve quotes and a
     // colon for each, and a comma between adjacent fields.
     2 + fields.len().saturating_sub(1) as u64
         + fields
             .iter()
-            .map(|(key, f)| key.len() as u64 + 3 + value_bound(f))
+            .map(|(key, f)| key.len() as u64 + 3 + size(f))
             .sum::<u64>()
 }
 
+fn row_value_bytes(field: &Field) -> u64 {
+    match field.kind {
+        Type::Instant => 2 + crate::fields::INSTANT_BYTES as u64,
+        _ => value_bound(field),
+    }
+}
+
 pub(crate) fn list_bound(fields: &Fields, n: u32) -> u64 {
-    2 + u64::from(n.saturating_sub(1)) + u64::from(n) * object_bound(fields)
+    2 + u64::from(n.saturating_sub(1)) + u64::from(n) * object_bytes(fields, row_value_bytes)
+}
+
+/// Count the whole result, including each row's field names and punctuation.
+pub(crate) fn result_bytes(
+    fields: &Fields,
+    count: u32,
+    limit: u32,
+    step: &str,
+    code: &str,
+) -> Checked<u32> {
+    let bytes = list_bound(fields, count);
+    if bytes > u64::from(limit) {
+        let largest = fields
+            .iter()
+            .max_by_key(|(name, f)| name.len() as u64 + row_value_bytes(f))
+            .map_or("", |(name, _)| name.as_str());
+        return Err(problem(
+            code, step,
+            &format!("The result of {step} can take {bytes} bytes for {count} rows. The limit is {limit} bytes. The largest field in each row is {largest}."),
+            "Return fewer fields or reduce the declared size of the rows or their number.",
+        ));
+    }
+    Ok(bytes as u32)
 }

@@ -437,9 +437,6 @@ fn infer_each(
             result.insert(id.clone(), op.infer_selection(&fields)?);
         }
     }
-    if crate::work::list_bound(&result, source.maximum_items?.get()) > u64::from(*maximum_bytes) {
-        return None;
-    }
     let basis = derived(
         source.basis == Basis::Proposed || fields.values().any(|f| f.basis == Basis::Proposed),
     );
@@ -501,7 +498,18 @@ pub(crate) fn check(
             }
             Some(Index::from([(d.output.clone(), d.prove(fields).ok()?)]))
         };
-        return infer_each(p, step, &inputs, decide).ok_or_else(|| failure.unwrap_or_else(error));
+        let outputs =
+            infer_each(p, step, &inputs, decide).ok_or_else(|| failure.unwrap_or_else(error))?;
+        for list in outputs.values() {
+            crate::work::result_bytes(
+                list.items.as_ref().ok_or_else(error)?,
+                list.maximum_items.ok_or_else(error)?.get(),
+                list.maximum_bytes.ok_or_else(error)?.get(),
+                &step.id,
+                "local.invalid",
+            )?;
+        }
+        return Ok(outputs);
     };
     if !one_collection(&inputs) {
         return Err(error());

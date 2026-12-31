@@ -655,7 +655,8 @@ or list fails admission. The selector has exactly one field name.
 Wildcards and deeper paths are invalid. Keep the approved hook and
 projection available for prior admissions.
 
-A typed instant must use UTC with a trailing `Z`. The
+A typed instant uses UTC with a trailing `Z` and up to nine fractional
+digits. It takes at most 32 bytes including quotes in a result row. The
 [inspection letter](integration/letter_record.py) displays the exact
 signed filing text, including its original UTC offset. It separately
 binds the Document Generation clock to the confirmed instant on that same historical

@@ -133,6 +133,65 @@ fn returned<'a>(e: &'a Execution, path: &str) -> &'a Value {
     &first.output
 }
 
+fn with_returned_field(mut field: Value) -> Index<Vec<u8>> {
+    let mut files = files();
+    let mut manifest: Value = serde_json::from_slice(&files["flow.yaml"]).unwrap();
+    let processes = &mut manifest["processes"];
+    processes["review"]["callable"]["inputs"]["sites"]["items"]["detail"] = field.clone();
+    let inspect = &mut processes["inspect"]["callable"];
+    inspect["inputs"]["detail"] = field.clone();
+    field["from"] = json!("start.detail");
+    for outcome in ["clear", "limit_reached"] {
+        inspect["returns"][outcome]["fields"]["checkedAt"] = field.clone();
+    }
+    files.insert("flow.yaml".into(), serde_json::to_vec(&manifest).unwrap());
+    let xml = files.get_mut("processes/review.bpmn").unwrap();
+    *xml = std::str::from_utf8(xml)
+        .unwrap()
+        .replace(
+            "</extensionElements>",
+            r#"<flow:input name="detail" from="site.detail"/></extensionElements>"#,
+        )
+        .into_bytes();
+    files
+}
+
+#[test]
+fn each_called_procedure_returns_its_instant_in_membership_order() {
+    let project = load_sources(with_returned_field(
+        json!({"type":"instant","basis":"confirmed"}),
+    ))
+    .unwrap();
+    let first = "2027-01-03T08:00:00.123456789Z";
+    let last = "2027-01-03T08:00:01Z";
+    let e = run(
+        &project,
+        json!([
+            {"ref":"A","quality":"revisit","detail":first},
+            {"ref":"B","quality":"clear","detail":last}
+        ]),
+    );
+    assert_eq!(
+        returned(&e, "site_path/survey")["results"],
+        json!([
+            {"outcome":"limit_reached","checkedAt":first},{"outcome":"clear","checkedAt":last}
+        ])
+    );
+}
+
+#[test]
+fn an_oversized_procedure_result_names_its_field() {
+    let files =
+        with_returned_field(json!({"type":"string","basis":"confirmed","maximumLength":30000}));
+    let errors = load_sources(files).unwrap_err();
+    assert!(
+        errors
+            .iter()
+            .any(|e| e.code == "flow.call.bounds" && e.message.contains("checkedAt")),
+        "{errors:?}"
+    );
+}
+
 #[test]
 fn branches_collect_in_membership_order_and_exhaust_only_the_repeated_item() {
     let p = load_sources(files()).unwrap();
