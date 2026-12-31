@@ -7111,24 +7111,6 @@
       }
     },
     {
-      "uri": "https://id.registrystack.org/schemas/breg/mcp-runtime/mcp-runtime.v1alpha1.schema.json",
-      "kind": "schema",
-      "status": "active",
-      "compatibilityLine": "v1alpha1",
-      "owner": "breg",
-      "title": "Base Registry Engine MCP gateway runtime configuration",
-      "description": "Base Registry Engine citizen MCP gateway runtime configuration JSON Schema.",
-      "source": {
-        "path": "crates/registry-breg-mcp/src/schema.rs",
-        "sha256": "0e85eaa2381c8274583873688438a1fbca2316691d1e5431bc3c506a8b47e7bf"
-      },
-      "artifact": {
-        "path": "products/breg/generated/mcp-runtime/mcp-runtime.schema.json",
-        "sha256": "6d3b03836757c83e521ade6ad3e9e9ecf4690892d2d4e5dde37aab6b5cf9101f",
-        "mediaType": "application/schema+json"
-      }
-    },
-    {
       "uri": "https://id.registrystack.org/schemas/breg/migration-descriptor/migration-descriptor.v1alpha1.schema.json",
       "kind": "schema",
       "status": "active",
@@ -7251,24 +7233,6 @@
       "artifact": {
         "path": "products/breg/contracts/explain/QueriesExplanation.schema.json",
         "sha256": "ba00c4295247dec25af19f5c3ddddb8e161f4bd8d24a1ddf978f4010c7242a96",
-        "mediaType": "application/schema+json"
-      }
-    },
-    {
-      "uri": "https://id.registrystack.org/schemas/breg/review-runtime/review-runtime.v1alpha1.schema.json",
-      "kind": "schema",
-      "status": "active",
-      "compatibilityLine": "v1alpha1",
-      "owner": "breg",
-      "title": "Base Registry Engine citizen review page runtime configuration",
-      "description": "Base Registry Engine citizen review page runtime configuration JSON Schema.",
-      "source": {
-        "path": "crates/registry-breg-review/src/schema.rs",
-        "sha256": "556205d46a746e04750c9339cd9cf37c91750babdf8d793910c6e482f01a3fc7"
-      },
-      "artifact": {
-        "path": "products/breg/generated/review-runtime/review-runtime.schema.json",
-        "sha256": "18b0accd1f03d7c3311becc3d7e4997a7f986e1f38f47474a10d7081b15bb170",
         "mediaType": "application/schema+json"
       }
     },
@@ -7413,6 +7377,24 @@
       "artifact": {
         "path": "products/casework/generated/runtime/runtime.schema.json",
         "sha256": "9620f2cf59fb6d3617eadfdf653d55fea0957d55c782ce37fd8519ca665d8874",
+        "mediaType": "application/schema+json"
+      }
+    },
+    {
+      "uri": "https://id.registrystack.org/schemas/confirmation/runtime/runtime.v1alpha1.schema.json",
+      "kind": "schema",
+      "status": "active",
+      "compatibilityLine": "v1alpha1",
+      "owner": "breg",
+      "title": "Registry Confirmation runtime configuration",
+      "description": "Registry Confirmation runtime configuration JSON Schema.",
+      "source": {
+        "path": "crates/registry-confirmation/src/schema.rs",
+        "sha256": "dbe31719476c7498ab617466099c7c095a27b36800ecca66959f96c07c5f9710"
+      },
+      "artifact": {
+        "path": "products/breg/generated/confirmation-runtime/runtime.schema.json",
+        "sha256": "41ab2d9f24cb65f77f8963301ce131e1ef99e3446d2936c150c41809113b20e3",
         "mediaType": "application/schema+json"
       }
     },
@@ -8447,7 +8429,7 @@
       "description": "Configurable Registry Stack MCP gateway runtime configuration JSON Schema.",
       "source": {
         "path": "crates/registry-mcp/src/schema.rs",
-        "sha256": "8a264787aa65d31498c1c1a38718cade2f12a356d12c5b0e2ca5d228734b3615"
+        "sha256": "7ddec25ac540a5f7f1a746c531dbe15583909430325da816d03eb710b66ec6f3"
       },
       "artifact": {
         "path": "products/platform/generated/mcp-runtime/mcp-runtime.schema.json",
@@ -8465,7 +8447,7 @@
       "description": "rstack error report JSON Schema.",
       "source": {
         "path": "crates/registry-rstack/src/cli.rs",
-        "sha256": "0c365cd69d80c0296a2bc643d0d0c34df3b58b8e17848d643d04701fe6468c55"
+        "sha256": "9b6a707fc5e79a4291526a01f154dd606b8d7edc2b0d46e792407ff6d453d06f"
       },
       "artifact": {
         "path": "products/platform/schemas/rstack-dev-error.v1.schema.json",
