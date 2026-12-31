@@ -8,6 +8,18 @@ fn profile() -> Value {
 }
 
 #[test]
+fn only_the_legacy_installation_offers_fixed_handlers() {
+    let legacy: Value =
+        serde_json::from_slice(&registry_flow_host::installation::schema().unwrap()).unwrap();
+    let current = profile();
+    assert_eq!(current["additionalProperties"], false);
+    for handler in ["permit", "documents", "publication"] {
+        assert!(legacy["properties"].get(handler).is_some(), "{handler}");
+        assert!(current["properties"].get(handler).is_none(), "{handler}");
+    }
+}
+
+#[test]
 fn both_installation_schemas_explain_the_bearer_transport_boundary() {
     let legacy: Value =
         serde_json::from_slice(&registry_flow_host::installation::schema().unwrap()).unwrap();

@@ -1,0 +1,31 @@
+{
+  "notify": {
+    "notify": {
+      "provider": "source",
+      "source": "urn:registrystack:registry:residents:instance:town",
+      "objectType": "resident",
+      "eventType": "address_changed",
+      "schema": "urn:example:residents:address_changed:1",
+      "replaySeconds": 86400,
+      "hmacSha256KeyRef": "secret:file/hook",
+      "projection": {
+        "to": "data.values.email"
+      }
+    }
+  },
+  "event_permits": {
+    "permit_issue": {
+      "provider": "register",
+      "source": "urn:registrystack:registry:events:instance:town",
+      "objectType": "application",
+      "eventType": "application_submitted",
+      "schema": "urn:example:events:application_submitted:1",
+      "replaySeconds": 86400,
+      "hmacSha256KeyRef": "secret:file/hook",
+      "projection": {
+        "recordId": "data.recordId",
+        "revision": "revision"
+      }
+    }
+  }
+}

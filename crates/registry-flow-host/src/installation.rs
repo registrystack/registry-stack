@@ -723,6 +723,22 @@ fn schema_for(envelope: cfg::RuntimeEnvelope) -> serde_json::Result<Vec<u8>> {
     doc["$defs"]["Permit"]["properties"]["answers"]["propertyNames"] =
         json!({"$ref":"#/$defs/LocalId"});
     if envelope == ENVELOPE_V2 {
+        // Only a legacy installation can select a fixed handler. Version 2
+        // selects components under each operation's variants instead.
+        let properties = doc["properties"].as_object_mut().unwrap();
+        for field in ["permit", "documents", "publication"] {
+            properties.remove(field);
+        }
+        let definitions = doc["$defs"].as_object_mut().unwrap();
+        for name in [
+            "Permit",
+            "Documents",
+            "Publication",
+            "ReaderBinding",
+            "Policy",
+        ] {
+            definitions.remove(name);
+        }
         let mut generator = schemars::SchemaGenerator::default();
         doc["properties"]["schedules"] =
             json!(generator.subschema_for::<BTreeMap<LocalId, ScheduleGrant>>());

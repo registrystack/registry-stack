@@ -1,0 +1,217 @@
+{
+  "breg.events": {
+    "read": {
+      "register": {
+        "source": "events",
+        "registryRevision": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "read": {
+          "recordType": "application",
+          "route": "applications",
+          "dataset": "events",
+          "recordId": "recordId",
+          "revision": "revision",
+          "identity": "record",
+          "status": "current",
+          "fields": {
+            "venue": "venue",
+            "day": "day",
+            "socialLevel": "socialLevel"
+          },
+          "filing": {
+            "subject": "application",
+            "initiator": "initiator",
+            "issuer": "https://issuer.example",
+            "principalClaim": "sub",
+            "issuerField": "submitterIssuer",
+            "claimField": "submitterClaim",
+            "subjectField": "submitterSubject",
+            "firstSubmittedAt": "firstSubmittedAt",
+            "subjectFields": [
+              "venue",
+              "day"
+            ]
+          }
+        }
+      }
+    },
+    "action": {
+      "register": {
+        "source": "events",
+        "registryRevision": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "action": {
+          "name": "issue_permit",
+          "definitionRevision": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+          "inputs": {
+            "applicationId": "record",
+            "band": "band"
+          },
+          "targets": {
+            "applicationId": {
+              "recordType": "application",
+              "route": "applications",
+              "dataset": "events",
+              "field": "venue"
+            }
+          },
+          "effects": {
+            "application": {
+              "recordType": "application",
+              "target": "applicationId"
+            },
+            "permit": {
+              "recordType": "permit",
+              "recordId": "permit"
+            }
+          },
+          "approval": {
+            "authority": "permits",
+            "producer": "flow",
+            "subject": "application",
+            "receipt": "approval",
+            "target": "applicationId",
+            "policy": {
+              "id": "street_event",
+              "version": "1",
+              "digest": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+            },
+            "request": "approvalRequestId",
+            "result": "approvalResultId",
+            "submission": "approvalSubmission",
+            "subjectFields": [
+              "venue",
+              "day"
+            ],
+            "contextFields": [
+              "venue",
+              "day"
+            ],
+            "contextInputs": [
+              "band"
+            ]
+          }
+        }
+      }
+    }
+  },
+  "casework.municipal": {
+    "review": {
+      "human": {
+        "producerId": "flow",
+        "source": "events",
+        "subjectType": "application",
+        "policy": {
+          "id": "street_event",
+          "version": "1",
+          "digest": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        },
+        "subject": "subject",
+        "initiatorIssuer": "https://issuer.example",
+        "initiatorClaim": "sub",
+        "display": {
+          "venue": "venue",
+          "day": "day",
+          "band": "band"
+        },
+        "outcomes": {
+          "approved": {
+            "settlement": "approved",
+            "code": "approved"
+          },
+          "rejected": {
+            "settlement": "rejected",
+            "code": "rejected"
+          }
+        },
+        "completedAt": "completedAt",
+        "receipt": "receipt",
+        "publicReason": "publicReason"
+      }
+    }
+  },
+  "documents.archive": {
+    "keep": {
+      "delivery": {
+        "type": "store",
+        "policy": {
+          "id": "certificates",
+          "version": "1",
+          "digest": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+        },
+        "custodian": "office",
+        "contentRole": "rendered"
+      }
+    },
+    "open": {
+      "delivery": {
+        "type": "grant",
+        "policy": {
+          "id": "certificates",
+          "version": "1",
+          "digest": "sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+        },
+        "custodian": "office",
+        "documentRole": "archived"
+      }
+    }
+  },
+  "casework.certificates": {
+    "review": {
+      "human": {
+        "producerId": "flow",
+        "source": "counter",
+        "policy": {
+          "id": "certificate",
+          "version": "1",
+          "digest": "sha256:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+        },
+        "display": {
+          "name": "name"
+        },
+        "outcomes": {
+          "approved": {
+            "settlement": "approved",
+            "code": "approved"
+          },
+          "rejected": {
+            "settlement": "rejected",
+            "code": "rejected"
+          }
+        },
+        "completedAt": "completedAt",
+        "receipt": "receipt"
+      }
+    }
+  },
+  "casework.fire": {
+    "ask": {
+      "human": {
+        "producerId": "flow",
+        "source": "counter",
+        "policy": {
+          "id": "fire_safety",
+          "version": "1",
+          "digest": "sha256:7777777777777777777777777777777777777777777777777777777777777777"
+        },
+        "display": {
+          "venue": "venue",
+          "day": "day"
+        },
+        "outcomes": {
+          "inspected": {
+            "settlement": "answered",
+            "code": "answered"
+          },
+          "unavailable": {
+            "settlement": "answered",
+            "code": "unable"
+          }
+        },
+        "results": {
+          "access": "access",
+          "capacity": "capacity",
+          "conditions": "conditions"
+        }
+      }
+    }
+  }
+}
