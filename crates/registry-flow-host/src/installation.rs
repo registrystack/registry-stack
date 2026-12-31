@@ -107,10 +107,8 @@ pub struct Grant {
     pub role: LocalId,
     pub profile: LocalId,
     /// A bearer token that somebody else renews behind this reference.
-    #[cfg_attr(feature = "schema", schemars(required))]
     pub token_ref: Option<cfg::SecretReference>,
     /// The client with which the host itself asks for its tokens.
-    #[cfg_attr(feature = "schema", schemars(required))]
     pub private_key_jwt: Option<PrivateKeyJwtClient>,
     pub attempt_timeout_milliseconds: BoundedU32<1, 60000>,
     /// Optional per-run ceiling, never a promise of service capacity.
@@ -707,13 +705,11 @@ fn schema_for(envelope: cfg::RuntimeEnvelope) -> serde_json::Result<Vec<u8>> {
     // An operation signs in with a token or with a client, never with both.
     let grant = &mut doc["$defs"]["Grant"];
     let credentials = json!([{"required":["tokenRef"]},{"required":["privateKeyJwt"]}]);
-    grant["required"]
-        .as_array_mut()
-        .expect("required grant fields")
-        .retain(|field| field != "tokenRef" && field != "privateKeyJwt");
     if envelope == ENVELOPE {
         grant["oneOf"] = credentials.clone();
     }
+    // Derive the optional fields first so schemars registers both definitions.
+    // A selected credential must be non-null.
     grant["properties"]["tokenRef"] = json!({"$ref":"#/$defs/SecretReference"});
     grant["properties"]["privateKeyJwt"] = json!({"$ref":"#/$defs/PrivateKeyJwtClient"});
     doc["$defs"]["Provider"]["properties"]["operations"]["minProperties"] = json!(1);

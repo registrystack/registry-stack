@@ -1205,9 +1205,10 @@ assert.deepEqual(body, { licenceId: 'l-1' })
 assert.deepEqual([...request.headers.keys()].sort(), ['content-type', 'idempotency-key', 'traceparent', 'user-agent'])
 assert.equal(request.headers.get('user-agent'), 'synthetic-agent')
 assert.equal(request.headers.get('idempotency-key'), 'page-key')
-assert.deepEqual(Object.keys(ctx).sort(), ['afterResponse', 'asCaller', 'basePath', 'callId', 'caller', 'connections', 'deadline', 'idempotencyKey', 'log',
-  'secrets', 'signal', 'store', 'timeLeft', 'version'])
+assert.deepEqual(Object.keys(ctx).sort(), ['afterResponse', 'asCaller', 'basePath', 'callId', 'caller', 'chosenParty', 'connections', 'deadline',
+  'idempotencyKey', 'log', 'secrets', 'signal', 'store', 'timeLeft', 'version'])
 assert.deepEqual(ctx.caller, person)
+assert.throws(() => ctx.chosenParty(), { name: 'FunctionProblem', code: 'function.party-unknown' })
 assert.ok(Object.isFrozen(ctx) && Object.isFrozen(ctx.caller) && Object.isFrozen(ctx.caller.person.claims))
 assert.deepEqual(ctx.secrets, { 'sms-key': 'renew-secret' })
 assert.ok(ctx.deadline instanceof Date && Math.abs(ctx.deadline.getTime() - started - 10_000) < 1_000)

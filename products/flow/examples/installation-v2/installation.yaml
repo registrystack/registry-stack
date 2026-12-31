@@ -8,7 +8,7 @@ providers:
   directory:
     provider: partner.hours
     contractRef: secret:env/HOURS_EXPORT
-    expectedDigest: sha256:c1fc6bdbf7bbe93cade46395e2b849160abd86fab0a04e0320a00c6a61469fb7
+    expectedDigest: sha256:94f23842f19f1ee3b1c1717ed7fae0b0f30d793cdf6af11f9227ce412f08de73
     endpoint: http://172.29.183.3:18451
     audience: partner
     operations:
