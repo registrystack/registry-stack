@@ -12,7 +12,7 @@ use registry_platform_httputil::{select::select_credential_destination, Outbound
 use registry_platform_yaml::LocalId;
 use registry_thunderid_tooling::function_caller::{invoke, Answer, Call, CallError};
 use registry_thunderid_tooling::identity_generate::{
-    generate_on_host_with_breg_access, FunctionKeyChange, FunctionKeyOptions,
+    generate_on_host_with_breg_access, FunctionKeyChange, FunctionKeyOptions, RuntimeFiles,
 };
 use registry_thunderid_tooling::ToolingError;
 use reqwest::{header, Method, Request, Url};
@@ -44,6 +44,8 @@ pub(super) struct FunctionIdentity {
     expected_issuer: Option<String>,
     #[arg(long)]
     session_runtime_config: Option<PathBuf>,
+    #[arg(long)]
+    flow_runtime_config: Option<PathBuf>,
     #[arg(long)]
     reuse_keys_from: Option<PathBuf>,
     #[arg(long, requires = "reuse_keys_from")]
@@ -426,7 +428,10 @@ pub(super) fn identity(
             previous: args.reuse_keys_from.as_deref(),
             change,
         },
-        args.session_runtime_config.as_deref(),
+        RuntimeFiles {
+            session: args.session_runtime_config.as_deref(),
+            flow: args.flow_runtime_config.as_deref(),
+        },
         |project| inspect_breg_access(&args, project),
     ) {
         Ok(summary) => {
@@ -440,6 +445,7 @@ pub(super) fn identity(
             let code = match error {
                 ToolingError::FileRefused { .. }
                 | ToolingError::IdentityRefused { .. }
+                | ToolingError::FlowConflict { .. }
                 | ToolingError::InvalidDescription { .. }
                 | ToolingError::OutputExists => 1,
                 _ => 3,

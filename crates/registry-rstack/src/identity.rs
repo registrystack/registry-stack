@@ -20,7 +20,7 @@ use registry_platform_canonical_json::parse_json_preserving_integers;
 use registry_platform_config::{substituted_variable_names, DEFAULT_MAX_RUNTIME_CONFIG_BYTES};
 use registry_thunderid_tooling::identity_check;
 use registry_thunderid_tooling::identity_generate::{
-    generate_to_directory_with_session_runtime, Summary,
+    generate_to_directory_with_session_runtime, ClientKeyAction, SigningKeys, Summary,
 };
 use registry_thunderid_tooling::ToolingError;
 use serde_json::{json, Value};
@@ -239,6 +239,7 @@ pub(crate) struct GenerateOptions {
     pub(crate) inputs: Vec<Input>,
     pub(crate) expected_issuer: Option<String>,
     pub(crate) session_runtime_config: Option<PathBuf>,
+    pub(crate) flow_runtime_config: Option<PathBuf>,
     pub(crate) reuse_keys_from: Option<PathBuf>,
     pub(crate) rotate_function_key: Option<String>,
     pub(crate) retire_function_key: Vec<String>,
@@ -363,6 +364,11 @@ pub(crate) fn generate_thunderid(
             facts.push(path);
         }
     }
+    if options.flow_runtime_config.is_some() && !needs_flow_settings {
+        return Err(Failure::Domain(
+            "Use --flow-runtime-config only with a Flow project that has page callers.".into(),
+        ));
+    }
     // A checked Flow project supplies its own page facts without flags.
     if options.inputs.is_empty() && facts.is_empty() {
         return Err(Failure::Usage("select at least one product with its project and configuration flags, for example --breg-project and --breg-runtime-config, or pass a product's identity facts with --facts".into()));
@@ -389,7 +395,19 @@ pub(crate) fn generate_thunderid(
     let hosted = |breg| {
         let summary = hosted(options, &facts, breg)?;
         if needs_flow_settings
-            && ["session.yaml", "flow-page-calls.yaml"].iter().any(|name| {
+            && [
+                "session.yaml",
+                "flow-page-calls.yaml",
+                "secrets/flow/session-call-context.jwks.json",
+            ]
+            .into_iter()
+            .chain(
+                options
+                    .flow_runtime_config
+                    .as_ref()
+                    .map(|_| "flow-runtime.yaml"),
+            )
+            .any(|name| {
                 !summary.files.iter().any(|file| file == name)
                     || !options.output.join(name).is_file()
             })
@@ -666,12 +684,79 @@ fn issuer_entries(inputs: &[Input]) -> BTreeMap<&str, &str> {
         .collect()
 }
 
-pub(crate) fn generate_report_human(summary: &Summary, output: &Path, inputs: &[Input]) -> String {
-    let mut lines = vec![format!(
+fn key_notices(keys: &SigningKeys, reusing: bool) -> Vec<String> {
+    let mut lines = Vec::new();
+    match keys.session_created {
+        Some(true) if !reusing => lines.push("New signing key made for Session. If Session already has one, run again with --reuse-keys-from <previous-directory>.".into()),
+        Some(true) => lines.push("New signing key made for Session.".into()),
+        Some(false) => lines.push("Signing key kept.".into()),
+        None => {}
+    }
+    for (client, action) in &keys.clients {
+        let message = match action {
+            ClientKeyAction::Created => "New signing key made",
+            ClientKeyAction::Kept => "Signing key kept",
+            ClientKeyAction::Rotated => "Signing key rotated",
+        };
+        lines.push(format!("{message} for {client}."));
+    }
+    if !reusing
+        && keys
+            .clients
+            .values()
+            .any(|a| *a == ClientKeyAction::Created)
+    {
+        lines.push(
+            "To keep existing client keys, run again with --reuse-keys-from <previous-directory>."
+                .into(),
+        );
+    }
+    lines
+}
+
+pub(crate) fn generate_report_human(summary: &Summary, options: &GenerateOptions) -> String {
+    let mut lines = key_notices(&summary.signing_keys, options.reuse_keys_from.is_some());
+    let has = |path: &str| summary.files.iter().any(|name| name == path);
+    if has("flow-page-calls.yaml") {
+        lines.insert(0, format!("The files are in {}.", options.output.display()));
+        lines.push("Check the issuer and sign-in permissions in identity-receipt.json.".into());
+        if !summary.required_environment.is_empty() {
+            lines.push("Give ThunderID the environment variables listed in the receipt.".into());
+        }
+        lines.push(
+            "Merge deployment.yaml and load resources/ and registry-schema/ into ThunderID.".into(),
+        );
+        lines.push("Use session.yaml and mount secrets/session only for Session.".into());
+        if summary
+            .files
+            .iter()
+            .any(|name| name.starts_with("secrets/caller/"))
+        {
+            lines.push("Give secrets/caller only to the function caller.".into());
+        }
+        lines.push(if has("flow-runtime.yaml") {
+            "Use flow-runtime.yaml for Flow.".into()
+        } else {
+            "Add the entries from flow-page-calls.yaml to Flow's runtime file.".into()
+        });
+        lines.extend(summary.flow_checks.iter().cloned());
+        lines.push(
+            "Mount only secrets/flow/session-call-context.jwks.json under Flow's file secret root."
+                .into(),
+        );
+        lines.push(
+            "Run registry-session check with the receipt and flow-host check before restarting."
+                .into(),
+        );
+        return lines.join("\n");
+    }
+    let output = &options.output;
+    let inputs = &options.inputs;
+    lines.push(format!(
         "Wrote {} files to {}",
         summary.files.len(),
         output.display()
-    )];
+    ));
     lines.extend(summary.files.iter().map(|file| format!("  {file}")));
     lines.push(format!(
         "Resource servers: {}; machine clients: {}; browser apps: {}; users: {}",

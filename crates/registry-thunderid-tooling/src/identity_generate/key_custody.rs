@@ -2,7 +2,8 @@
 
 use super::functions::{jwks_file, signing_directory, FunctionBindings};
 use super::{
-    digest_of, key_file_refusal, read_bounded, FunctionKeyChange, FunctionKeyOptions, FunctionKeys,
+    digest_of, key_file_refusal, read_bounded, ClientKeyAction, FunctionKeyChange,
+    FunctionKeyOptions, FunctionKeys,
 };
 use crate::ToolingError;
 use registry_platform_config::{SecretProvider, SecretReference, SecretResolver};
@@ -14,11 +15,14 @@ use serde_json::{json, Value};
 use std::{collections::BTreeMap, path::Path};
 use zeroize::Zeroizing;
 
+mod context;
+
 pub(super) fn prepare(
     bindings: &FunctionBindings,
     jwks: &mut BTreeMap<String, Vec<u8>>,
     issuer: Option<&str>,
     options: FunctionKeyOptions<'_>,
+    projection: &super::Projection,
 ) -> Result<FunctionKeys, ToolingError> {
     let previous = options
         .previous
@@ -98,7 +102,7 @@ pub(super) fn prepare(
                 ));
             }
         }
-        let (mut active, public) = match (
+        let (mut active, public, action) = match (
             existing,
             options.change.filter(|change| change.client() == client),
         ) {
@@ -113,7 +117,7 @@ pub(super) fn prepare(
                     .as_array_mut()
                     .unwrap()
                     .push(json!(active.key.public()));
-                (active, encode(&registered)?)
+                (active, encode(&registered)?, ClientKeyAction::Rotated)
             }
             (Some((active, mut registered)), Some(FunctionKeyChange::Retire { kid, .. })) => {
                 let list = registered["keys"].as_array_mut().unwrap();
@@ -127,18 +131,19 @@ pub(super) fn prepare(
                         "the retired kid is absent from the previous public JWKS",
                     ));
                 }
-                (active, encode(&registered)?)
+                (active, encode(&registered)?, ClientKeyAction::Kept)
             }
             (Some((mut active, _)), None) => {
                 let public = std::mem::take(&mut active.preserved_jwks);
-                (active, public)
+                (active, public, ClientKeyAction::Kept)
             }
             (None, _) => {
                 let active = mint(client, requested_reference)?;
                 let public = encode(&json!({"keys": [active.key.public()]}))?;
-                (active, public)
+                (active, public, ClientKeyAction::Created)
             }
         };
+        keys.report.clients.insert(client.to_owned(), action);
         let file = format!("{directory}/{}", active.reference.name());
         if keys
             .private
@@ -151,6 +156,9 @@ pub(super) fn prepare(
         }
         keys.references.insert(client.to_owned(), active.reference);
         jwks.insert(path, public);
+    }
+    if bindings.page_client.is_some() {
+        context::prepare(projection, previous.as_ref(), &mut keys)?;
     }
     Ok(keys)
 }

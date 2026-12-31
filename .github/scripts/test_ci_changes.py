@@ -1048,6 +1048,12 @@ class RustGateInventoryTest(unittest.TestCase):
         ):
             expected.append(f"createdb -U postgres {database}")
             expected.append(f"{database} {host} bootstrap::carry::{test} -- --ignored --exact")
+        expected.append("createdb -U postgres refused_start")
+        expected.append(
+            "refused_start test --locked --manifest-path crates/registry-flow/Cargo.toml "
+            "-p registry-flow-host --test package_fit "
+            "a_database_that_refuses_the_start_is_named_with_the_reason -- --ignored --exact"
+        )
         runtime = "test --locked --manifest-path crates/registry-flow/Cargo.toml --features postgres-test"
         expected.extend(["installed;", "posture;", "calendar;", "production;", "restored;"])
         expected.append(

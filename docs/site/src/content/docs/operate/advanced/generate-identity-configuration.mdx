@@ -80,10 +80,10 @@ Use the other files in `identity-out` to configure ThunderID.
 
 The receipt also records the input digests, pinned ThunderID version and required environment variable names.
 If you use external sign-in, check `sessionExchangeClients` for each client's roles, products, audiences and scopes per audience.
-The command prints a summary of each external sign-in grant.
+For a machine-readable list of files and external sign-in grants, pass `--format json`.
 
 Two runs over the same inputs produce a byte-identical directory when no signing keys are generated.
-Generating a fresh signing key for a Session exchange client or a function changes the output.
+The command tells you which signing keys it made, kept or rotated.
 
 {/* Evidence: crates/registry-thunderid-tooling/src/identity_generate/key_custody.rs prepare(), mint(),
     crates/registry-thunderid-tooling/src/identity_generate_tests.rs two_runs_are_byte_identical(),
@@ -109,7 +109,8 @@ Update every stored reference before rollout.
 
 ## If a run is refused
 
-A refusal names the file, the member and the fix without repeating the value.
+A refusal names the file, the member and the fix.
+For a conflicting Flow setting, the report shows both public values and hides unrecognised values.
 Exit `1` can mean a tool version mismatch, incompatible facts or an invalid deployment file.
 In these cases the command leaves no output directory.
 Correct the input and run again with a new output path.
@@ -471,15 +472,32 @@ sessionExchangeClients:
 Set `productTokens.scopes: []` on the outside sign-in in Session.
 Use a matching Flow tool and an [installed component that holds keys](#include-other-products).
 Flow supplies its facts from the checked project.
+To complete both runtime files, give the generator your Flow file too.
+In each input, set `secretProviders.file.root` to the directory where that service will read its files.
 
 ```bash
 rstack identity generate thunderid \
   --deployment identity-deployment.yaml \
   --session-runtime-config session.yaml \
+  --flow-runtime-config /etc/flow/runtime.yaml \
   --output identity-out
 ```
 
+Read the key notices before using the files.
+A new key can mean this machine could not see a key on the server.
+If you already have keys, run again with `--reuse-keys-from <previous-directory>` and a new output directory.
+
+Use `identity-out/session.yaml` and `identity-out/flow-runtime.yaml`.
+The generator copies your Flow settings, including environment expressions, and adds the page client and the call context.
+It leaves the original files alone.
+If Flow reads `authentication.issuer` or `authentication.audience` from its environment, follow the reminder to check the value where Flow runs.
+If an existing entry conflicts, correct it and run again.
+Without `--flow-runtime-config`, add the entries in `flow-page-calls.yaml` to your Flow file yourself.
+[Mount the keys and check both services](../../../configure/session/#start-a-flow-for-the-signed-in-person) before use.
+
 {/* Evidence: products/platform/scripts/check-flow-page-identity.mjs pageOffice;
+    crates/registry-rstack/src/identity.rs key_notices, generate_report_human;
+    crates/registry-thunderid-tooling/src/identity_generate/flow_runtime.rs complete;
     crates/registry-thunderid-tooling/src/identity_generate/session_exchange.rs Projection::apply;
     crates/registry-session/src/offline.rs only_a_flow_page_without_product_audiences_can_omit_the_exchange_grant. */}
 

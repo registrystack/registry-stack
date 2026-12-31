@@ -41,6 +41,7 @@ use crate::version::ThunderIdPin;
 use crate::{local, ToolingError};
 
 pub mod flow_pages;
+mod flow_runtime;
 mod functions;
 #[cfg(any(feature = "function-call", test))]
 mod key_custody;
@@ -87,6 +88,20 @@ pub struct Inputs<'a> {
     pub public_jwks: &'a BTreeMap<String, Vec<u8>>,
 }
 
+/// The host reports only what happened to each signing key, never its contents.
+#[derive(Debug, Default, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct SigningKeys {
+    pub session_created: Option<bool>,
+    pub clients: BTreeMap<String, ClientKeyAction>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum ClientKeyAction {
+    Created,
+    Kept,
+    Rotated,
+}
+
 /// What a run produced. The issuer is available for callers to verify.
 /// Operator reports expose the counts, names and relative paths.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -105,6 +120,11 @@ pub struct Summary {
     /// Plain-word summary lines for each external sign-in exchange grant.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub exchange_grants: Vec<String>,
+    #[serde(default)]
+    pub signing_keys: SigningKeys,
+    /// Values to verify where Flow resolves its environment expressions.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub flow_checks: Vec<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -2533,11 +2553,12 @@ fn generate_with_function_keys(
             service_roles: service_role_receipts,
         });
     }
-    flow_pages::write_settings(
+    let flow_checks = flow_pages::write_settings(
         projection,
         pages.as_ref(),
         &receipt,
         &person_roles.bindings,
+        key_output.and_then(|(_, keys)| keys.context.as_ref()),
         &mut files,
     )?;
     if let Some(session) = files.get("session.yaml") {
@@ -2570,6 +2591,8 @@ fn generate_with_function_keys(
         users: description.synthetic_users.len(),
         required_environment,
         exchange_grants,
+        signing_keys: SigningKeys::default(),
+        flow_checks,
     };
     Ok(Generated { files, summary })
 }
@@ -2682,7 +2705,9 @@ impl Projection {
 
 #[derive(Default)]
 struct FunctionKeys {
+    report: SigningKeys,
     private: functions::PrivateFiles,
+    context: Option<(registry_platform_config::SecretReference, Vec<u8>)>,
     references: BTreeMap<String, registry_platform_config::SecretReference>,
 }
 
@@ -2712,6 +2737,7 @@ fn without_function_keys(
     bindings: &functions::FunctionBindings,
     _: &mut BTreeMap<String, Vec<u8>>,
     _: Option<&str>,
+    _: &Projection,
 ) -> Result<FunctionKeys, ToolingError> {
     if bindings.generated_clients().next().is_some() {
         return Err(ToolingError::FunctionKeyHostRequired);
@@ -2754,7 +2780,7 @@ pub fn generate_to_directory_with_session_runtime(
         facts,
         output,
         expected_issuer,
-        session_runtime,
+        session_runtime.into(),
         without_function_keys,
         |_| None,
     )
@@ -2793,16 +2819,31 @@ pub fn generate_on_host_with_session_runtime(
     )
 }
 
+/// Operator inputs copied into the new bundle, never edited in place.
+pub struct RuntimeFiles<'a> {
+    pub session: Option<&'a Path>,
+    pub flow: Option<&'a Path>,
+}
+
+impl<'a> From<Option<&'a Path>> for RuntimeFiles<'a> {
+    fn from(session: Option<&'a Path>) -> Self {
+        Self {
+            session,
+            flow: None,
+        }
+    }
+}
+
 /// Generate hosted identity, asking the owner for a public BReg access
 /// explanation of the project named in the exact service file being read.
 #[cfg(any(feature = "function-call", test))]
-pub fn generate_on_host_with_breg_access(
+pub fn generate_on_host_with_breg_access<'a>(
     deployment: &Path,
     facts: &[PathBuf],
     output: &Path,
     expected_issuer: Option<&str>,
     keys: FunctionKeyOptions<'_>,
-    session_runtime: Option<&Path>,
+    runtimes: impl Into<RuntimeFiles<'a>>,
     explain_breg: impl FnOnce(&Path) -> Option<Value>,
 ) -> Result<Summary, ToolingError> {
     generate_to_directory_with_keys(
@@ -2810,8 +2851,10 @@ pub fn generate_on_host_with_breg_access(
         facts,
         output,
         expected_issuer,
-        session_runtime,
-        |bindings, jwks, issuer| key_custody::prepare(bindings, jwks, issuer, keys),
+        runtimes.into(),
+        |bindings, jwks, issuer, projection| {
+            key_custody::prepare(bindings, jwks, issuer, keys, projection)
+        },
         explain_breg,
     )
 }
@@ -2821,11 +2864,12 @@ fn generate_to_directory_with_keys(
     facts: &[PathBuf],
     output: &Path,
     expected_issuer: Option<&str>,
-    session_runtime: Option<&Path>,
+    runtimes: RuntimeFiles<'_>,
     generate_keys: impl FnOnce(
         &functions::FunctionBindings,
         &mut BTreeMap<String, Vec<u8>>,
         Option<&str>,
+        &Projection,
     ) -> Result<FunctionKeys, ToolingError>,
     explain_breg: impl FnOnce(&Path) -> Option<Value>,
 ) -> Result<Summary, ToolingError> {
@@ -2850,7 +2894,8 @@ fn generate_to_directory_with_keys(
         label: &service_label,
         bytes: &service_bytes,
     };
-    let projection = session_exchange::read(session_runtime)?;
+    let mut projection = session_exchange::read(runtimes.session)?;
+    projection.flow_runtime = runtimes.flow.map(flow_runtime::read).transpose()?;
     let mut bindings = function_bindings(service, &parsed, &document)?;
     projection.bind_keys(&parsed, &mut bindings)?;
     let labels: Vec<String> = facts
@@ -2877,7 +2922,7 @@ fn generate_to_directory_with_keys(
             flow_pages::bind_client(&parsed, &mut bindings)?;
         }
     }
-    let keys = generate_keys(&bindings, &mut public_jwks, issuer)?;
+    let keys = generate_keys(&bindings, &mut public_jwks, issuer, &projection)?;
     let breg_access = bindings
         .public_breg_path
         .as_ref()
@@ -2923,6 +2968,7 @@ fn generate_to_directory_with_keys(
         });
     }
     write_private_tree(output, &generated.files, &keys.private)?;
+    generated.summary.signing_keys = keys.report;
     generated.summary.files.extend(keys.private.into_keys());
     generated.summary.files.sort();
     Ok(generated.summary)

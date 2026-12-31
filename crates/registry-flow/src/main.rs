@@ -42,7 +42,9 @@ async fn main() -> ExitCode {
                     Findings {
                         report: file.report_with(ENVELOPE.kind, runtime::check(&file)),
                         unavailable: file.unavailable,
-                        note: None,
+                        note: Some(
+                            "The roles of the clients were not compared with the service file.",
+                        ),
                         package_compared: None,
                     }
                 },

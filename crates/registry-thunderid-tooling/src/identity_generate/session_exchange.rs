@@ -186,6 +186,7 @@ pub(crate) struct Projection {
     native_audiences: BTreeMap<String, BTreeSet<String>>,
     pub(super) issuer: Option<String>,
     pub(super) session_document: Option<Document>,
+    pub(super) flow_runtime: Option<Value>,
     pub(super) runtime_digest: Option<String>,
     // Only the offline check can defer pairing. Generation always requires it.
     pub(super) check_without_runtime: bool,

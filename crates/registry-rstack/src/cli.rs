@@ -570,6 +570,9 @@ struct ThunderidArguments {
     /// Session runtime configuration for external identity provider exchange.
     #[arg(long, value_name = "FILE")]
     session_runtime_config: Option<PathBuf>,
+    /// Copy this Flow runtime to flow-runtime.yaml with the page client and call context.
+    #[arg(long, value_name = "FILE")]
+    flow_runtime_config: Option<PathBuf>,
     /// Reuse generated signing keys from the previous complete identity bundle.
     #[arg(long, value_name = "DIR")]
     reuse_keys_from: Option<PathBuf>,
@@ -1542,6 +1545,7 @@ fn execute(cli: Cli, format_supplied: bool, forward_junit: bool) -> Result<(), C
                     inputs,
                     expected_issuer: arguments.expected_issuer.clone(),
                     session_runtime_config: arguments.session_runtime_config.clone(),
+                    flow_runtime_config: arguments.flow_runtime_config.clone(),
                     reuse_keys_from: arguments.reuse_keys_from.clone(),
                     rotate_function_key: arguments.rotate_function_key.clone(),
                     retire_function_key: arguments.retire_function_key.clone(),
@@ -1556,14 +1560,7 @@ fn execute(cli: Cli, format_supplied: bool, forward_junit: bool) -> Result<(), C
                 )?;
                 match format {
                     ReportFormat::Human => {
-                        reportln!(
-                            "{}",
-                            identity::generate_report_human(
-                                &summary,
-                                &options.output,
-                                &options.inputs
-                            )
-                        )
+                        reportln!("{}", identity::generate_report_human(&summary, &options))
                     }
                     ReportFormat::Json => reportln!(
                         "{}",
@@ -2977,6 +2974,9 @@ fn hosted_identity(
     }
     if let Some(runtime) = &options.session_runtime_config {
         command.arg("--session-runtime-config").arg(runtime);
+    }
+    if let Some(runtime) = &options.flow_runtime_config {
+        command.arg("--flow-runtime-config").arg(runtime);
     }
     if let Some(previous) = &options.reuse_keys_from {
         command.arg("--reuse-keys-from").arg(previous);

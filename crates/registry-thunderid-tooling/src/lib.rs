@@ -98,6 +98,13 @@ pub enum ToolingError {
         message: &'static str,
         location: String,
     },
+    /// Only public Flow settings, never arbitrary values or file contents.
+    #[error("Flow runtime {field} is {given}. Page calls require {required}. Correct the setting and try again.")]
+    FlowConflict {
+        field: String,
+        given: String,
+        required: String,
+    },
     #[error("the issuer did not become reachable: {step}")]
     Unreachable { step: &'static str },
     #[error("the approved task grant could not be acquired: {reason}")]

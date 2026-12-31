@@ -172,6 +172,7 @@ Function passes stay in memory and expire on restart.
 3. To rotate the key, move the current entry to `sealingKeys.previous` and give the new key a fresh version.
    Keep the previous key for the longer of `session.absoluteLifetimeSeconds` and `session.signInLifetimeSeconds`, counted from when the process using the old key stopped.
    If you remove it early, Session warns at startup about missing versions, affected people must sign in again and their old refresh tokens can remain valid until issuer expiry.
+4. For `audit.hashKeyRef`, write the output of `openssl rand -hex 32` directly to a new private file so the audit key contains text without NUL bytes.
 
 #### End every sign-in after a restore
 
@@ -210,6 +211,7 @@ Expect about 3 KB of disk per stored session. Above 100,000, measure sign-in lat
     and the server's hardware and settings recorded with the results. */}
 
 {/* Evidence: products/platform/examples/session/runtime.yaml;
+    crates/registry-session/src/runtime.rs Service::assemble; crates/registry-platform-config/src/secrets.rs validate_secret;
     crates/registry-session/src/config/store.rs; crates/registry-session/src/store_postgres.rs POOL_SIZE, set_socket_defaults;
     crates/registry-platform-postgres/src/lib.rs set_socket_defaults, tcp_user_timeout;
     crates/registry-session/src/store_postgres/migrations/grants.rs;
@@ -532,7 +534,9 @@ Give it the `officer` role only if everyone who uses that sign-in is an officer.
 
 1. Run `rstack service check service.yaml` with the matching Flow tool.
    Correct any role name or kind it reports.
-2. [Configure call context signing](#configure-call-context-signing) and add a Flow module to the Session file.
+2. Add a Flow module to the Session file.
+   If you already [sign call contexts](#configure-call-context-signing), keep the file reference and make the key available to the generator.
+   Otherwise, leave out `callContext` and the generator creates the key.
    Match the audience to Flow's `authentication.audience`.
    List the sign-ins that can use the page.
    Omit `signIns` to include every sign-in.
@@ -557,10 +561,12 @@ Give it the `officer` role only if everyone who uses that sign-in is an officer.
    Only holders of a named role receive its permission.
    For open pages only, Session requests no Flow access token for the person.
    A sign-in can request up to 16 scopes across up to four audiences.
-4. Use the generated `session.yaml` and mount the page client's key from `secrets/session` under Session's file secret root.
-   Keep the private keys with Session.
-   Add the entries from `flow-page-calls.yaml` to Flow's `clients` and `authentication`, keeping its other settings.
-   Export Session's [public call context keys](#configure-call-context-signing) and mount them as `session-call-context.jwks.json` under Flow's file secret root.
+4. Use the generated `session.yaml` and mount the private files from `secrets/session` under Session's file secret root.
+   Keep the bundle private and pass `--reuse-keys-from <previous-directory>` on the next run to keep the same keys.
+   If you passed `--flow-runtime-config <file>`, use the generated `flow-runtime.yaml`.
+   Otherwise, add the entries from `flow-page-calls.yaml` to Flow's `clients` and `authentication`, keeping its other settings.
+   Mount only `secrets/flow/session-call-context.jwks.json` under Flow's file secret root.
+   It contains Session's public key.
 5. [Check the runtime against its receipt](#2-declare-the-identity-application) before restarting the services.
    Sign in again and start a review as an officer.
    A resident using the same staff page can still apply but cannot start the review.
@@ -574,6 +580,9 @@ To call Flow directly, first clear any [choice to act for a party](#act-for-a-pa
     crates/registry-rstack/tests/identity.rs the_office_generates_session_and_flow_from_the_checked_page_callers,
     the_service_can_name_the_session_file_for_both_flow_and_function_callers;
     crates/registry-thunderid-tooling/src/identity_generate/flow_pages.rs write_settings;
+    crates/registry-thunderid-tooling/src/identity_generate/key_custody/context.rs prepare, previous_key;
+    crates/registry-thunderid-tooling/src/identity_generate/flow_runtime.rs complete;
+    products/platform/scripts/check-flow-page-identity.mjs sessionKey;
     crates/registry-session/src/check/flow_page.rs route, flow_page;
     crates/registry-session/tests/flow_pages.rs a_page_sends_the_service_bearer_and_a_fresh_proof_for_each_person. */}
 

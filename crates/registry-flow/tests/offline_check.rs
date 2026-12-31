@@ -60,6 +60,43 @@ roles:
         fs::write(&service, bad).unwrap();
         assert!(matches!(load().await, Err(Error::Denied)));
     }
+    fs::write(&service, roles).unwrap();
+    // The runtime file, the service file and the secrets lie here. The package
+    // and the secrets get a folder of their own that others may write.
+    let open = root.join("open");
+    fs::create_dir(&open).unwrap();
+    fs::set_permissions(&open, fs::Permissions::from_mode(0o770)).unwrap();
+    let text = fs::read_to_string(&runtime).unwrap();
+    let place = |line: &str| line.replace(root.to_str().unwrap(), open.to_str().unwrap());
+    let package = text
+        .lines()
+        .find(|line| line.trim_start().starts_with("root:"))
+        .unwrap();
+    let secrets = format!("file: {{root: {}}}", root.display());
+    assert!(text.contains(&secrets));
+    for (from, code, path) in [
+        (package, "flow.runtime.package-unusable", "/package/root"),
+        (
+            secrets.as_str(),
+            "platform.secret-root.unsafe-directory",
+            "/secretProviders/file/root",
+        ),
+    ] {
+        fs::write(&runtime, text.replace(from, &place(from))).unwrap();
+        let output = Command::new(env!("CARGO_BIN_EXE_flow-runtime"))
+            .args(["--posture", "production", "--runtime"])
+            .arg(&runtime)
+            .arg("capabilities")
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        let refusal: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
+        let found = &refusal["diagnostic"];
+        assert_eq!(found["code"], code, "{refusal}");
+        assert_eq!(found["path"], path, "{refusal}");
+        assert_eq!(found["source"]["file"], "runtime.yaml");
+        assert!(!found["suggestedAction"].as_str().unwrap().is_empty());
+    }
 }
 
 #[test]
@@ -223,6 +260,10 @@ fn runtime_check_reads_only_the_requested_file_and_locates_refusals() {
     let human = check(&file).output().unwrap();
     assert_eq!(human.status.code(), Some(1));
     let text = String::from_utf8(human.stdout).unwrap();
+    assert!(
+        text.trim_end().ends_with("with the service file."),
+        "{text}"
+    );
     assert!(text.contains("error[config.unknown-key]"));
     assert!(text.contains("1 error, "));
     assert!(!text.contains("PRIVATE_MARKER"));

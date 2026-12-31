@@ -189,7 +189,7 @@ pub async fn run_loaded(
         );
     }
     let db = runtime
-        .database(matches!(command, Operation::Migrate))
+        .database_with_diagnostic(matches!(command, Operation::Migrate), diagnostic)
         .await?;
     match command {
         Operation::Call { .. } => unreachable!(),

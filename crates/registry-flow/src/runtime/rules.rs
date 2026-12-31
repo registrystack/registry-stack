@@ -1,12 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The rules a decoded runtime file must keep, which startup and the offline
-//! check both apply. A rule here needs no secret, package or service file.
+//! check both apply. `problems` needs no secret, package or service file.
 
 use super::RuntimeConfig;
-use crate::{Error, Permission};
+use crate::{db::Refusal, Error, Permission};
 use registry_platform_config::{
+    describe_secret_reason,
+    identity_facts::ActorKind,
+    service_roles::{assign_roles, ServiceRoles},
     ConfigBlockError, ConfigBlockErrorKind, DatabaseTransport, DeclaredActorKind,
-    DevelopmentWitness, JwksSource, RuntimeFileCheck, TlsTermination,
+    DevelopmentWitness, JwksSource, RuntimeFileCheck, SecretError, TlsTermination,
 };
 use registry_platform_yaml::Diagnostic;
 
@@ -42,6 +45,75 @@ impl Problem {
         let mut reason = Diagnostic::error(self.code, self.pointer, self.message, self.action);
         reason.artifact = Some(super::ENVELOPE.kind.to_owned());
         (self.error, reason)
+    }
+
+    /// The setting `field` names a secret or a document that cannot be read.
+    /// The words repeat neither the reference nor a value.
+    pub(super) fn secret(field: &str, error: &SecretError) -> Self {
+        let reason = describe_secret_reason(field, error);
+        Self::content(field, &reason, error.suggested_action())
+    }
+
+    /// Flow can read what the setting `field` names, and cannot use it.
+    /// `message` must not repeat a value, not even in part.
+    pub(super) fn content(field: &str, message: &str, action: &'static str) -> Self {
+        let pointer = format!("/{}", field.replace('.', "/"));
+        let code = "flow.runtime.secret-unusable";
+        Self::new(Error::Invalid, pointer, code, message, action)
+    }
+
+    /// The two database addresses lead to different places.
+    pub(super) fn other_database() -> Self {
+        Self::new(
+            Error::Incompatible,
+            "/database/migrationUrlRef",
+            "flow.runtime.other-database",
+            "database.migrationUrlRef leads to another server or database than database.runtimeUrlRef",
+            "Store the same host, port and database name in both addresses. Only the login differs.",
+        )
+    }
+
+    /// The address is complete, and a start still cannot use its database.
+    pub(super) fn database(migration: bool, found: Refusal) -> Self {
+        let name = if migration {
+            "migrationUrlRef"
+        } else {
+            "runtimeUrlRef"
+        };
+        let (reason, action) = match found {
+            Refusal::Unreachable => (
+                "the database server cannot be reached",
+                "Check that the server runs, that the address has the right host and port, and that this machine may connect to it.",
+            ),
+            Refusal::Login => (
+                "the database refuses the login",
+                "Check the user and the password. The server must also permit this user to connect from this machine.",
+            ),
+            Refusal::NoDatabase => (
+                "the server has no database of this name",
+                "Create the database, or correct its name in the address.",
+            ),
+            Refusal::Certificate => (
+                "the certificate of the database server does not fit",
+                "The server must offer TLS with a certificate for the host in the address. If a private authority signed it, name that authority in database.caBundleRef.",
+            ),
+            Refusal::NoTables => (
+                "the database has no tables of Flow yet",
+                "Run migrate with the same files, then start again.",
+            ),
+        };
+        let error = if found == Refusal::NoTables {
+            Error::Incompatible
+        } else {
+            Error::Unavailable
+        };
+        Self::new(
+            error,
+            format!("/database/{name}"),
+            "flow.runtime.database-unusable",
+            &format!("database.{name}: {reason}"),
+            action,
+        )
     }
 
     fn block(error: &ConfigBlockError) -> Self {
@@ -352,6 +424,44 @@ pub(super) fn problems(
     found
 }
 
+/// The first client whose role in the service file does not let it call Flow.
+pub(super) fn role_problem(config: &RuntimeConfig, roles: &ServiceRoles) -> Option<Problem> {
+    config.clients.iter().find_map(|(client, grant)| {
+        let role = grant.role.as_ref()?.to_string();
+        let (message, action) = match assign_roles(roles, std::slice::from_ref(&role)) {
+            Err(_not_in_the_file) => (
+                format!("the service file has no role {role}"),
+                "Write a role of the service file, or add the role there.",
+            ),
+            Ok(assigned) if assigned.actor_kind != ActorKind::Service => (
+                format!("this client is a program, and the role {role} is not for programs"),
+                "Write a role with actorKind: service. For the client of Session write pageCalls: true, and no role.",
+            ),
+            Ok(assigned) if assigned.profiles.get("flow").is_none_or(|p| p.is_empty()) => (
+                format!("the role {role} has no access profile for Flow"),
+                "Give the role a profile for flow under accessProfiles in the service file, or write a role that has one.",
+            ),
+            Ok(_) => return None,
+        };
+        Some(Problem::new(
+            Error::Denied,
+            format!("/clients/{}/role", key(client.as_str())),
+            "flow.runtime.client-role",
+            &message,
+            action,
+        ))
+    })
+}
+
+/// [`role_problem`] for a file read offline.
+pub fn check_roles(
+    file: &RuntimeFileCheck<RuntimeConfig>,
+    roles: &ServiceRoles,
+) -> Option<Diagnostic> {
+    let problem = role_problem(&file.loaded.as_ref()?.config, roles)?;
+    (!file.defers(&problem.pointer)).then(|| located(file, problem))
+}
+
 /// The same rules over a file read offline, each finding at its member. A
 /// member whose value the deployment still has to fill is left out.
 pub fn check(file: &RuntimeFileCheck<RuntimeConfig>) -> Vec<Diagnostic> {
@@ -361,14 +471,16 @@ pub fn check(file: &RuntimeFileCheck<RuntimeConfig>) -> Vec<Diagnostic> {
     problems(&loaded.config, loaded.development.as_ref())
         .into_iter()
         .filter(|problem| !file.defers(&problem.pointer))
-        .map(|problem| {
-            file.error_at(
-                super::ENVELOPE.kind,
-                problem.code,
-                &problem.pointer,
-                problem.message,
-                problem.action,
-            )
-        })
+        .map(|problem| located(file, problem))
         .collect()
+}
+
+fn located(file: &RuntimeFileCheck<RuntimeConfig>, problem: Problem) -> Diagnostic {
+    file.error_at(
+        super::ENVELOPE.kind,
+        problem.code,
+        &problem.pointer,
+        problem.message,
+        problem.action,
+    )
 }
