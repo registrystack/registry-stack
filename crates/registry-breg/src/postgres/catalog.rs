@@ -982,6 +982,20 @@ impl ExpectedManagedCatalog {
         &self.declared_indexes
     }
 
+    /// Include private upgrade candidates only in the isolated installation test.
+    #[cfg(all(test, feature = "postgres-test"))]
+    pub(crate) fn with_test_indexes(
+        mut self,
+        indexes: &[super::prepared_indexes::StaticInternalIndexSpec],
+    ) -> Self {
+        self.declared_indexes.extend(
+            indexes
+                .iter()
+                .map(|index| format!("{}.{}", index.schema, index.name)),
+        );
+        self
+    }
+
     /// Exact product inventory for one compiled Registry.
     #[must_use]
     pub fn compiled(registry: &CompiledRegistry) -> Self {

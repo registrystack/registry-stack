@@ -425,13 +425,11 @@ fn generation_is_unique_across_slots_even_after_stop() {
             generation_key(&independent.start(false))
         );
     }
-    let index = include_str!("draft.sql")
-        .split_once("CREATE UNIQUE INDEX registry_association_binding_generation")
+    let index = schema::INDEXES
+        .iter()
+        .find(|index| index.name == "registry_association_binding_generation")
         .unwrap()
-        .1
-        .split(';')
-        .next()
-        .unwrap();
+        .statement;
     assert!(index.contains("{original,intent,key,binding}"));
     assert!(index.contains("{original,intent,generation}"));
     assert!(index.contains("IN ('prepared','fenced')"));
@@ -590,5 +588,50 @@ fn settlement_needs_the_original_binding_and_exact_native_response_journal_entry
             .is_err()
                 || a.stop_fact(Reason::Cancelled, &wrong).is_err()
         );
+    }
+}
+
+#[cfg(feature = "postgres-test")]
+#[path = "postgres.rs"]
+mod postgres;
+
+#[test]
+fn association_requires_the_complete_named_disclosure_at_each_check() {
+    let full = claims();
+    let original = bound(&full, "first", 11);
+    for effects in [
+        BTreeSet::new(),
+        BTreeSet::from(["created".into()]),
+        BTreeSet::from(["updated".into()]),
+        BTreeSet::from(["updated".into(), "other".into()]),
+        BTreeSet::from(["created".into(), "updated".into(), "other".into()]),
+    ] {
+        let narrowed = ActionClaimContext::new(
+            "attach".into(),
+            "actor".into(),
+            "operator".into(),
+            None,
+            effects,
+        )
+        .unwrap()
+        .with_acting_for(Some(id(8)));
+        assert!(Attempt::new(
+            intent(),
+            id(9),
+            id(10),
+            &bound(&narrowed, "first", 11),
+            &narrowed,
+            "current",
+            initial().plan,
+        )
+        .is_err());
+        assert!(initial()
+            .check_current(&store::Current {
+                claims: &narrowed,
+                native: &original,
+                upper: 1,
+                limit: 2,
+            })
+            .is_err());
     }
 }

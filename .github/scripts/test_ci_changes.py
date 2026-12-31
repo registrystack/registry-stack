@@ -1208,6 +1208,7 @@ class CiChangesTest(unittest.TestCase):
             "rust-quality": "needs.changes.outputs.rust == 'true'",
             "identifiers": "needs.changes.outputs.identifiers == 'true'",
             "release-tool": "needs.changes.outputs.release_tool == 'true'",
+            "release-tool-native": "needs.changes.outputs.release_tool == 'true'",
             "release-source-proof": (
                 "needs.changes.outputs.release_source_proof == 'true'"
             ),
@@ -1522,6 +1523,7 @@ class CiChangesTest(unittest.TestCase):
             "adapter-openbao",
             "session-gateway",
             "release-tool",
+            "release-tool-native",
             "release-tool-required",
             "release-source-proof",
             "release-source-proof-required",
@@ -1587,7 +1589,7 @@ class CiChangesTest(unittest.TestCase):
                 "config-conformance",
                 "config-schemas",
             ),
-            "release-tool-required": ("changes", "release-tool"),
+            "release-tool-required": ("changes", "release-tool", "release-tool-native"),
             "release-source-proof-required": ("changes", "release-source-proof"),
             "docs-required": ("changes", "docs", "docs-archives"),
             "ci-result": (
@@ -1626,6 +1628,7 @@ class CiChangesTest(unittest.TestCase):
                 "config-conformance",
                 "config-schemas",
                 "release-tool",
+                "release-tool-native",
                 "release-source-proof",
                 "evidence-tutorials",
                 "tutorial-runner",
@@ -1707,7 +1710,8 @@ class CiChangesTest(unittest.TestCase):
             previous_final_needs.difference({"rust-result"}).union(
                 rust_needs,
                 {"typescript-live", "service-previews", "reference-host-smoke", "chart-cluster",
-                 "ci-image-binaries", "journey-binaries", "casework-development", "tutorial-runner"},
+                 "ci-image-binaries", "journey-binaries", "casework-development", "tutorial-runner",
+                 "release-tool-native"},
             ),
         )
         # Platform line coverage publishes from main and the nightly sweep;
