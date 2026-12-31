@@ -738,9 +738,13 @@ pub fn step_issue(plan: &Plan, process: &Process, step: &Step) -> Option<Issue> 
     let by_the_clock = |id: &String| {
         plan.schedule(id).is_some() && plan.reachable(id).contains(process.id.as_str())
     };
-    if plan.processes.keys().any(by_the_clock) {
+    let keeps_render = op.activity == Activity::StoreDocument
+        && document_source(process, step, "content")
+            .and_then(|source| plan.operation(source))
+            .is_some_and(|source| source.activity == Activity::RenderDocument);
+    if !keeps_render && plan.processes.keys().any(by_the_clock) {
         let what = if op.activity == Activity::StoreDocument {
-            "stores a document"
+            "stores a file other than a PDF rendered by this flow"
         } else {
             "gives access to a document"
         };
@@ -806,18 +810,19 @@ impl Plan {
     }
 }
 
+fn document_source<'a>(process: &'a Process, step: &Step, key: &str) -> Option<&'a Step> {
+    let Mapping::From(path) = step.inputs.get(key)? else {
+        return None;
+    };
+    let (name, field) = process.direct_source(path)?.split_once('.')?;
+    (field == key).then(|| process.steps.get(name))?
+}
+
 /// The one step whose stored document this access opens. A value from the start
 /// could name any document that the office keeps.
 fn stored_by<'a>(plan: &Plan, process: &'a Process, step: &Step) -> Option<&'a Step> {
-    let source = |key: &str| {
-        let Mapping::From(path) = step.inputs.get(key)? else {
-            return None;
-        };
-        let (name, field) = process.direct_source(path)?.split_once('.')?;
-        (field == key).then(|| process.steps.get(name))?
-    };
-    let store = source("document")?;
-    (source("version")?.id == store.id
+    let store = document_source(process, step, "document")?;
+    (document_source(process, step, "version")?.id == store.id
         && plan
             .operation(store)
             .is_some_and(|op| op.activity == Activity::StoreDocument))
