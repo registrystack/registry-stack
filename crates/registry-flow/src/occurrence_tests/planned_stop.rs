@@ -145,7 +145,11 @@ impl LostSend {
 
     /// Sweeps for some seconds and returns the last state and the asked modes.
     async fn watch(&mut self, seconds: u64) -> (Status, usize, usize) {
-        let began = Instant::now();
+        self.watch_until(Instant::now() + StdDuration::from_secs(seconds))
+            .await
+    }
+
+    async fn watch_until(&mut self, deadline: Instant) -> (Status, usize, usize) {
         loop {
             self.engine.sweep().await.unwrap();
             sleep(StdDuration::from_millis(200)).await;
@@ -153,7 +157,7 @@ impl LostSend {
             let sent = self.owner.sends(self.run);
             assert!(sent <= 1, "asked twice");
             assert!(!went_on(&s), "went on without a known result");
-            if began.elapsed() >= StdDuration::from_secs(seconds) {
+            if Instant::now() >= deadline {
                 return (s, sent, self.owner.modes(self.run).len() - sent);
             }
         }
@@ -256,18 +260,39 @@ async fn an_unknown_send_is_looked_up_after_a_permitted_stop() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_unknown_send_after_its_recovery_time_waits_for_an_operator() {
     let mut lost = stop_after_an_unknown_send(60).await;
-    lost.flow
-        .db
-        .protected_session()
-        .await
-        .unwrap()
-        .execute(
-            "UPDATE flow_effects SET recovery_until=clock_timestamp() WHERE run_id=$1",
+    let deadline = Instant::now() + StdDuration::from_secs(15);
+    // A lookup writes back the cutoff it read when it took its lease.
+    // Take the worker's run lock and expire the effect only between lookups.
+    let mut db = lost.flow.db.protected_session().await.unwrap();
+    loop {
+        let tx = db.transaction().await.unwrap();
+        tx.query_one(
+            "SELECT run_id FROM flow_runs WHERE run_id=$1 FOR UPDATE",
             &[&lost.run],
         )
         .await
         .unwrap();
-    let (s, ..) = lost.watch(15).await;
+        let changed = tx
+            .execute(
+                "UPDATE flow_effects SET recovery_until=clock_timestamp()
+                 WHERE run_id=$1 AND phase='unknown' AND leased_until IS NULL",
+                &[&lost.run],
+            )
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        if changed != 0 {
+            assert_eq!(changed, 1);
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "lookup did not release its lease"
+        );
+        sleep(StdDuration::from_millis(50)).await;
+    }
+    drop(db);
+    let (s, ..) = lost.watch_until(deadline).await;
     assert_eq!(s.state, "blocked", "{s:?}");
     // The desk knows the question after all. Each reconcile is one lookup now:
     // the first finds the acceptance, the second the answer.
