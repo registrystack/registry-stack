@@ -238,8 +238,10 @@ After cleanup, Flow uses the protected link to ask Casework for the original
 signed result. Casework checks eligibility again. Repeating the same corrected
 filing returns its admission receipt. If the plan lists the earlier run in
 `unavailableReviewReturns` or a run reports `return-proof-unavailable`, ask
-Casework to verify the original return and its availability. Do not file a
-second application to replace missing evidence.
+Casework to verify the original return and its availability. While the time for
+the correction runs, the status can name `operator-reconcile`. A `reconcile`
+then asks Casework for the proof once more. Do not file a second application to
+replace missing evidence.
 
 ## Check evidence or request a credential
 

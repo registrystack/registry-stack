@@ -363,9 +363,21 @@
   status that the person had read, and the number of requests that may have
   arrived.
 - `reconcile` gives a read its attempts and its time again, and asks once more
-  after an answer that Flow could not accept. If it can ask nobody, it is refused
-  with `flow.reconcile.nothing-to-ask`. Before, it was accepted and changed
-  nothing.
+  after an answer that Flow could not accept. Each command gives one more round,
+  and none after the deadline of the run. The audit has an entry `read-again` for
+  each such read. A status offers `reconcile` for a read whose attempts are used
+  up.
+- A `reconcile` that would do nothing is refused with
+  `flow.reconcile.nothing-to-ask`. It changes nothing, and `notAsked` in the
+  answer has the reasons. If it does something, `reconciled` in the answer has
+  the number of requests that Flow asks for, and the reasons of the other steps.
+  Its `note` says when the last approved try of a read is still on its way, so
+  that one more order may be needed.
+- `nextAction` names `operator-reconcile` only when a `reconcile` does something.
+  Status and command follow the same rule for every reason that can hold a step.
+- While the time for a correction runs, `reconcile` asks Casework once more for a
+  return proof that was missing (`return-proof-unavailable`), and the status
+  names `reconcile`. The question costs no attempt.
 - `reconcile` with `sendAgain` is refused with `flow.reconcile.nothing-to-send`
   after a cancel and after the deadline of the run. The status stops offering
   it at the same time. Before, it was accepted and sent nothing.

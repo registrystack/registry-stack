@@ -662,6 +662,23 @@ async fn order(
     .await
 }
 
+/// Everything that a command can change about a run.
+async fn saved(flow: &Flow, run: uuid::Uuid) -> Value {
+    let db = flow.db.protected_session().await.unwrap();
+    db.query_one(
+        "SELECT jsonb_build_object('run',to_jsonb(r),
+            'execution',(SELECT to_jsonb(x) FROM flow_execution x WHERE x.run_id=r.run_id),
+            'steps',(SELECT jsonb_agg(to_jsonb(e) ORDER BY e.step) FROM flow_effects e
+                WHERE e.run_id=r.run_id),
+            'wakes',(SELECT count(*) FROM flow_outbox o WHERE o.run_id=r.run_id))
+         FROM flow_runs r WHERE r.run_id=$1",
+        &[&run],
+    )
+    .await
+    .unwrap()
+    .get(0)
+}
+
 #[tokio::test]
 async fn late_read_cannot_continue_the_stopped_procedure() {
     let owner = Arc::new(Controlled::default());

@@ -270,6 +270,26 @@ fn a_refused_start_can_name_the_input_field() {
 }
 
 #[test]
+fn a_refused_reconcile_can_name_the_held_steps_and_their_reasons() {
+    let docs = registry_flow::schema::documents().unwrap();
+    let api: serde_json::Value =
+        serde_json::from_slice(&docs["registry-flow.openapi.json"]).unwrap();
+    let schemas = &api["components"]["schemas"];
+    let named = "#/components/schemas/NotAsked";
+    assert_eq!(
+        schemas["Problem"]["properties"]["notAsked"]["items"]["$ref"],
+        named
+    );
+    assert_eq!(
+        schemas["Reconciled"]["properties"]["notAsked"]["items"]["$ref"],
+        named
+    );
+    // Only a caller with read-all sees the steps.
+    let required = &schemas["NotAsked"]["required"];
+    assert_eq!(required, &serde_json::json!(["reason"]));
+}
+
+#[test]
 fn lookup_offers_complete_arrays_or_bounded_pages_of_status_links() {
     let docs = registry_flow::schema::documents().unwrap();
     let api: serde_json::Value =

@@ -55,8 +55,8 @@ async fn given_up(flow: &Flow, run: Uuid, revision: i64) -> Command {
     order
 }
 
-/// The next check is due now, and Flow makes it and waits again.
-async fn checked(flow: &Flow, run: Uuid, at: &mut i64, owner: &Scripted) {
+/// The next checks are due now.
+async fn due(flow: &Flow, run: Uuid) {
     let db = flow.db.protected_session().await.unwrap();
     db.execute(
         "UPDATE flow_effects SET next_check=clock_timestamp()
@@ -65,6 +65,11 @@ async fn checked(flow: &Flow, run: Uuid, at: &mut i64, owner: &Scripted) {
     )
     .await
     .unwrap();
+}
+
+/// The next check is due now, and Flow makes it and waits again.
+async fn checked(flow: &Flow, run: Uuid, at: &mut i64, owner: &Scripted) {
+    due(flow, run).await;
     let calls = owner.modes().len();
     for _ in 0..10 {
         let turn = step(flow, run, *at, false).await;
@@ -337,13 +342,19 @@ async fn an_answer_after_the_status_refuses_every_order_also_after_quiet_checks(
     let mut at = 2;
     checked(&flow, run, &mut at, &owner).await;
     let before = seen(&flow, run).await;
-    checked(&flow, run, &mut at, &owner).await;
-    for quiet in 0..=3 {
+    due(&flow, run).await;
+    // Flow asks once more as soon as the office has the question.
+    called(&flow, run, &mut at, &owner, 3).await;
+    while !matches!(step(&flow, run, at, false).await, Turn::Wait(_)) {
+        at += 1;
+    }
+    at += 1;
+    for quiet in 0..=2 {
         for action in [Action::Cancel, Action::Withdraw, Action::Reconcile] {
             let refused = flow.command(&caller, run, &after(before, action)).await;
             assert!(matches!(refused, Err(Error::Changed)), "{quiet}");
         }
-        if quiet < 3 {
+        if quiet < 2 {
             checked(&flow, run, &mut at, &owner).await;
         }
     }
@@ -473,7 +484,8 @@ async fn of_two_people_in_the_same_moment_one_counts_and_a_repeat_counts_once() 
 const ASKED: usize = 50;
 const ANSWERED: usize = 45;
 
-/// An office that answers one question after the other.
+/// An office that has all its questions first, and then answers one after the
+/// other.
 #[derive(Default)]
 struct Busy(std::sync::Mutex<Vec<Mode>>);
 
@@ -500,7 +512,8 @@ impl Owner for Busy {
         mode: Mode,
         _: Option<&Acceptance>,
     ) -> Observation {
-        let looked = self.count(Mode::Lookup);
+        // Flow asks once as soon as the office has a question.
+        let answered = self.count(Mode::Lookup).checked_sub(ASKED);
         self.0.lock().unwrap().push(mode);
         let now = Utc::now();
         match mode {
@@ -510,7 +523,7 @@ impl Owner for Busy {
                 due_at: None,
                 available_until: now + Duration::hours(2),
             }),
-            Mode::Lookup if looked < ANSWERED => Observation::Confirmed {
+            Mode::Lookup if answered.is_some_and(|n| n < ANSWERED) => Observation::Confirmed {
                 output: json!({"status":"known"}),
                 evidence: json!({"key":request.operation_key}),
                 completed_at: Some(now),
@@ -585,7 +598,7 @@ async fn stopped_while_answers_come(action: Action) {
                 }
             }
         };
-        answers(2).await;
+        answers(ASKED + 2).await;
         let read = seen(&flow, run).await;
         answers(owner.count(Mode::Lookup) + 10).await;
         let late = flow.command(&who, run, &after(read, action)).await;

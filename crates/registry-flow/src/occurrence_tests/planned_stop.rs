@@ -14,85 +14,152 @@ use uuid::Uuid;
 
 const RUNS: [&str; 3] = ["a", "b", "c"];
 
-/// Three runs wait for a desk that is asked every 2 s. The workers stop for
-/// `pause` seconds, and the desk answers meanwhile. Returns the runs that are
-/// blocked after the start, and those that went on after one `reconcile`.
-async fn planned_stop(margin: u64, pause: u64, available: i64) -> (usize, usize) {
-    let owner = Arc::new(Desk::default());
-    owner.available_seconds.store(available, Ordering::SeqCst);
-    let (flow, caller, _dir) = desk(owner.clone(), 2).await;
-    let delay = StdDuration::from_secs(margin);
-    let engine = Engine::start(flow.clone(), delay).await.unwrap();
-    let mut runs = vec![];
-    for key in RUNS {
-        runs.push(admit(&flow, &caller, key, "clear").await);
-    }
-    for run in &runs {
-        reach(&flow, &engine, &caller, *run, &["waiting"], 30).await;
-    }
-    engine.stop().await.unwrap();
-    owner.answered.store(true, Ordering::SeqCst);
-    sleep(StdDuration::from_secs(pause)).await;
-    let engine = Engine::start(flow.clone(), delay).await.unwrap();
-    let mut blocked = vec![];
-    for run in &runs {
-        let s = reach(&flow, &engine, &caller, *run, &["blocked", "completed"], 30).await;
-        if s.state == "blocked" {
-            blocked.push(*run);
+/// Three runs wait for a desk that is asked every 2 s, and the workers stop.
+struct Stopped {
+    owner: Arc<Desk>,
+    flow: Flow,
+    caller: Principal,
+    runs: Vec<Uuid>,
+    margin: StdDuration,
+    _dir: tempfile::TempDir,
+}
+
+impl Stopped {
+    async fn begin(margin: u64, available: i64) -> Self {
+        let owner = Arc::new(Desk::default());
+        owner.available_seconds.store(available, Ordering::SeqCst);
+        let (flow, caller, _dir) = desk(owner.clone(), 2).await;
+        let margin = StdDuration::from_secs(margin);
+        let engine = Engine::start(flow.clone(), margin).await.unwrap();
+        let mut runs = vec![];
+        for key in RUNS {
+            runs.push(admit(&flow, &caller, key, "clear").await);
+        }
+        for run in &runs {
+            reach(&flow, &engine, &caller, *run, &["waiting"], 30).await;
+        }
+        engine.stop().await.unwrap();
+        Self {
+            owner,
+            flow,
+            caller,
+            runs,
+            margin,
+            _dir,
         }
     }
-    // Neither more sweeps nor a signed hint moves a blocked run.
-    let mut recovered = 0;
-    if let Some(run) = blocked.first() {
-        for _ in 0..10 {
-            engine.sweep().await.unwrap();
-            sleep(StdDuration::from_millis(500)).await;
+
+    /// How many answers the desk still keeps for their runs.
+    async fn open_windows(&self) -> i64 {
+        self.flow
+            .db
+            .protected_session()
+            .await
+            .unwrap()
+            .query_one(
+                "SELECT count(*) FROM flow_effects
+                 WHERE phase='accepted' AND recovery_until>clock_timestamp()",
+                &[],
+            )
+            .await
+            .unwrap()
+            .get(0)
+    }
+
+    /// Start again after `pause` seconds and wait until every run is held or went on.
+    /// The desk is asked exactly once for each run, and nothing is sent.
+    async fn start_again(&self, pause: u64, state: &str) -> Engine {
+        sleep(StdDuration::from_secs(pause)).await;
+        let before = self.lookups();
+        let engine = Engine::start(self.flow.clone(), self.margin).await.unwrap();
+        for (run, before) in self.runs.iter().zip(before) {
+            let any = ["blocked", "completed"];
+            let s = reach(&self.flow, &engine, &self.caller, *run, &any, 30).await;
+            assert_eq!(s.state == "blocked", state == "blocked", "{s:?}");
+            assert_eq!(went_on(&s), state == "completed", "{s:?}");
+            assert_eq!(self.lookups_of(*run), before + 1);
+            assert_eq!(self.owner.sends(*run), 1, "asked twice");
         }
-        flow.wake(&caller, *run, "hint").await.unwrap();
-        engine.sweep().await.unwrap();
-        sleep(StdDuration::from_secs(1)).await;
+        engine
     }
-    for run in &blocked {
-        command(&flow, &caller, *run, Action::Reconcile).await;
-        let s = reach(&flow, &engine, &caller, *run, &["completed", "blocked"], 60).await;
-        recovered += usize::from(went_on(&s));
+
+    fn lookups_of(&self, run: Uuid) -> usize {
+        let modes = self.owner.modes(run);
+        modes.iter().filter(|m| **m == Mode::Lookup).count()
     }
+
+    fn lookups(&self) -> Vec<usize> {
+        self.runs.iter().map(|run| self.lookups_of(*run)).collect()
+    }
+}
+
+/// The desk answers during the stop, and every run goes on by itself.
+async fn answered_during_a_stop(margin: u64, pause: u64, available: i64) {
+    let stopped = Stopped::begin(margin, available).await;
+    stopped.owner.answered.store(true, Ordering::SeqCst);
+    assert_eq!(stopped.open_windows().await, 3, "the answer came too late");
+    let engine = stopped.start_again(pause, "completed").await;
     engine.stop().await.unwrap();
-    let asked = owner
-        .modes
-        .lock()
-        .unwrap()
-        .iter()
-        .filter(|(_, m)| *m == Mode::Dispatch)
-        .count();
-    assert_eq!(asked, 3, "no question may be sent twice");
-    (blocked.len(), recovered)
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn waiting_runs_go_on_after_a_stop_longer_than_permitted() {
-    let (blocked, _) = planned_stop(5, 10, 7200).await;
-    assert_eq!(
-        blocked, 0,
-        "a waiting run must not be blocked after a planned stop"
-    );
+    answered_during_a_stop(5, 10, 7200).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn waiting_runs_go_on_after_a_permitted_stop() {
-    assert_eq!(planned_stop(60, 10, 7200).await.0, 0);
+    answered_during_a_stop(60, 10, 7200).await;
 }
 
-/// The answer was given in time, but its window ends during the stop. This
-/// blocks for its own reason, and one `reconcile` still finds the answer.
+/// The answer was given in time, but its window ends during the stop. The
+/// desk is asked once more before a hold, so nobody has to release the run.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn an_answer_window_that_ends_in_a_permitted_stop_needs_one_reconcile() {
-    assert_eq!(planned_stop(60, 20, 12).await, (3, 3));
+async fn an_answer_given_before_its_window_ended_in_a_permitted_stop_is_found() {
+    answered_during_a_stop(60, 20, 15).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn an_answer_window_that_ends_in_a_longer_stop_needs_one_reconcile() {
-    assert_eq!(planned_stop(5, 20, 12).await, (3, 3));
+async fn an_answer_given_before_its_window_ended_in_a_longer_stop_is_found() {
+    answered_during_a_stop(5, 20, 15).await;
+}
+
+/// The window ends during the stop, and the desk has no answer. The run is
+/// held after one last question. One `reconcile` finds an answer that came
+/// later.
+async fn answered_after_a_stop(margin: u64) {
+    let stopped = Stopped::begin(margin, 15).await;
+    let engine = stopped.start_again(20, "blocked").await;
+    assert_eq!(stopped.open_windows().await, 0);
+    stopped.owner.answered.store(true, Ordering::SeqCst);
+    // Neither more sweeps nor a signed hint moves a held run.
+    let before = stopped.lookups();
+    let (flow, caller) = (&stopped.flow, &stopped.caller);
+    flow.wake(caller, stopped.runs[0], "hint").await.unwrap();
+    for _ in 0..10 {
+        engine.sweep().await.unwrap();
+        sleep(StdDuration::from_millis(500)).await;
+    }
+    assert_eq!(stopped.lookups(), before);
+    for run in &stopped.runs {
+        let s = flow.status(caller, *run).await.unwrap();
+        assert_eq!(s.reason.as_deref(), Some("recovery-expired"));
+        command(flow, caller, *run, Action::Reconcile).await;
+        let s = reach(flow, &engine, caller, *run, &["completed", "blocked"], 60).await;
+        assert!(went_on(&s), "{s:?}");
+        assert_eq!(stopped.owner.sends(*run), 1, "asked twice");
+    }
+    engine.stop().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_answer_after_a_window_that_ended_in_a_permitted_stop_needs_one_reconcile() {
+    answered_after_a_stop(60).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_answer_after_a_window_that_ended_in_a_longer_stop_needs_one_reconcile() {
+    answered_after_a_stop(5).await;
 }
 
 /// A question left the house and its result is unknown. It must never be

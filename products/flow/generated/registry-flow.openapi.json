@@ -633,6 +633,17 @@
               "null"
             ]
           },
+          "reconciled": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Reconciled"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Only in the answer to a `reconcile` of a v1alpha2 run."
+          },
           "revision": {
             "format": "int64",
             "type": "integer"
@@ -673,6 +684,27 @@
           "admittedAt"
         ],
         "title": "LookupSummary",
+        "type": "object"
+      },
+      "NotAsked": {
+        "additionalProperties": false,
+        "description": "Held steps for which a `reconcile` does nothing.",
+        "properties": {
+          "reason": {
+            "description": "Why they are held, in the word of the status.",
+            "type": "string"
+          },
+          "steps": {
+            "description": "Only for a caller with read-all.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "reason"
+        ],
         "type": "object"
       },
       "OccurrenceAction": {
@@ -994,6 +1026,12 @@
           "fieldPath": {
             "type": "string"
           },
+          "notAsked": {
+            "items": {
+              "$ref": "#/components/schemas/NotAsked"
+            },
+            "type": "array"
+          },
           "status": {
             "type": "integer"
           },
@@ -1015,6 +1053,35 @@
           "code",
           "detail",
           "traceId"
+        ],
+        "type": "object"
+      },
+      "Reconciled": {
+        "additionalProperties": false,
+        "description": "What a `reconcile` does for the open steps of a run.",
+        "properties": {
+          "asked": {
+            "description": "Requests whose owner is asked, or whose next try is already planned.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "notAsked": {
+            "items": {
+              "$ref": "#/components/schemas/NotAsked"
+            },
+            "type": "array"
+          },
+          "note": {
+            "description": "What the person may have to do after this.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "asked"
         ],
         "type": "object"
       },
@@ -1253,6 +1320,17 @@
               "string",
               "null"
             ]
+          },
+          "reconciled": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Reconciled"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Only in the answer to a `reconcile` of a v1alpha2 run."
           },
           "revision": {
             "format": "int64",

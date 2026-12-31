@@ -211,7 +211,7 @@ fn failed_attempt(error: Error) -> Observation {
         | Error::PersonActingFor
         | Error::PersonExternal
         | Error::ContextUsed
-        | Error::NothingToAsk
+        | Error::NothingToAsk(_)
         | Error::NothingToSend
         | Error::Incompatible
         | Error::HistoryUnsupported => Observation::Invalid,

@@ -175,6 +175,7 @@ impl Observation {
             | Self::Busy { .. }
             | Self::Refused
             | Self::RecipientIssuerUnknown
+            | Self::ReturnUnavailable
             | Self::OtherAccount => true,
             Self::Accepted(_)
             | Self::Confirmed { .. }
@@ -182,7 +183,6 @@ impl Observation {
             | Self::Expired { .. }
             | Self::Closed { .. }
             | Self::Pending
-            | Self::ReturnUnavailable
             | Self::NoReceipt
             | Self::Rejected { .. }
             | Self::UntrustedKey

@@ -797,7 +797,7 @@ async fn stopped_manual_booking_without_a_close_operation_parks() {
     }
     assert!(tick < 6);
     let answer = order(&flow, &caller, run, Action::Reconcile, false).await;
-    assert!(matches!(answer, Err(Error::NothingToAsk)));
+    assert!(matches!(answer, Err(Error::NothingToAsk(_))));
     assert!(matches!(
         step(&flow, run, tick + 1, false).await,
         Turn::Blocked
@@ -991,7 +991,7 @@ async fn an_uncertain_call_to_a_partner_that_cannot_be_asked_is_parked() {
         let mut details = status.occurrences.unwrap().details.into_values();
         assert_eq!(Some(from), details.next().unwrap().cutoff);
         let answer = order(&flow, &caller, run, Action::Reconcile, false).await;
-        assert!(matches!(answer, Err(Error::NothingToAsk)));
+        assert!(matches!(answer, Err(Error::NothingToAsk(_))));
     }
     work(&flow, run, &mut tick).await;
     assert_eq!(*owner.calls.lock().unwrap(), [Mode::Dispatch]);

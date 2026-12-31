@@ -1246,7 +1246,7 @@
       "status": "active",
       "compatibilityLine": "v1",
       "title": "Conflict",
-      "description": "No owner can be asked about this run. Follow nextAction of its occurrences: cancel, or close-unverified after a cancel.",
+      "description": "A reconcile would do nothing for this run, so nothing has changed. notAsked names the reason of each step that is held. Follow nextAction of the status. A run whose deadline has passed ends by itself.",
       "sourcePath": "crates/registry-flow/src/model.rs",
       "problem": {
         "code": "flow.reconcile.nothing-to-ask",

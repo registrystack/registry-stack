@@ -30,6 +30,16 @@ async fn erased_return_directs_the_supervisor_to_casework() {
     let status = flow.status(&operator(), run).await.unwrap();
     assert_eq!(status.reason.as_deref(), Some("return-proof-unavailable"));
     assert_eq!(status.next_action.as_deref(), Some("contact-casework"));
+    // The proof is gone from the ledger of Flow, so no order brings it back.
+    let mut who = operator();
+    who.permissions.push(Permission::Reconcile);
+    let before = saved(&flow, run).await;
+    let answer = order(&flow, &who, run, Action::Reconcile, false).await;
+    assert!(matches!(
+        answer,
+        Err(Error::NothingToAsk(left)) if left[0].reason == "return-proof-unavailable"
+    ));
+    assert_eq!(saved(&flow, run).await, before);
 }
 
 #[tokio::test]
@@ -137,9 +147,10 @@ async fn read_all_counts_distinct_occurrences_without_private_fields() {
             }
             "unsent" => {
                 assert_eq!(detail["nextAction"], "await-operator");
+                // The package has no such step, so nobody can be asked about it.
                 assert_eq!(
                     authorized["occurrences"]["details"][id]["nextAction"],
-                    "reconcile"
+                    "cancel"
                 );
             }
             "closed" => {

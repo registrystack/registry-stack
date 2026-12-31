@@ -27,6 +27,11 @@ pub(super) fn expired(req: &Invocation, now: DateTime<Utc>) -> bool {
     let until = prior
         .get("availableUntil")
         .unwrap_or(&prior["evidence"]["result"]["availableUntil"]);
+    over(until, now)
+}
+
+/// Whether the time for the correction is over. A time that cannot be read is.
+pub(crate) fn over(until: &Value, now: DateTime<Utc>) -> bool {
     !serde_json::from_value::<DateTime<Utc>>(until.clone()).is_ok_and(|at| at > now)
 }
 

@@ -427,17 +427,45 @@ If the owner was restored from a backup, this can cause a second message or a se
 {/* Evidence: crates/registry-flow/src/model.rs SendAgain SendRisk, crates/registry-flow/src/worker/execution.rs mark_rechecks nothing_taken remembered, crates/registry-flow/src/occurrence_tests/delivery.rs a_message_that_may_have_arrived_goes_again_only_after_a_person_said_so */}
 
 If a run is `blocked`, its `reason` says why. A person may be waiting, so decide soon.
+`nextAction` names the command that helps. This table has every reason.
 
-| Reason | What happened | What to do |
-| --- | --- | --- |
-| `not-sent` | The owner refused the first request of this step. The step made and sent nothing. Earlier steps stay done. | Correct the cause, for example a withdrawn template or a missing right of the account, and reconcile. Or cancel the run. |
-| `recipient-issuer-unknown` | Registry Documents accepts no sign-in from the issuer of this person. Nobody got the access. The document is already stored. | Add the issuer to the Registry Documents runtime configuration and reconcile. Or cancel the run and [remove the document](#find-a-document-that-nobody-can-open). |
-| `unknown` | Nobody knows yet whether the request arrived. | Reconcile. To give the request up, cancel the run. Flow then asks the owner to close its key, so a late request can no longer arrive. |
-| `recovery-expired` | The time for this step ended without a certain answer. | The same as for `unknown`. |
-| `authority-denied` | The owner refused the credential or the permission of this connection. | Restore the permission at the owner and reconcile. |
-| `invalid-evidence` | The answer does not fit the request. Flow does not act on it. | Check that both sides run the approved versions, correct the cause and reconcile. Flow asks once more and never sends because of that answer. Or cancel the run. |
+| Reason | What happened | Does `reconcile` help? | What to do |
+| --- | --- | --- | --- |
+| `unknown` | Nobody knows yet whether the request arrived. | Yes. Flow asks the owner, and a read goes again. | Reconcile. To give the request up, cancel the run. Flow then asks the owner to close its key, so a late request can no longer arrive. |
+| `recovery-expired` | The time for this step ended without a certain answer. | Yes, as for `unknown`. | The same as for `unknown`. |
+| `attempt-budget` | The approved tries of this step are used up. | Yes. A read gets one more round of tries and time. For a change, Flow only asks the owner. | Reconcile when the owner is back. Or cancel the run. |
+| `not-sent` | The owner refused the first request of this step. The step made and sent nothing. Earlier steps stay done. | Yes, Flow sends it again. | Correct the cause, for example a withdrawn template or a missing right of the account, and reconcile. Or cancel the run. |
+| `recipient-issuer-unknown` | Registry Documents accepts no sign-in from the issuer of this person. Nobody got the access. The document is already stored. | Yes, Flow sends it again. | Add the issuer to the Registry Documents runtime configuration and reconcile. Or cancel the run and [remove the document](#find-a-document-that-nobody-can-open). |
+| `authority-denied` | The owner refused the credential or the permission of this connection. | Yes. | Restore the permission at the owner and reconcile. |
+| `account-changed` | The time for this step ended while Flow signed in at the owner with another account. | Yes, with the earlier account. | [Put the earlier account back](#change-the-account-of-flow-at-an-owner) and reconcile. If it cannot come back, cancel the run, and use `close-unverified` when the status names it. |
+| `owner-unavailable`, `token-unavailable`, `owner-incompatible` | A check that a `reconcile` asked for could not reach the owner, got no token, or found an owner that does not fit. | Yes. | [Repair the connection](#if-a-connection-cannot-be-used-after-the-start) and reconcile. |
+| `audit-unavailable` | Flow could not write its audit entry, so it sent nothing in this try. | Yes. | Make the audit folder writable again and reconcile. |
+| `condition-refused` | A condition of this step was no longer true when Flow wanted to do it. | Yes. If the request had left, Flow only asks the owner. | Look at the record at the owner. Reconcile if the condition is true again. Or cancel the run. |
+| `duplicate-business-key` | Another run already uses the same business key. | Only if the other run has given the key back, which is rare. | Find the other run. Reconcile if it gave the key back. Otherwise cancel this run. |
+| `invalid-evidence`, `evidence-mismatch`, `acceptance-mismatch` | The answer does not fit the request. Flow does not act on it. | Yes. Flow asks once more and never sends because of that answer. | Check that both sides run the approved versions, correct the cause and reconcile. Or cancel the run. |
+| `untrusted-key` | The answer is signed with a key that you have not activated. | Yes, after you activated the key. | Ask the owner whether it signed with this key. If yes, activate the key and reconcile. If you revoked the key on purpose, keep it revoked and cancel the run. |
+| `binding-invalid` | The request does not fit the approved installation. | For one held step, after the cause is gone. Not if the whole run stopped. | If `nextAction` is `operator-reconcile`, put the approved installation back and reconcile. Otherwise cancel the run. |
+| `owner-refused:CODE` | The owner read the request and did not do it. `CODE` is its public reason. | Yes, Flow asks the owner again. It sends nothing. | Reconcile if the owner corrected its answer. Otherwise cancel the run. |
+| `evidence-conflict` | Two answers of the owner contradict each other. | No. | Compare them with the records of the owner, and use `close-unverified`. |
+| `return-proof-unavailable` | Casework cannot prove that it returned the request for a correction, or the time for the correction is over. Nothing was sent. | Yes, while the time for the correction runs. Flow asks Casework for the proof once more. | Ask the office that uses Casework, and reconcile when `nextAction` names it. If the time is over, cancel the run and let the person file again. |
+| `delivered-access-inactive` | The notice arrived after the access to the document had ended. Without `read-all` you see `authority-denied`. | No. | [Check the document notice](#check-a-document-notice), then cancel the run. |
+| `execution-interrupted` | A worker stopped in the middle of its work on this run. | Yes. | Reconcile. |
+| `execution-mismatch`, `input-mismatch`, `request-mismatch`, `unverified-result` | The saved run does not fit together. | No. | Cancel the run. A request that may have left then needs `close-unverified`. |
 
-{/* Evidence: crates/registry-flow/src/service.rs mark_rechecks, crates/registry-flow/src/worker/execution.rs mark_rechecks, crates/registry-flow/src/occurrence_tests/fair_lookup.rs reconcile_checks_every_held_question_once_then_waits_for_the_last_answer, crates/registry-flow/src/occurrence_tests/external.rs late_booking_proof_clears_only_the_matching_expiry_and_never_resends, crates/registry-flow/src/occurrence_tests/delivery.rs a_refused_first_try_can_be_sent_after_its_cause_was_corrected a_later_refusal_leaves_the_first_try_open_and_cancelling_closes_the_key, crates/registry-flow/src/occurrence_tests/storing.rs an_unknown_sign_in_issuer_is_named_and_can_be_corrected, crates/registry-flow-host/src/human/dispatch.rs may_send_again, crates/registry-casework/src/review/work.rs check_fresh */}
+If the source of a read was away until its tries were used up, one `reconcile` gives the read one more round of its approved tries and time.
+Every later round needs a new command. The audit entry `read-again` names the person, the step and the tries that were used.
+A read gets no new round after a cancel or after the deadline of the run.
+A change is never sent again by this. Flow asks its owner.
+
+The answer to a `reconcile` of a v1alpha2 run has `reconciled.asked`, the number of requests that Flow asks for, and `reconciled.notAsked`, the reasons of the steps for which it does nothing.
+With `read-all`, `notAsked` also names these steps.
+If the last approved try of a read is still on its way, `reconciled.note` says that you may need one more `reconcile`.
+If a `reconcile` would do nothing, it is refused with `409 flow.reconcile.nothing-to-ask`. This answer has the same `notAsked`, and nothing in the run changes.
+A run that only waits is refused in the same way, with an empty `notAsked`.
+A run with the reason `execution-restarted-often` is the exception. A `reconcile` ends its pause.
+`nextAction` names `operator-reconcile` only when a `reconcile` does something.
+
+{/* Evidence: crates/registry-flow/src/service.rs mark_rechecks, crates/registry-flow/src/worker/execution.rs mark_rechecks, crates/registry-flow/src/occurrence_tests/fair_lookup.rs reconcile_checks_every_held_question_once_then_waits_for_the_last_answer, crates/registry-flow/src/occurrence_tests/external.rs late_booking_proof_clears_only_the_matching_expiry_and_never_resends, crates/registry-flow/src/occurrence_tests/delivery.rs a_refused_first_try_can_be_sent_after_its_cause_was_corrected a_later_refusal_leaves_the_first_try_open_and_cancelling_closes_the_key, crates/registry-flow/src/occurrence_tests/storing.rs an_unknown_sign_in_issuer_is_named_and_can_be_corrected, crates/registry-flow-host/src/human/dispatch.rs may_send_again, crates/registry-casework/src/review/work.rs check_fresh, crates/registry-flow/src/worker/execution.rs Held HOLDS leave, crates/registry-flow/src/occurrence_tests/holds.rs each_order_gives_a_spent_read_one_more_round a_write_with_spent_tries_is_only_asked_about a_check_that_asks_nobody_says_so a_read_gets_no_round_after_the_deadline_of_the_run the_status_of_a_held_message_offers_a_check_exactly_when_it_helps an_order_to_check_a_run_that_only_waits_is_refused_and_changes_nothing an_order_to_check_answers_over_http_what_it_does */}
 
 A step whose contract leaves out `recovery` sends for up to one hour after its first request may have arrived.
 If it is still open whether it arrived, Flow sends nothing more and keeps asking the owner, first every few minutes and later once an hour.

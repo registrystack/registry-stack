@@ -276,7 +276,7 @@ async fn a_held_message_writes_one_line_without_its_address_or_a_value() {
 }
 
 /// Move the deadline of this disposable run into the past.
-async fn expire(flow: &Flow, run: Uuid) {
+pub(super) async fn expire(flow: &Flow, run: Uuid) {
     let db = flow.db.protected_session().await.unwrap();
     let stored: Value = db
         .query_one("SELECT state FROM flow_execution WHERE run_id=$1", &[&run])
@@ -756,10 +756,17 @@ async fn a_message_that_arrived_after_its_access_ended_waits_for_a_cancel() {
         send_again: false,
         even_if_changed: false,
     };
-    assert!(matches!(
-        flow.command(&caller, run, &again).await,
-        Err(Error::Conflict)
-    ));
+    // Only a caller who may see the steps learns that the notice arrived.
+    for (who, reason) in [
+        (&super::holds::operator(), "delivered-access-inactive"),
+        (&caller, "authority-denied"),
+    ] {
+        let Err(Error::NothingToAsk(left)) = flow.command(who, run, &again).await else {
+            panic!("a check of a notice that arrived does nothing");
+        };
+        assert_eq!(left.len(), 1);
+        assert_eq!(left[0].reason, reason);
+    }
     command(&flow, &caller, run, Action::Cancel).await;
     ended(&flow, &caller, run, &mut at).await;
     assert_eq!(owner.modes(), [Mode::Dispatch]);
@@ -790,7 +797,18 @@ async fn stopped_after(first: Observation, calls: &[Mode], end: &str) {
     let mut at = 1;
     called(&flow, run, &mut at, &owner, 1).await;
     command(&flow, &caller, run, Action::Cancel).await;
-    command(&flow, &caller, run, Action::Reconcile).await;
+    // Only an owner that may have the message can be asked about it.
+    match order(&flow, &caller, run, Action::Reconcile, false).await {
+        Ok(status) => {
+            assert_eq!(status.reconciled.unwrap().asked, 1);
+            assert_ne!(calls, [Mode::Dispatch]);
+        }
+        Err(Error::NothingToAsk(left)) => {
+            assert!(left.is_empty());
+            assert_eq!(calls, [Mode::Dispatch]);
+        }
+        Err(other) => panic!("{other:?}"),
+    }
     ended(&flow, &caller, run, &mut at).await;
     assert_eq!(owner.modes(), calls);
     assert_eq!(disposition(&flow, run).await, end);
@@ -1271,7 +1289,7 @@ async fn only_a_dispatch_that_took_nothing_gives_its_attempt_back() {
         (Some(Observation::Invalid), 1),
         (Some(Observation::Denied), 1),
         (Some(Observation::ConditionRefused), 1),
-        (Some(Observation::ReturnUnavailable), 1),
+        (Some(Observation::ReturnUnavailable), 0),
         (Some(Observation::NoReceipt), 1),
         (Some(Observation::UploadRequired), 1),
         (Some(Observation::Pending), 1),
