@@ -188,10 +188,11 @@ const ISSUE_GRANT_PROBLEMS: [ProblemCode; 17] = join(
     ],
 );
 /// Settling reads no policy and no document.
-const SETTLE_PROBLEMS: [ProblemCode; 13] = join(
+const SETTLE_PROBLEMS: [ProblemCode; 14] = join(
     CALLER,
     JSON_BODY,
     [
+        ProblemCode::IdempotencyClosingLimitExceeded,
         ProblemCode::IdempotencyExpired,
         ProblemCode::IdempotencyKeyInvalid,
         ProblemCode::IdempotencyKeyReused,
@@ -987,7 +988,7 @@ pub fn openapi_documents() -> Result<BTreeMap<&'static str, String>, serde_json:
                     ]
                 }}}
             });
-            if status == 503 {
+            if matches!(status, 429 | 503) {
                 response["headers"] = retry_after();
             }
             if status == 401 {

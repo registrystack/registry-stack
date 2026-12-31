@@ -91,7 +91,10 @@ returns what the key had already created and leaves it as it is, so revoke a
 grant or erase a document separately. Settling asks only the key, its caller and
 the body. A policy that changed since cannot prevent it. A settlement that
 answers `idempotency.expired` never means closed: the key did create something,
-and its answer is no longer kept.
+and its answer is no longer kept. A closed key is a row that stays, so one
+caller can close 100 keys in a minute. Beyond that the answer is
+`idempotency.closing-limit-exceeded` (429) with `Retry-After`, and the key stays
+open: send the same request again.
 
 Who may issue or revoke a grant is set by the policy, and only the custodian
 does so. The custodian is the institution (the `institution` rule) or the

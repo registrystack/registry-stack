@@ -750,6 +750,7 @@
               "document-version.not-releasable",
               "document.content-type-not-allowed",
               "document.too-large",
+              "idempotency.closing-limit-exceeded",
               "idempotency.expired",
               "idempotency.key-invalid",
               "idempotency.key-reused",
@@ -811,6 +812,7 @@
               "https://id.registrystack.org/problems/registry-documents/document-version/not-releasable",
               "https://id.registrystack.org/problems/registry-documents/document/content-type-not-allowed",
               "https://id.registrystack.org/problems/registry-documents/document/too-large",
+              "https://id.registrystack.org/problems/registry-documents/idempotency/closing-limit-exceeded",
               "https://id.registrystack.org/problems/registry-documents/idempotency/expired",
               "https://id.registrystack.org/problems/registry-documents/idempotency/key-invalid",
               "https://id.registrystack.org/problems/registry-documents/idempotency/key-reused",
@@ -2347,6 +2349,39 @@
             },
             "description": "A problem: request.unprocessable."
           },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Problem"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "idempotency.closing-limit-exceeded"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "A problem: idempotency.closing-limit-exceeded.",
+            "headers": {
+              "Retry-After": {
+                "description": "Whole seconds to wait before trying again.",
+                "required": true,
+                "schema": {
+                  "minimum": 1,
+                  "type": "integer"
+                }
+              }
+            }
+          },
           "503": {
             "content": {
               "application/problem+json": {
@@ -3882,6 +3917,39 @@
               }
             },
             "description": "A problem: request.unprocessable."
+          },
+          "429": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Problem"
+                    },
+                    {
+                      "properties": {
+                        "code": {
+                          "enum": [
+                            "idempotency.closing-limit-exceeded"
+                          ]
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "A problem: idempotency.closing-limit-exceeded.",
+            "headers": {
+              "Retry-After": {
+                "description": "Whole seconds to wait before trying again.",
+                "required": true,
+                "schema": {
+                  "minimum": 1,
+                  "type": "integer"
+                }
+              }
+            }
           },
           "503": {
             "content": {
