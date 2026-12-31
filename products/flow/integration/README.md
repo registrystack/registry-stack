@@ -285,6 +285,7 @@ operator and owner assertions for each scenario before reporting coverage.
 | `timed-question`, `decision-code`, `successor` | Owner expiry of an open question, independent approval codes and a claimed review displaced by a corrected filing. Verify the original request remains closed and only the successor can renew. |
 | `reading`, `reading-rejected` | Compare native record pages, typed filters, current and retained Proposal states and a Casework refusal without an application receipt. |
 | `directory-check`, `decision`, `renewal-business`, `currency`, `file-currency` | Independent registers and profiles, decision without write, protected reviewed value and the absence of partial effects on an owner conflict. |
+| `changed-filing` | BReg refuses an approved filing, gets the same unchanged filing again under the same key, and gets no request for a filing that changed after its approval. The corrected filing is approved and written once. |
 | `stocktaking`, `collection-owner`, `collection-host`, `proposal-enquiry` | Exact grouped reads, overflow refusals, interrupted continuation, replay and distinct [Proposal submissions](proposals.md). |
 | `renewal-findings`, `renewal-visits`, `inspection`, `inspection-report`, `public-reasons` | Distinct request identities and deadlines, signer agreement, selected display, typed files and minimal public text. |
 | `renewal-files`, `signed-files`, `office-exchange-files`, `file-retention` | Original versions and signatures after restart, amendments, follow-up, expiry, custody and object removal. |

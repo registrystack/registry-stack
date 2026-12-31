@@ -12,6 +12,7 @@ import hashlib
 import json
 import os
 import secrets
+import ssl
 import threading
 import uuid
 from contextlib import ExitStack, contextmanager
@@ -48,6 +49,8 @@ class SignIn(stored.People):
     """The sign-in service of the people and of the function's own identity."""
 
     seconds = 600
+    paths = dict(authorization="authorize", token="token", jwks="jwks", revocation="revoke",
+                 endSession="sign-out")
 
     def __init__(self):
         super().__init__()
@@ -92,7 +95,8 @@ class SignIn(stored.People):
 
 
 @contextmanager
-def sign_in_service():
+def sign_in_service(tls=None):
+    """Serve plain http, or https with the certificate and key in `tls`."""
     people = SignIn()
 
     class Provider(BaseHTTPRequestHandler):
@@ -127,7 +131,12 @@ def sign_in_service():
             self.answer(json.dumps(people.redeem(dict(parse_qsl(form)))))
 
     with ThreadingHTTPServer(("127.0.0.1", 0), Provider) as server:
-        people.issuer = f"http://127.0.0.1:{server.server_port}"
+        if tls:
+            context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            context.minimum_version = ssl.TLSVersion.TLSv1_2
+            context.load_cert_chain(*tls)
+            server.socket = context.wrap_socket(server.socket, server_side=True)
+        people.issuer = f"{'https' if tls else 'http'}://127.0.0.1:{server.server_port}"
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:
@@ -182,6 +191,7 @@ class Session:
         self.root = root
         root.mkdir(mode=0o700)
         self.public, self.check, self.passes = (f"http://127.0.0.1:{PLATFORM['port']()}" for _ in range(3))
+        self.door = self.public
         files = root / "secrets"
         for folder in (files, root / "audit"):
             folder.mkdir(mode=0o700)
@@ -193,7 +203,7 @@ class Session:
             admin.execute("CREATE DATABASE people_sessions")
         for name, value in dict(
                 portal=people.secret.encode(), function=json.dumps(people.function_key).encode(),
-                seal=secrets.token_bytes(32), audit=secrets.token_bytes(32),
+                seal=secrets.token_bytes(32), audit=secrets.token_hex(32).encode(),
                 ca=Path(db["RSTACK_DEV_DATABASE_CA"]).read_bytes(),
                 database=(address.rsplit("/", 1)[0] + "/people_sessions").encode()).items():
             (files / name).touch(mode=0o600)
@@ -202,8 +212,6 @@ class Session:
         self.command += ["--posture", "development", "--runtime-config", root / "session.yaml"]
 
     def runtime(self, people):
-        paths = dict(authorization="authorize", token="token", jwks="jwks", revocation="revoke",
-                     endSession="sign-out")
         public, check, passes = (urlsplit(address).netloc
                                  for address in (self.public, self.check, self.passes))
         return dict(
@@ -212,7 +220,7 @@ class Session:
             listener=dict(bind=public, tlsTermination="development-loopback"),
             checkListener=check, passCheckListener=passes, publicOrigin=self.public,
             secretProviders=dict(file=dict(root=str(self.root / "secrets"))),
-            issuer=dict(id=people.issuer, **{name: f"{people.issuer}/{path}" for name, path in paths.items()}),
+            issuer=dict(id=people.issuer, **{name: f"{people.issuer}/{path}" for name, path in people.paths.items()}),
             personAudience=people.audience,
             modules=[dict(id="documents", product="documents", prefix="/api/documents/", audience="person"),
                      dict(id="flow", product="flow", prefix="/api/flow/", audience=stored.FLOW, signIns=[])],

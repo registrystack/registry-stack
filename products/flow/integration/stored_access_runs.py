@@ -388,8 +388,8 @@ def environment(db, **given):
     return env
 
 
-def installed_host(args, root, env, roles, session_keys, starter=STARTER, trust_domain=SESSION):
-    """Build the flow and prepare a host for it beside the installation in `root`."""
+def office_runtime(args, root, env, roles, starter=STARTER):
+    """Build the flow, and write the runtime file and the service file of an office."""
     issuer, client = starter
     report = hosted.run([args.flow_bin_dir / "flow", "build", root / "flow",
                          "--output", root / "package", "--format", "json"], env)
@@ -399,26 +399,42 @@ def installed_host(args, root, env, roles, session_keys, starter=STARTER, trust_
         address = f"127.0.0.1:{sock.getsockname()[1]}"
     runtime = hosted.runtime(root, report["digest"], address)
     runtime["clients"]["supervisor"]["scopes"]["flow:cancel"] = "cancel"
+    runtime["authentication"].update(issuer=issuer, audience=FLOW)
+    runtime["clients"][client] = dict(role=delivery.CLIENT, scopes={
+        "flow:start": "start", "flow:own": "read-own", "flow:result": "read-result"})
+    write(root / "runtime.yaml", runtime)
+    # An office has one service file for all of its tools. Keep it if it is there.
+    if not (root / "service.yaml").exists():
+        write(root / "service.yaml", dict(
+            apiVersion="id.registrystack.org/formats/rstack/service/v1alpha1",
+            kind="RStackService", roles=roles))
+    return runtime
+
+
+def prepared_host(args, root, env, runtime):
+    """The host for the runtime file `runtime`, with an empty ledger."""
+    command = [args.flow_bin_dir / "flow-host", "--posture", "development",
+               "--runtime", runtime, "--installation", root / "installation.yaml"]
+    host = hosted.Host("http://" + read(runtime)["listener"]["bind"], command, env, None)
+    host.cli("migrate")
+    return host
+
+
+def installed_host(args, root, env, roles, session_keys, starter=STARTER, trust_domain=SESSION):
+    """Build the flow and prepare a host for it beside the installation in `root`."""
+    runtime = office_runtime(args, root, env, roles, starter)
     # Flow accepts the public keys of Session only from a mounted file.
     mounted = root / "mounted"
     mounted.mkdir(mode=0o700)
     (mounted / "session-keys").write_text(session_keys)
     (mounted / "session-keys").chmod(0o600)
     runtime["secretProviders"]["file"] = dict(root=str(mounted))
-    runtime["authentication"].update(issuer=issuer, audience=FLOW, callContext=dict(
+    runtime["authentication"]["callContext"] = dict(
         trustDomain=trust_domain,
-        jwksSource=dict(type="static", documentRef="secret:file/session-keys")))
-    runtime["clients"][client] = dict(role=delivery.CLIENT, mayNamePerson=True, scopes={
-        "flow:start": "start", "flow:own": "read-own", "flow:result": "read-result"})
+        jwksSource=dict(type="static", documentRef="secret:file/session-keys"))
+    runtime["clients"][starter[1]]["mayNamePerson"] = True
     write(root / "runtime.yaml", runtime)
-    write(root / "service.yaml", dict(
-        apiVersion="id.registrystack.org/formats/rstack/service/v1alpha1",
-        kind="RStackService", roles=roles))
-    command = [args.flow_bin_dir / "flow-host", "--posture", "development",
-               "--runtime", root / "runtime.yaml", "--installation", root / "installation.yaml"]
-    host = hosted.Host("http://" + address, command, env, None)
-    host.cli("migrate")
-    return host
+    return prepared_host(args, root, env, root / "runtime.yaml")
 
 
 def activate(host):

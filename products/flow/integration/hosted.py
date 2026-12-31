@@ -142,19 +142,25 @@ def run(command, env, *, denied=False, timeout=90):
         assert result.returncode > 0
         return None
     if result.returncode:
-        raise RuntimeError(f"{Path(command[0]).name} exited {result.returncode}")
+        raise RuntimeError(f"{Path(command[0]).name} exited {result.returncode}: {last_words(result.stderr)}")
     return json.loads(result.stdout)
+
+
+def last_words(output):
+    """The end of what a program said. The programs name files and settings, never a secret."""
+    return output[-2000:].decode(errors="replace").strip()
 
 
 @contextmanager
 def serving(command, env, origin, probe="/v1/capabilities", *, action=("serve",), prior=None):
     serve = [*action] if prior is None else [*action, "--prior", prior]
-    process = subprocess.Popen(command + serve, env=env, stdout=subprocess.DEVNULL,
-                               stderr=subprocess.DEVNULL)
+    said = tempfile.TemporaryFile()
+    process = subprocess.Popen(command + serve, env=env, stdout=subprocess.DEVNULL, stderr=said)
     try:
         def ready():
             if process.poll() is not None:
-                raise RuntimeError(f"{Path(command[0]).name} exited during startup")
+                said.seek(0)
+                raise RuntimeError(f"{Path(command[0]).name} exited during startup: {last_words(said.read())}")
             try:
                 exchange(origin, probe, expected=(200,) if probe in ("/ready", "/readyz") else (401,))
             except OSError:
@@ -171,6 +177,7 @@ def serving(command, env, origin, probe="/v1/capabilities", *, action=("serve",)
             except subprocess.TimeoutExpired:
                 process.kill()
                 process.wait()
+        said.close()
 
 
 def role(**profiles):
