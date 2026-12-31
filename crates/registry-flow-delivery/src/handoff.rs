@@ -15,8 +15,8 @@ use crate::{
     delivery::binding_digest,
     digest,
     documents::{
-        AccessRequest, Content, ContentRef, Grant, RecoveryWindow, Render, Reservation, Reserved,
-        Status, Store,
+        unwritten, AccessRequest, Content, ContentRef, Grant, RecoveryWindow, Render, Reservation,
+        Reserved, Status, Store,
     },
     invalid_binding, invalid_evidence, Failure, Mode,
 };
@@ -37,6 +37,8 @@ pub struct Handoff<'a> {
 enum Transfer {
     Operation(Mode),
     ResumeUpload,
+    /// A cancel. It only asks, and closes a key that made nothing.
+    Close,
 }
 
 fn unavailable(_: tokio_postgres::Error) -> Failure {
@@ -136,9 +138,10 @@ impl<'a> Handoff<'a> {
 
     /// The caller has already checked that this fixed budget fits the
     /// installed receipt retention and late-arrival protection. It cannot
-    /// change or restart the recovery clock after a crash. The worker keeps the
-    /// end of that time on the effect, and moves it only while the owner has
-    /// nothing of the call. A key without an effect counts from its first try.
+    /// change or restart the recovery clock after a crash. The clock starts at
+    /// the first request that may have left. The worker keeps that time on the
+    /// effect, and clears it again when a request certainly never left. An
+    /// effect without an occurrence lacks that time, so its first try counts.
     pub async fn attempt(
         &self,
         key: &str,
@@ -166,11 +169,12 @@ impl<'a> Handoff<'a> {
             false
         };
         let row=self.db.query_opt(
-            "SELECT a.binding,coalesce(e.recovery_until,a.first_at+a.budget_ms*interval '1 millisecond'),a.budget_ms,clock_timestamp(),
+            "SELECT a.binding,coalesce(e.first_handed_at,a.first_at),a.budget_ms,clock_timestamp(),
                     a.receipt IS NOT DISTINCT FROM 'null'::jsonb
              FROM flow_delivery_attempts a
              LEFT JOIN flow_delivery_children c ON c.child_key=a.operation_key
              LEFT JOIN flow_effects e ON e.operation_key=c.parent_key
+                 AND e.occurrence_id IS NOT NULL
              WHERE a.operation_key=$1",
             &[&key]).await.map_err(unavailable)?.ok_or(Failure::Unknown)?;
         if row.get::<_, String>(0) != binding || row.get::<_, i64>(2) != ms {
@@ -549,6 +553,24 @@ impl<'a> Handoff<'a> {
         Ok(())
     }
 
+    /// Settle the key of a cancelled store step. `None` means that nothing is
+    /// stored under it now or later. `Pending` means that a document is
+    /// reserved and an earlier upload can still end. This sends no file.
+    pub async fn close_archive(
+        &self,
+        source_key: &str,
+        request: &Reservation,
+        store: &Store,
+        token: &BearerToken,
+        budget: TimeDelta,
+    ) -> Result<Option<Status>, Failure> {
+        if !store.independent {
+            return Err(Failure::Binding);
+        }
+        self.transfer(source_key, request, store, token, Transfer::Close, budget)
+            .await
+    }
+
     async fn transfer(
         &self,
         source_key: &str,
@@ -560,6 +582,7 @@ impl<'a> Handoff<'a> {
     ) -> Result<Option<Status>, Failure> {
         let first = mode == Transfer::Operation(Mode::First);
         let lookup = mode == Transfer::Operation(Mode::Lookup);
+        let close = mode == Transfer::Close;
         let key = request.key();
         let binding = &custody_binding(request.digest(), token)?;
         let upload_binding = digest(&(binding, request.upload_key()))?;
@@ -573,11 +596,20 @@ impl<'a> Handoff<'a> {
         if saved.is_none() && !first {
             // Do not trust an earlier absence when a delayed write could
             // have committed since the worker authorized its protected retry.
-            saved = store.reservation_receipt(request, token).await?;
+            saved = if close {
+                store.settle_reservation(request, token).await?
+            } else {
+                let found = store.reservation_receipt(request, token).await;
+                if lookup {
+                    found?
+                } else {
+                    found.map_err(unwritten)?
+                }
+            };
             if let Some(reserved) = &saved {
                 self.save(key, binding, reserved, !store.independent)
                     .await?;
-            } else if lookup {
+            } else if lookup || close {
                 return Ok(None);
             }
         }
@@ -614,7 +646,15 @@ impl<'a> Handoff<'a> {
         if reserved.content != request.content {
             return Err(Failure::Binding);
         }
-        let state = store.observe(&reserved, token).await?;
+        // Read the clock before the document, so that no upload can end between.
+        let lapsed = reserved.lapsed()?;
+        let state = match store.observe(&reserved, token).await {
+            // Past the deadline a cancel waits until no upload can end any
+            // more. Then nothing is stored under this key now or later.
+            Err(Failure::Expired) if close && lapsed => return Ok(None),
+            Err(Failure::Expired) if close => return Ok(Some(Status::Pending)),
+            observed => observed?,
+        };
         let state = if matches!(state, Status::AwaitingContent) {
             if lookup {
                 // A failed or delayed previous upload is never permission
@@ -634,6 +674,11 @@ impl<'a> Handoff<'a> {
                     return Err(Failure::Unknown);
                 }
                 return Ok(Some(state));
+            }
+            // A cancel sends nothing. An upload that left before it can still
+            // end, so the reservation stays open until its deadline.
+            if close {
+                return Ok(Some(Status::Pending));
             }
             let content = self.load_staged(source_key, &request.content).await?;
             self.attempt(request.upload_key(), &upload_binding, Mode::Lookup, budget)
@@ -694,34 +739,15 @@ impl<'a> Handoff<'a> {
         budget: TimeDelta,
     ) -> Result<Option<Grant>, Failure> {
         let key = request.key();
-        // The digest of a request leaves out the sign-in issuer, which can be
-        // named later. The journal tells what has left with it from the rest.
-        let unnamed = custody_binding(request.digest(), token)?;
-        let refused = digest(&("sign-in-issuer-missing", &unnamed))?;
-        let issuer = request.request().grantee.sign_in_issuer.as_ref();
-        let named = issuer
-            .map(|issuer| digest(&(&unnamed, issuer)))
-            .transpose()?;
-        let kept = self.binding(key).await?;
-        let corrects = kept.as_ref() == Some(&refused);
-        let binding = match &named {
-            Some(_) if kept.as_ref() == Some(&unnamed) => &unnamed,
-            Some(named) => named,
-            None => &unnamed,
-        };
-        let mut saved = if corrects {
-            None
-        } else {
-            self.receipt::<Grant>(key, binding).await?
-        };
-        if corrects && mode == Mode::Lookup {
-            return Ok(None);
-        }
-        if saved.is_none() && named.is_some() && binding == &unnamed {
-            return Err(Failure::SignInIssuerChanged);
-        }
-        if saved.is_none() && mode != Mode::First && !corrects {
-            saved = store.grant_receipt(request, token).await?;
+        let binding = &custody_binding(request.digest(), token)?;
+        let mut saved = self.receipt::<Grant>(key, binding).await?;
+        if saved.is_none() && mode != Mode::First {
+            let found = store.grant_receipt(request, token).await;
+            saved = if mode == Mode::Lookup {
+                found?
+            } else {
+                found.map_err(unwritten)?
+            };
             if let Some(grant) = &saved {
                 self.record(key, binding, grant).await?;
             } else if mode == Mode::Lookup {

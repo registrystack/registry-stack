@@ -53,6 +53,10 @@ impl Session {
     }
 }
 
+pub fn documents_client(origin: &str) -> DocumentsClient {
+    DocumentsClient::new(DocumentsClientConfig::new(origin.parse().unwrap(), PEER)).unwrap()
+}
+
 pub struct Issuer(PrivateJwk);
 
 impl Issuer {
@@ -363,14 +367,10 @@ impl Deployment {
     }
 
     pub fn documents_client(&self) -> DocumentsClient {
-        Self::client(&self.port.origin())
+        documents_client(&self.port.origin())
     }
 
-    fn client(origin: &str) -> DocumentsClient {
-        DocumentsClient::new(DocumentsClientConfig::new(origin.parse().unwrap(), PEER)).unwrap()
-    }
-
-    fn policy() -> PolicyBinding {
+    pub fn policy(&self) -> PolicyBinding {
         let project = DocumentsProject::decode(
             "documents.yaml",
             include_bytes!("../../fixtures/documents/documents.yaml"),
@@ -386,7 +386,7 @@ impl Deployment {
             self.documents_client(),
             "documents.municipal",
             "city-office",
-            Self::policy(),
+            self.policy(),
             48,
         )
         .unwrap()
@@ -474,6 +474,17 @@ impl Deployment {
             .get(0)
     }
 
+    /// Change the owner's own rows, for a state that only time brings about.
+    pub async fn set(&self, sql: &str) {
+        self.db
+            .as_ref()
+            .unwrap()
+            .0
+            .batch_execute(sql)
+            .await
+            .unwrap();
+    }
+
     pub fn audit(&self) -> String {
         fs::read_to_string(self.root.path().join("audit/records.ndjson")).unwrap_or_default()
     }
@@ -544,7 +555,7 @@ pub async fn flow_database() -> (tokio_postgres::Client, String) {
     // The part of Flow's own ledger that the journal reads.
     db.batch_execute(
         "CREATE TABLE flow_effects (operation_key TEXT UNIQUE NOT NULL, request JSONB NOT NULL,
-            occurrence_id text, recovery_until timestamptz)",
+            occurrence_id text, first_handed_at timestamptz)",
     )
     .await
     .unwrap();
