@@ -6,6 +6,10 @@ allows no expiry after LIMIT, and the clerk files a later one. BReg refuses the
 approved renewal twice for the same unchanged filing. The clerk then corrects
 the filing after its third approval. Flow sends nothing for that approval, asks
 the office about the corrected filing and writes the renewal once.
+
+With --arrow-back refused, the clerk corrects the filing when BReg confirms
+the refusal. With --arrow-back changed, the clerk corrects it before Flow
+tries to renew. Both drawings ask the same question twice in one run.
 """
 import argparse
 import json
@@ -14,6 +18,7 @@ import secrets
 import socket
 import tempfile
 from copy import deepcopy
+from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -36,15 +41,23 @@ NUMBER = "R-701"
 LIMIT, TOO_LATE, CORRECTED = "2028-12-31", "2029-01-31", "2028-01-31"
 # What the register action of each round reports.
 ROUNDS = ("refused", "refused", "conflict", "committed")
+ARROW_BACK = {"refused": ("refused", "committed"), "changed": ("conflict", "committed")}
 RENEWAL = {"projection": "renewal"}
 LATEST = {"projection": "latest"}
 
 
-def owners(root, binaries, origin):
+def owners(root, binaries, origin, *, two_signers=False):
     """Add the limit and a correction by the clerk to the licensing register."""
     source = projects.project(root, PROJECT, origin, binaries)
     path = source / "breg/registry.yaml"
     model = read(path)
+    if two_signers:
+        policy_path = source / "casework/casework.yaml"
+        office_model = read(policy_path)
+        office_model["reviewPolicies"]["licence_renewal"]["stages"][0]["requiredApprovals"] = 2
+        write(policy_path, office_model)
+        policy = licensing.policies(source, binaries)["licence_renewal"]
+        model["actions"]["renew_licence"]["commitGuards"]["approval"]["policy"]["digest"] = policy["digest"]
     licence = model["recordTypes"]["licence"]
     licence["fields"].append(register._field("latest-expiry", "date", api="latestExpiry"))
     licence["constraints"].append(dict(id="within-limit", type="compare", left="current-expiry",
@@ -104,8 +117,8 @@ def call(kind, step, ref, settings, **inputs):
             f'</flow:call></extensionElements></{kind}>')
 
 
-def drawing():
-    """A drawing has no loops, so each round is drawn. Anything but a write leads to the next one."""
+def drawing(arrow_back=False):
+    """Draw each round separately or draw a single round with an arrow back."""
     nodes, paths = [], []
 
     def path(source, target, condition=None):
@@ -119,8 +132,16 @@ def drawing():
         nodes.append(f'<endEvent id="{name}"/>')
         return name
 
-    path("start", "latest1")
-    for number in range(1, len(ROUNDS) + 1):
+    if arrow_back:
+        path("start", "again")
+        path("again", "latest")
+        limit = path("again", end("not_saved"))
+        nodes.append(f'<exclusiveGateway id="again" flow:maximumRounds="3" flow:exhausted="{limit}"/>')
+        suffixes = ("",)
+    else:
+        path("start", "latest1")
+        suffixes = range(1, len(ROUNDS) + 1)
+    for number in suffixes:
         latest, filing, review, decided, renew, saved = (
             f"{name}{number}" for name in ("latest", "filing", "review", "decided", "renew", "saved"))
         nodes.append(call("serviceTask", latest, "register.read", LATEST, recordId="start.recordId"))
@@ -140,7 +161,9 @@ def drawing():
         nodes.append(f'<exclusiveGateway id="{decided}" default="{path(decided, end(f"declined{number}"))}"/>')
         path(renew, saved)
         path(saved, end(f"renewed{number}"), f'{renew}.status = "committed"')
-        following = f"latest{number + 1}" if number < len(ROUNDS) else end("not_saved")
+        following = "again"
+        if not arrow_back:
+            following = f"latest{number + 1}" if number < len(ROUNDS) else end("not_saved")
         nodes.append(f'<exclusiveGateway id="{saved}" default="{path(saved, following)}"/>')
     return ('<definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL" '
             'xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" '
@@ -152,45 +175,47 @@ def drawing():
             + "".join(nodes) + "".join(paths) + "</process></definitions>\n")
 
 
-def example():
+def example(arrow_back=None):
     """The rounds of the hosted run with test owners."""
     record, clerk = "00000000-0000-4000-8000-000000000022", "fixture:clerk"
     events, calls = [], []
 
     def step(name, operation, values, response, **expected):
+        name = f"again[{number}]/{name}" if arrow_back else f"{name}{number}"
         events.append(dict(step=name, response=response))
         calls.append(dict(step=name, operation=operation, values=values, **expected))
 
-    for number, outcome in enumerate(ROUNDS, 1):
-        revision, expiry = (3, CORRECTED) if number == len(ROUNDS) else (2, TOO_LATE)
+    rounds = ARROW_BACK[arrow_back] if arrow_back else ROUNDS
+    for number, outcome in enumerate(rounds, 1):
+        revision, expiry = (3, CORRECTED) if number == len(rounds) else (2, TOO_LATE)
         subject, approval = f"fixture:filing-{revision}", f"fixture:approval-{number}"
-        step(f"latest{number}", "register.read", dict(recordId=record),
+        step("latest", "register.read", dict(recordId=record),
              dict(status="current", licence=record, version=revision, registrationNumber=NUMBER))
-        step(f"filing{number}", "register.read", dict(recordId=record, revision=revision),
+        step("filing", "register.read", dict(recordId=record, revision=revision),
              dict(status="current", licence=record, subject=subject, initiator=clerk, registrationNumber=NUMBER,
                   category="retail", currentExpiry=register.CURRENT, proposedExpiry=expiry))
-        step(f"review{number}", "offices.review",
+        step("review", "offices.review",
              dict(subject=subject, registrationNumber=NUMBER, currentExpiry=register.CURRENT, newExpiry=expiry),
              dict(status="approved", outcome="renew", completedAt="2027-01-10T12:00:00Z", receipt=approval),
              policy="licence_renewal", initiator=clerk)
         saved = dict(licence=record, revision=revision + 1) if outcome == "committed" else {}
-        step(f"renew{number}", "register.action",
+        step("renew", "register.action",
              dict(licence=record, subject=subject, approval=approval, newExpiry=expiry),
              dict(status=outcome, **saved))
     result = occurrences.versioned(Path("examples", PROJECT, "examples/success.json"))
     del result["responses"]
     result["events"] = events
-    result["expect"].update(calls=calls, end=f"renewed{len(ROUNDS)}")
+    result["expect"].update(calls=calls, end="renewed" if arrow_back else f"renewed{len(ROUNDS)}")
     return result
 
 
-def sources(root):
+def sources(root, arrow_back=None):
     base = Path("examples", PROJECT)
     mappings(root)
     write(root / base / "flow.yaml", occurrences.versioned(base / "flow.yaml"))
-    write(root / base / "examples/rounds.json", example())
+    write(root / base / "examples/rounds.json", example(arrow_back))
     (root / base / "processes").mkdir()
-    (root / base / "processes/service.bpmn").write_text(drawing())
+    (root / base / "processes/service.bpmn").write_text(drawing(bool(arrow_back)))
     return root / base
 
 
@@ -207,12 +232,22 @@ class Witness(delivery_loss.Evidence):
     def __init__(self):
         super().__init__()
         self.renewals = []
+        self.approvals = []
+        self.after_prevented = None
+
+    def check_approvals(self, decisions):
+        assert self.approvals == [(d["requestId"], d["resultId"]) for d in decisions]
 
     def drop_reply(self, tag, status, path, request, reply):
         if tag == "renew":
             body, answer = json.loads(request), json.loads(reply)
             [kind] = {"settleReceipt", "lookupReceipt"} & body.keys() or {"send"}
             self.renewals.append((kind, status, answer.get("code") or answer.get("settlement")))
+            if kind == "send":
+                fields = body["input"]
+                self.approvals.append((fields["approvalRequestId"], fields["approvalResultId"]))
+            if self.after_prevented and self.renewals == REFUSED:
+                self.after_prevented()
         return False
 
 
@@ -256,21 +291,25 @@ class Journey:
         assert revision == 2
         self.admission = self.host.admitted(self.reference)
 
-    def asked(self, version):
+    def asked(self, version, signers=1):
         """The office has a new question about this revision of the filing."""
         def pending():
             status = self.host.status(self.admission)
             assert status["state"] not in ("blocked", "failed", "completed"), (status["state"], status["reason"])
             return self.service.request("casework", "/v1/review-tasks?queue=licensing", "staff")[1]["items"]
 
-        [task] = wait_for(pending, 90)
+        tasks = wait_for(pending, 90)
+        assert len(tasks) == signers
+        task = tasks[0]
+        assert all(t["requestId"] == task["requestId"] and t["subject"] == task["subject"] for t in tasks)
         assert (task["subject"]["id"], task["subject"]["version"]) == (self.licence, version)
         assert task["requestId"] not in self.requests
         self.requests.append(task["requestId"])
 
-    def approve(self, expiry):
+    def approve(self, expiry, people=("staff",)):
         display = dict(registrationNumber=NUMBER, currentExpiry=register.CURRENT, newExpiry=expiry)
-        result = office.decide(self.service, self.policy, display, dict(type="approve", outcome="renew"))
+        result = office.decide(self.service, self.policy, display, dict(type="approve", outcome="renew"),
+                               people=people, check_distinct=len(people) > 1)
         assert result["requestId"] == self.requests[-1]
         return result
 
@@ -279,7 +318,8 @@ class Journey:
         rows = self.ledger.execute(
             "SELECT request #>> '{call,step}', output->>'status', first_handed_at IS NOT NULL, "
             "request #>> '{protected,business,key}' FROM registry_flow.flow_effects "
-            "WHERE run_id=%s AND request #> '{protected,business}' IS NOT NULL ORDER BY 1",
+            "WHERE run_id=%s AND request #> '{protected,business}' IS NOT NULL "
+            "ORDER BY 1, (request #>> '{protected,occurrence,scope,0,pass}')::int",
             (self.admission["run"],)).fetchall()
         return [row[:3] for row in rows], [row[3] for row in rows]
 
@@ -355,18 +395,68 @@ def exercise_rounds(journey):
     print("Four approvals, three requests to BReg, two refusals, one write.", flush=True)
 
 
-def exercise(root, binaries, postgres):
+def exercise_arrow_back(journey, scenario):
+    host, witness = journey.host, journey.witness
+    changed = scenario == "changed"
+    first_officers = ("staff", "relief") if changed else ("staff",)
+    second_officers = ("relief", "staff") if changed else ("relief",)
+    with hosted.serving(host.command, host.env, host.origin):
+        journey.file()
+        journey.asked("2", len(first_officers))
+
+    # Stop the host so the clerk can amend the filing before any attempted write.
+    first = journey.approve(TOO_LATE, first_officers)
+    if changed:
+        correct_filing(journey.service, journey.licence)
+    else:
+        # Correct only once the register has prevented the first write, before
+        # the relay lets Flow see the settlement and read the filing again.
+        witness.after_prevented = lambda: correct_filing(journey.service, journey.licence)
+    expected = [] if changed else [first]
+    sent = [] if changed else REFUSED
+    with hosted.serving(host.command, host.env, host.origin):
+        journey.asked("3", len(second_officers))
+        journey.unchanged(3)
+        assert witness.renewals == sent
+        witness.check_approvals(expected)
+        assert journey.held() == []
+
+        second = journey.approve(CORRECTED, second_officers)
+        assert first["resultId"] != second["resultId"]
+        assert host.output(host.completed(journey.admission, "renewed", journey.reference)) == {}
+        assert witness.renewals == [*sent, ("send", 200, None)]
+        witness.check_approvals([*expected, second])
+        steps, keys = journey.renewals()
+        assert steps == [("renew", outcome, outcome != "conflict") for outcome in ARROW_BACK[scenario]]
+        assert keys[0] and keys[1] and keys[0] != keys[1]
+        assert journey.held() == ["renew"]
+        journey.written(second)
+        hosted.check_delivery(journey.service)
+
+    # BReg retains receipt IDs. Resolve their signers only in the disposable office.
+    with hosted.owner_observer(journey.service, "casework") as db:
+        rows = db.execute(
+            "SELECT d.request_id::text,s.result_id::text,d.actor_subject FROM casework_review_decisions d "
+            "JOIN casework_review_results s USING(request_id) WHERE d.decision='approve'").fetchall()
+    assert sorted(rows) == sorted((decision["requestId"], decision["resultId"], person)
+                                  for decision, signers in ((first, first_officers), (second, second_officers))
+                                  for person in signers)
+    print("Owner proof arrow back", scenario, "requests=2", f"signatures={len(rows)}", "writes=1", flush=True)
+
+
+def exercise(root, binaries, postgres, arrow_back=None):
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         address = "127.0.0.1:" + str(sock.getsockname()[1])
     origin = "http://" + address
-    with delivery_runs.owners(binaries, postgres, origin, prepare=owners) as service:
+    prepare = partial(owners, two_signers=arrow_back == "changed")
+    with delivery_runs.owners(binaries, postgres, origin, prepare=prepare) as service:
         env = {k: os.environ[k] for k in ("PATH", "HOME", "LD_LIBRARY_PATH", "TMPDIR") if k in os.environ}
         env.update(hosted.operator(), AUDIT_KEY=secrets.token_hex(32),
                    DATABASE=service.env["RSTACK_DEV_DATABASE_URL"],
                    CA=Path(service.env["RSTACK_DEV_DATABASE_CA"]).read_text())
         flow = binaries / "flow"
-        authored = licensing.authored(root, sources(root), service, flow)
+        authored = licensing.authored(root, sources(root, arrow_back), service, flow)
         digest = licensing.report(flow, "test", authored)["digest"]
         assert licensing.report(flow, "build", authored, "--output", root / "package")["digest"] == digest
         config, roles, hook = hosted.installation(PROJECT, service, authored, env, None)
@@ -391,7 +481,11 @@ def exercise(root, binaries, postgres):
                                  sslrootcert=service.env["RSTACK_DEV_DATABASE_CA"], autocommit=True,
                                  options="-c default_transaction_read_only=on") as ledger:
                 assert ledger.pgconn.ssl_in_use
-                exercise_rounds(Journey(host, service, policy, ledger, witness))
+                journey = Journey(host, service, policy, ledger, witness)
+                if arrow_back:
+                    exercise_arrow_back(journey, arrow_back)
+                else:
+                    exercise_rounds(journey)
 
 
 if __name__ == "__main__":
@@ -401,11 +495,12 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--bin-dir", type=Path, required=True)
     parser.add_argument("--flow-bin-dir", type=Path)
+    parser.add_argument("--arrow-back", choices=ARROW_BACK)
     parser.add_argument("--postgres-bin-dir", type=Path, default=os.environ.get("FLOW_PG_BIN"),
                         required="FLOW_PG_BIN" not in os.environ)
     args = parser.parse_args()
     if args.flow_bin_dir not in (None, args.bin_dir):
         parser.error("use the Flow programs of the same build")
     with tempfile.TemporaryDirectory(prefix="changed-filing-") as work:
-        exercise(Path(work), args.bin_dir.resolve(), args.postgres_bin_dir.resolve())
+        exercise(Path(work), args.bin_dir.resolve(), args.postgres_bin_dir.resolve(), args.arrow_back)
     print("Flow, BReg, Casework and TLS database teardown passed")

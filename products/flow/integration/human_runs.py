@@ -211,7 +211,8 @@ def attach_report(call, task_path, person, number, content):
     return attached
 
 
-def decide(service, policy, display, decision, *, people=("staff",), seconds=None, reports=()):
+def decide(service, policy, display, decision, *, people=("staff",), seconds=None, reports=(),
+           check_distinct=False):
     """Claim and settle via the live staff API, checking the producer receipt independently."""
     client = ReviewClient(service) if reports else service
 
@@ -230,6 +231,10 @@ def decide(service, policy, display, decision, *, people=("staff",), seconds=Non
         request_id = task["requestId"]
         task_path = "review-tasks/" + task["taskId"]
         request_path = "review-requests/" + request_id
+        if check_distinct and index:
+            refused = call(task_path + "/claim", people[index - 1], method="POST",
+                           key="duplicate-" + task["taskId"], revision=task["revision"], expected=(403,))
+            assert refused["code"] == "review.distinct-approver-required"
         claim = call(task_path + "/claim", person, method="POST",
                      key="claim-" + task["taskId"], revision=task["revision"])
         context = call(task_path + "/context", person)
