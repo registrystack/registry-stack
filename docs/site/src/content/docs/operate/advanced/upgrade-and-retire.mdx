@@ -11,7 +11,9 @@ locale: en
 standards_referenced: []
 ---
 
-Upgrade one release at a time. If you [keep a Base Registry Engine (BReg) database](#upgrade-a-retained-breg-database),
+**v0.63.0 supports new installations only.** [Install it separately](#install-v0630-separately) and keep the original deployment intact.
+
+For releases that support upgrades, upgrade one release at a time. If you [keep a Base Registry Engine (BReg) database](#upgrade-a-retained-breg-database),
 check which versions can read its sealed package before you schedule downtime.
 Check the [target release notes](https://github.com/registrystack/registry-stack/releases) before stopping a service.
 A release that needs a fresh database cannot carry your pending work across the switch.
@@ -48,32 +50,19 @@ For Registry Evidence, only the display name changes.
     products/notifications/generated/registry-notifications.openapi.json;
     products/platform/config-formats.yaml. */}
 
-### Update a managed v0.62.0 installation
+### Install v0.63.0 separately
 
-`rstack update` stops at an installed `scheduling`, `messaging` or `render` component.
-[Verify the target release](../check-a-release/) first. The v0.62.0 launcher checks only checksums.
-Stop writers and [back up the deployment](../back-up-and-restore/).
-Save the installation root and public link too.
+Keep v0.62.0 and its data together. If the old launcher reports `unknown component` for
+`scheduling`, `messaging` or `render`, stop. Do not remove components to make the update run.
 
-1. Run `rstack components list` and record `generation` from `rstack --format json doctor`.
-   In the verified asset directory, run `rstack --asset-dir "$PWD" update --dry-run --release v0.63.0`.
-   If it reports `unknown component` for a name in the table, check that the generation is unchanged.
-   Stop on any other error.
-2. With the old launcher, run `rstack uninstall scheduling messaging render`.
-   Include only the names you found installed. Keep all other components and skip cleanup.
-3. [Preview and apply the update](../check-a-release/#5-install-exactly-these-files) from the verified files.
-   Stop on any further refusal. Check that `rstack --version` reports 0.63.0.
-4. From that directory, run `rstack --asset-dir "$PWD" install booking notifications document-generation`
-   with only the replacements you need. Check the installed list and versions again.
-   Require `Publisher: checked` from `rstack doctor` and a second dry run with zero bytes to download before restarting services.
+[Verify the release and follow the first installation steps](../check-a-release/) on a clean host.
+Choose the new component names in the table above. Run `rstack --version`, `rstack components list`
+and `rstack doctor` on that host. Check for version 0.63.0, your selected components and
+`Publisher: checked` before starting services. If any check fails, leave the new services stopped.
 
-If a check fails before new writes, restore the saved installation and link together.
-Keep the previous database and packages paired with their original tools.
-After new writes, preserve both snapshots and reconcile changes and provider outcomes before restoring anything.
-
-{/* Evidence: crates/registry-rstack/src/install.rs, prepare_update(), uninstall(), install() and confirm_active();
-    crates/registry-rstack/README.md; release/scripts/rstack_components.py, products_for_version();
-    release/exercises/product-names.md. */}
+{/* Evidence: release/notes/v0.63.0.md; crates/registry-rstack/install.sh;
+    crates/registry-rstack/src/cli.rs, report_publisher and doctor;
+    release/scripts/rstack_components.py, products_for_version(). */}
 
 ## Run one release everywhere
 
