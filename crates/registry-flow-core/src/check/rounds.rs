@@ -46,17 +46,6 @@ impl Process {
             .is_some_and(|r| r.back.contains(edge))
     }
 
-    /// Keep a projection only while its producing step belongs to this visit.
-    pub(crate) fn leaves<'a>(
-        &'a self,
-        from: &'a str,
-        to: &'a str,
-    ) -> impl Iterator<Item = &'a Rounds> {
-        self.rounds
-            .values()
-            .filter(move |r| r.members.contains(from) && !r.members.contains(to))
-    }
-
     pub(super) fn check_rounds(&mut self, errors: &mut Vec<Diagnostic>) -> Checked<()> {
         // Find every edge to an ancestor, including paths via boundary events.
         let exits = |id: &str| {

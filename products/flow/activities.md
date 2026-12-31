@@ -694,12 +694,18 @@ The first visit counts. Every return to this merge shares the limit of 2 to
 too. Every way back must include a request, a question or a wait. Enter through
 the merge and finish any parallel branches before returning.
 
-Values made inside the round expire with it. Ask for approval again unless
-the approval preceded the merge, the register confirmed that the write cannot
-take effect, and the same filing, revision and values still apply. Flow looks
-up a missing receipt before it proceeds. A question or message can display
-`again.previousReason` in an optional string field. It is absent initially
-and carries only the preceding refusal code, `refused` or `conflict`.
+On an ordinary exit you can use values available on every path to that exit
+in the current round. For example, return on rejection and write once on
+approval. Returning to the merge clears the round's values, including when
+the run takes the last exit. Ask for approval again unless the approval
+preceded the merge, the register confirmed that the write cannot take effect,
+and the same filing, revision and values still apply. Flow looks up a missing
+receipt before it proceeds.
+
+A question or message can display `again.previousReason` in an optional
+string field. It is absent initially. On a return it carries the last refusal
+code from that round, `refused` or `conflict`, if any. This also works on
+the last exit, for example to explain why the office stopped trying.
 
 ### Repeat a called process
 

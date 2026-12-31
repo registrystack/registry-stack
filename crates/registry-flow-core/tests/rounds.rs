@@ -520,3 +520,6 @@ fn another_confirmed_value_from_the_same_read_is_not_the_approved_value() {
         "flow.round.approval"
     );
 }
+
+#[path = "rounds/exits.rs"]
+mod exits;

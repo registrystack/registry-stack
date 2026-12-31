@@ -40,13 +40,22 @@ fn record_digest(
 }
 
 // A fork inherits its parent's completed inputs and a join gathers each arm.
-// A round inherits earlier results, never a sibling arm or another pass.
-fn visible(from: &[Frame], to: &[Frame]) -> bool {
+// A closed round contributes only the calculation from its ordinary exit.
+fn visible(from: &[Frame], to: &[Frame], exited: &Index<u32>) -> bool {
     let shared = from.iter().zip(to).take_while(|(a, b)| a == b).count();
     let (a, b) = (&from[shared..], &to[shared..]);
-    a.iter().all(|f| matches!(f, Frame::Branch { .. }))
-        && b.iter()
-            .all(|f| matches!(f, Frame::Branch { .. } | Frame::Pass { .. }))
+    a.iter().all(|f| match f {
+        Frame::Pass { site, pass } => {
+            exited.get(site) == Some(pass)
+                && !b.iter().any(
+                    |frame| matches!(frame, Frame::Pass { site: active, .. } if active == site),
+                )
+        }
+        Frame::Branch { .. } => true,
+        _ => false,
+    }) && b
+        .iter()
+        .all(|f| matches!(f, Frame::Branch { .. } | Frame::Pass { .. }))
         && !matches!((a.first(),b.first()),(Some(Frame::Branch{site:x,..}),Some(Frame::Branch{site:y,..})) if x==y)
 }
 
@@ -164,7 +173,9 @@ impl Execution {
             for (id, key) in &scope.script_refs {
                 let fail = || recovery(id);
                 let done = self.completed.get(key).ok_or_else(fail)?;
-                if &done.occurrence.step != id || !visible(&done.occurrence.scope, &scope.path) {
+                if &done.occurrence.step != id
+                    || !visible(&done.occurrence.scope, &scope.path, &scope.script_rounds)
+                {
                     return Err(fail());
                 }
                 let saved = done.script.as_ref().ok_or_else(fail)?;
@@ -202,16 +213,21 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_a_current_or_enclosing_calculation_can_be_restored() {
+    fn a_calculation_must_belong_to_an_active_or_retained_pass() {
         let path = |pass| {
             [Frame::Pass {
                 site: "retry".into(),
                 pass,
             }]
         };
-        assert!(visible(&[], &path(2)));
-        assert!(visible(&path(2), &path(2)));
-        assert!(!visible(&path(1), &path(2)));
-        assert!(!visible(&path(1), &[]));
+        let active = Index::new();
+        assert!(visible(&[], &path(2), &active));
+        assert!(visible(&path(2), &path(2), &active));
+        assert!(!visible(&path(1), &path(2), &active));
+        assert!(!visible(&path(1), &[], &active));
+        let exited = Index::from([("retry".into(), 2)]);
+        assert!(visible(&path(2), &[], &exited));
+        assert!(!visible(&path(1), &[], &exited));
+        assert!(!visible(&path(2), &path(3), &exited));
     }
 }

@@ -1247,11 +1247,7 @@ impl Plan {
                     }
                     for event in p.events(&id) {
                         regions.insert(event.clone(), path.clone());
-                        let mut next = state.clone();
-                        for r in p.leaves(&id, event) {
-                            next.retain(|name, _| !r.owns(name));
-                        }
-                        queue.push_back((event.clone(), next));
+                        queue.push_back((event.clone(), state.clone()));
                     }
                     if fields["status"].codes.len() > 1 {
                         let next = &p.steps[&p.routes[&step.outgoing[0]].target];
@@ -1338,9 +1334,8 @@ impl Plan {
                 if let Some((field, codes)) = exits.get(edge) {
                     next.get_mut(field).unwrap().codes = codes.clone();
                 }
-                for r in p.leaves(&id, &route.target) {
-                    next.retain(|name, _| !r.owns(name));
-                }
+                // Ordinary exits carry this visit's fields. Exhaustion starts
+                // at the merge itself, before any body fields were introduced.
                 scopes.edge(query, p, route, &next);
                 let target = &p.steps[&route.target];
                 let mut next_path = path.clone();

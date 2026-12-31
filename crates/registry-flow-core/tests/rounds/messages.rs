@@ -27,6 +27,7 @@ fn source() -> super::Index<Vec<u8>> {
         <serviceTask id="escalate"><extensionElements>
           <flow:call ref="mail.send" sender="registry" template="progress" version="1" locale="en">
             <flow:input name="to" value="supervisor"/>
+            <flow:input name="reason" from="again.previousReason"/>
           </flow:call>
         </extensionElements></serviceTask>
         <endEvent id="done"/><endEvent id="referred"/>
@@ -123,7 +124,7 @@ fn each_round_notifies_the_desk_and_only_exhaustion_notifies_the_supervisor() {
                     let (step, values) = match at {
                         1 => ("again[1]/notice", json!({"to":"desk"})),
                         3 => ("again[2]/notice", json!({"to":"desk","reason":"refused"})),
-                        _ => ("escalate", json!({"to":"supervisor"})),
+                        _ => ("escalate", json!({"to":"supervisor","reason":"refused"})),
                     };
                     assert_eq!(path, step);
                     assert_eq!(intent.call.values, values);

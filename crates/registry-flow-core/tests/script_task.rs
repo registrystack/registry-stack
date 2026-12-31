@@ -677,3 +677,55 @@ fn chained_scripts_restore_in_dependency_order_and_compare_only_when_requested()
     }
     assert!(p.test().diagnostics.is_empty());
 }
+
+#[test]
+fn the_ordinary_exit_keeps_the_calculation_through_a_restart() {
+    let mut files = project().sources().clone();
+    files.retain(|name, _| !name.starts_with("examples/"));
+    replace(
+        &mut files,
+        CONTRACT,
+        r#""fields": {"#,
+        r#""fields": {
+      "result": {"type":"code","codes":["ready","retry"],"basis":"confirmed"},"#,
+    );
+    replace(
+        &mut files,
+        XML,
+        "<definitions ",
+        r#"<definitions expressionLanguage="urn:registry:flow:condition:1"
+        xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" "#,
+    );
+    replace(
+        &mut files,
+        XML,
+        r#"targetRef="credit"/>"#,
+        r#"targetRef="again"/>
+        <exclusiveGateway id="again" flow:maximumRounds="2" flow:exhausted="last"/>
+        <sequenceFlow id="enter" sourceRef="again" targetRef="credit"/>
+        <sequenceFlow id="last" sourceRef="again" targetRef="limit"/>
+        <endEvent id="limit"/>"#,
+    );
+    replace(
+        &mut files,
+        XML,
+        r#"targetRef="record"/>"#,
+        r#"targetRef="result"/>
+        <exclusiveGateway id="result" default="back"/>
+        <sequenceFlow id="back" sourceRef="result" targetRef="again"/>
+        <sequenceFlow id="leave_round" sourceRef="result" targetRef="later">
+          <conditionExpression xsi:type="tFormalExpression">attendance.result = "ready"</conditionExpression>
+        </sequenceFlow>
+        <intermediateCatchEvent id="later"><timerEventDefinition><timeDuration>PT1S</timeDuration></timerEventDefinition></intermediateCatchEvent>
+        <sequenceFlow id="resume" sourceRef="later" targetRef="record"/>"#,
+    );
+    let plan = load_sources(files).unwrap().plan;
+    let input = json!({"days":10,"excused":7,"result":"ready"});
+    let start = plan.begin("run", "account", &input, 0).unwrap();
+    let first = plan.decide(&start, 0, Stimulus::Wake).unwrap();
+    let exit = plan.decide(&first.state, 1000, Stimulus::Wake).unwrap();
+    assert_eq!(exit.due, Some(2000));
+    let checkpoint = serde_json::from_slice(&serde_json::to_vec(&exit.state).unwrap()).unwrap();
+    let done = plan.decide(&checkpoint, 2000, Stimulus::Wake).unwrap();
+    assert_eq!(done.state.progress.values["record.days"], 17);
+}
