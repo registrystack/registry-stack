@@ -2649,9 +2649,19 @@ class CommittedCorpusTest(unittest.TestCase):
         bounds = cells["integer-boundary-sweep"]
         self.assertNotIn("--deny-warnings", bounds.args)
         mutations = runner.mutate(source, bounds.mutation, fmt)
-        self.assertEqual(
-            {json.loads(m.text)["capabilities"]["capabilityVersion"] for m in mutations}, {0, 3},
-        )
+        changed: dict[str, set[int]] = {}
+        for mutation in mutations:
+            pointer = mutation.sites[0].values["pointer"]
+            value = json.loads(mutation.text)
+            for part in pointer.split("/")[1:]:
+                value = value[part]
+            changed.setdefault(pointer, set()).add(value)
+        self.assertEqual(changed["/capabilities/capabilityVersion"], {0, 3})
+        capabilities = json.loads(source)["capabilities"]
+        self.assertEqual(set(changed), {"/capabilities/capabilityVersion"} | {
+            f"/capabilities/{group}/{name}" for group in ("work", "execution") for name in capabilities[group]})
+        for pointer, values in changed.items():
+            self.assertEqual(len(values), 2, pointer)
 
     def test_passive_report_cannot_have_a_corpus_waiver(self) -> None:
         fmt = next(fmt for fmt in self.registry if fmt.id == "casework/report")
