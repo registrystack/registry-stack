@@ -267,6 +267,7 @@ impl CallContextClaims {
             CallContextValidationError::MissingRequiredClaim("rctx.signInIssuer"),
         )?;
         require_non_blank_text(sign_in_issuer, "rctx.signInIssuer")?;
+        require_optional_non_blank_text(self.rctx.product_issuer.as_deref(), "rctx.productIssuer")?;
 
         forbid_present(&self.rctx.caller_role, "rctx.callerRole")?;
         forbid_present(&self.tctx.run, "tctx.run")?;
@@ -301,6 +302,7 @@ impl CallContextClaims {
         forbid_present(&self.rctx.sign_in, "rctx.signIn")?;
         forbid_present(&self.rctx.sign_in_issuer, "rctx.signInIssuer")?;
         forbid_present(&self.rctx.sign_in_external, "rctx.signInExternal")?;
+        forbid_present(&self.rctx.product_issuer, "rctx.productIssuer")?;
         // Every function call can swap `asService` (with `tctx.serviceRole`) or
         // `asCaller` (without it); pure structural validation cannot observe
         // bearer selection and therefore validates `tctx.serviceRole` when present.

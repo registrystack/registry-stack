@@ -328,6 +328,7 @@ impl<G: Grants> Checker<G> {
             traceparent: format!("00-{call_id}-{span}-01"),
             call_id,
             caller,
+            acting_for: None,
             timeout_milliseconds: remaining,
             machine: true,
             webhook: None,

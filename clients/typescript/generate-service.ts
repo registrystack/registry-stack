@@ -545,6 +545,13 @@ export type FunctionLog = (message: string) => void
 type CallContext = {
   /** Who called. */
   readonly caller: Caller
+  /**
+   * The party the person chose for this one call, or null when they act in their own name. Nobody
+   * has checked that the person may act for it. A product called with asService does not learn the
+   * party unless the function says so. Throws function.party-unknown when the platform did not say,
+   * and for a call that is not a person's page call.
+   */
+  chosenParty(): ChosenParty | null
   /** This function's own secrets, and no other function's. */
   readonly secrets: Readonly<Record<string, string>>
   /** Connection values supplied by the host for the names this function declares. */
@@ -752,17 +759,29 @@ function configuredConnections(declared: DeclaredFunction["connections"], host: 
   return Object.freeze(connections)
 }
 
-// The caller as the platform sends it: base64url, without padding, of the caller's JSON.
-// Each caller kind has a fixed shape and accepts future via tokens.
-function readCaller(value: string | null): Caller | undefined {
+// A fact about the caller as the platform sends it: base64url, without padding, of its JSON.
+function readCallFact(value: string | null): unknown {
   if (value === null || !/^[A-Za-z0-9_-]{1,16384}$/u.test(value)) return undefined
-  let caller: unknown
   try {
     const bytes = Uint8Array.from(atob(value.replace(/-/gu, "+").replace(/_/gu, "/")), character => character.charCodeAt(0))
-    caller = JSON.parse(utf8.decode(bytes))
+    return JSON.parse(utf8.decode(bytes))
   } catch {
     return undefined
   }
+}
+
+// The party of a page call, null for the person's own name, or undefined for a malformed value.
+function readChosenParty(value: string): ChosenParty | null | undefined {
+  const party = readCallFact(value)
+  if (party === null) return null
+  if (!plainObject(party) || !exactly(party, ["register", "party"]) || !isFact(party.register)
+    || !isFact(party.party)) return undefined
+  return Object.freeze({ register: party.register, party: party.party })
+}
+
+// Each caller kind has a fixed shape and accepts future via tokens.
+function readCaller(value: string | null): Caller | undefined {
+  const caller = readCallFact(value)
   if (!plainObject(caller) || typeof caller.via !== "string" || !/^[a-z0-9-]{1,64}$/u.test(caller.via)) return undefined
   if (caller.kind === "person" && exactly(caller, ["kind", "via", "person"])) {
     const { person } = caller
@@ -1372,6 +1391,8 @@ async function serveCall(name: string, declared: DeclaredFunction, handler: Hand
   const callId = id !== null && callIdPattern.test(id) ? id : undefined
   const timeout = read(functionCallHeaders.timeout)
   const caller = readCaller(read(functionCallHeaders.caller))
+  const sentParty = caller?.kind === "person" ? read(functionCallHeaders.actingFor) : null
+  const party = sentParty === null ? null : readChosenParty(sentParty)
   const publicCall = declared.public || caller?.kind === "public"
   const visitorId = publicCall ? undefined : callId
   const log = hostLog(host, name, callId, publicCall)
@@ -1404,7 +1425,7 @@ async function serveCall(name: string, declared: DeclaredFunction, handler: Hand
     return unavailable()
   }
   // A person or visitor needs a pass. A service caller may have no products.
-  if (callId === undefined || timeout === null || !timeLeftPattern.test(timeout) || caller === undefined
+  if (callId === undefined || timeout === null || !timeLeftPattern.test(timeout) || caller === undefined || party === undefined
     || declared.public !== (caller.kind === "public")
     || (pass !== null && !passPattern.test(pass)) || (caller.kind !== "service" && pass === null)) {
     log.error("The call came without the platform's call headers, so the function did not run.")
@@ -1586,6 +1607,12 @@ async function serveCall(name: string, declared: DeclaredFunction, handler: Hand
     ...(Object.keys(asService).length ? { asService } : {}),
     ...(webhook ? { webhook } : {}),
     caller,
+    chosenParty: () => {
+      if (sentParty !== null) return party
+      throw new FunctionProblem(500, "function.party-unknown", caller.kind === "person"
+        ? "The platform does not say whether the person chose a party. Update Session and generate its gateway configuration again."
+        : "Only a signed-in person's page call has a chosen party.")
+    },
     secrets: Object.freeze(Object.fromEntries(declared.secrets.flatMap(secret =>
       Object.hasOwn(host.secrets, secret) ? [[secret, host.secrets[secret]]] : []))),
     connections: configuredConnections(declared.connections, host, () => { connectionReads++ }),
@@ -1904,7 +1931,7 @@ export function generatePreviewFunctionBinding(settings: PreviewBindingSettings)
   })
   return [
     'import { RegistryError, functionCallHeaders, functionDoorHeaders, functionOutcomeHeader, hasUnknownFunctionOutcome, markFunctionCallEnded } from ' + JSON.stringify(packageName + '/core'),
-    'import { deriveFunctionKey, functionCallerKey, FunctionProblem, registerFunctionBinding, storeCollection, type FunctionModule, type HostCall, type HostConnection, type PostgresConnection, type StoreCollection, type TcpConnection } from ' + JSON.stringify(packageName + '/functions'),
+    'import { deriveFunctionKey, functionCallerKey, FunctionProblem, registerFunctionBinding, storeCollection, type ChosenParty, type FunctionModule, type HostCall, type HostConnection, type PostgresConnection, type StoreCollection, type TcpConnection } from ' + JSON.stringify(packageName + '/functions'),
     'export { FunctionProblem }',
     'export type { FunctionModule, HostCall, HostConnection }',
     '',

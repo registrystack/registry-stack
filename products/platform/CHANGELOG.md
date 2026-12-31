@@ -19,16 +19,31 @@
   reached from a function with its service role, and Session signs the person who
   called into the `Txn-Token` of that call, with an identifier for this one
   context (`jti`) and whether the person signed in at an external provider
-  (`rctx.signInExternal`). If the person acts for a party, the
+  (`rctx.signInExternal`). It also names the issuer of the person's product
+  tokens (`rctx.productIssuer`). If the person acts for a party, the
   context and the audit entry name the party too, without a
   `Registry-Acting-For` header. Service calls to other products are unchanged.
   `rstack service check` and `registry-session check` refuse Flow under
   `asCaller`, because Flow takes no token of a person. For the same reason
   Session requires `signIns: []` on a Flow module.
+- A function learns which party a person chose to act for. On a page call,
+  `ctx.chosenParty()` gives the register and ID of the party of that call, or
+  `null` when the person acts in their own name. A function that does not call it
+  behaves as before. Session does not check the mandate, so a function that
+  writes as the service must have a register check it. Generate the gateway
+  configuration again after the upgrade. Until then, the call throws
+  `function.party-unknown`.
+- Session's audit marks a `function-swap` with `actingForOmitted: true` when the
+  person acts for a party and the product, called as the service, did not learn
+  it.
 - `signIns: []` closes a module to every signed-in person also when a page,
   machine or webhook function reaches it with its service role. Only a public
   function or a development preview could use such a module before. Session still
   refuses it when a function lists the module under `asCaller`.
+- Session refuses a sign-in at a separate provider if the `iss` claim of an
+  exchanged product token is not `issuer.id`, letter for letter.
+  If such sign-ins stop, set `issuer.id` to the name that the issuer writes
+  into its tokens.
 - `@registrystack/client/products/flow` is a typed client for Flow. Like the
   Notifications client, it is for servers and functions only.
 - BREAKING: A function in `service.yaml` can reach Flow. List `flow` in its

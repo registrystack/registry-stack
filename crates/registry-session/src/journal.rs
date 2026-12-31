@@ -384,6 +384,12 @@ impl CallFacts {
         journal.insert_acting_for(&mut self.0, acting_for, false)?;
         Ok(self)
     }
+
+    /// Say that the caller acts for a party and that the swap reached its
+    /// product without it. The admission with the same call id names the party.
+    pub(crate) fn acting_for_omitted(self) -> Self {
+        self.with("actingForOmitted", true)
+    }
 }
 
 impl Journal {

@@ -256,6 +256,7 @@ test('the preview names the call headers as the client package does', () => {
   assert.deepEqual({ ...functionCallHeaders }, { ...clientCallHeaders })
   assert.deepEqual({ ...functionCallHeaders }, {
     pass: 'registry-call-pass', id: 'registry-call-id', timeout: 'registry-call-timeout', caller: 'registry-call-caller',
+    actingFor: 'registry-call-acting-for',
   })
   assert.deepEqual({ ...functionDoorHeaders }, { ...clientDoorHeaders })
   assert.deepEqual({ ...functionDoorHeaders }, {

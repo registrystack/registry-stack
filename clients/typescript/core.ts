@@ -16,6 +16,9 @@ export const registryClientHeader = { name: 'Registry-Client', value: 'page' } a
  * the caller: `{"kind": "person", "via": "page", "person": {"subject", "issuer", "signInKind",
  * "claims"}}` for a person's page call, or `{"kind": "service", "via", "role"}` for a service.
  * The check names the caller from what it verified, never from a credential the function sees.
+ * A page call also carries the party it was admitted for, in the same encoding: `{"register",
+ * "party"}`, or `null` for a person who acts in their own name. It is a header of its own, so a
+ * binding that does not know it serves the call as before.
  * A pass is `rsp1_`, an 8-character boot ID, `_` and 43 base64url characters, and the function host
  * gives it back with `DELETE /registry-call-pass`. The pass is the only credential a function holds.
  * Its generated clients send it as their bearer credential to the gateway's internal listener, which
@@ -30,6 +33,7 @@ export const functionCallHeaders = Object.freeze({
   id: 'registry-call-id',
   timeout: 'registry-call-timeout',
   caller: 'registry-call-caller',
+  actingFor: 'registry-call-acting-for',
 } as const)
 
 /** The binding's write outcome on an error response returned by a handler. */

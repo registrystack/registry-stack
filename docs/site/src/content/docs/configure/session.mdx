@@ -486,7 +486,7 @@ Session makes no mandate decision and looks nothing up at the register. Each pro
 While a party is chosen, Session decides by each destination module's declared `product` alone:
 
 - Direct page calls and `asCaller` function swaps carry the party (a signed `Txn-Token` and `Registry-Acting-For`) only to modules declaring `product: breg` or `product: documents`.
-- `asService` function swaps to `product: flow` carry the party in the signed `Txn-Token` alone, without `Registry-Acting-For`. `asService` swaps to any other product omit the party.
+- `asService` function swaps to `product: flow` carry the party in the signed `Txn-Token` alone, without `Registry-Acting-For`. `asService` swaps to any other product omit the party, and the audit entry of the swap says `actingForOmitted: true`. The function can [name the party itself](../../reference/typescript-clients/#a-person-who-acts-for-a-party).
 - Direct page calls or `asCaller` swaps to any other module, including a module that omits `product`, and Casework review reads fail with `403 acting-for.unsupported` before forwarding.
 - Leave `Registry-Acting-For`, `Registry-Acting-For-Actor`, and `Txn-Token` to Session. If a page or function host supplies any of them, Session answers `403 session.refused`.
 
@@ -583,6 +583,7 @@ A public function cannot list Flow, because its visitor has no name to give.
 No function can list Flow under `asCaller`, because Flow takes no token of a person.
 If the person acts for a party, the context names both, and Flow decides whether the flow may start.
 The context also says whether the person signed in at a [separate provider](#configure-a-separate-sign-in-provider) (`rctx.signInExternal`), and carries an identifier of its own (`jti`).
+It names the issuer of the person's product tokens as well (`rctx.productIssuer`). After a sign-in at a separate provider that is `issuer.id`, while `rctx.signInIssuer` is the provider.
 
 No command writes Flow's identity facts yet.
 For [hosted identity generation](../../operate/advanced/generate-identity-configuration/), write the facts file for Flow yourself and pass it with `--facts`.
@@ -622,6 +623,7 @@ Session verifies the external ID token and exchanges it at `issuer.token` for ea
 Session refuses the whole sign-in if any exchange is refused, or if the response `scope` parameter or the JWT `scope` or `scp` claim, wherever the issuer supplies one, names a different set of scopes than Session requested for that audience. Order does not matter.
 When Session requested scopes and the exchange supplies none of the three, Session also refuses the sign-in.
 A token without a `scope` or `scp` claim passes when the response `scope` parameter names the requested set.
+The `iss` claim of each exchanged token must be `issuer.id`, letter for letter. Any other value, or none, refuses the whole sign-in.
 
 In `identity-deployment.yaml`, add a `sessionExchangeClients` entry for each external sign-in kind.
 
@@ -741,6 +743,7 @@ and register the exact loopback callback URI in development posture.
     crates/registry-session/tests/external_identity.rs;
     crates/registry-session/src/issuer.rs exchange_identity, exchange_scope_mismatch, exchange_token_accepted;
     crates/registry-session/tests/external_identity.rs widened_exchange_response_or_claim_scope_refuses_the_whole_sign_in,
+    an_exchanged_token_of_another_issuer_refuses_the_whole_sign_in,
     exchange_returning_fewer_scopes_than_requested_refuses_the_whole_sign_in, exchange_token_without_any_scope_when_scopes_were_requested_refuses_the_whole_sign_in;
     crates/registry-thunderid-tooling/src/identity_facts.rs merge_with_audiences;
     crates/registry-thunderid-tooling/fixtures/identity/registers/deployment.yaml;

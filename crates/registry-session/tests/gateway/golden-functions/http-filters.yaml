@@ -143,6 +143,7 @@
             - exact: "registry-call-timeout"
             - exact: "registry-call-caller"
             - exact: "traceparent"
+            - exact: "registry-call-acting-for"
         allowed_client_headers:
           patterns:
             - exact: "content-type"

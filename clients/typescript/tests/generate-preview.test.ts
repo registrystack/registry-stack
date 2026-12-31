@@ -3440,6 +3440,80 @@ for (const [name, { decoded, header }] of Object.entries(callers)) {
 `, compiled, fixture)
 })
 
+test('a function learns the party of its own call from the platform and from nothing else', async t => {
+  const { generate, compile, generated } = previewProject(t)
+  const result = generate('--author-profile', 'licences=licence-holder', '--preview-function', 'renew')
+  assert.equal(result.status, 0, result.stderr)
+  const typed = join(generated, 'party-reader.ts')
+  writeFileSync(typed, [
+    "import type { FunctionContext } from '@registrystack/client/functions'",
+    "import './server.js'",
+    "export const recipient = (ctx: FunctionContext<'renew'>): string | null => ctx.chosenParty()?.party ?? null",
+  ].join('\n'))
+  const compiled = compile()
+  await t.test('the generated context types the party', () => { compile(typed) })
+  const fixture = fileURLToPath(new URL('../../../crates/registry-session/tests/fixtures/acting-for-headers.json', import.meta.url))
+  await t.test('the binding reads the header that Session sends', () => runScript(callFixtures + String.raw`
+import assert from 'node:assert/strict'
+import { readFile } from 'node:fs/promises'
+import { pathToFileURL } from 'node:url'
+const { defineFunction } = await import(new URL('server.js', pathToFileURL(process.argv[2] + '/')))
+const { ownName, party } = JSON.parse(await readFile(process.argv[3], 'utf8'))
+globalThis.fetch = async () => new Response(null, { status: 204 })
+const seen = []
+const looks = defineFunction('renew', (_request, ctx) => {
+  seen.push({ ...ctx }.chosenParty())
+  return Response.json(ctx.caller)
+})
+const headed = 'registry-call-acting-for'
+const forged = { register: 'urn:example:companies', party: '33333333-3333-4333-8333-333333333333' }
+const call = (target, headers) => target.handle(new Request(
+  'http://127.0.0.1/api/functions/renew?actingFor=' + forged.party, {
+    method: 'POST', body: JSON.stringify({ actingFor: forged }),
+    headers: platformHeaders({ 'registry-acting-for': forged.party, 'content-type': 'application/json', ...headers }),
+  }), hostCall())
+
+// What the form, the address or another header says is never the party.
+for (const { decoded, header } of [ownName, party]) {
+  const answer = await call(looks, { [headed]: header })
+  assert.equal(answer.status, 200)
+  assert.deepEqual(await answer.json(), person, 'the caller stays as it was, also in logs')
+  const read = seen.pop()
+  assert.deepEqual(read, decoded)
+  assert.ok(read === null || Object.isFrozen(read))
+}
+
+// A platform that does not say leaves a function that does not look as it was,
+// and stops one that looks instead of taking the person for the party.
+const blind = defineFunction('renew', (_request, ctx) => Response.json(ctx.caller))
+const silent = await call(blind, {})
+assert.equal(silent.status, 200)
+assert.deepEqual(await silent.json(), person)
+const unknown = await call(looks, {})
+assert.equal(unknown.status, 500)
+const problem = await unknown.json()
+assert.deepEqual([problem.code, problem.outcomeUnknown], ['function.party-unknown', false])
+assert.match(problem.detail, /does not say whether the person chose a party/u)
+assert.equal(seen.length, 0)
+
+const ran = defineFunction('renew', () => { throw new Error('ran') })
+for (const value of ['', 'null', encode('not json'), encode('party'), encode([]), encode({ party: forged.party }),
+  encode({ ...forged, role: 'director' }), encode({ ...forged, party: 7 }), encode({ ...forged, party: '' })]) {
+  logs.length = 0
+  assert.equal((await call(ran, { [headed]: value })).status, 500, value)
+  assert.match(logs[0].message, /call headers/u, value)
+}
+
+// Only the page call of a person has a party, whatever the headers say.
+const machine = { 'registry-call-caller': encode(machineCaller), [headed]: party.header }
+assert.deepEqual(await (await call(blind, machine)).json(), machineCaller)
+const refused = await call(looks, machine)
+assert.equal(refused.status, 500)
+assert.match((await refused.json()).detail, /[Oo]nly a signed-in person's page call/u)
+assert.equal(seen.length, 0)
+`, compiled, fixture))
+})
+
 test('the handler receives valid future via values for person and service callers', async t => {
   const { generate, compile, generated } = previewProject(t)
   const result = generate('--author-profile', 'licences=licence-holder', '--preview-function', 'renew')

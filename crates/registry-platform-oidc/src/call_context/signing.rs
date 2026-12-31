@@ -272,6 +272,9 @@ pub struct CallContextDetails {
     /// Whether the person signed in at an external identity provider
     /// (`rctx.signInExternal`). Refused on a service's call.
     pub sign_in_external: Option<bool>,
+    /// Issuer of this person's product tokens (`rctx.productIssuer`). Refused
+    /// on a service's call.
+    pub product_issuer: Option<String>,
 }
 
 impl CallContextSigningInput {
@@ -309,6 +312,7 @@ impl CallContextSigningInput {
                 sign_in: None,
                 sign_in_issuer: None,
                 sign_in_external: details.sign_in_external,
+                product_issuer: details.product_issuer.clone(),
                 caller_role: None,
             },
         };
