@@ -336,6 +336,33 @@ fn a_decision_can_control_the_write_without_being_an_action_input() {
     refuses(files);
 }
 
+#[test]
+fn a_decision_on_the_return_arrow_controls_the_next_change() {
+    let mut files = table("conflict", true);
+    let original: Value = serde_json::from_slice(&approved("conflict")[REGISTER]).unwrap();
+    edit(&mut files, REGISTER, |contract| {
+        let action = &mut contract["operations"]["action"][0];
+        for section in ["inputs", "origins"] {
+            action[section]["workshop"] =
+                original["operations"]["action"][0][section]["workshop"].clone();
+        }
+    });
+    replace(&mut files, PROCESS, "choose.place", "read.workshop");
+    replace(
+        &mut files,
+        PROCESS,
+        r#"sourceRef="result" targetRef="again"/>"#,
+        r#"sourceRef="result" targetRef="retry"/>
+        <exclusiveGateway id="retry" default="stop"/>
+        <sequenceFlow id="stop" sourceRef="retry" targetRef="stopped"/>
+        <endEvent id="stopped"/>
+        <sequenceFlow id="yes" sourceRef="retry" targetRef="again">
+          <conditionExpression xsi:type="bpmn:tFormalExpression">choose.place = "north"</conditionExpression>
+        </sequenceFlow>"#,
+    );
+    refuses(files);
+}
+
 fn script(source: &str) -> Files {
     let mut files = approved("committed");
     without_receipt(&mut files);
@@ -576,4 +603,168 @@ fn a_proposal_refusal_can_explain_why_the_office_stopped() {
         event = super::replay::reply(&intent.occurrence.key().unwrap(), output);
     }
     panic!("did not reach the last exit")
+}
+
+fn call_save(files: &mut Files, inputs: &str, body: &str, to_call: &str, arguments: &str) {
+    replace(
+        files,
+        "flow.yaml",
+        "connections:",
+        &format!(
+            r#"  save:
+    file: processes/save.bpmn
+    callable:
+      inputs:
+        recordId: {{type: reference, basis: confirmed}}
+        revision: {{type: integer, minimum: 1, maximum: 9007199254740991, basis: confirmed}}
+{inputs}
+      returns: {{done: {{}}}}
+connections:"#
+        ),
+    );
+    let (header, _) = DRAWING.split_once("<message").unwrap();
+    let child = format!(
+        r#"{header}<process id="save" isExecutable="true">
+        <startEvent id="begin"/>{body}<endEvent id="done"/></process></definitions>"#
+    );
+    files.insert("processes/save.bpmn".into(), child.into_bytes());
+    let (start, _) = DRAWING.split_once("<exclusiveGateway").unwrap();
+    let review = DRAWING
+        .split_once("<userTask")
+        .unwrap()
+        .1
+        .split_once("</userTask>")
+        .unwrap()
+        .0;
+    let xml = format!(r#"{start}<sequenceFlow id="entry" sourceRef="start" targetRef="read"/>
+        <userTask{review}</userTask>{to_call}
+        <callActivity id="save" calledElement="save"><extensionElements>{arguments}</extensionElements></callActivity>
+        <sequenceFlow id="saved" sourceRef="save" targetRef="finished"/>
+        <endEvent id="finished"/></process></definitions>"#)
+        .replace(r#"<flow:input name="previousReason" from="again.previousReason"/>"#, "");
+    files.insert(PROCESS.into(), xml.into_bytes());
+}
+
+fn task(action: &str, value: &str) -> String {
+    format!(
+        r#"<serviceTask id="{action}"><extensionElements>
+        <flow:call ref="register.action" action="{action}">
+            <flow:input name="recordId" from="start.recordId"/>
+            <flow:input name="revision" from="start.revision"/>
+            <flow:input name="workshop" from="start.{value}"/>
+        </flow:call></extensionElements></serviceTask>"#
+    )
+}
+
+#[test]
+fn two_arguments_of_one_call_cannot_spend_the_same_exiting_decision() {
+    let mut files = approved("conflict");
+    without_receipt(&mut files);
+    edit(&mut files, OFFICE, |office| {
+        office["operations"]["review"][0]["enforcesExpiry"] = json!(true)
+    });
+    edit(&mut files, REGISTER, |contract| {
+        let actions = &mut contract["operations"]["action"];
+        actions[0]["inputs"]["workshop"] =
+            json!({"type":"code","codes":["approved","open"],"basis":"confirmed"});
+        actions[0]["origins"]
+            .as_object_mut()
+            .unwrap()
+            .remove("workshop");
+        actions[0]["outputs"]["status"]["codes"] = json!(["committed"]);
+        let mut second = actions[0].clone();
+        second["settings"]["action"] = json!("assign_crew");
+        actions.as_array_mut().unwrap().push(second);
+    });
+    call_save(
+        &mut files,
+        r#"        left: {type: code, codes: [approved, open], basis: confirmed}
+        right: {type: code, codes: [approved, open], basis: confirmed}"#,
+        &format!(
+            r#"{}{}
+        <sequenceFlow id="first" sourceRef="begin" targetRef="assign_workshop"/>
+        <sequenceFlow id="second" sourceRef="assign_workshop" targetRef="assign_crew"/>
+        <sequenceFlow id="end" sourceRef="assign_crew" targetRef="done"/>"#,
+            task("assign_workshop", "left"),
+            task("assign_crew", "right")
+        ),
+        r#"<exclusiveGateway id="again" flow:maximumRounds="2" flow:exhausted="last"/>
+        <boundaryEvent id="late" attachedToRef="review" cancelActivity="true">
+          <timerEventDefinition><timeDuration>PT60S</timeDuration></timerEventDefinition>
+        </boundaryEvent>
+        <sequenceFlow id="start_review" sourceRef="read" targetRef="again"/>
+        <sequenceFlow id="ask" sourceRef="again" targetRef="review"/>
+        <sequenceFlow id="last" sourceRef="again" targetRef="stop"/><endEvent id="stop"/>
+        <sequenceFlow id="retry" sourceRef="late" targetRef="again"/>
+        <sequenceFlow id="go" sourceRef="review" targetRef="save"/>"#,
+        r#"<flow:input name="recordId" from="read.recordId"/>
+        <flow:input name="revision" from="read.revision"/>
+        <flow:input name="left" from="review.status"/>
+        <flow:input name="right" from="read.status"/>"#,
+    );
+    load_sources(files.clone()).unwrap();
+    replace(
+        &mut files,
+        PROCESS,
+        r#"name="right" from="read.status""#,
+        r#"name="right" from="review.status""#,
+    );
+    refuses(files);
+}
+
+#[test]
+fn a_refused_child_change_must_retry_the_filing_the_caller_reviewed() {
+    let mut files = approved("refused");
+    without_receipt(&mut files);
+    edit(&mut files, OFFICE, |office| {
+        office["operations"]["review"][0]["outputs"]["status"]["codes"] =
+            json!(["approved", "rejected"])
+    });
+    edit(&mut files, REGISTER, |register| {
+        register["operations"]["action"][0]["outputs"]["status"]["codes"] =
+            json!(["committed", "refused"]);
+    });
+    call_save(
+        &mut files,
+        "        workshop: {type: string, maximumLength: 32, basis: confirmed}",
+        &format!(
+            r#"{}
+        <exclusiveGateway id="again" flow:maximumRounds="2" flow:exhausted="last"/>
+        <exclusiveGateway id="saved" default="back"/><exclusiveGateway id="leave"/>
+        <sequenceFlow id="first" sourceRef="begin" targetRef="again"/>
+        <sequenceFlow id="try" sourceRef="again" targetRef="assign_workshop"/>
+        <sequenceFlow id="check" sourceRef="assign_workshop" targetRef="saved"/>
+        <sequenceFlow id="yes" sourceRef="saved" targetRef="leave">
+          <conditionExpression xsi:type="bpmn:tFormalExpression">assign_workshop.status = "committed"</conditionExpression>
+        </sequenceFlow>
+        <sequenceFlow id="last" sourceRef="again" targetRef="leave"/>
+        <sequenceFlow id="back" sourceRef="saved" targetRef="again"/>
+        <sequenceFlow id="end" sourceRef="leave" targetRef="done"/>"#,
+            task("assign_workshop", "workshop")
+        ),
+        r#"<exclusiveGateway id="approved" default="no"/>
+        <sequenceFlow id="ask" sourceRef="read" targetRef="review"/>
+        <sequenceFlow id="answer" sourceRef="review" targetRef="approved"/>
+        <sequenceFlow id="no" sourceRef="approved" targetRef="stop"/><endEvent id="stop"/>
+        <sequenceFlow id="go" sourceRef="approved" targetRef="save">
+          <conditionExpression xsi:type="bpmn:tFormalExpression">review.status = "approved"</conditionExpression>
+        </sequenceFlow>"#,
+        r#"<flow:input name="recordId" from="read.recordId"/>
+        <flow:input name="revision" from="read.revision"/>
+        <flow:input name="workshop" from="read.workshop"/>"#,
+    );
+    load_sources(files.clone()).unwrap();
+    let read =
+        &DRAWING[DRAWING.find("<serviceTask").unwrap()..DRAWING.find("<exclusiveGateway").unwrap()];
+    let xml = std::str::from_utf8(&files[PROCESS]).unwrap();
+    let (start, call) = xml.split_once("<callActivity").unwrap();
+    let changed = format!(
+        r#"{}{}<sequenceFlow id="change" sourceRef="fresh" targetRef="save"/>
+        <callActivity{}"#,
+        start.replace(r#"targetRef="save""#, r#"targetRef="fresh""#),
+        read.replace(r#"id="read""#, r#"id="fresh""#),
+        call.replace("read.", "fresh.")
+    );
+    files.insert(PROCESS.into(), changed.into_bytes());
+    refuses(files);
 }
