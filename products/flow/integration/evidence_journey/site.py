@@ -52,7 +52,7 @@ def install(args, root, stack, register, revision, profiles, endpoint=None, reso
         env.update(EVIDENCE_TOKEN=token, EVIDENCE_KEYS=keys)
     write(root / "installation.yaml",
           dict(apiVersion=project.PREFIX + "installation/v1alpha2", kind="FlowInstallation",
-               capabilityVersion=2, workLimits=dict(rows=100, predicates=1000, tables=4, bytes=1048576),
+               workLimits=dict(rows=100, predicates=1000, tables=4, bytes=1048576),
                secretProviders=dict(environment={}), providers=providers, hooks={}))
     roles = {"counter-intake": hosted.role(flow=["intake"]), "flow-operator": hosted.role(flow=["inspect"]),
              worker: hosted.role(**access)}

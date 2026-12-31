@@ -136,6 +136,42 @@ fn a_retired_file_names_the_current_format_in_the_report_and_terminal() {
 }
 
 #[test]
+fn the_cli_explains_how_to_remove_the_capability_declaration() {
+    for (name, before, after, required) in [
+        (
+            "flow.yaml",
+            "kind: FlowProject",
+            "kind: FlowProject\ncapabilityVersion: 2",
+            &["Remove", "capabilityVersion"][..],
+        ),
+        (
+            "contracts/providers/breg.events.json",
+            r#""kind": "FlowProvider""#,
+            r#""kind": "FlowProvider", "capabilityVersion": 2"#,
+            &["Remove", "capabilityVersion", "export", "digest"][..],
+        ),
+    ] {
+        let dir = starter("permit");
+        edit(dir.path(), name, before, after);
+        let args = ["check", "draft"];
+        let body = report(dir.path(), &args, 1);
+        let d = &body["diagnostics"][0];
+        assert_eq!(d["code"], "config.removed-key", "{name}: {d}");
+        assert_eq!(d["source"]["file"], format!("draft/{name}"));
+        assert_eq!(d["path"], "/capabilityVersion");
+        let remedy = d["suggestedAction"].as_str().unwrap();
+        let (_, err) = flow(dir.path(), &args, 1);
+        assert!(
+            err.contains("config.removed-key") && err.contains(remedy),
+            "{err}"
+        );
+        for word in required {
+            assert!(remedy.contains(word), "{remedy}");
+        }
+    }
+}
+
+#[test]
 fn blank_starter_tests_the_request_through_receipt() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();

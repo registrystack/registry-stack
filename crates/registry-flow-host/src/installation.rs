@@ -32,7 +32,6 @@ const MAXIMUM_EXTERNAL_TIMEOUT_MS: u32 = 10_000;
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct Installation {
-    pub capability_version: Option<BoundedU32<2, 2>>,
     pub work_limits: Option<WorkLimits>,
     #[cfg_attr(feature = "schema", schemars(skip))]
     pub allow_local_scripts: Option<bool>,
@@ -212,7 +211,6 @@ impl Installation {
             provider.provider.as_str(),
             provider.expected_digest.as_str(),
         )?;
-        self.version(&export)?;
         provider.binding(name, &export)
     }
 
@@ -285,7 +283,7 @@ impl Provider {
             .ok_or(Error::Denied)?;
         let variants = export.operations.get(name).ok_or(Error::Incompatible)?;
         let operation = variants.first().ok_or(Error::Incompatible)?;
-        grant.check_variants(variants, export.capability_version.is_some())?;
+        grant.check_variants(variants)?;
         let external = operation.fixed_read().is_some();
         if variants.iter().any(|op| {
             op.function.as_ref().is_some_and(|pin| {
@@ -355,13 +353,6 @@ impl Provider {
 }
 
 impl Installation {
-    pub(crate) fn version(&self, export: &FlowProvider) -> Result<()> {
-        if self.capability_version != export.capability_version {
-            return Err(Error::Incompatible);
-        }
-        Ok(())
-    }
-
     // Keep diagnostics on the same service grant check used by catalogue,
     // target export and planning. Only logical, schema-checked keys are named.
     fn approved_providers(
@@ -457,7 +448,6 @@ impl Installation {
                 provider.expected_digest.as_str(),
                 |d| *diagnostic = Some(contract_correction(alias, d)),
             )?;
-            self.version(&export)?;
             let mut operations = json!({});
             for (name, grant) in &provider.operations {
                 provider.binding(name.as_str(), &export)?;
@@ -515,13 +505,11 @@ impl Installation {
         diagnostic: &mut Option<Diagnostic>,
     ) -> Result<()> {
         *diagnostic = self.plan_misfit(plan);
-        // The file check already explains workLimits without capabilityVersion.
-        if diagnostic.is_some() || self.capability_version.is_none() && self.work_limits.is_some() {
+        if diagnostic.is_some() {
             return Err(Error::Incompatible);
         }
         for (alias, provider) in &self.providers {
             let export = &plan.contracts[alias.as_str()];
-            self.version(export)?;
             for name in provider.operations.keys() {
                 provider.binding(name.as_str(), export)?;
             }
@@ -659,11 +647,6 @@ pub fn schema() -> serde_json::Result<Vec<u8>> {
         .as_object_mut()
         .unwrap()
         .extend(generator.take_definitions(false));
-    doc["required"]
-        .as_array_mut()
-        .unwrap()
-        .push(json!("capabilityVersion"));
-    doc["properties"]["capabilityVersion"] = json!({"const":2,"type":"integer"});
     let grant = &mut doc["$defs"]["Grant"];
     grant["properties"]["maximumConcurrent"] = json!({"type":"integer","minimum":1,"maximum":256});
     grant["properties"]["reconciliationRole"] = json!({"$ref":"#/$defs/LocalId"});

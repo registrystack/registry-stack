@@ -72,6 +72,7 @@ class LimitedLetters(unittest.TestCase):
         service.token.return_value = {"Authorization": "Bearer example"}
         env = {}
         config, _ = installation(service, root / "flow", env)
+        self.assertNotIn("capabilityVersion", config.keys())
         variants = config["providers"]["outbox"]["operations"]["send"]["variants"]
         self.assertEqual([variant["settings"] for variant in variants], [settings(p) for p in TEMPLATES])
         self.assertTrue(all(v["delivery"]["data"] == dict(title="title", copies="copies") for v in variants))

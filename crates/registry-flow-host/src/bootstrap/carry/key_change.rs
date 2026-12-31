@@ -158,7 +158,7 @@ roles:
         self.installation.write(
             &file,
             json!({"apiVersion":ENVELOPE.api_version,"kind":ENVELOPE.kind,
-                "capabilityVersion":2,"providers":providers,"hooks":{},
+                "providers":providers,"hooks":{},
                 "secretProviders":{"file":{"root":token.parent().unwrap()}}})
             .to_string(),
         );

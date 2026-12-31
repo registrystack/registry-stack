@@ -21,7 +21,11 @@ fn invalid_installation(error: Error, problem: Option<super::Diagnostic>) -> Exp
     let Some(problem) = problem else {
         return failure(error, "/installation");
     };
-    if problem.code == "config.retired-api-version" && problem.path == "/apiVersion" {
+    if matches!(
+        (problem.code.as_str(), problem.path.as_str()),
+        ("config.retired-api-version", "/apiVersion")
+            | ("config.removed-key", "/capabilityVersion")
+    ) {
         return ExportError {
             error,
             diagnostic: Box::new(problem),
@@ -31,9 +35,7 @@ fn invalid_installation(error: Error, problem: Option<super::Diagnostic>) -> Exp
     let keys = path.split('/').collect::<Vec<_>>();
     let local = |s: &str| registry_platform_yaml::LocalId::new(s).is_ok();
     let known = match keys.as_slice() {
-        ["", "apiVersion" | "kind" | "capabilityVersion" | "schedules" | "allowLocalScripts"] => {
-            true
-        }
+        ["", "apiVersion" | "kind" | "schedules" | "allowLocalScripts"] => true,
         ["", "providers", id, "expectedDigest" | "provider" | "contractRef" | "endpoint" | "audience"] => {
             local(id)
         }

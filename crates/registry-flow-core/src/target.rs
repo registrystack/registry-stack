@@ -147,23 +147,21 @@ impl Control {
         }
     }
 
-    fn installed(extended: bool, allow_scripts: bool) -> Vec<Self> {
+    fn installed(allow_scripts: bool) -> Vec<Self> {
         let mut controls = vec![Self::Decide, Self::Split, Self::Merge, Self::OwnerExpiry];
-        if extended {
-            if allow_scripts {
-                controls.push(Self::LocalScript);
-            }
-            controls.extend([
-                Self::Prepare,
-                Self::EachLocal,
-                Self::Call,
-                Self::Wait,
-                Self::Items,
-                Self::Repeat,
-                Self::Parallel,
-                Self::Recheck,
-            ]);
+        if allow_scripts {
+            controls.push(Self::LocalScript);
         }
+        controls.extend([
+            Self::Prepare,
+            Self::EachLocal,
+            Self::Call,
+            Self::Wait,
+            Self::Items,
+            Self::Repeat,
+            Self::Parallel,
+            Self::Recheck,
+        ]);
         controls
     }
 }
@@ -196,28 +194,23 @@ struct ExecutionLimits {
 
 /// Project the interpreter's actual per-run bounds and any smaller
 /// installation work budget. The value must pass `read` before comparison.
-pub fn capabilities(
-    version: Option<BoundedU32<2, 2>>,
-    work: Option<Work>,
-    allow_local_scripts: bool,
-) -> Value {
-    let mut value = json!({"capabilityVersion":version.map_or(1, |v| v.get()),"controls": Control::installed(version.is_some(),allow_local_scripts)});
+pub fn capabilities(work: Option<Work>, allow_local_scripts: bool) -> Value {
+    let mut value =
+        json!({"capabilityVersion":2,"controls": Control::installed(allow_local_scripts)});
     if let Some(w) = work {
         value["work"] = json!({
             "maximumRows":w.rows, "maximumPredicates":w.predicates,
             "maximumTables":w.tables, "maximumWorkBytes":w.bytes
         });
     }
-    if version.is_some() {
-        let b = Bounds::LIMITS;
-        value["execution"] = json!({
-            "maximumDepth":b.depth,"maximumSteps":b.steps,"maximumItems":b.items,
-            "maximumExecutionBytes":b.bytes,"maximumProofBytes":b.proof_bytes,
-            "maximumRequests":b.requests,"maximumAttempts":b.attempts,"maximumWaits":b.waits,
-            "maximumRunningTimeSeconds":b.duration_seconds,
-            "maximumProviderRecoverySeconds":b.recovery_seconds
-        });
-    }
+    let b = Bounds::LIMITS;
+    value["execution"] = json!({
+        "maximumDepth":b.depth,"maximumSteps":b.steps,"maximumItems":b.items,
+        "maximumExecutionBytes":b.bytes,"maximumProofBytes":b.proof_bytes,
+        "maximumRequests":b.requests,"maximumAttempts":b.attempts,"maximumWaits":b.waits,
+        "maximumRunningTimeSeconds":b.duration_seconds,
+        "maximumProviderRecoverySeconds":b.recovery_seconds
+    });
     value
 }
 
@@ -349,7 +342,7 @@ pub fn example() -> Value {
         "apiVersion":API_VERSION, "kind":KIND,"build":env!("CARGO_PKG_VERSION"),
         "installationRevision":registry_platform_config::sha256_uri(b"example"),
         "projectVersions":["v1alpha2"],
-        "capabilities":capabilities(Some(BoundedU32::new(2).unwrap()), Some(Work::MAX), false),
+        "capabilities":capabilities(Some(Work::MAX), false),
         "providers":{}, "hooks":{}, "callerRoles":["counter-intake"],"unresolved":[]
     })
 }

@@ -288,25 +288,21 @@ fn startup_keeps_the_checked_installation_and_its_diagnostics() {
         let site = Site::from_config(path, posture, check(text, true), &mut None).unwrap();
         assert_eq!(site.revision, offline.effective_digest);
         assert_eq!(
-            site.config.capability_version,
-            offline.config.capability_version
-        );
-        assert_eq!(
             site.config.providers.keys().collect::<Vec<_>>(),
             offline.config.providers.keys().collect::<Vec<_>>()
         );
     }
 
-    let invalid = current.replace("capabilityVersion: 2\n", "");
+    let invalid = format!("{current}capabilityVersion: 2\n");
     let (_, offline) = check(&invalid, false).unwrap_err();
     let mut diagnostic = None;
     let startup = Site::from_config(path, posture, check(&invalid, true), &mut diagnostic);
-    assert!(matches!(startup, Err(Error::Incompatible)));
+    assert!(matches!(startup, Err(Error::Invalid)));
     assert_eq!(
         diagnostic.as_ref(),
         cfg::deciding_diagnostic(offline.diagnostics())
     );
-    assert_eq!(diagnostic.unwrap().code, "config.missing-key");
+    assert_eq!(diagnostic.unwrap().code, "config.removed-key");
 }
 
 #[test]
@@ -395,7 +391,7 @@ pub(super) fn deployment(root: &Path, version: &str, extra: bool) -> (PathBuf, P
     let installation = root.join(format!("installation-{version}.yaml"));
     fs::write(
         &installation,
-        json!({"apiVersion":ENVELOPE.api_version, "kind":ENVELOPE.kind,"capabilityVersion":2,
+        json!({"apiVersion":ENVELOPE.api_version, "kind":ENVELOPE.kind,
         "secretProviders":{"file":{"root":root}},"providers":providers,"hooks":hooks})
         .to_string(),
     )
@@ -965,7 +961,7 @@ async fn installed_external_read_uses_the_approved_budget() {
     let provider = "contracts/providers/partner.hours.json";
     fs::write(root.join("hours.json"), &project.sources()[provider]).unwrap();
     let config = json!({
-        "apiVersion":ENVELOPE.api_version, "kind":ENVELOPE.kind,"capabilityVersion":2,
+        "apiVersion":ENVELOPE.api_version, "kind":ENVELOPE.kind,
         "secretProviders":{"file":{"root":root}},
         "providers":{"directory":{"provider":"partner.hours","contractRef":"secret:file/hours.json",
             "expectedDigest":project.plan.provider_digests["directory"],

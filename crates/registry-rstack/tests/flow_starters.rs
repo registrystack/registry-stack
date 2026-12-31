@@ -46,7 +46,7 @@ fn destination<'a>(
     components: &Value,
 ) -> Result<Option<FlowDestination<'a>>, String> {
     let operations_offered = contract["operations"].as_object().unwrap();
-    if contract["capabilityVersion"] != 2 || operations_offered.is_empty() {
+    if operations_offered.is_empty() {
         return Ok(None);
     }
     let provider = contract["provider"].as_str().unwrap();
@@ -82,6 +82,27 @@ fn destination<'a>(
         audience: alias,
         operations,
     }))
+}
+
+#[test]
+fn only_a_contract_that_offers_operations_needs_a_destination() {
+    let workers = BTreeMap::from([("mail", "messenger")]);
+    let contract: Value = serde_json::from_str(include_str!(
+        "../../../products/flow/starters/notify/contracts/providers/notifications.email.json"
+    ))
+    .unwrap();
+    let mail = destination("mail", &contract, &workers, &json!({}))
+        .unwrap()
+        .expect("the starter sends a message");
+    assert_eq!(mail.operations["send"]["role"], "messenger");
+    assert_eq!(
+        mail.operations["send"]["variants"][0]["delivery"]["transport"],
+        "smtp"
+    );
+    let source = json!({"provider":"breg.residents", "operations":{}});
+    assert!(destination("source", &source, &workers, &json!({}))
+        .unwrap()
+        .is_none());
 }
 
 const AUDIENCE: &str = "urn:example:flow";

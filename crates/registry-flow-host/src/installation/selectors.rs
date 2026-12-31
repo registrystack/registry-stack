@@ -11,6 +11,10 @@ pub(crate) fn loader(
 ) -> cfg::RuntimeConfigLoader {
     cfg::RuntimeConfigLoader::new(ENVELOPE, posture)
         .require_trusted_ownership()
+        .removed_keys(&[cfg::RemovedKey {
+            path: "capabilityVersion",
+            replacement: "Remove the capabilityVersion line.",
+        }])
         .retired_api_versions(&[RetiredApiVersion {
             api_version: "id.registrystack.org/formats/flow/installation/v1alpha1",
             replacement: "Write a v1alpha2 FlowInstallation with variants for each operation.",

@@ -400,16 +400,6 @@ fn document<T: JsonSchema>(
                 json!({"$ref":"#/$defs/Digest"});
         }
     }
-    if name == "mapping" {
-        v["properties"]
-            .as_object_mut()
-            .unwrap()
-            .remove("capabilityVersion");
-        v["required"]
-            .as_array_mut()
-            .unwrap()
-            .retain(|k| k != "capabilityVersion");
-    }
     if matches!(name, "mapping" | "provider" | "report") {
         for (name, tag) in [("HttpRead", "fixed-read"), ("HttpMapping", "direct")] {
             let shape = &mut v["$defs"][name];

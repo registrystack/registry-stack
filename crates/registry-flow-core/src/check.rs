@@ -137,57 +137,26 @@ fn valid_origin(o: &Origin, depth: usize) -> bool {
     }
 }
 
-fn valid_answer(op: &Operation, versioned: bool) -> bool {
-    if versioned {
-        // The owner projection binds the exact result codes and disclosure.
-        // Without a filed record the case is the run, and the office checks
-        // the answer against that case. There is no reference to compare.
-        let unfiled = op.initiator.is_none() && op.correlates.is_empty();
-        return (unfiled
-            || op.correlates.iter().any(|(out, input)| {
-                op.origins.contains_key(input)
-                    && op
-                        .inputs
-                        .get(input)
-                        .is_some_and(|f| f.kind == Type::Reference && f.basis == Basis::Confirmed)
-                    && op
-                        .outputs
-                        .get(out)
-                        .is_some_and(|f| f.kind == Type::Reference && !f.optional)
-            }))
-            && op.outputs.values().all(|f| f.basis == Basis::Confirmed);
-    }
-    let reference =
-        |field: &Field| field.kind == Type::Reference && !field.optional && field.on.is_empty();
-    op.inputs.get("subject").is_some_and(reference)
-        && op.origins.contains_key("subject")
-        && op.outputs.get("subject").is_some_and(reference)
-        && op.correlates.get("subject").is_some_and(|k| k == "subject")
-        && op.outputs.iter().all(|(name, f)| {
-            f.basis == Basis::Confirmed
-                && match name.as_str() {
-                    "subject" | "status" => true,
-                    "completedAt" => f.kind == Type::Instant,
-                    _ => f.on.len() == 1 && f.on[0].as_str() == "answered",
-                }
-        })
-        && op.outputs.get("status").is_some_and(|status| {
-            status.codes.iter().any(|v| v.as_str() == "answered")
-                && status.codes.iter().all(|v| {
-                    matches!(
-                        v.as_str(),
-                        "answered" | "unable" | "superseded" | "withdrawn"
-                    )
-                })
-        })
+fn valid_answer(op: &Operation) -> bool {
+    // The owner projection binds the exact result codes and disclosure.
+    // Without a filed record the case is the run, and the office checks
+    // the answer against that case. There is no reference to compare.
+    let unfiled = op.initiator.is_none() && op.correlates.is_empty();
+    (unfiled
+        || op.correlates.iter().any(|(out, input)| {
+            op.origins.contains_key(input)
+                && op
+                    .inputs
+                    .get(input)
+                    .is_some_and(|f| f.kind == Type::Reference && f.basis == Basis::Confirmed)
+                && op
+                    .outputs
+                    .get(out)
+                    .is_some_and(|f| f.kind == Type::Reference && !f.optional)
+        }))
+        && op.outputs.values().all(|f| f.basis == Basis::Confirmed)
 }
 
-fn extended(f: &Field) -> bool {
-    f.kind == Type::Collection || f.resource.is_some()
-}
-fn extended_origin(o: &Origin) -> bool {
-    o.basis.is_some() || o.inputs.values().any(extended_origin)
-}
 pub(crate) fn check_provider(provider: &FlowProvider) -> Checked<()> {
     if !selection(&provider.version)
         || provider.events.len() + provider.requests.len() + provider.operations.len() > 512
@@ -198,10 +167,9 @@ pub(crate) fn check_provider(provider: &FlowProvider) -> Checked<()> {
         if !local(name)
             || !selection(&t.version)
             || !valid_fields(&t.fields, true)
-            || t.fields.values().any(|f| {
-                f.kind == Type::Collection && f.identity.is_none()
-                    || extended(f) && provider.capability_version.is_none()
-            })
+            || t.fields
+                .values()
+                .any(|f| f.kind == Type::Collection && f.identity.is_none())
             || t.fields
                 .values()
                 .any(|f| !f.on.is_empty() || f.basis == Basis::Unclassified)
@@ -218,16 +186,13 @@ pub(crate) fn check_provider(provider: &FlowProvider) -> Checked<()> {
             let r = &op.recovery;
             let external = matches!(op.activity, Activity::CallExternal | Activity::HttpRequest);
             let adapter = op.settings.contains_key("operationName");
-            crate::evidence::check(op, provider.capability_version.is_some())?;
+            crate::evidence::check(op)?;
             if matches!(
                 op.activity,
                 Activity::ProposalOperation | Activity::AwaitProposal
             ) || op.proposal.is_some()
                 || op.wait.is_some()
             {
-                if provider.capability_version.is_none() {
-                    return Err(missing(name));
-                }
                 crate::proposal::validate(op, &provider.provider)?;
             }
             let read = matches!(
@@ -293,8 +258,7 @@ pub(crate) fn check_provider(provider: &FlowProvider) -> Checked<()> {
             if modes != usize::from(external && !signature)
                 || op.settings.contains_key("request") != generic
                 || external
-                    && (provider.capability_version.is_none()
-                        || op.native.is_some()
+                    && (op.native.is_some()
                         || op.settings.len() != 1 + usize::from(adapter || generic)
                         || !op.settings.contains_key("version")
                         || generic
@@ -331,19 +295,18 @@ pub(crate) fn check_provider(provider: &FlowProvider) -> Checked<()> {
             if let Some(http) = op.direct_http() {
                 http.validate(&op.inputs, &op.outputs, r)?;
             }
-            if provider.capability_version.is_some()
-                && ((op.activity == Activity::RunRegistryAction) != op.exclusive_key.is_some()
-                    || op.exclusive_key.as_ref().is_some_and(|k| {
-                        op.inputs.get(k).is_none_or(|f| {
-                            f.optional
-                                || f.constant
-                                || matches!(f.basis, Basis::Proposed | Basis::Derived)
-                                || matches!(f.kind, Type::Collection | Type::Boolean)
-                        }) || op
-                            .origins
-                            .get(k)
-                            .is_none_or(|o| o.decision.is_some() || o.basis.is_some())
-                    }))
+            if (op.activity == Activity::RunRegistryAction) != op.exclusive_key.is_some()
+                || op.exclusive_key.as_ref().is_some_and(|k| {
+                    op.inputs.get(k).is_none_or(|f| {
+                        f.optional
+                            || f.constant
+                            || matches!(f.basis, Basis::Proposed | Basis::Derived)
+                            || matches!(f.kind, Type::Collection | Type::Boolean)
+                    }) || op
+                        .origins
+                        .get(k)
+                        .is_none_or(|o| o.decision.is_some() || o.basis.is_some())
+                })
             {
                 return Err(origin_error(name));
             }
@@ -371,20 +334,11 @@ pub(crate) fn check_provider(provider: &FlowProvider) -> Checked<()> {
                     "Refresh the provider export and check the consuming mappings.",
                 ));
             }
-            if provider.capability_version.is_none()
-                && (op.native.is_some()
-                    || op.inputs.values().chain(op.outputs.values()).any(extended)
-                    || op
-                        .origins
-                        .values()
-                        .chain(&op.requires)
-                        .chain(&op.initiator)
-                        .any(extended_origin))
-                || op
-                    .requires
-                    .iter()
-                    .chain(&op.initiator)
-                    .any(|o| o.basis.is_some())
+            if op
+                .requires
+                .iter()
+                .chain(&op.initiator)
+                .any(|o| o.basis.is_some())
                 || op
                     .outputs
                     .values()
@@ -429,8 +383,7 @@ pub(crate) fn check_provider(provider: &FlowProvider) -> Checked<()> {
                     !op.enforces_expiry || times.is_empty() || times.len() > 128
                 })
                 || op.initiator.is_some() && !op.activity.human()
-                || op.activity == Activity::AskAnOffice
-                    && !valid_answer(op, provider.capability_version.is_some())
+                || op.activity == Activity::AskAnOffice && !valid_answer(op)
                 || op.inputs.values().any(|f| !f.on.is_empty())
                 || op.origins.keys().any(|key| !op.inputs.contains_key(key))
                 || op.outputs.get("status").is_none_or(|f| {
@@ -443,12 +396,10 @@ pub(crate) fn check_provider(provider: &FlowProvider) -> Checked<()> {
                     op.activity.human()
                         && (op.activity != Activity::RequestDecision
                             || f.basis != Basis::Confirmed
-                            || if provider.capability_version.is_some() {
+                            || {
                                 // The installed Casework projection checks the exact
                                 // codes against the policy's approved settlements.
                                 f.kind != Type::Reference || f.optional || f.on.is_empty()
-                            } else {
-                                f.on.len() != 1 || f.on[0].as_str() != "approved"
                             })
                 })
             {
@@ -894,19 +845,15 @@ impl Plan {
         if let Some(roles) = findings {
             self.findings(p, step, fields, roles)?;
         }
-        if !step.sources.is_empty()
-            && (self.capability_version.is_none()
-                || self.contracts[alias].capability_version.is_none()
-                || step.sources.keys().any(|r| {
-                    if findings.is_some_and(|roles| roles.contains_key(r)) {
-                        op.requires.iter().any(|o| o.group.as_str() == r)
-                            || op.origins.values().any(|o| o.group.as_str() == r)
-                    } else {
-                        step.source_names.contains_key(r)
-                            || !op.requires.iter().any(|o| o.group.as_str() == r)
-                    }
-                }))
-        {
+        if step.sources.keys().any(|r| {
+            if findings.is_some_and(|roles| roles.contains_key(r)) {
+                op.requires.iter().any(|o| o.group.as_str() == r)
+                    || op.origins.values().any(|o| o.group.as_str() == r)
+            } else {
+                step.source_names.contains_key(r)
+                    || !op.requires.iter().any(|o| o.group.as_str() == r)
+            }
+        }) {
             return Err(origin_error(id));
         }
         for (k, f) in &op.inputs {
@@ -919,8 +866,7 @@ impl Plan {
                         self.origin(p, fields, &mut groups, required, source, &at)?
                     }
                     let from = available(fields, source).ok_or_else(|| invalid(&at))?;
-                    if self.capability_version.is_some()
-                        && op.exclusive_key.as_ref() == Some(k)
+                    if op.exclusive_key.as_ref() == Some(k)
                         && (from.basis != Basis::Confirmed || from.optional)
                     {
                         return Err(origin_error(&at));
@@ -928,7 +874,7 @@ impl Plan {
                     // An input that declares basis: proposed takes any answer
                     // from outside. An origin it names must still match.
                     let contract = &self.contracts[alias];
-                    if from.basis == Basis::Proposed && contract.capability_version.is_some() {
+                    if from.basis == Basis::Proposed {
                         if constraint.is_some_and(|o| {
                             f.basis != Basis::Proposed
                                 || o.basis != Some(Basis::Proposed)
@@ -1215,7 +1161,6 @@ impl Plan {
                     self.check_wait(step, &state)?;
                     Fields::new()
                 }
-                Kind::Local if self.capability_version.is_none() => return Err(missing(&id)),
                 Kind::Local => crate::local::check(self, p, step, &state, &mut decision_inputs)?,
                 Kind::Decide => self.check_decision(step, &state, &mut decision_inputs)?,
                 Kind::Service | Kind::User => {
@@ -1283,12 +1228,10 @@ impl Plan {
                 | Kind::Timer
                 | Kind::Recheck => Fields::new(),
             };
-            if self.capability_version.is_some() {
-                costs
-                    .entry(id.clone())
-                    .or_default()
-                    .charge(step, &state, &outputs)?;
-            }
+            costs
+                .entry(id.clone())
+                .or_default()
+                .charge(step, &state, &outputs)?;
             query.checked_point(self, p, step, &state);
             let item_identity = match &step.control {
                 Some(crate::Control::Items { source, .. }) => {
@@ -1454,7 +1397,7 @@ impl Plan {
             return Err(graph(id));
         }
         // Paths can be costed once every fork has its matching join.
-        if errors.is_empty() && self.capability_version.is_some() {
+        if errors.is_empty() {
             let peak = self.work_for(p, &costs)?;
             p.work = (peak != crate::Work::default()).then_some(peak);
         }

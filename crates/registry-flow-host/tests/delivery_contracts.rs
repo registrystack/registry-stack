@@ -88,7 +88,7 @@ fn install_as(
 ) -> Result<registry_flow::Binding, Error> {
     let bytes = provider(name, operation);
     let site: Installation = serde_json::from_value(json!({
-        "capabilityVersion":2,"secretProviders":{"environment":{}},"hooks":{},
+        "secretProviders":{"environment":{}},"hooks":{},
         "providers":{"owner":{"provider":name,"contractRef":"secret:env/CONTRACT",
             "expectedDigest":sha256_uri(&bytes),"endpoint":"http://127.0.0.1:8809",
             "audience":"urn:example:owner",

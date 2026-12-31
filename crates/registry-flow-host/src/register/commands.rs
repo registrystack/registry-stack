@@ -232,8 +232,7 @@ struct Commands {
 pub(crate) fn install(config: &Config, ctx: Context<'_>) -> Result<Arc<dyn Owner>> {
     check_contract(config, ctx.operation, &ctx.binding.destination)?;
     require(
-        ctx.plan.capability_version.is_some()
-            && ctx.step.settings == ctx.operation.settings
+        ctx.step.settings == ctx.operation.settings
             && !ctx.profile.is_empty()
             && !ctx.binding.audience.is_empty()
             && !ctx.binding.role.is_empty(),

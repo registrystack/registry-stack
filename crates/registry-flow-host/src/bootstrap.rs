@@ -67,7 +67,7 @@ fn key(resolver: &SecretResolver, reference: &SecretReference) -> Result<Deliver
 }
 
 impl Hook {
-    fn source(&self, resolver: &SecretResolver, versioned: bool) -> Result<HookSource> {
+    fn source(&self, resolver: &SecretResolver) -> Result<HookSource> {
         let keys = DeliveryKeys::new(
             key(resolver, &self.hmac_sha256_key_ref)?,
             self.previous_hmac_sha256_key_ref
@@ -76,14 +76,13 @@ impl Hook {
                 .transpose()?,
         )
         .map_err(|_private_rotation_details| Error::Invalid)?;
-        if self.predecessor_field.is_some() && (!versioned || self.action_id.is_some()) {
+        if self.predecessor_field.is_some() && self.action_id.is_some() {
             return Err(Error::Incompatible);
         }
         let subject = match &self.action_id {
-            None if versioned => HookSubject::BoundRecord {
+            None => HookSubject::BoundRecord {
                 predecessor: self.predecessor_field.as_ref().map(ToString::to_string),
             },
-            None => HookSubject::Record,
             Some(id) => HookSubject::Proposal {
                 action_id: id.to_string(),
             },
@@ -275,11 +274,6 @@ impl Site {
                 }
                 self.refuse_contract(alias.as_str(), provider, raw.expose_secret(), error)
             })?;
-            self.config.version(&export).map_err(|error| {
-                *diagnostic = self.config.contract_misfit(&export);
-                self.locate(diagnostic);
-                self.refuse_format(alias.as_str(), error)
-            })?;
             if digests
                 .insert(
                     export.provider.clone(),
@@ -297,10 +291,7 @@ impl Site {
             }
         }
         for (id, hook) in &self.config.hooks {
-            hooks.insert(
-                id.to_string(),
-                hook.source(&self.resolver, self.config.capability_version.is_some())?,
-            );
+            hooks.insert(id.to_string(), hook.source(&self.resolver)?);
         }
         Ok(Providers {
             schedules: self

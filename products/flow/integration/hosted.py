@@ -29,8 +29,8 @@ from projects import read, write
 from receiver import wait_for
 from services import database, exchange, launch, STACK
 
-PERMIT = "sha256:10aec6eba7ae7497478439ce770ddd58d4b742867859ffc2e9bd74528b4b9cd3"
-TIMED = "sha256:423822176218a17bf913e00e940783dfc9c1d59e5de8a11c4bf1b193de7f9657"
+PERMIT = "sha256:fc3c3dea57cc6c25eecd0a4365fa7333e3696476c682076c1cf394bf27743ca0"
+TIMED = "sha256:a0ee76c70a56d13f5b274caba5469cc43b6f0574219b082292a66769b2f8fabe"
 TIMED_OFFICES = "sha256:91b0b95dc73803a419dbf0b4b4d3fc01b116d17e682fc177fd3f05c0b46e5ef3"
 PINS = {
     "breg.events": "sha256:1e88999ef428b057e3d5bf8ca0fca824a8bd60c1356d80b0e33bf92dda848b7c",
@@ -192,7 +192,7 @@ def installation(variant, service, project, env, *, timed=False):
     roles = {"flow-operator": role(flow=["inspect"])}
     providers = {}
     config = dict(apiVersion="id.registrystack.org/formats/flow/installation/v1alpha2",
-                  kind="FlowInstallation", capabilityVersion=2, secretProviders=dict(environment={}),
+                  kind="FlowInstallation", secretProviders=dict(environment={}),
                   providers=providers, hooks={})
     trigger, hook = (licensing.hook_binding(variant, service) if variant in licensing.PROJECTS
                      else hook_binding(variant, service.run))

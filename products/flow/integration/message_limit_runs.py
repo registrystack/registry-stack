@@ -141,7 +141,7 @@ def installation(service, root, env):
     providers["outbox"].update(
         endpoint=service.origins["notifications"], audience=audience,
         operations=dict(send=dict(hosted.grant("case-notices", runs.SERVICE, "OUTBOX_TOKEN"), variants=variants)))
-    config = dict(apiVersion=FORMAT + "/installation/v1alpha2", kind="FlowInstallation", capabilityVersion=2,
+    config = dict(apiVersion=FORMAT + "/installation/v1alpha2", kind="FlowInstallation",
                   secretProviders=dict(environment={}), providers=providers, hooks={})
     roles = {"flow-operator": hosted.role(flow=["inspect"]), runs.CLIENT: hosted.role(flow=["intake"]),
              runs.SERVICE: hosted.role(notifications=["case-notices"])}

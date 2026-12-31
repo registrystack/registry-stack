@@ -488,7 +488,7 @@ def installation(service, source, env, submitted):
                                 audience=dev["audiences"][product], operations=grants)
     roles = {"flow-operator": hosted.role(flow=["inspect"]), WORKER: hosted.role(**profiles)}
     settings = dict(apiVersion=FORMAT + "/installation/v1alpha2", kind="FlowInstallation",
-                    capabilityVersion=2, secretProviders=dict(environment={}),
+                    secretProviders=dict(environment={}),
                     providers=providers, hooks={PROCESS: hook})
     return settings, roles, hook
 

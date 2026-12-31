@@ -2732,8 +2732,7 @@
           "$ref": "#/$defs/DirectHttp"
         },
         "evidence": {
-          "$ref": "#/$defs/EvidenceConfig",
-          "default": null
+          "$ref": "#/$defs/EvidenceConfig"
         },
         "external": {
           "$ref": "#/$defs/ExternalRead"
@@ -2811,10 +2810,6 @@
       "const": "id.registrystack.org/formats/flow/installation/v1alpha2",
       "type": "string"
     },
-    "capabilityVersion": {
-      "const": 2,
-      "type": "integer"
-    },
     "hooks": {
       "additionalProperties": false,
       "patternProperties": {
@@ -2875,8 +2870,7 @@
     "providers",
     "hooks",
     "apiVersion",
-    "kind",
-    "capabilityVersion"
+    "kind"
   ],
   "title": "Installation",
   "type": "object"

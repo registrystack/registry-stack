@@ -93,7 +93,7 @@ roles:
         fs::write(
             &path,
             json!({"apiVersion":ENVELOPE.api_version,"kind":ENVELOPE.kind,
-                "capabilityVersion":2,"secretProviders":{"file":{"root":self.root}},
+                "secretProviders":{"file":{"root":self.root}},
                 "providers":{(alias):provider},"hooks":{}})
             .to_string(),
         )

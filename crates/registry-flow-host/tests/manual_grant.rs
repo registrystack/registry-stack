@@ -22,7 +22,7 @@ fn site(export: &[u8], name: &str) -> Value {
         "methods":if write {json!(["SUBMIT","PATCH"])} else {json!(["SEARCH"])},
         "connectTimeoutMilliseconds":500,"attemptTimeoutMilliseconds":2000,"maximumRequestBytes":1024,
         "maximumResponseBytes":256,"maximumRequestsPerMinute":60});
-    json!({"capabilityVersion":2,"secretProviders":{"environment":{}},"hooks":{},
+    json!({"secretProviders":{"environment":{}},"hooks":{},
         "providers":{"web":{"provider":"http.public","contractRef":"secret:env/HTTP_EXPORT",
             "expectedDigest":sha256_uri(export),"audience":"depot","operations":{"request":{
                 "role":"http-worker","profile":"direct","attemptTimeoutMilliseconds":2000,

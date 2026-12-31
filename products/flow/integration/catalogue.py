@@ -107,7 +107,7 @@ def catalogue(host):
                 projection=dict(recordId="data.recordId", revision="revision"),
                 hmacSha256KeyRef="secret:env/EVENT_KEY", replaySeconds=86400)
     config = dict(apiVersion="id.registrystack.org/formats/flow/installation/v1alpha2",
-                  kind="FlowInstallation", capabilityVersion=2, secretProviders=dict(environment={}),
+                  kind="FlowInstallation", secretProviders=dict(environment={}),
                   providers=providers, hooks={"request": hook})
     service = dict(apiVersion="id.registrystack.org/formats/rstack/service/v1alpha1",
                    kind="RStackService", roles={WORKER: role(**profiles)})

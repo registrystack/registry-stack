@@ -1731,13 +1731,6 @@
       "const": "id.registrystack.org/formats/flow/provider/v1alpha2",
       "type": "string"
     },
-    "capabilityVersion": {
-      "description": "Omit for the original scalar capability set.",
-      "format": "uint32",
-      "maximum": 2,
-      "minimum": 2,
-      "type": "integer"
-    },
     "events": {
       "additionalProperties": {
         "$ref": "#/$defs/Trigger"

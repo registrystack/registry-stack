@@ -29,8 +29,6 @@ use std::{
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct FlowMapping {
-    #[cfg_attr(feature = "schema", schemars(required, with = "BoundedU32<2, 2>"))]
-    pub capability_version: Option<BoundedU32<2, 2>>,
     pub provider: ExternalId,
     pub version: ExternalId,
     pub owner: Owner,
@@ -1314,21 +1312,6 @@ fn read_mapping(bytes: &[u8]) -> Result<(FlowMapping, Document), Errors> {
             errors
         })?;
     let mut spec = decoded.value;
-    if spec.capability_version.is_some() {
-        let remedy =
-            "Remove capabilityVersion. The mapping declares its profile through apiVersion.";
-        let at = "/capabilityVersion";
-        return Err(vec![decoded
-            .document
-            .diagnostic_at_key(
-                Severity::Error,
-                "flow.mapping.profile",
-                at,
-                "The mapping has an incompatible capability declaration.",
-                remedy,
-            )
-            .into()]);
-    }
     for (name, variants) in &mut spec.operations {
         for (i, selection) in variants.iter_mut().enumerate() {
             if let Some(found) = recovery_contract(&mut selection.contract, name) {
@@ -1436,7 +1419,6 @@ pub fn export(
     }
     let provider = spec.provider.as_str();
     let mut contract = json!(FlowProvider {
-        capability_version: spec.capability_version,
         provider: provider.to_owned(),
         version: spec.version.as_str().to_owned(),
         events: spec.events,

@@ -148,14 +148,6 @@ fn project(
     exports: &BTreeMap<String, FlowProvider>,
     prior: bool,
 ) -> Export<Target> {
-    if site.capability_version.is_none()
-        && (!site.schedules.is_empty() || site.allow_local_scripts.is_some())
-    {
-        return Err(failure(Error::Incompatible, "/capabilityVersion"));
-    }
-    if site.work_limits.is_some() && site.capability_version.is_none() {
-        return Err(failure(Error::Incompatible, "/workLimits"));
-    }
     let mut providers = json!({});
     let mut hooks = json!({});
     let mut unresolved = Vec::new();
@@ -172,8 +164,6 @@ fn project(
         let export = exports
             .get(alias.as_str())
             .ok_or_else(|| failure(Error::Incompatible, &path))?;
-        site.version(export)
-            .map_err(|e| failure(e, "/capabilityVersion"))?;
         let mut grants = json!({});
         for (name, grant) in &p.operations {
             let field = format!("{path}/operations/{name}");
@@ -215,9 +205,7 @@ fn project(
     for (id, hook) in &site.hooks {
         let path = format!("/hooks/{id}");
         hook.check_projection(id)?;
-        if hook.predecessor_field.is_some()
-            && (site.capability_version.is_none() || hook.action_id.is_some())
-        {
+        if hook.predecessor_field.is_some() && hook.action_id.is_some() {
             return Err(failure(
                 Error::Incompatible,
                 &format!("{path}/predecessorField"),
@@ -247,7 +235,7 @@ fn project(
     let projected = json!({
         "apiVersion":target::API_VERSION,"kind":target::KIND,"build":env!("CARGO_PKG_VERSION"),
         "installationRevision":revision,"projectVersions":["v1alpha2"],
-        "capabilities":target::capabilities(site.capability_version,site.work_limits.as_ref().map(|v|v.budget()),site.allow_local_scripts.unwrap_or(true)),
+        "capabilities":target::capabilities(site.work_limits.as_ref().map(|v|v.budget()),site.allow_local_scripts.unwrap_or(true)),
         "schedules":site.schedules.iter().map(|(id,g)|(id.as_str(),g.state)).collect::<BTreeMap<_,_>>(),
         "providers":providers,"hooks":hooks,"callerRoles":callers,"unresolved":unresolved
     });

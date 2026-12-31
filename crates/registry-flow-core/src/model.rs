@@ -45,7 +45,6 @@ pub(crate) const CALL_SETTINGS: &[&str] = &[
 /// Normalized project data after checking composition and schedules.
 #[derive(Debug, Clone)]
 pub(crate) struct FlowProject {
-    pub capability_version: Option<BoundedU32<2, 2>>,
     pub project: ProjectIdentity,
     pub processes: BTreeMap<LocalId, ProcessFile>,
     pub decisions: UniqueList<String>,
@@ -113,9 +112,6 @@ pub struct Service {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct FlowProvider {
-    /// Omit for the original scalar capability set.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub capability_version: Option<BoundedU32<2, 2>>,
     pub provider: String,
     pub version: String,
     #[serde(default)]
@@ -566,9 +562,6 @@ pub struct Plan {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "schema", schemars(skip))]
     pub composition: Option<crate::Composition>,
-    /// Omit for the original scalar capability set.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub capability_version: Option<BoundedU32<2, 2>>,
     pub profile: &'static str,
     pub project: ProjectIdentity,
     pub processes: Index<Process>,

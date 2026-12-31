@@ -159,7 +159,7 @@ fn versioned_grants_require_variants_for_product_and_external_operations() {
     let export: Value = serde_json::from_slice(register).unwrap();
     let revision = &export["operations"]["read"][0]["native"]["revision"];
     let doc = json!({
-        "capabilityVersion":2, "secretProviders":{"environment":{}}, "hooks":{},
+        "secretProviders":{"environment":{}}, "hooks":{},
         "providers":{
             "branches":{"provider":"breg.branches","audience":"breg","contractRef":"secret:env/BRANCHES",
                 "expectedDigest":sha256_uri(register),"endpoint":"http://127.0.0.1:8809",

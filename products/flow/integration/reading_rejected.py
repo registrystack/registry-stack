@@ -130,7 +130,7 @@ def configure(source, service, env):
     providers["register"].update(endpoint=service.origins["breg"], operations=dict(detail=detail),
                                  audience=read(service.source / "dev.yaml")["audiences"]["breg"])
     config = dict(apiVersion="id.registrystack.org/formats/flow/installation/v1alpha2",
-                  kind="FlowInstallation", capabilityVersion=2, secretProviders=dict(environment={}),
+                  kind="FlowInstallation", secretProviders=dict(environment={}),
                   workLimits=delivery_runs.WORK_LIMITS, providers=providers, hooks={})
     roles = {"counter-intake": hosted.role(flow=["intake"]), "flow-operator": hosted.role(flow=["inspect"]),
              WORKER: hosted.role(breg=[PROFILE])}

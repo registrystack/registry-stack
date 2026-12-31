@@ -181,7 +181,7 @@ fn verifies_original_bytes_before_projecting_and_rejects_retargeting() {
     let id = "00000000-0000-4000-8000-000000000001";
     let envelope = json!({"id":id,"type":"record-created","source":"source-a","time":time,
         "subject":{"recordReference":"opaque","recordRevision":2},"dataschema":"urn:test",
-        "data":{"id":"reference","private":"withheld",
+        "data":{"id":"reference","recordType":"record","revision":2,"private":"withheld",
             "values":{"address":"hidden","filed-at":time,"empty":null,"list":[],"row":{}},
             "values.filed-at":"unrelated"},"causation":{"root":id,"hop":0}});
     let raw = registry_platform_canonical_json::canonicalize_json(&envelope).unwrap();
@@ -197,7 +197,7 @@ fn verifies_original_bytes_before_projecting_and_rejects_retargeting() {
         headers.insert(name, value.parse().unwrap());
     }
     let mut source = HookSource {
-        subject: HookSubject::Record,
+        subject: HookSubject::BoundRecord { predecessor: None },
         keys,
         source: "source-a".into(),
         event_type: "record-created".into(),
@@ -255,7 +255,7 @@ fn signed_proposals_require_the_selected_action_and_subject() {
         headers.insert(name, value.parse().unwrap());
     }
     let mut source = HookSource {
-        subject: HookSubject::Record,
+        subject: HookSubject::BoundRecord { predecessor: None },
         keys,
         source: "source-a".into(),
         event_type: "proposal.submitted".into(),
@@ -319,7 +319,7 @@ fn signed_submission_keeps_predecessor_out_of_the_public_input() {
     )
     .to_owned();
     let mut source = HookSource {
-        subject: HookSubject::Record,
+        subject: HookSubject::BoundRecord { predecessor: None },
         keys: DeliveryKeys::new(DeliveryKey::new(&[7; 32]).unwrap(), None).unwrap(),
         source: "source-a".into(),
         event_type: "application_submitted".into(),
@@ -354,6 +354,18 @@ fn signed_submission_keeps_predecessor_out_of_the_public_input() {
         }
         verify_event(source, &headers, &body)
     };
+    // A schema name alone never selects a predecessor on a record hook.
+    event["data"]["values"] = json!({"replaces-revision":2});
+    assert!(
+        serde_json::to_value(signed(&event, &source).unwrap().producer)
+            .unwrap()
+            .get("predecessor")
+            .is_none()
+    );
+    source.subject = HookSubject::BoundRecord {
+        predecessor: Some("replaces-revision".into()),
+    };
+    event["data"]["values"] = json!({});
     let absent = signed(&event, &source).unwrap();
     assert!(serde_json::to_value(&absent.producer)
         .unwrap()
@@ -400,7 +412,8 @@ fn signed_submission_keeps_predecessor_out_of_the_public_input() {
     let mut changed = event.clone();
     changed["dataschema"] = json!(source.schema.replace("7fe44e07", "0fe44e07"));
     assert!(signed(&changed, &source).is_err());
-    // Neither another installed schema nor another event type opts into the evidence.
+    // A hook without the operator's field never opts into the evidence.
+    source.subject = HookSubject::BoundRecord { predecessor: None };
     source.schema = changed["dataschema"].as_str().unwrap().into();
     let other = signed(&changed, &source).unwrap();
     assert!(serde_json::to_value(other.producer)
@@ -416,7 +429,7 @@ fn signed_submission_keeps_predecessor_out_of_the_public_input() {
         .get("predecessor")
         .is_none());
 
-    // V2 opts in by the pinned hook. No event name has intrinsic meaning.
+    // The pinned hook opts in. No event name has intrinsic meaning.
     source.schema = "urn:test:licence".into();
     source.object_type = "licence".into();
     source.event_type = "renewal".into();

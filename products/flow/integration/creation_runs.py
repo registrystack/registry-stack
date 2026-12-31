@@ -217,7 +217,7 @@ def install(root, binaries, db, service, draft, digest, endpoint, *, vault=None,
     write(root / "service.yaml", dict(apiVersion="id.registrystack.org/formats/rstack/service/v1alpha1",
                                       kind="RStackService", roles=roles))
     write(root / "installation.yaml", dict(apiVersion=f"{FORMAT}/installation/v1alpha2", kind="FlowInstallation",
-                                           capabilityVersion=2, secretProviders=secret_providers,
+                                           secretProviders=secret_providers,
                                            providers=providers, hooks={}))
     address = "127.0.0.1:" + str(PLATFORM["port"]())
     runtime = hosted.runtime(root, digest, address)

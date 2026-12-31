@@ -12,7 +12,7 @@ const CURRENT: &str =
 fn fixture(tag: &str) -> String {
     let digest = format!("sha256:{}", "a".repeat(64));
     let mut doc = json!({
-        "apiVersion":ENVELOPE.api_version,"kind":ENVELOPE.kind,"capabilityVersion":2,
+        "apiVersion":ENVELOPE.api_version,"kind":ENVELOPE.kind,
         "secretProviders":{"environment":{}}, "hooks":{},
         "providers":{"test":{"provider":"service.test","contractRef":"secret:env/EXPORT",
             "expectedDigest":digest,"operations":{"work":{"role":"reader","profile":"office",
@@ -112,7 +112,7 @@ fn declarations(site: &Installation) -> Value {
             ])
         })
         .collect::<Vec<_>>();
-    json!([site.capability_version, providers, hooks])
+    json!([providers, hooks])
 }
 
 #[test]
@@ -126,10 +126,6 @@ fn offline_and_startup_agree_on_the_selected_installation() {
         let startup = check(text, true).unwrap();
         assert_eq!(checked.effective_digest, expected.effective_digest);
         assert_eq!(checked.effective_digest, startup.effective_digest);
-        assert_eq!(
-            checked.config.capability_version,
-            startup.config.capability_version
-        );
         assert_eq!(
             checked.config.providers.len(),
             startup.config.providers.len()
@@ -403,14 +399,14 @@ fn direct_http_checks_each_literal_range_and_defers_only_substitutions() {
 fn work_limits_and_predecessors_follow_the_hook_mode() {
     let limits =
         format!("{ADDRESS}workLimits: {{rows: 1, predicates: 2, tables: 3, bytes: 1024}}\n");
-    let versioned = limits.replace(
+    let record_hook = limits.replace(
         "    projection:",
         "    predecessorField: prior\n    projection:",
     );
     for environment in [false, true] {
-        check(&versioned, environment).unwrap();
+        check(&record_hook, environment).unwrap();
     }
-    let proposal = versioned
+    let proposal = record_hook
         .replace(
             "objectType: resident",
             "objectType: proposal\n    actionId: issue",
@@ -532,14 +528,8 @@ fn installation_errors_keep_the_declared_version_and_the_source() {
             "apiVersion:",
         ),
         (
-            CURRENT.replace("capabilityVersion: 2\n", ""),
-            "config.missing-key",
-            "",
-            "apiVersion:",
-        ),
-        (
-            CURRENT.replace("capabilityVersion: 2", "capabilityVersion: 1"),
-            "config.out-of-range",
+            format!("{CURRENT}capabilityVersion: 2\n"),
+            "config.removed-key",
             "/capabilityVersion",
             "capabilityVersion:",
         ),

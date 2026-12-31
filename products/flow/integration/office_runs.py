@@ -18,7 +18,7 @@ PINS = {
     "breg.events": "c19165c69dc5858aea298aa13d4337fb6f9b23395ed3f55ed0edc9c769e78fc5",
     "casework.municipal": "f284425210f7056bbe1cd845f063c52ca42b2cde35e0afc9e7e4717395a45e6a",
 }
-PACKAGE = "sha256:a74fc24250bf003d5844453a58fae53c4cbe7e933725f8baa961f84072fc6ce5"
+PACKAGE = "sha256:f2610fb99007164bfef3f785932eb0cf32a4c558c15c71cce0f4e3a9ca536463"
 REVIEW = dict(id="street_event", version="2",
               digest="sha256:174947b1aeaf5451ba812f58fdc9fdcbb09233a33aa192d38c833526ddd5352a")
 ANSWERS = {

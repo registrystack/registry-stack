@@ -556,7 +556,7 @@ fn the_operator_can_install_an_explicit_read_without_a_token() {
         "../../../products/flow/examples/district-hours/contracts/providers/partner.hours.json"
     );
     let digest = sha256_uri(bytes);
-    let doc = json!({"capabilityVersion":2,"secretProviders":{"environment":{}},
+    let doc = json!({"secretProviders":{"environment":{}},
         "providers":{"directory":{"provider":"partner.hours","contractRef":"secret:env/HOURS_EXPORT",
         "expectedDigest":digest,"audience":"partner","endpoint":"http://10.2.3.4",
         "operations":{"hours":{"role":"hours-reader","profile":"hours","attemptTimeoutMilliseconds":3000,
@@ -574,7 +574,7 @@ fn the_operator_can_install_an_explicit_read_without_a_token() {
     for changed in [
         "credential",
         "handler",
-        "profile",
+        "removed",
         "second",
         "version",
         "limit",
@@ -586,7 +586,7 @@ fn the_operator_can_install_an_explicit_read_without_a_token() {
             "handler" => {
                 g["variants"][0].as_object_mut().unwrap().remove("external");
             }
-            "profile" => d["capabilityVersion"] = json!(1),
+            "removed" => d["capabilityVersion"] = json!(2),
             "second" => {
                 g["variants"][0]["delivery"] =
                     json!({"type":"render","packageDigest":digest,"data":{}})

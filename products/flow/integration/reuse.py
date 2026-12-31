@@ -82,9 +82,9 @@ def cases(args):
         yield name, [*hosted, name]
     yield "different-enquiry", [*hosted, "enquiry", "--different-enquiry"]
     yield "decision-code", [*python, HERE / "decision_code_runs.py", *common, "--expected-digest",
-                            "sha256:722ed319a4498ce6999dc6174c10e28c9a96b6a850374c0640669c4bcff32962"]
+                            "sha256:02c82a9a4692922efcbc2f24c8dcfe286ed264e7754273162fe6b66d7bf65711"]
     yield "successor", [*python, HERE / "successor.py", *common, "--expected-digest",
-                        "sha256:3d7962828bba46adac5b5ce997745c8df4ea0a0ef725b14d28ba5437ffa29926"]
+                        "sha256:57ddf8403b783ae3d601fddb5f26ba42fa6a2a4bd2fba006ce44c5a158aa0f5e"]
     yield "newer-filing", [*hosted, "renewal", "--newer-filing"]
     for name in ("submission", "enquiry"):
         yield name + "-replay", [*hosted, name, "--replay"]
@@ -103,7 +103,7 @@ def cases(args):
                                  "--expiry-clock", args.expiry_clock]
         yield "timed-question", [*python, HERE / "question_runs.py", *common,
                                  "--expiry-clock", args.expiry_clock, "--expected-digest",
-                                 "sha256:2cf2050e9198b2d8053855d292a518f83ad5588d106d6ab70e568483b3a10eb4"]
+                                 "sha256:7756b821d7b7559eb4c80ebff1b60a1c25702214b89d5569691bfb55df0c4a44"]
         yield "expiry", clock
         yield "delayed-wake", [*clock, "--delayed-wake"]
         yield "overdue", [*clock, "--recover-overdue"]
@@ -116,11 +116,11 @@ def cases(args):
         yield name, [*delivery, variant, "--scenario", name]
     yield "stored-access", [*python, HERE / "stored_access_runs.py", *both]
     yield "directory-check", [*python, HERE / "dual.py", *common, "--expected-digest",
-                              "sha256:e400a4b28187af2eb99fdaf5205e91ece415ba751ecb39fb2c52f6aecfd5d718"]
+                              "sha256:292d044978513d22c08f65eeb17bba7637b41c8ab3c01e20844d27bf9ae000fd"]
     yield "creation", [*python, HERE / "creation_runs.py", *common, "--expected-digest",
-                       "sha256:939d2026c384a4eda35fb814c03f8e4fbbbf4e6198fe495156bf500c9148dc4e"]
+                       "sha256:a628e2bcb91217a73dc8913a9dd51983369b0dab312be4a780216d13d5878a9f"]
     yield "letter-record", [*python, HERE / "letter_record.py", *common, "--expected-digest",
-                            "sha256:eed15b90e2dbb9f7f9f8286a90807747b868876fbba99615a59dada77419ac61"]
+                            "sha256:9f23474fa9b8a9e176bfd348c92d52153dca68d00aa184ba9afaa637f9681fbd"]
     yield "local-controls", [*python, HERE / "control_runs.py", "--flow-bin-dir", args.bin_dir,
                              "--postgres-bin-dir", args.postgres_bin_dir]
     yield "local-origins", [*python, HERE / "local_origins.py", *common]
@@ -132,12 +132,12 @@ def cases(args):
                                         "--arrow-back", scenario]
     yield "public-reasons", [*python, HERE / "reason_runs.py", *common]
     yield "reading", [*python, HERE / "reading_runs.py", *common, "--expected-digest",
-                      "sha256:d4706d63c95f7d19824532f69f82de3d35f92ad062dc859f58fd1252c5e47457"]
+                      "sha256:88d686a4e4216a7dea6a95130f6859c98704b920197580b1f7c544a081cba051"]
     yield "reading-rejected", [*python, HERE / "reading_rejected.py", *common, "--expected-digest",
-                               "sha256:bb6bb9a05cc181b9ccce41fbf97e7a985bec1876794fac005cade4223e2e6d6f"]
+                               "sha256:6afff4d5c8049b1521b87c6643d3552cd4b6fbba1234f2efd8c1921f02e53c95"]
     yield "collection-owner", [*python, HERE / "collection_runs.py", *common]
     yield "collection-host", [*python, HERE / "collection_runs.py", *common, "--snapshot-last", "--expected-digest",
-                              "sha256:72a49ae12c3eb1f22eb6479d7d95004c2a9ea1ecc14c59abf126d817d7d1f691"]
+                              "sha256:dcfd6fc9355907728663d4a2193a55c22501ec892d4cd0095f2cee34f4c2545c"]
     yield "register-modes", [*python, HERE / "test_register_modes.py", *common]
     yield "approval-conditions", [*python, HERE.parents[1] / "breg/scripts/test-approval-conditions.py",
                                   *common, "--suite", HERE]

@@ -102,7 +102,6 @@ roles:
                         "status":"current","fields":{"received":"received"}}}}]}});
 
             json!({
-                "capabilityVersion": 2,
                 "providers": {
                     "source": contract(root, &format!("{contracts}/breg.residents.json")),
                     "receiver": receiver,
@@ -120,7 +119,6 @@ roles:
     fn nested() -> Self {
         Self::new(NESTED, |root| {
             json!({
-                "capabilityVersion": 2,
                 "workLimits": {"rows": 585, "predicates": 288, "tables": 1, "bytes": 426021},
                 "providers": {"office":
                     contract(root, &format!("{NESTED}/contracts/providers/desk.facilities.json"))},
@@ -244,6 +242,10 @@ fn a_fitting_installation_passes_the_check_and_starts() {
         assert_eq!(last_line(&compared), "0 errors, 0 warnings in 2 files");
         let started = deployment.with_runtime(&["capabilities"]);
         assert_eq!(started.status.code(), Some(0), "{started:?}");
+        let report: Value = serde_json::from_slice(&started.stdout).unwrap();
+        assert!(report.get("capabilityVersion").is_none());
+        assert!(report["processes"].is_object());
+        assert!(report["operations"].is_array());
         deployment.close();
     }
 }

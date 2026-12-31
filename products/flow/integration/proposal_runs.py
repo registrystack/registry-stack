@@ -293,7 +293,7 @@ def _installation(project_root, service, env, hosted):
     roles = {"flow-operator": hosted.role(flow=["inspect"]),
              office.WORKER: hosted.role(breg=["licensing_case", "licensing_read"], casework=["licensing_producer"])}
     settings = dict(apiVersion="id.registrystack.org/formats/flow/installation/v1alpha2",
-                    kind="FlowInstallation", capabilityVersion=2,
+                    kind="FlowInstallation",
                     workLimits=dict(rows=100, predicates=1000, tables=4, bytes=1048576),
                     secretProviders=dict(environment={}), providers=providers, hooks={PROCESS: hook})
     return settings, roles, hook, policy

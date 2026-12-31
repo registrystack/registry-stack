@@ -209,7 +209,7 @@ def install(args, root, stack, ip, endpoint):
     grant = dict(profile=HANDLER, role=WORKER, attemptTimeoutMilliseconds=3000, variants=[variant])
     providers["analytics"].update(endpoint=endpoint, audience="python", operations={HANDLER: grant})
     write(root / "installation.yaml", dict(apiVersion=f"{FORMAT}/installation/v1alpha2",
-          kind="FlowInstallation", capabilityVersion=2, secretProviders=dict(environment={}),
+          kind="FlowInstallation", secretProviders=dict(environment={}),
           providers=providers, hooks={}))
     roles = {"counter-intake": hosted.role(flow=["intake"]), "flow-operator": hosted.role(flow=["inspect"]),
              WORKER: hosted.role(python=[HANDLER])}
