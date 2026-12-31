@@ -156,6 +156,15 @@ impl Coverage {
                 if step.kind == Kind::End {
                     inventory.untested.insert(alternative(p, step, None, None));
                 }
+                if p.rounds.contains_key(&step.id)
+                    || step.kind == Kind::Split && step.exit_codes.is_empty()
+                {
+                    for edge in &step.outgoing {
+                        inventory
+                            .untested
+                            .insert(alternative(p, step, Some(edge), None));
+                    }
+                }
                 for (edge, codes) in &step.exit_codes {
                     for code in codes.iter() {
                         inventory.untested.insert(alternative(
@@ -192,6 +201,8 @@ impl Progress {
     ) {
         let code = match step.kind {
             Kind::End | Kind::Timer | Kind::Recheck => None,
+            Kind::Merge if p.rounds.contains_key(&step.id) => None,
+            Kind::Split if step.exit_codes.is_empty() => None,
             Kind::Split => step
                 .outgoing
                 .iter()

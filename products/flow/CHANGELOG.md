@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- In v1alpha2, [draw a return to a merge](activities.md#ask-again-in-the-same-run)
+  to ask again in one run. The merge sets the limit and names the last exit.
+  Owner review counts the possible questions, registry writes and messages.
+
 - BREAKING, only with a Document Store that has `authentication.callContext`:
   name where a recipient signs in, with `recipientSignInIssuer`. Add it to
   each row of a list of people, to each reader of `publication.readers`, and

@@ -1341,6 +1341,21 @@ pub(crate) fn load_analyzed(
         )
         .at(name)]);
     }
+    for (name, timeline) in &mut timelines {
+        let example = examples.get_mut(name).ok_or_else(fail)?;
+        let process = &plan.processes[example.process.as_str()];
+        if !process.rounds.is_empty() {
+            for path in timeline
+                .events
+                .iter_mut()
+                .filter_map(|e| e.step.as_mut())
+                .chain(example.expect.calls.iter_mut().map(|c| &mut c.step))
+                .chain(example.expect.route.iter_mut().flatten())
+            {
+                process.expand_round(path);
+            }
+        }
+    }
     Ok(Project {
         plan,
         examples,

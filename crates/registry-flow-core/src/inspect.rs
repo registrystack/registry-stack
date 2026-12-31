@@ -149,6 +149,9 @@ impl Project {
                 let mut dependencies = p.producers(step).map(ident).collect::<BTreeSet<_>>();
                 let mut item = json!({"type":step.kind,"label":step.label,"file":p.definition.file,
                     "inputs":step.inputs,"eligibleInputs":step.eligible_inputs,"reference":step.reference,"settings":step.settings});
+                if let Some(rule) = p.rounds.get(&step.id) {
+                    item["rounds"] = json!(rule);
+                }
                 if let Some(timer) = p.timers.get(&step.id) {
                     item["deadlineSeconds"] = json!(timer.seconds);
                     dependencies.insert(ident(&timer.id));

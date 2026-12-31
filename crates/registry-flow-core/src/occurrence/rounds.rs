@@ -109,3 +109,85 @@ impl Scope {
         }
     }
 }
+
+impl Plan {
+    /// Only a checked merge contributes a round. A repeat also has a pass
+    /// frame, but it belongs to its call and has a separate limit.
+    pub fn round_label<'a>(
+        &self,
+        root: &str,
+        procedure: &str,
+        mut local: &'a str,
+        frames: &'a [Frame],
+    ) -> Option<String> {
+        use crate::Control;
+        let mut process = self.processes.get(root)?;
+        let mut labels = Vec::new();
+        let mut pending = Vec::new();
+        for frame in frames {
+            match frame {
+                Frame::Pass { site, pass } => {
+                    if let Some(rule) = process.rounds.get(site) {
+                        if !(1..=rule.maximum_rounds).contains(pass) {
+                            return None;
+                        }
+                        pending.push(rule);
+                        labels.push(format!("round {pass} of {}", rule.maximum_rounds));
+                    } else if !matches!(
+                        process.steps.get(site)?.control,
+                        Some(Control::Repeat { .. })
+                    ) {
+                        return None;
+                    }
+                }
+                Frame::Call {
+                    site,
+                    target,
+                    digest,
+                } => {
+                    let call = process.steps.get(site)?;
+                    if &call.reference != target
+                        || self.composition.as_ref()?.definitions.get(target)? != digest
+                        || pending.iter().any(|rule| !rule.members.contains(site))
+                    {
+                        return None;
+                    }
+                    process = self.processes.get(target)?;
+                    pending.clear();
+                }
+                Frame::Recheck { site } if process.rechecks.get(site)?.step() == local => {
+                    local = site;
+                }
+                Frame::Branch { .. } | Frame::Item { .. } => {}
+                _ => return None,
+            }
+        }
+        if labels.is_empty()
+            || process.id != procedure
+            || pending.iter().any(|rule| !rule.members.contains(local))
+        {
+            return None;
+        }
+        Some(labels.join(" / "))
+    }
+}
+
+impl Process {
+    /// A direct step in one round can be written as review[2]. Preserve
+    /// the complete occurrence path for nested rounds, arms and calls.
+    pub(crate) fn expand_round(&self, path: &mut String) {
+        let Some((id, pass)) = path.strip_suffix(']').and_then(|s| s.split_once('[')) else {
+            return;
+        };
+        if pass.is_empty() || !pass.bytes().all(|c| c.is_ascii_digit()) {
+            return;
+        }
+        let mut sites = self
+            .rounds
+            .iter()
+            .filter(|(_, rule)| rule.members.contains(id));
+        if let (Some((site, _)), None) = (sites.next(), sites.next()) {
+            *path = format!("{site}[{pass}]/{id}");
+        }
+    }
+}
