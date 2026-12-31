@@ -6,7 +6,7 @@ use super::scripted::{disposition, work, Scripted};
 use super::*;
 use uuid::Uuid;
 
-fn prevented() -> Option<Observation> {
+pub(super) fn prevented() -> Option<Observation> {
     Some(Observation::Closed {
         evidence: json!({"prevented":true}),
     })
@@ -16,7 +16,7 @@ async fn started(owner: Arc<Scripted>, letter: bool) -> (Flow, Principal, Uuid, 
     limited(owner, letter, 3).await
 }
 
-async fn limited(
+pub(super) async fn limited(
     owner: Arc<Scripted>,
     letter: bool,
     attempts: i16,
@@ -26,19 +26,28 @@ async fn limited(
     (flow, caller, run, dir)
 }
 
-async fn office(
+pub(super) async fn office(
     owner: Arc<Scripted>,
     letter: bool,
     attempts: i16,
 ) -> (Flow, Principal, tempfile::TempDir) {
+    recovering(owner, letter, Some(attempts)).await
+}
+
+async fn recovering(
+    owner: Arc<Scripted>,
+    letter: bool,
+    attempts: Option<i16>,
+) -> (Flow, Principal, tempfile::TempDir) {
     drawn(owner, letter, attempts, None).await
 }
 
-/// `refused` is the outcome for which the author drew a path.
+/// Without `attempts` the contract leaves `recovery` out. `refused` is the
+/// outcome for which the author drew a path.
 async fn drawn(
     owner: Arc<Scripted>,
     letter: bool,
-    attempts: i16,
+    attempts: Option<i16>,
     refused: Option<&str>,
 ) -> (Flow, Principal, tempfile::TempDir) {
     let mut files = recovery::project(false);
@@ -71,12 +80,16 @@ async fn drawn(
         json!({"sender":"office","template":"ready","version":"1","locale":"en",
             "evidence":"accepted"})
     };
-    let mut recovery = json!({"method":"lookup","protection":"business-key","maximumAttempts":attempts,
-        "retryDelaySeconds":1,"windowSeconds":60,"evidenceSeconds":300});
-    if !letter {
-        recovery["settlement"] = json!("by-key");
+    if let Some(attempts) = attempts {
+        let mut recovery = json!({"method":"lookup","protection":"business-key","maximumAttempts":attempts,
+            "retryDelaySeconds":1,"windowSeconds":60,"evidenceSeconds":300});
+        if !letter {
+            recovery["settlement"] = json!("by-key");
+        }
+        object.insert("recovery".into(), recovery);
+    } else {
+        object.remove("recovery");
     }
-    object.insert("recovery".into(), recovery);
     object.insert("settings".into(), settings.clone());
     files.insert(
         recovery::PROVIDER.into(),
@@ -113,11 +126,11 @@ async fn drawn(
                 Kind::Notification
             },
             owner_expiry: false,
-            maximum_attempts: attempts,
-            retry_delay_seconds: 1,
+            maximum_attempts: attempts.unwrap_or(10),
+            retry_delay_seconds: if attempts.is_some() { 1 } else { 120 },
             attempt_timeout_milliseconds: 3000,
-            recovery_seconds: 60,
-            receipt_seconds: 300,
+            recovery_seconds: if attempts.is_some() { 60 } else { 3600 },
+            receipt_seconds: if attempts.is_some() { 300 } else { 86_400 },
             business_uniqueness: true,
         },
     )
@@ -125,7 +138,7 @@ async fn drawn(
 }
 
 /// The runs of one test share its ledger.
-async fn filed(flow: &Flow, caller: &Principal, letter: bool, number: usize) -> Uuid {
+pub(super) async fn filed(flow: &Flow, caller: &Principal, letter: bool, number: usize) -> Uuid {
     let input = if letter {
         json!({"finding":"blocked","issuedAt":"2027-01-03T08:00:00Z"})
     } else {
@@ -138,7 +151,13 @@ async fn filed(flow: &Flow, caller: &Principal, letter: bool, number: usize) -> 
 }
 
 /// The run waits for an operator. Its deadline can still schedule a turn.
-async fn stopped(flow: &Flow, caller: &Principal, run: Uuid, at: &mut i64, reason: &str) {
+pub(super) async fn stopped(
+    flow: &Flow,
+    caller: &Principal,
+    run: Uuid,
+    at: &mut i64,
+    reason: &str,
+) {
     assert!(!matches!(work(flow, run, at).await, Turn::Done(_)));
     let status = flow.status(caller, run).await.unwrap();
     assert_eq!(status.reason.as_deref(), Some(reason));
@@ -268,7 +287,7 @@ async fn the_deadline_of_the_process_ends_a_run_that_waits_after_a_refusal() {
 
 async fn takes_the_path_of_a_refusal(letter: bool, refused: &str) {
     let owner = Scripted::new([Some(Observation::Refused)]);
-    let (flow, caller, _dir) = drawn(owner.clone(), letter, 3, Some(refused)).await;
+    let (flow, caller, _dir) = drawn(owner.clone(), letter, Some(3), Some(refused)).await;
     let run = filed(&flow, &caller, letter, 1).await;
     assert!(matches!(work(&flow, run, &mut 1).await, Turn::Done(_)));
     assert_eq!(owner.modes(), [Mode::Dispatch]);
@@ -293,7 +312,7 @@ async fn an_unclear_answer_never_takes_the_path_of_a_refusal() {
         Some(Observation::Refused),
         prevented(),
     ]);
-    let (flow, caller, _dir) = drawn(owner.clone(), false, 3, Some("refused")).await;
+    let (flow, caller, _dir) = drawn(owner.clone(), false, Some(3), Some("refused")).await;
     let run = filed(&flow, &caller, false, 1).await;
     let mut at = 1;
     assert!(matches!(work(&flow, run, &mut at).await, Turn::Blocked));
@@ -609,7 +628,7 @@ async fn cancelling_after_a_busy_receiver_closes_the_key() {
 }
 
 /// One step at a time, until the owner has seen this many calls.
-async fn called(flow: &Flow, run: Uuid, at: &mut i64, owner: &Scripted, calls: usize) {
+pub(super) async fn called(flow: &Flow, run: Uuid, at: &mut i64, owner: &Scripted, calls: usize) {
     while owner.modes().len() < calls {
         assert!(*at < 20);
         let turn = step(flow, run, *at, false).await;
@@ -1064,6 +1083,9 @@ async fn a_cancel_after_the_order_to_send_again_wins() {
     command(&flow, &caller, run, Action::Cancel).await;
     let status = flow.status(&caller, run).await.unwrap();
     assert_eq!(status.stopping.as_deref(), Some("cancel"));
+    assert!(offer(&flow, run).await.is_none());
+    let late = order(&flow, &caller, run, Action::Reconcile, true).await;
+    assert!(matches!(late, Err(Error::NothingToSend)));
     ended(&flow, &caller, run, &mut at).await;
     assert_eq!(owner.modes(), [Mode::Dispatch, Mode::Lookup, Mode::Close]);
     assert_eq!(disposition(&flow, run).await, "prevented");
@@ -1072,10 +1094,25 @@ async fn a_cancel_after_the_order_to_send_again_wins() {
 #[tokio::test]
 async fn nothing_is_sent_again_after_the_deadline_of_the_run() {
     let (owner, flow, caller, run, mut at, _dir) = unknown_to_its_owner([prevented()]).await;
-    expire(&flow, run).await;
     order(&flow, &caller, run, Action::Reconcile, true)
         .await
         .unwrap();
+    expire(&flow, run).await;
+    ended(&flow, &caller, run, &mut at).await;
+    assert_eq!(owner.modes(), [Mode::Dispatch, Mode::Lookup, Mode::Close]);
+    assert_eq!(disposition(&flow, run).await, "prevented");
+}
+
+#[tokio::test]
+async fn the_offer_to_send_again_ends_with_the_deadline_of_the_run() {
+    let (owner, flow, caller, run, mut at, _dir) = unknown_to_its_owner([prevented()]).await;
+    assert!(offer(&flow, run).await.is_some());
+    expire(&flow, run).await;
+    assert!(offer(&flow, run).await.is_none());
+    let late = order(&flow, &caller, run, Action::Reconcile, true).await;
+    assert!(matches!(late, Err(Error::NothingToSend)));
+    // A plain question is still allowed, and the owner closes the key.
+    command(&flow, &caller, run, Action::Reconcile).await;
     ended(&flow, &caller, run, &mut at).await;
     assert_eq!(owner.modes(), [Mode::Dispatch, Mode::Lookup, Mode::Close]);
     assert_eq!(disposition(&flow, run).await, "prevented");
@@ -1539,4 +1576,144 @@ async fn a_message_whose_time_ends_under_another_account_says_so() {
     ended(&flow, &caller, run, &mut at).await;
     assert_eq!(owner.modes(), [Mode::Dispatch, Mode::Lookup, Mode::Lookup]);
     assert_eq!(disposition(&flow, run).await, "committed");
+}
+
+/// A message whose contract leaves out `recovery`, and whose answer got lost.
+async fn lost_answer(
+    then: impl IntoIterator<Item = Option<Observation>>,
+) -> (Arc<Scripted>, Flow, Principal, Uuid, i64, tempfile::TempDir) {
+    let owner = Scripted::new(std::iter::once(Some(Observation::Unknown)).chain(then));
+    let (flow, caller, dir) = recovering(owner.clone(), false, None).await;
+    let run = filed(&flow, &caller, false, 1).await;
+    let mut at = 1;
+    assert!(matches!(work(&flow, run, &mut at).await, Turn::Wait(_)));
+    assert_eq!(owner.modes(), [Mode::Dispatch]);
+    (owner, flow, caller, run, at, dir)
+}
+
+/// The next question is this many minutes away, and up to one minute more.
+async fn asks_in(flow: &Flow, caller: &Principal, run: Uuid, minutes: i64) {
+    let status = flow.status(caller, run).await.unwrap();
+    assert_eq!(status.state, "waiting", "{:?}", status.reason);
+    let next = status.check_expected_at.unwrap() - Utc::now();
+    let expected = Duration::minutes(minutes);
+    assert!(
+        next > expected - Duration::seconds(20) && next < expected + Duration::seconds(80),
+        "{next}"
+    );
+}
+
+#[tokio::test]
+async fn a_receipt_is_found_after_five_hours_without_a_person() {
+    let (owner, flow, caller, run, mut at, _dir) =
+        lost_answer([Some(Observation::Unknown), accepted()]).await;
+    pass(&flow, run, 4).await;
+    assert!(matches!(work(&flow, run, &mut at).await, Turn::Wait(_)));
+    asks_in(&flow, &caller, run, 12).await;
+    pass(&flow, run, 1).await;
+    ended(&flow, &caller, run, &mut at).await;
+    assert_eq!(owner.modes(), [Mode::Dispatch, Mode::Lookup, Mode::Lookup]);
+    assert_eq!(attempts(&flow, run).await, 1);
+    assert_eq!(disposition(&flow, run).await, "committed");
+    let db = flow.db.protected_session().await.unwrap();
+    let held: i64 = db
+        .query_one(
+            "SELECT count(*) FROM flow_audit_intents WHERE run_id=$1 AND action='held'",
+            &[&run],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(held, 0);
+}
+
+#[tokio::test]
+async fn a_key_that_is_unknown_after_five_hours_asks_a_person_once() {
+    let (owner, flow, caller, run, mut at, _dir) = lost_answer([
+        Some(Observation::NoReceipt),
+        Some(Observation::NoReceipt),
+        accepted(),
+    ])
+    .await;
+    pass(&flow, run, 5).await;
+    stopped(&flow, &caller, run, &mut at, "unknown").await;
+    assert_eq!(owner.modes(), [Mode::Dispatch, Mode::Lookup]);
+    // The owner was asked already, so the order to send can come at once.
+    let offer = offer(&flow, run).await.unwrap();
+    assert_eq!(offer.risk, SendRisk::MayHaveArrived);
+    order(&flow, &caller, run, Action::Reconcile, true)
+        .await
+        .unwrap();
+    ended(&flow, &caller, run, &mut at).await;
+    assert_eq!(owner.modes()[2..], [Mode::Lookup, Mode::Dispatch]);
+    assert_eq!(disposition(&flow, run).await, "committed");
+}
+
+#[tokio::test]
+async fn a_cancel_works_at_once_in_a_long_pause() {
+    let (owner, flow, caller, run, mut at, _dir) =
+        lost_answer([Some(Observation::Unknown), prevented()]).await;
+    pass(&flow, run, 20).await;
+    assert!(matches!(work(&flow, run, &mut at).await, Turn::Wait(_)));
+    asks_in(&flow, &caller, run, 60).await;
+    command(&flow, &caller, run, Action::Cancel).await;
+    ended(&flow, &caller, run, &mut at).await;
+    assert_eq!(owner.modes(), [Mode::Dispatch, Mode::Lookup, Mode::Close]);
+    assert_eq!(disposition(&flow, run).await, "prevented");
+}
+
+#[tokio::test]
+async fn an_order_to_check_does_not_end_the_search_for_a_receipt() {
+    let (owner, flow, caller, run, mut at, _dir) = lost_answer([
+        Some(Observation::Unknown),
+        Some(Observation::Unknown),
+        accepted(),
+    ])
+    .await;
+    pass(&flow, run, 4).await;
+    assert!(matches!(work(&flow, run, &mut at).await, Turn::Wait(_)));
+    command(&flow, &caller, run, Action::Reconcile).await;
+    assert!(matches!(work(&flow, run, &mut at).await, Turn::Wait(_)));
+    asks_in(&flow, &caller, run, 12).await;
+    // An owner that is away for one check does not end it either.
+    owner.absent("question", 1);
+    pass(&flow, run, 1).await;
+    assert!(matches!(work(&flow, run, &mut at).await, Turn::Wait(_)));
+    asks_in(&flow, &caller, run, 15).await;
+    pass(&flow, run, 1).await;
+    ended(&flow, &caller, run, &mut at).await;
+    assert_eq!(
+        owner.modes(),
+        [Mode::Dispatch, Mode::Lookup, Mode::Lookup, Mode::Lookup]
+    );
+    assert_eq!(attempts(&flow, run).await, 1);
+}
+
+#[tokio::test]
+async fn the_search_for_a_receipt_ends_with_the_time_that_the_owner_keeps_it() {
+    let (owner, flow, caller, run, mut at, _dir) = lost_answer([Some(Observation::Unknown)]).await;
+    pass(&flow, run, 23).await;
+    assert!(matches!(work(&flow, run, &mut at).await, Turn::Wait(_)));
+    pass(&flow, run, 2).await;
+    stopped(&flow, &caller, run, &mut at, "recovery-expired").await;
+    assert_eq!(owner.modes(), [Mode::Dispatch, Mode::Lookup]);
+    let status = flow.status(&caller, run).await.unwrap();
+    assert_eq!(status.next_action.as_deref(), Some("operator-reconcile"));
+}
+
+#[tokio::test]
+async fn a_close_without_an_answer_asks_for_one_day_and_then_a_person_ends_it() {
+    let (owner, flow, caller, run, mut at, _dir) =
+        lost_answer([Some(Observation::Unknown), Some(Observation::Unknown)]).await;
+    command(&flow, &caller, run, Action::Cancel).await;
+    // The first pauses are short, because the owner may be back soon.
+    called(&flow, run, &mut at, &owner, 2).await;
+    pass(&flow, run, 25).await;
+    stopped(&flow, &caller, run, &mut at, "recovery-expired").await;
+    assert_eq!(owner.modes(), [Mode::Dispatch, Mode::Close, Mode::Close]);
+    let status = flow.status(&caller, run).await.unwrap();
+    assert_eq!(
+        status.next_action.as_deref(),
+        Some("operator-close-unverified")
+    );
 }

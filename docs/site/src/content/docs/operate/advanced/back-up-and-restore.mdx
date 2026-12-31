@@ -660,8 +660,8 @@ When Registry Flow sends through this instance, keep Notifications or Flow stopp
 passed since the loss. If a flow states a longer `windowSeconds` in its `recovery`, wait that long.
 Within this time Flow asks for its message, learns that there is no receipt, and sends the same
 request again. A restored database does not know that the first one left. Starting Notifications without sending is
-not enough here: it still accepts requests. After that time Flow stops the run instead, and
-an operator decides. Notifications then says that it does not know a message that has left. Do not use
+not enough here: it still accepts requests. After that time Flow sends nothing by itself. It learns
+that there is no receipt, stops the run, and an operator decides. Notifications then says that it does not know a message that has left. Do not use
 [`sendAgain`](https://github.com/registrystack/registry-stack/blob/main/crates/registry-flow/README.md#send-a-request-again) for such a run before the provider's delivery report shows that the message did not leave. Do not set `acceptDuplicates` on the sender profile of a flow. Flow cannot see that
 setting, and a repeat could then reach the person twice.
 

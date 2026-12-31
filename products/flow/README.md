@@ -303,16 +303,25 @@ flow-host --posture development --installation "$current/installation.yaml" \
 
 ### Close an unverified write
 
-Use `close-unverified` only for an unresolved v1alpha2 `http-request` or
-`call-external` write configured with `method: reconcile`, `protection: none`,
-`settlement: manual` and `maximumAttempts: 1`. The host checks that the
-request was handed off once, the recovery cutoff and dispatch lease have
-passed, and there is no acceptance, owner proof or conflicting evidence.
-An upgrade hold must be resolved first.
+Use `close-unverified` only when nobody but a person can end a v1alpha2 step
+whose request may have left. The status then names it as the next action, and
+`actionFrom` says from when it is accepted:
+
+- An `http-request` or `call-external` write configured with
+  `method: reconcile`, `protection: none`, `settlement: manual` and
+  `maximumAttempts: 1`, after the recovery cutoff.
+- Any other write after a cancel, when its owner did not settle the key within
+  the recovery window.
+- A step with the reason `evidence-conflict`. Flow keeps both answers beside
+  the report until the run is erased.
+
+It never says that nothing was sent, frees no key and sends nothing. An upgrade
+hold must be resolved first.
 
 Use a service token with `read-all` to inspect the run. The officer needs
-run visibility, `reconcile` permission and the exact `reconciliationRole`
-on the operation grant in both the original and current installations.
+run visibility and `reconcile` permission. If the operation grant names a
+`reconciliationRole`, the officer needs exactly that role in both the original
+and current installations.
 In the HTTP exercise the role is `flow-operator`. The dispatch role alone
 cannot close the request. Use the officer's token for the command below.
 

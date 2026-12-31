@@ -657,9 +657,9 @@ async fn cancellation_of_an_interrupted_generation_cannot_leave_an_inert_wait() 
         send_again: false,
     };
     let stopped = flow.command(&caller, run, &cancel).await.unwrap();
-    assert_eq!(stopped.state, "blocked");
-    assert_eq!(stopped.reason.as_deref(), Some("execution-interrupted"));
-    assert_eq!(stopped.next_action.as_deref(), Some("operator-reconcile"));
+    assert_eq!(stopped.state, "waiting");
+    assert_eq!(stopped.reason.as_deref(), Some("withdrawal-pending"));
+    assert_eq!(stopped.next_action.as_deref(), Some("await-owner"));
     assert_eq!(
         flow.command(&caller, run, &cancel).await.unwrap().revision,
         stopped.revision
@@ -667,17 +667,19 @@ async fn cancellation_of_an_interrupted_generation_cannot_leave_an_inert_wait() 
     let row = db
         .query_one(
             "SELECT interrupted,generation,stopping,EXISTS(
-        SELECT 1 FROM flow_outbox WHERE run_id=$1 AND intent LIKE 'wake:%')
+        SELECT 1 FROM flow_outbox WHERE run_id=$1 AND intent LIKE 'wake:%'),
+        (SELECT count(*) FROM flow_outbox WHERE run_id=$1 AND intent='start:2')
         FROM flow_runs WHERE run_id=$1",
             &[&run],
         )
         .await
         .unwrap();
-    assert!(row.get::<_, bool>(0));
-    assert_eq!(row.get::<_, i64>(1), 1);
+    // The cancel itself starts the replacement once. A wake could not reach it.
+    assert!(!row.get::<_, bool>(0));
+    assert_eq!(row.get::<_, i64>(1), 2);
     assert_eq!(row.get::<_, &str>(2), "cancel");
     assert!(!row.get::<_, bool>(3));
-    command(&flow, &caller, run, Action::Reconcile).await;
+    assert_eq!(row.get::<_, i64>(4), 1);
     assert!(matches!(step(&flow, run, 3, false).await, Turn::Fenced));
     for invocation in 1..=3 {
         let turn = flow

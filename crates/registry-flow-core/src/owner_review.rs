@@ -279,6 +279,9 @@ fn recovery(op: &Operation) -> String {
         }
         _ => {}
     }
+    if r.keeps_every_key {
+        text.push_str(" The partner says that it keeps every key for good, whichever account sends. A person can therefore order the same request again after the evidence window. Do not change the account while requests are open.");
+    }
     if let Some(pin) = &op.function {
         text.push_str(&format!(
             " Approved Function {}.{} uses bundle {}. A calculation cannot authorize a change.",
@@ -1181,6 +1184,7 @@ impl Changes {
             let (x, y) = (&left.recovery, &right.recovery);
             let risk = x.maximum_attempts < y.maximum_attempts
                 || x.evidence_seconds > y.evidence_seconds
+                || !x.keeps_every_key && y.keeps_every_key
                 || x.protection != Protection::None && x.protection != y.protection
                 || x.settlement.is_some() && x.settlement != y.settlement;
             self.note(

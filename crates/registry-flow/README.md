@@ -104,6 +104,8 @@ For a v2 run, one `reconcile` requests one check of each eligible held or interr
 
 Before every call Flow writes an audit entry and checks the current authority with the owner. If the owner gives no answer, nothing is sent. Flow repeats the check. The pause is as long as the absence so far, at least the retry delay and at most five minutes, with a random part that keeps the runs apart. A question that is already with its owner keeps its usual interval. The run stays `waiting` and shows `owner-unavailable`, or `audit-unavailable` if the entry could not be written. After an accepted `cancel` or `withdraw`, `stopping` names it, also while the run is still blocked. `checkExpectedAt` is the time of the next check. A receiver that asks to wait (429) gets the same request after that wait, up to the deadline of the run, and the reason is `owner-busy`. If the receiver is Notifications, the occurrence then has `limit` for a caller with `read-all`: its `name` is `recipient-limit`, `daily-limit` or `rate-limit`, and `until` is the time of the next try. The message goes by itself. Only if the run ends first does it stay unsent, so compare `until` with `cutoff`. When such a wait is longer than an hour, the log of the host has one line with the run, the step and the next check. With `read-all`, `occurrences.unanswered` names each connection that gives no answer and since when. After a failed audit write the host needs a restart, and then goes on with these calls. A check that a `reconcile` asked for is not repeated by itself. A retry that is already planned goes on as before.
 
+When the contract leaves out `recovery`, the recovery time ends the sends alone. If the answer is still open, Flow goes on asking for the receipt: a twentieth of the time so far passes between two questions, at least two minutes and at most one hour. It stops after `evidenceSeconds`, at least one day, or at the deadline of the run. An owner that does not know the key ends the search, and a person decides about a new send.
+
 The host signs in at each owner with `privateKeyJwt`, a client whose tokens it fetches and renews itself, or with `tokenRef`, a token that somebody else renews. All operations with the same client, scopes and resource share one token and one request for the next one. A token that states no lifetime, or 30 seconds or less, is not kept, so give the client a longer one. Before a request is reserved, the host makes sure that it has a token. If the sign-in service is away or refuses the client, the run stays `waiting` with `token-unavailable`, uses up no attempt, and goes on by itself. If an answer was already missing, its recovery time runs on meanwhile and can end with `recovery-expired`. After a failure the host asks again after five seconds at the earliest. A refused client is reported once as a warning. `plan` and `apply` first check every product that the steps use. If one is away or does not fit, they stop and name the operation and the cause. `serve` starts all the same and refuses only its own files, the package and the database. Nothing new goes to an owner before its check was right once in this process. Its steps wait with `owner-unavailable`, `token-unavailable` or `owner-incompatible` and go on by themselves. Until then only an office, a document store or a message service is asked about a sent request, at the address and under the account that the request keeps, and an answer that it does not know the request counts as none. `flow-host doctor` prints the same check. See the [operator guide](https://docs.registrystack.org/dev/operate/flow/#if-a-connection-cannot-be-used-after-the-start).
 
 An owner knows a request only under the account that sent it. For a register, a document, a message and a direct HTTP request the host compares the account of each attempt with the one that prepared the request, by issuer and subject. If they differ and an answer is missing, Flow sends nothing and believes no answer. The run stays `waiting` with `account-changed`, also while it is being cancelled, and goes on by itself once the earlier account is back. A request that never left is prepared again under the present account. The host does not compare the account for Casework, Evidence and an adapter. They refuse the request of another account themselves, and the run stops with another reason, for example `authority-denied` or `unknown`.
@@ -290,6 +292,12 @@ Casework to verify the original return and remaining eligibility. A missing
 proof cannot be recreated from an admission receipt. Reconciliation cannot
 renew eligibility or turn the correction into a first filing.
 
+Every run that waits for a person can be brought to an end. A run that an upgrade
+holds first needs its earlier installation back. The status names
+the command that helps in `nextAction`: `operator-reconcile`, `operator-cancel` or
+`operator-close-unverified`. `actionFrom` says from when it is accepted, if it
+has to wait. An ended run is erased like any other, and its key stays used.
+
 A letter or a message can stop a run with one of these reasons. In each case
 somebody may be waiting for it, so decide soon. The log of the host then has a
 line with the run, the step and the reason. It never has an address or a value.
@@ -301,8 +309,22 @@ line with the run, the step and the reason. It never has an address or a value.
 | `delivered-access-inactive` | The notice arrived after the access had ended. | [Check the grant](#delivery-after-document-access-ended), then cancel. |
 | `authority-denied` | The owner, or the operator's list, does not permit this step any more. For a repeat, the first request may have been taken. | Give the permission back and reconcile. Or cancel. If Flow then cannot close the key, it asks for the permission again. |
 | `owner-unavailable` | The owner gave no answer to a check that a `reconcile` asked for, or its proof could not be read. | Restore the connection to the owner and reconcile. |
-| `invalid-evidence` | The answer does not belong to this request, or does not have the agreed form. Flow does not use it. | Compare the installed version and address of the owner with the approved ones. Correct them and reconcile. |
-| `unknown`, `recovery-expired`, `attempt-budget` | It is not known whether the message left. | Reconcile. Flow asks the owner with the first key. If the owner does not know it, decide whether to [send it again](#send-a-request-again). To give the message up, cancel and reconcile: Flow closes the key, or learns that the message was taken. |
+| `account-changed` | The recovery time ended while Flow signed in at the owner with another account. Flow believes no answer that the owner gives to that account. | Put the earlier account back and reconcile. If it cannot come back, cancel, and end the step with `close-unverified` after the recovery window. |
+| `token-unavailable`, `owner-incompatible` | A check that a `reconcile` asked for got no token, or the owner does not fit the installation. | Repair the sign-in or the owner and reconcile. |
+| `unknown`, `recovery-expired`, `attempt-budget` | It is not known whether the message left. | Reconcile. Flow asks the owner with the first key. If the owner does not know it, decide whether to [send it again](#send-a-request-again). To give the message up, cancel: Flow closes the key, or learns that the message was taken. |
+| `owner-refused:CODE` | The owner read the request and said that it does not do it. `CODE` is its public reason. | Nothing goes again. Cancel: the owner confirms that the key does nothing. |
+| `invalid-evidence`, `evidence-mismatch`, `acceptance-mismatch`, `binding-invalid` | The owner answered, and Flow could not accept the answer. | Reconcile once its cause is gone. Flow asks again and never sends because of it. Or cancel. |
+| `untrusted-key` | An answer is signed with a key that the operator has not activated. | Check the key with the owner, activate it, and reconcile. |
+| `attempt-budget`, `recovery-expired`, `authority-denied` on a read | The source gave no answer in time. | Reconcile. A read changes nothing, so it gets its attempts and its time again. |
+| `evidence-conflict` | Two answers of the owner contradict each other. | Compare them with the owner's records, and use `close-unverified`. |
+| `execution-mismatch`, `input-mismatch`, `request-mismatch`, `unverified-result` | The saved run does not fit together. | Cancel. A request that may have left then needs `close-unverified`. |
+
+After a cancel Flow asks each owner to close the open keys, and keeps asking
+while the owner is away, for `evidenceSeconds` and at least one day after the
+first request. If the owner cannot settle a key, a person ends the
+step with [`close-unverified`](../../products/flow/README.md#close-an-unverified-write)
+after the recovery window. A `reconcile` that can ask nobody is refused with
+`flow.reconcile.nothing-to-ask`.
 
 ### Send a request again
 
@@ -319,9 +341,11 @@ request in `firstSentAt`, and the `risk`:
 Look in the records of the owner first. With `sendAgain` you state that a
 second effect is acceptable or excluded. The owner is asked once more. If it knows the
 key or gives no answer, nothing is sent. The order covers this one answer. Flow
-refuses `sendAgain` before the status offered it. There is no offer after a
-cancel, for an operation without a protected key, or after `evidenceSeconds`
-for a partner outside the products.
+refuses `sendAgain` before the status offered it. After a cancel or the
+deadline of the run there is no offer, and the command is refused with
+`flow.reconcile.nothing-to-send`. There is also none for an operation without
+a protected key, or after `evidenceSeconds` for a partner outside the products
+whose contract does not declare `keepsEveryKey`.
 
 Only exported audit intents are eligible for expiry. Configure the audit destination and backup system to retain their files for the approved periods. They are outside the database sweep.
 

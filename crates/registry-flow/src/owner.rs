@@ -144,6 +144,15 @@ pub enum Observation {
     /// Like `Refused`, because the owner accepts no sign-in from the issuer
     /// of the person that the request names.
     RecipientIssuerUnknown,
+    /// The answer names a signing key that this installation does not trust.
+    /// Nothing in it was used. The operator may activate that key.
+    UntrustedKey,
+    /// The owner refused what the request asks for by a rule of its own, and
+    /// may keep the key. No later request under it can succeed. The code is
+    /// one that the owner publishes, and carries no value.
+    Rejected {
+        code: Option<String>,
+    },
     /// The owner rejected a guarded write on this dispatch. This is
     /// neither a receipt nor proof that a previous send did not commit.
     ConditionRefused,
@@ -175,6 +184,8 @@ impl Observation {
             | Self::Pending
             | Self::ReturnUnavailable
             | Self::NoReceipt
+            | Self::Rejected { .. }
+            | Self::UntrustedKey
             | Self::ConditionRefused
             | Self::UploadRequired
             | Self::Unknown

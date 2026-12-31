@@ -11,6 +11,11 @@ fn prevented(evidence: &Value, operation_key: &str) -> bool {
     evidence["prevented"] == true && evidence["key"] == operation_key
 }
 
+/// The owner had taken the request, and it ended there without a result.
+fn ended(evidence: &Value, operation_key: &str) -> bool {
+    evidence["ended"] == true && evidence["key"] == operation_key
+}
+
 #[test]
 fn prevention_is_for_the_attempted_key_only() {
     let proof = json!({"prevented":true, "key":"first"});
@@ -267,7 +272,11 @@ async fn freeze(
 
 /// Close what has left nothing behind at its owner: a call that was never
 /// sent, or a read. A stopped run names no calls and means all of them.
-async fn suppress(tx: &Transaction<'_>, run: Uuid, only: Option<&[String]>) -> Result<usize> {
+pub(crate) async fn suppress(
+    tx: &Transaction<'_>,
+    run: Uuid,
+    only: Option<&[String]>,
+) -> Result<usize> {
     if only.is_none() {
         // The run lock now fences every future reservation. Adjacent steps
         // claimed ahead of dispatch have no effect row and could never have
@@ -416,6 +425,67 @@ fn next_check(
         .and_then(|a| a.due_at)
         .filter(|due| *due > now)
         .map_or(next, |due| next.min(due))
+}
+
+const DAY_SECONDS: i64 = 86_400;
+
+/// How long Flow asks an owner about a request that may have arrived: while
+/// the owner keeps the key, and at least one day.
+fn asks_until(first_sent: DateTime<Utc>, receipt_seconds: i64) -> DateTime<Utc> {
+    first_sent + chrono::Duration::seconds(receipt_seconds.max(DAY_SECONDS))
+}
+
+/// The end of the questions about a request whose contract leaves out
+/// `recovery`. Its recovery time ends the sends alone. Afterwards Flow only
+/// looks, because after a restore from a backup an owner does not know what it
+/// did after it, so a new send is the decision of a person.
+fn looks_until(
+    effect: &Row,
+    op: &registry_flow_core::Operation,
+    receipt_seconds: i64,
+    deadline: i64,
+) -> Result<Option<DateTime<Utc>>> {
+    if !op.recovery.left_out
+        || effect.get::<_, &str>("kind") == "read"
+        || effect.get::<_, Option<Value>>("acceptance").is_some()
+    {
+        return Ok(None);
+    }
+    let end = timestamp(deadline)?;
+    Ok(effect
+        .get::<_, Option<DateTime<Utc>>>("first_handed_at")
+        .map(|first| asks_until(first, receipt_seconds).min(end)))
+}
+
+/// The time until the next question in a long wait: a twentieth of the wait so
+/// far, at least two minutes and at most one hour, and up to one minute more to
+/// keep the runs apart. A longer reviewed delay stays.
+fn long_pause(waited: chrono::Duration, usual_seconds: i64, random: u64) -> chrono::Duration {
+    let base = (waited.num_milliseconds() / 20)
+        .clamp(120_000, 3_600_000)
+        .max(usual_seconds * 1000);
+    chrono::Duration::milliseconds(base + (random % 60_001) as i64)
+}
+
+#[test]
+fn a_long_wait_asks_less_and_less_often() {
+    let waited = |seconds, usual, random| {
+        long_pause(chrono::Duration::seconds(seconds), usual, random).num_seconds()
+    };
+    assert_eq!(waited(0, 5, 0), 120);
+    assert_eq!(waited(3_600, 120, 0), 180);
+    assert_eq!(waited(18_000, 120, 0), 900);
+    assert_eq!(waited(7 * 86_400, 120, 0), 3_600);
+    assert_eq!(waited(7 * 86_400, 120, 60_000), 3_660);
+    // A reviewed delay is never shortened.
+    assert_eq!(waited(3_600, 7_200, 0), 7_200);
+    // A whole day needs few questions.
+    let (mut at, mut asked) = (3_600, 0);
+    while at < DAY_SECONDS {
+        at += waited(at, 120, 0);
+        asked += 1;
+    }
+    assert!(asked < 80, "{asked} questions");
 }
 
 /// The time until an owner that gave no answer is asked again: as long as it
@@ -624,6 +694,120 @@ fn refused(reason: &str) -> bool {
 
 const RECIPIENT_ISSUER_UNKNOWN: &str = "recipient-issuer-unknown";
 
+/// A step that stopped before its first request left. Its cause may be gone, and
+/// the next try passes every check again.
+fn unsent_hold(reason: &str) -> bool {
+    matches!(
+        reason,
+        "invalid-evidence" | "binding-invalid" | "condition-refused" | "duplicate-business-key"
+    )
+}
+
+/// The owner answered, and Flow could not accept the answer. A person can have
+/// the owner asked again, but no send ever follows from such an answer.
+fn evidence_hold(reason: &str) -> bool {
+    matches!(
+        reason,
+        "invalid-evidence" | "binding-invalid" | "evidence-mismatch" | "acceptance-mismatch"
+    ) || refusal(reason).is_some()
+}
+
+/// Every reason that can hold a step. A test walks a step of each kind through
+/// all of them to the end of its run.
+pub(crate) const HOLDS: [&str; 22] = [
+    "acceptance-mismatch",
+    OTHER_ACCOUNT,
+    "attempt-budget",
+    "audit-unavailable",
+    "authority-denied",
+    "binding-invalid",
+    "condition-refused",
+    INACTIVE_DELIVERY,
+    "duplicate-business-key",
+    "evidence-conflict",
+    "evidence-mismatch",
+    "invalid-evidence",
+    "not-sent",
+    UNFIT,
+    OWNER_REFUSED,
+    "owner-unavailable",
+    RECIPIENT_ISSUER_UNKNOWN,
+    "recovery-expired",
+    "return-proof-unavailable",
+    "token-unavailable",
+    "unknown",
+    UNTRUSTED_KEY,
+];
+
+/// An answer signed with a key that the operator has not activated.
+const UNTRUSTED_KEY: &str = "untrusted-key";
+
+/// A block of the whole run whose saved state does not fit together.
+pub(crate) fn damage(reason: &str) -> bool {
+    matches!(
+        reason,
+        "execution-mismatch"
+            | "input-mismatch"
+            | "request-mismatch"
+            | "binding-invalid"
+            | "unverified-result"
+    )
+}
+
+/// The saved state of the run does not fit together. A stop still ends it, as
+/// soon as nothing of it is open at an owner.
+async fn damaged(
+    tx: deadpool_postgres::Transaction<'_>,
+    ticket: Ticket,
+    row: &Row,
+    reason: &str,
+) -> Result<Turn> {
+    if row.get::<_, Option<&str>>("stopping").is_some() {
+        if let Some(receipt) = super::finish_damaged(&tx, ticket.run).await? {
+            return commit(tx, ticket, Turn::Done(receipt)).await;
+        }
+    }
+    block(tx, ticket, reason).await
+}
+
+/// Whether the key of a request can be closed, at its owner or in Flow.
+pub(crate) fn closes(op: &registry_flow_core::Operation) -> bool {
+    op.recovery.settlement == Some(registry_flow_core::Settlement::ByKey)
+        || op.activity == registry_flow_core::Activity::RenderDocument
+}
+
+/// What a person does about a held step. `manual` says that its owner can
+/// neither be asked nor close the key.
+pub(crate) fn way_out(reason: &str, handed: bool, read: bool, manual: bool) -> OccurrenceAction {
+    use OccurrenceAction::{Cancel, CloseUnverified, Reconcile};
+    if reason == "evidence-conflict" || reason == SETTLING || handed && manual && !read {
+        CloseUnverified
+    } else if access_hold(reason)
+        || read && reason == UNTRUSTED_KEY
+        || !handed && unsent_hold(reason)
+        || handed
+            && !read
+            && (evidence_hold(reason)
+                || matches!(
+                    reason,
+                    "unknown" | "recovery-expired" | "attempt-budget" | "condition-refused"
+                ))
+    {
+        Reconcile
+    } else {
+        Cancel
+    }
+}
+
+/// The owner said clearly that it does not do this. Its public code, if it gave
+/// one, follows the reason.
+pub(crate) const OWNER_REFUSED: &str = "owner-refused";
+
+pub(crate) fn refusal(reason: &str) -> Option<&str> {
+    let code = reason.strip_prefix(OWNER_REFUSED)?;
+    code.strip_prefix(':').or(code.is_empty().then_some(""))
+}
+
 // None of these reasons follows from an answer. Nothing was sent, and the check
 // may be repeated without an operator while the operation has time left.
 fn absence(reason: &str) -> bool {
@@ -646,10 +830,23 @@ const REPEATING: &str = "repeating:";
 /// request was prepared under. The check is repeated until that account is back.
 const OTHER_ACCOUNT: &str = "account-changed";
 
+// After a stop the owner is asked to close each open key. The mark says that
+// this happened. A pause keeps its reason and start behind it, as above. A
+// bare mark without a next check waits for a person, and the execution keeps
+// the reason.
+const SETTLING: &str = "settling";
+
+fn settling(effect: &Row) -> bool {
+    effect
+        .get::<_, Option<&str>>("reason")
+        .is_some_and(|r| r.starts_with(SETTLING))
+}
+
 fn repeating(effect: &Row) -> Option<(&str, DateTime<Utc>)> {
-    let (reason, since) = effect
-        .get::<_, Option<&str>>("reason")?
-        .strip_prefix(REPEATING)?
+    let mark = effect.get::<_, Option<&str>>("reason")?;
+    let (reason, since) = mark
+        .strip_prefix(REPEATING)
+        .or_else(|| mark.strip_prefix(SETTLING)?.strip_prefix(':'))?
         .split_once(':')?;
     let since = since.split_once(':').map_or(since, |(since, _limit)| since);
     Some((reason, DateTime::from_timestamp(since.parse().ok()?, 0)?))
@@ -671,14 +868,36 @@ fn repeat(
     )
 }
 
+/// The mark of a close that got no answer yet, and the pause until the next
+/// one. The pauses grow further after the first hour.
+fn settle_later(
+    effect: &Row,
+    reason: &str,
+    now: DateTime<Utc>,
+    usual: i64,
+) -> (String, chrono::Duration) {
+    let since = repeating(effect)
+        .filter(|_| settling(effect))
+        .map_or(now, |(_, since)| since);
+    let random = Uuid::new_v4().as_u64_pair().1;
+    (
+        format!("{SETTLING}:{reason}:{}", since.timestamp()),
+        if now - since < chrono::Duration::hours(1) {
+            pause(now - since, usual, random)
+        } else {
+            long_pause(now - since, usual, random)
+        },
+    )
+}
+
 fn awaits(reason: &str) -> bool {
-    reason == "settling" || reason.starts_with(REPEATING)
+    reason.starts_with(SETTLING) || reason.starts_with(REPEATING)
 }
 
 /// Whether a stopped effect keeps the time of its next check. Every other
 /// reason to wait ends with the stop, and the owner is asked at once.
 fn settles(effect: &Row) -> bool {
-    effect.get::<_, Option<&str>>("reason") == Some("settling") || awaits_account(effect)
+    settling(effect) || awaits_account(effect)
 }
 
 fn awaits_account(effect: &Row) -> bool {
@@ -729,9 +948,10 @@ fn nothing_taken(state: &Execution, key: &str, earlier_attempts: i16) -> bool {
 
 /// Whether the answer of the owner that it does not know a key can still say
 /// something. A partner outside the products promises to keep a key only for
-/// the time of its receipts.
+/// the time of its receipts, unless its contract says that it keeps every key.
 pub(crate) fn remembered(
     activity: registry_flow_core::Activity,
+    keeps_every_key: bool,
     first_sent: DateTime<Utc>,
     receipt_seconds: i64,
     now: DateTime<Utc>,
@@ -739,7 +959,8 @@ pub(crate) fn remembered(
     !matches!(
         activity,
         registry_flow_core::Activity::CallExternal | registry_flow_core::Activity::HttpRequest
-    ) || now < first_sent + chrono::Duration::seconds(receipt_seconds)
+    ) || keeps_every_key
+        || now < first_sent + chrono::Duration::seconds(receipt_seconds)
 }
 
 #[test]
@@ -748,18 +969,29 @@ fn a_partner_outside_the_products_keeps_a_key_for_the_time_of_its_receipts() {
     let first = Utc::now();
     let after = |seconds| first + chrono::Duration::seconds(seconds);
     for partner in [CallExternal, HttpRequest] {
-        assert!(remembered(partner, first, 300, after(299)));
-        assert!(!remembered(partner, first, 300, after(300)));
+        assert!(remembered(partner, false, first, 300, after(299)));
+        assert!(!remembered(partner, false, first, 300, after(300)));
+        assert!(remembered(partner, true, first, 300, after(300)));
     }
-    assert!(remembered(SendMessage, first, 300, after(300)));
+    assert!(remembered(SendMessage, false, first, 300, after(300)));
 }
 
-fn clear_access_hold(state: &mut Execution, key: &str) -> bool {
+/// Whether a new check may lift this hold before a send.
+fn restorable(e: &Row, reason: &str) -> bool {
+    access_hold(reason)
+        || e.get::<_, &str>("kind") == "read" && reason == UNTRUSTED_KEY
+        || e.get::<_, Option<DateTime<Utc>>>("first_handed_at")
+            .is_none()
+            && unsent_hold(reason)
+}
+
+fn clear_access_hold(state: &mut Execution, e: &Row) -> bool {
+    let key: &str = e.get("step");
     let Some(reasons) = state.holds.get_mut(key) else {
         return false;
     };
     let before = reasons.len();
-    reasons.retain(|reason| !access_hold(reason));
+    reasons.retain(|reason| !restorable(e, reason));
     let changed = before != reasons.len();
     if reasons.is_empty() {
         state.holds.remove(key);
@@ -793,9 +1025,11 @@ pub(crate) async fn mark_rechecks(
     stopping: bool,
     interrupted: bool,
     send_again: Option<&str>,
-) -> Result<Execution> {
+) -> Result<Rechecks> {
     let mut state = load(tx, run).await?;
     let mut keys = Vec::new();
+    let mut asked = 0;
+    let mut left = BTreeSet::new();
     let mut sending = false;
     let rows = tx.query(
         "SELECT *, recovery_until<=clock_timestamp() AS expired FROM flow_effects e
@@ -805,11 +1039,13 @@ pub(crate) async fn mark_rechecks(
     ).await?;
     for e in rows {
         if marked(&e) {
+            asked += 1;
             continue;
         }
         let request = checked_request(&e, run)?;
         let key = &request.step;
         let op = request.selected(plan).ok_or(Error::Incompatible)?;
+        let closing = stopping && closable(&e, &state, op);
         let reason = e.get::<_, Option<&str>>("reason").filter(|r| !awaits(r));
         let expired = e.get::<_, bool>("expired");
         let handed = e
@@ -821,6 +1057,7 @@ pub(crate) async fn mark_rechecks(
             || state.holds.contains_key(key)
             || lease
             || expired
+            || closing
             || interrupted && reserved)
         {
             continue; // An ordinary accepted task keeps its appointment.
@@ -838,6 +1075,7 @@ pub(crate) async fn mark_rechecks(
                 .is_none_or(|h| h.iter().all(|r| r == "unknown"))
         {
             if matches!(phase, "retryable" | "unsent") {
+                asked += 1;
                 continue;
             }
             if phase == "unknown"
@@ -852,6 +1090,7 @@ pub(crate) async fn mark_rechecks(
                     &[&run, key],
                 )
                 .await?;
+                asked += 1;
                 continue;
             }
         }
@@ -873,12 +1112,16 @@ pub(crate) async fn mark_rechecks(
             reason
         };
         let recoverable = |r: &str| {
-            access_hold(r)
+            closing
+                || access_hold(r)
+                || !handed && unsent_hold(r)
+                || r == UNTRUSTED_KEY && plain_read(op)
                 || handed
                     && matches!(
                         r,
                         "unknown" | "recovery-expired" | "attempt-budget" | "condition-refused"
                     )
+                || handed && evidence_hold(r)
                 || r == "acceptance-mismatch"
                     && op.activity == registry_flow_core::Activity::SendMessage
                     && request.call["evidence"] == "delivered"
@@ -891,18 +1134,39 @@ pub(crate) async fn mark_rechecks(
             .is_some_and(|h| h.iter().any(|r| !recoverable(r)))
             || reason.is_some_and(|r| !recoverable(r))
         {
+            left.extend(state.holds.get(key).into_iter().flatten().cloned());
+            left.extend(reason.map(str::to_owned));
             continue;
         }
         // Unsent work and plain reads need remaining dispatch authority.
         // A manual write that may have left has no owner observation.
-        if !handed || plain_read(op) {
+        if closing {
+            // The stop closes the key, whatever is left of the approved tries.
+        } else if !handed || plain_read(op) {
             let spent = i64::from(e.get::<_, i16>("attempts"));
-            let kept = reason.is_some_and(|r| refused(r) || absence(r));
+            // A read changes nothing outside Flow. A person who asks again
+            // gives it the approved attempts and time again, whatever held it.
+            let renewed = handed
+                && (expired
+                    || spent >= i64::from(op.recovery.maximum_attempts.get())
+                    || reason.is_some_and(|r| r == UNTRUSTED_KEY || evidence_hold(r)));
+            let kept =
+                renewed || reason.is_some_and(|r| refused(r) || absence(r) || unsent_hold(r));
             if stopping
                 || expired && !kept
-                || spent >= i64::from(op.recovery.maximum_attempts.get())
+                || spent >= i64::from(op.recovery.maximum_attempts.get()) && !renewed
             {
+                left.extend(state.holds.get(key).into_iter().flatten().cloned());
+                left.extend(reason.map(str::to_owned));
                 continue;
+            }
+            if renewed {
+                tx.execute(
+                    "UPDATE flow_effects SET attempts=0,phase='retryable'
+                    WHERE run_id=$1 AND step=$2",
+                    &[&run, key],
+                )
+                .await?;
             }
             // Nobody has the request: the last check got no answer, or the
             // owner refused the first try. The operator who asks again gives
@@ -929,6 +1193,8 @@ pub(crate) async fn mark_rechecks(
         } else if op.recovery.settlement == Some(registry_flow_core::Settlement::Manual)
             || stopping && e.get::<_, &str>("kind") == "read"
         {
+            left.extend(state.holds.get(key).into_iter().flatten().cloned());
+            left.extend(reason.map(str::to_owned));
             continue;
         }
         if let Some(reason) = reason.or((handed && reserved && !lease).then_some("unknown")) {
@@ -959,17 +1225,27 @@ pub(crate) async fn mark_rechecks(
         )
         .await?;
     }
-    Ok(state)
+    asked += keys.len() as u32;
+    Ok(Rechecks { state, asked, left })
+}
+
+pub(crate) struct Rechecks {
+    pub state: Execution,
+    /// Requests whose owner is asked, or whose next try is already planned.
+    pub asked: u32,
+    /// Why the owner of the other held steps is not asked.
+    pub left: BTreeSet<String>,
 }
 
 fn plain_read(op: &registry_flow_core::Operation) -> bool {
     op.plain_read()
 }
 
-// The exception applies only when every other hold is an attempted,
-// retryable plain read. Check the ledger under the same run lock both
-// before and after the live access check.
-async fn independent_reads(
+// The exception applies only when every other hold is a step that is ready
+// to go again: an attempted plain read, or a request whose owner said that it
+// does not know the key. Check the ledger under the same run lock both before
+// and after the live access check.
+async fn ready_again(
     tx: &Transaction<'_>,
     run: Uuid,
     state: &Execution,
@@ -989,7 +1265,10 @@ async fn independent_reads(
                             .get(&intent.occurrence.step)
                     })
                     .and_then(|step| plan.operation(step))
-                    .is_some_and(plain_read)
+                    .is_some_and(|op| {
+                        plain_read(op)
+                            || op.recovery.protection == registry_flow_core::Protection::BusinessKey
+                    })
         })
     {
         return Ok(false);
@@ -997,13 +1276,41 @@ async fn independent_reads(
     let count = tx
         .query_one(
             "SELECT count(*) FROM flow_effects WHERE run_id=$1 AND step=ANY($2)
-          AND phase='retryable' AND attempts>0 AND kind='read'
+          AND phase='retryable' AND attempts>0
           AND first_handed_at IS NOT NULL AND disposition IS NULL",
             &[&run, &state.holds.keys().collect::<Vec<_>>()],
         )
         .await?
         .get::<_, i64>(0);
     Ok(count == state.holds.len() as i64)
+}
+
+/// End one held step whose outcome only a person can judge. The caller has
+/// checked the right, the time and that a close did not settle the step.
+/// Returns whether the execution of the run can still be read.
+pub(crate) async fn release(tx: &Transaction<'_>, run: Uuid, key: &str) -> Result<bool> {
+    let Ok(mut state) = load(tx, run).await else {
+        return Ok(false);
+    };
+    state.holds.remove(key);
+    save(tx, run, &state).await?;
+    Ok(true)
+}
+
+/// Whether the owner can say, by the key of the request, that it did or will
+/// do nothing. A stop asks for that whatever held the step before, and however
+/// long ago the request left. Two answers that contradict each other need a
+/// person instead.
+fn closable(e: &Row, state: &Execution, op: &registry_flow_core::Operation) -> bool {
+    e.get::<_, Option<&str>>("disposition").is_none()
+        && e.get::<_, Option<DateTime<Utc>>>("first_handed_at")
+            .is_some()
+        && e.get::<_, &str>("kind") != "read"
+        && closes(op)
+        && !state
+            .holds
+            .get(e.get::<_, &str>("step"))
+            .is_some_and(|h| h.contains("evidence-conflict"))
 }
 
 // An owner that took the work may have finished it while nobody asked, for
@@ -1027,7 +1334,7 @@ fn can_dispatch(e: &Row, state: &Execution, independent: bool) -> bool {
             (independent || state.holds.len() == 1)
                 && reasons
                     .iter()
-                    .all(|r| r == "unknown" || marked(e) && access_hold(r))
+                    .all(|r| r == "unknown" || marked(e) && restorable(e, r))
         })
 }
 
@@ -1037,17 +1344,23 @@ fn choose(
     state: &Execution,
     independent: bool,
     last_look: bool,
+    closing: bool,
 ) -> Option<(DateTime<Utc>, Mode)> {
     let phase: &str = e.get("phase");
     let cutoff: DateTime<Utc> = e.get("recovery_until");
     let due = e.get::<_, Option<DateTime<Utc>>>("next_check");
     let recheck = marked(e);
+    if closing {
+        let at = if settles(e) { due? } else { now };
+        return Some((at, Mode::Close));
+    }
     let expired = now >= cutoff;
     if !recheck && (expired && !last_look || due.is_none()) {
         return None;
     }
-    let closing = closing(state, e.get("step"));
-    let mode = if closing {
+    // The owner of this work has no way to close it, so a person ends it.
+    let ending = self::closing(state, e.get("step"));
+    let mode = if ending {
         Mode::Close
     } else if (recheck || expired)
         && e.get::<_, &str>("kind") != "read"
@@ -1063,12 +1376,26 @@ fn choose(
     } else {
         Mode::Lookup
     };
-    let at = if closing && !settles(e) || recheck && (mode != Mode::Dispatch || due.is_none()) {
+    let at = if ending && !settles(e) || recheck && (mode != Mode::Dispatch || due.is_none()) {
         now
     } else {
         due?
     };
     Some((at, mode))
+}
+
+async fn late_answer(tx: &Transaction<'_>, run: Uuid, key: &str, value: &Value) -> Result<()> {
+    let added = tx
+        .execute(
+            "INSERT INTO flow_effect_conflicts(run_id,step,evidence_digest,evidence)
+            VALUES ($1,$2,$3,$4) ON CONFLICT DO NOTHING",
+            &[&run, &key, &digest(value)?, value],
+        )
+        .await?;
+    if added == 1 {
+        audit(tx, run, "late-evidence", "worker", json!({"key":key})).await?;
+    }
+    Ok(())
 }
 
 async fn conflict(tx: &Transaction<'_>, run: Uuid, key: &str, value: &Value) -> Result<()> {
@@ -1114,7 +1441,7 @@ impl Flow {
         let now: DateTime<Utc> = row.get("observed");
         let compiled = plan.execution().ok_or(Error::Incompatible)?;
         let Ok(mut state) = load(&tx, run).await else {
-            return block(tx, ticket, "execution-mismatch").await;
+            return damaged(tx, ticket, row, "execution-mismatch").await;
         };
         if state.root != row.get::<_, &str>("trigger_id")
             || admission::restore(
@@ -1124,7 +1451,7 @@ impl Flow {
             )
             .is_err()
         {
-            return block(tx, ticket, "input-mismatch").await;
+            return damaged(tx, ticket, row, "input-mismatch").await;
         }
         let mut stop: Option<String> = row.get("stopping");
         if now.timestamp_millis() >= state.deadline
@@ -1168,7 +1495,8 @@ impl Flow {
                         && row.get::<_, Option<DateTime<Utc>>>("started_at").is_none(),
                     None,
                 )
-                .await?;
+                .await?
+                .state;
             }
         }
         let mut event = if stop.is_some() {
@@ -1187,13 +1515,13 @@ impl Flow {
         for effect in &effects {
             let key: String = effect.get("step");
             let Ok(request) = checked_request(effect, run) else {
-                return block(tx, ticket, "request-mismatch").await;
+                return damaged(tx, ticket, row, "request-mismatch").await;
             };
             let Some(binding) = plan.package().bindings.get(&request.operation) else {
-                return block(tx, ticket, "binding-invalid").await;
+                return damaged(tx, ticket, row, "binding-invalid").await;
             };
             if json!(binding.kind) != effect.get::<_, &str>("kind") {
-                return block(tx, ticket, "binding-invalid").await;
+                return damaged(tx, ticket, row, "binding-invalid").await;
             }
             // Older checkpoints can already contain the completion and still
             // hold its expiry. Reapply only the matching committed proof.
@@ -1255,7 +1583,7 @@ impl Flow {
                 return block(tx, ticket, "duplicate-business-key").await
             }
             Err(_private_transition_diagnostic) => {
-                return block(tx, ticket, "unverified-result").await
+                return damaged(tx, ticket, row, "unverified-result").await
             }
         };
         let state = change.state;
@@ -1334,7 +1662,7 @@ impl Flow {
         let mut active = 0;
         let mut scheduled = BTreeSet::new();
         let mut next = change.due.map(timestamp).transpose()?;
-        let independent = independent_reads(&tx, run, &state, compiled).await?;
+        let independent = ready_again(&tx, run, &state, compiled).await?;
         let mut selected = None;
         for e in &effects {
             let key: &str = e.get("step");
@@ -1367,9 +1695,25 @@ impl Flow {
                 next = Some(next.map_or(lease, |n| n.min(lease)));
                 continue;
             }
+            let closing = closing(&state, key)
+                && checked_request(e, run)?
+                    .selected(plan)
+                    .is_some_and(|op| closable(e, &state, op));
             let expired = now >= e.get::<_, DateTime<Utc>>("recovery_until");
-            let last_look = expired && taken(e, run, plan)?;
+            let looking = match checked_request(e, run)?.selected(plan) {
+                Some(op) if expired && !self::closing(&state, key) => {
+                    let binding = plan
+                        .package()
+                        .bindings
+                        .get(&checked_request(e, run)?.operation);
+                    let keeps = binding.ok_or(Error::Incompatible)?.receipt_seconds;
+                    looks_until(e, op, keeps, state.deadline)?.is_some_and(|end| now < end)
+                }
+                _ => false,
+            };
+            let last_look = looking || expired && taken(e, run, plan)?;
             if expired
+                && !closing
                 && !last_look
                 && (!marked(e)
                     || e.get::<_, Option<DateTime<Utc>>>("first_handed_at")
@@ -1385,7 +1729,7 @@ impl Flow {
                 };
                 return hold(tx, ticket, key, reason).await;
             }
-            let Some((at, mode)) = choose(e, now, &state, independent, last_look) else {
+            let Some((at, mode)) = choose(e, now, &state, independent, last_look, closing) else {
                 continue;
             };
             if at > now {
@@ -1500,18 +1844,13 @@ impl Flow {
             return block(tx, ticket, "binding-invalid").await;
         }
         let operation = request.selected(plan).ok_or(Error::Incompatible)?;
-        if matches!(mode, Mode::Close | Mode::Lookup)
-            && operation.recovery.settlement == Some(registry_flow_core::Settlement::Manual)
+        // Flow keeps a document in its own table and closes that key itself.
+        if mode == Mode::Close && !closes(operation)
+            || mode == Mode::Lookup
+                && operation.recovery.settlement == Some(registry_flow_core::Settlement::Manual)
         {
             // There is no owner close operation. A Stop cannot authorize a second send.
             return hold(tx, ticket, &request.step, "unknown").await;
-        }
-        // Flow keeps a document in its own table and closes that key itself.
-        if mode == Mode::Close
-            && operation.recovery.settlement != Some(registry_flow_core::Settlement::ByKey)
-            && operation.activity != registry_flow_core::Activity::RenderDocument
-        {
-            return block(tx, ticket, "binding-invalid").await;
         }
         let reconciliation = if matches!(binding.kind, Kind::Review | Kind::Answer) {
             // An accepted task's next poll is independent of send retries.
@@ -1551,9 +1890,11 @@ impl Flow {
         let lease_until = now + lease_time(&binding)?;
         tx.execute(
             "UPDATE flow_effects SET lease_epoch=lease_epoch+1,leased_until=$3,
-            reason=CASE WHEN reason='recheck' THEN 'recheck:' || lease_epoch ELSE reason END
+            reason=CASE WHEN $4 AND NOT starts_with(coalesce(reason,''),$5) THEN $5
+                WHEN reason='recheck' THEN 'recheck:' || lease_epoch ELSE reason END,
+            next_check=CASE WHEN $4 THEN $3 ELSE next_check END
             WHERE run_id=$1 AND step=$2",
-            &[&run, &key, &lease_until],
+            &[&run, &key, &lease_until, &(mode == Mode::Close), &SETTLING],
         )
         .await?;
         tx.commit().await?;
@@ -1570,10 +1911,13 @@ impl Flow {
                 unfit = super::does_not_fit(&error);
                 return Err(error);
             }
-            self.owner.access(&request).await?;
-            // A request that the owner refused without a record keeps its
-            // preparation. It is a first attempt again.
-            if first && mode == Mode::Dispatch && request.protected.get("prepared").is_none() {
+            // A close sends nothing new. The owner's part checks the caller and
+            // the original request, and a later change of a policy or a
+            // directory must not keep the key open.
+            if mode != Mode::Close {
+                self.owner.access(&request).await?;
+            }
+            if first && mode == Mode::Dispatch {
                 let prepared = self.owner.prepare(&request).await?;
                 match prepared {
                     Some(value) if value.is_object() => request.protected["prepared"] = value,
@@ -1672,10 +2016,13 @@ impl Flow {
                 return commit(tx, ticket, Turn::Continue).await;
             }
             let sending = mode == Mode::Dispatch;
+            let first_sent = current.get::<_, Option<DateTime<Utc>>>("first_handed_at");
+            let looks = looks_until(&current, operation, binding.receipt_seconds, state.deadline)?
+                .filter(|_| mode == Mode::Lookup && observed >= deadline);
             let limit = if patient {
                 timestamp(state.deadline)?
             } else {
-                deadline
+                looks.unwrap_or(deadline)
             };
             let (mut waiting, wait) =
                 repeat(&current, reason, observed, binding.retry_delay_seconds);
@@ -1683,19 +2030,44 @@ impl Flow {
                 observed,
                 if sending {
                     wait
+                } else if let Some(first) = first_sent.filter(|_| looks.is_some()) {
+                    long_pause(
+                        observed - first,
+                        binding.retry_delay_seconds,
+                        Uuid::new_v4().as_u64_pair().1,
+                    )
                 } else {
                     chrono::Duration::seconds(reconciliation)
                 },
                 limit,
                 accepted.as_ref(),
             );
-            if !sending && !recheck && absence(reason) && observed >= limit {
+            if !sending && (!recheck || looks.is_some()) && absence(reason) && observed >= limit {
                 reason = "recovery-expired";
             }
             // An operator who asked for this check gets its answer. A send
             // that may have left needs another check before its time ends.
-            if recheck || !absence(reason) || sending && !patient && next >= limit {
+            if mode == Mode::Close {
+                if first_sent.is_some_and(|f| observed >= asks_until(f, binding.receipt_seconds)) {
+                    return hold(tx, ticket, &key, "recovery-expired").await;
+                }
+                let (mark, wait) = settle_later(&current, reason, observed, reconciliation);
+                tx.execute(
+                    "UPDATE flow_effects SET reason=$3,next_check=$4,leased_until=NULL
+                    WHERE run_id=$1 AND step=$2",
+                    &[&run, &key, &mark, &(observed + wait)],
+                )
+                .await?;
+                return commit(tx, ticket, Turn::Continue).await;
+            }
+            if recheck && looks.is_none()
+                || !absence(reason)
+                || sending && !patient && next >= limit
+            {
                 return hold(tx, ticket, &key, reason).await;
+            }
+            if recheck {
+                forget_order(&tx, run, &key).await?;
             }
             if closing(&state, &key) {
                 waiting = "settling".to_owned();
@@ -1703,7 +2075,8 @@ impl Flow {
             tx.execute(
                 "UPDATE flow_effects SET reason=$3,leased_until=NULL,next_check=$4,recovery_until=$5
                 WHERE run_id=$1 AND step=$2",
-                &[&run, &key, &waiting, &next, &limit],
+                // The end of the sends stays where it is.
+                &[&run, &key, &waiting, &next, &looks.map_or(limit, |_| deadline)],
             )
             .await?;
             // One entry for each absence, however long it lasts.
@@ -1722,17 +2095,12 @@ impl Flow {
         // Access alone cannot settle the original uncertainty. Evaluate a
         // dispatch against a local copy and keep the durable fence in place
         // throughout any owner call, even if this worker disappears.
-        let corrects = mode == Mode::Dispatch
-            && state
-                .holds
-                .get(&key)
-                .is_some_and(|reasons| reasons.contains(RECIPIENT_SIGN_IN_MISSING));
-        let restored = recheck && mode == Mode::Dispatch && clear_access_hold(&mut state, &key);
+        let restored = recheck && mode == Mode::Dispatch && clear_access_hold(&mut state, &current);
         if mode == Mode::Dispatch
             && !can_dispatch(
                 &current,
                 &state,
-                independent_reads(
+                ready_again(
                     &tx,
                     run,
                     &state,
@@ -1967,7 +2335,7 @@ impl Flow {
         }
         // The author's event ends this work while the run goes on. It is
         // settled as in a stopped run, and a result that came first counts.
-        let closing =
+        let ending =
             stopping || a.mode == Mode::Close && self::closing(&load(&tx, run).await?, key);
         let saved_acceptance = e
             .get::<_, Option<Value>>("acceptance")
@@ -2011,7 +2379,17 @@ impl Flow {
                 _ => None,
             };
             if let Some((kind, output, evidence)) = late {
-                if disposition != "abandoned"
+                if disposition == "unverified" {
+                    // A person ended the step before this answer came. Keep
+                    // the answer beside the report.
+                    late_answer(
+                        &tx,
+                        run,
+                        key,
+                        &json!({"disposition":kind,"evidence":evidence,"output":output}),
+                    )
+                    .await?;
+                } else if disposition != "abandoned"
                     && (disposition != kind
                         || e.get::<_, Option<Value>>("evidence").as_ref() != Some(evidence)
                         || e.get::<_, Option<Value>>("output").as_ref() != Some(&output))
@@ -2069,6 +2447,7 @@ impl Flow {
         };
         let other_account = matches!(observation, Observation::OtherAccount);
         let recheck = marked(&e);
+        let closing = ending && a.mode == Mode::Close;
         // An answer that was on its way before the order says nothing about it.
         if recheck
             && recheck_epoch(&e).is_none()
@@ -2116,7 +2495,7 @@ impl Flow {
             {
                 return acknowledge(tx, ticket, &row).await;
             }
-            let mut changed = same_check && clear_access_hold(&mut state, key);
+            let mut changed = same_check && clear_access_hold(&mut state, &e);
             if let Some(reasons) = state.holds.get_mut(key) {
                 if reasons.contains("acceptance-mismatch")
                     && matches!(
@@ -2131,19 +2510,36 @@ impl Flow {
                     if stale {
                         return acknowledge(tx, ticket, &row).await;
                     }
-                    if !recheck || operation.activity != registry_flow_core::Activity::SendMessage {
+                    if !recheck && !closing {
                         return hold(tx, ticket, key, "acceptance-mismatch").await;
                     }
-                    let Some(value) =
-                        historical_acceptance(&tx, &a, &observation, now, stopping).await?
-                    else {
-                        return hold(tx, ticket, key, "acceptance-mismatch").await;
-                    };
-                    acceptance = Some(value);
+                    if operation.activity == registry_flow_core::Activity::SendMessage {
+                        let Some(value) =
+                            historical_acceptance(&tx, &a, &observation, now, stopping).await?
+                        else {
+                            return hold(tx, ticket, key, "acceptance-mismatch").await;
+                        };
+                        acceptance = Some(value);
+                    }
                     changed |= reasons.remove("acceptance-mismatch");
                 }
                 if matches!(observation, Observation::Accepted(_)) {
                     changed |= reasons.remove("unknown");
+                }
+                // The new answer is checked below, and holds again if it does
+                // not fit either.
+                if same_check
+                    && matches!(
+                        observation,
+                        Observation::Accepted(_)
+                            | Observation::Confirmed { .. }
+                            | Observation::Expired { .. }
+                            | Observation::Pending
+                    )
+                {
+                    let before = reasons.len();
+                    reasons.retain(|r| r == "acceptance-mismatch" || !evidence_hold(r));
+                    changed |= before != reasons.len();
                 }
                 if reasons.is_empty() {
                     state.holds.remove(key);
@@ -2163,6 +2559,21 @@ impl Flow {
                 a.binding.retry_delay_seconds
             },
         );
+        let first_sent = e.get::<_, Option<DateTime<Utc>>>("first_handed_at");
+        // The sends are over, and Flow still looks for the receipt.
+        let looks = if a.mode == Mode::Lookup && now >= cutoff && !stopping {
+            let deadline = load(&tx, run).await?.deadline;
+            looks_until(&e, operation, a.binding.receipt_seconds, deadline)?
+        } else {
+            None
+        };
+        if let Some(first) = first_sent.filter(|_| looks.is_some()) {
+            delay = long_pause(
+                now - first,
+                a.binding.retry_delay_seconds,
+                Uuid::new_v4().as_u64_pair().1,
+            );
+        }
         let mut absent_since;
         let mut reason = None;
         let mut terminal = None;
@@ -2180,6 +2591,11 @@ impl Flow {
             .flatten()
             .map(|s| e.get::<_, DateTime<Utc>>("reserved_at") + chrono::Duration::seconds(s));
         match observation {
+            // The office ended the task with the answer to a close. Whatever
+            // does not fit in it is kept as evidence, and nothing uses it.
+            Observation::Accepted(value) if closing && human && !a.accepts(&value, now) => {
+                terminal = Some(("closed", "closed", json!({"acceptance":value}), json!({})));
+            }
             Observation::Accepted(value) => {
                 if a.binding.kind == Kind::Read || !a.accepts(&value, now) {
                     return hold(tx, ticket, key, "acceptance-mismatch").await;
@@ -2211,9 +2627,15 @@ impl Flow {
                                 self.owner.completion_field(&a.request),
                             ))
                 {
-                    return hold(tx, ticket, key, "evidence-mismatch").await;
+                    if !(closing && human && evidence.is_object()) {
+                        return hold(tx, ticket, key, "evidence-mismatch").await;
+                    }
+                    // The office had decided before the close. A decision that
+                    // does not fit its question is kept, and nothing uses it.
+                    terminal = Some(("closed", "closed", evidence, json!({})));
+                } else {
+                    terminal = Some(("confirmed", "committed", evidence, output));
                 }
-                terminal = Some(("confirmed", "committed", evidence, output));
             }
             Observation::DeliveredAccessInactive { evidence } => {
                 let proof = inactive_receipt(evidence)
@@ -2250,9 +2672,10 @@ impl Flow {
             }
             Observation::Closed { evidence }
                 if closing
-                    && a.mode == Mode::Close
                     && evidence.is_object()
-                    && (human || prevented(&evidence, &a.request.operation_key)) =>
+                    && (human
+                        || prevented(&evidence, &a.request.operation_key)
+                        || ended(&evidence, &a.request.operation_key)) =>
             {
                 let disposition = if evidence["prevented"] == true {
                     "prevented"
@@ -2368,7 +2791,7 @@ impl Flow {
                 ));
                 // The time that the owner asked for is not taken from the
                 // recovery time of an earlier request.
-                if !proposal_wait {
+                if !proposal_wait && looks.is_none() {
                     let end = timestamp(state.deadline)?;
                     cutoff = if untouched {
                         end
@@ -2382,6 +2805,9 @@ impl Flow {
                     prepare_again(&tx, &a.request, proposal::selected(operation)).await?;
                     phase = "unsent";
                     cutoff = timestamp(load(&tx, run).await?.deadline)?;
+                } else if closing {
+                    (absent_since, delay) = settle_later(&e, OTHER_ACCOUNT, now, reconciliation);
+                    reason = Some(absent_since.as_str());
                 } else {
                     let wait;
                     (absent_since, wait) =
@@ -2444,27 +2870,66 @@ impl Flow {
                 phase = "unknown";
                 reason = Some("unknown");
             }
+            Observation::UntrustedKey => return hold(tx, ticket, key, UNTRUSTED_KEY).await,
+            Observation::Rejected { code } => {
+                let reason = code.map_or(OWNER_REFUSED.into(), |c| format!("{OWNER_REFUSED}:{c}"));
+                return hold(tx, ticket, key, &reason).await;
+            }
+            Observation::Busy {
+                retry_after_seconds,
+                ..
+            } if closing => {
+                let wait;
+                (absent_since, wait) = settle_later(&e, "owner-busy", now, reconciliation);
+                reason = Some(absent_since.as_str());
+                delay = wait.max(asked_wait(
+                    retry_after_seconds,
+                    Uuid::new_v4().as_u64_pair().1,
+                ));
+            }
+            Observation::Unknown if closing => {
+                (absent_since, delay) = settle_later(&e, "owner-unavailable", now, reconciliation);
+                reason = Some(absent_since.as_str());
+            }
+            // The owner forgot the key or never knew it. A person decides.
+            Observation::NoReceipt if closing => {
+                return hold(tx, ticket, key, "unknown").await;
+            }
             Observation::Unknown | Observation::NoReceipt | Observation::ConditionRefused => {
                 let absent = matches!(observation, Observation::NoReceipt);
                 if absent && (a.mode != Mode::Lookup || acceptance.is_some()) {
                     return hold(tx, ticket, key, "invalid-evidence").await;
                 }
                 let mut again = false;
-                if recheck && absent && a.binding.kind != Kind::Read && !closing {
+                if (recheck || looks.is_some()) && absent && a.binding.kind != Kind::Read && !ending
+                {
                     let mut state = load(&tx, run).await?;
                     // A document that is made twice has no second effect.
-                    let taken = operation.activity != registry_flow_core::Activity::RenderDocument
-                        && !nothing_taken(&state, key, a.attempts);
-                    let first_sent = e.get::<_, Option<DateTime<Utc>>>("first_handed_at");
+                    let harmless =
+                        operation.activity == registry_flow_core::Activity::RenderDocument;
+                    let taken = !harmless && !nothing_taken(&state, key, a.attempts);
+                    // An answer that Flow could not accept says that the owner
+                    // had the request, whatever it says now.
+                    let answered = !harmless
+                        && state
+                            .holds
+                            .get(key)
+                            .is_some_and(|h| h.iter().any(|r| evidence_hold(r)));
                     let resend = state.resends.entry(key.clone()).or_default();
                     let by = resend.by.take();
                     let known = first_sent.is_none_or(|first| {
-                        remembered(operation.activity, first, a.binding.receipt_seconds, now)
+                        remembered(
+                            operation.activity,
+                            operation.recovery.keeps_every_key,
+                            first,
+                            a.binding.receipt_seconds,
+                            now,
+                        )
                     });
-                    let possible = operation.recovery.protection
-                        != registry_flow_core::Protection::None
+                    let possible = !answered
+                        && operation.recovery.protection != registry_flow_core::Protection::None
                         && now.timestamp_millis() < state.deadline;
-                    again = possible && (!taken || known && by.is_some());
+                    again = recheck && possible && (!taken || known && by.is_some());
                     resend.absent = possible && known && !again;
                     if again {
                         // The same request goes again under the same key, with
@@ -2492,7 +2957,22 @@ impl Flow {
                     }
                     save(&tx, run, &state).await?;
                 }
-                if recheck && !again && a.mode != Mode::Dispatch && a.binding.kind != Kind::Read {
+                // The owner does not know the key, so waiting finds nothing.
+                if looks.is_some() && !recheck && absent {
+                    return hold(tx, ticket, key, "unknown").await;
+                }
+                // An order to check is answered by nobody now. Flow goes on
+                // looking, and the order sends nothing later.
+                let goes_on = looks.is_some() && matches!(observation, Observation::Unknown);
+                if recheck && goes_on {
+                    forget_order(&tx, run, key).await?;
+                }
+                if recheck
+                    && !goes_on
+                    && !again
+                    && a.mode != Mode::Dispatch
+                    && a.binding.kind != Kind::Read
+                {
                     let reason = if now >= cutoff {
                         "recovery-expired"
                     } else if absent {
@@ -2505,7 +2985,7 @@ impl Flow {
                     return hold(tx, ticket, key, reason).await;
                 }
                 if acceptance.is_none() && !again {
-                    let retry = !closing
+                    let retry = !ending
                         && (a.binding.kind == Kind::Read
                             || absent && a.binding.business_uniqueness)
                         && a.attempts < a.binding.maximum_attempts
@@ -2559,7 +3039,9 @@ impl Flow {
             {
                 phase = "unknown";
                 reason = Some("unknown");
-                delay = delay.min(chrono::Duration::seconds(5));
+                if looks.is_none() {
+                    delay = delay.min(chrono::Duration::seconds(5));
+                }
             }
             Observation::Denied => return hold(tx, ticket, key, "authority-denied").await,
             // The answers of the arms above that did not fit this request, and
@@ -2636,7 +3118,12 @@ impl Flow {
             )
             .await?;
         } else {
-            if now >= cutoff {
+            let over = if closing {
+                first_sent.is_some_and(|f| now >= asks_until(f, a.binding.receipt_seconds))
+            } else {
+                now >= looks.unwrap_or(cutoff)
+            };
+            if over {
                 if let Some(receipt) = &acceptance {
                     tx.execute("UPDATE flow_effects SET phase='accepted',acceptance=$3 WHERE run_id=$1 AND step=$2",
                         &[&run,key,&serde_json::to_value(receipt)?]).await?;
@@ -2648,15 +3135,24 @@ impl Flow {
                 };
                 return hold(tx, ticket, key, reason).await;
             }
-            let mut next = next_check(now, delay, cutoff, acceptance.as_ref());
+            let end = if closing {
+                now + delay
+            } else {
+                looks.unwrap_or(cutoff)
+            };
+            let mut next = next_check(now, delay, end, acceptance.as_ref());
             if let Some(deadline) = deadline.filter(|d| *d > now) {
                 next = next.min(deadline);
             }
-            if closing && !other_account {
-                reason = Some("settling")
-            }
-            if reason == Some("unknown")
-                || other_account && !(closing || unsent || acceptance.is_some())
+            if closing {
+                reason = reason
+                    .filter(|r| r.starts_with(SETTLING))
+                    .or(Some(SETTLING));
+            } else if stopping {
+                // The stop came while this answer was on its way.
+                reason = None;
+            } else if reason == Some("unknown")
+                || other_account && !(unsent || acceptance.is_some())
             {
                 // A sibling may have been checking access outside its
                 // transaction. Fence its send before releasing the run lock.
@@ -2740,6 +3236,19 @@ async fn acknowledge(
     commit(tx, ticket, Turn::Continue).await
 }
 
+/// An order to send again counts for one answer of the owner.
+async fn forget_order(tx: &Transaction<'_>, run: Uuid, key: &str) -> Result<()> {
+    let mut state = load(tx, run).await?;
+    let given = state
+        .resends
+        .get_mut(key)
+        .and_then(|resend| resend.by.take());
+    if given.is_some() {
+        save(tx, run, &state).await?;
+    }
+    Ok(())
+}
+
 /// Keep the operation for an operator. The log names the run, the step of the
 /// author and the reason, so that somebody learns of it without a query. It
 /// never names an address, a value or the key of the operation.
@@ -2750,6 +3259,8 @@ async fn hold(
     reason: &str,
 ) -> Result<Turn> {
     let run = ticket.run;
+    let known = reason.split_once(':').map_or(reason, |(known, _)| known);
+    debug_assert!(HOLDS.contains(&known), "a way out is missing: {known}");
     let mut state = load(&tx, run).await?;
     // An order that ends in a hold sends nothing later.
     if let Some(resend) = state.resends.get_mut(key) {
@@ -2761,11 +3272,13 @@ async fn hold(
         .or_default()
         .insert(reason.into());
     save(&tx, run, &state).await?;
+    // After a close the mark stays, so that only a person asks once more.
     let step: Option<String> = tx
         .query_opt(
-            "UPDATE flow_effects SET reason=$3,leased_until=NULL,next_check=NULL
+            "UPDATE flow_effects SET reason=CASE WHEN starts_with(reason,$4) THEN $4 ELSE $3 END,
+             leased_until=NULL,next_check=NULL
              WHERE run_id=$1 AND step=$2 RETURNING request #>> '{protected,step}'",
-            &[&run, &key, &reason],
+            &[&run, &key, &reason, &SETTLING],
         )
         .await?
         .and_then(|effect| effect.get(0));

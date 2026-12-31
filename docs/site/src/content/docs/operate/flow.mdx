@@ -365,12 +365,23 @@ If a run is `blocked`, its `reason` says why. A person may be waiting, so decide
 | --- | --- | --- |
 | `not-sent` | The owner refused the first request of this step. The step made and sent nothing. Earlier steps stay done. | Correct the cause, for example a withdrawn template or a missing right of the account, and reconcile. Or cancel the run. |
 | `recipient-issuer-unknown` | Registry Documents accepts no sign-in from the issuer of this person. Nobody got the access. The document is already stored. | Add the issuer to the Registry Documents runtime configuration and reconcile. Or cancel the run and [remove the document](#find-a-document-that-nobody-can-open). |
-| `unknown` | Nobody knows yet whether the request arrived. | Reconcile. To give the request up, cancel the run and reconcile again. Flow then asks the owner to close its key, so a late request can no longer arrive. |
+| `unknown` | Nobody knows yet whether the request arrived. | Reconcile. To give the request up, cancel the run. Flow then asks the owner to close its key, so a late request can no longer arrive. |
 | `recovery-expired` | The time for this step ended without a certain answer. | The same as for `unknown`. |
 | `authority-denied` | The owner refused the credential or the permission of this connection. | Restore the permission at the owner and reconcile. |
-| `invalid-evidence` | The answer does not fit the request. Flow does not act on it and does not ask again, also not after a reconcile or a cancel. | Look up the original request at the owner. Check that both sides run the approved versions. Then [report the problem](https://github.com/registrystack/registry-stack/issues) without personal data. |
+| `invalid-evidence` | The answer does not fit the request. Flow does not act on it. | Check that both sides run the approved versions, correct the cause and reconcile. Flow asks once more and never sends because of that answer. Or cancel the run. |
 
 {/* Evidence: crates/registry-flow/src/service.rs mark_rechecks, crates/registry-flow/src/worker/execution.rs mark_rechecks, crates/registry-flow/src/occurrence_tests/fair_lookup.rs reconcile_checks_every_held_question_once_then_waits_for_the_last_answer, crates/registry-flow/src/occurrence_tests/external.rs late_booking_proof_clears_only_the_matching_expiry_and_never_resends, crates/registry-flow/src/occurrence_tests/delivery.rs a_refused_first_try_can_be_sent_after_its_cause_was_corrected a_later_refusal_leaves_the_first_try_open_and_cancelling_closes_the_key, crates/registry-flow/src/occurrence_tests/storing.rs an_unknown_sign_in_issuer_is_named_and_can_be_corrected, crates/registry-flow-host/src/human/dispatch.rs may_send_again, crates/registry-casework/src/review/work.rs check_fresh */}
+
+A step whose contract leaves out `recovery` sends for up to one hour after its first request may have arrived.
+If it is still open whether it arrived, Flow sends nothing more and keeps asking the owner, first every few minutes and later once an hour.
+It does this for as long as the owner keeps the receipt, which is `evidenceSeconds` of the contract and at least one day, or until the deadline of the run.
+`flow summary` prints the value for each owner. The default is one day.
+A receipt that the owner finds in this time lets the run go on without a person.
+If the owner answers that it does not know the key, the run stops with `unknown` and a person decides.
+Flow does not send by itself then, because after a restore from a backup an owner does not know what it did after it.
+A cancel works at once, also between two questions.
+
+{/* Evidence: crates/registry-flow/src/worker/execution.rs looks_until long_pause, crates/registry-flow/src/occurrence_tests/delivery.rs a_receipt_is_found_after_five_hours_without_a_person a_key_that_is_unknown_after_five_hours_asks_a_person_once a_cancel_works_at_once_in_a_long_pause the_search_for_a_receipt_ends_with_the_time_that_the_owner_keeps_it */}
 
 ### If a connection cannot be used after the start
 
@@ -459,6 +470,7 @@ Flow sends nothing and asks the owner nothing, because its answer to the new acc
 Put the earlier account back, and the run goes on by itself.
 If the run is blocked with this reason, its recovery time has ended. Put the earlier account back and reconcile.
 Cancelling does not end such a run while the other account is in use, because nobody can say yet whether the change was saved.
+If that account cannot come back, a person can end the step with `close-unverified` after the recovery time.
 A request that never left is sent under the account that Flow uses now.
 
 Flow compares the account for registers, documents, messages and direct HTTP requests.
@@ -476,8 +488,18 @@ Use each page's `nextCursor` to continue and open the relevant `statusLink` for 
 
 {/* Evidence: crates/registry-flow/src/model.rs LOOKUP_REMEDY, crates/registry-flow/src/service/lookup.rs lookup_page */}
 
+Every blocked run has a way to its end. A run that an upgrade holds (`operator-restore`) first needs its earlier installation back.
+The status names the command in `nextAction`, and `actionFrom` says from when it is accepted.
+If an owner refused a request, the reason is `owner-refused` with the public code of the owner. Nothing goes again, and cancelling ends the run.
+If an answer has the reason `untrusted-key`, check the signing key with its owner before you activate it, then reconcile.
+
 After requesting cancellation, check status again for a terminal receipt.
-If the run stays blocked, reconcile outstanding requests with their owners.
+Flow keeps asking an owner that is away to close the open requests, for `evidenceSeconds` and at least one day after the first request.
+After that time Flow asks no more and the run is `blocked`. Look in the records of the owner, then reconcile to ask once more, or end the step with `close-unverified`.
+If the owner cannot settle a request within the recovery window, [close it as unverified](https://github.com/registrystack/registry-stack/blob/main/products/flow/README.md#close-an-unverified-write). The run ends without a statement about what the owner did.
+
+{/* Evidence: crates/registry-flow/src/worker/execution.rs HOLDS way_out, crates/registry-flow/src/occurrence_tests/holds.rs every_held_message_can_be_ended_and_is_erased a_damaged_run_can_be_ended_and_is_erased */}
+
 Cancellation cannot undo a confirmed write or recall a sent notice.
 
 ### Take an access back

@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Compare what a step sends to a template with what the template accepts.
 //! The owners export their templates as files. No product is linked or called.
-use crate::{fields::EXACT, Activity, Diagnostic, Errors, Field, Fields, Plan, Type};
+use crate::{
+    fields::EXACT, recovery::beside_the_template, Activity, Diagnostic, Errors, Field, Fields,
+    Plan, Type,
+};
 use registry_platform_canonical_json::{parse_json_strict_within, LimitedJsonError, ParseLimits};
 use registry_platform_yaml::{
     ApiVersion, Diagnostic as Finding, EnvelopeRule, FormatSpec, UniqueList,
@@ -223,14 +226,8 @@ impl Templates {
                         }
                     };
                     if let Some(schema) = schema {
-                        // The host adds these to the envelope of the request.
-                        let envelope = if product == "document" {
-                            "issuedAt"
-                        } else {
-                            "application"
-                        };
                         let mut sent = op.inputs.clone();
-                        sent.remove(envelope);
+                        sent.remove(beside_the_template(op));
                         names(&sent, schema, "/inputs", true, &mut found);
                         values(&sent, schema, "/inputs", &mut found);
                         if compared_in_full(&sent, schema) {

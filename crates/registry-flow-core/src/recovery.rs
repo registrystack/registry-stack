@@ -64,6 +64,7 @@ impl Recovery {
             retry_delay_seconds: BoundedU32::new(DELAY_SECONDS).expect("a bounded default"),
             window_seconds: BoundedU32::new(WINDOW_SECONDS).expect("a bounded default"),
             evidence_seconds: BoundedU32::new(RECEIPT_SECONDS).expect("a bounded default"),
+            keeps_every_key: false,
             left_out: true,
         }
     }
@@ -355,13 +356,6 @@ pub(crate) fn settlement_issue(op: &Operation, name: &str) -> Option<Issue> {
     let recovery = &op.recovery;
     match op.activity {
         Activity::RenderDocument => {
-            if op.settings.contains_key("template") {
-                return issue(
-                    "/settings/template",
-                    format!("\"{name}\" still has the setting template."),
-                    "Remove template here and in the process. documentType already names it.",
-                );
-            }
             (recovery.settlement.is_some() || recovery.method != Method::Lookup).then_some(())?;
             issue(
                 "/recovery",
@@ -442,18 +436,6 @@ fn setting_issue(op: &Operation, name: &str) -> Option<Issue> {
             &format!("/settings/{key}"),
             format!("\"{name}\" has the setting {key}, which nothing uses."),
             format!("Remove {key} here and in the process."),
-        );
-    }
-    if letter
-        && op
-            .settings
-            .get("template")
-            .is_some_and(|t| *t != op.settings["documentType"])
-    {
-        return issue(
-            "/settings/template",
-            format!("\"{name}\" names two different documents."),
-            "Remove template here and in the process. documentType names the document.",
         );
     }
     let whole = |s: &str| s.parse::<u32>().is_ok_and(|n| n > 0 && n.to_string() == s);
@@ -848,15 +830,22 @@ pub fn same_recovery(a: &Operation, b: &Operation) -> bool {
         && a.recovery.retry_delay_seconds == b.recovery.retry_delay_seconds
         && a.recovery.window_seconds == b.recovery.window_seconds
         && a.recovery.evidence_seconds == b.recovery.evidence_seconds
+        && a.recovery.keeps_every_key == b.recovery.keeps_every_key
+}
+
+/// The value of a document or message step that never reaches its template: the
+/// time of issue, the case of a listed recipient, or the address.
+pub fn beside_the_template(op: &Operation) -> &'static str {
+    match op.activity {
+        Activity::RenderDocument => "issuedAt",
+        _ if from_the_list(op) => "application",
+        _ => "to",
+    }
 }
 
 /// The template fields of a step whose operator left out `data`: the step and
 /// the template use the same names.
 pub fn same_names(op: &Operation) -> impl Iterator<Item = &String> {
-    let reserved = match op.activity {
-        Activity::RenderDocument => "issuedAt",
-        _ if from_the_list(op) => "application",
-        _ => "to",
-    };
-    op.inputs.keys().filter(move |key| *key != reserved)
+    let beside = beside_the_template(op);
+    op.inputs.keys().filter(move |key| *key != beside)
 }

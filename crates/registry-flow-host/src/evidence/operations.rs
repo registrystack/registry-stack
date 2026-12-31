@@ -73,10 +73,13 @@ impl Owner for Expired {
 }
 
 impl Profile {
+    fn until(&self) -> Result<DateTime<Utc>> {
+        DateTime::from_timestamp(self.available_until.get() as i64, 0).ok_or(Error::Denied)
+    }
+
     fn horizon(&self) -> Result<DateTime<Utc>> {
-        DateTime::from_timestamp(self.available_until.get() as i64, 0)
-            .filter(|t| *t > Utc::now())
-            .ok_or(Error::Denied)
+        self.until()
+            .and_then(|t| (t > Utc::now()).then_some(t).ok_or(Error::Denied))
     }
 
     pub(super) fn check(&self, c: &Config, op: &Operation) -> Result<()> {
@@ -170,7 +173,12 @@ impl Profile {
         let (identity, prepared) = owner.context(r)?;
         let req = self.request(&owner.config, r, &identity)?;
         let status = req.kind == Kind::Status;
-        let available_until = self.horizon()?;
+        // Only the owner can say that it no longer knows a key to close.
+        let available_until = if mode == Mode::Close {
+            self.until()?
+        } else {
+            self.horizon()?
+        };
         let binding = |handle: &str| {
             json!({"key":r.operation_key,"requestDigest":prepared["requestDigest"],
             "profileDigest":owner.pin,"handle":handle})
@@ -225,6 +233,12 @@ impl Profile {
         match receipt.outcome {
             Outcome::Prevented if mode == Mode::Close && saved.is_none() => {
                 evidence["prevented"] = json!(true);
+                return Ok(Observation::Closed { evidence });
+            }
+            // The exchange ended without a result, and nothing of it can
+            // follow. A stopped case needs no more than that.
+            Outcome::Failed | Outcome::Abandoned | Outcome::Prevented if mode == Mode::Close => {
+                evidence["ended"] = json!(true);
                 return Ok(Observation::Closed { evidence });
             }
             Outcome::Unavailable => return Ok(Observation::Unknown),

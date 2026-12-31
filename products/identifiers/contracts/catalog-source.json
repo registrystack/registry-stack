@@ -1240,6 +1240,38 @@
       }
     },
     {
+      "uri": "https://id.registrystack.org/problems/flow/flow.reconcile.nothing-to-ask",
+      "kind": "problem",
+      "owner": "flow",
+      "status": "active",
+      "compatibilityLine": "v1",
+      "title": "Conflict",
+      "description": "No owner can be asked about this run. Follow nextAction of its occurrences: cancel, or close-unverified after a cancel.",
+      "sourcePath": "crates/registry-flow/src/model.rs",
+      "problem": {
+        "code": "flow.reconcile.nothing-to-ask",
+        "httpStatuses": [
+          409
+        ]
+      }
+    },
+    {
+      "uri": "https://id.registrystack.org/problems/flow/flow.reconcile.nothing-to-send",
+      "kind": "problem",
+      "owner": "flow",
+      "status": "active",
+      "compatibilityLine": "v1",
+      "title": "Conflict",
+      "description": "The run was cancelled or its deadline has passed, so Flow sends nothing more. Reconcile without sendAgain to ask the owner.",
+      "sourcePath": "crates/registry-flow/src/model.rs",
+      "problem": {
+        "code": "flow.reconcile.nothing-to-send",
+        "httpStatuses": [
+          409
+        ]
+      }
+    },
+    {
       "uri": "https://id.registrystack.org/problems/flow/flow.request.conflict",
       "kind": "problem",
       "owner": "flow",

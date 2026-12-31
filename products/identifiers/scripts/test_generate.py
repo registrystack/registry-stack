@@ -155,6 +155,8 @@ class FlowCatalogTest(unittest.TestCase):
             "flow.access.unauthenticated": 401,
             "flow.access.denied": 403,
             "flow.run.not-visible": 404,
+            "flow.reconcile.nothing-to-ask": 409,
+            "flow.reconcile.nothing-to-send": 409,
             "flow.request.conflict": 409,
             "call-context.invalid": 400,
             "flow.start.person-required": 403,

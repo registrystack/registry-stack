@@ -467,8 +467,8 @@ impl Owner for Booking {
     }
 }
 
-async fn booking_fixture(
-    owner: Arc<Booking>,
+pub(super) async fn booking_fixture(
+    owner: Arc<dyn Owner>,
     manual: bool,
 ) -> (Flow, Principal, tempfile::TempDir) {
     let source =
@@ -508,7 +508,7 @@ async fn booking_fixture(
     .await
 }
 
-async fn admit_booking(flow: &Flow, caller: &Principal, key: &str) -> uuid::Uuid {
+pub(super) async fn admit_booking(flow: &Flow, caller: &Principal, key: &str) -> uuid::Uuid {
     let run = flow
         .admit(
             caller,
@@ -781,7 +781,8 @@ async fn stopped_manual_booking_without_a_close_operation_parks() {
         tick += 1;
     }
     assert!(tick < 6);
-    command(&flow, &caller, run, Action::Reconcile).await;
+    let answer = order(&flow, &caller, run, Action::Reconcile, false).await;
+    assert!(matches!(answer, Err(Error::NothingToAsk)));
     assert!(matches!(
         step(&flow, run, tick + 1, false).await,
         Turn::Blocked
@@ -965,9 +966,19 @@ async fn an_uncertain_call_to_a_partner_that_cannot_be_asked_is_parked() {
         let status = flow.status(&caller, run).await.unwrap();
         assert_eq!(status.state, "blocked");
         assert_eq!(status.reason.as_deref(), Some("unknown"));
-        command(&flow, &caller, run, Action::Reconcile).await;
-        work(&flow, run, &mut tick).await;
+        // Only a person can judge the outcome, once the window is over.
+        assert_eq!(
+            status.next_action.as_deref(),
+            Some("operator-close-unverified")
+        );
+        let from = status.action_from.unwrap();
+        assert!(from > Utc::now());
+        let mut details = status.occurrences.unwrap().details.into_values();
+        assert_eq!(Some(from), details.next().unwrap().cutoff);
+        let answer = order(&flow, &caller, run, Action::Reconcile, false).await;
+        assert!(matches!(answer, Err(Error::NothingToAsk)));
     }
+    work(&flow, run, &mut tick).await;
     assert_eq!(*owner.calls.lock().unwrap(), [Mode::Dispatch]);
 }
 

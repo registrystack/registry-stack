@@ -112,10 +112,10 @@ impl Flow {
         if !paged && more {
             return Err(Error::PageRequired);
         }
-        let mut items: Vec<_> = rows
+        let mut items = rows
             .iter()
-            .map(|row| disclose(status(row), caller))
-            .collect();
+            .map(|row| Ok(disclose(self.guided(row, status(row))?, caller)))
+            .collect::<Result<Vec<_>>>()?;
         if !paged && !items.is_empty() && caller.require(Permission::ReadResult).is_ok() {
             let ids: Vec<_> = items.iter().map(|s| s.run).collect();
             // PostgreSQL prints a space after commas and colons in jsonb.

@@ -430,7 +430,7 @@ fn only_an_owner_that_closes_a_key_may_settle_a_delivery_by_key() {
     };
     let code = |name: &str| serde_json::json!({"type":"code","basis":"confirmed","codes":[name]});
     let letter = serde_json::json!({"activity":"render-document",
-        "settings":{"documentType":"letter","template":"letter","version":"1","locale":"en"},
+        "settings":{"documentType":"letter","version":"1","locale":"en"},
         "recipient":"document-service","purpose":"create-document",
         "inputs":{"notice":{"type":"string","maximumLength":60,"basis":"confirmed","nonblankWithoutControls":true},
             "issuedAt":{"type":"instant","basis":"confirmed"}},

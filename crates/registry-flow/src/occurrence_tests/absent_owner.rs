@@ -435,16 +435,23 @@ async fn a_stopped_question_that_may_have_been_taken_asks_its_office() {
 
 #[tokio::test]
 async fn a_stopped_run_asks_an_absent_owner_again_without_spinning() {
-    let owner = register([Some(Observation::Unknown), known()]);
+    let owner = register([
+        Some(Observation::Unknown),
+        Some(Observation::Unknown),
+        Some(Observation::Unknown),
+        known(),
+    ]);
     let (flow, caller, run, _dir) = write_once(owner.clone(), Kind::Exclusive, 60).await;
     let mut at = until_called(&flow, run, &owner, 1).await;
-    owner.absent(WRITE, 2);
     command(&flow, &caller, run, Action::Cancel).await;
     let started = Instant::now();
     assert!(matches!(work(&flow, run, &mut at).await, Turn::Done(_)));
     assert!(started.elapsed() >= std::time::Duration::from_secs(1));
     assert!(at < 20, "{at} turns");
-    assert_eq!(owner.modes(), [Mode::Dispatch, Mode::Close]);
+    assert_eq!(
+        owner.modes(),
+        [Mode::Dispatch, Mode::Close, Mode::Close, Mode::Close]
+    );
     assert_eq!(flow.status(&caller, run).await.unwrap().state, "cancelled");
 }
 

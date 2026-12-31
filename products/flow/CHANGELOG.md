@@ -71,7 +71,9 @@
   could end it, and its content was never erased.
 - A document and a message of format v1alpha2 need no `recovery` and no `outputs`.
   Flow tries up to 10 times, 2 minutes apart, within one hour, and prints the
-  values in the review. After a lost answer it asks with the first key. Only an
+  values in the review. After that hour it sends nothing more and keeps looking
+  for the receipt with growing pauses, for as long as the owner keeps it.
+  After a lost answer it asks with the first key. Only an
   answer without a receipt permits the same request again. Cancelling closes
   the key, so a late request cannot arrive.
 - An office question, a decision and a register action of format v1alpha2 need no
@@ -205,6 +207,7 @@
   `registry-document-generation generate templates` or `notificationsctl
   generate templates`, and repeat the option for each owner. A missing value,
   an unknown value and a type or length that the template refuses are errors.
+  The address in `to` is no value of the template and is not compared.
   Names that only an installation can connect are a warning. A step whose
   template schema uses `$ref`, `allOf`, `anyOf` or `oneOf` is listed under
   `notCompared`. An export can be 32 MiB large.
@@ -329,6 +332,27 @@
   without a key that the owner protects. For a partner outside the products it
   is offered only within `evidenceSeconds` of the first request. The audit
   entry `send-again` names the person and the number of the order.
+- Every blocked v1alpha2 run can be ended, and is then erased like any other. Only
+  a run that an upgrade holds first needs its earlier installation back.
+  A `cancel` asks each owner to close the open keys whatever held the step, also
+  after the recovery time and while the owner is away for a time. A
+  second `reconcile` is no longer needed, also after an interruption.
+  `close-unverified` ends a step whose owner cannot settle it. `nextAction` of
+  the run can now be `operator-cancel` or `operator-close-unverified`, and
+  `actionFrom` says from when the command is accepted.
+- `reconcile` gives a read its attempts and its time again, and asks once more
+  after an answer that Flow could not accept. If it can ask nobody, it is refused
+  with `flow.reconcile.nothing-to-ask`. Before, it was accepted and changed
+  nothing.
+- `reconcile` with `sendAgain` is refused with `flow.reconcile.nothing-to-send`
+  after a cancel and after the deadline of the run. The status stops offering
+  it at the same time. Before, it was accepted and sent nothing.
+- A refusal by a register is held as `owner-refused` with the public code of the
+  register. An answer signed with a key that is not activated is held as
+  `untrusted-key`. Both were `invalid-evidence` before.
+- Two lost questions of one run no longer stop each other.
+- An external contract can declare `keepsEveryKey`. Then the answer of the
+  partner that it does not know a key counts for as long as the run lasts.
 - The status of a run names an accepted `cancel` or `withdraw` in `stopping`,
   also while the run is still blocked.
 - A document or a message that its owner refused because of the token, with a

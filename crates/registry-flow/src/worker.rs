@@ -251,6 +251,41 @@ async fn finalize(
     commit(tx, ticket, Turn::Done(receipt)).await
 }
 
+/// End a stopped run whose saved state does not fit together, once no request
+/// of it is open. Returns the receipt of the end.
+pub(crate) async fn finish_damaged(tx: &Transaction<'_>, run: Uuid) -> Result<Option<Uuid>> {
+    execution::suppress(tx, run, None).await?;
+    let open: bool = tx
+        .query_one(
+            "SELECT EXISTS (SELECT 1 FROM flow_effects
+             WHERE run_id=$1 AND phase NOT IN ('confirmed','closed','unsent'))",
+            &[&run],
+        )
+        .await?
+        .get(0);
+    if open {
+        return Ok(None);
+    }
+    let receipt = Uuid::new_v4();
+    tx.execute(
+        "UPDATE flow_runs SET revision=revision+1,state='cancelled',
+        outcome=CASE WHEN EXISTS (SELECT 1 FROM flow_effects
+            WHERE run_id=$1 AND disposition='unverified') THEN 'closed-unverified'
+            ELSE 'cancelled' END,
+        output=$2,reason=NULL,terminal_receipt=$3,ended_at=clock_timestamp(),interrupted=false,
+        check_expected_at=NULL,wait_revision=NULL,due_at=NULL WHERE run_id=$1 AND ended_at IS NULL",
+        &[&run, &json!({}), &receipt],
+    )
+    .await?;
+    tx.execute(
+        "INSERT INTO flow_notices (run_id,reason) VALUES ($1,'cancel')",
+        &[&run],
+    )
+    .await?;
+    audit(tx, run, "cancelled", "worker", json!({})).await?;
+    Ok(Some(receipt))
+}
+
 /// Reserve adjacent, unconditional occurrences whose keys are fixed by
 /// admission. Select the claim from the original activation. A restart of
 /// that exact run and step may reclaim its own reservation. No other

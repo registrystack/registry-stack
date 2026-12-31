@@ -367,3 +367,30 @@ fn an_ordinary_decision_cannot_omit_a_grouped_policy_requirement() {
         "{errors:?}"
     );
 }
+
+#[test]
+fn only_a_partner_outside_the_products_says_that_it_keeps_every_key() {
+    let mut profile = upgraded(CASEWORK);
+    profile.pointer_mut(RECOVERY).unwrap()["keepsEveryKey"] = json!(true);
+    let errors = compile(&profile, &explanation(CASEWORK)).unwrap_err();
+    assert!(errors
+        .iter()
+        .any(|d| d.path == format!("{RECOVERY}/keepsEveryKey")));
+
+    let source =
+        registry_flow_core::load("../../products/flow/integration/direct_booking").unwrap();
+    let mut files = source.sources().clone();
+    let export = files
+        .get_mut("contracts/providers/partner.inspection.json")
+        .unwrap();
+    let mut provider: Value = serde_json::from_slice(export).unwrap();
+    provider["operations"]["book"][0]["recovery"]["keepsEveryKey"] = json!(true);
+    *export = serde_json::to_vec(&provider).unwrap();
+    let kept = registry_flow_core::load_sources(files).unwrap();
+    let recovery = |project: &registry_flow_core::Project| {
+        let contract = project.plan.contracts.values().next().unwrap();
+        contract.operations["book"][0].recovery.keeps_every_key
+    };
+    assert!(!recovery(&source));
+    assert!(recovery(&kept));
+}
