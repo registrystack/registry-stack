@@ -920,16 +920,20 @@ class RustGateInventoryTest(unittest.TestCase):
     def test_flow_carry_runs_alone_on_fresh_databases(self) -> None:
         runner = "products/flow/scripts/test-host-carry.sh"
         steps = self.workflow["jobs"]["rust-tests"]["steps"]
-        [step] = [step for step in steps if runner in step.get("run", "").splitlines()]
-        # A sibling shard can fail before the separate Flow workspace runs.
-        self.assertEqual("${{ !cancelled() && contains(matrix.shards, 'flow') }}", step["if"])
-        self.assertIs(step.get("continue-on-error", False), False)
+        callers = {}
+        for part, shard in (("carry", "flow"), ("ledger", "flow-ledger")):
+            [step] = [step for step in steps if f"{runner} {part}" in step.get("run", "").splitlines()]
+            # A sibling shard can fail before the separate Flow workspace runs.
+            self.assertEqual(f"${{{{ !cancelled() && contains(matrix.shards, '{shard}') }}}}", step["if"])
+            self.assertIs(step.get("continue-on-error", False), False)
+            callers[part] = step["run"].splitlines()
         # The permit test reads the delivered PDF back with pdftotext.
-        commands = step["run"].splitlines()
         self.assertIn(
             "bash .github/scripts/install-apt-packages.sh poppler-utils",
-            commands[: commands.index(runner)],
+            callers["carry"][: callers["carry"].index(f"{runner} carry")],
         )
+        # The replay reader checks what the ledger part wrote.
+        self.assertIn("execution_replay.py", callers["ledger"][-1])
         # Exercise the runner's database and test selection without starting
         # Docker. A call that the stand-in does not know fails the runner.
         trace = r"""
@@ -992,7 +996,7 @@ class RustGateInventoryTest(unittest.TestCase):
         """
         script = (Path(__file__).resolve().parents[2] / runner).read_text(encoding="utf-8")
 
-        def run(commands: str) -> tuple[subprocess.CompletedProcess[str], list[str]]:
+        def run(commands: str, *part: str) -> tuple[subprocess.CompletedProcess[str], list[str]]:
             with tempfile.TemporaryDirectory() as folder:
                 calls, scratch = Path(folder, "calls"), Path(folder, "scratch")
                 calls.touch()
@@ -1001,7 +1005,7 @@ class RustGateInventoryTest(unittest.TestCase):
                 # Without the folder of the CI caller the runner makes its own.
                 env.pop("FLOW_TEST_REPLAY_DIR", None)
                 result = subprocess.run(
-                    ["bash", "-c", commands + script], text=True, capture_output=True, check=False, env=env
+                    ["bash", "-c", commands + script, runner, *part], text=True, capture_output=True, check=False, env=env
                 )
                 self.assertEqual(
                     [], list(scratch.iterdir()), f"the runner left temporary files behind\n{result.stderr}"
@@ -1111,6 +1115,7 @@ class RustGateInventoryTest(unittest.TestCase):
             "delivery test --locked -p registry-flow-delivery --features postgres-test "
             "--test owner_delivery --test postgres_handoff"
         )
+        carried = len(expected)
         # Check each PostgreSQL unit test against its source name and a
         # distinct ledger, independently of the list in the shell runner.
         from rust_tests import read_crate
@@ -1154,6 +1159,18 @@ class RustGateInventoryTest(unittest.TestCase):
         beside = [call for call in calls if call.removeprefix("createdb -U postgres ").startswith("long_")]
         self.assertEqual(sorted(beside), sorted(expected_long))
         self.assertEqual([call for call in calls if call not in beside], expected)
+        # The two jobs share these calls out, and each call runs in one of them.
+        result, calls = run(trace, "carry")
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual([*expected[:carried], "stop"], calls)
+        result, calls = run(trace, "ledger")
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual(sorted([*expected[carried:], *expected_long]), sorted(calls))
+        result, calls = run(trace, "carried")
+        self.assertEqual((2, []), (result.returncode, calls))
+        result, calls = run(trace.replace('1 passed; 0 failed"', '0 passed; 0 failed"'), "ledger")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual([*expected[carried:carried + 2], "stop"], calls)
         # Cargo succeeds when a stale exact filter selects zero tests.
         result, calls = run(trace.replace("1 passed; 0 failed; starters", "0 passed; 0 failed; starters"))
         self.assertNotEqual(result.returncode, 0)
@@ -1291,7 +1308,7 @@ class CiChangesTest(unittest.TestCase):
         # journeys and the Casework development runs await the shared binaries
         # before exercising them.
         self.assertLessEqual(slots, 60)
-        self.assertEqual(47, slots)
+        self.assertEqual(48, slots)
 
     def test_deferred_ci_work_keeps_its_selector_and_explicit_status_guard(
         self,
@@ -2408,6 +2425,11 @@ class CiChangesTest(unittest.TestCase):
                 outputs = classify(self.workspace, (path,), pull_request=True)
                 shards = {row["name"] for row in rust_shards(outputs)}
                 self.assertEqual(package in dependencies, "flow" in shards)
+        for package in sorted(dependencies.union(SHARDS["flow"])):
+            with self.subTest(both_jobs=package):
+                path = f"{self.workspace.roots[package]}/src/lib.rs"
+                rows = classify(self.workspace, (path,), pull_request=True)["rust_matrix"]["include"]
+                self.assertLessEqual({"flow", "flow-ledger"}, {row["name"] for row in rows})
 
     def test_long_shards_start_first_in_broad_and_sparse_matrices(self) -> None:
         for name, paths, expected_shards in (
@@ -4918,7 +4940,7 @@ class CiChangesTest(unittest.TestCase):
             {entry["name"] for entry in rust_shards(outputs)},
             {"adapter", "breg", "casework", "flow", "stack-client", "developer-tools", "mcp"},
         )
-        self.assertEqual(set(outputs["rust_packages"]) & set(SHARDS["flow"]), {"registry-flow-delivery"})
+        self.assertLessEqual(set(SHARDS["flow"]), set(outputs["rust_packages"]))
 
     def test_registry_record_change_runs_the_breg_client_and_facade(self) -> None:
         outputs = classify(
@@ -8427,9 +8449,9 @@ class ProductFileReadersTest(unittest.TestCase):
                 self.assertLessEqual(affected, selected)
                 if path == "products/identity/thunderid/branding/branding.json":
                     # A change to the Evidence client runs the Flow host
-                    # through the delivery shard of the root workspace.
+                    # through the Flow shard of the root workspace.
                     self.assertIn("registry-evidence-client", affected)
-                    self.assertEqual(selected - affected, {"registry-flow-delivery"})
+                    self.assertEqual(selected - affected, set(SHARDS["flow"]))
                 else:
                     # The installer runs with the binaries it installs.
                     self.assertLessEqual(selected - affected, {"registry-rstack"})

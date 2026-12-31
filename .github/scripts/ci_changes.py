@@ -179,7 +179,14 @@ RUST_TEST_FEATURES: dict[str, tuple[str, ...]] = {
 }
 # A shard that takes too long for one job runs as several parts. Together they
 # run every target of the shard once.
-RUST_TEST_SPLITS: dict[str, dict[str, RustTestPart]] = {}
+RUST_TEST_SPLITS: dict[str, dict[str, RustTestPart]] = {
+    # The names also select the two halves of the separately locked worker's
+    # tests, so a change that selects one Flow package selects them all.
+    "flow": {
+        "flow": RustTestPart(("registry-flow-core", "registry-flow-delivery")),
+        "flow-ledger": RustTestPart(("registry-flowctl",)),
+    },
+}
 RUST_TEST_PARTS: dict[str, RustTestPart] = {
     name: part
     for shard, packages in SHARDS.items()
@@ -196,6 +203,7 @@ RUST_TEST_JOBS: tuple[tuple[str, ...], ...] = (
     ("developer-tools",),
     # Flow also builds the separately locked worker and the delivery owners.
     ("flow",),
+    ("flow-ledger",),
     ("casework",),
 )
 
@@ -2584,10 +2592,10 @@ def classify(
     # Running dev_run for a host change does not make the harness itself
     # an input change for tutorial and product contract jobs.
     rust_packages = affected | ({"registry-rstack"} if affected & RSTACK_DEV_HOST_PACKAGES else set())
-    # Any Flow package runs the worker checks. When only a worker dependency
-    # changed, select its delivery tests without routing unrelated product jobs.
-    if affected & FLOW_WORKER_INPUTS and affected.isdisjoint(SHARDS["flow"]):
-        rust_packages.add("registry-flow-delivery")
+    # Any Flow package or worker dependency runs both jobs of the worker checks,
+    # without routing unrelated product jobs.
+    if affected & FLOW_WORKER_INPUTS.union(SHARDS["flow"]):
+        rust_packages.update(SHARDS["flow"])
     # The PostgreSQL lane starts real Evidence and the native citizen/staff journeys.
     # Their test-only edges are not production runtime Cargo dependencies.
     breg_contracts = (

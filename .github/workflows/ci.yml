@@ -1190,8 +1190,8 @@ jobs:
     if: needs.changes.outputs.rust == 'true'
     runs-on: ubuntu-24.04
     # Each job is sized for about ten minutes. This limit only stops a hung
-    # job, so it leaves room for a slow runner and a cold build. The Flow job
-    # needs the most: it also builds a second workspace and waits in its tests.
+    # job, so it leaves room for a slow runner and a cold build. The Flow jobs
+    # need the most: they also build a second workspace and wait in their tests.
     timeout-minutes: 45
     strategy:
       fail-fast: false
@@ -1257,9 +1257,14 @@ jobs:
           FLOW_TEST_BIN_DIR="$(cargo metadata --locked --no-deps --format-version 1 | jq -r '.target_directory')/debug"
           export FLOW_TEST_BIN_DIR
           bash .github/scripts/install-apt-packages.sh poppler-utils
+          products/flow/scripts/test-host-carry.sh carry
+
+      - name: Flow ledger, waits and replay
+        if: ${{ !cancelled() && contains(matrix.shards, 'flow-ledger') }}
+        run: |
           FLOW_TEST_REPLAY_DIR="$(mktemp -d)"
           export FLOW_TEST_REPLAY_DIR
-          products/flow/scripts/test-host-carry.sh
+          products/flow/scripts/test-host-carry.sh ledger
           replay="$FLOW_TEST_REPLAY_DIR/v2"
           python3 -B products/flow/integration/execution_replay.py "$replay/expected.json" "$replay/actual.json" --restart-dir "$replay/restarts"
 
