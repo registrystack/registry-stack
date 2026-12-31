@@ -19,5 +19,5 @@ roles:
   public-searcher:
     actorKind: service
     accessProfiles:
-      breg: [public-search]
+      licences: [public-search]
 service: {manifest: manifest.yaml, publicService: search-licences}

@@ -267,7 +267,7 @@ def shared(binary, other):
     """Compare the four-source example only with captures of that exact selection."""
     fixture = HERE.parent / "fixtures/authoring"
     require((fixture / "service.yaml").is_file(), "Missing four-source reference fixture.")
-    cases = CASES | {"revision": "ff38bd47c9a450c069537d5d4d6496904e67b51a867e3554d94c9c90af49cb8a"}
+    cases = CASES | {"revision": "804d84dc63c3ccb4ec6e43a9fee3d1da1e721b55119e5ff1aac65bc581e49f4b"}
     answers = queries(binary, cases, root=fixture)
     navigation(answers, cases)
     files = [source(p, (fixture / p).read_bytes())

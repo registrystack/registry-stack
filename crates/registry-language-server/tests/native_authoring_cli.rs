@@ -689,7 +689,7 @@ fn versioned_service_capture_has_an_exact_known_revision_without_disk_fallback()
     let saved = run(empty.path(), &["--authoring-snapshot"], &captured, true);
     assert_eq!(
         saved["revision"],
-        "ff38bd47c9a450c069537d5d4d6496904e67b51a867e3554d94c9c90af49cb8a"
+        "804d84dc63c3ccb4ec6e43a9fee3d1da1e721b55119e5ff1aac65bc581e49f4b"
     );
     assert_eq!(saved["facts"][0]["property"], "minimumLength");
     captured["snapshot"]["basis"] = json!("editing");
