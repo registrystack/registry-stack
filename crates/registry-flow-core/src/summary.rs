@@ -439,7 +439,7 @@ impl Plan {
         }
     }
 
-    fn reachable<'a>(&'a self, root: &'a str) -> BTreeSet<&'a str> {
+    pub(crate) fn reachable<'a>(&'a self, root: &'a str) -> BTreeSet<&'a str> {
         let mut ids = BTreeSet::new();
         let mut stack = vec![root];
         while let Some(id) = stack.pop() {

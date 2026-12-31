@@ -9,6 +9,7 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import { gzipSync } from 'node:zlib'
+import actingForHeaders from '../../../../crates/registry-session/tests/fixtures/acting-for-headers.json' with { type: 'json' }
 import problemMarkers from '../../../../crates/registry-session/tests/fixtures/function-problem-markers.json' with { type: 'json' }
 import { assertRawBytesEqual, deterministicBytes, rawHttpRequest } from '../../../../deploy/examples/business-registration/tests/raw-http.mjs'
 import {
@@ -102,6 +103,7 @@ function officerSession({ passes, products, sessionProducts, functionProducts = 
       return { kind: 'allow', headers: new Headers({
         [functionCallHeaders.pass]: pass, [functionCallHeaders.id]: callId, [functionCallHeaders.timeout]: String(timeoutFor(name)),
         [functionCallHeaders.caller]: callerHeader(officerCaller), traceparent: callTraceparent(callId),
+        [functionCallHeaders.actingFor]: actingForHeaders.ownName.header,
       }) }
     },
     async passCheck({ target, headers }) {
@@ -316,6 +318,7 @@ test('a function declaring two products calls both through its pass', async t =>
   assert.ok(Number.isSafeInteger(timeLeft) && timeLeft > 9_000 - (receivedAt - sentAt) && timeLeft <= 10_000, String(timeLeft))
   // The person is the one Session names, never the subject of a product credential.
   assert.deepEqual(callerOf(headers[functionCallHeaders.caller]), officerCaller)
+  assert.equal(callerOf(headers[functionCallHeaders.actingFor]), null)
   assert.deepEqual(Object.keys(headers).filter(name => name.startsWith('registry-call-')).sort(),
     Object.values(functionCallHeaders).sort())
   for (const name of ['authorization', 'cookie', 'x-registry-preview-function']) assert.equal(headers[name], undefined, name)
@@ -1128,6 +1131,7 @@ function feedSession(budget) {
       [functionCallHeaders.id]: callId,
       [functionCallHeaders.timeout]: String(budget),
       [functionCallHeaders.caller]: callerHeader(officerCaller),
+      [functionCallHeaders.actingFor]: actingForHeaders.ownName.header,
       traceparent: callTraceparent(callId),
     }) }),
     release: async () => {},
@@ -1149,6 +1153,7 @@ function checkedAnswerClock(t) {
         [functionCallHeaders.id]: callId,
         [functionCallHeaders.timeout]: '400',
         [functionCallHeaders.caller]: Buffer.from(JSON.stringify(officerCaller)).toString('base64url'),
+        [functionCallHeaders.actingFor]: actingForHeaders.ownName.header,
         traceparent: '00-' + callId + '-' + '7'.repeat(16) + '-01',
       }) }
     },

@@ -237,6 +237,7 @@ fn a_function_reaches_one_flow_by_its_kind_and_each_of_several_by_its_id() {
                 kind: ProductKind::Flow,
                 project: Some(id("import-permit")),
                 member: "flow".to_owned(),
+                role_key: id("flow"),
             },
         ]
     );

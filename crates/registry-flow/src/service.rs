@@ -483,11 +483,11 @@ impl Flow {
                 disposition: effect.disposition,
                 action_from: effect.action_from(next_action, operation),
                 next_action,
+                limit: effect.limit(row),
                 document: effect.document.filter(|_| stores),
                 access: effect.access.filter(|_| gives_access),
                 cutoff: effect.disposition.is_none().then_some(effect.cutoff),
                 send_again,
-                limit: effect.limit(row),
             };
             *summary.by_state.entry(entry.state).or_default() += 1;
             if let Some(disposition) = entry.disposition {

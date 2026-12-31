@@ -430,9 +430,9 @@ async fn every_answer_outside_the_contract_keeps_its_status() {
             for error in [rendered.unwrap_err(), read.unwrap_err()] {
                 assert_eq!(error.kind, "protocol", "{status}");
                 assert_eq!(error.status, Some(status));
-                assert_eq!((error.code, error.trace_id), (None, None), "{status}");
                 assert!(error.is_outcome_unknown(), "{status}");
                 assert!(!format!("{error} {error:?}").contains("canary"));
+                assert_eq!((error.code, error.trace_id), (None, None), "{status}");
             }
             task.abort();
         }
