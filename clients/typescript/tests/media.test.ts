@@ -283,6 +283,22 @@ test('Document Store settlements close the original key and never a generated on
   ])
 })
 
+test('a grant names the issuer of its recipient, and an unknown issuer is refused by its code', async () => {
+  const body = { versionId: 'v1', grantee: { kind: 'human', subject: 'reader', issuer: 'https://people.example' } } as const
+  let sent: unknown
+  const documents = make(Documents, fixture(async (_url, init) => {
+    sent = JSON.parse(String(init?.body))
+    return Response.json({
+      type: 'https://id.registrystack.org/problems/registry-documents/document-grant/issuer-unknown',
+      title: 'Recipient issuer unknown', status: 422, code: 'document-grant.issuer-unknown', traceId,
+      detail: 'The grant names a recipient at an issuer this deployment accepts no sign-in from.',
+    }, { status: 422, headers: { 'content-type': 'application/problem+json', traceparent } })
+  }))
+  await assert.rejects(documents.call('issueDocumentGrant', { path: { documentId: 'notice' }, body, idempotencyKey: 'grant' }),
+    { kind: 'refused', status: 422, code: 'document-grant.issuer-unknown' })
+  assert.deepEqual(sent, body)
+})
+
 test('Notifications settlement closes the original key and never a generated one', async () => {
   const requests: unknown[] = []
   const notifications = make(Notifications, {

@@ -335,7 +335,7 @@ pub(crate) fn recovery_issue(
     if op.activity == crate::Activity::RenderDocument {
         return Some((
             present?,
-            "Leave out recovery. Flow keeps the document itself.",
+            "Leave out recovery. Flow recovers the document from its own table.",
         ));
     }
     if op.direct_http().is_some() || op.activity == crate::Activity::HttpRequest {
@@ -396,7 +396,7 @@ pub(crate) fn recovery_issue(
     None
 }
 
-/// Fill in what the author left out. Only a document and a message of the
+/// Fill in what the author left out. Only the delivery steps of the
 /// v1alpha2 format have defaults.
 pub(crate) fn recovery_contract(
     op: &mut crate::Operation,
@@ -410,7 +410,7 @@ pub(crate) fn recovery_contract(
     op.recovery.left_out.then(|| recovery::Issue {
         at: "/recovery".into(),
         message: format!("\"{name}\" does not say how a lost answer is recovered."),
-        fix: "Write recovery. Only a rendered document or a message of format v1alpha2 may leave it out."
+        fix: "Write recovery. Only a step of format v1alpha2 that makes, stores or opens a document, or sends a message, may leave it out."
             .into(),
     })
 }

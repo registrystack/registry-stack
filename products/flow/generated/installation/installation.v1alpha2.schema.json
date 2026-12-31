@@ -147,7 +147,15 @@
               "$ref": "#/$defs/ExternalId"
             },
             "directory": {
-              "$ref": "#/$defs/DeliveryDirectory"
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/DeliveryDirectory"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Who may open a document, by caller and case. Format v1alpha1 needs\nit. In v1alpha2 leave it out if the selector of the step is\n`initiator`, the person who applied."
             },
             "documentRole": {
               "anyOf": [
@@ -170,8 +178,7 @@
           "required": [
             "type",
             "policy",
-            "custodian",
-            "directory"
+            "custodian"
           ],
           "type": "object"
         },

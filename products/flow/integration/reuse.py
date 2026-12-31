@@ -112,6 +112,7 @@ def cases(args):
     for name in ("failed", "cancelled", "delivery-expired", "unknown", "late-revoked"):
         variant = "combined" if name == "late-revoked" else "sms"
         yield name, [*delivery, variant, "--scenario", name]
+    yield "stored-access", [*python, HERE / "stored_access_runs.py", *both]
     yield "directory-check", [*python, HERE / "dual.py", *common, "--expected-digest",
                               "sha256:c5748e3c70c7400813bba30e23aefe887a3d89f1a367d2641daa30a7c99ca149"]
     yield "creation", [*python, HERE / "creation_runs.py", *common, "--expected-digest",

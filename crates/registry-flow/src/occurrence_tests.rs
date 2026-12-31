@@ -473,6 +473,40 @@ async fn worker_fixture(
     operation: &str,
     binding: Binding,
 ) -> (Flow, Principal, tempfile::TempDir) {
+    fixture_with(owner, files, caller_role, &[operation], binding).await
+}
+
+/// An installation of these sources that has no operation yet.
+fn deployment(
+    source: &registry_flow_core::Project,
+    caller_role: &str,
+    binding: &Binding,
+) -> Deployment {
+    Deployment {
+        institution: "test".into(),
+        policy_revision: "test-auth".into(),
+        roles: serde_json::from_value(
+            json!({(caller_role):{"actorKind":"service","accessProfiles":{"flow":["intake"]}},
+        (binding.role.as_str()):{"actorKind":"service","accessProfiles":{(binding.audience.as_str()):["check"]}}}),
+        )
+        .unwrap(),
+        providers: source.plan.contracts.iter().map(|(alias, contract)|
+            (contract.provider.clone(), source.plan.provider_digests[alias].clone())
+        ).collect(),
+        bindings: BTreeMap::new(),
+        schedules: BTreeMap::new(),
+        event_sources: BTreeMap::new(),
+    }
+}
+
+/// Several operations of one owner under one binding.
+async fn fixture_with(
+    owner: Arc<dyn Owner>,
+    files: registry_flow_core::Index<Vec<u8>>,
+    caller_role: &str,
+    operations: &[&str],
+    binding: Binding,
+) -> (Flow, Principal, tempfile::TempDir) {
     let db=Database::local(&std::env::var("FLOW_TEST_DATABASE_URL").unwrap()).await.unwrap().with_retention(
         serde_json::from_value(json!({"payloadSeconds":3600,"historySeconds":3600,"auditSeconds":86400,"backupSeconds":86400})).unwrap());
     db.migrate_with(&[]).await.unwrap();
@@ -489,26 +523,16 @@ async fn worker_fixture(
     let source = registry_flow_core::load_sources(files).unwrap();
     let package = dir.path().join("package");
     let digest = source.build(&package).unwrap();
-    let mut deployment = Deployment {
-        institution: "test".into(),
-        policy_revision: "test-auth".into(),
-        roles: serde_json::from_value(
-            json!({(caller_role):{"actorKind":"service","accessProfiles":{"flow":["intake"]}},
-        (binding.role.as_str()):{"actorKind":"service","accessProfiles":{(binding.audience.as_str()):["check"]}}}),
-        )
-        .unwrap(),
-        providers: source.plan.contracts.iter().map(|(alias, contract)|
-            (contract.provider.clone(), source.plan.provider_digests[alias].clone())
-        ).collect(),
-        bindings: BTreeMap::new(),
-        schedules: BTreeMap::new(),
-        event_sources: BTreeMap::new(),
-    };
+    let mut deployment = deployment(&source, caller_role, &binding);
     assert!(matches!(
         InstalledPlan::verify(&package, &digest, deployment.clone()),
         Err(Error::Incompatible)
     ));
-    deployment.bindings.insert(operation.into(), binding);
+    for operation in operations {
+        deployment
+            .bindings
+            .insert((*operation).into(), binding.clone());
+    }
     let plan = Arc::new(InstalledPlan::verify(&package, &digest, deployment).unwrap());
     let p = plan.package();
     db.activate(
@@ -780,3 +804,4 @@ mod not_dispatched;
 mod person;
 mod scripted;
 mod status;
+mod storing;

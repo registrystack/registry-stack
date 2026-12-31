@@ -130,7 +130,10 @@ run level. A wait solely for human tasks reports `office`.
 `prevented` means that the request can have no further effect. It can also stand
 for document access that was given and has ended, or for a document that was
 removed. The evidence of the step then names it under `ended` or `removed`.
-A cancelled run sends nothing more. If a document is reserved and its file has
+A cancelled run sends nothing more. An access that it already gave stays. The
+entry of that step then has `access` with the ids of `document` and `grant` and
+the `expiry`. [Take it back](https://docs.registrystack.org/dev/operate/flow/#take-an-access-back)
+if the person should no longer open the document. If a document is reserved and its file has
 not arrived, the run waits until the upload deadline of Registry Documents and
 five more minutes have passed. If that is later than the step's recovery time,
 order another check then.

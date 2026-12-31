@@ -429,6 +429,10 @@ pub struct OccurrenceStatus {
     pub disposition: Option<OccurrenceDisposition>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub next_action: Option<OccurrenceAction>,
+    /// The access to a document that this step gave. A cancel or the end of
+    /// the run does not take it back.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub access: Option<GivenAccess>,
     /// End of the current recovery window, or of the run for a request that has
     /// not left. Only the owner can prove expiry.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -462,6 +466,16 @@ pub enum SendRisk {
     /// As before, and the owner may have forgotten the key or may not say that
     /// it knows it. Needs `sendAgain`.
     KeyMayBeForgotten,
+}
+
+/// The ids of Document Store. They name no person.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct GivenAccess {
+    pub document: String,
+    pub grant: String,
+    pub expiry: String,
 }
 
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]

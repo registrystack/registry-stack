@@ -1,7 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 use super::*;
-use registry_flow_core::recovery::{
-    carries_returned_decision, delivery_issue, same_names, step_issue,
+use registry_flow_core::{
+    recovery::{
+        access_hours, called, carries_returned_decision, delivery_issue, opens_for_applicant,
+        same_names, step_issue, APPLICANT,
+    },
+    Step,
 };
 
 fn exact<K: Ord + AsRef<str>, V>(map: &BTreeMap<K, V>, expected: &[&str]) -> Result<()> {
@@ -19,6 +23,13 @@ fn fits(config: &Config, ctx: &Context<'_>) -> bool {
 /// an owner or its protected list.
 pub(crate) fn check_operation(config: &Config, op: &Operation) -> Result<()> {
     let (data, reserved) = match config {
+        Config::Store { .. } if op.activity == Activity::StoreDocument => {
+            return require(delivery_issue(op, op.purpose.as_str()).is_none());
+        }
+        Config::Grant { .. } if op.activity == Activity::GrantDocumentAccess => {
+            require(config.reader_problem(op).is_none())?;
+            return require(delivery_issue(op, op.purpose.as_str()).is_none());
+        }
         Config::Render { data, .. } if op.activity == Activity::RenderDocument => {
             (data, ("issuedAt", Type::Instant))
         }
@@ -31,7 +42,65 @@ pub(crate) fn check_operation(config: &Config, op: &Operation) -> Result<()> {
     inputs(op, &[reserved], Some(&named(op, data)?))
 }
 
+/// Say what to install or to add when a delivery step cannot start: its owner
+/// is too old, or its directory does not say where the person signs in.
+pub(crate) fn preflight_problem(
+    step: &Step,
+    op: &Operation,
+    error: &Error,
+) -> Option<registry_platform_yaml::Diagnostic> {
+    let (alias, name) = step.reference.split_once('.')?;
+    let step = called(step);
+    let (message, fix) = match op.activity {
+        Activity::StoreDocument => (
+            format!("The Document Store of \"{step}\" cannot close a request for ever, so a cancelled run could still store a document or give access."),
+            "Install the Document Store of the same release as this Flow host, then run the command again.",
+        ),
+        Activity::GrantDocumentAccess | Activity::SendMessage => (
+            format!("A row in the directory of \"{step}\" does not say at which sign-in service its person signs in."),
+            "Add recipientIssuer to every row of this selector, exactly as the access token of that person states it in iss. Then write the digest of the file into entriesDigest.",
+        ),
+        _ => return None,
+    };
+    (*error == Error::Incompatible).then(|| {
+        registry_platform_yaml::Diagnostic::error(
+            error.to_string(),
+            format!("/providers/{alias}/operations/{name}"),
+            message,
+            fix,
+        )
+    })
+}
+
 impl Config {
+    /// What does not fit between the reader that the step names and the
+    /// variant that gives the access: the fact and what to do.
+    pub(crate) fn reader_problem(&self, op: &Operation) -> Option<(&'static str, &'static str)> {
+        let Self::Grant {
+            directory,
+            document_role,
+            ..
+        } = self
+        else {
+            return None;
+        };
+        match (opens_for_applicant(op), directory) {
+            (true, Some(_)) => Some((
+                "gives access to the person who applied, and its variant lists other people.",
+                "Remove directory from the variant.",
+            )),
+            (false, None) => Some((
+                "names a selector, and its variant does not say who that is.",
+                "Add directory to the variant, or write the selector initiator for the person who applied.",
+            )),
+            _ if document_role.is_none() => Some((
+                "gives access to a stored document, and its variant does not say from which step.",
+                "Write in documentRole the origin group of document and version.",
+            )),
+            _ => None,
+        }
+    }
+
     /// Notifications reports a delivery on one transport only.
     pub(crate) fn lacks_reports(&self, op: &Operation) -> bool {
         matches!(self, Self::Message { transport, .. } if !matches!(transport, Channel::SmsReports))
@@ -246,13 +315,9 @@ fn later_store(ctx: &Context<'_>, render: &str, outcome: &str) -> bool {
 }
 
 fn hours(s: &str) -> Result<u32> {
-    let n = s
-        .parse::<u32>()
-        .map_err(|_invalid_expiry_hours| Error::Invalid)?;
     // Document Store caps every policy at one year. Preflight checks the
     // selected policy's own maximum with the installed credential.
-    require((1..=8_760).contains(&n) && n.to_string() == s)?;
-    Ok(n)
+    access_hours(s).ok_or(Error::Invalid)
 }
 
 #[test]
@@ -316,6 +381,7 @@ impl Config {
             binding: ctx.binding.clone(),
         };
         use Type::{Instant, Reference};
+        let v2 = ctx.plan.composition.is_some();
         match self {
             Self::Render {
                 package_digest,
@@ -353,7 +419,8 @@ impl Config {
                 file_field,
             } => {
                 require(
-                    op.activity == Activity::StoreDocument
+                    (!v2 || fits(self, ctx))
+                        && op.activity == Activity::StoreDocument
                         && ctx.binding.business_uniqueness
                         && ctx.binding.recovery_seconds <= 86400,
                 )?;
@@ -401,7 +468,11 @@ impl Config {
                 document_role,
             } => {
                 require(
-                    op.activity == Activity::GrantDocumentAccess
+                    (if v2 {
+                        fits(self, ctx)
+                    } else {
+                        directory.is_some()
+                    }) && op.activity == Activity::GrantDocumentAccess
                         && ctx.binding.business_uniqueness
                         && ctx.binding.recovery_seconds <= 86400,
                 )?;
@@ -524,6 +595,8 @@ impl Config {
                     let prior = &ctx.process.steps[&grant.step];
                     require(
                         prior.settings.get("selector") == settings.get("selector")
+                            // The list of addresses cannot know who applied.
+                            && !(v2 && settings["selector"] == APPLICANT)
                             && prior.settings.get("expiryHours")
                                 == Some(&a.expiry_hours.get().to_string()),
                     )?;

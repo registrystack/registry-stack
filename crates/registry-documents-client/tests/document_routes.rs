@@ -814,31 +814,68 @@ async fn settling_sends_the_original_key_and_body_and_reads_both_outcomes() {
 
 #[tokio::test]
 async fn an_out_of_range_grant_expiry_is_its_typed_code_and_never_resent() {
-    let (url, script, server) = serve(vec![Answer::Problem(
-        ProblemCode::DocumentGrantExpiryOutOfRange,
+    let mut request = grant_request();
+    request.expiry_hours = Some(0);
+    a_refused_grant_is_never_resent(request, ProblemCode::DocumentGrantExpiryOutOfRange).await;
+}
+
+#[tokio::test]
+async fn an_unknown_recipient_issuer_is_its_typed_code_and_never_resent() {
+    let mut request = grant_request();
+    request.grantee.issuer = Some(ExternalId::new("https://people.example.org").unwrap());
+    let sent =
+        a_refused_grant_is_never_resent(request, ProblemCode::DocumentGrantIssuerUnknown).await;
+    assert_eq!(sent["grantee"]["issuer"], "https://people.example.org");
+}
+
+/// The settlement routes take no GET. A Document Store that has them says so,
+/// and an earlier one does not know the path.
+#[tokio::test]
+async fn an_earlier_document_store_shows_that_it_closes_no_key() {
+    for (refusal, closes) in [
+        (ProblemCode::RequestMethodNotAllowed, true),
+        (ProblemCode::RequestNotFound, false),
+    ] {
+        let (url, script, server) = serve(vec![Answer::Problem(refusal, None)]).await;
+        let found = client(config(&url)).closes_keys(&token()).await.unwrap();
+        assert_eq!(found, closes, "{refusal:?}");
+        assert_eq!(script.observations().len(), 1);
+        server.abort();
+    }
+    let (url, _, server) = serve(vec![Answer::Problem(
+        ProblemCode::AuthenticationRefused,
         None,
     )])
     .await;
-    let mut request = grant_request();
-    request.expiry_hours = Some(0);
+    assert!(client(config(&url)).closes_keys(&token()).await.is_err());
+    server.abort();
+}
+
+async fn a_refused_grant_is_never_resent(
+    request: IssueGrantRequest,
+    refusal: ProblemCode,
+) -> serde_json::Value {
+    let (url, script, server) = serve(vec![Answer::Problem(refusal, None)]).await;
     let error = client(config(&url))
         .issue_grant(&token(), IDEMPOTENCY_KEY, DOCUMENT_ID, &request)
         .await
-        .expect_err("the requested expiry is refused");
+        .expect_err("the grant is refused");
     assert!(
         matches!(
             error,
             DocumentsClientError::Problem {
                 status: 422,
-                code: ProblemCode::DocumentGrantExpiryOutOfRange,
+                code,
                 ..
-            }
+            } if code == refusal
         ),
         "{error:?}"
     );
     assert!(!error.is_outcome_unknown());
-    assert_eq!(script.observations().len(), 1);
+    let sent = script.observations();
+    assert_eq!(sent.len(), 1);
     server.abort();
+    serde_json::from_slice(&sent[0].body).expect("a JSON body")
 }
 
 #[tokio::test]

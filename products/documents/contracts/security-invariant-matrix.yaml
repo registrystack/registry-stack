@@ -467,6 +467,8 @@ invariants:
       version, recipient issuer, subject and kind match exactly, under one of
       the policy's recipientProfiles.
       The grant request names the recipient's actor kind, stored with the grant.
+      It can name the recipient's issuer, which must be the issuer of an entry
+      of this runtime. Without one, the recipient is at the caller's issuer.
       The database keeps a grant only on a version of its own document and
       only of a known kind. The grant expiry is fixed at issue within the
       policy maximum and never extended.
@@ -487,6 +489,8 @@ invariants:
       download still requires the exact version and current verification
       under DOCUMENTS-SEC-09 and DOCUMENTS-SEC-27.
     refusal: >-
+      A grant to an issuer that no entry names answers 422
+      document-grant.issuer-unknown and records nothing.
       Any unavailable check takes precedence even over an allowed source.
       Answer 503 mandate.unavailable with Retry-After: 5 for list, read and
       download, for existing and missing documents alike. The operator note

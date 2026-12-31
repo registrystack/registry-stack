@@ -8,9 +8,10 @@ import os
 import secrets
 import socket
 import threading
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from types import SimpleNamespace
 from urllib.parse import urlsplit
 
 from delivery import check_pdf, NAME
@@ -81,12 +82,13 @@ def verifier(root, expected="Certificate for"):
 
 
 @contextmanager
-def verified_store(service, root, *, expected="Certificate for"):
+def verified_store(service, root, *, expected="Certificate for", issuers=None):
     from hosted import run, serving
 
     # rstack dev normally disables content verification. Keep the same package,
     # issuer and service grants but provision separate roles and a fresh database
     # on the disposable cluster. Never modify a live runtime configuration.
+    # `issuers` changes the sign-in services of this instance alone.
     state = Path(service.env["RSTACK_DEV_STATE_DIR"]) / service.run
     config = read(state / "documents-runtime.yaml")
     admin = service.env["RSTACK_DEV_DATABASE_URL"]
@@ -109,6 +111,8 @@ def verified_store(service, root, *, expected="Certificate for"):
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         config["listener"]["bind"] = f"127.0.0.1:{sock.getsockname()[1]}"
+    if issuers:
+        issuers(config["authentication"]["oidc"]["issuers"], env)
     origin = "http://" + config["listener"]["bind"]
     with verifier(root, expected) as check:
         config["contentVerification"] = dict(type="http", url=check.origin + "/verify",
@@ -124,8 +128,16 @@ def verified_store(service, root, *, expected="Certificate for"):
         assert report["status"] == "complete" and report["roleMode"] == "split"
         assert run(ctl + ["apply", *options], env, timeout=180)["ok"]
         original = service.origins["documents"]
-        with serving([service.bin_dir / "documents", *options], env, origin, probe="/ready"):
+        with ExitStack() as running:
+            def restart():
+                running.close()
+                running.enter_context(serving([service.bin_dir / "documents", *options], env, origin,
+                                              probe="/ready"))
+
+            restart()
             service.origins["documents"] = origin
+            # For a test that restarts the store or reads its tables.
+            service.documents = SimpleNamespace(origin=origin, database=f"doc_{suffix}", restart=restart)
             try:
                 yield check.results
             finally:

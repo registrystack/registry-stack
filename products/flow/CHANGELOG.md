@@ -33,9 +33,21 @@
   settings, results or outcomes than the closed ones, fixed or optional values,
   a timer on the step, a flow that only a schedule starts, and words of a returned decision that could reach
   somebody else. The setting `template` of `render-document` is gone, because
-  `documentType` already names it. `store-document`, `grant-document-access` and
-  `notify-a-system` are refused in this format for now. The host refused all of
-  these before, at installation and without a reason.
+  `documentType` already names it. `notify-a-system` is refused in this format
+  for now. The host refused all of these before, at installation and without a
+  reason.
+- A flow of format v1alpha2 can store its document in Registry Documents and
+  give one person access to it. `selector="initiator"` is the person who
+  applied, taken from the verified sign-in that started the run. Every other
+  recipient stands in the list of the operator, now with `recipientIssuer`, the
+  sign-in service of that person. Flow always sends the issuer and compares it
+  with the answer. `plan` and `apply` refuse a list without it, and a Document
+  Store that cannot close a key, so install the one of the same release.
+- After an upload whose content is still being checked, Flow asks again a few
+  seconds later. Before, the run stopped with `invalid-evidence`.
+- The status of a v2 run names the document, the grant and its end for each
+  access that the run gave. Only a caller with `read-all` sees it. A cancel does
+  not take an access back.
 - A document and a message of format v1alpha2 need no `recovery` and no `outputs`.
   Flow tries up to 10 times, 2 minutes apart, within one hour, and prints the
   values in the review. After a lost answer it asks with the first key. Only an

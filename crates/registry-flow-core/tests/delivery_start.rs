@@ -111,7 +111,7 @@ fn on_the_clock(name: &str, contract: Vec<u8>, call: &str) -> String {
 }
 
 #[test]
-fn a_flow_that_only_the_clock_starts_makes_no_document_and_sends_no_message() {
+fn a_flow_that_only_the_clock_starts_makes_and_opens_no_document_and_sends_no_message() {
     let origin = |field: &str| {
         json!({"group":"due","field":field,"provider":"breg.licences",
             "operation":"read","settings":{"projection":"licence"}})
@@ -144,6 +144,26 @@ fn a_flow_that_only_the_clock_starts_makes_no_document_and_sends_no_message() {
     );
     assert!(
         said.contains("\"Tell the office\" makes a document") && said.contains("the clock starts"),
+        "{said}"
+    );
+    // A date names nobody who applied.
+    let field = json!({"type":"reference","basis":"confirmed"});
+    let access = json!({
+        "apiVersion":"id.registrystack.org/formats/flow/provider/v1alpha2","kind":"FlowProvider",
+        "provider":"documents.archive","version":"1","operations":{"open":[{
+            "activity":"grant-document-access","recipient":"archive","purpose":"open-report",
+            "settings":{"policy":"reports","selector":"initiator","expiryHours":"24","granteeKind":"human"},
+            "inputs":{"application":field,"document":field,"version":field},
+            "origins":{"application":origin("found"),"document":origin("found"),"version":origin("found")}}]}
+    });
+    let said = on_the_clock(
+        "documents.archive",
+        serde_json::to_vec(&access).unwrap(),
+        r#"<flow:call ref="owner.open" policy="reports" selector="initiator" expiryHours="24" granteeKind="human"><flow:input name="application" from="read.found"/><flow:input name="document" from="read.found"/><flow:input name="version" from="read.found"/></flow:call>"#,
+    );
+    assert!(
+        said.contains("\"Tell the office\" gives access to a document")
+            && said.contains("the clock starts"),
         "{said}"
     );
 }
