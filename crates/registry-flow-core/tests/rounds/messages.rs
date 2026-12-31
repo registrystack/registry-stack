@@ -7,7 +7,7 @@ use registry_flow_core::{Plan, Stimulus};
 use serde_json::json;
 use std::collections::BTreeSet;
 
-pub(super) fn notices() -> Plan {
+fn source() -> super::Index<Vec<u8>> {
     let mut files = drawing(
         r#"
         <startEvent id="start"><extensionElements><flow:request ref="register.submit"/></extensionElements></startEvent>
@@ -92,14 +92,20 @@ pub(super) fn notices() -> Plan {
             serde_json::to_vec(&contract).unwrap(),
         );
     }
-    load_sources(files).unwrap().plan
+    files
+}
+
+pub(super) fn notices() -> Plan {
+    load_sources(source()).unwrap().plan
 }
 
 #[test]
 fn each_round_notifies_the_desk_and_only_exhaustion_notifies_the_supervisor() {
     let plan = notices();
     for exhausted in [true, false] {
-        let mut state = plan.begin("run", "desk", &json!({"item":"box"}), 0).unwrap();
+        let mut state = plan
+            .begin("run", "desk", &json!({"item":"box"}), 0)
+            .unwrap();
         let mut keys = BTreeSet::new();
         let mut event = Stimulus::Wake;
         for at in 1..=if exhausted { 5 } else { 4 } {
@@ -138,4 +144,53 @@ fn each_round_notifies_the_desk_and_only_exhaustion_notifies_the_supervisor() {
             Some(if exhausted { "referred" } else { "done" })
         );
     }
+}
+
+#[test]
+fn a_refusal_in_a_finished_branch_is_available_to_the_next_round() {
+    let mut files = source();
+    let xml = files.get_mut("processes/desk.bpmn").unwrap();
+    *xml = std::str::from_utf8(xml).unwrap()
+        .replace(r#"sourceRef="receipt" targetRef="save""#,r#"sourceRef="receipt" targetRef="fork""#)
+        .replace(r#"<sequenceFlow id="check" sourceRef="save" targetRef="result"/>"#, r#"
+          <parallelGateway id="fork"/><parallelGateway id="join"/>
+          <intermediateCatchEvent id="delay"><timerEventDefinition><timeDuration>PT1S</timeDuration></timerEventDefinition></intermediateCatchEvent>
+          <sequenceFlow id="clock" sourceRef="fork" targetRef="delay"/>
+          <sequenceFlow id="elapsed" sourceRef="delay" targetRef="join"/>
+          <sequenceFlow id="record" sourceRef="fork" targetRef="save"/>
+          <exclusiveGateway id="written" default="no"/>
+          <sequenceFlow id="check" sourceRef="save" targetRef="written"/>
+          <sequenceFlow id="yes" sourceRef="written" targetRef="settled">
+          <conditionExpression xsi:type="tFormalExpression">save.status = "committed"</conditionExpression>
+          </sequenceFlow>
+          <sequenceFlow id="no" sourceRef="written" targetRef="settled"/>
+          <exclusiveGateway id="settled"/>
+          <sequenceFlow id="closed" sourceRef="settled" targetRef="join"/>
+          <sequenceFlow id="both" sourceRef="join" targetRef="result"/>"#)
+        .into_bytes();
+    let plan = load_sources(files).unwrap().plan;
+    let start = plan
+        .begin("run", "desk", &json!({"item":"box"}), 0)
+        .unwrap();
+    let first = resume(&plan, &start, 1, Stimulus::Wake);
+    let send = resume(
+        &plan,
+        &first.state,
+        2,
+        reply(
+            &first.intents[0].occurrence.key().unwrap(),
+            json!({"status":"accepted","message":"sent"}),
+        ),
+    );
+    let next = resume(
+        &plan,
+        &send.state,
+        1002,
+        reply(
+            &send.intents[0].occurrence.key().unwrap(),
+            json!({"status":"refused"}),
+        ),
+    );
+    assert_eq!(next.intents[0].occurrence.example_path(), "again[2]/notice");
+    assert_eq!(next.intents[0].call.values["reason"], "refused");
 }

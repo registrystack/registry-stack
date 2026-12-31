@@ -215,30 +215,39 @@ impl Plan {
             .filter_map(Mapping::source)
             .filter_map(|s| p.direct_source(s))
             .collect();
-        // An identity or revision can be implicit in the reviewed read. A
-        // second read, even of the same operation, is a different filing.
-        let producers: BTreeSet<_> = reviewed
-            .iter()
-            .filter_map(|field| field.split_once('.').map(|(id, _)| id))
-            .chain([ask])
-            .collect();
-        let same_record = write.sources().all(|s| {
-            p.direct_source(s).is_some_and(|source| {
-                !rule.owns(source)
-                    && source
-                        .split_once('.')
-                        .is_some_and(|(id, _)| producers.contains(id))
-            })
-        });
-        same_record
-            && write.inputs.iter().all(|(port, mapping)| {
-                op.origins.contains_key(port)
-                    && (op.inputs[port].basis != Basis::Proposed
-                        || mapping
-                            .source()
-                            .and_then(|s| p.direct_source(s))
-                            .is_some_and(|s| reviewed.contains(s)))
-            })
+        let unchanged = |path| {
+            let Some(source) = p.direct_source(path).filter(|s| !rule.owns(s)) else {
+                return false;
+            };
+            let Some((id, field)) = source.split_once('.') else {
+                return false;
+            };
+            if id == ask || reviewed.contains(source) {
+                return true;
+            }
+            // A native read can carry its identity and revision implicitly.
+            // A projected business field must itself have been reviewed.
+            reviewed
+                .iter()
+                .any(|s| s.split_once('.').is_some_and(|(owner, _)| owner == id))
+                && p.source_step(id)
+                    .and_then(|s| self.operation(s))
+                    .is_some_and(|read| {
+                        read.activity == Activity::ReadRecord
+                            && read.native.as_ref().is_some_and(|pin| {
+                                pin.record_type.is_some() && !pin.outputs.contains_key(field)
+                            })
+                            && read.outputs.get(field).is_some_and(|f| {
+                                f.basis == Basis::Confirmed
+                                    && matches!(f.kind, Type::Reference | Type::Integer)
+                            })
+                    })
+        };
+        write
+            .inputs
+            .keys()
+            .all(|port| op.origins.contains_key(port))
+            && write.sources().all(unchanged)
     }
 
     /// Reusing a decision from outside a round requires a proof on every

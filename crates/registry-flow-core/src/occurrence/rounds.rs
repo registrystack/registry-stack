@@ -104,13 +104,8 @@ impl Scope {
         let Some(reason @ ("refused" | "conflict")) = output["status"].as_str() else {
             return;
         };
-        for frame in self.path.iter().rev() {
-            if let Frame::Pass { site, .. } = frame {
-                if let Some(round) = self.rounds.get_mut(site) {
-                    round.refusal = Some(reason.into());
-                }
-                break;
-            }
+        for round in self.rounds.values_mut() {
+            round.refusal = Some(reason.into());
         }
     }
 }
