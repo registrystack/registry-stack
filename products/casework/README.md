@@ -497,6 +497,24 @@ the authorization stage also excludes earlier reviewers. Inspect the generated
 policy, staffing, retention, and producer bindings before using it for your
 institution.
 
+A created project has no deadline. To add one, choose the number of working
+days, the working week and the time zone. None of them has a default:
+
+```sh
+caseworkctl init ./timed-review --template two-peer-approval \
+  --deadline-working-days 10 \
+  --working-week sunday,monday,tuesday,wednesday,thursday \
+  --timezone Africa/Cairo --due-time 16:00
+```
+
+Every stage then becomes due that many working days after it starts. Without
+`--due-time` it is due at the end of that day. The clock marks a stage as due
+and does nothing else: it decides nothing, reassigns nothing and reminds
+nobody. Fill the empty `holiday-sets/holidays-1.yaml` with the days that are
+not worked. An administrator publishes it to the running service, and until
+then no due time is calculated. `provider add` takes the same options for a new
+project. For an existing one it neither compares nor changes clocks.
+
 By default, `negativeDecisions: settle` lets a rejection or request for changes
 settle the review immediately. Set `negativeDecisions: advise` on a non-final
 stage to record the finding and continue. On that stage, `requiredApprovals`
@@ -626,6 +644,23 @@ Pairing refusals retain `casework.provider-pair.contract-mismatch`,
 `casework.provider-pair.version-mismatch`. The diagnostic names the review
 policy's contract path, the provider's capabilities path, or `--bregctl-bin`, with a
 specific corrective action. Peer command output and secret values are excluded.
+
+After the BReg Action changes what reviewers see, compare it with the project
+and then copy the change:
+
+```sh
+caseworkctl provider refresh ./review --provider-id correct-address-context \
+  --breg-project ./facility --action-id correct-address
+caseworkctl provider refresh ./review --provider-id correct-address-context \
+  --breg-project ./facility --action-id correct-address --apply
+```
+
+The first command lists the fields that reviewers gain and lose and writes
+nothing. `--apply` writes the context pins, the display schema file and the
+retained export, all of them or none, and keeps every other byte of
+`casework.yaml`. Stages, outcomes, queues, producers and people never change.
+The report warns when the policy keeps its version and when the BReg project
+selects the policy by an exact digest that must change too.
 
 The offline check compares the export's exact source, action, context contract,
 and schema bytes with the Casework package. The registry revision is diagnostic

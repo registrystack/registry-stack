@@ -50,6 +50,17 @@
 - A run stops with the reason `not-sent` when the owner refused the first
   request before it took anything. Cancelling it asks nobody. A refusal of a
   later try stays `unknown`, because the first one may have arrived.
+- BREAKING: `flow export` refuses an office mapping that cannot report a
+  decision of the selected policy, or that declares a status code no decision
+  can give. The finding names the decision and the member to change. Add the
+  code, route it in the process and export again.
+- BREAKING: An exported immediate register action can declare only the status
+  code `committed`, which is the only result the host reports for it.
+  `flow export` and `flow check` refuse any other code. The host refused such
+  a contract before, at installation. Remove the code and its route.
+- `flow export` reports every operation it refuses in one run. Each finding
+  names the member of the mapping, the reason and the change to make. The code
+  is still `flow.export.incompatible`.
 - BREAKING: For the delivery and issuance journeys, supply
   `registry-document-generation`, `notifications` and `notificationsctl`
   from the same release as Flow. Use `RSTACK_DOCUMENT_GENERATION_BIN`,

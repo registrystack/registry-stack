@@ -105,6 +105,7 @@ fn require_success_payloads(schema: &mut Value) {
                 | "types"
                 | "package"
                 | "provider-pair"
+                | "provider-refresh"
         ) {
             variant["properties"]["posture"] = posture.clone();
         }
