@@ -62,8 +62,8 @@ class LocalOrigins(unittest.TestCase):
         paths.write_text(process.replace('from="start.label"', 'from="now.label"'))
         self.rejected(project, "flow.mapping.origin", "search.label")
 
-    def test_proposed_selection_cannot_drive_counted_or_per_item_decisions(self):
-        for each, error in ((True, "flow.local.invalid"), (False, "flow.mapping.invalid")):
+    def test_proposed_selection_cannot_publish_counted_or_per_item_decisions(self):
+        for each in (True, False):
             with self.subTest(each=each):
                 project = journey.project(self.root / str(each), each=each)
                 report(FLOW, "test", project)
@@ -73,7 +73,7 @@ class LocalOrigins(unittest.TestCase):
                 slots = pair["outputs"]["slots"]
                 slots["basis"] = slots["items"]["label"]["basis"] = "proposed"
                 write(provider, contract)
-                self.rejected(project, error, "classes" if each else "decide.units")
+                self.rejected(project, "flow.mapping.invalid", "empty.availability")
 
     def test_proposed_filter_value_cannot_turn_confirmed_rows_into_confirmed_evidence(self):
         project = journey.project(self.root, each=False)
@@ -93,7 +93,7 @@ class LocalOrigins(unittest.TestCase):
         report(FLOW, "test", project)
         fields["criterion"]["basis"] = "proposed"
         write(provider, definition)
-        self.rejected(project, "flow.mapping.invalid", "decide.units")
+        self.rejected(project, "flow.mapping.invalid", "empty.availability")
 
 
 if __name__ == "__main__":

@@ -31,7 +31,7 @@ from projects import write
 
 def configuration(service, authored, env, shown, pins):
     """Reuse the licensing grants and issuer, then bind the selected inspection policy."""
-    config, roles, hook = hosted.installation("renewal-files", service, authored, env, None)
+    config, roles, hook = hosted.installation("renewal-files", service, authored, env)
     config["hooks"] = {"inspection": hook}
     providers = config["providers"]
     actions = providers["register"]["operations"]["action"]

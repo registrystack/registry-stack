@@ -179,7 +179,7 @@ def observed(host, root, key, body, latest):
     with psycopg.connect(host.env["DATABASE"], sslmode="verify-full", sslrootcert=str(root / "ca.pem"),
                          options="-c default_transaction_read_only=on") as db:
         assert db.pgconn.ssl_in_use
-        rows = db.execute("SELECT step, phase, output, evidence FROM registry_flow.flow_effects WHERE run_id=%s",
+        rows = db.execute("SELECT request #>> '{call,step}', phase, output, evidence FROM registry_flow.flow_effects WHERE run_id=%s",
                           (admission["run"],)).fetchall()
     assert rows and all(phase == "confirmed" for _, phase, _, _ in rows)
     print("Terminal receipt", final["receipt"], flush=True)

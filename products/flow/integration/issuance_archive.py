@@ -15,7 +15,7 @@ import licensing
 import projects
 import register_runs as register
 from delivery import NAME, digest, download, reject_leaks
-from projects import PRODUCTS, read, write
+from projects import PRODUCTS, read, response, write
 from services import launch
 from verifier import verified_store
 
@@ -97,9 +97,9 @@ def append_archive(project):
     </sequenceFlow>'''))
     success = project / "examples/success.json"
     example = read(success)
-    confirmed = example["responses"]["review"]
+    confirmed = response(example, "review")
     output = dict(document="fixture:document", version="fixture:archived")
-    example["responses"]["archive"] = dict(output, status="ready")
+    example["events"].append(dict(step="archive", response=dict(output, status="ready")))
     example["expect"]["calls"].append(dict(
         step="archive", operation="custody.archive", policy=POLICY,
         values=dict(application=confirmed["receipt"], content=confirmed["reportVersion"])))
@@ -127,7 +127,7 @@ def custody(root, _bin_dir, _scenario):
 
 
 def configuration(owners, store, project, env):
-    config, roles, hook = hosted.installation(VARIANT, owners, project, env, None)
+    config, roles, hook = hosted.installation(VARIANT, owners, project, env)
     worker = office.WORKER
     profile = "custodian-app"
     roles[worker]["accessProfiles"]["documents"] = [profile]

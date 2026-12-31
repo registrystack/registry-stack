@@ -42,13 +42,13 @@ BINARIES = CHECKERS + ("flow-host", "rstack", "breg", "casework")
 
 # Reviewed supplier exports and complete callers. Both releases use interpreter v2.
 SUPPLIER = {
-    "1": "sha256:d8271f7c21c28b6637a47dd99f39354cad4b8d97153cb65806addc1a4c4a0534",
-    "2": "sha256:39ef2e22e2b1ef988894f361ee60e01517b119b70fe1958ca0d1871ff7c0e1d8",
+    "1": "sha256:8baf26b6a1273e9e9a7f1484aa28dd3e85fa05d01660ba2317166846f09fd0dd",
+    "2": "sha256:4b2738027d1bd46743af24ad7c8531448d472629d51c23daf6e6da9602ace168",
 }
 CALLER = {
-    ("screen", "1"): "sha256:f49bed4d1ee0639e07d95aaefda3e38f9da4ce6e9172ce95253c095df3e2e92b",
-    ("screen", "2"): "sha256:cfc9b08a297d2c429a938efb1d71f3304363bf3ab41e7aece45d1384063b3cdf",
-    ("district_screen", "1"): "sha256:cb1eaf297059f8b21748512557e4a4dd8066ea15f9f088ca3430309639395040",
+    ("screen", "1"): "sha256:fe49b3ddff0a5684e806273854e0c9c799aabe2af97139277e7b951a3a9a6d05",
+    ("screen", "2"): "sha256:6ed73eaa1416cd3ff3647aa56f0af65be70dcd80b32fe2d593a9013c7c7c347e",
+    ("district_screen", "1"): "sha256:46f780576604ff75c22f0b1e31b0d81302551911772cae6091f1aae7757fe5e1",
 }
 
 
@@ -278,8 +278,7 @@ def install(args, root, stack, owners, release, *, stopping=False):
     root.mkdir()
     address, origin, env = issuance_runs.host_environment(args, root, stack)
     assert upgrade.build(args.bin_dir / "flow", release.project, root / "package", env) == release.package
-    config, roles, hook = hosted.installation("renewal", owners, release.project, env, None)
-    config["apiVersion"] = "id.registrystack.org/formats/flow/installation/v1alpha2"
+    config, roles, hook = hosted.installation("renewal", owners, release.project, env)
     del config["providers"]["register"]["operations"]["action"], env["WRITE_TOKEN"]
     roles[office.WORKER]["accessProfiles"]["breg"].remove("licensing_write")
     write(root / "installation.yaml", config)
@@ -300,7 +299,7 @@ def install(args, root, stack, owners, release, *, stopping=False):
         for phase in ("capabilities", "plan"):
             result = subprocess.run(without + [phase], env=env, capture_output=True, timeout=60, check=False)
             assert result.returncode == 1 and not result.stdout
-            assert json.loads(result.stderr) == {"code": "flow.deployment.incompatible"}
+            hosted.check_refusal(result.stderr, "flow.deployment.incompatible")
         assert host.cli("plan") == plan
         print("Missing imported office operation refused by capabilities and plan", flush=True)
     activation = host.cli("apply", "--operator", "supervisor", "--approved-plan", plan["planDigest"])

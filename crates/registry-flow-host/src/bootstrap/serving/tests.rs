@@ -93,7 +93,9 @@ impl Installed {
         let issuer = Peer::start(200, granted(token)).await;
         let (host, request) = host(&root, &office, &issuer);
         let bound = &host.by_revision.get().unwrap()[&request.binding_revision];
-        let step = bound.plan.checked().processes["notify"].steps[&request.step].clone();
+        let step = bound.plan.checked().processes["notify"].steps
+            [request.protected["step"].as_str().unwrap()]
+        .clone();
         let installed = Self {
             host,
             request,
@@ -105,6 +107,8 @@ impl Installed {
     fn install(&mut self, step: &registry_flow_core::Step, owner: Arc<dyn Owner>) {
         let owners = self.host.by_revision.get_mut().unwrap();
         let bound = owners.get_mut(&self.request.binding_revision).unwrap();
+        bound.owner =
+            crate::ProductOwner::new(bound.plan.package(), &self.request.binding_revision).unwrap();
         bound
             .owner
             .install_component("notify", step, owner)

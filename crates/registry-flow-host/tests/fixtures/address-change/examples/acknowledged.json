@@ -1,0 +1,31 @@
+{
+  "apiVersion": "id.registrystack.org/formats/flow/example/v1alpha2",
+  "kind": "FlowExample",
+  "process": "notify",
+  "input": {
+    "eventId": "fixture:move-1",
+    "recordRef": "fixture:resident-8"
+  },
+  "expect": {
+    "calls": [
+      {
+        "step": "send",
+        "operation": "receiver.notify",
+        "values": {
+          "record": "fixture:resident-8"
+        }
+      }
+    ],
+    "end": "acknowledged",
+    "output": {}
+  },
+  "events": [
+    {
+      "step": "send",
+      "response": {
+        "status": "current",
+        "received": "yes"
+      }
+    }
+  ]
+}

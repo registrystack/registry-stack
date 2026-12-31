@@ -564,6 +564,10 @@ mod tests {
             if !second_writes {
                 second.steps.remove("issue").unwrap();
             }
+            let composition = project.plan.composition.as_mut().unwrap();
+            let mut required = composition.requirements["permit_issue"].clone();
+            required.processes = [second.id.clone()].into();
+            composition.requirements.insert(second.id.clone(), required);
             project.plan.processes.insert(second.id.clone(), second);
             let approved = deployment(&project.plan);
             InstalledPlan::assemble(project, "digest", approved)

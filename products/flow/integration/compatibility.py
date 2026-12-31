@@ -209,7 +209,7 @@ class Matrix:
 
 def exercise(root, binaries, address, env, service):
     project = licensing.authored(root, EXAMPLES / VARIANT, service, binaries / "flow")
-    config, roles, _ = hosted.installation(VARIANT, service, project, env, None)
+    config, roles, _ = hosted.installation(VARIANT, service, project, env)
     rename(project, config)
     matrix = Matrix(root, binaries, address, env, service, config)
     matrix.build(project)

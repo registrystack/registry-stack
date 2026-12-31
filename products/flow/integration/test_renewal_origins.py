@@ -11,7 +11,7 @@ from types import SimpleNamespace
 
 import licensing
 from control_runs import flow, table
-from projects import PRODUCTS, read, write
+from projects import PRODUCTS, read, response, write
 
 BIN = Path(os.environ.get("FLOW_BIN_DIR", PRODUCTS.parent / "target/debug"))
 PRODUCT = PRODUCTS / "flow"
@@ -159,8 +159,8 @@ class RenewalOrigins(unittest.TestCase):
             scenario = read(path)
             self.assertNotEqual(scenario["input"]["recordId"], other)
             scenario["input"]["otherId"] = other
-            responses = scenario["responses"]
-            responses["other"] = dict(responses["read"], licence=other, subject="fixture:second")
+            answer = dict(response(scenario, "read"), licence=other, subject="fixture:second")
+            scenario["events"].insert(1, dict(step="other", response=answer))
             calls = scenario["expect"]["calls"]
             calls.insert(1, dict(calls[0], step="other", values=dict(calls[0]["values"], recordId=other)))
             write(path, scenario)
@@ -185,13 +185,12 @@ class RenewalOrigins(unittest.TestCase):
         self.model.write_text(self.replace_in_step(other_review, "renew", 'from="read.', 'from="other.'))
         for path in (self.project / "examples").glob("*.json"):
             scenario = read(path)
-            responses = scenario["responses"]
-            other = responses["other"]
+            other = response(scenario, "other")
             for call in scenario["expect"]["calls"]:
                 if call["step"] in ("review", "renew"):
                     call["values"]["subject"] = other["subject"]
                 if call["step"] == "renew":
-                    call["values"]["licence"] = responses["renew"]["licence"] = other["licence"]
+                    call["values"]["licence"] = response(scenario, "renew")["licence"] = other["licence"]
             write(path, scenario)
         flow(BIN, "test", self.project)
         self.model.write_text(other_review)
@@ -224,7 +223,7 @@ class RenewalOrigins(unittest.TestCase):
                                                dict(listed=("true",), absent=("false",))))
         for path in (self.project / "examples").glob("*.json"):
             scenario = read(path)
-            current = scenario["responses"]["read"]["currentExpiry"]
+            current = response(scenario, "read")["currentExpiry"]
             listed = path.stem == "success"
             status = "listed" if listed else "absent"
             scenario["input"]["calendar"] = [dict(id="fixture:day", day=current)] if listed else []
@@ -232,8 +231,16 @@ class RenewalOrigins(unittest.TestCase):
             scenario["expect"]["rule"] = {"route": status}
             write(path, scenario)
 
-    def test_proposed_expiry_cannot_determine_a_rule_even_via_a_typed_comparison(self):
+    def test_proposed_expiry_cannot_publish_a_rule_result_via_a_typed_comparison(self):
         self.calendar()
+        self.model.write_text(self.model.read_text().replace(
+            '<endEvent id="done"/>',
+            '<endEvent id="done"><extensionElements><flow:output name="availability" '
+            'from="route.status"/></extensionElements></endEvent>'))
+        example = self.project / "examples/success.json"
+        case = read(example)
+        case["expect"]["output"] = dict(availability="listed")
+        write(example, case)
         flow(BIN, "test", self.project)
         xml = self.model.read_text()
         for port, source in (("matches", "comparison.matches"), ("expiry", "read.currentExpiry")):
@@ -241,7 +248,8 @@ class RenewalOrigins(unittest.TestCase):
                 original = f'name="{port}" from="{source}"'
                 self.assertEqual(xml.count(original), 1)
                 self.model.write_text(xml.replace(original, f'name="{port}" from="read.proposedExpiry"'))
-                self.refused("route.matches", code="flow.mapping.invalid")
+                self.refused("route.matches" if port == "matches" else "done.availability",
+                             code="flow.mapping.invalid")
 
 
 if __name__ == "__main__":

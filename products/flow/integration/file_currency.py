@@ -29,7 +29,7 @@ import rich_runs
 import signed_runs
 from delivery import reject_leaks
 from issuance_archive import report
-from projects import PRODUCTS, read, write
+from projects import PRODUCTS, read, response, write
 from receiver import wait_for
 
 
@@ -61,8 +61,8 @@ def package(root, service, flow):
     path.write_text(process.replace("  </process>", followup + "  </process>"))
     example = source / "examples/success.json"
     scenario = read(example)
-    scenario["responses"]["followup"] = dict(scenario["responses"]["inspect"],
-                                               reportVersion="fixture:later-report", finding="blocked")
+    later = dict(response(scenario, "inspect"), reportVersion="fixture:later-report", finding="blocked")
+    scenario["events"].insert(-1, dict(step="followup", response=later))
     calls = scenario["expect"]["calls"]
     calls.insert(-1, dict(calls[1], step="followup"))
     write(example, scenario)

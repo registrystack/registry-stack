@@ -128,11 +128,11 @@ def table(identity, columns, output, cases, *, results=None):
     if results is None:
         results = {key: key for key in cases}
     lines = ['<definitions xmlns="https://www.omg.org/spec/DMN/20191111/MODEL/" namespace="urn:example:triage">',
-             f'<decision id="{identity}"><decisionTable hitPolicy="UNIQUE">']
+             f'<decision id="{identity}"><decisionTable id="{identity}_table" hitPolicy="UNIQUE">']
     for name, kind in columns.items():
-        lines.append(f'<input><inputExpression typeRef="{kind}"><text>{name}</text></inputExpression></input>')
+        lines.append(f'<input id="in_{name}" label="{name}"><inputExpression typeRef="{kind}"><text>{name}</text></inputExpression></input>')
     values = ",".join(f'"{name}"' for name in dict.fromkeys(results.values()))
-    lines.append(f'<output name="{output}" typeRef="string">'
+    lines.append(f'<output id="out_{output}" name="{output}" typeRef="string">'
                  f'<outputValues><text>{values}</text></outputValues></output>')
     for code, cells in cases.items():
         lines.append(f'<rule id="{code}">')
@@ -205,8 +205,8 @@ def example(rows, findings, verdict, overrides=None):
               "result.verdict": verdict}
     if verdict != "empty":
         values[route[-3] + ".label"] = verdict
-    return dict(apiVersion=f"{FORMAT}/example/v1alpha1", kind="FlowExample", process="triage",
-                input=ordered_input(body), responses={},
+    return dict(apiVersion=f"{FORMAT}/example/v1alpha2", kind="FlowExample", process="triage",
+                input=ordered_input(body), events=[],
                 expect=dict(route=route, rule=rules, values=values, calls=[], disclosures={},
                             end=route[-1], output=output))
 
@@ -218,8 +218,8 @@ def ordered_input(body):
 
 def author(root):
     process = dict(file="processes/triage.bpmn", callers=dict(machine=dict(roles=[CLIENT])))
-    write(root / "flow.yaml", dict(apiVersion=f"{FORMAT}/project/v1alpha1", kind="FlowProject",
-                                   project=dict(id="triage", version="1"), capabilityVersion=2,
+    write(root / "flow.yaml", dict(apiVersion=f"{FORMAT}/project/v1alpha2", kind="FlowProject",
+                                   project=dict(id="triage", version="1"),
                                    processes=dict(triage=process), connections=dict(intake=SOURCE),
                                    decisions=["decisions/classify.dmn", "decisions/apply_policy.dmn",
                                               "decisions/disposition.dmn"]))
@@ -232,8 +232,8 @@ def author(root):
                   profile=dict(type="code", codes=["normal", "reverse"], basis="confirmed"),
                   hold=dict(type="code", codes=["missing", "clear"], basis="confirmed"),
                   signal=dict(type="code", codes=["alert", "clear"], basis="confirmed"))
-    write(root / CONTRACT, dict(apiVersion=f"{FORMAT}/provider/v1alpha1", kind="FlowProvider",
-                                capabilityVersion=2, provider=SOURCE, version="1",
+    write(root / CONTRACT, dict(apiVersion=f"{FORMAT}/provider/v1alpha2", kind="FlowProvider",
+                                provider=SOURCE, version="1",
                                 requests=dict(assess=dict(version="1", fields=fields))))
     (root / "processes").mkdir()
     (root / process["file"]).write_text(MODEL)
@@ -332,7 +332,7 @@ def install(root, binaries, db, digest, work):
                INTAKE_EXPORT=contract.decode())
     intake = dict(provider=SOURCE, contractRef="secret:env/INTAKE_EXPORT",
                   expectedDigest="sha256:" + hashlib.sha256(contract).hexdigest())
-    config = dict(apiVersion=f"{FORMAT}/installation/v1alpha1", kind="FlowInstallation",
+    config = dict(apiVersion=f"{FORMAT}/installation/v1alpha2", kind="FlowInstallation",
                   capabilityVersion=2, secretProviders=dict(environment={}), providers=dict(intake=intake),
                   hooks={}, workLimits=work)
     write(root / "installation.yaml", config)

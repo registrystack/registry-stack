@@ -379,16 +379,19 @@ fn a_refused_action_can_have_a_path_only_with_settlement_by_key() {
         edit(mapping.pointer_mut(CONTRACT).unwrap());
         export(&mapping, &native)
     };
-    // The first mapping version has no settlement by key.
-    let mut original = mapping.clone();
-    original["apiVersion"] = json!("id.registrystack.org/formats/flow/mapping/v1alpha1");
-    original["capabilityVersion"] = json!(2);
-    original.pointer_mut(CONTRACT).unwrap()["recovery"]
-        .as_object_mut()
-        .unwrap()
-        .remove("settlement");
-    let at = format!("{CONTRACT}/recovery/settlement");
-    refused(export(&original, &native), &at, "saved nothing");
+    let missing = changed(&|c| {
+        c["recovery"].as_object_mut().unwrap().remove("settlement");
+    });
+    let manual = changed(&|c| c["recovery"]["settlement"] = json!("manual"));
+    for result in [missing, manual] {
+        let error = result.unwrap_err();
+        assert_eq!(error["code"], "flow.operation.settlement", "{error}");
+        assert_eq!(error["path"], format!("{CONTRACT}/recovery/settlement"));
+        assert!(error["suggestedAction"]
+            .as_str()
+            .unwrap()
+            .contains("by-key"));
+    }
     let at = format!("{CONTRACT}/outputs/item/on");
     for on in [json!([]), json!(["committed", "refused"])] {
         let promised = changed(&|c| c["outputs"]["item"]["on"] = on.clone());

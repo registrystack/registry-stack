@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Use the maintained, timed permit plan. Only the installed fault-test
+//! Add a deadline to the maintained permit plan. Only the installed fault-test
 //! receiver, evidence and its short retry delays are local to the test.
 
 use registry_flow::{Binding, Deployment, InstalledPlan, Kind, Result};
@@ -23,32 +23,40 @@ pub fn permit_project(
     alias: &str,
     overlap: bool,
 ) -> std::result::Result<Project, Vec<Diagnostic>> {
-    let timed = std::path::Path::new("../../products/flow/examples/permit-timed");
     let mut sources = load("../../products/flow/examples/permit")
         .unwrap()
         .sources()
         .clone();
-    for dir in ["processes", "examples"] {
-        for entry in std::fs::read_dir(timed.join(dir)).unwrap() {
-            let path = entry.unwrap().path();
-            sources.insert(
-                path.strip_prefix(timed)
-                    .unwrap()
-                    .to_str()
-                    .unwrap()
-                    .to_owned(),
-                std::fs::read(&path).unwrap(),
-            );
+    let process = sources.get_mut("processes/issue.bpmn").unwrap();
+    *process = std::str::from_utf8(process)
+        .unwrap()
+        .replace(
+            "</process>",
+            r#"
+        <boundaryEvent id="limit" attachedToRef="review" cancelActivity="true">
+            <timerEventDefinition><timeDuration>PT720H</timeDuration></timerEventDefinition>
+        </boundaryEvent>
+        <endEvent id="timed_out" name="Timed out"/>
+        <sequenceFlow id="s8" sourceRef="limit" targetRef="timed_out"/>
+    </process>"#,
+        )
+        .into_bytes();
+    // The test office enforces this deadline and answers by the original key.
+    for (provider, op) in [("casework.municipal", "review"), ("breg.events", "action")] {
+        let contract = sources
+            .get_mut(&format!("contracts/providers/{provider}.json"))
+            .unwrap();
+        let mut policy: serde_json::Value = serde_json::from_slice(contract).unwrap();
+        let operation = &mut policy["operations"][op][0];
+        let mut recovery = json!({"method":"lookup","protection":"business-key",
+            "settlement":"by-key","maximumAttempts":3,"retryDelaySeconds":1,"windowSeconds":3600,"evidenceSeconds":86400});
+        if op == "review" {
+            operation["enforcesExpiry"] = json!(true);
+            recovery["reconciliationIntervalSeconds"] = json!(1);
         }
+        operation["recovery"] = recovery;
+        *contract = serde_json::to_vec(&policy).unwrap();
     }
-    // Only this fault receiver supplies the deadline capability. The
-    // bundled offline export must continue to fail installation unchanged.
-    let office = sources
-        .get_mut("contracts/providers/casework.municipal.json")
-        .unwrap();
-    let mut test_policy: serde_json::Value = serde_json::from_slice(office).unwrap();
-    test_policy["operations"]["review"][0]["enforcesExpiry"] = json!(true);
-    *office = serde_json::to_vec_pretty(&test_policy).unwrap();
     let mut files = BTreeMap::new();
     for (path, bytes) in &sources {
         let mut text = String::from_utf8(bytes.clone()).unwrap();
@@ -61,6 +69,12 @@ pub fn permit_project(
             if overlap {
                 text=text.replace("decisions:",&format!("  competing:\n    file: processes/competing.bpmn\n    asService: {{role: permit-worker, products: [{alias}, offices]}}\ndecisions:"));
             }
+        }
+        if path.starts_with("examples/") {
+            text = text.replace(
+                r#""operation": "offices.review","#,
+                r#""operation": "offices.review", "deadlineSeconds": 2592000,"#,
+            );
         }
         if path.starts_with("contracts/") {
             text = text.replace("\"retryDelaySeconds\": 5", "\"retryDelaySeconds\": 1");

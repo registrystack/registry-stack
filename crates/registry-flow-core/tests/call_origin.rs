@@ -19,7 +19,7 @@ fn parent_filing_is_selected_privately_by_the_child() {
             1,
             Stimulus::Verified {
                 key: read.clone(),
-                output: case["responses"]["read"].clone(),
+                output: case["events"][0]["response"].clone(),
                 receipt: "filed".into(),
             },
         )
@@ -62,7 +62,13 @@ fn the_decision_requires_the_childs_exact_verified_role() {
                 1,
                 Stimulus::Verified {
                     key,
-                    output: case["responses"][step].clone(),
+                    output: case["events"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .find(|e| e["step"] == step)
+                        .unwrap()["response"]
+                        .clone(),
                     receipt: format!("{step}-verified"),
                 },
             )

@@ -32,20 +32,20 @@ def installation(fixture, binaries, postgres):
             db = service.env
             project = root / "flow"
             journey = delivery.build_project(project, fixture)
-            config, roles = delivery.configuration(service, project, env, journey, None)
+            config, roles = delivery.configuration(service, project, env, journey)
         elif fixture == "renewal-findings":
             service = stack.enter_context(launch(fixture, binaries, postgres, hook_origin=origin))
             db = service.env
             source = projects.PRODUCTS / "flow/examples" / fixture
             project = licensing.authored(root, source, service, flow)
-            config, roles, _ = hosted.installation(fixture, service, project, env, None)
+            config, roles, _ = hosted.installation(fixture, service, project, env)
         elif fixture == "notify-pair":
             db = stack.enter_context(database(root, postgres))
             project = projects.PRODUCTS / "flow/examples/notify-pair"
             source = projects.project(root, "move", origin, binaries)
             service = SimpleNamespace(run="selection", source=source)
             env.update(LIBRARY_ORIGIN="http://127.0.0.1:8101", TRANSIT_ORIGIN="http://127.0.0.1:8102")
-            config, roles, _ = hosted.installation("move-pair", service, project, env, None)
+            config, roles, _ = hosted.installation("move-pair", service, project, env)
         else:
             raise ValueError("Unknown selection fixture")
 

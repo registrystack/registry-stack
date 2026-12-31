@@ -20,7 +20,8 @@ from pathlib import Path
 
 from admission import check_single_run
 from hosted import Host, POLICY, TIMED, installation, operator, run, runtime
-from permit_runs import check_issued, deadline, inspection, pending, review
+from permit_runs import (accepted_review, check_issued, check_review_kept, deadline, inspection, pending,
+                         review, watched)
 from permits import DAY, VENUE, check_projection, counter_action, read_application
 from projects import read, write
 from receiver import wait_for
@@ -110,15 +111,6 @@ def file_application(service, host, version):
     return record, reference, admission, delivery
 
 
-def waiting(host, admission):
-    status = host.status(admission)
-    assert status["state"] in ("running", "waiting") and not status["receipt"]
-    if status["waitingFor"] == "office" and status["checkExpectedAt"] and status["dueAt"]:
-        assert status["reason"] == "checking-review-outcome"
-        return status
-    return None
-
-
 def refuse(host, operation, code, *options):
     result = subprocess.run(host.command + [operation, *options], env=host.env,
                             capture_output=True, timeout=30, check=False)
@@ -180,8 +172,9 @@ def exercise(old, new, prior, service):
 
         receipt = producer("/acceptance")
         binding = deadline(receipt, task["requestId"], POLICY, task["subject"])
-        state = wait_for(lambda: waiting(old, admission), 60)
-        assert datetime.fromisoformat(state["dueAt"]) == datetime.fromisoformat(receipt["dueAt"])
+        state = wait_for(lambda: accepted_review(old.status(admission)), 60)
+        assert datetime.fromisoformat(state["checkExpectedAt"]) <= datetime.fromisoformat(receipt["dueAt"])
+        check_review_kept(old, admission, receipt["dueAt"])
         producer("/result", expected=(202,))
         assert not inspection(service)
         print("Pending Casework request and deadline", task["requestId"], receipt["dueAt"], flush=True)
@@ -190,9 +183,10 @@ def exercise(old, new, prior, service):
     with worker(new, plan, "--prior", prior):
         assert deliver(new, delivery) == admission and pending(service) == [task]
         assert producer("/acceptance") == receipt
-        resumed = wait_for(lambda: waiting(new, admission), 60)
-        for field in ("admittedAt", "dueAt", "version", "run"):
+        resumed = wait_for(lambda: accepted_review(new.status(admission)), 60)
+        for field in ("admittedAt", "version", "run"):
             assert resumed[field] == state[field]
+        check_review_kept(new, admission, receipt["dueAt"])
         result = review(service, new, admission, record, "higher", None, POLICY, timed=True)
         for key in ("requestId", "subject", "policy", "submissionDigest"):
             assert result[key] == receipt["accepted"][key]
@@ -241,7 +235,7 @@ def main(args):
     print("SHA-256", json.dumps(binaries, sort_keys=True), flush=True)
     with tempfile.TemporaryDirectory(prefix="flow-upgrade-") as directory:
         root = Path(directory)
-        project = STACK / "products/flow/examples/permit-timed"
+        project = watched(root, STACK / "products/flow/starters/permit-timed")
         flow = args.flow_bin_dir / "flow"
         env = {k: os.environ[k] for k in ("PATH", "HOME", "LD_LIBRARY_PATH", "TMPDIR") if k in os.environ}
         assert build(flow, project, root / "package", env) == TIMED
@@ -253,7 +247,7 @@ def main(args):
               launch("permits", args.bin_dir, args.postgres_bin_dir) as service):
             env.update(operator(), DATABASE=db["RSTACK_DEV_DATABASE_URL"], AUDIT_KEY=secrets.token_hex(32),
                        CA=Path(db["RSTACK_DEV_DATABASE_CA"]).read_text())
-            config, roles, hook = installation("permits", service, project, env, None, timed=True)
+            config, roles, hook = installation("permits", service, project, env, timed=True)
             write(root / "installation.yaml", config)
             write(root / "service.yaml", dict(
                 apiVersion="id.registrystack.org/formats/rstack/service/v1alpha1",

@@ -11,7 +11,6 @@ from unittest.mock import patch
 
 import psycopg
 
-import certificate_runs as certificate
 import delivery_loss
 import delivery_runs as delivery
 import hosted
@@ -62,17 +61,16 @@ def check_journal(host, run, *, resumed=False):
                 "FROM registry_flow.flow_delivery_content f "
                 "JOIN registry_flow.flow_delivery_children c ON c.child_key=f.operation_key "
                 "JOIN registry_flow.flow_effects e ON e.operation_key=c.parent_key "
-                "WHERE e.run_id=%s", (run,)).fetchone() == (1, 0, 1)
+                "WHERE e.run_id=%s", (run,)).fetchone() == ((2, 0, 2) if resumed else (1, 0, 1))
             assert db.execute(
                 "SELECT count(*) FROM registry_flow.flow_effects "
                 "WHERE run_id=%s AND (request::text || coalesce(output::text,'') || "
                 "coalesce(evidence::text,'')) ~ %s", (run, "(%PDF-|JVBERi0)")).fetchone() == (0,)
             if resumed:
-                # The worker separately authorized the first upload. The
-                # original one-attempt reservation has not been retried.
+                # Each stored version has its own upload authorization.
                 assert db.execute(
                     "SELECT count(*) FROM registry_flow.flow_audit_intents "
-                    "WHERE run_id=%s AND action='owner-upload'", (run,)).fetchone() == (1,)
+                    "WHERE run_id=%s AND action='owner-upload'", (run,)).fetchone() == (2,)
                 assert db.execute(
                     "SELECT max(attempts), bool_and(phase='confirmed') "
                     "FROM registry_flow.flow_effects WHERE run_id=%s", (run,)).fetchone() == (1, True)
@@ -91,7 +89,7 @@ def exercise(args):
         verdicts = stack.enter_context(verified_store(service, root, expected="Membership"))
         letter = delivery.reference_pdf(service, delivery.LETTER)
         options = argparse.Namespace(**vars(args), case="archive", loss=True)
-        host, loss = delivery.hosted_setup(options, service, root, env, journey, None, stack)
+        host, loss = delivery.hosted_setup(options, service, root, env, journey, stack)
         worker = stack.enter_context(ExitStack())
 
         def restart():
@@ -101,7 +99,7 @@ def exercise(args):
         def submit(key, name, outcome):
             path = "/v1/flows/" + journey.process + "/runs"
             headers = {"Authorization": "Bearer " + env["INTAKE"], "Idempotency-Key": key}
-            body = dict(delivery.values(journey, None), name=name)
+            body = dict(delivery.values(journey), name=name)
 
             def begin():
                 return exchange(host.origin, path, headers, method="POST", body=body, expected=(202,))[1]
@@ -138,7 +136,7 @@ def exercise(args):
 
 
 def certificate_loss(args):
-    """Reuse the original certificate installation, intercepting only its loopback transport."""
+    """Lose mutation replies and the first report after both grants commit."""
     class CertificateLoss(delivery_loss.Evidence):
         lost_report = False
 
@@ -151,49 +149,25 @@ def certificate_loss(args):
             return super().drop_reply(tag, status, path, request, reply)
 
     evidence = CertificateLoss()
-    installation = hosted.installation
-    options = argparse.Namespace(**vars(args), variant="documents", review_recovery=False,
-                                 recovery=False, replay=False, expiry_clock=None, candidate=None,
-                                 timed=False, expected_digest=certificate.PACKAGE, recover_overdue=False,
-                                 newer_filing=False, different_enquiry=False)
-    with ExitStack() as stack:
-        def configure(*params, **kwargs):
-            config, roles, hook = installation(*params, **kwargs)
-            for alias, routes in (("store", delivery_loss.DOCUMENTS), ("notices", delivery_loss.NOTIFICATIONS)):
-                provider = config["providers"][alias]
-                provider["endpoint"] = stack.enter_context(delivery_loss.transport(
-                    provider["endpoint"], routes, evidence))
-            return config, roles, hook
+    options = argparse.Namespace(**vars(args), case="combined", loss=True, scenario=None)
+    submit = delivery.submit
 
-        def verify(host, service, issuer, verdicts, *, recovery):
-            assert recovery is None
-            certificate.staff_queue(service, "certificates", "certificate-office", ["staff"])
-            body = certificate.start_body(service, certificate.contact_bindings(issuer)[0])
-            admission = certificate.begin(host, body, body["application"])
-            certificate.decide(service, host, admission, body, True)
-            host.completed(admission, "delivered", None)
-            assert certificate.begin(host, body, body["application"]) == admission
-            assert evidence.interrupted.is_set()
-            mutations(evidence.events, stored=1, issued=1)
-            counts = Counter(tag for tag, *_ in evidence.events)
-            assert counts["send-read"] == 1, counts
-            reads = [tag for tag, _, _, code in reversed(evidence.events) if code == 200]
-            assert evidence.lost_report and reads.count("report-read") >= 2
-            assert "access-read" in reads[:reads.index("report-read")]
-            check_journal(host, admission["run"], resumed=True)
-            [doc] = service.request("documents", "/v1/documents", "documents-reader")[1]["items"]
-            [grant] = service.request("documents", "/v1/document-grants", "documents-staff")[1]["items"]
-            version = doc["version"]["id"]
-            certificate.verify_grant(grant, doc["id"], version)
-            content = certificate.download(service, doc["id"], version, "documents-staff")
-            certificate.check_pdf(content, certificate.NAME)
-            assert verdicts == [(certificate.digest(content), "approved")]
-            certificate.assert_inbox(certificate.inbox(service), [doc["id"]])
-            print("Verified one reservation, separately authorized first upload, grant and delivery")
+    def verify(host, process, body, restart, observe):
+        output = submit(host, process, body, restart, observe)
+        reads = [tag for tag, _, _, code in evidence.events if code == 200]
+        assert evidence.lost_report and reads.count("report-read") >= 2
+        assert reads.count("send-read") == 1
+        assert reads[:reads.index("report-read")].count("access-read") >= 2
+        # The same admission must still refer to the recovered run.
+        headers = {"Authorization": "Bearer " + host.env["INTAKE"], "Idempotency-Key": "request-21"}
+        admission = exchange(host.origin, f"/v1/flows/{process}/runs", headers, method="POST",
+                             body=body, expected=(202,))[1]
+        assert host.output(host.completed(admission, "completed", None)) == output
+        check_journal(host, admission["run"], resumed=True)
+        return output
 
-        stack.enter_context(patch.object(hosted, "installation", configure))
-        stack.enter_context(patch.object(certificate, "exercise_documents", verify))
-        hosted.exercise(options)
+    with patch.object(delivery_loss, "Evidence", return_value=evidence), patch.object(delivery, "submit", verify):
+        delivery.exercise(options)
 
 
 def main():

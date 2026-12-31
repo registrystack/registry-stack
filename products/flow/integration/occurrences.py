@@ -28,30 +28,15 @@ from services import STACK, exchange, launch
 FLOW = STACK / "products/flow"
 
 
-def versioned(path):
-    doc = read(FLOW / path)
-    assert doc["apiVersion"].endswith("/v1alpha1")
-    doc["apiVersion"] = doc["apiVersion"].replace("/v1alpha1", "/v1alpha2")
-    doc.pop("capabilityVersion", None)
-    return doc
-
-
 def sources(root, *, conditional=False):
     """Select operations in native mappings. Never rewrite a provider export."""
     base = Path("examples/renewal")
-    write(root / base / "flow.yaml", versioned(base / "flow.yaml"))
+    write(root / base / "flow.yaml", read(FLOW / base / "flow.yaml"))
     for name in ("breg", "casework"):
         path = Path("mappings/renewal", name + ".json")
-        mapping = versioned(path)
-        if name == "breg":
-            if conditional:
-                [action] = mapping["operations"]["action"]
-                action["contract"]["recovery"]["settlement"] = "by-key"
-            else:
-                del mapping["operations"]["action"]
-        else:
-            [review] = mapping["operations"]["review"]
-            review["contract"]["recovery"].update(settlement="by-key", reconciliationIntervalSeconds=5)
+        mapping = read(FLOW / path)
+        if name == "breg" and not conditional:
+            del mapping["operations"]["action"]
         write(root / path, mapping)
 
     path = base / "processes/service.bpmn"
@@ -66,12 +51,10 @@ def sources(root, *, conditional=False):
 
     for name in ("success", "declined"):
         path = base / "examples" / (name + ".json")
-        example = versioned(path)
-        replies = example.pop("responses")
+        example = read(FLOW / path)
         if not conditional:
             example["expect"]["calls"] = example["expect"]["calls"][:2]
-        example["events"] = [dict(step=c["step"], response=replies[c["step"]])
-                             for c in example["expect"]["calls"]]
+            example["events"] = example["events"][:2]
         write(root / path, example)
     return root / base
 
@@ -92,7 +75,7 @@ def install(args, root, stack, *, conditional=False, prepare=None, loss=None):
     verified = licensing.report(flow, "verify", package, "--digest", digest)
     assert build["digest"] == verified["digest"] == digest
 
-    config, roles, hook = hosted.installation("renewal", owners, project, env, None)
+    config, roles, hook = hosted.installation("renewal", owners, project, env)
     if loss:
         import register_loss
         endpoint, *_ = stack.enter_context(register_loss.interrupt(owners, None, loss=loss))

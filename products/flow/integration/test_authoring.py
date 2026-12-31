@@ -109,7 +109,7 @@ class EvidenceTests(unittest.TestCase):
             driver = Walkthrough(root, {})
             for name in ("../elsewhere", "/elsewhere", "a/b", "."):
                 provider = {"kind": "FlowProvider", "provider": name,
-                            "apiVersion": "id.registrystack.org/formats/flow/provider/v1alpha1"}
+                            "apiVersion": "id.registrystack.org/formats/flow/provider/v1alpha2"}
                 with self.subTest(name=name), self.assertRaises(ValueError):
                     driver.export(json.dumps(provider).encode())
             self.assertEqual(list(driver.work.iterdir()), [])

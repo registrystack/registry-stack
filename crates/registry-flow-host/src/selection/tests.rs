@@ -11,34 +11,17 @@ fn renewal() -> (registry_flow_core::Index<Vec<u8>>, Value) {
     let mut files = source.sources().clone();
     let example: Value = serde_json::from_slice(&files["examples/success.json"]).unwrap();
     files.retain(|name, _| !name.starts_with("examples/"));
-    let yaml = String::from_utf8(files.remove("flow.yaml").unwrap()).unwrap();
-    files.insert(
-        "flow.yaml".into(),
-        yaml.replace("v1alpha1", "v1alpha2")
-            .replace("capabilityVersion: 2\n", "")
-            .into_bytes(),
-    );
-    for bytes in files
-        .iter_mut()
-        .filter(|(k, _)| k.starts_with("contracts/providers/"))
-        .map(|(_, b)| b)
-    {
-        let mut v: Value = serde_json::from_slice(bytes).unwrap();
-        v["apiVersion"] = json!("id.registrystack.org/formats/flow/provider/v1alpha2");
-        v.as_object_mut().unwrap().remove("capabilityVersion");
-        for variants in v["operations"].as_object_mut().unwrap().values_mut() {
-            for op in variants.as_array_mut().unwrap() {
-                if op["activity"] != "read-record" {
-                    op["recovery"]["settlement"] = json!("by-key")
-                }
-                if op["activity"] == "request-decision" {
-                    op["recovery"]["reconciliationIntervalSeconds"] = json!(30)
-                }
-            }
-        }
-        *bytes = serde_json::to_vec(&v).unwrap();
-    }
     (files, example)
+}
+
+fn response(example: &Value, step: &str) -> Value {
+    example["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|event| event["step"] == step)
+        .unwrap()["response"]
+        .clone()
 }
 
 fn request(plan: &Plan, run: Uuid, intent: &Intent, proofs: Value) -> Invocation {
@@ -87,7 +70,7 @@ fn occurrence_selection_requires_the_frozen_filing_in_the_same_scope() {
     let selected =
         select(&plan, &load).expect("a start-bound read requires no prior owner evidence");
     assert_eq!(selected.step, "read");
-    let output = example["responses"]["read"].clone();
+    let output = response(&example, "read");
     let next = plan
         .decide(
             &first.state,
@@ -186,7 +169,7 @@ fn a_round_uses_its_own_approval_even_for_the_same_filing() {
         let ticket = request(&plan, run, intent, history.clone());
         let selected = select(&plan, &ticket).unwrap();
         let key = ticket.step.clone();
-        let mut output = case["responses"][step].clone();
+        let mut output = response(&case, step);
         let mut prior = json!({"operation":ticket.operation,"operationKey":ticket.operation_key,
             "procedure":intent.process,"occurrence":intent.occurrence,"evidence":{"verified":true}});
         if step == "review" {
@@ -249,7 +232,7 @@ fn an_answer_in_a_child_selects_only_the_exact_ancestor_filing() {
     let first = plan.decide(&state, 0, Stimulus::Wake).unwrap();
     let read = &first.intents[0];
     let load = request(&plan, run, read, json!({}));
-    let output = example["responses"]["read"].clone();
+    let output = response(&example, "read");
     let next = plan
         .decide(
             &first.state,
@@ -304,7 +287,7 @@ fn with_finding(plan: &Plan, case: &Value) -> (Invocation, String) {
         let intent = &next.intents[0];
         let ticket = request(plan, run, intent, json!({}));
         let key = ticket.step.clone();
-        let data = case["responses"][step].clone();
+        let data = response(case, step);
         let mut prior = json!({"operation":ticket.operation,"operationKey":ticket.operation_key,
             "procedure":intent.process,"occurrence":intent.occurrence,"output":data,"evidence":{"verified":true}});
         if step == "inspect" {

@@ -142,18 +142,17 @@ async fn page_calls(
     );
 }
 
-async fn run_quote(versioned: bool, migration: Option<&str>, restore: Option<&str>) {
+async fn run_quote(with_page: bool, migration: Option<&str>, restore: Option<&str>) {
     let database =
         std::env::var("FLOW_TEST_DATABASE_URL").expect("dedicated PostgreSQL 17 database");
     let dir = tempfile::tempdir().unwrap();
     let pkg = dir.path().join("package");
     let mut source = registry_flow_core::load("../../products/flow/examples/quote").unwrap();
-    if versioned {
+    if with_page {
         let mut files = source.sources().clone();
         let flow = std::str::from_utf8(&files["flow.yaml"]).unwrap();
         assert_eq!(flow.matches("callers: {").count(), 1);
-        let flow = flow.replace("callers: {", "callers: {page: {roles: [officer]}, ")
-            + "\ncapabilityVersion: 2\n";
+        let flow = flow.replace("callers: {", "callers: {page: {roles: [officer]}, ");
         files.insert("flow.yaml".into(), flow.into_bytes());
         let schema = "contracts/requests/quote.schema.json";
         let mut contract: Value = serde_json::from_slice(&files[schema]).unwrap();
@@ -181,7 +180,7 @@ async fn run_quote(versioned: bool, migration: Option<&str>, restore: Option<&st
         "sweepSeconds":1,"maximumDelaySeconds":10,
         "retention":{"payloadSeconds":3600,"historySeconds":3600,"auditSeconds":86400,"backupSeconds":86400}
     });
-    if versioned {
+    if with_page {
         config["authentication"]["clientActorKinds"] = json!({"counter":"service"});
     }
     let ca = std::env::var("FLOW_TEST_CA").ok();
@@ -248,7 +247,7 @@ async fn run_quote(versioned: bool, migration: Option<&str>, restore: Option<&st
     }
     run(&["migrate"]);
     let plan = run(&["plan"]);
-    let warnings = versioned.then(|| {
+    let warnings = with_page.then(|| {
         json!([
             "Nobody can start \"quote\" from a page yet. Add the client of flow-page-calls.yaml to the runtime file."
         ])
@@ -259,14 +258,14 @@ async fn run_quote(versioned: bool, migration: Option<&str>, restore: Option<&st
     assert_eq!(plan["admissionKeyRetention"], "indefinite");
     assert_eq!(plan["exclusiveTargets"], json!([]));
     let undeclared = &plan["undeclaredCallers"];
-    if versioned {
+    if with_page {
         assert!(undeclared.is_null());
     } else {
         assert_eq!(undeclared["clients"], json!(["counter"]));
     }
     assert_eq!(plan["exclusiveScope"], "one-ledger");
     let session = access_token_test_key(jsonwebtoken::Algorithm::ES256);
-    let plan = if versioned {
+    let plan = if with_page {
         // With the client of Session a person can start the flow from a page.
         let mounted = dir.path().join("mounted");
         std::fs::create_dir(&mounted).unwrap();
@@ -372,12 +371,12 @@ async fn run_quote(versioned: bool, migration: Option<&str>, restore: Option<&st
         // Without the claim, only the operator can say that it is a service.
         (
             json!({"registry_actor_kind":null}),
-            if versioned { 200 } else { 403 },
+            if with_page { 200 } else { 403 },
         ),
         // This is no claim that Flow knows, so it says nothing.
         (
             json!({"registry_actor_kind":null,"actor_kind":"service"}),
-            if versioned { 200 } else { 403 },
+            if with_page { 200 } else { 403 },
         ),
         (json!({"scope":"unassigned"}), 403),
         (
@@ -399,7 +398,7 @@ async fn run_quote(versioned: bool, migration: Option<&str>, restore: Option<&st
             .bearer_auth(access(&key, scope))
             .header(
                 "Idempotency-Key",
-                if versioned {
+                if with_page {
                     "quote-v2"
                 } else {
                     "quote-example"
@@ -425,13 +424,13 @@ async fn run_quote(versioned: bool, migration: Option<&str>, restore: Option<&st
             .await,
         Err(registry_flow::Error::Denied)
     ));
-    let level = if versioned {
-        // These ordinary request fields do not select a legacy document owner.
+    let level = if with_page {
+        // Ordinary request fields do not establish protected start evidence.
         json!({"level":3,"application":"quote","name":"Example","recipient":"office","contact":"front desk"})
     } else {
         json!({"level":3})
     };
-    if versioned {
+    if with_page {
         page_calls(&client, &root, &key, &session, &level).await;
     }
     assert_eq!(request("read", level.clone()).await.unwrap().status(), 403);

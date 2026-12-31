@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Native project → typed local calculation → replay, with no owner calls.
+#[path = "support/serial.rs"]
+mod serial;
 use registry_flow_core::{load_sources, Basis, Index, Plan, Stimulus};
 use serde_json::{json, Value};
 
@@ -87,7 +89,7 @@ fn an_oversized_local_result_names_its_field() {
 #[test]
 fn one_row_per_child_in_owner_order_and_one_summary_per_parent() {
     let plan = plan();
-    let first = plan.advance("inspect", &input(), &Index::new()).unwrap();
+    let first = serial::run(&plan, "inspect", &input(), &Index::new()).unwrap();
     let flat = json!([
         {"buildingRef":"B","exitRef":"2","accessible":false},
         {"buildingRef":"B","exitRef":"1","accessible":true},
@@ -114,9 +116,7 @@ fn one_row_per_child_in_owner_order_and_one_summary_per_parent() {
     assert_eq!(change.state.progress.values["prep.exitRows"], flat);
     assert_eq!(change.state.progress.values["groups.byBuilding"], groups);
     assert_eq!(json!(change.state), json!(decide().state));
-    let empty = plan
-        .advance("inspect", &json!({"buildings":[]}), &Index::new())
-        .unwrap();
+    let empty = serial::run(&plan, "inspect", &json!({"buildings":[]}), &Index::new()).unwrap();
     for output in ["prep.exitRows", "groups.byBuilding", "selected.open"] {
         assert_eq!(empty.values[output], json!([]));
     }
@@ -177,7 +177,7 @@ fn missing_null_unknown_duplicate_and_excess_rows_are_never_empty_groups() {
         json!({"buildings":[{"building":"A","exits":[{"exit":"1","accessible":true,"other":5}]}]}),
         json!({"buildings":[{"building":"A","exits":(0..33).map(|i|json!({"exit":i.to_string(),"accessible":true})).collect::<Vec<_>>()}]}),
     ] {
-        assert!(p.advance("inspect", &bad, &Index::new()).is_err());
+        assert!(serial::run(&p, "inspect", &bad, &Index::new()).is_err());
     }
 }
 
@@ -210,7 +210,7 @@ fn flatten_requires_closed_scalar_projections_one_edge_and_exact_bounds() {
 #[test]
 fn byte_limit_counts_repeated_parent_values_and_rejection_is_atomic() {
     let p = plan();
-    let result = p.advance("inspect", &input(), &Index::new()).unwrap();
+    let result = serial::run(&p, "inspect", &input(), &Index::new()).unwrap();
     let bytes = serde_json::to_vec(&result.values["prep.exitRows"])
         .unwrap()
         .len();

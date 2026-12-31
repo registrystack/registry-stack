@@ -212,14 +212,13 @@ def attach_report(call, task_path, person, number, content):
 
 
 def decide(service, policy, display, decision, *, people=("staff",), seconds=None, reports=(),
-           check_distinct=False):
+           check_distinct=False, request_id=None):
     """Claim and settle via the live staff API, checking the producer receipt independently."""
     client = ReviewClient(service) if reports else service
 
     def call(path, who, **options):
         return client.request("casework", "/v1/" + path, who, **options)[1]
 
-    request_id = None
     for index, person in enumerate(people):
         def pending():
             tasks = call("review-tasks?queue=licensing", person)["items"]

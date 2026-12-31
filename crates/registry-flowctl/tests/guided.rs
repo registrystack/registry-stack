@@ -296,8 +296,8 @@ fn an_empty_project_has_the_same_concrete_example_guidance_in_both_commands() {
     let guide = inspect["simulation"]["guide"].as_str().unwrap();
     assert_eq!(guide, test["diagnostics"][0]["suggestedAction"]);
     for key in [
-        "example/v1alpha1",
-        "responses",
+        "example/v1alpha2",
+        "events",
         "expect.calls",
         "expect.disclosures",
         "initiator",

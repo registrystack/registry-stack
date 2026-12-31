@@ -238,8 +238,8 @@ def project(root, owner, binaries, *, historical=True):
     bpmn.parent.mkdir()
     bpmn.write_text(model)
     process = dict(file="processes/letter.bpmn", asService=dict(role=WORKER, products=list(CONNECTIONS)))
-    write(path / "flow.yaml", dict(apiVersion="id.registrystack.org/formats/flow/project/v1alpha1",
-                                   kind="FlowProject", capabilityVersion=2,
+    write(path / "flow.yaml", dict(apiVersion="id.registrystack.org/formats/flow/project/v1alpha2",
+                                   kind="FlowProject",
                                    project=dict(id="letter", version="1"), processes=dict(letter=process),
                                    connections=CONNECTIONS))
     licensing.report(flow, "check", path)
@@ -301,7 +301,7 @@ def installation(service, path, env, *, historical=True):
     if historical:
         render["data"]["filedAt"] = "filedAt"
     add("press", "document-generation", "render", "document-generation-reader", "compose", [dict(settings=delivery.LETTER, delivery=render)])
-    config = dict(apiVersion="id.registrystack.org/formats/flow/installation/v1alpha1",
+    config = dict(apiVersion="id.registrystack.org/formats/flow/installation/v1alpha2",
                   kind="FlowInstallation", capabilityVersion=2, secretProviders=dict(environment={}),
                   workLimits=delivery.WORK_LIMITS, providers=providers, hooks={trigger: hook})
     return config, roles, hook
@@ -325,7 +325,7 @@ def activate(root, host, config, package):
     refused = subprocess.run([*host.command[:-1], root / "swapped.yaml", "plan"], env=host.env,
                              capture_output=True, timeout=90, check=False)
     assert refused.returncode > 0 and not refused.stdout
-    assert json.loads(refused.stderr) == {"code": "flow.deployment.incompatible"}
+    hosted.check_refusal(refused.stderr, "flow.deployment.incompatible")
     print("Rejected exchanged-address-fields flow.deployment.incompatible", flush=True)
     host.cli("apply", "--operator", "supervisor", "--approved-plan", plan["planDigest"])
     print("Activated letter", package, plan["planDigest"], flush=True)
@@ -477,7 +477,7 @@ def observed(root, host, run, event_id, reference, stamp, expected):
                          options="-c default_transaction_read_only=on") as db:
         assert db.pgconn.ssl_in_use
         rows = db.execute(
-            "SELECT step, phase, output, evidence, request->'call'->'values', "
+            "SELECT request #>> '{call,step}', phase, output, evidence, request->'call'->'values', "
             "request->'protected'->'producer' FROM registry_flow.flow_effects WHERE run_id=%s", (run,)).fetchall()
     assert rows
     effects = {}

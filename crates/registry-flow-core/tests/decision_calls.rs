@@ -445,23 +445,24 @@ fn absence_keeps_private_dependency_without_inventing_an_owner_value() {
 
 #[test]
 fn original_scalar_unique_keeps_single_rule_and_public_output() {
-    let v1 = load("../../products/flow/examples/quote").unwrap();
-    let mut files = v1.sources().clone();
-    files.retain(|name, _| !name.starts_with("examples/"));
-    change(&mut files, "flow.yaml", "v1alpha1", "v1alpha2");
-    let v2 = load_sources(files).unwrap();
-    for n in [None, Some(0), Some(2), Some(5), Some(6)] {
+    let project = load("../../products/flow/examples/quote").unwrap();
+    for (n, rule, band) in [
+        (None, "absent", "missing"),
+        (Some(0), "low", "unlisted"),
+        (Some(2), "reduced", "lower"),
+        (Some(5), "standard", "higher"),
+        (Some(6), "high", "unlisted"),
+    ] {
         let input = n.map_or(json!({}), |v| json!({"level":v}));
-        let prior = v1.plan.advance("quote", &input, &Index::new()).unwrap();
-        let state = v2.plan.begin("test", "quote", &input, 0).unwrap();
-        let after = v2
+        let state = project.plan.begin("test", "quote", &input, 0).unwrap();
+        let after = project
             .plan
             .decide(&state, 0, Stimulus::Wake)
             .unwrap()
             .state
             .progress;
-        assert_eq!(prior.output, after.output);
-        assert_eq!(prior.rule, after.rule);
+        assert_eq!(after.output, json!({"band":band}));
+        assert_eq!(json!(after.rule), json!({"fee":rule}));
         assert!(json!(after).get("matchedRules").is_none());
     }
 }

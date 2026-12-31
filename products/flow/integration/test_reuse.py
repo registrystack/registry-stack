@@ -24,11 +24,11 @@ class SameBuild(unittest.TestCase):
         self.assertEqual(len(runs), len(dict(runs)))
         commands = dict(runs)
         for label in ("issuance", "issuance-loss", "issuance-archive", "issuance-no-contact",
-                      "issuance-wrong-source", "issuance-wrong-recipient", "issuance-failed",
+                      "issuance-wrong-source", "issuance-outside-reader", "issuance-rejected", "issuance-failed",
                       "issuance-missing-time", "issuance-wrong-policy", "register-modes",
                       "directory-check", "approval-conditions", "inspection", "inspection-report",
                       "render-reuse", "certificate-loss", "public-reasons", "collection-owner", "currency",
-                      "collection-host", "creation", "file-currency", "notices", "local-origins", "letter-record",
+                      "collection-host", "creation", "file-currency", "local-origins", "letter-record",
                       "dispatch-recovery", "notification-recovery", "grant-restart", "stored-access"):
             with self.subTest(label=label):
                 self.assertIn(label, commands)

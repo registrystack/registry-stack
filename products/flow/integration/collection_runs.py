@@ -48,6 +48,7 @@ def project(root):
     flows = tree.findall(".//{*}sequenceFlow")
     for link, first, last in zip(flows, order[:-1], order[1:], strict=True):
         link.attrib.update(sourceRef=first, targetRef=last)
+    example["events"].sort(key=lambda event: order.index(event["step"]))
     example["expect"]["calls"].sort(key=lambda call: order.index(call["step"]))
     write(case, example)
     tree.write(diagram, encoding="utf-8")
@@ -566,8 +567,8 @@ def protected(database, run):
                          options="-c default_transaction_read_only=on") as conn:
         assert conn.pgconn.ssl_in_use
         effects = conn.execute(
-            "SELECT step,phase,output,evidence FROM registry_flow.flow_effects "
-            "WHERE run_id=%s AND step=ANY(%s)", (run, list(PROJECTIONS.values()))).fetchall()
+            "SELECT request #>> '{call,step}',phase,output,evidence FROM registry_flow.flow_effects "
+            "WHERE run_id=%s AND request #>> '{call,step}'=ANY(%s)", (run, list(PROJECTIONS.values()))).fetchall()
         return {step: (phase, output, evidence) for step, phase, output, evidence in effects}
 
 
@@ -696,9 +697,13 @@ class Runs:
         attempts = 3 if fault == "changed-snapshot" else 1
         self.trace.reset(fault, previous=previous, attempts=attempts)
         admission = self.admit(fault, body)
-        reason = "attempts-exhausted" if fault == "changed-snapshot" else "invalid-evidence"
+        reason = "attempt-budget" if fault == "changed-snapshot" else "invalid-evidence"
         final = self.terminal(admission, reason=reason)
-        assert final["lastConfirmedStep"] == "changes"
+        # Only the operator's detail names the confirmed steps. The refused read is not one of them.
+        assert final.get("lastConfirmedStep") is None
+        confirmed = {entry.get("step") for entry in final["occurrences"]["details"].values()
+                     if entry["state"] == "confirmed"}
+        assert set(PROJECTIONS.values()) - confirmed == {PROJECTIONS["snapshot"]}, confirmed
         headers = {"Authorization": "Bearer " + self.host.env["RESULT_READER"]}
         assert exchange(self.host.origin, final["statusLink"], headers)[1] == final
 

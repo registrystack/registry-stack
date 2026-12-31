@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
+#[path = "support/projects.rs"]
+mod projects;
 use registry_flow_core::{authoring::analyze_sources, load};
 use serde_json::json;
 const PERMIT: &str = "../../products/flow/examples/permit";
@@ -92,9 +94,9 @@ fn nested_prerequisite_stays_anchored_at_the_consuming_input() {
     );
     let errors = analyze_sources(files, None, None).project.unwrap_err();
     let d = &errors[0];
-    assert_eq!(d.source.as_ref().unwrap().line, Some(36));
+    assert_eq!(d.source.as_ref().unwrap().line, Some(35));
     assert_eq!(d.mapping.as_ref().unwrap().input, "band");
-    assert_eq!(d.related[0].line, Some(24));
+    assert_eq!(d.related[0].line, Some(23));
     assert_eq!(d.related[0].path, "/fee/level");
 }
 
@@ -112,7 +114,7 @@ fn discovery_names_local_sources_and_makes_no_grant_claim() {
         ),
         ("waiting-room", "call", "classify", "callActivity"),
     ] {
-        let project = load(format!("../../products/flow/examples/{name}")).unwrap();
+        let project = load(projects::path(name)).unwrap();
         let data = analyze_sources(project.sources().clone(), None, None);
         assert!(data.project.is_ok());
         let facts = data.authoring;
@@ -139,7 +141,7 @@ fn discovered_provider_tuples_cover_the_actual_native_selections() {
         "documents",
         "directory-check",
     ] {
-        let project = load(format!("../../products/flow/examples/{name}")).unwrap();
+        let project = load(projects::path(name)).unwrap();
         let facts = analyze_sources(project.sources().clone(), None, None).authoring;
         for process in project.plan.processes.values() {
             for step in process.steps.values().filter(|s| {
@@ -162,9 +164,7 @@ fn discovered_provider_tuples_cover_the_actual_native_selections() {
                 assert_eq!(json!(row.operation), json!(op));
             }
         }
-        assert!(!facts
-            .activities
-            .iter()
-            .any(|c| c.kind == "wait" || c.kind == "call"));
+        assert!(facts.activities.iter().any(|c| c.kind == "wait"));
+        assert!(facts.activities.iter().any(|c| c.kind == "call"));
     }
 }

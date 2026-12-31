@@ -133,7 +133,6 @@ def _host(hosted, root, address, service, binaries, base_env, action, endpoint):
 
 
 def _check_plans(hosted, root, address, service, binaries, env, endpoint, pinned):
-    import json
     import subprocess
 
     for name in ("propose_slot", "plan_slot"):
@@ -143,11 +142,10 @@ def _check_plans(hosted, root, address, service, binaries, env, endpoint, pinned
         result = subprocess.run(candidate.command + ["plan"], capture_output=True, timeout=60,
                                 env=candidate.env, check=False)
         assert result.returncode == 1 and pinned
-        refusal = json.loads(result.stderr)
-        assert list(refusal) == ["code"]
-        assert refusal["code"] in ("flow.request.invalid", "flow.deployment.incompatible", "flow.access.denied")
+        code = hosted.check_refusal(result.stderr, "flow.request.invalid", "flow.deployment.incompatible",
+                                    "flow.access.denied")
         assert not service.request("breg", "/v1/records/slots", "inspector")[1]["items"]
-        print("Rejected", name, "at plan", refusal["code"], flush=True)
+        print("Rejected", name, "at plan", code, flush=True)
     immediate = _host(hosted, root / "immediate", address, service, binaries, env, "create_slot", endpoint)
     plan = immediate.cli("plan")
     immediate.cli("apply", "--approved-plan", plan["planDigest"], "--operator", "supervisor")

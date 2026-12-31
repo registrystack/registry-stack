@@ -11,7 +11,7 @@ from types import SimpleNamespace
 import currency_runs as currency
 import licensing
 from control_runs import flow
-from projects import PRODUCTS, read, write
+from projects import PRODUCTS, read, response, write
 
 BIN = Path(os.environ.get("FLOW_BIN_DIR", PRODUCTS.parent / "target/debug"))
 
@@ -80,7 +80,7 @@ class Currency(unittest.TestCase):
         approved, committed = expected[2]["values"], expected[-1]["values"]
         self.assertEqual(committed["businessName"], approved["businessName"])
         self.assertEqual(committed["standing"], approved["standing"])
-        later = scenario["responses"]["later"]["businessName"]
+        later = response(scenario, "later")["businessName"]
         check_example(self, authored, checked, file, 2, "done", {
             "review.businessName": later, "review.standing": "reserved",
             "renew.businessName": later, "renew.standing": "reserved"})

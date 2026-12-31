@@ -27,16 +27,17 @@ fn invalid(source: &str) -> serde_json::Value {
     check_source(source, 1)["diagnostics"][0].clone()
 }
 
+fn with_variant(variant: &str) -> String {
+    let example = include_str!("../../../products/flow/examples/installation/installation.yaml");
+    let (before, rest) = example.split_once("        variants:").unwrap();
+    let (_, after) = rest.split_once("hooks:").unwrap();
+    format!("{before}        variants:\n          - {variant}\nhooks:{after}")
+}
+
 #[test]
 fn each_variant_and_register_must_choose_one_operation() {
     use serde_json::json;
-    let example = include_str!("../../../products/flow/examples/installation/installation.yaml");
-    let source = |variant: serde_json::Value| {
-        example.replace(
-            "        profile: notify",
-            &format!("        profile: notify\n        variants:\n          - {variant}"),
-        )
-    };
+    let source = |variant: serde_json::Value| with_variant(&variant.to_string());
     let digest = format!("sha256:{}", "a".repeat(64));
     let empty = json!({"source":"office","registryRevision":digest});
     let mut read = empty.clone();
@@ -47,11 +48,11 @@ fn each_variant_and_register_must_choose_one_operation() {
         "inputs":{},"targets":{},"effects":{}});
     let path = "/providers/receiver/operations/notify/variants/0";
     for (variant, suffix, choice) in [
-        (json!({"settings":{}}), "", "notification"),
+        (json!({"settings":{}}), "", "register"),
         (
-            json!({"settings":{},"register":read,"notification":{}}),
+            json!({"settings":{},"register":read,"external":{"allowedPrivateCidrs":[],"maximumResponseBytes":4096}}),
             "",
-            "notification",
+            "register",
         ),
         (json!({"settings":{},"register":empty}), "/register", "read"),
         (json!({"settings":{},"register":both}), "/register", "read"),
@@ -66,19 +67,15 @@ fn each_variant_and_register_must_choose_one_operation() {
             .unwrap()
             .contains(choice));
     }
-    let valid = format!(
-        "{}capabilityVersion: 2\n",
-        source(json!({"settings":{},"register":read}))
-    );
+    let valid = source(json!({"settings":{},"register":read}));
     assert_eq!(check_source(&valid, 0)["ok"], true);
-    let null = invalid(&source(json!({"settings":{},"notification":null})));
+    let null = invalid(&source(json!({"settings":{},"register":null})));
     assert_eq!(null["code"], "config.null-value");
-    assert_eq!(null["path"], format!("{path}/notification"));
+    assert_eq!(null["path"], format!("{path}/register"));
 }
 
 #[test]
 fn variant_checks_keep_the_location_of_invalid_members() {
-    let example = include_str!("../../../products/flow/examples/installation/installation.yaml");
     for (variant, member, code) in [
         (
             concat!(
@@ -90,7 +87,7 @@ fn variant_checks_keep_the_location_of_invalid_members() {
             "config.unknown-key",
         ),
         (
-            "settings: {'': '24'}\n            notification: {}",
+            "settings: {'': '24'}\n            register: {}",
             "settings/",
             "config.invalid-value",
         ),
@@ -100,10 +97,7 @@ fn variant_checks_keep_the_location_of_invalid_members() {
             "config.unknown-key",
         ),
     ] {
-        let source = example.replace(
-            "        profile: notify",
-            &format!("        profile: notify\n        variants:\n          - {variant}"),
-        );
+        let source = with_variant(variant);
         let report = check_source(&source, 1);
         let path = format!("/providers/receiver/operations/notify/variants/0/{member}");
         // The read also names the required members a short variant leaves out.

@@ -3,13 +3,48 @@
   "kind": "FlowTarget",
   "build": "0.63.0",
   "installationRevision": "sha256:50d858e0985ecc7f60418aaf0cc5ab587f42c2570a884095a9e8ccacd0f6545c",
-  "projectVersions": ["v1alpha1"],
+  "projectVersions": [
+    "v1alpha2"
+  ],
   "capabilities": {
-    "capabilityVersion": 1,
-    "controls": ["decide", "split", "merge", "owner-expiry"]
+    "capabilityVersion": 2,
+    "controls": [
+      "decide",
+      "split",
+      "merge",
+      "owner-expiry",
+      "prepare",
+      "each-local",
+      "call",
+      "wait",
+      "items",
+      "repeat",
+      "parallel",
+      "recheck"
+    ],
+    "work": {
+      "maximumRows": 100000,
+      "maximumPredicates": 1000000,
+      "maximumTables": 100000,
+      "maximumWorkBytes": 67108864
+    },
+    "execution": {
+      "maximumDepth": 16,
+      "maximumSteps": 10000,
+      "maximumItems": 10000,
+      "maximumExecutionBytes": 67108864,
+      "maximumProofBytes": 67108864,
+      "maximumRequests": 4096,
+      "maximumAttempts": 10000,
+      "maximumWaits": 256,
+      "maximumRunningTimeSeconds": 315360000,
+      "maximumProviderRecoverySeconds": 31536000
+    }
   },
   "providers": {},
   "hooks": {},
-  "callerRoles": ["counter-intake"],
+  "callerRoles": [
+    "counter-intake"
+  ],
   "unresolved": []
 }

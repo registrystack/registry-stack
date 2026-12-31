@@ -1,12 +1,14 @@
 # SPDX-License-Identifier: Apache-2.0
 """Check a late decision against a real Casework guard while Flow is offline."""
 
+import re
 import time
-import uuid
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 
 from delivery import reject_leaks
-from permit_runs import check_context, check_issued, deadline, inspection, pending
+from hosted import owner_observer
+from permit_runs import (accepted_review, check_context, check_issued, check_review_kept, deadline,
+                         inspection, ledger, pending)
 from permits import DAY, VENUE, counter_action, read_application
 from receiver import wait_for
 from reviews import staff_queue
@@ -38,28 +40,19 @@ def shift(stamp, seconds):
     next_stamp.replace(stamp)
 
 
-def recheck_command(blocked):
-    assert blocked["state"] == "blocked" and blocked["reason"] == "execution-interrupted"
-    assert blocked["nextAction"] == "operator-reconcile" and not blocked["receipt"]
-    return dict(action="reconcile", commandId=str(uuid.uuid4()), reasonCode="incident",
-                expectedRevision=blocked["revision"])
+def late_checks(host):
+    """How many checks this worker started later than the permitted delay."""
+    text = exchange(host.origin, "/metrics", host.headers)[1].decode()
+    [count] = re.findall(r"^flow_late_checks_total (\d+)$", text, re.M)
+    return int(count)
 
 
-def recover(host, admission):
-    def interrupted():
-        state = host.status(admission)
-        assert not state["receipt"]
-        return state if state["state"] == "blocked" else None
-
-    blocked = wait_for(interrupted, 40)
-    command = recheck_command(blocked)
-    path = admission["statusLink"] + "/commands"
-    exchange(host.origin, path, host.headers, method="POST", body=command, expected=(403,))
-    headers = {"Authorization": "Bearer " + host.env["RECONCILER"]}
-    result = exchange(host.origin, path, headers, method="POST", body=command)[1]
-    assert result["run"] == blocked["run"] and result["reason"] == "reconciling"
-    assert exchange(host.origin, path, headers, method="POST", body=command)[1] == result
-    print("Operator reconciled interrupted execution", blocked["run"], blocked["revision"], flush=True)
+def between_looks(status, now):
+    """A moment to stop Flow without cutting off a look at the office."""
+    ready = accepted_review(status)
+    if ready and datetime.fromisoformat(ready["checkExpectedAt"]) - now >= timedelta(seconds=1):
+        return ready
+    return None
 
 
 def exercise_expiry(host, owners, committed_record, policy, serve, stamp, *, delayed_wake=False, margin=None):
@@ -90,12 +83,12 @@ def exercise_expiry(host, owners, committed_record, policy, serve, stamp, *, del
         binding = deadline(receipt, request, policy, context["subject"])
         producer("/expire", method="POST", body=binding, expected=(202,))
         producer("/result", expected=(202,))
-        def waiting():
-            state = host.status(admission)
-            return state if state["state"] == "waiting" and state["checkExpectedAt"] else None
-
-        pending_run = wait_for(waiting, 60)
+        pending_run = wait_for(lambda: accepted_review(host.status(admission)), 60)
+        assert datetime.fromisoformat(pending_run["checkExpectedAt"]) <= datetime.fromisoformat(binding["dueAt"])
+        check_review_kept(host, admission, binding["dueAt"])
         assert not inspection(owners)
+        if margin is not None:
+            wait_for(lambda: between_looks(host.status(admission), datetime.now(timezone.utc)), 60)
     # A stopped worker cannot observe a decision or race the officer here.
     decision = dict(decision=dict(type="approve", outcome="approved"))
     if delayed_wake:
@@ -127,14 +120,23 @@ def exercise_expiry(host, owners, committed_record, policy, serve, stamp, *, del
     print("Casework", result["status"], request, result["resultId"], binding["dueAt"],
           result["completedAt"], flush=True)
     if margin is not None:
-        expected = datetime.fromisoformat(pending_run["checkExpectedAt"]).timestamp()
-        time.sleep(max(0, expected + margin + 2 - time.time()))
+        # Flow may have looked once more before it stopped. Its ledger has the last appointment.
+        with ledger(host) as db:
+            [(expected,)] = db.execute("SELECT check_expected_at FROM registry_flow.flow_runs WHERE run_id=%s",
+                                       (admission["run"],)).fetchall()
+        time.sleep(max(0, expected.timestamp() + margin + 2 - time.time()))
     with serve():
-        if margin is not None:
-            recover(host, admission)
         final = host.completed(admission, "issued" if delayed_wake else "timed_out", reference)
         reject_leaks(final, VENUE, DAY, "socialLevel")
-        assert producer("/result") == result
+        assert producer("/result") == result and producer("/acceptance")["accepted"] == receipt["accepted"]
+        # The run finished without a person, on the one request from before the outage.
+        check_review_kept(host, admission, binding["dueAt"])
+        with owner_observer(owners, "casework") as db:
+            assert db.execute("SELECT request_id::text FROM casework_review_requests").fetchall() == [(request,)]
+        if margin is not None:
+            late = late_checks(host)
+            assert late >= 1
+            print("Run went on by itself after a pause beyond the permitted delay, late checks", late, flush=True)
         if delayed_wake:
             rows = inspection(owners)
             assert len(rows) == 1

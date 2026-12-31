@@ -47,7 +47,6 @@ def exercise(args):
         )
         stack.enter_context(verified_store(service, root, expected="Membership"))
         content = delivery.reference_pdf(service, delivery.LETTER)
-        existing = delivery.existing_version(service, content)
         env = {
             key: os.environ[key]
             for key in ("PATH", "HOME", "LD_LIBRARY_PATH", "TMPDIR")
@@ -65,7 +64,7 @@ def exercise(args):
             delivery_loss.transport(origin, delivery_loss.DOCUMENTS, evidence)
         )
         host, _ = delivery.hosted_setup(
-            args, service, root, env, journey, existing, stack
+            args, service, root, env, journey, stack
         )
         service.origins["documents"] = origin
         worker = stack.enter_context(ExitStack())
@@ -93,10 +92,10 @@ def exercise(args):
             worker.enter_context(hosted.serving(host.command, env, host.origin))
 
         output = delivery.submit(
-            host, journey.process, delivery.values(journey, existing), restart
+            host, journey.process, delivery.values(journey), restart
         )
         delivery.verify_grant(
-            service, *existing, output["grant"], delivery.REPRESENTATIVE, 12, content
+            service, output["document"], output["version"], output["grant"], delivery.REPRESENTATIVE, 12, content
         )
         counts = Counter(tag for tag, *_ in evidence.events)
         assert counts["grant"] == 1 and counts["grant-read"] == 0, counts

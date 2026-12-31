@@ -117,7 +117,7 @@ def package(root, service, flow):
                        '<flow:input name="standing" from="company.standing"/>'))
     for path in (source / "examples").glob("*.json"):
         scenario = read(path)
-        responses = scenario["responses"]
+        responses = {event["step"]: event["response"] for event in scenario["events"]}
         responses["company"]["standing"] = "pending"
         if "later" in responses:
             responses["later"].update(standing="pending", businessName="Changed after approval")
@@ -150,18 +150,17 @@ def require_refusal(host, root, bad, label, command, *, step=None, binding_path=
     result = subprocess.run(host.command[:-1] + [path, command], capture_output=True, timeout=60,
                             env=host.env, check=False)
     assert result.returncode == 1 and not result.stdout, label
-    error = json.loads(result.stderr)
-    expected = {"code": "flow.deployment.incompatible"}
+    code = hosted.check_refusal(result.stderr, "flow.deployment.incompatible")
     if step is not None:
-        expected["diagnostic"] = {
-            "artifact": "FlowInstallation", "code": expected["code"], "severity": "error",
+        diagnostic = json.loads(result.stderr)["diagnostic"]
+        assert diagnostic == {
+            "artifact": "FlowInstallation", "code": code, "severity": "error",
             "message": f'The installation does not fit the step "{step}".',
             "path": binding_path,
             "suggestedAction": ("Compare its variant with the step: settings, mapped fields, "
                                 "roles and approved package."),
-        }
-    assert error == expected, error
-    print("Rejected", label, error["code"], flush=True)
+        }, diagnostic
+    print("Rejected", label, code, flush=True)
 
 
 def check_file_installation(root, binaries):
@@ -326,7 +325,9 @@ def exercise_case(host, service, witness, policy, index, mode):
                 return status if status["state"] in ("blocked", "completed", "failed") else None
 
             blocked = wait_for(settled, 90)
-            assert blocked["state"] == "blocked" and blocked["reason"] == "invalid-evidence"
+            # The register names its own reason, and the run waits for the operator without another send.
+            found = blocked["state"], blocked["reason"]
+            assert found == ("blocked", "owner-refused:mutation.conflict"), (mode, *found)
             assert not blocked.get("receipt") and not blocked.get("outcome")
         else:
             assert host.output(host.completed(admission, "done", reference)) == {}
@@ -375,7 +376,7 @@ def exercise(root, binaries, postgres):
                    CA=Path(service.env["RSTACK_DEV_DATABASE_CA"]).read_text())
         authored, checked = package(root, service, binaries / "flow")
         digest = checked["digest"]
-        config, roles, hook = hosted.installation(PROJECT, service, authored, env, None)
+        config, roles, hook = hosted.installation(PROJECT, service, authored, env)
         providers = config["providers"]
         register_ops = providers["register"]["operations"]
         company, = [v for v in register_ops["read"]["variants"] if v["settings"]["projection"] == "company"]

@@ -9,14 +9,14 @@ from permit_loss import assert_recovery, observed
 class PermitRecovery(unittest.TestCase):
     def test_exact_reservation_and_receipt(self):
         command = {"input": {"applicationId": "sample"}, "preconditions": {"revision": 2}}
-        lookup = {"lookupReceipt": command}
+        lookup = {"observeReceipt": command}
         reply = {"results": {"permit": {"recordId": "original"}}}
         issue = observed("key", command, reply)
         receipt = observed("key", lookup, reply)
         assert_recovery([issue, receipt, receipt], "original")
         for wrong in ([issue, receipt], [issue, issue, receipt], [issue, receipt, issue],
                       [issue, receipt, observed("wrong", lookup, reply)],
-                      [issue, receipt, observed("key", {"lookupReceipt": {}}, reply)],
+                      [issue, receipt, observed("key", {"observeReceipt": {}}, reply)],
                       [issue, receipt, observed("key", lookup, dict(reply, other=True))]):
             with self.assertRaises(AssertionError):
                 assert_recovery(wrong, "original")
@@ -49,3 +49,13 @@ class PermitRecovery(unittest.TestCase):
             changed[i] = bad
             with self.assertRaises(AssertionError):
                 check_lookup(["key"], [changed], accepted)
+
+    def test_settlement_and_observation_must_match_the_original_command(self):
+        command = {"input": {"applicationId": "one"}}
+        reply = {"results": {"permit": {"recordId": "permit"}}}
+        issue = observed("key", command, reply)
+        lookup = observed("key", {"observeReceipt": command}, reply)
+        close = observed("key", {"settleReceipt": command}, reply)
+        assert_recovery([issue, lookup, close], "permit")
+        with self.assertRaises(AssertionError):
+            assert_recovery([issue, lookup, observed("key", {"settleReceipt": {}}, reply)], "permit")

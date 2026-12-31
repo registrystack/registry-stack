@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! A group is mapped once. Recipient keys, including nested keys, need independent selection.
+#[path = "support/serial.rs"]
+mod serial;
 use registry_flow_core::{load_sources, Index, Stimulus};
 use serde_json::{json, Value};
 
@@ -63,8 +65,7 @@ fn one_call_reveals_only_approved_recursive_fields_and_preserves_known_empty_gro
     let change = plan.decide(&start, 0, Stimulus::Wake).unwrap();
     assert_eq!(change.intents.len(), 1);
     assert_eq!(change.intents[0].call.values, expected);
-    let next = plan
-        .advance("inspect", &input, &Index::new())
+    let next = serial::run(&plan, "inspect", &input, &Index::new())
         .unwrap()
         .next
         .unwrap();

@@ -106,6 +106,9 @@ fn roots_count_sequential_uses_of_the_same_import_independently() {
         .unwrap()
         .plan;
     assert!(no_calls.operation_peaks("accept").unwrap().is_empty());
-    let legacy = load("../../products/flow/examples/permit").unwrap().plan;
-    assert!(legacy.operation_peaks("permit_issue").is_none());
+    let permit = load("../../products/flow/examples/permit").unwrap().plan;
+    assert_eq!(
+        json!(permit.operation_peaks("permit_issue").unwrap()),
+        json!({"register.read":1,"offices.review":1,"register.action":1})
+    );
 }

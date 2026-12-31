@@ -3,7 +3,7 @@
 import json
 import shutil
 
-from projects import read, write
+from projects import read, response, write
 
 
 def policy(root):
@@ -51,10 +51,10 @@ def sources(root, source):
         call = example["expect"]["calls"][-1]
         call["operation"] = "inspectors.survey"
         call["values"]["permitNumber"] = call["values"].pop("registrationNumber")
-        response = example["responses"]["inspect"]
-        if "finding" in response:
-            response["safetyStatus"] = response.pop("finding")
-            response["completedAt"] = "Private site note"
+        answer = response(example, "inspect")
+        if "finding" in answer:
+            answer["safetyStatus"] = answer.pop("finding")
+            answer["completedAt"] = "Private site note"
         path.write_text(json.dumps(example))
     return p
 

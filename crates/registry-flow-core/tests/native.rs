@@ -1,12 +1,16 @@
 // SPDX-License-Identifier: Apache-2.0
+#[path = "support/projects.rs"]
+mod projects;
+#[path = "support/replies.rs"]
+mod replies;
+#[path = "support/serial.rs"]
+mod serial;
 use registry_flow_core::{load, verify};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 
 fn starter(name: &str) -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../products/flow/examples")
-        .join(name)
+    projects::path(name)
 }
 
 fn copy(name: &str) -> tempfile::TempDir {
@@ -120,13 +124,13 @@ fn replay_the_native_refusal_and_stop_for_real_observations() {
     let example = &project.examples["examples/refused.json"];
     let mut replies = std::collections::BTreeMap::new();
     let replay = |r: &std::collections::BTreeMap<String, Value>| {
-        project
-            .plan
-            .advance("permit_issue", &example.input, r)
-            .unwrap()
+        serial::run(&project.plan, "permit_issue", &example.input, r).unwrap()
     };
     assert_eq!(replay(&replies).next.unwrap().step, "read");
-    replies.insert("read".to_owned(), example.responses["read"].clone());
+    replies.insert(
+        "read".to_owned(),
+        replies::replies(&project, "refused")["read"].clone(),
+    );
     let p = replay(&replies);
     let next = p.next.unwrap();
     assert_eq!(p.rule["fee"], "standard");
@@ -135,7 +139,7 @@ fn replay_the_native_refusal_and_stop_for_real_observations() {
         next.values,
         json!({"subject":"fixture:application-17-v2","venue":"East Hall","day":"2027-05-04","band":"higher"})
     );
-    let p = replay(&example.responses);
+    let p = replay(&replies::replies(&project, "refused"));
     assert_eq!(p.end.as_deref(), Some("refused"));
     assert_eq!(p.output, json!({"reason":"Venue unavailable"}));
     assert!(project.test().diagnostics.is_empty());
@@ -150,21 +154,35 @@ fn exact_outputs_and_disclosures_are_independent_assertions() {
         "<outputEntry><text>\"lower\"",
     );
     let result = load(dir.path()).unwrap().test();
-    for field in ["fee.band", "review.band", "issue.band"] {
+    for field in ["fee.band", "review.band"] {
         assert!(
             result
                 .diagnostics
                 .iter()
-                .any(|d| d.field == field && d.message == "Expected higher, received lower"),
+                .any(|d| d.field == field && d.message.contains("differs from the expectation")),
             "{field}"
         );
     }
+    // The ordered comparison stops at the first differing call.
+    let mut project = load(dir.path()).unwrap();
+    project
+        .examples
+        .get_mut("examples/approved.json")
+        .unwrap()
+        .expect
+        .calls[1]
+        .values["band"] = json!("lower");
+    assert!(project
+        .test()
+        .diagnostics
+        .iter()
+        .any(|d| d.field == "issue.band"));
 }
 
 #[test]
 fn standalone_quote_distinguishes_absence_and_wire_errors() {
     let p = load(starter("quote")).unwrap();
-    let quote = |input: Value| p.plan.advance("quote", &input, &Default::default());
+    let quote = |input: Value| serial::run(&p.plan, "quote", &input, &Default::default());
     for (input, band) in [
         (json!({}), "missing"),
         (json!({"level":0}), "unlisted"),
@@ -288,11 +306,11 @@ fn timed_permit_needs_its_own_export_and_waits_for_terminal_expiry() {
     );
     let result = timed.test();
     assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
-    assert_eq!(result.examples.len(), 5);
+    assert_eq!(result.examples.len(), 6);
     let e = &timed.examples["examples/expired.json"];
-    let mut replies = e.responses.clone();
+    let mut replies = replies::replies(&timed, "expired");
     replies.remove("review");
-    let waiting = timed.plan.advance(&e.process, &e.input, &replies).unwrap();
+    let waiting = serial::run(&timed.plan, &e.process, &e.input, &replies).unwrap();
     assert!(waiting.end.is_none());
     assert_eq!(waiting.next.unwrap().deadline_seconds, Some(2_592_000));
     let expired = &result.examples["examples/expired.json"];
@@ -343,8 +361,7 @@ fn shared_change_reaches_both_consumers_but_never_the_independent_copy() {
     assert_ne!(before, after.digest().unwrap());
     for name in ["amendment", "issuance", "exception"] {
         let project = |p: &registry_flow_core::Project| {
-            p.plan
-                .advance(name, &json!({"level":3}), &Default::default())
+            serial::run(&p.plan, name, &json!({"level":3}), &Default::default())
                 .unwrap()
                 .output
         };
@@ -365,7 +382,7 @@ fn shared_change_reaches_both_consumers_but_never_the_independent_copy() {
 fn applicant_data_does_not_widen_a_notification_and_acknowledgement_is_bound() {
     let p = load(starter("notify")).unwrap();
     let input = json!({"eventId":"fixture:move-1","recordRef":"fixture:resident-8"});
-    let run = |r| p.plan.advance("notify", &input, &r);
+    let run = |r| serial::run(&p.plan, "notify", &input, &r);
     let next = run(Default::default()).unwrap().next.unwrap();
     assert_eq!(
         next.values,
@@ -394,26 +411,20 @@ fn documents_need_confirmed_grant_and_delivery_while_refusal_sends_only_the_reas
     assert_eq!(report.examples["examples/refused.json"].calls.len(), 2);
     assert_eq!(
         report.examples["examples/refused.json"].calls[1].values,
-        json!({"contact":"fixture:phone-32","reason":"Name mismatch"})
+        json!({"to":"+12025550132","reason":"Name mismatch"})
     );
     assert_eq!(report.examples["examples/rejected.json"].calls.len(), 3);
     let approved = &p.examples["examples/approved.json"];
-    let mut replies = approved.responses.clone();
+    let mut replies = replies::replies(&p, "approved");
     replies.remove("notice");
-    let waiting = p
-        .plan
-        .advance("approve_document", &approved.input, &replies)
-        .unwrap();
+    let waiting = serial::run(&p.plan, "approve_document", &approved.input, &replies).unwrap();
     assert_eq!(waiting.next.unwrap().step, "notice");
     assert!(waiting.end.is_none());
     replies.insert(
         "notice".into(),
         json!({"status":"queued","message":"fixture:sms-1"}),
     );
-    assert!(p
-        .plan
-        .advance("approve_document", &approved.input, &replies)
-        .is_err());
+    assert!(serial::run(&p.plan, "approve_document", &approved.input, &replies).is_err());
     let dir = copy("documents");
     let file = dir.path().join("processes/approve_document.bpmn");
     edit(
@@ -438,24 +449,18 @@ fn office_answers_are_typed_and_can_never_provide_approval() {
         Some("clear")
     );
     for field in ["capacity", "conditions", "access"] {
-        let mut replies = example.responses.clone();
+        let mut replies = replies::replies(&p, "answered");
         replies
             .get_mut("fire")
             .unwrap()
             .as_object_mut()
             .unwrap()
             .remove(field);
-        assert!(p
-            .plan
-            .advance("inspection", &example.input, &replies)
-            .is_err());
+        assert!(serial::run(&p.plan, "inspection", &example.input, &replies).is_err());
     }
-    let mut replies = example.responses.clone();
+    let mut replies = replies::replies(&p, "answered");
     replies.get_mut("fire").unwrap()["receipt"] = json!("fixture:approval");
-    assert!(p
-        .plan
-        .advance("inspection", &example.input, &replies)
-        .is_err());
+    assert!(serial::run(&p.plan, "inspection", &example.input, &replies).is_err());
 }
 
 #[test]
@@ -548,13 +553,13 @@ fn native_gate_refuses_unknown_keys_substitution_control_flow_and_unsafe_retries
         ),
         (
             "contracts/providers/casework.municipal.json",
-            "\"maximumAttempts\": 1",
-            "\"maximumAttempts\": 2",
+            "\"activity\": \"request-decision\"",
+            r#""activity": "request-decision", "recovery":{"method":"lookup","settlement":"by-key","reconciliationIntervalSeconds":30,"protection":"none","maximumAttempts":2,"retryDelaySeconds":5,"windowSeconds":3600,"evidenceSeconds":86400}"#,
         ),
         (
             "contracts/providers/breg.events.json",
-            "\"protection\": \"business-key\"",
-            "\"protection\": \"none\"",
+            "\"exclusiveKey\": \"application\"",
+            "\"exclusiveKey\": \"unknown\"",
         ),
         (
             "examples/refused.json",

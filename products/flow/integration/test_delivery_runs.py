@@ -22,18 +22,20 @@ class DeliveryProjects(unittest.TestCase):
         return root, build_project(root, case)
 
     def test_isolated_projects_select_only_necessary_operations(self):
-        for case, products in dict(letter=["press"], grant=["custody"], sms=["outbox"],
+        for case, products in dict(letter=["press"], grant=["press", "custody"], sms=["outbox"],
                                    mail=["outbox"], archive=["press", "custody"],
                                    combined=["press", "custody", "outbox"]).items():
             with self.subTest(case=case):
                 root, journey = self.generate(case)
                 project = read(root / "flow.yaml")
                 definition = project["processes"][journey.process]
+                self.assertTrue(project["apiVersion"].endswith("/v1alpha2"))
                 self.assertEqual(definition["asService"]["products"], products)
                 self.assertEqual(set(project["connections"]), set(products) | {"intake"})
                 for p in (root / "contracts/providers").glob("*.json"):
                     provider = read(p)
-                    self.assertEqual(provider["capabilityVersion"], 2)
+                    self.assertTrue(provider["apiVersion"].endswith("/v1alpha2"))
+                    self.assertNotIn("capabilityVersion", provider)
                     self.assertEqual(p.stem, provider["provider"])
                     self.assertNotIn(PHONE, p.read_text())
                     self.assertNotIn(EMAIL, p.read_text())
@@ -48,9 +50,11 @@ class DeliveryProjects(unittest.TestCase):
         write(root / "dev.yaml", dict(audiences=origins))
         write(root / "documents/documents.yaml", dict(documentPolicies=dict(membership_letters=dict(version="1"))))
         env = {}
-        config, _ = configuration(service, root, env, journey, None)
+        config, _ = configuration(service, root, env, journey)
         for name in ("ENTITLEMENT_APPLICANT", "ENTITLEMENT_REPRESENTATIVE"):
             self.assertEqual(json.loads(env[name])[0]["recipientSignInIssuer"], "https://people.example.test")
+            self.assertEqual(json.loads(env[name])[0]["recipientIssuer"], "https://people.example.test")
+        self.assertTrue(config["apiVersion"].endswith("/v1alpha2"))
         self.assertEqual(config["kind"], "FlowInstallation")
         for alias, op, expected in (("press", "compose", "render"), ("custody", "archive", "store"),
                                     ("custody", "release", "grant"), ("outbox", "deliver", "message")):
@@ -105,7 +109,9 @@ class DeliveryProjects(unittest.TestCase):
         self.assertIn('name="content" from="summarize.content"', data)
         self.assertIn('name="document" from="keep.document"', data)
         self.assertIn('name="document" from="preserve.document"', data)
-        for status in DELIVERY_STATUSES:
+        self.assertIn('name="to" value="member"', data)
+        self.assertNotIn("selector", j.providers["outbox"]["deliver"][0]["settings"])
+        for status in [*DELIVERY_STATUSES, "no-recipient"]:
             self.assertIn(f'notify.status = "{status}"', data)
 
     def test_all_projects_are_reproducible_without_secrets_or_generated_ids(self):

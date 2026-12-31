@@ -28,7 +28,7 @@ import issuance_runs as issuance
 import licensing
 import register_runs as register
 import rich_reviews as reviews
-from projects import PRODUCTS, read, write
+from projects import PRODUCTS, read, response, write
 from receiver import wait_for
 from services import exchange, launch
 
@@ -108,7 +108,7 @@ def sources(root, mode):
             example = read(path)
             if mode == "optional":
                 write(path.with_name(name + "-no-reason.json"), example)
-            example["responses"]["review"]["publicReason"] = visible
+            response(example, "review")["publicReason"] = visible
             if mode == "required":
                 example["expect"]["output"] = dict(reason=visible)
             write(path, example)
@@ -197,7 +197,7 @@ def protected_projection(root, host, run, result, private):
         assert db.pgconn.ssl_in_use
         [(output, evidence)] = db.execute(
             "SELECT output, evidence->'result' FROM registry_flow.flow_effects "
-            "WHERE run_id=%s AND step='review' AND phase='confirmed'", (run,)).fetchall()
+            "WHERE run_id=%s AND request #>> '{call,step}'='review' AND phase='confirmed'", (run,)).fetchall()
         excludes(evidence, private)
         assert evidence == result
         check_projection(result, output, private)
@@ -356,7 +356,7 @@ def exercise(args, mode):
         assert verify["digest"] == test["digest"]
         print("Verified", mode, build["digest"], "policy", pin["digest"], flush=True)
 
-        config, roles, hook = hosted.installation("decision", owners, project, env, None)
+        config, roles, hook = hosted.installation("decision", owners, project, env)
         assert set(config["providers"]["register"]["operations"]) == {"read"}
         [selection] = config["providers"]["offices"]["operations"]["review"]["variants"]
         assert selection["human"]["policy"] == pin

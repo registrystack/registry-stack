@@ -16,8 +16,8 @@ import unittest
 from copy import deepcopy
 from pathlib import Path
 
-from hosted import grant, hook_binding, operator, role, runtime
-from projects import read, write
+from hosted import grant, operator, role, runtime
+from projects import read, response, write
 from services import database, STACK
 
 PRODUCT = Path(os.getenv("FLOW_PRODUCT_DIR", STACK / "products/flow"))
@@ -95,7 +95,7 @@ class Variations(unittest.TestCase):
         for path in (project / "examples").glob("*.json"):
             scenario = read(path)
             scenario["input"]["otherId"] = other
-            scenario["responses"]["related"]["licence"] = other
+            response(scenario, "related")["licence"] = other
             scenario["expect"]["calls"][1]["values"]["recordId"] = other
             write(path, scenario)
         self.author("test", project)
@@ -116,13 +116,13 @@ class Variations(unittest.TestCase):
             write(path, content)
         path = project / "examples/success.json"
         scenario = read(path)
-        del scenario["responses"]["read"]["registrationNumber"]
+        del response(scenario, "read")["registrationNumber"]
         del scenario["expect"]["calls"][-1]["values"]["registrationNumber"]
         write(path, scenario)
         report = self.author("test", project)
         call = report["examples"]["examples/success.json"]["calls"][-1]
         self.assertNotIn("registrationNumber", call["values"])
-        scenario["responses"]["read"]["registrationNumber"] = None
+        response(scenario, "read")["registrationNumber"] = None
         write(path, scenario)
         self.author("test", project, error="config.null-value")
 
@@ -192,7 +192,7 @@ class Variations(unittest.TestCase):
         return providers
 
     def prepare(self, project, providers, hooks, roles, suffix=""):
-        self.config = dict(apiVersion="id.registrystack.org/formats/flow/installation/v1alpha1",
+        self.config = dict(apiVersion="id.registrystack.org/formats/flow/installation/v1alpha2",
                            kind="FlowInstallation", capabilityVersion=2, secretProviders={"environment": {}},
                            providers=providers, hooks=hooks)
         service = dict(apiVersion="id.registrystack.org/formats/rstack/service/v1alpha1",
@@ -221,65 +221,63 @@ class Variations(unittest.TestCase):
         return json.loads(result.stdout)
 
     def test_operator_uses_checked_aliases_and_current_plan(self):
-        project = self.copy("notify-pair")
-        # Process-facing aliases, event fields and step names can change without
-        # changing either recipient's API, operation name or provider identity.
+        project = self.copy("enquiry")
+        # Rename the read step, its connection and the event field while
+        # retaining the two native operations and independent provider IDs.
         path = project / "flow.yaml"
         manifest = read(path)
-        manifest["connections"]["archives"] = manifest["connections"].pop("library")
-        manifest["processes"]["notify"]["asService"]["products"] = ["archives", "transit"]
+        manifest["connections"]["records"] = manifest["connections"].pop("register")
+        manifest["processes"]["enquiry"]["asService"]["products"] = ["records", "offices"]
         write(path, manifest)
-        path = project / "processes/notify.bpmn"
-        text = path.read_text().replace("library.advise", "archives.advise")
-        path.write_text(text.replace('"advise"', '"inform"').replace("start.eventId", "start.noticeId"))
-        path = project / "examples/acknowledged.json"
-        scenario = read(path)
-        scenario["input"]["noticeId"] = scenario["input"].pop("eventId")
-        scenario["responses"]["inform"] = scenario["responses"].pop("advise")
-        scenario["expect"]["calls"][0].update(step="inform", operation="archives.advise")
-        write(path, scenario)
+        path = project / "processes/service.bpmn"
+        text = path.read_text().replace('ref="register.', 'ref="records.')
+        text = text.replace('"read"', '"lookup"').replace('"read.', '"lookup.')
+        path.write_text(text.replace("start.recordId", "start.filingId"))
+        path = project / "contracts/providers/breg.licensing.json"
+        registry = read(path)
+        registry["version"] = "7"
+        fields = registry["events"]["renewal_filed"]["fields"]
+        fields["filingId"] = fields.pop("recordId")
+        registry["operations"]["read"][0]["origins"]["recordId"]["field"] = "filingId"
+        write(path, registry)
+        for path in (project / "examples").glob("*.json"):
+            scenario = read(path)
+            scenario["input"]["filingId"] = scenario["input"].pop("recordId")
+            scenario["events"][0]["step"] = "lookup"
+            scenario["expect"]["calls"][0].update(step="lookup", operation="records.read")
+            write(path, scenario)
 
-        for path in (project / "contracts/providers").glob("*.json"):
-            path.write_text(path.read_text().replace('"eventId"', '"noticeId"'))
-        providers = self.providers(project)
-        for alias, operation, port in [("archives", "advise", 8101), ("transit", "forward", 8102)]:
-            pin = grant(operation, "address-notifier", alias.upper() + "_TOKEN")
-            pin["variants"] = [dict(settings={}, notification={})]
-            providers[alias].update(operations={operation: pin}, endpoint=f"http://127.0.0.1:{port}",
-                                    audience=f"urn:example:{alias}")
-        trigger, hook = hook_binding("move", "variations")
-        hook["projection"]["noticeId"] = hook["projection"].pop("eventId")
-        self.prepare(project, providers, {trigger: hook},
-                     {"address-notifier": role(partner=["advise", "forward"])})
+        self.licensing(project, "", alias="records", field="filingId")
+        providers = self.config["providers"]
         report = self.host("catalogue", "--service", self.root / "service.yaml")
-        offer = report["providers"]["archives"]["operations"]["advise"]
-        self.assertEqual(offer["variants"][0]["installation"], "notification")
+        offer = report["providers"]["records"]["operations"]["read"]
+        self.assertEqual(offer["variants"][0]["installation"], "register")
         db = self.enterContext(database(self.root, Path(os.environ["FLOW_PG_BIN"])))
         self.env.update(DATABASE=db["RSTACK_DEV_DATABASE_URL"], CA=Path(db["RSTACK_DEV_DATABASE_CA"]).read_text())
-        steps = self.host("capabilities")["processes"]["notify"]["steps"]
-        self.assertEqual(steps["inform"]["operation"], "archives.advise")
-        self.assertEqual(steps["inform"]["destination"], "partner.library")
-        offer = steps["inform"]
-        self.assertEqual(offer["profile"], "advise")
+        steps = self.host("capabilities")["processes"]["enquiry"]["steps"]
+        offer = steps["lookup"]
+        self.assertEqual(offer["operation"], "records.read")
+        self.assertEqual(offer["destination"], "breg.licensing")
+        self.assertEqual(offer["profile"], "licensing_read")
         self.assertEqual(offer["providerVersion"], "7")
-        self.assertEqual(offer["inputBindings"]["eventRef"], {"from": "start.noticeId"})
-        self.assertEqual(offer["inputFields"]["eventRef"]["type"], "reference")
-        self.assertEqual(offer["outputFields"]["ack"]["on"], ["acknowledged"])
-        self.assertEqual(offer["correlates"], {"ack": "eventRef"})
+        self.assertEqual(offer["inputBindings"]["recordId"], {"from": "start.filingId"})
+        self.assertEqual(offer["inputFields"]["recordId"]["type"], "reference")
+        self.assertEqual(steps["inspect"]["outputFields"]["finding"]["on"], ["answered"])
+        self.assertEqual(steps["inspect"]["correlates"], {"subject": "subject"})
         self.assertEqual(offer["availability"], "installed")
-        self.assertNotIn("ARCHIVES_TOKEN", json.dumps(steps))
+        self.assertNotIn("RECORDS_TOKEN", json.dumps(steps))
         self.assertNotIn("127.0.0.1", json.dumps(steps))
-        self.assertEqual(steps["forward"]["destination"], "partner.transit")
-        grant_config = providers["archives"]["operations"]["advise"]
+        self.assertEqual(steps["inspect"]["destination"], "casework.licensing")
+        grant_config = providers["records"]["operations"]["read"]
         choices = grant_config["variants"]
-        for invalid in [[], choices * 2, [dict(settings={"policy": "other"}, notification={})]]:
+        for invalid in [[], choices * 2, [dict(choices[0], settings={"projection": "other"})]]:
             grant_config["variants"] = invalid
             self.host("capabilities", denied=True)
         grant_config["variants"] = choices
         for _ in range(2):
             self.assertTrue(self.host("migrate")["migrated"])
         installed = self.host("plan")
-        self.assertEqual(installed["processes"]["notify"]["steps"], steps)
+        self.assertEqual(installed["processes"]["enquiry"]["steps"], steps)
         old = installed["planDigest"]
         grant_config["attemptTimeoutMilliseconds"] = 4000
         new = self.host("plan")["planDigest"]
@@ -289,13 +287,13 @@ class Variations(unittest.TestCase):
         self.assertEqual(self.host("plan")["planDigest"], new)
         self.assertIn("activation", self.host("apply", "--operator", "supervisor", "--approved-plan", new))
 
-    def licensing(self, project, suffix):
+    def licensing(self, project, suffix, *, alias="register", field="recordId"):
         from human_runs import human_variant, ISSUER, WORKER
         from register_runs import variants
 
         providers = self.providers(project)
         human = json.loads(self.env["OFFICES_EXPORT"])["operations"]
-        register = json.loads(self.env["REGISTER_EXPORT"])["operations"]
+        register = json.loads(self.env[alias.upper() + "_EXPORT"])["operations"]
         operation, = human
         step = human[operation][0]
         read_pin = register["read"][0]["native"]
@@ -309,22 +307,24 @@ class Variations(unittest.TestCase):
                     actions=[dict(id=action["settings"]["action"], revision=action["native"]["actionRevision"])])
         lookup, apply = variants(info, ISSUER, review["digest"])
         profiles = ["licensing_read"]
-        for alias, op, profile, selection, port in [
-            ("register", "read", "licensing_read", lookup, 8104),
+        for connection, op, profile, selection, port in [
+            (alias, "read", "licensing_read", lookup, 8104),
             ("offices", operation, "licensing_producer", human_variant(review), 8105),
         ]:
-            pin = grant(profile, WORKER, alias.upper() + "_TOKEN")
+            token = connection.upper() + "_TOKEN"
+            self.env[token] = secrets.token_urlsafe(32)
+            pin = grant(profile, WORKER, token)
             pin["variants"] = [selection]
-            providers[alias].update(operations={op: pin}, endpoint=f"http://127.0.0.1:{port}",
-                                    audience=f"urn:example:{alias}")
+            providers[connection].update(operations={op: pin}, endpoint=f"http://127.0.0.1:{port}",
+                                        audience=f"urn:example:{connection}")
         if "action" in register:
             profiles.append("licensing_write")
-            providers["register"]["operations"]["action"] = dict(
+            providers[alias]["operations"]["action"] = dict(
                 grant("licensing_write", WORKER, "ACTION_TOKEN"), variants=[apply])
-        hook = dict(provider="register", source="urn:registrystack:registry:licensing:instance:dev-test-breg",
+        hook = dict(provider=alias, source="urn:registrystack:registry:licensing:instance:dev-test-breg",
                     eventType="renewal_filed", objectType="licence",
                     schema="urn:breg:event-schema:licensing:licence:renewal_filed:" + read_pin["revision"],
-                    projection={"recordId": "data.recordId", "revision": "revision"},
+                    projection={field: "data.recordId", "revision": "revision"},
                     hmacSha256KeyRef="secret:env/EVENT_KEY", replaySeconds=86400)
         roles = {WORKER: role(breg=profiles, casework=["licensing_producer"])}
         self.prepare(project, providers, {project.name: hook}, roles, suffix)

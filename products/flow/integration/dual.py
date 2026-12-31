@@ -28,7 +28,8 @@ def refused(host, config, code, label):
     result = subprocess.run(host.command[:-1] + [path, "plan"], capture_output=True,
                             timeout=60, env=host.env, check=False)
     reason = json.loads(result.stderr).get("code") if result.returncode else "accepted"
-    assert result.returncode == 1 and json.loads(result.stderr) == {"code": code}, (label, reason)
+    assert result.returncode == 1, (label, reason)
+    hosted.check_refusal(result.stderr, code)
     print("Refused before activation", label, code)
 
 
@@ -61,7 +62,7 @@ def unreachable_status(host, config, root, project, binaries):
                          'expressionLanguage="urn:registry:flow:condition:1" ').replace(
         '<sequenceFlow id="s1" sourceRef="branch" targetRef="counter"/>', extra))
     case = read(altered / "examples/north-north.json")
-    case["responses"] = dict(branch=dict(status="changed"))
+    case["events"] = [dict(step="branch", response=dict(status="changed"))]
     case["expect"] = dict(rule={}, values={}, calls=case["expect"]["calls"][:1], end="changed", output={})
     write(altered / "examples/changed.json", case)
     package = root / "changed-package"

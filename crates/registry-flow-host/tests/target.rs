@@ -3,38 +3,13 @@ use registry_flow_host::installation::Installation;
 use registry_platform_config::{service_roles::decode_service_roles, sha256_uri};
 use serde_json::{json, Value};
 
+#[path = "fixtures/address.rs"]
+mod address;
+
 #[test]
 fn an_event_and_its_consumer_need_a_hook_and_an_operation_grant() {
-    let project = registry_flow_core::load("../../products/flow/examples/notify").unwrap();
-    let roles = decode_service_roles(
-        "service.yaml",
-        br#"apiVersion: id.registrystack.org/formats/rstack/service/v1alpha1
-kind: RStackService
-roles:
-  address-notifier:
-    actorKind: service
-    accessProfiles: {partner: [notify]}
-"#,
-    )
-    .unwrap();
-    let source = include_bytes!(
-        "../../../products/flow/examples/notify/contracts/providers/breg.residents.json"
-    );
-    let receiver = include_bytes!(
-        "../../../products/flow/examples/notify/contracts/providers/partner.local_office.json"
-    );
-    let site = json!({
-        "secretProviders":{"environment":{}},
-        "providers":{
-            "source":{"provider":"breg.residents","contractRef":"secret:env/RESIDENTS","expectedDigest":sha256_uri(source)},
-            "receiver":{"provider":"partner.local_office","contractRef":"secret:env/OFFICE",
-                "expectedDigest":sha256_uri(receiver),"endpoint":"http://127.0.0.1:8809","audience":"urn:example:office",
-                "operations":{"notify":{"profile":"notify","role":"address-notifier",
-                    "tokenRef":"secret:env/OFFICE_TOKEN","attemptTimeoutMilliseconds":2000}}}},
-        "hooks":{"notify":{"provider":"source","source":"residents","eventType":"address_changed",
-            "schema":"urn:example:change","replaySeconds":3600,"objectType":"resident",
-            "hmacSha256KeyRef":"secret:env/EVENT_KEY","projection":{"recordRef":"data.recordId","eventId":"id"}}}
-    });
+    let f = address_change();
+    let (project, roles, site) = (f.project, f.roles, f.site);
     let check = |document: Value| {
         serde_json::from_value::<Installation>(document)
             .unwrap()
@@ -149,31 +124,15 @@ impl Fixture {
     }
 }
 
-fn permit() -> Fixture {
-    const REGISTER: &[u8] = include_bytes!(
-        "../../../products/flow/examples/permit/contracts/providers/breg.events.json"
-    );
-    const OFFICE: &[u8] = include_bytes!(
-        "../../../products/flow/examples/permit/contracts/providers/casework.municipal.json"
-    );
-    let role = "permit-worker";
-    let site = json!({"secretProviders":{"environment":{}},
-        "providers":{
-            "register":provider("breg.events",REGISTER,json!({"read":grant("permit_review",role),"action":grant("permit_issuer",role)})),
-            "offices":provider("casework.municipal",OFFICE,json!({"review":grant("producer",role)}))},
-        "hooks":{"permit_issue":hook("application_submitted","application")},
-        "permit":{"producerId":"registry","source":"events","recordType":"application","recordRoute":"applications",
-            "initiatorIssuer":"https://identity.example.test","initiatorClaim":"sub",
-            "policy":{"id":"street_event","version":"1","digest":"sha256:3067e92c531d802f720cc874a8e503bb8db7f2ec2f2f14ea6f135a7c2979cfd8"}}
-    });
+fn address_change() -> Fixture {
     Fixture {
-        project: load("../../products/flow/examples/permit").unwrap(),
-        site,
-        roles: service(
-            role,
-            json!({"breg":["permit_review","permit_issuer"],"casework":["producer"]}),
-        ),
-        exports: BTreeMap::from([("breg.events", REGISTER), ("casework.municipal", OFFICE)]),
+        project: load("tests/fixtures/address-change").unwrap(),
+        site: address::install(),
+        roles: service("address-notifier", json!({"breg":["notify"]})),
+        exports: BTreeMap::from([
+            ("breg.residents", address::SOURCE),
+            ("breg.local_office", address::RECEIVER),
+        ]),
     }
 }
 
@@ -242,7 +201,7 @@ fn renewal() -> Fixture {
 
 #[test]
 fn snapshots_match_two_independent_checked_packages_without_disclosing_operator_data() {
-    for fixture in [permit(), renewal()] {
+    for fixture in [address_change(), renewal()] {
         let site = fixture.config();
         let before = site
             .catalogue(&fixture.roles, |p| {
@@ -333,14 +292,21 @@ fn consistent_changes_to_aliases_and_process_names_are_supported_by_components()
 
 #[test]
 fn missing_grants_and_simulation_only_choices_cannot_match() {
-    let mut f = permit();
-    f.site.as_object_mut().unwrap().remove("permit");
-    let report = f.check();
+    let mut f = address_change();
+    let mut target = serde_json::to_value(f.export().unwrap()).unwrap();
+    target["providers"]["receiver"]["operations"]["notify"]["variants"][0]["handler"] =
+        json!("simulation-only");
+    let simulation = read(&serde_json::to_vec(&target).unwrap()).unwrap();
+    let report = compare(Some(&f.project.plan), Some(&simulation), true);
     assert_eq!(report.status, Status::Mismatch);
     assert!(report
         .findings
         .iter()
         .any(|d| d.requirement == Requirement::Handler));
+    f.site["providers"]["receiver"]["operations"]["notify"]
+        .as_object_mut()
+        .unwrap()
+        .remove("variants");
     assert!(f.install().is_err());
     let mut f = renewal();
     f.site["providers"]["register"]["operations"]
@@ -396,7 +362,7 @@ fn output_is_new_complete_private_and_never_replaced() {
         read(&initial).unwrap().installation_revision(),
         target.installation_revision()
     );
-    let other = permit().export().unwrap();
+    let other = address_change().export().unwrap();
     assert_eq!(write_new(&path, &other).unwrap_err().error, Error::Conflict);
     assert_eq!(fs::read(&path).unwrap(), initial);
     assert!(write_new(&dir.path().join("absent/new.json"), &target).is_err());
@@ -411,48 +377,6 @@ fn output_is_new_complete_private_and_never_replaced() {
         assert_eq!(fs::read(&path).unwrap(), initial);
     }
     dir.close().unwrap();
-}
-
-// The package is valid for offline simulation, but this reviewed handler
-// cannot choose a single receipt when two reads precede the write.
-#[test]
-fn rereading_on_the_approved_path_is_not_a_supported_sequence() {
-    let mut fixture = permit();
-    let mut files = fixture.project.sources().clone();
-    let key = "processes/issue.bpmn";
-    let xml = String::from_utf8(files.remove(key).unwrap()).unwrap();
-    let read = xml[xml.find("<serviceTask").unwrap()..xml.find("<businessRuleTask").unwrap()]
-        .replace("id=\"read\"", "id=\"again\"")
-        .replace("id=\"submitted\"", "id=\"fresh\"");
-    let xml = xml.replace("targetRef=\"issue\"", "targetRef=\"again\"").replace("</process>", &format!(r#"
-        {read}
-        <sequenceFlow id="check" sourceRef="again" targetRef="fresh"/>
-        <sequenceFlow id="still_current" sourceRef="fresh" targetRef="issue">
-          <conditionExpression xsi:type="bpmn:tFormalExpression">again.status = "current"</conditionExpression>
-        </sequenceFlow>
-        <sequenceFlow id="late_change" sourceRef="fresh" targetRef="replaced">
-          <conditionExpression xsi:type="bpmn:tFormalExpression">again.status = "superseded"</conditionExpression>
-        </sequenceFlow>
-        <sequenceFlow id="late_withdrawal" sourceRef="fresh" targetRef="withdrawals">
-          <conditionExpression xsi:type="bpmn:tFormalExpression">again.status = "withdrawn"</conditionExpression>
-        </sequenceFlow>
-      </process>"#));
-    files.insert(key.into(), xml.into_bytes());
-    let example = files.get_mut("examples/approved.json").unwrap();
-    let mut content: Value = serde_json::from_slice(example).unwrap();
-    content["responses"]["again"] = content["responses"]["read"].clone();
-    let calls = content["expect"]["calls"].as_array_mut().unwrap();
-    let mut repeated = calls[0].clone();
-    repeated["step"] = json!("again");
-    calls.insert(2, repeated);
-    *example = serde_json::to_vec(&content).unwrap();
-    fixture.project = load_sources(files).unwrap();
-    let report = fixture.check();
-    assert!(report
-        .findings
-        .iter()
-        .any(|f| f.requirement == Requirement::Sequence && f.step.as_deref() == Some("issue")));
-    assert_eq!(fixture.install(), Err(Error::Incompatible));
 }
 
 #[test]
@@ -502,7 +426,7 @@ fn catalogue_export(posture: Option<&str>) {
     if posture.is_none() {
         config["providers"]["register"]["endpoint"] = json!("https://register.example.org");
     }
-    config["apiVersion"] = json!("id.registrystack.org/formats/flow/installation/v1alpha1");
+    config["apiVersion"] = json!("id.registrystack.org/formats/flow/installation/v1alpha2");
     config["kind"] = json!("FlowInstallation");
     let roles = json!({"apiVersion":"id.registrystack.org/formats/rstack/service/v1alpha1",
         "kind":"RStackService","roles":f.roles});
@@ -584,7 +508,7 @@ fn catalogue_export(posture: Option<&str>) {
         ),
         (
             "/hooks/renewal/predecessorField",
-            json!("CANARY.invalid"),
+            json!("CANARY\ninvalid"),
             "flow.target.invalid",
         ),
         (
@@ -654,13 +578,8 @@ fn checked_v2_providers_offer_call_and_wait_limits_to_the_same_runtime() {
 
 #[test]
 fn approved_service_and_owner_constraints_run_before_any_document_resolution() {
-    let mut f = permit();
-    f.site["providers"]["register"]["operations"]["read"]["profile"] =
-        json!("permit_review_attendance");
-    f.roles = service(
-        "permit-worker",
-        json!({"breg":["permit_review_attendance","permit_issuer"],"casework":["producer"]}),
-    );
+    let mut f = address_change();
+    f.site["providers"]["receiver"]["operations"]["notify"]["profile"] = json!("unapproved");
     let refused = snapshot(&f.config(), &f.roles, &sha256_uri(b"operator"), |_| {
         panic!("unexpected lookup")
     })
@@ -668,24 +587,36 @@ fn approved_service_and_owner_constraints_run_before_any_document_resolution() {
     assert_eq!(refused.error, Error::Denied);
     assert_eq!(
         refused.diagnostic.path,
-        "/providers/register/operations/read/profile"
+        "/providers/receiver/operations/notify/profile"
     );
 }
 
 #[test]
-fn invalid_source_or_read_profile_cannot_advertise_a_legacy_match() {
-    for (field, value) in [
-        ("/permit/source", "other"),
-        ("/permit/policy/version", "2"),
+fn invalid_source_or_policy_cannot_advertise_a_match() {
+    for (grant, setting, value, suffix) in [
+        ("register/operations/read", "register/source", "other", ""),
         (
-            "/providers/register/operations/action/profile",
-            "permit_review",
+            "offices/operations/review",
+            "human/policy/version",
+            "2",
+            "/variants",
+        ),
+        (
+            "register/operations/action",
+            "register/action/approval/policy/version",
+            "2",
+            "/variants",
         ),
     ] {
-        let mut f = permit();
-        *f.site.pointer_mut(field).unwrap() = json!(value);
-        let refused = f.export().expect_err(field);
-        assert_eq!(refused.diagnostic.path, field, "operator field");
+        let mut f = renewal();
+        let field = format!("/providers/{grant}/variants/0/{setting}");
+        *f.site.pointer_mut(&field).unwrap() = json!(value);
+        let refused = f.export().expect_err(&field);
+        assert_eq!(
+            refused.diagnostic.path,
+            format!("/providers/{grant}{suffix}"),
+            "{field}"
+        );
         assert_eq!(refused.error, Error::Incompatible);
         assert!(f.install().is_err());
     }
@@ -721,17 +652,18 @@ fn renewal_target_uses_a_local_predecessor_in_the_original_installation() {
     let mut f = renewal();
     f.site["hooks"]["renewal"]["predecessorField"] = json!("prior");
     f.export().unwrap();
-    f.site["hooks"]["renewal"]["predecessorField"] = json!("CANARY.invalid");
+    f.site["hooks"]["renewal"]["predecessorField"] = json!("CANARY\ninvalid");
     assert!(serde_json::from_value::<Installation>(f.site).is_err());
 }
 
 #[test]
 fn unsupported_hook_modes_fail_before_publication() {
-    let mut f = permit();
-    f.site["hooks"]["permit_issue"]["predecessorField"] = json!("prior");
+    let mut f = address_change();
+    f.site["hooks"]["notify"]["predecessorField"] = json!("prior");
+    f.site["hooks"]["notify"]["actionId"] = json!("change");
     assert_eq!(
         f.export().unwrap_err().diagnostic.path,
-        "/hooks/permit_issue/predecessorField"
+        "/hooks/notify/predecessorField"
     );
     let mut f = renewal();
     f.site["hooks"]["renewal"]["projection"]["recordId"] = json!("data.invalid.CANARY");
@@ -804,9 +736,18 @@ fn operator_policy_controls_the_same_local_script_offline_and_at_activation() {
 
 #[test]
 fn snapshot_distinguishes_paused_and_ended_schedule_grants_from_a_missing_start() {
-    let mut f = permit();
-    f.site["schedules"] = json!({"office_weekly":{"state":"enabled"}});
-    assert!(f.export().is_err(), "v1 cannot offer schedules");
+    let mut f = address_change();
+    assert!(serde_json::to_value(f.export().unwrap())
+        .unwrap()
+        .pointer("/schedules/office_weekly")
+        .is_none());
+    for state in ["enabled", "paused", "retired"] {
+        f.site["schedules"] = json!({"office_weekly":{"state":state}});
+        assert_eq!(
+            serde_json::to_value(f.export().unwrap()).unwrap()["schedules"]["office_weekly"],
+            state
+        );
+    }
 }
 
 #[test]

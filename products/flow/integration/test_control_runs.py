@@ -56,6 +56,11 @@ class ControlSources(unittest.TestCase):
         for note in (controls.NOTE, controls.OTHER_NOTE):
             self.assertNotIn(note, str(report))
 
+    def test_generated_sources_use_the_current_format(self):
+        for path in [self.source / "flow.yaml", *self.source.rglob("*.json")]:
+            with self.subTest(path=path.name):
+                self.assertTrue(read(path)["apiVersion"].endswith("/v1alpha2"))
+
     def test_branch_only_and_private_values_cannot_be_published(self):
         self.check()
         output = '<flow:output name="verdict" from="result.verdict"/>'
@@ -88,10 +93,10 @@ class ControlSources(unittest.TestCase):
         table = self.source / "decisions/classify.dmn"
         original = table.read_text()
         self.check()
-        for value in ("true", "-"):
+        for value, code in (("true", "flow.decision.gap"), ("-", "flow.decision.overlap")):
             with self.subTest(value=value):
                 table.write_text(original.replace(">null<", f">{value}<"))
-                self.check("flow.local.invalid")
+                self.check(code)
 
     def test_project_item_and_outer_fields_then_drop_private_fields(self):
         self.simulate()

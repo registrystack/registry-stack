@@ -73,7 +73,7 @@ async fn read_record(
             'request',e.request,'disposition',e.phase,'attempts',e.attempts,
             'output',e.output,'evidence',e.evidence,'acceptance',e.acceptance,
             'observedUnknown',EXISTS(SELECT 1 FROM flow_audit_intents ai WHERE ai.run_id=r.run_id
-                AND ai.action='waiting' AND ai.detail->>'reason'='outcome-unknown'))
+                AND ai.action='owner-pending' AND ai.detail->>'phase'='unknown'))
             FROM flow_effects e WHERE e.run_id=r.run_id) AS effect
         FROM flow_runs r JOIN flow_packages p USING(activation_id)
         JOIN flow_activations a USING(activation_id) WHERE r.run_id=$1",
@@ -246,19 +246,24 @@ fn notification(
             && effect["disposition"] == "confirmed"
             && effect["observedUnknown"] == true
     );
+    // The recorded turns reserve, dispatch, wait, look up, advance the
+    // drawing and finalize. Only dispatch and lookup contact the owner.
     let request = &effect["request"];
     let mut effects = vec![];
     if count > 0 {
-        let mut item = json!({"key":effect["key"],"occurrence":effect["key"],
+        let mut item = json!({"key":effect["key"],"occurrence":request["step"],
             "requestDigest":effect["requestDigest"],"disposition":"unknown"});
-        if count > 1 {
+        if count == 1 {
+            item["disposition"] = json!("unsent");
+        }
+        if count >= 4 {
             item["disposition"] = effect["disposition"].clone();
             item["output"] = effect["output"].clone();
             item["evidence"] = effect["evidence"].clone();
         }
         effects.push(item);
     }
-    let complete = count > 1;
+    let complete = count >= 5;
     let route = if let Some(plan) = plan {
         let saved: Invocation = serde_json::from_value(request.clone()).unwrap();
         assert!(
@@ -268,31 +273,48 @@ fn notification(
         assert!(saved.run.to_string() == record.admission["run"]);
         let serialized = json!(saved);
         assert!(serialized == *request && digest(&serialized).unwrap() == effect["requestDigest"]);
-        let mut replies = BTreeMap::new();
-        if complete {
-            replies.insert(saved.step, effect["output"].clone());
-        }
-        match plan
-            .advance(
+        let compiled = plan.execution().unwrap();
+        let now = record.admission["admittedMs"].as_i64().unwrap();
+        let start = compiled
+            .begin(
+                record.admission["run"].as_str().unwrap(),
                 record.admission["trigger"].as_str().unwrap(),
                 &record.admission["input"],
-                &replies,
+                now,
             )
-            .unwrap()
-        {
-            Advance::Call(call) => {
-                json!({"step":call.step,"operation":call.operation,"call":call.call,"deadline":call.deadline_seconds})
-            }
-            Advance::End { outcome, output } => json!({"outcome":outcome,"output":output}),
+            .unwrap();
+        let change = compiled.decide(&start, now, Stimulus::Wake).unwrap();
+        let [intent] = change.intents.as_slice() else {
+            panic!("expected one message")
+        };
+        assert_eq!(intent.occurrence.key().unwrap(), saved.step);
+        let call = compiled.invocation(&intent.process, &intent.call).unwrap();
+        if complete {
+            let end = compiled
+                .decide(
+                    &change.state,
+                    now,
+                    Stimulus::Verified {
+                        key: saved.step,
+                        output: effect["output"].clone(),
+                        receipt: digest(&effect["evidence"]).unwrap(),
+                    },
+                )
+                .unwrap()
+                .state
+                .progress;
+            json!({"outcome":end.end.unwrap(),"output":end.output})
+        } else {
+            json!({"step":saved.step,"operation":intent.call.operation,"call":call,"deadline":intent.call.deadline_seconds})
         }
     } else if complete {
         record.result.clone()
     } else {
         json!({"step":request["step"],"operation":request["operation"],"call":request["call"],"deadline":request["deadlineSeconds"]})
     };
-    if !complete && next.get("ticket").is_some() {
+    if matches!(count, 1 | 3) && next.get("ticket").is_some() {
         next["owner"] = json!({"request":request,"digest":effect["requestDigest"],
-            "mode":if count==0 {"dispatch"}else{"lookup"}});
+            "mode":if count==1 {"dispatch"}else{"lookup"}});
     }
     (route, effects)
 }
@@ -356,7 +378,7 @@ impl Case<'_> {
         let plan = typed.then(|| InstalledPlan::restore(&active.package).unwrap());
         let meta = &active.admission;
         let version = meta["interpreter"].as_str().unwrap();
-        let v2 = version == INTERPRETER_VERSION_V2;
+        assert_eq!(version, INTERPRETER_VERSION_V2);
         assert!(supported(meta["engine"].as_str().unwrap(), version));
         if let Some(plan) = &plan {
             assert!(plan.interpreter_version() == version);
@@ -401,7 +423,7 @@ impl Case<'_> {
                     json!(&observed.receipts[..count]),
                 )
             };
-            let (projection, effects) = if v2 {
+            let (projection, effects) = if active.effect.is_none() {
                 let state = if let Some(plan) = &plan {
                     transition(active, plan, count)
                 } else {
@@ -411,17 +433,17 @@ impl Case<'_> {
             } else {
                 notification(active, plan.as_ref(), count, &mut next)
             };
-            let id = if v2 {
-                occurrence(&projection)
+            let id = if let Some(effect) = &active.effect {
+                effect["request"]["step"].as_str().unwrap()
             } else {
-                active.effect.as_ref().unwrap()["key"].as_str().unwrap()
+                occurrence(&projection)
             };
             checkpoints.push(json!({"boundary":boundary,"occurrence":id,"logicalTime":prefix[end-1]["timestamp_ms"],
                 "state":{"projection":projection,"history":history,"receipts":turns},
                 "effects":effects,"next":next}));
         }
         assert!(!checkpoints.is_empty());
-        json!({"id":self.capability,"format":if v2 {"v1alpha2"}else{"v1alpha1"},
+        json!({"id":self.capability,"format":"v1alpha2",
             "capability":self.capability,"writer":self.writer,
             "packageDigest":active.package.package_digest,"bindingDigest":meta["bindingDigest"],
             "admission":meta,"original":self.original,"checkpoints":checkpoints})
@@ -492,10 +514,10 @@ fn schedules(record: &Record) -> Vec<(&Value, &Value)> {
 async fn previous_writer() {
     let source = writer();
     let checkpoint: Value = serde_json::from_slice(
-        &fs::read(std::env::var("FLOW_TEST_V1_CHECKPOINT").unwrap()).unwrap(),
+        &fs::read(std::env::var("FLOW_TEST_REPLAY_CHECKPOINT").unwrap()).unwrap(),
     )
     .unwrap();
-    let reference_url = std::env::var("FLOW_TEST_V1_REFERENCE_URL").unwrap();
+    let reference_url = std::env::var("FLOW_TEST_REPLAY_REFERENCE_URL").unwrap();
     let upgraded_url = std::env::var("FLOW_TEST_DATABASE_URL").unwrap();
     let reference = Database::local(&reference_url).await.unwrap();
     let upgraded = Database::local(&upgraded_url).await.unwrap();
@@ -535,11 +557,12 @@ async fn previous_writer() {
         let prior = start["history"].as_array().unwrap();
         for row in [&original, &new] {
             assert!(
-                row.admission["trigger"] == "notify" && row.admission["interpreter"] == "1.0.0"
+                row.admission["trigger"] == "accept"
+                    && row.admission["interpreter"] == INTERPRETER_VERSION_V2
             );
             assert!(
                 row.admission["input"]
-                    == json!({"eventId":"private-event","recordRef":"private-record"})
+                    == json!({"finding":"blocked","to":"private-event@private-record.test"})
             );
             assert!(
                 row.admission["admission"] == start["admission"]
@@ -598,7 +621,7 @@ async fn previous_writer() {
             original,
         })
         .collect();
-    export("v1", &cases);
+    export("delivery", &cases);
 }
 
 async fn current_plan(db: &Database, root: &Path) -> Flow {

@@ -528,10 +528,13 @@ fn existing_flat_each_can_still_project_a_literal_capable_outer_field() {
         .into_bytes();
     let project = crate::load_sources(files).unwrap();
     let input = json!({"visits":[{"id":"one","finding":"clear"}],"flag":true});
+    let start = project.plan.begin("test", "classify", &input, 0).unwrap();
     let result = project
         .plan
-        .advance("classify", &input, &Index::new())
-        .unwrap();
+        .decide(&start, 0, crate::Stimulus::Wake)
+        .unwrap()
+        .state
+        .progress;
     assert_eq!(result.values["classes.items"], json!([{"copy":true}]));
 }
 

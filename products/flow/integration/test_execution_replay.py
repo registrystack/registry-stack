@@ -45,6 +45,10 @@ class ReplayTests(unittest.TestCase):
             self.assertTrue(result.stderr.endswith(f"path={path}\n"), result.stderr)
         return result.stderr
 
+    def test_sample_covers_current_format(self):
+        for entries in ("required", "cases"):
+            self.assertEqual({row["format"] for row in self.expected[entries]}, {"v1alpha2"})
+
     def test_open_wait(self):
         for document in self.expected, self.actual:
             document["cases"] = document["cases"][:1]
@@ -135,8 +139,8 @@ class ReplayTests(unittest.TestCase):
 
     def test_spent_keys_stay_spent_across_gaps(self):
         self.steps[1]["effects"].clear()
-        # Include the v1 effect phase and v2 terminal dispositions as
-        # emitted by the actual writer, even for an invalid baseline.
+        # Both confirmed effects and terminal dispositions spend the key,
+        # even when the baseline itself tries to reuse it.
         for prior in ["completed", "spent", "confirmed", "committed", "closed", "prevented"]:
             self.steps[0]["effects"][0]["disposition"] = prior
             for reuse in ["reserved", "available", "dispatched"]:

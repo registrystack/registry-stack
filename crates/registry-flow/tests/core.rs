@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
-use registry_flow::{Advance, Deployment, Error, InstalledPlan, Plan};
+use registry_flow::{Deployment, Error, InstalledPlan, Plan};
+use registry_flow_core::Stimulus;
 use registry_platform_config::service_roles::ServiceRoles;
 use serde_json::json;
 use std::collections::BTreeMap;
@@ -40,16 +41,14 @@ fn quote_uses_the_approved_native_plan_and_role() {
     assert!(plan
         .validate_admission("quote", "counter-intake", &json!({"level":"3"}))
         .is_err());
-    match plan
-        .advance("quote", &json!({"level":3}), &BTreeMap::new())
-        .unwrap()
-    {
-        Advance::End { outcome, output } => {
-            assert_eq!(outcome, "quoted");
-            assert_eq!(output, json!({"band":"higher"}));
-        }
-        _ => panic!("quote should not dispatch"),
-    }
+    let checked = plan.execution().unwrap();
+    let start = checked
+        .begin("run", "quote", &json!({"level":3}), 0)
+        .unwrap();
+    let change = checked.decide(&start, 0, Stimulus::Wake).unwrap();
+    assert!(change.intents.is_empty());
+    assert_eq!(change.state.progress.end.as_deref(), Some("quoted"));
+    assert_eq!(change.state.progress.output, json!({"band":"higher"}));
 }
 
 #[test]
@@ -65,18 +64,20 @@ fn an_offline_provider_contract_alone_cannot_activate_a_permit() {
 fn office_answers_cannot_supply_a_permit_approval() {
     use registry_flow::{Binding, Kind};
     use registry_flow_core::{Activity, Protection};
-    for (name, expected) in [("permit", Kind::Review), ("office", Kind::Answer)] {
+    for (name, expected) in [
+        ("examples/permit", Kind::Review),
+        ("starters/office", Kind::Answer),
+    ] {
         let dir = tempfile::tempdir().unwrap();
         let package = dir.path().join("package");
-        let project =
-            registry_flow_core::load(format!("../../products/flow/examples/{name}")).unwrap();
+        let project = registry_flow_core::load(format!("../../products/flow/{name}")).unwrap();
         let digest = project.build(&package).unwrap();
         let p = &project.plan;
         let mut deployment = installation();
         deployment.roles=serde_json::from_value(json!({
             "permit-worker":{"actorKind":"service","accessProfiles":{"register":["permit_review","permit_issuer"],"offices":["producer"]}},
             "inspection-worker":{"actorKind":"service","accessProfiles":{"offices":["producer"]}},
-            "inspection-intake":{"actorKind":"service","accessProfiles":{"flow":["intake"]}}
+            "officer":{"actorKind":"human","accessProfiles":{"flow":["intake"]}}
         })).unwrap();
         deployment.providers = p
             .contracts
@@ -85,7 +86,7 @@ fn office_answers_cannot_supply_a_permit_approval() {
             .collect();
         let mut human = None;
         for process in p.processes.values() {
-            if name == "permit" {
+            if expected == Kind::Review {
                 deployment
                     .event_sources
                     .insert(process.id.clone(), "events".into());
@@ -226,7 +227,11 @@ fn two_projections_of_one_action_share_ownership_but_not_their_business_keys() {
         "../../../products/flow/examples/inventory/examples/transfer.json"
     ))
     .unwrap();
-    let mut replies = BTreeMap::new();
+    let checked = installed.execution().unwrap();
+    let start = checked
+        .begin("run", "transfer", &sample["input"], 0)
+        .unwrap();
+    let mut change = checked.decide(&start, 0, Stimulus::Wake).unwrap();
     let mut keys = std::collections::BTreeSet::new();
     let reserved = installed
         .subsequent_business_keys("transfer", "origin", &sample["input"])
@@ -236,25 +241,32 @@ fn two_projections_of_one_action_share_ownership_but_not_their_business_keys() {
         .subsequent_business_keys("transfer", "destination", &sample["input"])
         .unwrap()
         .is_empty());
-    for step in ["origin", "destination"] {
-        let Advance::Call(call) = installed
-            .advance("transfer", &sample["input"], &replies)
-            .unwrap()
-        else {
+    for (index, step) in ["origin", "destination"].into_iter().enumerate() {
+        let [intent] = change.intents.as_slice() else {
             panic!("missing dispatch")
         };
-        assert_eq!(call.step, step);
+        assert_eq!(intent.call.step, step);
+        let value = &intent.call.values["businessId"];
+        let bytes = registry_platform_canonical_json::canonicalize_json(value).unwrap();
+        let key =
+            registry_platform_dispatch::idempotency_key(b"registry-flow-canonical-v1", &[&bytes]);
         if step == "destination" {
-            assert_eq!(reserved[0].0, step);
-            assert_eq!(reserved[0].1, call.protected["business"]["key"]);
+            assert_eq!(reserved[0], (step.into(), key.clone()));
         }
-        assert!(keys.insert(
-            call.protected["business"]["key"]
-                .as_str()
-                .unwrap()
-                .to_string()
-        ));
-        replies.insert(step.into(), sample["responses"][step].clone());
+        assert!(keys.insert(key));
+        let event = &sample["events"][index];
+        assert_eq!(event["step"], step);
+        change = checked
+            .decide(
+                &change.state,
+                0,
+                Stimulus::Verified {
+                    key: intent.occurrence.key().unwrap(),
+                    output: event["response"].clone(),
+                    receipt: format!("receipt-{step}"),
+                },
+            )
+            .unwrap();
     }
 }
 

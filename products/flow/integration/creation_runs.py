@@ -72,14 +72,11 @@ def explain(root, source, binaries):
     return native
 
 
-def document(kind, name, current, **body):
-    """The same document in the format of today or in the earlier one."""
-    if not current:
-        body["capabilityVersion"] = 2
-    return dict(apiVersion=f"{FORMAT}/{name}/v1alpha{2 if current else 1}", kind=kind, **body)
+def document(kind, name, **body):
+    return dict(apiVersion=f"{FORMAT}/{name}/v1alpha2", kind=kind, **body)
 
 
-def mapping(*, current=False):
+def mapping():
     inputs = dict(businessId="serial", label="label")
     trigger = dict(provider=INTAKE, request="filing", version="1")
     origins = {name: dict(group="filing", field=field, start=True, trigger=trigger)
@@ -90,21 +87,19 @@ def mapping(*, current=False):
                                  slot=dict(type="reference", basis="confirmed", publish=True),
                                  version=dict(type="integer", minimum=1, maximum=9007199254740991,
                                               basis="confirmed", publish=True)),
-                    recovery=dict(method="lookup", protection="business-key", maximumAttempts=3,
+                    recovery=dict(method="lookup", settlement="by-key", protection="business-key", maximumAttempts=3,
                                   retryDelaySeconds=1, windowSeconds=600, evidenceSeconds=86400))
-    if current:
-        contract["recovery"]["settlement"] = "by-key"
     selection = dict(contract=contract, inputs=inputs, outputs={}, effects=["slot"])
-    return document("FlowMapping", "mapping", current, provider=OWNER, version="1",
+    return document("FlowMapping", "mapping", provider=OWNER, version="1",
                     owner=dict(product="breg", project="inventory"), operations=dict(open=[selection]))
 
 
-def author(root, source, binaries, expected=None, *, current=False):
+def author(root, source, binaries, expected=None):
     """Export the checked native report without copying an existing provider document."""
     flow, draft = binaries / "flow", root / "draft"
     native = explain(root, source, binaries)
     spec = root / "mapping.json"
-    write(spec, mapping(current=current))
+    write(spec, mapping())
     providers = draft / "contracts/providers"
     providers.mkdir(parents=True)
     path = providers / (OWNER + ".json")
@@ -122,11 +117,11 @@ def author(root, source, binaries, expected=None, *, current=False):
     print("Verified native export", export["digest"], flush=True)
     text = dict(type="string", basis="confirmed", maximumLength=64)
     request = dict(version="1", fields=dict(serial=text, label=text))
-    write(providers / (INTAKE + ".json"), document("FlowProvider", "provider", current, provider=INTAKE, version="1",
+    write(providers / (INTAKE + ".json"), document("FlowProvider", "provider", provider=INTAKE, version="1",
                                                    requests=dict(filing=request)))
     filing = dict(file="processes/open.bpmn", callers=dict(machine=dict(roles=["counter-intake"])),
                   asService=dict(role=WORKER, products=["register"]))
-    write(draft / "flow.yaml", document("FlowProject", "project", current, project=dict(id="storage", version="1"),
+    write(draft / "flow.yaml", document("FlowProject", "project", project=dict(id="storage", version="1"),
                                         processes=dict(filing=filing), connections=dict(register=OWNER, intake=INTAKE)))
     (draft / "processes").mkdir()
     (draft / filing["file"]).write_text("""<definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL"
@@ -153,11 +148,9 @@ def author(root, source, binaries, expected=None, *, current=False):
     call = dict(step="create", operation="register.open",
                 values=dict(businessId=order["serial"], label=order["label"]))
     reply = dict(created, status="committed")
-    answers = (dict(events=[dict(step="create", response=reply)]) if current
-               else dict(responses=dict(create=reply)))
     write(draft / "examples/open.json", dict(
-        apiVersion=f"{FORMAT}/example/v1alpha{2 if current else 1}", kind="FlowExample", process="filing", input=order,
-        **answers,
+        apiVersion=f"{FORMAT}/example/v1alpha2", kind="FlowExample", process="filing", input=order,
+        events=[dict(step="create", response=reply)],
         expect=dict(end="opened", calls=[call], output=created, route=["start", "create", "opened"])))
     report(flow, "check", draft, "--deny-warnings")
     report(flow, "test", draft, "--deny-warnings")
@@ -223,7 +216,7 @@ def install(root, binaries, db, service, draft, digest, endpoint, *, vault=None,
              WORKER: hosted.role(breg=[PROFILE])}
     write(root / "service.yaml", dict(apiVersion="id.registrystack.org/formats/rstack/service/v1alpha1",
                                       kind="RStackService", roles=roles))
-    write(root / "installation.yaml", dict(apiVersion=f"{FORMAT}/installation/v1alpha1", kind="FlowInstallation",
+    write(root / "installation.yaml", dict(apiVersion=f"{FORMAT}/installation/v1alpha2", kind="FlowInstallation",
                                            capabilityVersion=2, secretProviders=secret_providers,
                                            providers=providers, hooks={}))
     address = "127.0.0.1:" + str(PLATFORM["port"]())

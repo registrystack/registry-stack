@@ -87,7 +87,7 @@ class RenewalCandidateTests(unittest.TestCase):
                                       origins=dict(casework=origin, breg=origin),
                                       token=lambda who: dict(Authorization="Bearer synthetic"))
             env = {}
-            config, roles, hook = hosted.installation("renewal", service, examples, env, None)
+            config, roles, hook = hosted.installation("renewal", service, examples, env)
             self.assertEqual(config["hooks"], {NAMES[2]: hook})
             self.assertNotIn("permit", config)
             self.assertEqual(set(roles), {"licensing-worker", "flow-operator"})

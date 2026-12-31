@@ -170,7 +170,7 @@ class Walkthrough:
         cases = list((self.work / "draft/examples").glob("*.json"))
         example = document(cases[0].read_bytes()) if len(cases) == 1 else {}
         self.require("blank", example.get("process") == "request"
-                     and example.get("input") == example.get("responses") == {}
+                     and example.get("input") == {} and example.get("events") == []
                      and example.get("expect") == {"calls": [], "route": ["start", "received"],
                                                    "end": "received", "output": {}},
                      "expected a single received example")
@@ -234,21 +234,13 @@ class Walkthrough:
         version = api.rsplit("/", 1)[-1]
         if (provider.get("kind") != "FlowProvider" or not isinstance(name, str)
                 or not re.fullmatch(r"[a-z][a-z0-9_-]*(?:\.[a-z][a-z0-9_-]*)*", name)
-                or len(name) > 240 or version not in {"v1alpha1", "v1alpha2"}):
+                or len(name) > 240 or version != "v1alpha2"):
             raise ValueError("Invalid export")
         offered = self.copy("offered", "draft")
         providers = offered / "contracts/providers"
         providers.mkdir(parents=True, exist_ok=True)
         (providers / f"{name}.json").write_bytes(content)
         manifest = offered / "flow.yaml"
-        if version == "v1alpha2":
-            # Version 2 is implicit in this format. Its examples use a timeline.
-            edit(manifest, "capabilityVersion: 2\n", "")
-            edit(manifest, "project.v1alpha1.schema.json", "project.v1alpha2.schema.json")
-            edit(manifest, "/project/v1alpha1\n", "/project/v1alpha2\n")
-            for path in (offered / "examples").glob("*.json"):
-                edit(path, "/example/v1alpha1", "/example/v1alpha2")
-                edit(path, '"responses": {}', '"events": []')
         with manifest.open("a", encoding="utf-8") as file:
             file.write(f"\nconnections:\n  offered: {name}\n")
         report, _ = self.pair("public-export", "inspect offered")

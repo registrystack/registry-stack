@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Parse, check and execute exactly the UTF-8 bytes that would be packaged.
+#[path = "support/serial.rs"]
+mod serial;
 use registry_flow_core::{load, load_sources, Basis, Index};
 use serde_json::{json, Value};
 use std::path::Path;
@@ -52,7 +54,7 @@ fn unique_coverage_and_replay_include_absent_items() {
     ]});
     for len in [0, 1, 3] {
         let v = json!({"visits":&input["visits"].as_array().unwrap()[..len]});
-        let run = || project.plan.advance("classify", &v, &Index::new()).unwrap();
+        let run = || serial::run(&project.plan, "classify", &v, &Index::new()).unwrap();
         let first = run();
         assert_eq!(first.route, ["start", "summary", "classes", "done"]);
         assert!(first.calls.is_empty() && first.next.is_none());
@@ -64,10 +66,7 @@ fn unique_coverage_and_replay_include_absent_items() {
     }
     let mut invalid = input;
     invalid["visits"][1]["decisionInput"] = Value::Null;
-    assert!(project
-        .plan
-        .advance("classify", &invalid, &Index::new())
-        .is_err());
+    assert!(serial::run(&project.plan, "classify", &invalid, &Index::new()).is_err());
     update(&mut files, TABLE, ">null<", ">-<");
     assert!(
         load_sources(files).is_err(),
@@ -111,10 +110,8 @@ fn zero_and_false_are_values_and_proposed_counts_cannot_drive_a_rule() {
         let rows = (0..n)
             .map(|id| json!({"id":format!("n{id}"),"finding":"blocked"}))
             .collect::<Vec<_>>();
-        let result = p
-            .plan
-            .advance("classify", &json!({"visits":rows}), &Index::new())
-            .unwrap();
+        let result =
+            serial::run(&p.plan, "classify", &json!({"visits":rows}), &Index::new()).unwrap();
         assert_eq!(result.values["summary.blockedCount"], n);
         assert_eq!(result.values["summary.anyBlocked"], n > 0);
         assert_eq!(
@@ -127,7 +124,7 @@ fn zero_and_false_are_values_and_proposed_counts_cannot_drive_a_rule() {
         );
     }
     for bad in [json!({}), json!({"visits":false}), json!({"visits":null})] {
-        assert!(p.plan.advance("classify", &bad, &Index::new()).is_err());
+        assert!(serial::run(&p.plan, "classify", &bad, &Index::new()).is_err());
     }
     fields(&mut files, |f| {
         f["visits"]["items"]["finding"]["basis"] = json!("proposed")
@@ -155,10 +152,7 @@ fn zero_and_false_are_values_and_proposed_counts_cannot_drive_a_rule() {
         f["visits"]["items"]["finding"]["basis"] = json!("confirmed")
     });
     let p = load_sources(files).unwrap();
-    let r = p
-        .plan
-        .advance("classify", &json!({"visits":[]}), &Index::new())
-        .unwrap();
+    let r = serial::run(&p.plan, "classify", &json!({"visits":[]}), &Index::new()).unwrap();
     assert_eq!(r.rule["classes"], "rule_0");
     assert_eq!(
         p.plan.processes["classify"].steps["summary"].local_outputs["problems"].basis,
@@ -175,8 +169,7 @@ fn enforce_both_declared_and_observed_list_limits() {
             .map(|id| json!({"id":format!("n{id}"),"finding":"clear"}))
             .collect::<Vec<_>>();
         assert_eq!(
-            plan.advance("classify", &json!({"visits":rows}), &Index::new())
-                .is_ok(),
+            serial::run(&plan, "classify", &json!({"visits":rows}), &Index::new()).is_ok(),
             n == 100
         );
     }

@@ -47,13 +47,13 @@ kind: RStackService
 roles:
   counter: {actorKind: service, accessProfiles: {flow: [inspect]}}
   inspector: {actorKind: service, accessProfiles: {flow: [intake]}}
-  address-notifier: {actorKind: service, accessProfiles: {partner: [notify]}}
+  address-notifier: {actorKind: service, accessProfiles: {breg: [notify]}}
 ",
         )
         .unwrap();
         let mut installation = installation(&root);
         installation["apiVersion"] =
-            json!("id.registrystack.org/formats/flow/installation/v1alpha1");
+            json!("id.registrystack.org/formats/flow/installation/v1alpha2");
         installation["kind"] = json!("FlowInstallation");
         installation["secretProviders"] = json!({"file": {"root": root}});
         let runtime = json!({
@@ -85,17 +85,24 @@ roles:
         }
     }
 
-    /// A package with one signed event and one notification.
+    /// A package with one signed event and one registry read.
     fn notify() -> Self {
-        Self::new(&format!("{EXAMPLES}/notify"), |root| {
-            let contracts = format!("{EXAMPLES}/notify/contracts/providers");
-            let mut receiver = contract(root, &format!("{contracts}/partner.local_office.json"));
+        Self::new("tests/fixtures/address-change", |root| {
+            let contracts = "tests/fixtures/address-change/contracts/providers";
+            write_private(&root.join("token"), b"fixture");
+            let mut receiver = contract(root, &format!("{contracts}/breg.local_office.json"));
             receiver["endpoint"] = json!("http://127.0.0.1:8809");
             receiver["audience"] = json!("urn:office");
             receiver["operations"] = json!({"notify": {"role": "address-notifier",
                 "profile": "notify", "tokenRef": "secret:file/token",
-                "attemptTimeoutMilliseconds": 2000}});
+                "attemptTimeoutMilliseconds": 2000,
+                "variants": [{"settings":{"projection":"receipt"},"register":{
+                    "source":"local_office","registryRevision":format!("sha256:{}","a".repeat(64)),
+                    "read":{"recordType":"receipt","route":"receipts","dataset":"receipts","recordId":"record",
+                        "status":"current","fields":{"received":"received"}}}}]}});
+
             json!({
+                "capabilityVersion": 2,
                 "providers": {
                     "source": contract(root, &format!("{contracts}/breg.residents.json")),
                     "receiver": receiver,
@@ -569,35 +576,6 @@ fn work_limits_below_the_package_name_what_is_too_low() {
 }
 
 #[test]
-fn a_capability_version_must_be_that_of_the_package() {
-    let mut deployment = Deployment::nested();
-    let installation = deployment.installation.as_object_mut().unwrap();
-    installation.remove("workLimits");
-    installation.remove("capabilityVersion");
-    assert_finding(
-        &deployment.refused(),
-        "flow.installation.capability-version",
-        "",
-        "Write capabilityVersion: 2",
-    );
-    deployment.close();
-
-    let mut deployment = Deployment::notify();
-    deployment.installation["capabilityVersion"] = json!(2);
-    deployment.installation["providers"]["receiver"]
-        .as_object_mut()
-        .unwrap()
-        .remove("operations");
-    assert_finding(
-        &deployment.refused(),
-        "flow.installation.capability-version",
-        "/capabilityVersion",
-        "without capabilityVersion",
-    );
-    deployment.close();
-}
-
-#[test]
 fn the_providers_must_be_those_of_the_package() {
     let permit = format!("{EXAMPLES}/permit/contracts/providers");
     let mut deployment = Deployment::notify();
@@ -638,14 +616,14 @@ fn the_providers_must_be_those_of_the_package() {
         &deployment.refused(),
         "flow.installation.other-provider",
         "/providers/receiver/provider",
-        "provider: partner.local_office",
+        "provider: breg.local_office",
     );
 
     deployment.installation = installation;
-    let receiver = format!("{EXAMPLES}/notify/contracts/providers/partner.local_office.json");
-    let mut bytes = fs::read(&receiver).unwrap();
+    let receiver = "tests/fixtures/address-change/contracts/providers/breg.local_office.json";
+    let mut bytes = fs::read(receiver).unwrap();
     bytes.push(b'\n');
-    let approved = approve(&deployment.root, &receiver, bytes);
+    let approved = approve(&deployment.root, receiver, bytes);
     deployment.installation["providers"]["receiver"]["expectedDigest"] =
         approved["expectedDigest"].clone();
     assert_finding(
@@ -686,7 +664,7 @@ fn an_update_names_the_provider_that_the_earlier_installation_lacks() {
             other,
             "other-provider",
             "/providers/receiver/provider",
-            "partner.local_office",
+            "breg.local_office",
         ),
     ] {
         fs::write(&earlier, installation.to_string()).unwrap();

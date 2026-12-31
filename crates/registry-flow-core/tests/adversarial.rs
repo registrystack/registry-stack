@@ -1,15 +1,16 @@
 // SPDX-License-Identifier: Apache-2.0
+#[path = "support/projects.rs"]
+mod projects;
+#[path = "support/replies.rs"]
+mod replies;
+#[path = "support/serial.rs"]
+mod serial;
 use registry_flow_core::{load, load_sources, Index, Project};
 use serde_json::{json, Value};
 use std::path::Path;
 
 fn starter(name: &str) -> Project {
-    load(
-        Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../products/flow/examples")
-            .join(name),
-    )
-    .unwrap()
+    load(projects::path(name)).unwrap()
 }
 fn replace(files: &mut Index<Vec<u8>>, name: &str, before: &str, after: &str) {
     let text = std::str::from_utf8(&files[name]).unwrap();
@@ -34,11 +35,9 @@ fn permit_refusal_preserves_the_exact_public_reason_within_the_utf8_limit() {
     let project = starter("permit");
     let example = &project.examples["examples/refused.json"];
     let replay = |reason: Value| {
-        let mut replies = example.responses.clone();
+        let mut replies = replies::replies(&project, "refused");
         replies.get_mut("review").unwrap()["publicReason"] = reason;
-        project
-            .plan
-            .advance("permit_issue", &example.input, &replies)
+        serial::run(&project.plan, "permit_issue", &example.input, &replies)
     };
     for reason in [
         "a".repeat(129),
@@ -165,7 +164,7 @@ fn timer_needs_authoritative_expiry_and_never_exposes_a_result_on_the_expiry_exi
         "</process>",
         r#"
     <boundaryEvent id="limit" attachedToRef="review" cancelActivity="true">
-      <timerEventDefinition><timeDuration>PT720H</timeDuration></timerEventDefinition>
+      <timerEventDefinition><timeDuration>P30D</timeDuration></timerEventDefinition>
     </boundaryEvent>
     <endEvent id="timed_out" name="Timed out"/>
     <sequenceFlow id="s8" sourceRef="limit" targetRef="timed_out"/>
@@ -180,16 +179,16 @@ fn timer_needs_authoritative_expiry_and_never_exposes_a_result_on_the_expiry_exi
     });
     let p = load_sources(files.clone()).unwrap();
     let e = &p.examples["examples/refused.json"];
-    let mut replies = e.responses.clone();
+    let mut replies = replies::replies(&p, "refused");
     replies.remove("review");
-    let run = |r: &Index<Value>| p.plan.advance("permit_issue", &e.input, r);
+    let run = |r: &Index<Value>| serial::run(&p.plan, "permit_issue", &e.input, r);
     assert_eq!(
         run(&replies).unwrap().next.unwrap().deadline_seconds,
         Some(2_592_000)
     );
     replies.insert("review".into(), json!({"status":"expired"}));
     assert_eq!(run(&replies).unwrap().end.as_deref(), Some("timed_out"));
-    for status in ["cancelled", "failed", "waiting"] {
+    for status in ["withdrawn", "failed", "waiting"] {
         replies.insert("review".into(), json!({"status":status}));
         assert!(run(&replies).is_err());
     }
@@ -246,7 +245,7 @@ fn an_unbounded_arrow_back_names_the_step_and_how_to_bound_it() {
         "</userTask>",
         r#"</userTask>
     <boundaryEvent id="late" attachedToRef="ask">
-      <timerEventDefinition><timeDuration>PT720H</timeDuration></timerEventDefinition>
+      <timerEventDefinition><timeDuration>P30D</timeDuration></timerEventDefinition>
     </boundaryEvent>
     <sequenceFlow id="ask_again" sourceRef="late" targetRef="again"/>"#,
     );
@@ -293,24 +292,21 @@ fn no_receipt_on_refusal_or_missing_initiator_and_no_unmodelled_calls() {
     let p = starter("permit");
     let e = &p.examples["examples/refused.json"];
     for field in ["initiator", "application", "day", "venue"] {
-        let mut replies = e.responses.clone();
+        let mut replies = replies::replies(&p, "refused");
         replies
             .get_mut("read")
             .unwrap()
             .as_object_mut()
             .unwrap()
             .remove(field);
-        let d = p
-            .plan
-            .advance("permit_issue", &e.input, &replies)
-            .unwrap_err();
+        let d = serial::run(&p.plan, "permit_issue", &e.input, &replies).unwrap_err();
         assert_eq!(d.field, format!("read.{field}"));
         let report = serde_json::to_string(&d).unwrap();
         assert!(!report.contains("East Hall") && !report.contains("fixture:"));
     }
-    let mut replies = e.responses.clone();
+    let mut replies = replies::replies(&p, "refused");
     replies.get_mut("review").unwrap()["receipt"] = json!("fixture:other");
-    assert!(p.plan.advance("permit_issue", &e.input, &replies).is_err());
+    assert!(serial::run(&p.plan, "permit_issue", &e.input, &replies).is_err());
     let mut files = p.sources().clone();
     update(&mut files, "examples/refused.json", |v| {
         v["expect"]["calls"][1]["values"]
@@ -320,16 +316,24 @@ fn no_receipt_on_refusal_or_missing_initiator_and_no_unmodelled_calls() {
         v["expect"]["calls"][0]["values"]["credential"] = json!("wrong");
         v["expect"]["output"] = json!({});
     });
+    let r = load_sources(files.clone()).unwrap().test();
+    assert!(r.diagnostics.iter().any(|d| d.field == "read.credential"));
+    update(&mut files, "examples/refused.json", |v| {
+        v["expect"]["calls"][0]["values"]
+            .as_object_mut()
+            .unwrap()
+            .remove("credential");
+    });
     let r = load_sources(files).unwrap().test();
-    for field in ["review.day", "read.credential", "refused.reason"] {
+    for field in ["review.day", "refused.reason"] {
         assert!(r.diagnostics.iter().any(|d| d.field == field), "{field}")
     }
-    let mut extra = e.responses.clone();
+    let mut extra = replies::replies(&p, "refused");
     extra.insert(
         "issue".into(),
         json!({"status":"committed","permit":"fixture:forbidden"}),
     );
-    assert!(p.plan.advance("permit_issue", &e.input, &extra).is_err());
+    assert!(serial::run(&p.plan, "permit_issue", &e.input, &extra).is_err());
 }
 
 #[test]
@@ -465,7 +469,9 @@ fn typed_multi_column_tables_include_false_zero_and_missing() {
         (json!({"zone":"east","urban":true,"level":9}), "town"),
     ] {
         assert_eq!(
-            p.plan.advance("quote", &input, &Index::new()).unwrap().rule["fee"],
+            serial::run(&p.plan, "quote", &input, &Index::new())
+                .unwrap()
+                .rule["fee"],
             rule
         )
     }
@@ -709,9 +715,10 @@ fn metadata_and_review_trace_a_policy_or_recipient_change() {
 #[test]
 fn replay_stops_at_each_wait_and_discloses_only_mapped_fields() {
     let p = starter("documents");
-    let report = serde_json::to_value(p.test()).unwrap();
-    let approved = &report["examples"]["examples/approved.json"];
-    assert_eq!(approved["clock"][0]["advanceSeconds"], 90);
+    let report = p.test();
+    assert!(report.trace["examples/approved.json"]
+        .contains(&"Event 5 advances the example clock by 90 seconds.".to_string()));
+    let approved = serde_json::to_value(&report.examples["examples/approved.json"]).unwrap();
     assert_eq!(approved["disclosures"]["notice"]["recipient"], "counter");
     assert_eq!(
         approved["disclosures"]["notice"]["settings"]["evidence"],
@@ -719,7 +726,7 @@ fn replay_stops_at_each_wait_and_discloses_only_mapped_fields() {
     );
     assert_eq!(
         approved["disclosures"]["notice"]["fields"],
-        json!(["contact", "document"])
+        json!(["document", "to"])
     );
     assert_eq!(
         approved["disclosures"]["grant"]["settings"]["expiryHours"],
@@ -727,7 +734,7 @@ fn replay_stops_at_each_wait_and_discloses_only_mapped_fields() {
     );
     let mut files = p.sources().clone();
     update(&mut files, "examples/approved.json", |v| {
-        v["clock"][0]["step"] = json!("review");
+        v["events"].as_array_mut().unwrap().swap(0, 1);
     });
     let r = load_sources(files).unwrap().test();
     assert!(!r.diagnostics.is_empty());
@@ -737,12 +744,9 @@ fn replay_stops_at_each_wait_and_discloses_only_mapped_fields() {
 fn shared_venue_limit_rejects_an_oversized_record_before_review() {
     let p = starter("permit");
     let e = &p.examples["examples/refused.json"];
-    let mut replies = e.responses.clone();
+    let mut replies = replies::replies(&p, "refused");
     replies.get_mut("read").unwrap()["venue"] = json!("v".repeat(81));
-    let err = p
-        .plan
-        .advance("permit_issue", &e.input, &replies)
-        .unwrap_err();
+    let err = serial::run(&p.plan, "permit_issue", &e.input, &replies).unwrap_err();
     assert_eq!(err.field, "read.venue");
 }
 
@@ -750,18 +754,16 @@ fn shared_venue_limit_rejects_an_oversized_record_before_review() {
 fn next_call_exposes_only_installed_settings_and_business_arguments() {
     let p = starter("permit");
     let e = &p.examples["examples/refused.json"];
-    let mut replies = e.responses.clone();
+    let mut replies = replies::replies(&p, "refused");
     replies.remove("review");
-    let mut call = p
-        .plan
-        .advance("permit_issue", &e.input, &replies)
+    let mut call = serial::run(&p.plan, "permit_issue", &e.input, &replies)
         .unwrap()
         .next
         .unwrap();
     let business = p.plan.invocation("permit_issue", &call).unwrap();
     assert_eq!(
         business,
-        json!({"step":"review","operation":"offices.review","policy":"street_event","values":{"subject":"fixture:application-17-v2","venue":"East Hall","day":"2027-05-04","band":"higher"}})
+        json!({"step":"review","operation":"offices.review","policy":"street_event","version":"1","office":"permits","values":{"subject":"fixture:application-17-v2","venue":"East Hall","day":"2027-05-04","band":"higher"}})
     );
     assert_ne!(call.initiator, None);
     call.policy = Some("other".to_string());
@@ -796,11 +798,13 @@ fn simulated_timer_requires_a_terminal_result_even_after_the_clock_crosses_the_d
     assert!(result.diagnostics.is_empty(), "{:?}", result.diagnostics);
     let expired = &result.examples["examples/expired.json"];
     assert_eq!(expired.end.as_deref(), Some("timed_out"));
-    assert_eq!(expired.clock.len(), 1);
+    assert!(result.trace["examples/expired.json"]
+        .iter()
+        .any(|line| line.contains("advances the example clock by 2592000 seconds")));
     let e = &p.examples["examples/expired.json"];
-    let mut waiting = e.responses.clone();
+    let mut waiting = replies::replies(&p, "expired");
     waiting.remove("review");
-    let replay = p.plan.advance(&e.process, &e.input, &waiting).unwrap();
+    let replay = serial::run(&p.plan, &e.process, &e.input, &waiting).unwrap();
     assert_eq!(replay.next.unwrap().step, "review");
     assert!(replay.end.is_none());
 }
@@ -819,7 +823,7 @@ fn boundary_durations_are_positive_elapsed_time_not_calendar_periods() {
         replace(
             &mut files,
             PERMIT,
-            "<timeDuration>PT720H",
+            "<timeDuration>P30D",
             &format!(r#"<timeDuration xsi:type="bpmn:tFormalExpression">{duration}"#),
         );
         replace(&mut files, PERMIT, r#" cancelActivity="true""#, "");
@@ -846,7 +850,7 @@ fn boundary_durations_are_positive_elapsed_time_not_calendar_periods() {
         "PT18446744073709551615H",
     ] {
         let mut files = initial.clone();
-        replace(&mut files, PERMIT, "PT720H", duration);
+        replace(&mut files, PERMIT, "P30D", duration);
         let d = load_sources(files).unwrap_err().remove(0);
         assert_eq!(d.code, "flow.timer.duration", "{duration}");
         assert_eq!(d.object_id, "limit");
@@ -861,7 +865,7 @@ fn unsupported_xml_and_bad_native_mappings_identify_the_element_and_consumers() 
         (
             "<conditionExpression xsi:type=",
             "<conditionExpression language=\"custom\" xsi:type=",
-            "current",
+            "s3",
         ),
     ] {
         let mut files = starter("permit").sources().clone();
@@ -1185,25 +1189,25 @@ fn inspection_shows_actual_prerequisite_edges_and_the_finite_default_cases() {
     replace(
         &mut files,
         PERMIT,
-        r#"id="submitted" gatewayDirection"#,
-        r#"id="submitted" default="changed_before_read" gatewayDirection"#,
+        r#"id="result" gatewayDirection"#,
+        r#"id="result" default="changed_while_waiting" gatewayDirection"#,
     );
     replace(
         &mut files,
         PERMIT,
-        r#"<conditionExpression xsi:type="bpmn:tFormalExpression">read.status = "superseded"</conditionExpression>"#,
+        r#"<conditionExpression xsi:type="bpmn:tFormalExpression">review.status = "superseded"</conditionExpression>"#,
         "",
     );
     let p = load_sources(files).unwrap();
-    let exits = &p.objects()["permit_issue.submitted"]["exits"];
+    let exits = &p.objects()["permit_issue.result"]["exits"];
     assert_eq!(
-        exits["changed_before_read"]["covers"],
+        exits["changed_while_waiting"]["covers"],
         json!(["superseded"])
     );
     assert!(p.test().diagnostics.is_empty());
     let e = &p.examples["examples/refused.json"];
     let unknown = Index::from([("read".to_owned(), json!({"status":"other"}))]);
-    assert!(p.plan.advance(&e.process, &e.input, &unknown).is_err());
+    assert!(serial::run(&p.plan, &e.process, &e.input, &unknown).is_err());
 }
 
 #[test]
@@ -1214,13 +1218,14 @@ fn office_contract_checks_the_bound_subject_and_the_complete_answer() {
     assert_eq!(ask.settings["version"], "1");
     let sample = &p.examples["examples/answered.json"];
     let replay = |response: Value| {
-        p.plan.advance(
+        serial::run(
+            &p.plan,
             "inspection",
             &sample.input,
             &Index::from([("fire".into(), response)]),
         )
     };
-    let mut answer = sample.responses["fire"].clone();
+    let mut answer = replies::replies(&p, "answered")["fire"].clone();
     assert_eq!(answer["subject"], sample.input["subject"]);
     for conditions in [String::new(), "水".repeat(200)] {
         answer["conditions"] = json!(conditions);
@@ -1241,7 +1246,7 @@ fn office_contract_checks_the_bound_subject_and_the_complete_answer() {
         response[key] = bad;
         assert!(replay(response).is_err(), "{key}");
     }
-    let mut unable = p.examples["examples/unable.json"].responses["fire"].clone();
+    let mut unable = replies::replies(&p, "unable")["fire"].clone();
     assert_eq!(
         replay(unable.clone()).unwrap().end.as_deref(),
         Some("unavailable")
@@ -1250,16 +1255,22 @@ fn office_contract_checks_the_bound_subject_and_the_complete_answer() {
     assert!(replay(unable).is_err());
     let mut input = sample.input.clone();
     input["venue"] = json!("水".repeat(81));
-    assert!(p
-        .plan
-        .advance("inspection", &input, &sample.responses)
-        .is_err());
+    assert!(serial::run(
+        &p.plan,
+        "inspection",
+        &input,
+        &replies::replies(&p, "answered")
+    )
+    .is_err());
     let mut input = sample.input.clone();
     input["attendance"] = json!(500);
-    assert!(p
-        .plan
-        .advance("inspection", &input, &sample.responses)
-        .is_err());
+    assert!(serial::run(
+        &p.plan,
+        "inspection",
+        &input,
+        &replies::replies(&p, "answered")
+    )
+    .is_err());
 }
 
 #[test]
@@ -1284,7 +1295,18 @@ fn catalogue_rejects_unconfirmed_office_facts_and_approval_outcomes() {
                 .unwrap()
                 .extend(patch.as_object().unwrap().clone());
         });
-        assert!(load_sources(files).is_err());
+        if patch.get("on").is_some() {
+            // The office owns the projection. Requiring an answer on the
+            // unable path must fail against the actual reply on that path.
+            let p = load_sources(files).unwrap();
+            assert!(p
+                .test()
+                .diagnostics
+                .iter()
+                .any(|d| d.file == "examples/unable.json"));
+        } else {
+            assert!(load_sources(files).is_err());
+        }
     }
 }
 
@@ -1294,6 +1316,11 @@ fn receipt_sources_follow_selected_office_fields_and_ignore_a_later_answer() {
     files.retain(|name, _| !name.starts_with("examples/"));
     replace(&mut files, "flow.yaml", "permit_issue:", "request:");
     let flow = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../products/flow");
+    files.get_mut("flow.yaml").unwrap().extend_from_slice(b"\nscripts: {capacity: {runtime: rhai, file: scripts/capacity.rhai, inputs: {attendance: {type: integer, minimum: 1, maximum: 10000, basis: confirmed}, capacity: {type: integer, minimum: 0, maximum: 10000, basis: confirmed}}, outputs: {status: {type: code, codes: [safe, exceeded]}}}}\n");
+    files.insert(
+        "scripts/capacity.rhai".into(),
+        std::fs::read(flow.join("examples/permit-resources/scripts/capacity.rhai")).unwrap(),
+    );
     for (name, path) in [
         (PERMIT, flow.join("integration/offices.bpmn")),
         (
@@ -1382,9 +1409,15 @@ fn evidence_is_owner_confirmed_and_exact_on_every_incoming_route() {
     update(
         &mut files,
         "contracts/providers/documents.municipal.json",
-        |v| v["operations"]["grant"][0]["outputs"]["grant"]["basis"] = json!("derived"),
+        |v| {
+            let outputs =
+                &starter("documents").plan.contracts["store"].operations["grant"][0].outputs;
+            v["operations"]["grant"][0]["outputs"] = json!(outputs);
+            v["operations"]["grant"][0]["outputs"]["grant"]["basis"] = json!("derived");
+        },
     );
-    assert_eq!(load_sources(files).unwrap_err()[0].field, "notice.access");
+    let error = load_sources(files).unwrap_err().remove(0);
+    assert_eq!(error.code, "flow.operation.delivery");
 }
 
 #[test]
@@ -1411,7 +1444,9 @@ fn standalone_export_import_checks_original_bytes_identity_and_unused_choices() 
     assert!(verify_provider(bad, owner, &sha256_uri(bad)).is_err());
     let mut files = office.sources().clone();
     update(&mut files, OFFICES, |v| {
-        v["operations"]["ask"][0]["correlates"] = json!({});
+        let ask = &mut v["operations"]["ask"][0];
+        ask["initiator"] = ask["origins"]["subject"].clone();
+        ask["correlates"] = json!({});
     });
     let bad = &files[OFFICES];
     assert!(verify_provider(bad, owner, &sha256_uri(bad)).is_err());
@@ -1425,7 +1460,7 @@ fn a_provider_can_restrict_elapsed_time_to_a_finite_set() {
     });
     for (duration, seconds) in [("P2D", 172800), ("PT72H", 259200), ("P4D", 345600)] {
         let mut allowed = files.clone();
-        replace(&mut allowed, PERMIT, "PT720H", duration);
+        replace(&mut allowed, PERMIT, "P30D", duration);
         let p = load_sources(allowed).unwrap();
         assert_eq!(
             p.plan.processes["permit_issue"].timers["review"].seconds,
@@ -1482,7 +1517,7 @@ fn an_alternative_render_binding_is_an_exact_tuple() {
     const STORE: &str = "contracts/providers/documents.municipal.json";
     const PROCESS: &str = "processes/approve_document.bpmn";
     let mut files = starter("documents").sources().clone();
-    let other = json!({"template":"certificate","version":"3","documentType":"summary"});
+    let other = json!({"locale":"en","version":"3","documentType":"summary"});
     update(&mut files, RENDER, |v| {
         let choices = v["operations"]["render"].as_array_mut().unwrap();
         let mut alternate = choices[0].clone();
@@ -1495,16 +1530,14 @@ fn an_alternative_render_binding_is_an_exact_tuple() {
         let origins = v["operations"]["reserve_and_upload"][0]["origins"]
             .as_object_mut()
             .unwrap();
-        for origin in origins.values_mut() {
-            origin["alternativeSettings"] = json!([other]);
-        }
+        origins.get_mut("content").unwrap()["alternativeSettings"] = json!([other]);
     });
     assert!(load_sources(files.clone()).is_ok());
     for invalid in [
         json!([]),
         json!([{"version":"3"}]),
         json!([other, other]),
-        json!([{"template":"certificate","version":"2","documentType":"certificate"}]),
+        json!([{"locale":"en","version":"2","documentType":"certificate"}]),
     ] {
         let mut bad = files.clone();
         update(&mut bad, STORE, |v| {
@@ -1549,10 +1582,12 @@ fn installer_uses_the_declared_version_to_require_settlement_on_every_variant() 
     let mut doc: Value =
         serde_json::from_slice(&source.sources()["contracts/providers/casework.licensing.json"])
             .unwrap();
-    let legacy = doc["apiVersion"].clone();
+    let legacy = json!("id.registrystack.org/formats/flow/provider/v1alpha1");
     assert!(check(&doc).is_ok());
-    doc.as_object_mut().unwrap().remove("capabilityVersion");
-    doc["apiVersion"] = json!("id.registrystack.org/formats/flow/provider/v1alpha2");
+    doc["operations"]["review"][0]["recovery"]
+        .as_object_mut()
+        .unwrap()
+        .remove("settlement");
     assert!(check(&doc).is_err());
     let recovery = &mut doc["operations"]["review"][0]["recovery"];
     recovery["settlement"] = json!("by-key");
@@ -1574,7 +1609,7 @@ fn installer_uses_the_declared_version_to_require_settlement_on_every_variant() 
 }
 
 #[test]
-fn legacy_import_cannot_bypass_the_version_check_with_null_settlement_fields() {
+fn import_rejects_null_settlement_fields() {
     use registry_flow_core::verify_provider;
     use registry_platform_config::sha256_uri;
     let source = starter("renewal");

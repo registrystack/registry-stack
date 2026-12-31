@@ -53,7 +53,7 @@ def question(policy, pin):
 def configuration(owners, project, env, pins):
     # Reuse the separately provisioned office's grants, audience and register
     # variants. This decision uses answer roles, with no signed file or form.
-    config, roles, hook = hosted.installation("renewal-files", owners, project, env, None)
+    config, roles, hook = hosted.installation("renewal-files", owners, project, env)
     config["hooks"] = dict(renewal=hook)
     breg = config["providers"]["register"]["operations"]
     [lookup] = breg["read"]["variants"]

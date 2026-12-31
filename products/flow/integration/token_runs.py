@@ -226,7 +226,7 @@ class Shelf:
                     shelf.given.set()
                 self.reply(*answer)
 
-            do_GET = do_POST = handle_request
+            do_GET = do_POST = do_PUT = handle_request
 
         return Documents
 
@@ -349,7 +349,7 @@ def run(binaries, postgres):
         print("Format v1alpha2. Each line: case, state, reason, disposition, records, requests to the action",
               flush=True)
         source = account_runs.owner_project(root)
-        draft, digest = creation.author(root, source, binaries, current=True)
+        draft, digest = creation.author(root, source, binaries)
         service = stack.enter_context(creation.launch(root, source, binaries, postgres))
         place = root / "flow-db"
         place.mkdir(mode=0o700)
@@ -367,28 +367,14 @@ def run(binaries, postgres):
             exercise(case.host, service, vault, sign_in, gate, prior)
 
 
-def current(project):
-    """The project of a journey in the format of today."""
-    for path in (project / "flow.yaml", *sorted((project / "contracts/providers").iterdir())):
-        doc = read(path)
-        doc["apiVersion"] = doc["apiVersion"].replace("/v1alpha1", "/v1alpha2")
-        doc.pop("capabilityVersion")
-        for contracts in doc.get("operations", {}).values():
-            for contract in contracts:
-                contract["recovery"]["settlement"] = "by-key"
-        write(path, doc)
-
-
 def deny(binaries, postgres):
     """The store has given the access when it denies the next read. Cancelling must not call it unsent."""
     with tempfile.TemporaryDirectory(prefix="denied-") as directory, ExitStack() as stack:
         root = Path(directory)
         journey = delivery.build_project(root / "flow", "grant")
-        current(root / "flow")
         db = stack.enter_context(database(root, postgres))
         service = stack.enter_context(delivery.owners(binaries, postgres))
         stack.enter_context(verified_store(service, root, expected="Membership"))
-        existing = delivery.existing_version(service, delivery.reference_pdf(service, delivery.LETTER))
         sign_in = SignIn(service, "documents-reader", read(service.source / "dev.yaml")["audiences"]["documents"])
         shelf = Shelf(service, sign_in)
         tokens = stack.enter_context(serve(sign_in.handler()))
@@ -405,7 +391,7 @@ def deny(binaries, postgres):
         store = service.origins["documents"]
         service.origins["documents"] = stack.enter_context(serve(shelf.handler()))
         host, _ = delivery.hosted_setup(argparse.Namespace(flow_bin_dir=binaries), service, root, env, journey,
-                                        existing, stack, adapt)
+                                        stack, adapt)
         service.origins["documents"] = store
 
         def cancel(admission):
@@ -416,7 +402,7 @@ def deny(binaries, postgres):
                 def effect():
                     ledger.rollback()
                     return ledger.execute("SELECT disposition, first_handed_at IS NOT NULL, evidence"
-                                          " FROM registry_flow.flow_effects WHERE run_id=%s",
+                                          " FROM registry_flow.flow_effects WHERE run_id=%s AND request #>> '{call,step}'='allow'",
                                           (admission["run"],)).fetchone()
 
                 account_runs.command(host, admission, "cancel")
@@ -432,12 +418,13 @@ def deny(binaries, postgres):
             print("signed in again", status["state"], status["reason"], disposition, shelf.calls, flush=True)
             assert (status["state"], status["reason"], disposition) == ("cancelled", None, "committed")
             # The ledger names the one access that the store holds.
-            held = service.request("documents", f"/v1/documents/{existing[0]}/grants", "documents-reader")[1]
+            [stored] = service.request("documents", "/v1/documents", "documents-reader")[1]["items"]
+            held = service.request("documents", f"/v1/documents/{stored['id']}/grants", "documents-reader")[1]
             [grant] = held["items"]
             assert evidence["receipt"]["grant"]["receipt"]["id"] == grant["id"] and grant["state"] == "active"
 
         with hosted.serving(host.command, env, host.origin):
-            delivery.submit(host, journey.process, delivery.values(journey, existing), observe=cancel)
+            delivery.submit(host, journey.process, delivery.values(journey), observe=cancel)
         assert shelf.calls.count("grant") == 1 and shelf.calls.count("settle") >= 1, shelf.calls
         assert not sign_in.failures, sign_in.failures
 

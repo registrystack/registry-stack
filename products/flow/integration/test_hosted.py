@@ -1,9 +1,10 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Guard direct source selection, recipient disclosure and permit package pins."""
+"""Guard direct source selection and permit package pins."""
 
+import json
 import unittest
 
-from hosted import check_recipient, hook_binding, permit_digest, PERMIT
+from hosted import hook_binding, permit_digest, PERMIT
 from office_runs import ANSWERS, check_answers
 
 
@@ -18,9 +19,20 @@ class HostedTests(unittest.TestCase):
             with self.assertRaises(AssertionError):
                 delivery_summary(rows)
 
+    def test_a_refusal_has_its_code_and_a_diagnostic_that_explains_it(self):
+        from hosted import check_refusal
+        code = "flow.deployment.incompatible"
+        why = dict(code="flow.installation.limit-too-low", message="The limit is too low.", path="/providers")
+        for said in (dict(code=code), dict(code=code, diagnostic=why), dict(code=code, diagnostic=dict(why, code=code))):
+            self.assertEqual(check_refusal(json.dumps(said).encode(), "flow.access.denied", code), code)
+        for said in ({}, dict(code="flow.access.denied"), dict(code=code, detail="more"), dict(code=code, diagnostic=None),
+                     dict(code=code, diagnostic={}), dict(code=code, diagnostic=dict(why, code="")),
+                     dict(code=code, diagnostic=dict(why, message=" ")), dict(code=code, diagnostic=dict(why, code="wrong"))):
+            with self.subTest(said=said), self.assertRaises(AssertionError):
+                check_refusal(json.dumps(said).encode(), code)
+
     def test_sources_are_bound_before_receiving_any_bytes(self):
         for variant, project, trigger, kind in (
-                ("move", "residents", "notify", "resident"),
                 ("submission", "conditional-documents", "conditional_submit", "proposal"),
                 ("offices", "events", "request", "application"),
                 ("permits", "events", "permit_issue", "application")):
@@ -28,18 +40,13 @@ class HostedTests(unittest.TestCase):
             self.assertEqual(name, trigger)
             self.assertEqual(hook["source"], f"urn:registrystack:registry:{project}:instance:dev-test-breg")
             self.assertEqual(hook["objectType"], kind)
+            if kind == "application":
+                self.assertEqual(hook["predecessorField"], "replaces-revision")
             self.assertNotIn("street", hook["projection"])
             self.assertNotIn("socialLevel", hook["projection"])
             self.assertNotIn("attachments", hook["projection"])
         with self.assertRaises(KeyError):
             hook_binding("unknown", "test")
-
-    def test_exact_recipient(self):
-        row = ("event", "record", "key", "receipt")
-        check_recipient([row], "event", "record")
-        for rows in ([], [row, row], [("other", *row[1:])], [("event", "other", *row[2:])]):
-            with self.assertRaises(AssertionError):
-                check_recipient(rows, "event", "record")
 
     def test_only_the_mapped_answer_receipts_are_accepted(self):
         places = dict(requestId="one", resultId="p", submissionDigest="first")

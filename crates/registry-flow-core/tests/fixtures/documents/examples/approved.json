@@ -1,0 +1,106 @@
+{
+  "apiVersion": "id.registrystack.org/formats/flow/example/v1alpha2",
+  "kind": "FlowExample",
+  "process": "approve_document",
+  "input": {
+    "application": "fixture:certificate-12-v1",
+    "name": "Sam Lake",
+    "to": "+12025550132"
+  },
+  "expect": {
+    "calls": [
+      {
+        "step": "review",
+        "operation": "offices.review",
+        "values": {
+          "subject": "fixture:certificate-12-v1",
+          "name": "Sam Lake"
+        },
+        "policy": "certificate"
+      },
+      {
+        "step": "make",
+        "operation": "renderer.render",
+        "values": {
+          "issuedAt": "2027-01-03T08:00:00Z",
+          "name": "Sam Lake"
+        }
+      },
+      {
+        "step": "store",
+        "operation": "store.reserve_and_upload",
+        "values": {
+          "content": "fixture:document-data",
+          "application": "fixture:certificate-12-v1"
+        },
+        "policy": "issued_certificates"
+      },
+      {
+        "step": "grant",
+        "operation": "store.grant",
+        "policy": "issued_certificates",
+        "values": {
+          "document": "fixture:document-1",
+          "version": "fixture:v1",
+          "application": "fixture:certificate-12-v1"
+        }
+      },
+      {
+        "step": "notice",
+        "operation": "notices.send",
+        "values": {
+          "to": "+12025550132",
+          "document": "fixture:document-1"
+        }
+      }
+    ],
+    "end": "delivered",
+    "output": {}
+  },
+  "events": [
+    {
+      "step": "review",
+      "response": {
+        "status": "approved",
+        "receipt": "fixture:approval-1",
+        "completedAt": "2027-01-03T08:00:00Z"
+      }
+    },
+    {
+      "step": "make",
+      "response": {
+        "status": "rendered",
+        "content": "fixture:document-data",
+        "digest": "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+        "length": 4912,
+        "mediaType": "pdf"
+      }
+    },
+    {
+      "step": "store",
+      "response": {
+        "status": "ready",
+        "document": "fixture:document-1",
+        "version": "fixture:v1"
+      }
+    },
+    {
+      "step": "grant",
+      "response": {
+        "status": "active",
+        "grant": "fixture:grant-34",
+        "expiry": "2027-01-05T08:00:00Z"
+      }
+    },
+    {
+      "advanceSeconds": 90
+    },
+    {
+      "step": "notice",
+      "response": {
+        "status": "delivered",
+        "message": "fixture:sms-1"
+      }
+    }
+  ]
+}

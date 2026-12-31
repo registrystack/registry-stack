@@ -14,7 +14,7 @@ fn a_requested_check_cannot_pass_without_both_inputs() {
 use registry_flow_core::{
     load,
     target::{self, Handler, Requirement},
-    Plan, Work,
+    Plan,
 };
 use serde_json::{json, Value};
 
@@ -67,7 +67,7 @@ fn the_envelope_precedes_body_diagnostics_and_rejected_values_stay_private() {
         ("callerRoles", json!(["a", "a"])),
         ("callerRoles", json!(["secret:env/CANARY"])),
         ("projectVersions", json!([])),
-        ("projectVersions", json!(["v1alpha1", "v1alpha1"])),
+        ("projectVersions", json!(["v1alpha2", "v1alpha2"])),
         ("callerRoles", json!(null)),
         (
             "unresolved",
@@ -108,14 +108,14 @@ fn the_envelope_precedes_body_diagnostics_and_rejected_values_stay_private() {
     assert!(read(&serde_json::to_vec(&overflow).unwrap()).is_err());
 }
 
-fn reviewed(plan: &Plan) -> Value {
+fn granted(plan: &Plan) -> Value {
     let mut doc = target::example();
     doc["hooks"]["permit_issue"] = json!({"provider":"register","eventType":"application_submitted","version":"1","fields":["revision","recordId"]});
     for (alias, p) in &plan.contracts {
         let mut grants = json!({});
         for (name, ops) in &p.operations {
             grants[name] = json!({"role":"permit-worker","attemptTimeoutMilliseconds":5000,
-                "variants":ops.iter().map(|op|target::variant(op,Handler::Reviewed)).collect::<Vec<_>>()});
+                "variants":ops.iter().map(|op|target::variant(op,Handler::Independent)).collect::<Vec<_>>()});
         }
         doc["providers"][alias] = json!({"provider":p.provider,"expectedDigest":plan.provider_digests[alias],"operations":grants});
     }
@@ -125,18 +125,18 @@ fn reviewed(plan: &Plan) -> Value {
 #[test]
 fn compare_aliases_identities_digests_grants_hooks_and_tuples_independently() {
     let plan = load("../../products/flow/examples/permit").unwrap().plan;
-    let doc = reviewed(&plan);
+    let doc = granted(&plan);
     let result = check(&plan, &doc);
     assert_eq!(result.status, Status::Match, "{result:?}");
     for (path, replacement, requirement) in [
         (
             "/projectVersions",
-            json!(["v1alpha2"]),
+            json!(["v1alpha1"]),
             Requirement::ProjectVersion,
         ),
         (
-            "/capabilities/capabilityVersion",
-            json!(2),
+            "/capabilities",
+            target::capabilities(None, None, false),
             Requirement::CapabilityVersion,
         ),
         (
@@ -249,7 +249,7 @@ fn the_snapshot_does_not_contain_a_language_for_policy_or_routing() {
             json!([{"requirement":"trigger","scope":"provider","provider":"unknown"}]),
         ),
     ] {
-        let mut doc = reviewed(&plan);
+        let mut doc = granted(&plan);
         *doc.pointer_mut(path).unwrap() = value;
         let errors = read(&serde_json::to_vec(&doc).unwrap()).unwrap_err();
         assert!(!format!("{errors:?}").contains("CANARY"));
@@ -262,9 +262,7 @@ fn composed_depth_includes_the_child_and_uses_the_checked_bounds() {
         .unwrap()
         .plan;
     let mut doc = target::example();
-    doc["projectVersions"] = json!(["v1alpha2"]);
     doc["callerRoles"] = json!(["intake"]);
-    doc["capabilities"] = target::capabilities(plan.capability_version, Some(Work::MAX), true);
     doc["providers"]["office"] = json!({"provider":"desk.incoming","expectedDigest":plan.provider_digests["office"],"operations":{}});
     let matched = check(&plan, &doc);
     assert_eq!(matched.status, Status::Match, "{matched:?}");
@@ -324,7 +322,7 @@ fn report_type_and_explanations_are_specific_to_target() {
 #[test]
 fn mismatch_includes_both_revisions_and_limits_and_safe_grant_remedy() {
     let plan = load("../../products/flow/examples/permit").unwrap().plan;
-    let mut doc = reviewed(&plan);
+    let mut doc = granted(&plan);
     let another = registry_platform_config::sha256_uri(b"revised");
     doc["providers"]["offices"]["expectedDigest"] = json!(another);
     doc["providers"]["offices"]["operations"] = json!({});
@@ -370,9 +368,7 @@ fn controls_are_checked_individually_in_child_processes() {
         .unwrap()
         .plan;
     let mut doc = target::example();
-    doc["projectVersions"] = json!(["v1alpha2"]);
     doc["callerRoles"] = json!(["intake"]);
-    doc["capabilities"] = target::capabilities(plan.capability_version, Some(Work::MAX), true);
     doc["providers"]["office"] = json!({"provider":"desk.incoming","expectedDigest":plan.provider_digests["office"],"operations":{}});
     let controls = doc["capabilities"]["controls"]
         .as_array_mut()
@@ -393,8 +389,8 @@ fn controls_are_checked_individually_in_child_processes() {
 fn the_target_schema_lists_exactly_the_controls_the_interpreter_reports() {
     let version = registry_platform_yaml::BoundedU32::new(2).unwrap();
     let mut offer = target::example();
-    offer["projectVersions"] = json!(["v1alpha2"]);
-    offer["capabilities"] = target::capabilities(Some(version), Some(Work::MAX), true);
+    offer["capabilities"] =
+        target::capabilities(Some(version), Some(registry_flow_core::Work::MAX), true);
     read(&serde_json::to_vec(&offer).unwrap()).unwrap();
     let reported = offer["capabilities"]["controls"].as_array().unwrap();
     assert!(reported.contains(&json!("local-script")));
@@ -416,6 +412,7 @@ fn the_target_schema_lists_exactly_the_controls_the_interpreter_reports() {
 #[test]
 fn the_scalar_target_does_not_allow_local_scripts() {
     let mut offer = target::example();
+    offer["capabilities"] = target::capabilities(None, None, false);
     offer["capabilities"]["controls"]
         .as_array_mut()
         .unwrap()
@@ -448,9 +445,7 @@ fn the_target_schema_includes_fixed_read_grants() {
 fn a_scheduled_start_needs_its_grant_and_an_ended_schedule_is_not_an_extra_trigger() {
     let plan = load("tests/fixtures/calendar-start").unwrap().plan;
     let mut doc = target::example();
-    doc["projectVersions"] = json!(["v1alpha2"]);
     doc["callerRoles"] = json!(["clerk"]);
-    doc["capabilities"] = target::capabilities(plan.capability_version, Some(Work::MAX), true);
     let missing = check(&plan, &doc);
     assert!(missing
         .findings
@@ -478,9 +473,7 @@ fn the_operation_grant_includes_both_sites_and_the_independent_file_branch() {
     let plan = load("../../products/flow/examples/renewal-sites")
         .unwrap()
         .plan;
-    let mut doc = reviewed(&plan);
-    doc["projectVersions"] = json!(["v1alpha2"]);
-    doc["capabilities"] = target::capabilities(plan.capability_version, Some(Work::MAX), true);
+    let mut doc = granted(&plan);
     let path = "providers.offices.operations.ask.maximumConcurrent";
     doc["providers"]["offices"]["operations"]["ask"]["maximumConcurrent"] = json!(2);
     let report = check(&plan, &doc);
@@ -521,14 +514,10 @@ fn absolute_waits_in_a_reused_child_charge_only_the_admitted_run_horizon() {
         );
         assert_eq!((bounds["classify"].steps, bounds["classify"].waits), (4, 1));
         assert_eq!(root.steps, 5 + 2 * 4);
-        let mut doc = reviewed(plan);
-        doc["projectVersions"] = json!(["v1alpha2"]);
+        let mut doc = granted(plan);
         doc["callerRoles"] = json!(["intake"]);
         doc["hooks"] = json!({});
         doc["providers"]["office"]["operations"]["check"]["role"] = json!("worker");
-        doc["providers"]["office"]["operations"]["check"]["variants"][0]["handler"] =
-            json!(Handler::Independent);
-        doc["capabilities"] = target::capabilities(plan.capability_version, Some(Work::MAX), true);
         doc["capabilities"]["execution"]["maximumRunningTimeSeconds"] = json!(172800);
         let matched = check(plan, &doc);
         assert_eq!(matched.status, Status::Match, "{matched:?}");

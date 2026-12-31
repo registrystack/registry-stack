@@ -28,5 +28,8 @@ fn capability_requirements_are_expanded_per_root() {
         .unwrap()
         .plan
         .composition
-        .is_none());
+        .unwrap()
+        .requirements["quote"]
+        .operations
+        .is_empty());
 }

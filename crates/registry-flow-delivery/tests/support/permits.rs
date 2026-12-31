@@ -35,7 +35,7 @@ async fn permit_alternatives_are_pinned_and_only_the_selected_counter_can_read()
     let sender = notifications.sender();
     let renderer = render.render_client();
     let mut first = None;
-    for (index, (id, version, reader, other)) in [
+    for (index, (id, version, selected, other)) in [
         ("permit", 1, "counter", "relief"),
         ("permit-summary", 2, "relief", "counter"),
     ]
@@ -44,58 +44,13 @@ async fn permit_alternatives_are_pinned_and_only_the_selected_counter_can_read()
     {
         let verifier = support::Verifier::start().await;
         let docs = Deployment::verified_documents(&issuer, &verifier).await;
-        let store = docs.store();
+        let archive = docs.independent_store(None);
+        let store = docs.independent_store(Some(48));
         let ttl = TimeDelta::hours(1);
         let reference = "permit-005";
         let conditions = "Keep the east exit open";
-        let origin = || {
-            Origin::new(
-                "event-3:2",
-                "casework.municipal",
-                "street_event",
-                "decision-2",
-                &registry_platform_config::sha256_uri(b"reviewed application"),
-            )
-            .unwrap()
-        };
-        let application = |selected: Option<&str>| {
-            let readers = ["counter", "relief"]
-                .into_iter()
-                .map(|subject| {
-                    let target =
-                        Target::new(subject, Recipient::Phone("+15555550100".into())).unwrap();
-                    (subject.to_owned(), target)
-                })
-                .collect();
-            Application::new(
-                effect(id, "review", "casework.municipal"),
-                origin(),
-                Target::directory(readers, selected).unwrap(),
-                [
-                    ("permit", json!(reference)),
-                    ("capacity", json!(240)),
-                    ("conditions", json!(conditions)),
-                ],
-            )
-            .unwrap()
-        };
-        let binding = application(None).binding().unwrap();
         let instant = "2026-05-01T12:00:00Z";
-        let approved = |selected| {
-            let Reviewed::Approved(approval) = application(selected)
-                .resolve(
-                    &binding,
-                    &origin(),
-                    instant.parse().unwrap(),
-                    Decision::Approved,
-                )
-                .unwrap()
-            else {
-                panic!()
-            };
-            approval
-        };
-        let approval = approved(None);
+        let subject = sha256_uri(id.as_bytes());
         let template = DocumentTemplate::new(
             id,
             version,
@@ -105,7 +60,12 @@ async fn permit_alternatives_are_pinned_and_only_the_selected_counter_can_read()
         )
         .unwrap();
         let make = template
-            .prepare(effect(id, "render", "render.certificates"), &approval)
+            .project(
+                effect(id, "render", "render.certificates"),
+                &subject,
+                instant.parse().unwrap(),
+                &json!({"permit":reference,"capacity":240,"conditions":conditions}),
+            )
             .unwrap();
         assert_eq!(
             make.request(),
@@ -122,16 +82,24 @@ async fn permit_alternatives_are_pinned_and_only_the_selected_counter_can_read()
         first = Some(content.digest().to_owned());
         let bytes = journal.load(&make, &content).await.unwrap();
         verifier.approve(content.digest());
-        let reserve = store
-            .prepare_reservation(
+        let reserve = archive
+            .prepare_document(
                 effect(id, "reserve_and_upload", "documents.municipal"),
-                &approval,
                 &content,
+                None,
             )
             .unwrap();
         let mut state = journal
-            .store(&make, &reserve, &store, &issuer.store(), Mode::First, ttl)
+            .archive(
+                make.key(),
+                &reserve,
+                &archive,
+                &issuer.store(),
+                Mode::First,
+                ttl,
+            )
             .await
+            .unwrap()
             .unwrap();
         let ready = tokio::time::timeout(Duration::from_secs(60), async {
             loop {
@@ -141,22 +109,25 @@ async fn permit_alternatives_are_pinned_and_only_the_selected_counter_can_read()
                     _ => panic!("permit failed verification"),
                 }
                 state = journal
-                    .store(&make, &reserve, &store, &issuer.store(), Mode::Lookup, ttl)
+                    .archive(
+                        make.key(),
+                        &reserve,
+                        &archive,
+                        &issuer.store(),
+                        Mode::Lookup,
+                        ttl,
+                    )
                     .await
+                    .unwrap()
                     .unwrap();
             }
         })
         .await
         .unwrap();
         let grant_effect = effect(id, "grant", "documents.municipal");
-        assert!(matches!(
-            store.prepare_grant(grant_effect, &approval, &ready),
-            Err(Failure::Denied)
-        ));
-        let approval = approved(Some(reader));
-        let alternate = approved(Some(other));
+        journal.clear(make.key(), &content).await.unwrap();
         let request = store
-            .prepare_grant(grant_effect, &approval, &ready)
+            .prepare_release(grant_effect, reader(selected, None), &ready)
             .unwrap();
         let grant = journal
             .grant(&request, &store, &issuer.store(), Mode::First, ttl)
@@ -164,7 +135,7 @@ async fn permit_alternatives_are_pinned_and_only_the_selected_counter_can_read()
             .unwrap();
         // Same office phone, same record and same operation, different reader.
         let changed = store
-            .prepare_grant(grant_effect, &alternate, &ready)
+            .prepare_release(grant_effect, reader(other, None), &ready)
             .unwrap();
         assert!(matches!(
             journal
@@ -172,19 +143,17 @@ async fn permit_alternatives_are_pinned_and_only_the_selected_counter_can_read()
                 .await,
             Err(Failure::Binding)
         ));
-        assert!(super::template(ResultKind::Ready)
-            .ready(
-                effect(id, "send", "messaging.counter"),
-                &alternate,
-                &grant,
-                &issuer.store()
-            )
-            .is_err());
+        assert!(!grant
+            .recipient()
+            .answers(&reader(other, None), Some(ISSUER)));
+        assert!(grant
+            .recipient()
+            .answers(&reader(selected, None), Some(ISSUER)));
         let hash = Digest::new(content.digest()).unwrap();
         let client = docs.documents_client();
         let file = client
             .download_content(
-                &issuer.reader(reader),
+                &issuer.reader(selected),
                 grant.document(),
                 grant.version(),
                 &hash,
@@ -212,12 +181,15 @@ async fn permit_alternatives_are_pinned_and_only_the_selected_counter_can_read()
                 ..
             })
         ));
-        let notice = template_ready(
-            effect(id, "send", "messaging.counter"),
-            &approval,
-            &grant,
-            &issuer.store(),
-        );
+        let notice = super::template(ResultKind::Ready)
+            .message(
+                effect(id, "send", "messaging.counter"),
+                &subject,
+                &phone(),
+                json!({"document":grant.document()}),
+                Some(&grant),
+            )
+            .unwrap();
         let receipt = sender
             .exchange(
                 &notice,
@@ -284,15 +256,4 @@ async fn permit_alternatives_are_pinned_and_only_the_selected_counter_can_read()
     db.batch_execute(&format!("DROP SCHEMA {schema} CASCADE"))
         .await
         .unwrap();
-}
-
-fn template_ready<'a>(
-    effect: Effect<'_>,
-    approval: &registry_flow_delivery::delivery::Approval,
-    grant: &'a registry_flow_delivery::documents::Grant,
-    reader: &registry_platform_httputil::client::BearerToken,
-) -> registry_flow_delivery::notices::Notice<'a> {
-    template(ResultKind::Ready)
-        .ready(effect, approval, grant, reader)
-        .unwrap()
 }

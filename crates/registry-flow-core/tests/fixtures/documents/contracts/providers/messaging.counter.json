@@ -1,0 +1,129 @@
+{
+  "apiVersion": "id.registrystack.org/formats/flow/provider/v1alpha2",
+  "kind": "FlowProvider",
+  "provider": "messaging.counter",
+  "version": "1",
+  "operations": {
+    "send": [
+      {
+        "activity": "send-message",
+        "recipient": "counter",
+        "purpose": "certificate-ready",
+        "inputs": {
+          "to": {
+            "type": "string",
+            "maximumLength": 254
+          },
+          "document": {
+            "type": "reference"
+          }
+        },
+        "origins": {
+          "to": {
+            "group": "source",
+            "field": "to",
+            "start": true
+          },
+          "document": {
+            "group": "stored",
+            "field": "document",
+            "provider": "documents.municipal",
+            "operation": "reserve_and_upload",
+            "settings": {
+              "policy": "issued_certificates",
+              "custodian": "office"
+            }
+          }
+        },
+        "settings": {
+          "sender": "counter",
+          "template": "ready",
+          "version": "2",
+          "locale": "en",
+          "evidence": "delivered"
+        },
+        "requires": [
+          {
+            "group": "access",
+            "field": "grant",
+            "provider": "documents.municipal",
+            "operation": "grant",
+            "settings": {
+              "granteeKind": "human",
+              "expiryHours": "48",
+              "policy": "issued_certificates",
+              "selector": "initiator"
+            },
+            "inputs": {
+              "document": {
+                "group": "stored",
+                "field": "document",
+                "provider": "documents.municipal",
+                "operation": "reserve_and_upload",
+                "settings": {
+                  "policy": "issued_certificates",
+                  "custodian": "office"
+                }
+              },
+              "version": {
+                "group": "stored",
+                "field": "version",
+                "provider": "documents.municipal",
+                "operation": "reserve_and_upload",
+                "settings": {
+                  "policy": "issued_certificates",
+                  "custodian": "office"
+                }
+              }
+            }
+          }
+        ]
+      },
+      {
+        "activity": "send-message",
+        "recipient": "counter",
+        "purpose": "certificate-refused",
+        "inputs": {
+          "to": {
+            "type": "string",
+            "maximumLength": 254
+          },
+          "reason": {
+            "type": "string",
+            "maximumLength": 128
+          }
+        },
+        "origins": {
+          "to": {
+            "group": "source",
+            "field": "to",
+            "start": true
+          },
+          "reason": {
+            "group": "reviewed",
+            "field": "publicReason",
+            "provider": "casework.municipal",
+            "operation": "review",
+            "settings": {
+              "policy": "certificate"
+            },
+            "inputs": {
+              "subject": {
+                "group": "source",
+                "field": "application",
+                "start": true
+              }
+            }
+          }
+        },
+        "settings": {
+          "sender": "counter",
+          "template": "refused",
+          "version": "1",
+          "locale": "en",
+          "evidence": "delivered"
+        }
+      }
+    ]
+  }
+}

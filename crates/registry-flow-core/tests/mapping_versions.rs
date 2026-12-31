@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Both mapping profiles must use the same owner binding and export checks.
+//! Check mapping exports against independently reviewed owner bindings.
 use registry_flow_core::{export::export, verify_provider, Errors};
 use registry_platform_config::sha256_uri;
 use serde_json::{json, Value};
@@ -22,10 +22,8 @@ fn original(owner: &str) -> Vec<u8> {
     .unwrap()
 }
 
-fn upgraded(owner: &str) -> Value {
+fn modified(owner: &str) -> Value {
     let mut m = mapping(owner);
-    m["apiVersion"] = json!("id.registrystack.org/formats/flow/mapping/v1alpha2");
-    m.as_object_mut().unwrap().remove("capabilityVersion");
     m["operations"].as_object_mut().unwrap().remove("action");
     if owner == CASEWORK {
         let r = m.pointer_mut(RECOVERY).unwrap();
@@ -91,7 +89,7 @@ fn compile(mapping: &Value, report: &Value) -> Result<Vec<u8>, Errors> {
 }
 
 #[test]
-fn original_mappings_still_produce_the_exact_reviewed_bytes() {
+fn renewal_mappings_produce_the_exact_reviewed_bytes() {
     for owner in [BREG, CASEWORK] {
         let got = compile(&mapping(owner), &explanation(owner)).unwrap();
         assert_eq!(sha256_uri(&got), sha256_uri(&original(owner)), "{owner}");
@@ -101,13 +99,8 @@ fn original_mappings_still_produce_the_exact_reviewed_bytes() {
 #[test]
 fn versioned_renewal_exports_change_only_the_declared_contract() {
     for owner in [BREG, CASEWORK] {
-        let got = compile(&upgraded(owner), &explanation(owner)).unwrap();
+        let got = compile(&modified(owner), &explanation(owner)).unwrap();
         let mut expected: Value = serde_json::from_slice(&original(owner)).unwrap();
-        expected["apiVersion"] = json!("id.registrystack.org/formats/flow/provider/v1alpha2");
-        expected
-            .as_object_mut()
-            .unwrap()
-            .remove("capabilityVersion");
         expected["operations"]
             .as_object_mut()
             .unwrap()
@@ -134,7 +127,7 @@ fn versioned_renewal_exports_change_only_the_declared_contract() {
 /// author of the mapping left out.
 #[test]
 fn an_office_mapping_without_recovery_exports_the_whole_default() {
-    let mut short = upgraded(CASEWORK);
+    let mut short = modified(CASEWORK);
     let contract = short["operations"]["review"][0]["contract"]
         .as_object_mut()
         .unwrap();
@@ -147,29 +140,26 @@ fn an_office_mapping_without_recovery_exports_the_whole_default() {
             "protection":"business-key","maximumAttempts":3,"retryDelaySeconds":5,
             "windowSeconds":3600,"evidenceSeconds":86400})
     );
-    // The first format and a read have no default.
-    let mut first = mapping(CASEWORK);
-    let mut read = upgraded(BREG);
-    for (owner, mapping, name) in [(CASEWORK, &mut first, "review"), (BREG, &mut read, "read")] {
-        let contract = mapping["operations"][name][0]["contract"]
-            .as_object_mut()
-            .unwrap();
-        contract.remove("recovery").unwrap();
-        let errors = compile(mapping, &explanation(owner)).unwrap_err();
-        assert!(
-            errors
-                .iter()
-                .any(|d| d.suggested_action.starts_with("Write recovery.")),
-            "{errors:?}"
-        );
-    }
+    let mut read = modified(BREG);
+    read["operations"]["read"][0]["contract"]
+        .as_object_mut()
+        .unwrap()
+        .remove("recovery")
+        .unwrap();
+    let errors = compile(&read, &explanation(BREG)).unwrap_err();
+    assert!(
+        errors
+            .iter()
+            .any(|d| d.suggested_action.starts_with("Write recovery.")),
+        "{errors:?}"
+    );
 }
 
 #[test]
-fn original_mapping_and_provider_reject_new_keys_even_when_null() {
+fn mapping_and_provider_reject_invalid_settlement_fields() {
     for (field, value) in [
-        ("settlement", json!("by-key")),
-        ("reconciliationIntervalSeconds", json!(30)),
+        ("settlement", json!("manual")),
+        ("reconciliationIntervalSeconds", json!(0)),
     ] {
         for value in [Value::Null, value] {
             let mut profile = mapping(CASEWORK);
@@ -177,7 +167,7 @@ fn original_mapping_and_provider_reject_new_keys_even_when_null() {
             let errors = compile(&profile, &explanation(CASEWORK)).unwrap_err();
             assert!(errors
                 .iter()
-                .any(|d| d.path.ends_with(field) && d.suggested_action.contains("v1alpha2")));
+                .any(|d| d.path.ends_with(field) && !d.suggested_action.is_empty()));
             let mut provider: Value = serde_json::from_slice(&original(CASEWORK)).unwrap();
             provider["operations"]["review"][0]["recovery"][field] = value;
             let bytes = serde_json::to_vec(&provider).unwrap();
@@ -195,7 +185,7 @@ fn invalid_settlement_reports_the_mapping_port_and_the_remedy() {
         ("reconciliationIntervalSeconds", json!(3601)),
         ("reconciliationIntervalSeconds", Value::Null),
     ] {
-        let mut profile = upgraded(CASEWORK);
+        let mut profile = modified(CASEWORK);
         profile.pointer_mut(RECOVERY).unwrap()[field] = value;
         let errors = compile(&profile, &explanation(CASEWORK)).unwrap_err();
         let d = errors
@@ -209,7 +199,7 @@ fn invalid_settlement_reports_the_mapping_port_and_the_remedy() {
         );
     }
     for field in ["settlement", "reconciliationIntervalSeconds"] {
-        let mut profile = upgraded(CASEWORK);
+        let mut profile = modified(CASEWORK);
         profile
             .pointer_mut(RECOVERY)
             .unwrap()
@@ -217,7 +207,7 @@ fn invalid_settlement_reports_the_mapping_port_and_the_remedy() {
             .unwrap()
             .remove(field);
         assert!(compile(&profile, &explanation(CASEWORK)).is_err());
-        let mut read = upgraded(BREG);
+        let mut read = modified(BREG);
         read["operations"]["read"][0]["contract"]["recovery"][field] = Value::Null;
         assert!(compile(&read, &explanation(BREG)).is_err());
     }
@@ -227,26 +217,26 @@ fn invalid_settlement_reports_the_mapping_port_and_the_remedy() {
 fn version_and_owner_mismatches_never_fall_back_to_another_profile() {
     for owner in [BREG, CASEWORK] {
         let mut legacy = mapping(owner);
-        legacy.as_object_mut().unwrap().remove("capabilityVersion");
+        legacy["apiVersion"] = json!("id.registrystack.org/formats/flow/mapping/v1alpha1");
         assert!(compile(&legacy, &explanation(owner)).is_err());
         for version in [Value::Null, json!(2)] {
-            let mut profile = upgraded(owner);
+            let mut profile = modified(owner);
             profile["capabilityVersion"] = version;
             assert!(compile(&profile, &explanation(owner)).is_err());
         }
-        let mut wrong = upgraded(owner);
+        let mut wrong = modified(owner);
         wrong["apiVersion"] = json!("id.registrystack.org/formats/flow/mapping/v1alpha3");
         assert!(compile(&wrong, &explanation(owner)).is_err());
-        let mut wrong = upgraded(owner);
+        let mut wrong = modified(owner);
         wrong["owner"]["project"] = json!("other");
         assert!(compile(&wrong, &explanation(owner)).is_err());
     }
     let mut report = explanation(CASEWORK);
     report["reviewPolicies"][0]["binding"]["version"] = json!("2");
-    assert!(compile(&upgraded(CASEWORK), &report).is_err());
+    assert!(compile(&modified(CASEWORK), &report).is_err());
     let mut report = explanation(BREG);
     report["explanation"]["recordTypes"][0]["fields"][0]["apiName"] = json!("other");
-    assert!(compile(&upgraded(BREG), &report).is_err());
+    assert!(compile(&modified(BREG), &report).is_err());
 }
 
 #[cfg(feature = "schema")]
@@ -279,7 +269,7 @@ fn mapping_schema_is_versioned_independently_of_the_provider() {
 
 #[test]
 fn the_decision_export_pins_the_owners_roles_without_accepting_author_assertions() {
-    let v2 = upgraded(CASEWORK);
+    let v2 = modified(CASEWORK);
     let mut report = explanation(CASEWORK);
     let binding = |id: &str| json!({"id":id,"version":"1","digest":sha256_uri(id.as_bytes())});
     let roles = json!({
@@ -297,8 +287,12 @@ fn the_decision_export_pins_the_owners_roles_without_accepting_author_assertions
         roles
     );
     assert!(
-        compile(&mapping(CASEWORK), &report).is_err(),
-        "v1 cannot silently drop a group requirement"
+        {
+            let mut retired = mapping(CASEWORK);
+            retired["apiVersion"] = json!("id.registrystack.org/formats/flow/mapping/v1alpha1");
+            compile(&retired, &report).is_err()
+        },
+        "a retired mapping cannot silently drop a group requirement"
     );
     for (path, value) in [
         ("/sites/cardinality", json!("one")),
@@ -326,30 +320,6 @@ fn an_ordinary_decision_cannot_omit_a_grouped_policy_requirement() {
     let project = load(format!("{ROOT}/examples/renewal")).unwrap();
     let mut files = project.sources().clone();
     files.retain(|name, _| !name.starts_with("examples/"));
-    let manifest = String::from_utf8(files["flow.yaml"].clone())
-        .unwrap()
-        .replace("v1alpha1", "v1alpha2")
-        .replace("capabilityVersion: 2\n", "");
-    files.insert("flow.yaml".into(), manifest.into_bytes());
-    for name in [CASEWORK, BREG] {
-        let mut provider: Value = serde_json::from_slice(&original(name)).unwrap();
-        provider
-            .as_object_mut()
-            .unwrap()
-            .remove("capabilityVersion");
-        provider["apiVersion"] = json!("id.registrystack.org/formats/flow/provider/v1alpha2");
-        if name == CASEWORK {
-            provider["operations"]["review"][0]["recovery"]["settlement"] = json!("by-key");
-            provider["operations"]["review"][0]["recovery"]["reconciliationIntervalSeconds"] =
-                json!(30);
-        } else {
-            provider["operations"]["action"][0]["recovery"]["settlement"] = json!("by-key");
-        }
-        files.insert(
-            format!("contracts/providers/{name}.licensing.json"),
-            serde_json::to_vec(&provider).unwrap(),
-        );
-    }
     load_sources(files.clone()).expect("ordinary approval with an independent work id");
     let mut report = explanation(CASEWORK);
     report["reviewPolicies"][0]["answerRoles"] = json!({"file":{
@@ -357,7 +327,7 @@ fn an_ordinary_decision_cannot_omit_a_grouped_policy_requirement() {
         "procedure":"check_file","step":"ask","cardinality":"one","outcomes":["clear"]}});
     files.insert(
         "contracts/providers/casework.licensing.json".into(),
-        compile(&upgraded(CASEWORK), &report).unwrap(),
+        compile(&modified(CASEWORK), &report).unwrap(),
     );
     let errors = load_sources(files).expect_err("grouped approvals must bind every private role");
     assert!(
@@ -370,7 +340,7 @@ fn an_ordinary_decision_cannot_omit_a_grouped_policy_requirement() {
 
 #[test]
 fn only_a_partner_outside_the_products_says_that_it_keeps_every_key() {
-    let mut profile = upgraded(CASEWORK);
+    let mut profile = modified(CASEWORK);
     profile.pointer_mut(RECOVERY).unwrap()["keepsEveryKey"] = json!(true);
     let errors = compile(&profile, &explanation(CASEWORK)).unwrap_err();
     assert!(errors
