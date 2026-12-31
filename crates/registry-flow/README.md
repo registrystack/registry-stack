@@ -345,7 +345,8 @@ line with the run, the step and the reason. It never has an address or a value.
 
 After a cancel Flow asks each owner to close the open keys, and keeps asking
 while the owner is away, for `evidenceSeconds` and at least one day after the
-first request. If the owner cannot settle a key, a person ends the
+first request. An office that has the task of a review or an answer is asked
+until it closes the task. If the owner cannot settle a key, a person ends the
 step with [`close-unverified`](../../products/flow/README.md#close-an-unverified-write)
 after the recovery window. A `reconcile` that would do nothing is refused with
 `flow.reconcile.nothing-to-ask`. It changes nothing, and `notAsked` has the reasons. If

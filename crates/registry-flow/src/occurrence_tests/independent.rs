@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Each test requires its own empty disposable PostgreSQL ledger.
+use super::scripted::{disposition, work};
 use super::*;
 use std::sync::{atomic::Ordering, Mutex};
 use uuid::Uuid;
@@ -310,25 +311,28 @@ async fn a_correction_goes_on_after_the_office_gave_its_proof() {
 
     owner.proven.store(true, Ordering::SeqCst);
     command(&flow, &caller, run, Action::Reconcile).await;
-    let mut at = 3;
-    loop {
-        at += 1;
-        assert!(at < 30, "the run does not go on");
-        match step(&flow, run, at, false).await {
-            Turn::Finalize => break,
-            // The office took the request, and its decision is due now.
-            Turn::Wait(_) => {
-                db.execute(
-                    "UPDATE flow_effects SET next_check=clock_timestamp()
-                     WHERE run_id=$1 AND next_check IS NOT NULL",
-                    &[&run],
-                )
-                .await
-                .unwrap();
-            }
-            _ => {}
-        }
-    }
+    // The office takes the request, and its decision is due later.
+    let mut at = 4;
+    assert!(matches!(
+        work(&flow, run, &mut at).await,
+        Turn::Wait(1..=30_000)
+    ));
+    assert_eq!(
+        db.execute(
+            "UPDATE flow_effects SET next_check=clock_timestamp()
+             WHERE run_id=$1 AND phase='accepted'",
+            &[&run],
+        )
+        .await
+        .unwrap(),
+        1
+    );
+    // The next step of this process waits for its own timer of 14 days.
+    assert!(matches!(work(&flow, run, &mut at).await, Turn::Wait(_)));
+    let status = flow.status(&caller, run).await.unwrap();
+    assert_eq!((status.state.as_str(), status.reason), ("waiting", None));
+    assert_eq!(status.waiting_for.as_deref(), Some("timer"));
+    assert_eq!(disposition(&flow, run).await, "committed");
     assert_eq!(
         owner.modes(),
         [
@@ -337,12 +341,6 @@ async fn a_correction_goes_on_after_the_office_gave_its_proof() {
             (Mode::Lookup, true)
         ]
     );
-    assert!(matches!(
-        step(&flow, run, at + 1, true).await,
-        Turn::Done(_)
-    ));
-    let status = flow.status(&caller, run).await.unwrap();
-    assert_eq!((status.state.as_str(), status.reason), ("completed", None));
 }
 
 /// A missing proof says only that this try did not leave.

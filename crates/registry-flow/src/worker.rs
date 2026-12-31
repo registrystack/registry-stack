@@ -37,7 +37,7 @@ impl Attempt {
             && !evidence_expired(self.binding.kind, acceptance, now)
             && acceptance.due_at == expected
             && (self.request.deadline_seconds.is_none() || expected.is_some())
-            && expected.is_none_or(|d| d < acceptance.available_until)
+            && (human(self.binding.kind) || expected.is_none_or(|d| d < acceptance.available_until))
             && self.acceptance.as_ref().is_none_or(|old| old == acceptance)
     }
 
@@ -937,7 +937,7 @@ impl Flow {
             return commit(tx, ticket, Turn::Continue).await;
         }
         let now: DateTime<Utc> = row.get("observed");
-        let human = matches!(a.binding.kind, Kind::Review | Kind::Answer);
+        let human = human(a.binding.kind);
         let policy = a.binding.policy()?;
         let mut due = a.acceptance.as_ref().and_then(|x| x.due_at);
         let mut reason = if stopping {
@@ -964,7 +964,13 @@ impl Flow {
         match observation {
             Observation::Unknown | Observation::NoReceipt if final_lookup => {}
             Observation::Accepted(acceptance) => {
-                if !a.accepts(&acceptance, now) {
+                // This interpreter asks no longer than the receipt is kept, so
+                // the due date of a person has to come before that, too.
+                if !a.accepts(&acceptance, now)
+                    || acceptance
+                        .due_at
+                        .is_some_and(|due| due >= acceptance.available_until)
+                {
                     return block(tx, ticket, "acceptance-mismatch").await;
                 }
                 due = acceptance.due_at;
@@ -1205,6 +1211,13 @@ impl Flow {
         )
         .await
     }
+}
+
+/// A person does this work. Its owner answers by the number of the task for as
+/// long as the task is open. `available_until` only says how long a receipt that
+/// was lost can still be found by its key.
+fn human(kind: Kind) -> bool {
+    matches!(kind, Kind::Review | Kind::Answer)
 }
 
 fn evidence_expired(kind: Kind, acceptance: &Acceptance, now: DateTime<Utc>) -> bool {

@@ -49,7 +49,7 @@ impl Stopped {
         }
     }
 
-    /// How many answers the desk still keeps for their runs.
+    /// For how many runs the desk could still find a lost receipt.
     async fn open_windows(&self) -> i64 {
         self.flow
             .db
@@ -58,7 +58,8 @@ impl Stopped {
             .unwrap()
             .query_one(
                 "SELECT count(*) FROM flow_effects
-                 WHERE phase='accepted' AND recovery_until>clock_timestamp()",
+                 WHERE phase='accepted'
+                 AND (acceptance->>'availableUntil')::timestamptz>clock_timestamp()",
                 &[],
             )
             .await
@@ -66,17 +67,16 @@ impl Stopped {
             .get(0)
     }
 
-    /// Start again after `pause` seconds and wait until every run is held or went on.
+    /// Start again after `pause` seconds and wait until every run went on.
     /// The desk is asked exactly once for each run, and nothing is sent.
-    async fn start_again(&self, pause: u64, state: &str) -> Engine {
+    async fn start_again(&self, pause: u64) -> Engine {
         sleep(StdDuration::from_secs(pause)).await;
         let before = self.lookups();
         let engine = Engine::start(self.flow.clone(), self.margin).await.unwrap();
         for (run, before) in self.runs.iter().zip(before) {
             let any = ["blocked", "completed"];
             let s = reach(&self.flow, &engine, &self.caller, *run, &any, 30).await;
-            assert_eq!(s.state == "blocked", state == "blocked", "{s:?}");
-            assert_eq!(went_on(&s), state == "completed", "{s:?}");
+            assert!(went_on(&s), "{s:?}");
             assert_eq!(self.lookups_of(*run), before + 1);
             assert_eq!(self.owner.sends(*run), 1, "asked twice");
         }
@@ -98,7 +98,7 @@ async fn answered_during_a_stop(margin: u64, pause: u64, available: i64) {
     let stopped = Stopped::begin(margin, available).await;
     stopped.owner.answered.store(true, Ordering::SeqCst);
     assert_eq!(stopped.open_windows().await, 3, "the answer came too late");
-    let engine = stopped.start_again(pause, "completed").await;
+    let engine = stopped.start_again(pause).await;
     engine.stop().await.unwrap();
 }
 
@@ -112,8 +112,8 @@ async fn waiting_runs_go_on_after_a_permitted_stop() {
     answered_during_a_stop(60, 10, 7200).await;
 }
 
-/// The answer was given in time, but its window ends during the stop. The
-/// desk is asked once more before a hold, so nobody has to release the run.
+/// The answer was given before the stop, and the time in which the desk could
+/// find a lost receipt ends during it. Nobody has to release the run.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_answer_given_before_its_window_ended_in_a_permitted_stop_is_found() {
     answered_during_a_stop(60, 20, 15).await;
@@ -124,41 +124,49 @@ async fn an_answer_given_before_its_window_ended_in_a_longer_stop_is_found() {
     answered_during_a_stop(5, 20, 15).await;
 }
 
-/// The window ends during the stop, and the desk has no answer. The run is
-/// held after one last question. One `reconcile` finds an answer that came
-/// later.
+/// The desk has no answer when the workers start again, and it could no longer
+/// find a lost receipt. Every run goes on asking, and the answer that comes
+/// later counts without a person.
 async fn answered_after_a_stop(margin: u64) {
     let stopped = Stopped::begin(margin, 15).await;
-    let engine = stopped.start_again(20, "blocked").await;
+    sleep(StdDuration::from_secs(20)).await;
     assert_eq!(stopped.open_windows().await, 0);
-    stopped.owner.answered.store(true, Ordering::SeqCst);
-    // Neither more sweeps nor a signed hint moves a held run.
     let before = stopped.lookups();
     let (flow, caller) = (&stopped.flow, &stopped.caller);
-    flow.wake(caller, stopped.runs[0], "hint").await.unwrap();
-    for _ in 0..10 {
+    let engine = Engine::start(flow.clone(), stopped.margin).await.unwrap();
+    let began = Instant::now();
+    let asked_twice = || {
+        let mut runs = stopped.lookups().into_iter().zip(&before);
+        runs.all(|(now, before)| now >= before + 2)
+    };
+    while !asked_twice() {
+        assert!(began.elapsed() < StdDuration::from_secs(30));
         engine.sweep().await.unwrap();
-        sleep(StdDuration::from_millis(500)).await;
+        sleep(StdDuration::from_millis(100)).await;
     }
-    assert_eq!(stopped.lookups(), before);
     for run in &stopped.runs {
-        let s = flow.status(caller, *run).await.unwrap();
-        assert_eq!(s.reason.as_deref(), Some("recovery-expired"));
-        command(flow, caller, *run, Action::Reconcile).await;
-        let s = reach(flow, &engine, caller, *run, &["completed", "blocked"], 60).await;
+        let s = reach(flow, &engine, caller, *run, &["waiting", "blocked"], 5).await;
+        assert_eq!(s.state, "waiting", "{s:?}");
+        assert!(!went_on(&s), "went on without an answer");
+    }
+    stopped.owner.answered.store(true, Ordering::SeqCst);
+    for run in &stopped.runs {
+        let s = reach(flow, &engine, caller, *run, &["completed", "blocked"], 30).await;
         assert!(went_on(&s), "{s:?}");
-        assert_eq!(stopped.owner.sends(*run), 1, "asked twice");
+        let modes = stopped.owner.modes(*run);
+        assert_eq!(modes[0], Mode::Dispatch);
+        assert!(modes[1..].iter().all(|mode| *mode == Mode::Lookup));
     }
     engine.stop().await.unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn an_answer_after_a_window_that_ended_in_a_permitted_stop_needs_one_reconcile() {
+async fn an_open_question_is_asked_again_after_a_permitted_stop() {
     answered_after_a_stop(60).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn an_answer_after_a_window_that_ended_in_a_longer_stop_needs_one_reconcile() {
+async fn an_open_question_is_asked_again_after_a_longer_stop() {
     answered_after_a_stop(5).await;
 }
 

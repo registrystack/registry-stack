@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! An owner that gives no answer to the check before a call. Each test
 //! requires its own empty disposable PostgreSQL ledger.
-use super::not_dispatched::{attempts, known, write_once};
+use super::not_dispatched::{attempts, goes_on, known, timed_review, write_once};
 use super::scripted::{disposition, work, Scripted};
 use super::*;
 use std::time::Instant;
@@ -42,6 +42,19 @@ pub(super) async fn until_called(flow: &Flow, run: Uuid, owner: &Scripted, calls
         }
     }
     panic!("the owner was not called {calls} times")
+}
+
+/// The office has not answered, nothing holds the run, and nobody has to act.
+async fn waits_for_the_office(flow: &Flow, caller: &Principal, run: Uuid) {
+    let status = flow.status(caller, run).await.unwrap();
+    assert_eq!(
+        (
+            status.state.as_str(),
+            status.reason.as_deref(),
+            status.waiting_for.as_deref()
+        ),
+        ("waiting", None, Some("office"))
+    );
 }
 
 /// Take turns until the run has nothing to do for now.
@@ -443,17 +456,53 @@ async fn an_answer_given_while_the_host_was_stopped_is_still_found() {
 }
 
 #[tokio::test]
-async fn accepted_work_without_an_answer_is_held_after_one_last_question() {
+async fn accepted_work_is_asked_about_until_its_answer_comes() {
     let owner = Scripted::new([]);
     let (flow, caller, run, _dir) = write_once(owner.clone(), Kind::Review, 2).await;
-    owner.then([accepted(2), Some(Observation::Pending)]);
+    owner.then([
+        accepted(2),
+        Some(Observation::Pending),
+        Some(Observation::Pending),
+        answered(),
+    ]);
     let mut at = until_called(&flow, run, &owner, 1).await;
+    // A lost receipt could no longer be found. The review is still open.
     tokio::time::sleep(std::time::Duration::from_secs(3)).await;
-    work(&flow, run, &mut at).await;
+    until_waiting(&flow, run, &mut at).await;
     assert_eq!(owner.modes(), [Mode::Dispatch, Mode::Lookup]);
-    let status = flow.status(&caller, run).await.unwrap();
-    assert_eq!(status.state, "blocked");
-    assert_eq!(status.reason.as_deref(), Some("recovery-expired"));
+    waits_for_the_office(&flow, &caller, run).await;
+    work(&flow, run, &mut at).await;
+    goes_on(&flow, &caller, run).await;
+    let mut asked = vec![Mode::Dispatch];
+    asked.extend([Mode::Lookup; 3]);
+    assert_eq!(owner.modes(), asked);
+}
+
+/// The office has 60 days for its answer, and it keeps receipts for less.
+#[tokio::test]
+async fn an_office_can_have_more_time_than_it_keeps_receipts() {
+    let owner = Scripted::new([]);
+    let (flow, caller, run, _dir) = timed_review(owner.clone(), 60).await;
+    let now = Utc::now();
+    let receipt = Acceptance {
+        binding: json!({"id":"task"}),
+        created_at: now,
+        due_at: Some(now + Duration::days(60)),
+        available_until: now + Duration::seconds(5),
+    };
+    owner.then([
+        Some(Observation::Accepted(receipt)),
+        Some(Observation::Pending),
+        answered(),
+    ]);
+    let mut at = until_called(&flow, run, &owner, 1).await;
+    tokio::time::sleep(std::time::Duration::from_secs(6)).await;
+    until_waiting(&flow, run, &mut at).await;
+    assert_eq!(owner.modes(), [Mode::Dispatch, Mode::Lookup]);
+    waits_for_the_office(&flow, &caller, run).await;
+    work(&flow, run, &mut at).await;
+    goes_on(&flow, &caller, run).await;
+    assert_eq!(owner.modes(), [Mode::Dispatch, Mode::Lookup, Mode::Lookup]);
 }
 
 #[tokio::test]
@@ -470,13 +519,11 @@ async fn a_review_whose_receipt_is_found_late_still_waits_for_its_answer() {
     let mut at = until_called(&flow, run, &owner, 1).await;
     // The sends are over before anybody finds the receipt.
     tokio::time::sleep(std::time::Duration::from_secs(3)).await;
-    let turn = work(&flow, run, &mut at).await;
-    let status = flow.status(&caller, run).await.unwrap();
-    assert!(matches!(turn, Turn::Done(_)), "{:?}", status.reason);
+    work(&flow, run, &mut at).await;
+    goes_on(&flow, &caller, run).await;
     let mut asked = vec![Mode::Dispatch];
     asked.extend([Mode::Lookup; 4]);
     assert_eq!(owner.modes(), asked);
-    assert_eq!(disposition(&flow, run).await, "committed");
 }
 
 #[tokio::test]
@@ -525,22 +572,27 @@ async fn a_question_keeps_its_own_time_while_the_office_is_away() {
 }
 
 #[tokio::test]
-async fn an_absent_office_cannot_extend_the_time_of_a_question() {
+async fn a_question_outlasts_an_absence_of_its_office() {
     let owner = Scripted::new([]);
     let (flow, caller, run, _dir) = write_once(owner.clone(), Kind::Review, 60).await;
-    owner.then([accepted(4), answered()]);
+    owner.then([accepted(2), answered()]);
     let mut at = until_called(&flow, run, &owner, 1).await;
     owner.absent(WRITE, usize::MAX);
-    work(&flow, run, &mut at).await;
+    // The office is away until a lost receipt could no longer be found.
+    let away = Instant::now();
+    while away.elapsed() < std::time::Duration::from_secs(4) {
+        until_waiting(&flow, run, &mut at).await;
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
     let status = flow.status(&caller, run).await.unwrap();
-    assert_eq!(status.state, "blocked");
-    assert_eq!(status.reason.as_deref(), Some("recovery-expired"));
-    // One command still finds an answer that was given in time.
+    assert_eq!(status.state, "waiting");
+    assert_eq!(status.reason.as_deref(), Some("owner-unavailable"));
+    assert_eq!(owner.modes(), [Mode::Dispatch]);
+    // It is back, and nobody gives a command.
     owner.absent(WRITE, 0);
-    command(&flow, &caller, run, Action::Reconcile).await;
     work(&flow, run, &mut at).await;
+    goes_on(&flow, &caller, run).await;
     assert_eq!(owner.modes(), [Mode::Dispatch, Mode::Lookup]);
-    assert_eq!(disposition(&flow, run).await, "committed");
 }
 
 #[tokio::test]
@@ -555,6 +607,64 @@ async fn a_stopped_question_that_may_have_been_taken_asks_its_office() {
     assert!(matches!(work(&flow, run, &mut at).await, Turn::Done(_)));
     assert_eq!(owner.modes(), [Mode::Dispatch, Mode::Close]);
     assert_eq!(disposition(&flow, run).await, "closed");
+}
+
+/// Forty days after the question left, a person cancels the run. For a while the
+/// office may not even be asked, if `refused`. Then it gives these answers.
+async fn cancelled_after_weeks(refused: bool, answers: Vec<Option<Observation>>) {
+    let owner = Scripted::new([]);
+    let (flow, caller, run, _dir) = write_once(owner.clone(), Kind::Review, 60).await;
+    let mut asked = vec![Mode::Dispatch];
+    asked.extend(vec![Mode::Close; answers.len()]);
+    owner.then([accepted(7200)].into_iter().chain(answers));
+    let mut at = until_called(&flow, run, &owner, 1).await;
+    let db = flow.db.protected_session().await.unwrap();
+    let moved = db
+        .execute(
+            "UPDATE flow_effects SET first_handed_at=first_handed_at-interval '40 days'
+             WHERE run_id=$1 AND phase='accepted'",
+            &[&run],
+        )
+        .await
+        .unwrap();
+    assert_eq!(moved, 1);
+    command(&flow, &caller, run, Action::Cancel).await;
+    if refused {
+        owner.unfit(&[Mode::Close]);
+        let began = Instant::now();
+        while began.elapsed() < std::time::Duration::from_secs(3) {
+            until_waiting(&flow, run, &mut at).await;
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+        let status = flow.status(&caller, run).await.unwrap();
+        assert_eq!(status.state, "waiting", "{:?}", status.reason);
+        assert_eq!(owner.modes(), [Mode::Dispatch]);
+        owner.unfit(&[]);
+    }
+    let turn = work(&flow, run, &mut at).await;
+    let status = flow.status(&caller, run).await.unwrap();
+    assert!(matches!(turn, Turn::Done(_)), "{:?}", status.reason);
+    assert_eq!(status.state, "cancelled");
+    assert_eq!(owner.modes(), asked);
+    assert_eq!(disposition(&flow, run).await, "closed");
+}
+
+/// The office ended the task of its officer.
+fn ended_by_the_office() -> Option<Observation> {
+    Some(Observation::Closed {
+        evidence: json!({"request":"task"}),
+    })
+}
+
+#[tokio::test]
+async fn a_cancel_after_weeks_waits_until_the_office_may_be_asked() {
+    cancelled_after_weeks(true, vec![ended_by_the_office()]).await;
+}
+
+#[tokio::test]
+async fn a_cancel_after_weeks_repeats_a_close_without_an_answer() {
+    let answers = vec![Some(Observation::Unknown), ended_by_the_office()];
+    cancelled_after_weeks(false, answers).await;
 }
 
 #[tokio::test]

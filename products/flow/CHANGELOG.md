@@ -14,6 +14,14 @@
   start inputs that lack the value. The digest of a changed list or contract
   changes. Stop writers and run `migrate`, because the serving role may now
   update one more column of its delivery journal.
+- An officer can have more time for a review or an answer than the office keeps
+  receipts. Flow asks until the answer comes or the run reaches its deadline.
+  Before, a longer due date stopped every run at that step with
+  `acceptance-mismatch`, and a task without a due date stopped with
+  `recovery-expired` when the receipt time was over.
+- After a cancel Flow asks an office to close the task of its officer until it
+  answers, also weeks after the task began. Before, a short absence of the
+  office at that moment left the officer with a task for a cancelled case.
 - A review of a filed record needs an entry in `contract.origins` for each input it shows.
 - When a write may have arrived, Flow keeps looking for its receipt after the
   send window ends, even with an explicit `recovery`. It asks with the original

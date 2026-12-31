@@ -436,6 +436,19 @@ fn asks_until(first_sent: DateTime<Utc>, receipt_seconds: i64) -> DateTime<Utc> 
     first_sent + chrono::Duration::seconds(receipt_seconds.max(DAY_SECONDS))
 }
 
+/// Whether the time to close a stopped request is over. The office of a review
+/// or an answer closes it for as long as the task is open, so once Flow has the
+/// receipt it goes on asking. A person can end the step in the meantime.
+fn closing_over(
+    first_sent: Option<DateTime<Utc>>,
+    binding: &Binding,
+    acceptance: Option<&Acceptance>,
+    now: DateTime<Utc>,
+) -> bool {
+    !(human(binding.kind) && acceptance.is_some())
+        && first_sent.is_some_and(|first| now >= asks_until(first, binding.receipt_seconds))
+}
+
 /// After the send window ends, Flow may still ask for the original receipt.
 /// The owner's retention time and the run's deadline bound those lookups.
 /// A new send after the window needs a person's decision.
@@ -2163,7 +2176,7 @@ impl Flow {
             // An operator who asked for this check gets its answer. A send
             // that may have left needs another check before its time ends.
             if mode == Mode::Close {
-                if first_sent.is_some_and(|f| observed >= asks_until(f, binding.receipt_seconds)) {
+                if closing_over(first_sent, &binding, accepted.as_ref(), observed) {
                     return hold(tx, ticket, &key, "recovery-expired").await;
                 }
                 let (mark, wait) = settle_later(&current, reason, observed, reconciliation);
@@ -2703,7 +2716,7 @@ impl Flow {
                 news(&tx, run).await?;
             }
         }
-        let human = matches!(a.binding.kind, Kind::Review | Kind::Answer);
+        let human = human(a.binding.kind);
         let mut cutoff = a.recovery_until;
         let mut phase = e.get::<_, &str>("phase");
         let mut delay = chrono::Duration::seconds(
@@ -2754,10 +2767,10 @@ impl Flow {
                 if a.binding.kind == Kind::Read || !a.accepts(&value, now) {
                     return hold(tx, ticket, key, "acceptance-mismatch").await;
                 }
-                // A first receipt can arrive after the sends are over. The
-                // person who answers still has the whole time that it states.
-                if human && (now < cutoff || looks.is_some()) {
-                    cutoff = value.available_until
+                // A person has as long as the task is open. Only the end of
+                // the run ends this wait, also if the receipt was found late.
+                if human {
+                    cutoff = timestamp(load(&tx, run).await?.deadline)?;
                 }
                 // A close replaces the recheck mark with settling. When it
                 // recovered the original receipt above, wait for the next
@@ -3282,7 +3295,7 @@ impl Flow {
             .await?;
         } else {
             let over = if closing {
-                first_sent.is_some_and(|f| now >= asks_until(f, a.binding.receipt_seconds))
+                closing_over(first_sent, &a.binding, acceptance.as_ref(), now)
             } else {
                 now >= looks.unwrap_or(cutoff)
             };

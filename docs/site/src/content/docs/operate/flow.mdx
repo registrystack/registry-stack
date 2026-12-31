@@ -530,6 +530,12 @@ Flow does not send by itself then, because after a restore from a backup an owne
 With `read-all`, check `occurrences.unanswered` for the connection and the time it stopped answering.
 You can cancel between checks. Flow acts on the command without waiting for the next check.
 
+An officer has as long for a review or an answer as the process gives them.
+Once Flow has the receipt of the task, it asks until the office answers or the run reaches its deadline.
+How long the office keeps receipts does not limit this time. It only limits how long a lost receipt can be found.
+
+{/* Evidence: crates/registry-flow/src/worker.rs accepts human, crates/registry-flow/src/worker/execution.rs record_v2, crates/registry-flow/src/occurrence_tests/absent_owner.rs an_office_can_have_more_time_than_it_keeps_receipts a_question_outlasts_an_absence_of_its_office, crates/registry-casework/tests/review_postgres.rs an_open_review_answers_by_its_number_after_its_recovery_deadline */}
+
 {/* Evidence: crates/registry-flow/src/worker/execution.rs looks_until long_pause, crates/registry-flow/src/occurrence_tests/absent_owner.rs an_operator_can_cancel_while_flow_looks_for_a_receipt the_recovery_time_begins_when_something_may_have_left, crates/registry-flow/src/occurrence_tests/delivery.rs a_receipt_is_found_after_five_hours_without_a_person a_key_that_is_unknown_after_five_hours_asks_a_person_once a_cancel_works_at_once_in_a_long_pause the_search_for_a_receipt_ends_with_the_time_that_the_owner_keeps_it */}
 
 ### If a connection cannot be used after the start
@@ -646,6 +652,7 @@ If an answer has the reason `untrusted-key`, check the signing key with its owne
 After requesting cancellation, check status again for a terminal receipt.
 Flow keeps asking an owner that is away to close the open requests, for `evidenceSeconds` and at least one day after the first request.
 After that time Flow asks no more and the run is `blocked`. Look in the records of the owner, then reconcile to ask once more, or end the step with `close-unverified`.
+If an office has the task of a review or an answer, Flow has no such limit. It asks until the office closes the task, also weeks later.
 If the owner cannot settle a request within the recovery window, [close it as unverified](https://github.com/registrystack/registry-stack/blob/main/products/flow/README.md#close-an-unverified-write). The run ends without a statement about what the owner did.
 
 {/* Evidence: crates/registry-flow/src/worker/execution.rs HOLDS way_out, crates/registry-flow/src/occurrence_tests/holds.rs every_held_message_can_be_ended_and_is_erased a_damaged_run_can_be_ended_and_is_erased */}

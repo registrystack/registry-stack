@@ -146,7 +146,7 @@ status reads of this run to follow the same request. The key cannot start
 a request or retrieve its owner's records. The local step ID appears only
 when the original checked definition and request are available. The
 `cutoff` is the end of the current recovery window, or of the run while the
-request has not left. Only the owner can establish expiry. If a connection
+request has not left or an office has the task. Only the owner can establish expiry. If a connection
 gives no answer now, `unanswered` names it as the project does and says since
 when. A held request shows `reconcile` only with reconciliation
 permission. A read-only operator sees `await-operator` instead.
