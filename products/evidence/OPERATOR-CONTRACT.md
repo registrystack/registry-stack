@@ -861,7 +861,7 @@ which one produced it. The holder-presented Source must use the
 only, and a relying party must opt in to the `holder-presented` channel through
 its channel policy. The authoring reference lists the startup refusals.
 
-The wallet presentation service (`evidence-oid4vp`) runs in its release image
+The wallet presentation service (`evidence-oid4vp`) runs in the release image
 as nonroot (`65532:65532`) on `base-nossl-debian13:nonroot` with no shell or
 package manager, and holds sessions, per-session encryption keys, and received
 presentations in process memory only (run one replica and expect a restart to
@@ -1477,7 +1477,8 @@ than trailing it, and the exit code and the operator message on standard error
 are unchanged. See the fixture reference for what it prints.
 
 Every command that reads a deployment takes `--runtime-config <absolute-path>`
-after the subcommand; the maintained container image passes
+after the subcommand. The shared release image has no default arguments, so pass
+the path yourself. The `evidence` image built from `docker/Dockerfile` passes
 `/etc/registry-evidence/runtime.yaml`. That file supplies the absolute
 `package.root`. The earlier `--runtime` flag and `REGISTRY_EVIDENCE_RUNTIME`
 variable are refused with the replacement named, so a stale invocation fails

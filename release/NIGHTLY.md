@@ -202,12 +202,15 @@ rather than consulting the channel branch. Keep the complete tag in deployment
 records. A date alone does not identify a build because more than one source
 commit can exist on the same UTC date.
 
-Container deployments use the same immutable nightly tag on the product's
-existing package:
+Container deployments use the same immutable nightly tag on the image's
+package:
 
 ```text
-ghcr.io/registrystack/<product>:<tag>
+ghcr.io/registrystack/<image>:<tag>
 ```
+
+From base v0.63.0, `<image>` is `registry-service-runtime` or
+`registry-service-tools`. Earlier nightlies use the product's package.
 
 Resolve and record the container digest before deployment. The tag is
 immutable, while the digest is the registry identity that deployment tooling

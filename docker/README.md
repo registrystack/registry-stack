@@ -8,11 +8,16 @@ docker build -f docker/Dockerfile --target evidence -t registry-evidence .
 docker build -f docker/Dockerfile --target casework -t registry-casework .
 ```
 
-These locally built images are **not release evidence**. Starting with
-`v0.21.0`, every release publishes the official Evidence image as
-`ghcr.io/registrystack/evidence:<tag>`; take `<tag>` from the
-[latest release](https://github.com/registrystack/registry-stack/releases/latest).
-It is assembled from
+These locally built images are **not release evidence**. From `v0.63.0`,
+releases publish the Evidence and Casework servers in
+`ghcr.io/registrystack/registry-service-runtime:<tag>`. Pass the server name
+before its arguments, as
+[Choose a service image](../release/SERVICE-RUNTIME.md) shows. Releases from
+`v0.21.0` through the 0.62 line publish `ghcr.io/registrystack/evidence:<tag>`.
+Take `<tag>` from the
+[latest release](https://github.com/registrystack/registry-stack/releases/latest)
+or the release you run.
+Published images are assembled from
 `release/docker/` with byte-reproducible binaries built outside Docker by
 `release/scripts/build-release-binaries.sh`. Published deployments should pin
 the selected image by the digest recorded in the release manifest.
