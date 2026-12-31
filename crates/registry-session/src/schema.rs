@@ -135,12 +135,10 @@ pub fn schema_documents() -> Result<BTreeMap<&'static str, String>, serde_json::
                         "properties": {"productSigningKeys": {"maxProperties": 0}}
                     }}}}
                 },
-                // Without a public function, hosted modules must admit a sign-in.
+                // Without a function that has a service role, modules must admit a sign-in.
                 // The runtime checks that each service-only module is actually used.
                 "if": {"properties": {"functions": {"properties": {"entries": {
-                    "additionalProperties": {"properties": {"callers": {
-                        "not": {"required": ["public"]}
-                    }}}
+                    "additionalProperties": {"not": {"required": ["asService"]}}
                 }}}}},
                 "then": {"properties": {
                     "modules": {"items": {"properties": {"signIns": {"minItems": 1}}}}
@@ -622,13 +620,11 @@ mod tests {
     }
 
     #[test]
-    fn preview_service_schema_limits_private_modules_and_keys_to_the_preview() {
+    fn preview_service_schema_limits_keys_to_the_preview() {
         let schema = validator();
         let mut runtime = as_json(&crate::config::functions_tests::development_service_keys());
         assert!(schema.is_valid(&runtime));
         runtime.as_object_mut().unwrap().remove("cookieNamespace");
-        assert!(!schema.is_valid(&runtime));
-        runtime["modules"][2]["signIns"] = json!(["staff"]);
         assert!(!schema.is_valid(&runtime));
         runtime["functions"]["serviceIdentities"][0]
             .as_object_mut()
@@ -638,13 +634,20 @@ mod tests {
     }
 
     #[test]
-    fn hosted_schema_accepts_service_only_modules_for_public_functions() {
+    fn hosted_schema_accepts_service_only_modules_for_functions_with_a_service_role() {
         let schema = validator();
-        let mut runtime = as_json(&crate::config::functions_tests::hosted_public_booking_runtime());
-        assert!(schema.is_valid(&runtime));
-        runtime["functions"]["entries"]["renew"]["callers"] =
-            json!({"page": {"signIns": ["citizen"]}});
-        assert!(!schema.is_valid(&runtime));
+        for runtime in [
+            crate::config::functions_tests::hosted_public_booking_runtime(),
+            crate::config::functions_tests::hosted_flow_runtime(),
+        ] {
+            let mut runtime = as_json(&runtime);
+            assert!(schema.is_valid(&runtime));
+            runtime["functions"]["entries"]["renew"]
+                .as_object_mut()
+                .unwrap()
+                .remove("asService");
+            assert!(!schema.is_valid(&runtime));
+        }
     }
 
     fn validator() -> JSONSchema {

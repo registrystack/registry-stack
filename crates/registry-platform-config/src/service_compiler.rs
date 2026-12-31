@@ -96,6 +96,7 @@ const RESERVED_CLIENT_MEMBERS: &[&str] = &[
     "documentGeneration",
     "documents",
     "evidence",
+    "flow",
     "hasOwnProperty",
     "isPrototypeOf",
     "notifications",
@@ -452,7 +453,8 @@ pub struct ProductRef {
     /// has several, or the kind of any other product.
     pub name: LocalId,
     pub kind: ProductKind,
-    /// The project ID, for BReg, Evidence and one of several Casework projects.
+    /// The project ID, for BReg, Evidence, Flow and one of several Casework
+    /// projects.
     pub project: Option<LocalId>,
     /// The member of the generated client that reaches the product.
     pub member: String,
@@ -478,6 +480,7 @@ pub enum ProductKind {
     Notifications,
     DocumentGeneration,
     Booking,
+    Flow,
 }
 
 impl ProductKind {
@@ -492,7 +495,14 @@ impl ProductKind {
             Self::Notifications => "notifications",
             Self::DocumentGeneration => "document-generation",
             Self::Booking => "booking",
+            Self::Flow => "flow",
         }
+    }
+
+    /// Whether the product takes a token of the signed-in person. Flow takes
+    /// only the token of a service, and learns the person from its context.
+    pub const fn takes_person_token(self) -> bool {
+        !matches!(self, Self::Flow)
     }
 
     /// The kind a function may reach, or `None` for one it cannot call.
@@ -506,6 +516,7 @@ impl ProductKind {
             "notifications" => Self::Notifications,
             "document-generation" => Self::DocumentGeneration,
             "booking" => Self::Booking,
+            "flow" => Self::Flow,
             _ => return None,
         })
     }
@@ -1483,11 +1494,15 @@ impl FunctionFindings<'_> {
                 );
                 continue;
             };
-            let named = matches!(kind, ProductKind::Breg | ProductKind::Evidence)
-                || (kind == ProductKind::Casework && product.member.is_some());
+            let named = matches!(
+                kind,
+                ProductKind::Breg | ProductKind::Evidence | ProductKind::Flow
+            ) || (kind == ProductKind::Casework && product.member.is_some());
             let client_member = match (&product.member, kind) {
                 (Some(member), _) => member.clone(),
-                (None, ProductKind::Evidence) if name.as_str() != product.product => {
+                (None, ProductKind::Evidence | ProductKind::Flow)
+                    if name.as_str() != product.product =>
+                {
                     camel_case(name.as_str())
                 }
                 (None, kind) => camel_case(kind.as_str()),
@@ -1894,7 +1909,17 @@ fn resolve_functions(
         let as_caller = findings
             .products("/asCaller", &as_caller, products)
             .into_iter()
-            .map(|(_, product)| product)
+            .map(|(index, product)| {
+                if !product.kind.takes_person_token() {
+                    findings.add(
+                        &format!("/asCaller/{index}"),
+                        "rstack.service.function-as-caller-product",
+                        "Flow takes no token of a person, so a function cannot reach it as its caller.",
+                        "List it under asService. Flow still learns which signed-in person called the function.",
+                    );
+                }
+                product
+            })
             .collect();
         if let Some(page) = &callers.page {
             for (index, name) in page.roles.iter().enumerate() {
@@ -2297,7 +2322,7 @@ fn any_signed_in_person(findings: &mut FunctionFindings<'_>, member: &str) {
 }
 
 /// How a function names one of the service's products: a BReg project by
-/// its ID, the one Evidence project by its kind and each of
+/// its ID, the one Evidence or Flow project by its kind and each of
 /// several by its ID, and any other product by its kind.
 fn product_spelling(product: &Product, products: &[Product]) -> String {
     match product.product {
@@ -2692,7 +2717,7 @@ fn compile_products(
             }
             for (id, reference) in named.projects {
                 let pointer = format!("{pointer}/{}", id.as_str());
-                let member = if kind != "flow" && (has_member || id.as_str() != kind) {
+                let member = if has_member || id.as_str() != kind {
                     let member = client_member(&id, label, doc, &pointer, &mut members)?;
                     has_member.then_some(member)
                 } else {

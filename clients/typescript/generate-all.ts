@@ -20,6 +20,7 @@ const inputs = {
   evidence: '../../products/evidence/generated/registry-evidence.openapi.json',
   'evidence-oid4vp': '../../products/evidence/generated/registry-evidence-oid4vp.openapi.json',
   'evidence-oid4vci': '../../products/evidence/generated/registry-evidence-oid4vci.openapi.json',
+  flow: '../../products/flow/generated/registry-flow.openapi.json',
   notifications: '../../products/notifications/generated/registry-notifications.openapi.json',
   booking: '../../products/booking/generated/registry-booking.openapi.json',
   'breg-minimal': '../../products/breg/generated/minimal/generated/openapi.json',
@@ -44,7 +45,7 @@ const services: Record<string, ServiceDescription> = {
   },
   'breg-facility-all-products': {
     registers: { facility: { register: 'breg-facility', authorProfiles: ['facility-correction-author'] } },
-    products: ['casework', 'documents', 'evidence', 'evidence-oid4vci', 'notifications', 'document-generation', 'booking'],
+    products: ['casework', 'documents', 'evidence', 'evidence-oid4vci', 'notifications', 'document-generation', 'booking', 'flow'],
   },
   'two-registers': {
     registers: {

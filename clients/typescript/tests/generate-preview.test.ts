@@ -1094,7 +1094,7 @@ test('preview generation splits page and function bindings and keeps request cre
     .replace(versionComment(version), versionComment('0.55.1'))
     .replace(versionCheck(version), versionCheck('0.55.1'))
   assert.equal(createHash('sha256').update(snapshot).digest('hex'),
-    '1d60fbf3c32708d3ca332b49557a6868881975162f164b15b1611a94df7d2956')
+    '11c6938ec789e978075962010d96adcebd5c1147d124e44fdc4cbdbb90655443')
   const refused = generateFrom(facility, '--author-profile', 'licences=facility-reader')
   assert.equal(refused.status, 1)
   assert.match(refused.stderr, /cannot start Proposals/u)
@@ -4216,7 +4216,7 @@ test('a public function can use Booking under service authority but cannot send 
     functions: { show: { page: false, public: true, products: {}, serviceProducts: { counter: product } } },
   })
   assert.match(binding('booking'), /"counter":\{"kind":"booking","member":"booking","client":"booking"\}/u)
-  for (const product of ['notifications', 'document-generation']) {
+  for (const product of ['notifications', 'document-generation', 'flow']) {
     assert.throws(() => binding(product), /BReg or Booking only/u)
   }
 })
@@ -4230,8 +4230,10 @@ test('declared function references select typed clients for every callable produ
   const products = ['licence-registry:breg', 'civil-records:breg', 'adapter:adapter', 'document-generation:document-generation',
     'notifications:notifications', 'booking:booking', 'evidence:evidence',
     'casework:casework', 'documents:documents']
-  const result = generate(...registers, '--products', 'document-generation,notifications,booking,evidence,casework,documents',
-    '--preview-function', 'process=' + products.join(','))
+  // Flow takes no token of a person, so a function reaches it with its service role.
+  const flows = ['permit-renewal:flow', 'import_permit:flow']
+  const result = generate(...registers, '--products', 'document-generation,notifications,booking,evidence,casework,documents,flow',
+    '--preview-function', 'process=' + products.join(','), '--preview-service-function', 'process=' + flows.join(','))
   assert.equal(result.status, 0, result.stderr)
   const entry = join(generated, 'process.ts')
   writeFileSync(entry, [
@@ -4243,12 +4245,14 @@ test('declared function references select typed clients for every callable produ
     "void page.documentGeneration",
     "// @ts-expect-error Notifications is server-only",
     "void page.notifications",
+    "// @ts-expect-error Flow is server-only",
+    "void page.flow",
     "// @ts-expect-error Adapter is server-only",
     "void page.adapter",
     "// @ts-expect-error Registry metadata is server-only",
     "void page.licences.registryMetadata",
     "}",
-    "export const process = defineFunction('process', async (_request, { asCaller }) => {",
+    "export const process = defineFunction('process', async (_request, { asCaller, asService }) => {",
     "  await Promise.allSettled([",
     "    asCaller.licences.list('licence', { accessProfile: 'licence-officer' }),",
     "    asCaller.civilRecords.list('licence', { accessProfile: 'licence-officer' }),",
@@ -4260,6 +4264,8 @@ test('declared function references select typed clients for every callable produ
     "    asCaller.evidence.call('getEvidenceJwks'),",
     "    asCaller.casework.call('listReviewResults'),",
     "    asCaller.documents.listDocumentsPage(),",
+    "    asService.permitRenewal.call('getCapabilities'),",
+    "    asService.import_permit.call('getCapabilities'),",
     "  ])",
     "  return new Response(null, { status: 204 })",
     "})",
@@ -4283,7 +4289,7 @@ const { process } = await import(new URL('process.js', pathToFileURL(globalThis.
 const answer = await process.handle(new Request('http://127.0.0.1:8080/api/functions/process', { headers: platformHeaders() }), hostCall())
 assert.equal(answer.status, 204)
 assert.deepEqual(references.sort(), JSON.parse(globalThis.process.argv[3]).sort())
-`, compiled, JSON.stringify([...products.map(entry => entry.split(':')[0]), 'GET /products/civil-records/v1/registry']))
+`, compiled, JSON.stringify([...products, ...flows].map(entry => entry.split(':')[0]).concat('GET /products/civil-records/v1/registry')))
 })
 
 // Generate a short-lived certificate for loopback HTTPS only.

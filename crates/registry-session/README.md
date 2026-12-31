@@ -368,10 +368,9 @@ module's declared `product` alone:
   `tctx.actingFor` into a per-request `Txn-Token` (60 s lifetime on direct
   calls, capped at `min(iat + 60, ceil(wall_now + remaining))` on pass swaps)
   and attach `Registry-Acting-For`.
-- While no party is chosen, a direct page call to `documents` carries a
-  `Txn-Token` that names the person and their sign-in issuer. No other direct
-  call without a party carries a context.
-- `asService` pass swaps omit the party from the signed context and headers.
+- `asService` pass swaps to `flow` sign `tctx.actingFor` and attach no header.
+  `asService` pass swaps to any other product omit the party from the signed
+  context and headers.
 - Direct page calls or `asCaller` swaps to any other module (including
   a module with no declared `product`) and Casework
   review-door reads refuse with `403 acting-for.unsupported` before forwarding.
@@ -787,9 +786,9 @@ Party members appear on choice records and on party-bound function records:
 On `function-admit`, the party members appear whenever the session held a
 choice, including on journaled admission refusals. On `function-swap`, the
 party members appear only when Session signed that party into the swap's call
-context (`asCaller` to `breg` or `documents`),
+context (`asCaller` to `breg` or `documents`, `asService` to `flow`),
 on both the `ok` record and any linked `credentialWithheldFor` refusal, and are
-absent on every other swap record (including `asService` swaps, swaps refused with `acting-for.unsupported`, and signing refusals).
+absent on every other swap record (including `asService` swaps to any other product, swaps refused with `acting-for.unsupported`, and signing refusals).
 Like `principalPseudonym`, keyed party references use this journal's own audit
 key and do not compare across logs. `source-swap` (including review-door
 refusals with `acting-for.unsupported`), `function-end`, `sign-in`, `sign-out`,
@@ -817,8 +816,8 @@ any browser session cookie or caller authority. It cannot declare `page`,
 `machine` callers or `asCaller`, and its `timeoutSeconds` is 1
 to 60. Instead it declares its own `asService` role with a dedicated issuer
 client reserved exclusively for public functions, reaching only declared BReg
-and Booking modules. Modules used only by a public function's service
-authority may declare `signIns: []`.
+and Booking modules. Modules used only by the service authority of
+functions may declare `signIns: []`.
 
 Browser and non-browser clients call the public function at
 `/api/functions/<id>`. They may omit `Registry-Client` or send
@@ -962,6 +961,8 @@ served. `/healthz` is unaffected.
 | `platform.session-runtime.function-module-unknown` | An `asCaller` entry names a module that `modules` does not declare. |
 | `platform.session-runtime.function-module-without-product` | An `asCaller` entry names a module without a `product`. |
 | `platform.session-runtime.function-product-not-callable` | A non-public function's `asCaller` or `asService.products` names a module whose `product` is not callable from a service function (such as `evidence-oid4vp`). Remove it from the function, or reach that module from a page instead. |
+| `platform.session-runtime.module-takes-no-person` | A module with `product: flow` admits a sign-in kind, or leaves `signIns` out, which admits every kind. Flow takes no token of a person. Set `signIns: []`. |
+| `platform.session-runtime.function-as-caller-product` | An `asCaller` entry names a module with `product: flow`. Flow takes no token of a person. Name the module in `asService.products`. |
 | `platform.session-runtime.function-module-not-admitted` | An `asCaller` entry names a module that admits none of the function's `callers.page.signIns` kinds, so the function could never reach the product. Name another module, or add a caller kind to the module's `signIns`. |
 | `platform.session-runtime.function-product-repeated` | A function names the same `product` twice in `asCaller`. Name it once. |
 | `platform.session-runtime.function-product-two-modules` | Two functions reach one `product` through different modules, but the internal door has one route per product. Use the same module in both. |

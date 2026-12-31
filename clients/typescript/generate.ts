@@ -13,7 +13,7 @@ const unescape = (key: string) => key.replaceAll('~1', '/').replaceAll('~0', '~'
 const child = (pointer: string, key: string) => pointer + '/' + escape(key)
 const fail = (pointer: string, reason: string): never => { throw new Error(pointer + ': ' + reason) }
 
-export const serverOnly: readonly string[] = ['evidence-oid4vci', 'notifications', 'document-generation']
+export const serverOnly: readonly string[] = ['evidence-oid4vci', 'notifications', 'document-generation', 'flow']
 
 const unconstrained: Record<string, readonly string[]> = {
   'Registry Booking API': ['/components/schemas/AppointmentHistoryEntryDocument/properties/detail'],
@@ -26,6 +26,10 @@ const unconstrained: Record<string, readonly string[]> = {
     'ReviewTaskDraftInput/properties/body', 'RoutingPredicate/oneOf/0/properties/equals',
     'RoutingPredicate/oneOf/1/properties/oneOf/items',
   ].map(pointer => '/components/schemas/' + pointer),
+  'Registry Flow': [
+    '/components/schemas/HookEnvelope/properties/data',
+    '/components/schemas/Status/properties/output',
+  ],
   'Registry Notifications API': [
     '/components/schemas/SubmitMessageRequest/properties/data',
     '/components/schemas/TemplatePreviewRequest/properties/data',
@@ -938,7 +942,7 @@ export function generate(source: string, settings: Settings = {}): string {
             mode = 'json'
             validationRoots.add(schemaAt)
           }
-          else if (media === 'application/dc+sd-jwt' || media.endsWith('+jwt')
+          else if (media === 'text/plain' || media === 'application/dc+sd-jwt' || media.endsWith('+jwt')
             || (breg && method === 'get' && path.startsWith('/v1/statistics/') && media === 'text/csv')) mode = 'text'
           else if (media === '*/*' || media === 'application/octet-stream' || media === 'application/pdf') mode = 'binary'
           else mode = fail(schemaAt, 'unsupported success media')

@@ -63,6 +63,14 @@
       "types": "./dist/generated/document-generation.d.ts",
       "default": "./dist/generated/document-generation.js"
     },
+    "./products/flow": {
+      "browser": {
+        "types": "./dist/server-only.d.ts",
+        "default": null
+      },
+      "types": "./dist/generated/flow.d.ts",
+      "default": "./dist/generated/flow.js"
+    },
     "./products/notifications": {
       "browser": {
         "types": "./dist/server-only.d.ts",

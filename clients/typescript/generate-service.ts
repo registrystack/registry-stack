@@ -44,6 +44,7 @@ const productClients = {
   notifications: 'NotificationsClient',
   'document-generation': 'DocumentGenerationClient',
   booking: 'BookingClient',
+  flow: 'FlowClient',
 } as const
 
 function proposalStartRows(source: string): string[] {
@@ -432,7 +433,7 @@ export function generateService(description: ServiceDescription, settings: Servi
     ...(pageEntry ? [
       '/**',
       ' * The client for a page. It sends no `Authorization`, sends cookies to the page\'s own origin',
-      ' * only and sends `Registry-Client: page` on every call. OID4VCI, Notifications and Document Generation',
+      ' * only and sends `Registry-Client: page` on every call. OID4VCI, Notifications, Document Generation and Flow',
       ...(adapterMembers.length ? [' * are server-only products, and Adapter members are server-only.'] : [' * are server-only products.']),
       ' */',
       'export function createRegistryClient(options: PageClientOptions' + (previewPage ? ' = {}' : '') + '): RegistryClient {',
@@ -1879,7 +1880,8 @@ export function generatePreviewFunctionBinding(settings: PreviewBindingSettings)
             throw new Error('Function ' + name + ' declares a ' + kind + ' product. Generate the binding with that product.')
           }
           client = productField(kind)
-          if (kind === 'evidence') {
+          // A service can have several Evidence and several Flow projects, each with its own member.
+          if (kind === 'evidence' || kind === 'flow') {
             member = reference.replace(/-+([a-z0-9_])/gu, (_, letter: string) => letter.toUpperCase()).replace(/-+$/u, '')
           } else {
             const previous = fixedReferences.get(kind)

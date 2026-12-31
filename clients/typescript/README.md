@@ -71,9 +71,9 @@ This holds for `call()`, `available`, `invoke`, `conditions`, `list` and `read`.
 
 The server entry refuses to construct where `globalThis.document` exists, with a
 `TypeError`. The page entry refuses a `token` member with a `TypeError`, and
-keeps Notifications, Document Generation and OID4VCI server-only, in the type and at run time.
+keeps Notifications, Document Generation, Flow and OID4VCI server-only, in the type and at run time.
 For a browser bundle, generate a service with page products only. The package
-blocks direct imports of the three server products under the browser condition.
+blocks direct imports of the four server products under the browser condition.
 
 `createRegistryClient` and `createRegistryServerClient` have no audience
 parameter yet.
@@ -276,6 +276,26 @@ const { data } = await renderer.call('postV1RenderByType', {
 })
 if ('bytes' in data) console.log(data.bytes.byteLength)
 ```
+
+### Registry Flow
+
+A function starts a flow with its service role. Flow takes no token of a person,
+and learns from Session which signed-in person called the function. The client
+is `asService.flow` when the service has one Flow project. With several, each
+has the name of its project, such as `asService.importPermit`.
+
+```ts
+const { data } = await asService.flow.call('startRun', {
+  path: { flow: 'permit-renewal' },
+  body: { application: 'application-123' },
+  idempotencyKey: 'application-123',
+})
+console.log(data.run)
+```
+
+Give the `idempotencyKey` yourself. A repeated call with the same key finds the
+case it started before. Without one, the client makes a random key, so a repeated
+call starts another case.
 
 ### Several Proposal author profiles
 
@@ -597,7 +617,7 @@ client. Every project needs its own path, so a call for one office cannot reach
 another.
 
 Register members cannot use a product ID or the corresponding JavaScript field.
-If a register uses `booking`, `notifications`, `document-generation` or
+If a register uses `booking`, `notifications`, `flow`, `document-generation` or
 `documentGeneration`, the generator stops before writing any files. Give the
 register a different member name, for example `--register appointments=./projects/booking`,
 and use the same member for its route and profiles. The project path can stay unchanged.

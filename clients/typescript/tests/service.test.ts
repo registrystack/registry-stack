@@ -12,6 +12,7 @@ import { make } from './helpers.ts'
 import { Client as Casework } from '../generated/casework.ts'
 import { Client as Documents } from '../generated/documents.ts'
 import { Client as DocumentGeneration } from '../generated/document-generation.ts'
+import { Client as Flow } from '../generated/flow.ts'
 import { Client as Notifications } from '../generated/notifications.ts'
 import { Client as Oid4vci } from '../generated/evidence-oid4vci.ts'
 import { Client as Evidence } from '../generated/evidence.ts'
@@ -174,7 +175,7 @@ test('the server entry sends the bearer, omits cookies and does not send the pag
 test('the server entry refuses to construct where a document exists', () => {
   Object.defineProperty(globalThis, 'document', { value: hostile, configurable: true })
   try {
-    for (const ServerClient of [DocumentGeneration, Notifications, Oid4vci]) {
+    for (const ServerClient of [DocumentGeneration, Flow, Notifications, Oid4vci]) {
       assert.throws(() => new ServerClient(new Transport({ baseUrl })), /server/u)
     }
     assert.throws(() => withRegistryMetadata({ register: {}, scoped: new Transport({ baseUrl }) }, Minimal.registryMetadataProblems), /server/u)
@@ -240,13 +241,13 @@ test('the generator refuses unknown products and a register that is not a BReg m
 test('service generation imports the hyphenated product and exposes its camel case field only on servers', () => {
   const description = {
     registers: { directory: { register: 'breg-minimal', authorProfiles: ['directory-editor'] } },
-    products: ['documents', 'booking', 'document-generation', 'notifications'],
+    products: ['documents', 'booking', 'document-generation', 'flow', 'notifications'],
   }
   const service = generateService(description)
   assert.match(service, /import \{ Client as DocumentGenerationClient \} from "@registrystack\/client\/products\/document-generation"/u)
   assert.match(service, /documentGeneration: new DocumentGenerationClient\(transport\)/u)
   const page = generateService(description, { entry: 'preview-page' })
-  assert.doesNotMatch(page, /products\/(document-generation|notifications)/u)
+  assert.doesNotMatch(page, /products\/(document-generation|flow|notifications)/u)
 })
 
 test('the generator is deterministic and attaches the helpers when installed', () => {
@@ -666,7 +667,7 @@ test('OID4VCI is available only in the server entry of a service that installs i
 })
 
 test('generation refuses colliding register member names', () => {
-  for (const member of ['casework', 'oid4vci', 'booking', 'notifications', 'document-generation', 'documentGeneration', 'constructor', '__proto__']) {
+  for (const member of ['casework', 'oid4vci', 'booking', 'notifications', 'flow', 'document-generation', 'documentGeneration', 'constructor', '__proto__']) {
     assert.throws(() => generateService({
       registers: { [member]: { register: 'breg-minimal' } }, products: [],
     }), new RegExp(member))

@@ -15,36 +15,47 @@
   describes, then set `authentication.callContext` in the Document Store. Do
   both before the first of these people signs in. `check` and startup note the
   store's setting, `check --format json` as `documentStore`.
-- `rstack dev` can send Casework task events to a webhook function of the same
-  service with `bindings.caseworkHooks`. The new `task-notices` example turns
-  them into emails through Registry Notifications.
-- Fixed: a preview that serves a review page and has only webhook or machine
-  functions now starts. Before, it was refused because it looked for a page
-  function.
-
-- BREAKING: `rstack dev check` and `rstack dev start` refuse mistakes that
-  before only stopped a run once its services were up:
-
-  - A step of the `journeyFile` that expects success but calls a path the BReg
-    project does not serve, sends a body member that path does not take, or
-    leaves out one it requires, such as the `preconditions` of an Action that
-    changes a stored Record. The message lists the paths or members that are
-    valid. Use the `apiName` of a field, or its `id` in camel case when it has
-    none.
-  - A step of the BReg project's `tests/journeys.yaml` that states another
-    `claims.principal` than the subject of its test person, when the run signs
-    the tokens itself.
-  - A Casework project whose review policies all read the BReg project through a
-    context provider, while `dev.yaml` has no
-    `bindings.caseworkContextProvider`.
-  - A step that expects Booking to hold, book or change an appointment in a run
-    that issues no task grant.
-
-  Correct the step or add the binding the message names. The checks of a
-  request to BReg or Booking leave a step that expects a refusal alone.
-- `rstack dev check` says when a run with Booking has nothing that issues a task
-  grant, so it can show free times but cannot book. The JSON report has
-  `bookingTaskGrants: none-issued`.
+- Session has modules for Flow. A module that declares `product: flow` is
+  reached from a function with its service role, and Session signs the person who
+  called into the `Txn-Token` of that call, with an identifier for this one
+  context (`jti`) and whether the person signed in at an external provider
+  (`rctx.signInExternal`). If the person acts for a party, the
+  context and the audit entry name the party too, without a
+  `Registry-Acting-For` header. Service calls to other products are unchanged.
+  `rstack service check` and `registry-session check` refuse Flow under
+  `asCaller`, because Flow takes no token of a person. For the same reason
+  Session requires `signIns: []` on a Flow module.
+- `signIns: []` closes a module to every signed-in person also when a page,
+  machine or webhook function reaches it with its service role. Only a public
+  function or a development preview could use such a module before. Session still
+  refuses it when a function lists the module under `asCaller`.
+- `@registrystack/client/products/flow` is a typed client for Flow. Like the
+  Notifications client, it is for servers and functions only.
+- BREAKING: A function in `service.yaml` can reach Flow. List `flow` in its
+  `asService.products` when the service has one Flow project, or the project ID
+  when it has several, and give the role a `flow` access profile. A public
+  function still reaches only BReg and Booking. The generated client has a
+  `flow` member, so `flow` is now a reserved name. This affects services with a
+  BReg project or an additional Evidence project called `flow`, and with a Flow
+  project whose name is reserved or gives the same client member as another
+  project.
+  - Migration: give the project another ID in `service.yaml` and use it in the
+    function lists, in role access profiles and in `dev.yaml`.
+  - Confirm: `rstack service check service.yaml` passes.
+  - Before:
+    ```yaml
+    products:
+      breg:
+        projects:
+          flow: {path: registry}
+    ```
+    After:
+    ```yaml
+    products:
+      breg:
+        projects:
+          river-flow: {path: registry}
+    ```
 - BREAKING: Use `booking`, `document-generation` and `notifications` for
   components, Session products and local IDs. In `service.yaml` and
   `dev.yaml`, replace the fixed fields `products.scheduling`,
