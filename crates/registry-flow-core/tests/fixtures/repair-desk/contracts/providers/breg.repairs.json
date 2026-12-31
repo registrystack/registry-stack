@@ -1,0 +1,107 @@
+{
+  "apiVersion": "id.registrystack.org/formats/flow/provider/v1alpha2",
+  "kind": "FlowProvider",
+  "version": "1",
+  "provider": "breg.repairs",
+  "events": {
+    "requested": {
+      "version": "1",
+      "fields": {
+        "recordId": {"type": "reference", "basis": "confirmed"},
+        "revision": {"type": "integer", "minimum": 1, "maximum": 9007199254740991, "basis": "confirmed"}
+      }
+    }
+  },
+  "operations": {
+    "read": [
+      {
+        "activity": "read-record",
+        "recipient": "repairs",
+        "purpose": "assignment",
+        "settings": {"projection": "repair"},
+        "inputs": {
+          "recordId": {"type": "reference", "basis": "confirmed"},
+          "revision": {"type": "integer", "minimum": 1, "maximum": 9007199254740991, "basis": "confirmed"}
+        },
+        "origins": {
+          "recordId": {"start": true, "group": "request", "field": "recordId", "trigger": {"provider": "breg.repairs", "event": "requested", "version": "1"}},
+          "revision": {"start": true, "group": "request", "field": "revision", "trigger": {"provider": "breg.repairs", "event": "requested", "version": "1"}}
+        },
+        "outputs": {
+          "status": {"type": "code", "basis": "confirmed", "codes": ["open"]},
+          "recordId": {"type": "reference", "basis": "confirmed"},
+          "revision": {"type": "integer", "minimum": 1, "maximum": 9007199254740991, "basis": "confirmed"},
+          "workshop": {"type": "string", "maximumLength": 32, "basis": "confirmed"},
+          "initiator": {"type": "reference", "basis": "confirmed"}
+        },
+        "correlates": {"recordId": "recordId", "revision": "revision"},
+        "native": {
+          "project": "repairs",
+          "revision": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "inputs": {},
+          "outputs": {"workshop": "workshop"},
+          "effects": [],
+          "recordType": "repair"
+        },
+        "recovery": {
+          "method": "read",
+          "protection": "none",
+          "maximumAttempts": 3,
+          "retryDelaySeconds": 5,
+          "windowSeconds": 3600,
+          "evidenceSeconds": 86400
+        }
+      }
+    ],
+    "action": [
+      {
+        "activity": "run-registry-action",
+        "recipient": "repairs",
+        "purpose": "assignment",
+        "settings": {"action": "assign_workshop"},
+        "exclusiveKey": "recordId",
+        "inputs": {
+          "recordId": {"type": "reference", "basis": "confirmed"},
+          "revision": {"type": "integer", "minimum": 1, "maximum": 9007199254740991, "basis": "confirmed"},
+          "workshop": {"type": "string", "maximumLength": 32, "basis": "confirmed"},
+          "approval": {"type": "reference", "basis": "confirmed"}
+        },
+        "origins": {
+          "recordId": {"group": "order", "provider": "breg.repairs", "operation": "read", "settings": {"projection": "repair"}, "field": "recordId"},
+          "revision": {"group": "order", "provider": "breg.repairs", "operation": "read", "settings": {"projection": "repair"}, "field": "revision"},
+          "workshop": {"group": "order", "provider": "breg.repairs", "operation": "read", "settings": {"projection": "repair"}, "field": "workshop"},
+          "approval": {
+            "group": "approval",
+            "provider": "casework.repairs",
+            "operation": "review",
+            "settings": {"office": "maintenance", "policy": "assignment", "version": "1"},
+            "field": "receipt",
+            "inputs": {
+              "recordId": {"group": "order", "provider": "breg.repairs", "operation": "read", "settings": {"projection": "repair"}, "field": "recordId"},
+              "revision": {"group": "order", "provider": "breg.repairs", "operation": "read", "settings": {"projection": "repair"}, "field": "revision"},
+              "workshop": {"group": "order", "provider": "breg.repairs", "operation": "read", "settings": {"projection": "repair"}, "field": "workshop"}
+            }
+          }
+        },
+        "outputs": {"status": {"type": "code", "basis": "confirmed", "codes": ["committed", "refused", "conflict"]}},
+        "native": {
+          "project": "repairs",
+          "revision": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "inputs": {"recordId": "recordId", "revision": "revision", "workshop": "workshop"},
+          "outputs": {},
+          "effects": ["repair"],
+          "actionRevision": "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        },
+        "recovery": {
+          "method": "lookup",
+          "protection": "business-key",
+          "maximumAttempts": 3,
+          "retryDelaySeconds": 5,
+          "windowSeconds": 3600,
+          "evidenceSeconds": 86400,
+          "settlement": "by-key"
+        }
+      }
+    ]
+  }
+}

@@ -1,0 +1,28 @@
+{
+  "apiVersion": "id.registrystack.org/formats/flow/example/v1alpha2",
+  "kind": "FlowExample",
+  "process": "assign",
+  "input": {"recordId": "pump-17", "revision": 4},
+  "events": [
+    {"step": "read", "response": {"status": "open", "recordId": "pump-17", "revision": 4, "workshop": "North depot", "initiator": "fixture:foreman"}},
+    {"step": "again[1]/review", "response": {"status": "approved", "receipt": "fixture:assignment-1"}},
+    {"step": "again[1]/write", "response": {"status": "refused"}},
+    {"step": "again[2]/review", "response": {"status": "approved", "receipt": "fixture:assignment-2"}},
+    {"step": "again[2]/write", "response": {"status": "conflict"}},
+    {"step": "again[3]/review", "response": {"status": "approved", "receipt": "fixture:assignment-3"}},
+    {"step": "again[3]/write", "response": {"status": "refused"}}
+  ],
+  "expect": {
+    "calls": [
+      {"step": "read", "operation": "register.read", "values": {"recordId": "pump-17", "revision": 4}},
+      {"step": "again[1]/review", "operation": "offices.review", "policy": "assignment", "initiator": "fixture:foreman", "values": {"recordId": "pump-17", "revision": 4, "workshop": "North depot"}},
+      {"step": "again[1]/write", "operation": "register.action", "values": {"recordId": "pump-17", "revision": 4, "workshop": "North depot", "approval": "fixture:assignment-1"}},
+      {"step": "again[2]/review", "operation": "offices.review", "policy": "assignment", "initiator": "fixture:foreman", "values": {"recordId": "pump-17", "revision": 4, "workshop": "North depot", "previousReason": "refused"}},
+      {"step": "again[2]/write", "operation": "register.action", "values": {"recordId": "pump-17", "revision": 4, "workshop": "North depot", "approval": "fixture:assignment-2"}},
+      {"step": "again[3]/review", "operation": "offices.review", "policy": "assignment", "initiator": "fixture:foreman", "values": {"recordId": "pump-17", "revision": 4, "workshop": "North depot", "previousReason": "conflict"}},
+      {"step": "again[3]/write", "operation": "register.action", "values": {"recordId": "pump-17", "revision": 4, "workshop": "North depot", "approval": "fixture:assignment-3"}}
+    ],
+    "end": "escalated",
+    "output": {}
+  }
+}
