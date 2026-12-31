@@ -35,7 +35,7 @@
     },
     {
       "display": "--runtime <RUNTIME>",
-      "description": "Path to the runtime configuration for worker operations",
+      "description": "Path to the runtime configuration for worker operations and check",
       "always_required": false,
       "repeatable": false,
       "default_values": [],
@@ -66,7 +66,7 @@
     {
       "name": "check",
       "invocation": "flow-host check",
-      "about": "Check the installation file's shape offline without a runtime or credentials",
+      "about": "Check the installation file offline without credentials. With --runtime, also check the runtime file and compare the package it names",
       "long_about": null,
       "usage": "flow-host --installation <INSTALLATION> check [OPTIONS]",
       "arguments": [],
@@ -138,6 +138,36 @@
           "description": "Write a limited, offline service snapshot to a new file",
           "always_required": false,
           "repeatable": false,
+          "default_values": [],
+          "possible_values": [],
+          "environment": null
+        },
+        {
+          "display": "-h, --help",
+          "description": "Print help",
+          "always_required": false,
+          "repeatable": false,
+          "default_values": [],
+          "possible_values": [],
+          "environment": null
+        }
+      ],
+      "constraints": [],
+      "subcommands": []
+    },
+    {
+      "name": "doctor",
+      "invocation": "flow-host doctor",
+      "about": "Ask each owner of the runtime once whether its steps can run, and change nothing. Exit code 0: all can. 3: an owner or a token gives no answer. 1: one does not fit or must be corrected",
+      "long_about": null,
+      "usage": "flow-host --installation <INSTALLATION> doctor [OPTIONS]",
+      "arguments": [],
+      "options": [
+        {
+          "display": "--prior <PRIOR>",
+          "description": "Supply the same prior runtimes as for serve",
+          "always_required": false,
+          "repeatable": true,
           "default_values": [],
           "possible_values": [],
           "environment": null

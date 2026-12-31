@@ -55,3 +55,29 @@ test('Flow reads its counters as text', async () => {
   }))
   assert.equal((await client.call('getMetrics')).data.text, 'flow_runs 1\n')
 })
+
+const occurrence = 'sha256:' + 'a'.repeat(64)
+
+function readHeldRequest(nextAction: string) {
+  const client = new Client(new Transport({
+    baseUrl: 'https://flow.example', token: () => 'fixture',
+    fetch: async () => Response.json({
+      ...status, state: 'blocked', occurrences: {
+        byState: { unknown: 1 }, byDisposition: {},
+        details: { [occurrence]: { state: 'unknown', nextAction } },
+      },
+    }),
+  }))
+  return client.call('getRun', { path: { run } })
+}
+
+for (const action of ['cancel', 'close-unverified']) {
+  test('Flow status preserves the ' + action + ' action for a held request', async () => {
+    const { data } = await readHeldRequest(action)
+    assert.equal(data.occurrences?.details[occurrence]?.nextAction, action)
+  })
+}
+
+test('Flow status rejects an unknown action for a held request', async () => {
+  await assert.rejects(readHeldRequest('unexpected-action'), { kind: 'unexpected', reason: 'schema' })
+})

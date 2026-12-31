@@ -109,6 +109,49 @@
         ],
         "type": "object"
       },
+      "ChangedSince": {
+        "additionalProperties": false,
+        "description": "What has happened to the run after the revision that the caller had read.\nWithout read-all it has only the state, which the status shows too.",
+        "properties": {
+          "commands": {
+            "description": "The kinds of the commands that were accepted in the meantime.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "settled": {
+            "description": "Requests that got their last answer, or that Flow or a person ended.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "state": {
+            "description": "The state of the run when the command came.",
+            "type": "string"
+          },
+          "steps": {
+            "description": "The steps of these requests.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "state"
+        ],
+        "type": "object"
+      },
       "Command": {
         "additionalProperties": false,
         "properties": {
@@ -119,7 +162,12 @@
             "format": "uuid",
             "type": "string"
           },
+          "evenIfChanged": {
+            "description": "Only with `cancel` or `withdraw`: stop also if something has happened to\nthe run since the expected revision. The answer says in `changedSince` what.\nWithout it such a stop is refused with `flow.run.changed`.",
+            "type": "boolean"
+          },
           "expectedRevision": {
+            "description": "The revision of the status that the caller has read. A later one that\nonly a check has added does not refuse the command.",
             "format": "int64",
             "type": "integer"
           },
@@ -492,9 +540,28 @@
       "LookupSummary": {
         "additionalProperties": false,
         "properties": {
+          "actionFrom": {
+            "description": "When the named action is accepted, if it has to wait for the end of a\nrecovery window.",
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "admittedAt": {
             "format": "date-time",
             "type": "string"
+          },
+          "changedSince": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ChangedSince"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Only in the answer to a `cancel` or `withdraw` with `evenIfChanged` that\nwould have been refused without it."
           },
           "checkExpectedAt": {
             "format": "date-time",
@@ -529,6 +596,17 @@
               "string",
               "null"
             ]
+          },
+          "mayHaveArrived": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/OpenRequests"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Only in the answer to a command for a v1alpha2 run: requests that have\nleft and may have arrived, also after the caller read the status. A\n`cancel` or `withdraw` asks each owner to close them. A repeated command\nreturns the count from when it was accepted."
           },
           "nextAction": {
             "type": [
@@ -598,18 +676,32 @@
         "type": "object"
       },
       "OccurrenceAction": {
-        "enum": [
-          "await-dispatch",
-          "await-office",
-          "await-owner",
-          "await-lookup",
-          "await-closure",
-          "await-stop",
-          "await-operator",
-          "await-restore",
-          "reconcile"
-        ],
-        "type": "string"
+        "oneOf": [
+          {
+            "enum": [
+              "await-dispatch",
+              "await-office",
+              "await-owner",
+              "await-lookup",
+              "await-closure",
+              "await-stop",
+              "await-operator",
+              "await-restore",
+              "reconcile"
+            ],
+            "type": "string"
+          },
+          {
+            "const": "cancel",
+            "description": "Asking the owner cannot help. A cancel ends the step.",
+            "type": "string"
+          },
+          {
+            "const": "close-unverified",
+            "description": "Only a person can end the step, with an unknown outcome.",
+            "type": "string"
+          }
+        ]
       },
       "OccurrenceDisposition": {
         "enum": [
@@ -648,6 +740,14 @@
               }
             ],
             "description": "The access to a document that this step gave. A cancel or the end of\nthe run does not take it back."
+          },
+          "actionFrom": {
+            "description": "When the named action is accepted, if it has to wait for the end of a\nrecovery window.",
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "cutoff": {
             "description": "End of the current recovery window, or of the run for a request that has\nnot left. Only the owner can prove expiry.",
@@ -861,6 +961,28 @@
         ],
         "type": "object"
       },
+      "OpenRequests": {
+        "additionalProperties": false,
+        "description": "Requests that no owner has answered for good.",
+        "properties": {
+          "requests": {
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "steps": {
+            "description": "The steps that sent them. Only for a caller with read-all.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "requests"
+        ],
+        "type": "object"
+      },
       "Problem": {
         "properties": {
           "code": {
@@ -1027,9 +1149,28 @@
       },
       "Status": {
         "properties": {
+          "actionFrom": {
+            "description": "When the named action is accepted, if it has to wait for the end of a\nrecovery window.",
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "admittedAt": {
             "format": "date-time",
             "type": "string"
+          },
+          "changedSince": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ChangedSince"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Only in the answer to a `cancel` or `withdraw` with `evenIfChanged` that\nwould have been refused without it."
           },
           "checkExpectedAt": {
             "format": "date-time",
@@ -1064,6 +1205,17 @@
               "string",
               "null"
             ]
+          },
+          "mayHaveArrived": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/OpenRequests"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Only in the answer to a command for a v1alpha2 run: requests that have\nleft and may have arrived, also after the caller read the status. A\n`cancel` or `withdraw` asks each owner to close them. A repeated command\nreturns the count from when it was accepted."
           },
           "nextAction": {
             "type": [
@@ -1311,6 +1463,11 @@
                 "schema": {
                   "additionalProperties": false,
                   "properties": {
+                    "connections": {
+                      "const": "incomplete",
+                      "description": "Present while the steps of at least one connection wait, because its owner has not passed its first check. All other steps go on.",
+                      "type": "string"
+                    },
                     "status": {
                       "const": "ready",
                       "type": "string"

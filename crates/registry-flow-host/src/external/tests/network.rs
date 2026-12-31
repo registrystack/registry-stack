@@ -40,19 +40,25 @@ pub(in crate::external) const LOCAL: &str = "FLOW_TEST_EXTERNAL_IP";
 
 #[derive(Default)]
 pub(in crate::external) struct Credential(AtomicU8);
-#[async_trait::async_trait]
-impl TokenProvider for Credential {
-    async fn bearer_token(&self) -> Result<http::BearerToken, http::TokenError> {
+impl Credential {
+    fn fixture_value(&self) -> Result<&'static str, http::TokenError> {
         match self.0.load(Ordering::SeqCst) {
-            0 => http::BearerToken::new("synthetic-one"),
-            1 => http::BearerToken::new("synthetic-two"),
-            3 => http::BearerToken::new(FLOW),
-            4 => http::BearerToken::new(RENEWED),
-            5 => http::BearerToken::new(OTHER),
+            0 => Ok("synthetic-one"),
+            1 => Ok("synthetic-two"),
+            3 => Ok(FLOW),
+            4 => Ok(RENEWED),
+            5 => Ok(OTHER),
             _ => Err(http::TokenError::Invalid {
                 reason: "access revoked",
             }),
         }
+    }
+}
+
+#[async_trait::async_trait]
+impl TokenProvider for Credential {
+    async fn bearer_token(&self) -> Result<http::BearerToken, http::TokenError> {
+        http::BearerToken::new(self.fixture_value()?)
     }
 }
 
@@ -633,8 +639,7 @@ impl Partner {
             let (socket, _) = listener.accept().await.unwrap();
             let mut socket = tls().accept(socket).await.unwrap();
             let packet = serve(&mut socket, None).await;
-            let token = f.token.bearer_token().await.unwrap();
-            let auth = format!("Bearer {}", token.expose());
+            let auth = format!("Bearer {}", f.token.fixture_value().unwrap());
             assert!(packet.header("authorization") == Some(auth.as_str()));
             let committed = json!({"requestKey":key,"id":"confirmed"});
             let response = match mode {

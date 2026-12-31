@@ -180,6 +180,7 @@ impl Office {
         // The owner may already have admitted the successor. A lookup or
         // close must remain possible after the previous result has expired.
         if mode == Mode::Dispatch && protected.get("returnPredecessor").is_some() {
+            let policy = policy.ok_or(Error::Denied)?;
             if protected["returnPredecessor"].get("receipt").is_none() {
                 // Legacy inline evidence was verified by validate_display.
                 let until: chrono::DateTime<chrono::Utc> = serde_json::from_value(
