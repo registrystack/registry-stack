@@ -259,6 +259,48 @@ test('Document Store receipt reads repeat the original key and body without crea
   ])
 })
 
+test('Document Store settlements close the original key and never a generated one', async () => {
+  const requests: unknown[] = []
+  const documents = make(Documents, {
+    baseUrl: 'https://registry.example', token: () => 'fixture',
+    fetch: async (url, init, operation) => {
+      requests.push([new URL(String(url)).pathname, operation?.mutating,
+        new Headers(init?.headers).get('idempotency-key'), JSON.parse(String(init?.body))])
+      return Response.json({ status: 'closed' })
+    },
+  })
+  const reservation = { policyId: 'notice', expectedDigest: 'sha256:' + 'a'.repeat(64), length: 5, mediaType: 'application/pdf' }
+  const grant = { versionId: 'v1', grantee: { kind: 'human', subject: 'reader', issuer: 'https://people.example' } } as const
+  const path = { documentId: 'notice' }
+  const missing = { name: 'TypeError', message: 'Receipt lookup requires its original idempotency key' }
+  await assert.rejects(documents.call('settleDocumentReservation', { body: reservation } as never), missing)
+  await assert.rejects(documents.call('settleDocumentGrant', { path, body: grant } as never), missing)
+  await documents.call('settleDocumentReservation', { body: reservation, idempotencyKey: 'reserve' })
+  await documents.call('settleDocumentGrant', { path, body: grant, idempotencyKey: 'grant' })
+  assert.deepEqual(requests, [
+    ['/v1/document-reservation-settlements', true, 'reserve', reservation],
+    ['/v1/documents/notice/grant-settlements', true, 'grant', grant],
+  ])
+})
+
+test('Notifications settlement closes the original key and never a generated one', async () => {
+  const requests: unknown[] = []
+  const notifications = make(Notifications, {
+    baseUrl: 'https://registry.example', token: () => 'fixture',
+    fetch: async (url, init, operation) => {
+      requests.push([new URL(String(url)).pathname, operation?.mutating,
+        new Headers(init?.headers).get('idempotency-key')])
+      return Response.json({ outcome: 'prevented', binding: 'sha256:' + 'a'.repeat(64) })
+    },
+  })
+  const body = {} as never
+  await assert.rejects(notifications.call('settleMessage', { body } as never),
+    { name: 'TypeError', message: 'Receipt lookup requires its original idempotency key' })
+  assert.deepEqual(requests, [])
+  await notifications.call('settleMessage', { body, idempotencyKey: 'original-key' })
+  assert.deepEqual(requests, [['/v1/messages/settle', true, 'original-key']])
+})
+
 test('Booking receipt lookup needs the original key and sends exactly it as a read', async () => {
   const keys: Array<string | null> = []
   const booking = make(Booking, fixture(async (_url, init) => {
