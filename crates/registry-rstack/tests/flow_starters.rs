@@ -18,6 +18,9 @@ fn report(cmd: &mut Command) -> Result<Value, String> {
     let result: Value = serde_json::from_slice(&output.stdout)
         .unwrap_or_else(|_| panic!("{cmd:?}: {}", String::from_utf8_lossy(&output.stderr)));
     if !output.status.success() {
+        if let Some(message) = result["error"]["message"].as_str() {
+            return Err(format!("rstack: {message}"));
+        }
         let problems: Vec<_> = result["diagnostics"]
             .as_array()
             .unwrap()
@@ -83,9 +86,9 @@ fn destination<'a>(
 
 const AUDIENCE: &str = "urn:example:flow";
 
-// An outside sign-in can admit a person with no role. Only the inspection
-// starter asks for a role. Session gets its own client from the generator.
-fn page_runtime(root: &Path, roles: &BTreeSet<&str>) -> Result<PathBuf, String> {
+// Try blank and quote with a town's own accounts, documents and office
+// with an outside sign-in. Only office asks for a role.
+fn page_runtime(root: &Path, roles: &BTreeSet<&str>, native: bool) -> Result<PathBuf, String> {
     use registry_platform_config::session_functions::SESSION_RUNTIME_FORMAT;
     use registry_platform_yaml::{Expect, Reader};
     let mut session = Reader::new("session.yaml")
@@ -107,21 +110,37 @@ fn page_runtime(root: &Path, roles: &BTreeSet<&str>) -> Result<PathBuf, String> 
         "staff"
     };
     session["pages"] = json!([{"prefix":"/forms/","signIn":kind}]);
-    session["signIns"] = json!({(kind):{
-        "clientId":"outside","clientSecretRef":"secret:file/outside-secret","scopes":[],
-        "identityProvider":{
-            "id":"https://outside.example","jwks":"https://outside.example/keys",
-            "authorization":"https://outside.example/authorize","token":"https://outside.example/token"
-        },
-        "productTokens":{"clientId":"outside-exchange","signingKeyRef":"secret:file/outside.jwk","scopes":[]}
-    }});
-    let deployment = json!({
+    let mut deployment = json!({
         "apiVersion":"id.registrystack.org/formats/platform/identity-deployment/v1",
-        "kind":"PlatformIdentityDeployment","organizationUnit":{"handle":"town","name":"Town"},
-        "sessionExchangeClients":[{
-            "id":"outside-exchange","identityProvider":"https://outside.example","products":["flow"],"roles":roles
-        }]
+        "kind":"PlatformIdentityDeployment","organizationUnit":{"handle":"town","name":"Town"}
     });
+    if native {
+        assert!(roles.is_empty());
+        session["signIns"] = json!({(kind):{
+            "clientId":"person-app","clientSecretRef":"secret:file/person-secret","scopes":[]
+        }});
+        deployment["sessionApps"] = json!([{
+            "id":"person-app","clientSecretRef":"secret:env/PERSON_SECRET","origin":session["publicOrigin"],
+            "redirectUris":["https://app.example/auth/callback"],"postLogoutRedirectUris":["https://app.example/signed-out"],
+            "products":["flow"],"tokenAttributes":["registry_actor_kind"],"roles":[]
+        }]);
+        deployment["users"] = json!([{
+            "id":"first","username":"first","email":"first@example.test",
+            "passwordRef":"secret:env/FIRST_PASSWORD","roles":[]
+        }]);
+    } else {
+        session["signIns"] = json!({(kind):{
+            "clientId":"outside","clientSecretRef":"secret:file/outside-secret","scopes":[],
+            "identityProvider":{
+                "id":"https://outside.example","jwks":"https://outside.example/keys",
+                "authorization":"https://outside.example/authorize","token":"https://outside.example/token"
+            },
+            "productTokens":{"clientId":"outside-exchange","signingKeyRef":"secret:file/outside.jwk","scopes":[]}
+        }});
+        deployment["sessionExchangeClients"] = json!([{
+            "id":"outside-exchange","identityProvider":"https://outside.example","products":["flow"],"roles":roles
+        }]);
+    }
     fs::write(root.join("session.yaml"), session.to_string()).unwrap();
     fs::write(root.join("deployment.yaml"), deployment.to_string()).unwrap();
     report(
@@ -156,7 +175,11 @@ fn page_runtime(root: &Path, roles: &BTreeSet<&str>) -> Result<PathBuf, String> 
         serde_json::from_slice(&fs::read(generated.join("identity-receipt.json")).unwrap())
             .unwrap();
     let clients = receipt["clients"].as_object().unwrap();
-    if clients.len() != 1 || !clients.contains_key("flow-pages") {
+    if native {
+        assert_eq!(clients["person-app"]["kind"], "session");
+    }
+    let expected_clients = if native { 2 } else { 1 };
+    if clients.len() != expected_clients || !clients.contains_key("flow-pages") {
         return Err("Only Session should get a client for the Flow pages".into());
     }
     let settings = Reader::new("generated/session.yaml")
@@ -172,6 +195,11 @@ fn page_runtime(root: &Path, roles: &BTreeSet<&str>) -> Result<PathBuf, String> 
     );
     let given = settings["signIns"][kind].get("roles");
     assert_eq!(given.unwrap_or(&json!([])), &json!(roles));
+    if native {
+        assert!(given.is_none());
+        assert_eq!(settings["signIns"][kind]["scopes"], json!([]));
+        assert_eq!(receipt["sessionApps"]["person-app"]["audiences"], json!([]));
+    }
     let session = env::var_os("RSTACK_SESSION_BIN").expect("build registry-session");
     report(
         Command::new(session)
@@ -184,7 +212,12 @@ fn page_runtime(root: &Path, roles: &BTreeSet<&str>) -> Result<PathBuf, String> 
     Ok(generated.join("flow-runtime.yaml"))
 }
 
-fn write_settings(root: &Path, plan: &Value, digest: &str) -> Result<PathBuf, String> {
+fn write_settings(
+    root: &Path,
+    plan: &Value,
+    digest: &str,
+    native: bool,
+) -> Result<PathBuf, String> {
     let mut roles =
         json!({"operator":{"actorKind":"service","accessProfiles":{"flow":["inspect"]}}});
     let mut clients = BTreeMap::from([(
@@ -235,10 +268,23 @@ fn write_settings(root: &Path, plan: &Value, digest: &str) -> Result<PathBuf, St
         }
     }
     let service = root.join("service.yaml");
-    fs::write(&service, json!({
+    let mut inventory = json!({
         "apiVersion":"id.registrystack.org/formats/rstack/service/v1alpha1","kind":"RStackService",
-        "roles":roles,"products":{"flow":{"projects":{"starter":{"path":"project"}}}}
-    }).to_string()).unwrap();
+        "products":{"flow":{"projects":{"starter":{"path":"project"}}}}
+    });
+    // A page needs only the Session client the generator adds to the runtime.
+    if pages.is_some() {
+        clients.remove("operator");
+        roles.as_object_mut().unwrap().remove("operator");
+    }
+    if native {
+        assert_eq!(roles, json!({}));
+        assert!(pages.is_some());
+    }
+    if roles != json!({}) {
+        inventory["roles"] = roles;
+    }
+    fs::write(&service, inventory.to_string()).unwrap();
     report(
         Command::new(env!("CARGO_BIN_EXE_rstack"))
             .current_dir(root)
@@ -252,11 +298,6 @@ fn write_settings(root: &Path, plan: &Value, digest: &str) -> Result<PathBuf, St
                 "service.yaml",
             ]),
     )?;
-    // The operator role in the service file is for inspection. A page
-    // needs only the Session client that the generator adds to the runtime.
-    if pages.is_some() {
-        clients.remove("operator");
-    }
     let flow_keys = root.join("generated/secrets/flow");
     let runtime = flow_runtime(&FlowRuntime {
         institution: "town",
@@ -317,7 +358,7 @@ fn write_settings(root: &Path, plan: &Value, digest: &str) -> Result<PathBuf, St
     fs::write(root.join("runtime.yaml"), runtime.to_string()).unwrap();
     fs::write(root.join("installation.yaml"), installation.to_string()).unwrap();
     match pages {
-        Some(roles) => page_runtime(root, &roles),
+        Some(roles) => page_runtime(root, &roles, native),
         None => Ok(root.join("runtime.yaml")),
     }
 }
@@ -345,7 +386,12 @@ fn install(flow: &Path, host: &Path, name: &str) -> Result<(), String> {
             .current_dir(&root)
             .args(["build", "project", "--output", "package"]),
     )?;
-    let runtime = write_settings(&root, &checked["plan"], built["digest"].as_str().unwrap())?;
+    let runtime = write_settings(
+        &root,
+        &checked["plan"],
+        built["digest"].as_str().unwrap(),
+        matches!(name, "blank" | "quote"),
+    )?;
     let checked = report(
         Command::new(host)
             .current_dir(&root)

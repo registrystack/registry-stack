@@ -229,7 +229,7 @@ pub struct SessionApp {
     /// Claims the application's tokens carry from the signed-in user.
     #[serde(deserialize_with = "set")]
     pub token_attributes: Vec<String>,
-    /// Job IDs defined under `roles` in the sibling `service.yaml`.
+    /// Roles defined in `service.yaml`. Write `roles: []` for no permissions.
     #[serde(deserialize_with = "set")]
     #[cfg_attr(feature = "schema", schemars(with = "Vec<LocalId>"))]
     pub roles: Vec<String>,
@@ -299,7 +299,7 @@ pub struct User {
     /// product declares.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub claims: BTreeMap<String, ClaimValue>,
-    /// Job IDs defined under `roles` in the sibling `service.yaml`.
+    /// Roles defined in `service.yaml`. Write `roles: []` for no permissions.
     #[serde(deserialize_with = "set")]
     #[cfg_attr(feature = "schema", schemars(with = "Vec<LocalId>"))]
     pub roles: Vec<String>,
@@ -415,7 +415,17 @@ pub fn decode(file: &str, bytes: &[u8]) -> Result<Decoded<IdentityDeployment>, T
     Reader::new(file)
         .with_hook(&mut hook)
         .decode::<IdentityDeployment>(bytes, &Expect::one(&FORMAT))
-        .map_err(refused)
+        .map_err(|mut report| {
+            for diagnostic in report.diagnostics_mut() {
+                if diagnostic.code == "config.missing-key"
+                    && diagnostic.message.contains("`roles`")
+                    && (diagnostic.path.starts_with("/users/") || diagnostic.path.starts_with("/sessionApps/"))
+                {
+                    diagnostic.suggested_action = "List roles defined in service.yaml, or write `roles: []` for no permissions.".to_owned();
+                }
+            }
+            refused(report)
+        })
 }
 
 /// Check a decoded deployment file for what its types do not enforce.
@@ -792,27 +802,29 @@ fn check(document: &Document, deployment: &IdentityDeployment) -> Vec<Diagnostic
     };
 
     let mut client_ids = BTreeSet::new();
-    let check_roles =
-        |pointer: &str, roles: &[String], found: &mut dyn FnMut(&str, &str, &str, &str)| {
-            if roles.is_empty() || roles.len() > MAXIMUM_ROLES {
+    let check_roles = |pointer: &str,
+                       roles: &[String],
+                       minimum: usize,
+                       found: &mut dyn FnMut(&str, &str, &str, &str)| {
+        if !(minimum..=MAXIMUM_ROLES).contains(&roles.len()) {
+            found(
+                &format!("{pointer}/roles"),
+                "identity.deployment.no-roles",
+                &format!("a principal must hold between {minimum} and {MAXIMUM_ROLES} roles"),
+                "Assign roles defined in service.yaml.",
+            );
+        }
+        for (index, role) in roles.iter().enumerate() {
+            if LocalId::new(role.clone()).is_err() {
                 found(
-                    &format!("{pointer}/roles"),
-                    "identity.deployment.no-roles",
-                    "a principal must hold between 1 and 16 roles",
-                    "Assign roles defined in service.yaml.",
+                    &format!("{pointer}/roles/{index}"),
+                    "identity.deployment.invalid-role",
+                    "the role is not a local identifier",
+                    "List each role defined in service.yaml once.",
                 );
             }
-            for (index, role) in roles.iter().enumerate() {
-                if LocalId::new(role.clone()).is_err() {
-                    found(
-                        &format!("{pointer}/roles/{index}"),
-                        "identity.deployment.invalid-role",
-                        "the role is not a local identifier",
-                        "List each role defined in service.yaml once.",
-                    );
-                }
-            }
-        };
+        }
+    };
     for (index, client) in deployment.clients.iter().enumerate() {
         let pointer = format!("/clients/{index}");
         if LocalId::new(client.id.clone()).is_err()
@@ -834,7 +846,7 @@ fn check(document: &Document, deployment: &IdentityDeployment) -> Vec<Diagnostic
                 "Write a path relative to this file, with `/` separators and no `..`.",
             );
         }
-        check_roles(&pointer, &client.roles, &mut error);
+        check_roles(&pointer, &client.roles, 1, &mut error);
         check_claims(&pointer, &client.claims, &mut error);
         if let Some(ClaimValue::One(kind)) = client.claims.get(ACTOR_KIND_CLAIM) {
             if ActorKind::parse(kind).is_none() {
@@ -863,7 +875,7 @@ fn check(document: &Document, deployment: &IdentityDeployment) -> Vec<Diagnostic
             &mut secret_names,
             &mut error,
         );
-        check_roles(&pointer, &app.roles, &mut error);
+        check_roles(&pointer, &app.roles, 1, &mut error);
     }
     for (index, app) in deployment.session_apps.iter().enumerate() {
         let pointer = format!("/sessionApps/{index}");
@@ -896,7 +908,7 @@ fn check(document: &Document, deployment: &IdentityDeployment) -> Vec<Diagnostic
                 PRODUCTS_ACTION,
             );
         }
-        check_roles(&pointer, &app.roles, &mut error);
+        check_roles(&pointer, &app.roles, 0, &mut error);
     }
     for (index, client) in deployment.session_exchange_clients.iter().enumerate() {
         let pointer = format!("/sessionExchangeClients/{index}");
@@ -933,24 +945,7 @@ fn check(document: &Document, deployment: &IdentityDeployment) -> Vec<Diagnostic
                 PRODUCTS_ACTION,
             );
         }
-        if client.roles.len() > MAXIMUM_ROLES {
-            error(
-                &format!("{pointer}/roles"),
-                "identity.deployment.no-roles",
-                "a session exchange client must hold between 0 and 16 roles",
-                "List at most 16 roles defined in service.yaml, or write [] to grant no product scopes.",
-            );
-        }
-        for (role_index, role) in client.roles.iter().enumerate() {
-            if LocalId::new(role.clone()).is_err() {
-                error(
-                    &format!("{pointer}/roles/{role_index}"),
-                    "identity.deployment.invalid-role",
-                    "the role is not a local identifier",
-                    "List each role defined in service.yaml once.",
-                );
-            }
-        }
+        check_roles(&pointer, &client.roles, 0, &mut error);
     }
     let mut usernames = BTreeSet::new();
     let mut emails = BTreeSet::new();
@@ -1027,7 +1022,7 @@ fn check(document: &Document, deployment: &IdentityDeployment) -> Vec<Diagnostic
         if places(user.claims.get(UNIT_CLAIM)) {
             unknown_unit(&format!("{pointer}/claims/{UNIT_CLAIM}"), &mut error);
         }
-        check_roles(&pointer, &user.roles, &mut error);
+        check_roles(&pointer, &user.roles, 0, &mut error);
     }
     let mut type_ids = BTreeSet::new();
     let mut type_names = BTreeSet::from(["RegistryPerson"]);

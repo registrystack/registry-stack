@@ -15,6 +15,7 @@
   describes, then set `authentication.callContext` in the Document Store. Do
   both before the first of these people signs in. `check` and startup note the
   store's setting, `check --format json` as `documentStore`.
+- `rstack identity generate thunderid` accepts `roles: []` for accounts and Session apps that need no permissions, so an office with only open Flow pages can omit `roles` from `service.yaml`.
 - Session has modules for Flow. A module that declares `product: flow` is
   reached from a function with its service role, and Session signs the person who
   called into the `Txn-Token` of that call, with an identifier for this one

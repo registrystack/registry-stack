@@ -276,12 +276,11 @@
           "uniqueItems": true
         },
         "roles": {
-          "description": "Job IDs defined under `roles` in the sibling `service.yaml`.",
+          "description": "Roles defined in `service.yaml`. Write `roles: []` for no permissions.",
           "items": {
             "$ref": "#/$defs/LocalId"
           },
           "maxItems": 16,
-          "minItems": 1,
           "type": "array",
           "uniqueItems": true
         },
@@ -412,12 +411,11 @@
           ]
         },
         "roles": {
-          "description": "Job IDs defined under `roles` in the sibling `service.yaml`.",
+          "description": "Roles defined in `service.yaml`. Write `roles: []` for no permissions.",
           "items": {
             "$ref": "#/$defs/LocalId"
           },
           "maxItems": 16,
-          "minItems": 1,
           "type": "array",
           "uniqueItems": true
         },

@@ -132,7 +132,7 @@ If people can sign in but a page gets `session.unavailable` when it calls Flow, 
 ## Take a role away from a person
 
 1. In `identity-deployment.yaml`, remove the role from the account.
-   Each account in this file needs at least one role. To take the last one away, remove the account.
+   Write `roles: []` for an account that needs no role.
 2. [Generate again](#generate) with a new output directory and `--reuse-keys-from <previous-directory>`.
 3. Give ThunderID the new `resources/` and restart it.
    Session and Flow can keep running.
@@ -527,7 +527,7 @@ processes:
 
 In `identity-deployment.yaml`, list Flow on each sign-in.
 Give the `officer` role to the staff accounts that may start `request`.
-Create people who only start `open` in ThunderID itself, because every account in this file needs a role that something uses.
+Write `roles: []` for an account that needs no role.
 Everyone who signs in through the outside provider holds the `claimant` role.
 
 ```yaml

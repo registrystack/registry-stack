@@ -61,6 +61,9 @@ fn a_complete_deployment_reads() {
     );
     assert_eq!(deployment.browser_apps[0].product, "breg");
     assert_eq!(deployment.users[0].roles, ["case-read"]);
+    let missing = DEPLOYMENT.trim_end().strip_suffix("roles: [case-read]").unwrap();
+    let error = read_text(missing).expect_err("the account must say whether it has roles");
+    assert!(error.report().unwrap().diagnostics()[0].suggested_action.contains("roles: []"));
     assert_eq!(
         deployment.jwks_files(),
         ["keys/case-portal.jwks.json", "keys/field-agent.jwks.json"]
@@ -106,7 +109,7 @@ fn key_files_are_relative_paths_inside_the_deployment_directory() {
 }
 
 #[test]
-fn identities_are_unique_and_every_principal_is_granted_something() {
+fn identities_are_unique_and_machine_clients_require_roles() {
     let duplicate = DEPLOYMENT.replace("id: field-agent", "id: case-portal");
     assert!(codes(&duplicate).contains(&"identity.deployment.duplicate-client".to_owned()));
     let ungranted = DEPLOYMENT.replace("    roles: [invoke]\n", "    roles: []\n");

@@ -9,7 +9,7 @@ fn roles(body: &str) -> Result<ServiceRoles, Report> {
 }
 
 #[test]
-fn rejects_unknown_service_members_and_requires_roles_when_resolving() {
+fn rejects_unknown_service_members_and_allows_omitted_roles() {
     let report = roles("rolez: {}\n").unwrap_err();
     let [diagnostic] = report.diagnostics() else {
         panic!("expected exactly one diagnostic: {report}");
@@ -29,9 +29,7 @@ fn rejects_unknown_service_members_and_requires_roles_when_resolving() {
         "Remove the key, and write the note as a comment."
     );
 
-    let report = roles("").unwrap_err();
-    assert_eq!(report.diagnostics()[0].code, "config.missing-key");
-    assert_eq!(report.diagnostics()[0].path, "/roles");
+    assert!(roles("").unwrap().is_empty());
 }
 
 #[test]

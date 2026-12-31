@@ -338,13 +338,7 @@ pub(crate) fn known_role_product(product: &str) -> bool {
 /// Validate the roles section of a service document read by a caller.
 pub fn roles_from_document(document: &Document) -> Result<ServiceRoles, Report> {
     if document.root().get("roles").is_none() {
-        return Err(document.report_with([document.diagnostic_at_key(
-            Severity::Error,
-            "config.missing-key",
-            "/roles",
-            "The service file is missing its roles section.",
-            "Declare the roles under roles in service.yaml.",
-        )]));
+        return Ok(ServiceRoles::new());
     }
     let roles: ServiceRoles = document.decode_at("/roles")?;
     let invalid = |field: &str, message: &str, remedy: &str| {
@@ -360,7 +354,7 @@ pub fn roles_from_document(document: &Document) -> Result<ServiceRoles, Report> 
         return Err(invalid(
             "/roles",
             "The service has no roles.",
-            "Declare at least one role.",
+            "Declare at least one role, or leave out roles if none are needed.",
         ));
     }
     for (id, role) in &roles {
