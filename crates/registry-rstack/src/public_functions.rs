@@ -576,10 +576,16 @@ fn breg_tool_failure(
         ReviewToolFailure::Unavailable => {
             "The BReg authoring tool is unavailable to inspect public access."
         }
+        ReviewToolFailure::OverrideNotFound => {
+            "RSTACK_BREGCTL_BIN names a file that does not exist, so public access was not inspected."
+        }
         ReviewToolFailure::Refused => {
             "The BReg authoring tool refused the project during public access inspection."
         }
-        ReviewToolFailure::Failed | ReviewToolFailure::TimedOut => {
+        ReviewToolFailure::TimedOut => {
+            "The BReg authoring tool did not finish in time during public access inspection."
+        }
+        ReviewToolFailure::Failed => {
             "The BReg authoring tool did not produce compatible public access metadata."
         }
         ReviewToolFailure::Interrupted => "Public access inspection was interrupted.",

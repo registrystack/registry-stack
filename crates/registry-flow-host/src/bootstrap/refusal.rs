@@ -133,49 +133,9 @@ impl Site {
         )
     }
 
-    /// The package and the installation as a whole, before any step.
+    /// The steps of a package whose installation fits it as a whole. The
+    /// installation itself names a difference in its connections and limits.
     pub(super) fn refuse_deployment(&self, plan: &Plan, error: Error) -> Error {
-        for (alias, contract) in &plan.contracts {
-            let Ok(provider) = self.provider(alias) else {
-                return self.refuse(
-                    error,
-                    "/providers".into(),
-                    &format!("The package uses the connection {alias}, and the installation does not have it."),
-                    "Add it under providers.",
-                );
-            };
-            if contract.provider != provider.provider.as_str() {
-                return self.refuse(
-                    error,
-                    format!("/providers/{alias}/provider"),
-                    &format!("The connection {alias} belongs to another provider in the package."),
-                    "Write the provider that flow.yaml names for this connection.",
-                );
-            }
-        }
-        for alias in self.config.providers.keys() {
-            if !plan.contracts.contains_key(alias.as_str()) {
-                return self.refuse(
-                    error,
-                    format!("/providers/{alias}"),
-                    &format!("The installation has the connection {alias}, and the package does not use it."),
-                    "Remove it from providers.",
-                );
-            }
-        }
-        if plan.processes.values().filter_map(|p| p.work).any(|cost| {
-            self.config
-                .work_limits
-                .as_ref()
-                .is_none_or(|limits| !cost.within(limits.budget()))
-        }) {
-            return self.refuse(
-                error,
-                "/workLimits".into(),
-                "The package needs more work than this installation allows.",
-                "Raise workLimits to the numbers in the review of the package.",
-            );
-        }
         for process in plan.processes.values() {
             for step in process
                 .steps

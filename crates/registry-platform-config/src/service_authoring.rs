@@ -51,11 +51,25 @@ pub const REVIEW_PACKAGE_PROVIDER_ARG: &str = "--review-package-provider";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ReviewToolFailure {
+    /// The tool is not installed.
     Unavailable,
+    /// The environment variable that selects the tool names no file.
+    OverrideNotFound,
     Refused,
     Failed,
     TimedOut,
     Interrupted,
+}
+
+impl ReviewToolFailure {
+    /// Why no tool was found, when `variable` can select one.
+    pub fn not_found(variable: &str) -> Self {
+        if std::env::var_os(variable).is_some() {
+            Self::OverrideNotFound
+        } else {
+            Self::Unavailable
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -1130,12 +1144,22 @@ fn inspection_error(service: &Document, product: &Product, failure: ReviewToolFa
             "The owning authoring tool is unavailable for review inspection.",
             "Install matching bregctl and caseworkctl tools or select their local executable overrides.",
         ),
+        ReviewToolFailure::OverrideNotFound => (
+            TOOL_UNAVAILABLE,
+            "The local executable override of the owning authoring tool names a file that does not exist.",
+            "Correct RSTACK_BREGCTL_BIN and RSTACK_CASEWORKCTL_BIN, or unset them to use the installed tools. Then run the command again.",
+        ),
         ReviewToolFailure::Refused => (
             "rstack.service.review-project-refused",
             "The owning authoring tool refused the project during review inspection.",
             "Run the owning tool's check on the referenced project and resolve its diagnostics.",
         ),
-        ReviewToolFailure::Failed | ReviewToolFailure::TimedOut => (
+        ReviewToolFailure::TimedOut => (
+            TOOL_FAILED,
+            "The owning authoring tool did not finish in time during review inspection.",
+            "Run the owning tool's check on the referenced project to see how long it takes, then run the command again.",
+        ),
+        ReviewToolFailure::Failed => (
             TOOL_FAILED,
             "The owning authoring tool did not complete with compatible review metadata.",
             "Check that bregctl and caseworkctl are from the same build, then run the owning tool's check on the referenced project.",

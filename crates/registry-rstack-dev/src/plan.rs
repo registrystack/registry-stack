@@ -1760,13 +1760,14 @@ fn run_owner_tool(
     if terminate.load(Ordering::Relaxed) {
         return Err(ReviewToolFailure::Interrupted);
     }
-    let tool = match product {
-        "breg" => super::product_tool(Product::Breg),
-        "casework" => super::product_tool(Product::Casework),
-        "flow" => super::component_binary("flow", "RSTACK_FLOW_BIN"),
+    let variable = match product {
+        "breg" => super::product_tool_info(Product::Breg).1,
+        "casework" => super::product_tool_info(Product::Casework).1,
+        "flow" => "RSTACK_FLOW_BIN",
         _ => return Err(ReviewToolFailure::Unavailable),
-    }
-    .map_err(|_tool_is_missing| ReviewToolFailure::Unavailable)?;
+    };
+    let tool = super::component_binary(product, variable)
+        .map_err(|_tool_is_missing| ReviewToolFailure::not_found(variable))?;
     run_review_tool(&tool, args, terminate)
 }
 

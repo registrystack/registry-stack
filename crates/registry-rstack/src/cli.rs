@@ -1928,22 +1928,19 @@ fn service_review_tool(
     if terminate.load(Ordering::Relaxed) {
         return Err(ReviewToolFailure::Interrupted);
     }
-    let tool = match product {
+    let (variable, component, binary) = match product {
         // These products write no identity facts.
-        "discovery" => selected_tool(
-            cli,
-            "RSTACK_DISCOVERYCTL_BIN",
-            Some("discovery"),
-            "discoveryctl",
-        ),
-        "flow" => selected_tool(cli, "RSTACK_FLOW_BIN", Some("flow"), "flow"),
+        "discovery" => ("RSTACK_DISCOVERYCTL_BIN", Some("discovery"), "discoveryctl"),
+        "flow" => ("RSTACK_FLOW_BIN", Some("flow"), "flow"),
         product => identity::PRODUCTS
             .iter()
             .find(|spec| spec.name == product)
-            .map_or(Ok(None), |spec| driven_tool(cli, spec)),
-    }
-    .map_err(|_| ReviewToolFailure::Failed)?
-    .ok_or(ReviewToolFailure::Unavailable)?;
+            .map(|spec| (spec.variable, spec.install_component, spec.binary))
+            .ok_or(ReviewToolFailure::Unavailable)?,
+    };
+    let tool = selected_tool(cli, variable, component, binary)
+        .map_err(|_| ReviewToolFailure::Failed)?
+        .ok_or_else(|| ReviewToolFailure::not_found(variable))?;
     service_plan::run_review_tool(&tool.path, args, terminate)
 }
 

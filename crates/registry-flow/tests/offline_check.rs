@@ -154,6 +154,7 @@ fn runtime_check_reads_only_the_requested_file_and_locates_refusals() {
     let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(report["status"], "complete");
     assert_eq!(report["kind"], "FlowReport");
+    assert!(report.get("packageCompared").is_none());
     let diagnostics = report["diagnostics"].as_array().unwrap();
     assert!(diagnostics
         .iter()
@@ -351,13 +352,28 @@ fn runtime_check_refuses_what_startup_refuses() {
     );
 
     // Startup applies the same rules, and before it opens the service file,
-    // which is absent here and answers with another code.
-    for (text, code) in [
-        (filled.clone(), "flow.request.invalid"),
-        (unscoped, "flow.access.denied"),
+    // which is absent here and answers with another code. It prints the
+    // finding of the check, with the name of the file and not its path.
+    for (text, code, finding) in [
+        (filled.clone(), "flow.request.invalid", None),
+        (
+            format!("{filled}extra: 1\n"),
+            "flow.request.invalid",
+            Some(("/extra", "config.unknown-key", "")),
+        ),
+        (
+            unscoped,
+            "flow.access.denied",
+            Some(("/clients/counter/scopes", "flow.runtime.no-scope", "scope")),
+        ),
         (
             filled.replace("type: static", "type: test-issuer"),
             "flow.deployment.incompatible",
+            Some((
+                "/authentication/jwksSource/type",
+                "flow.runtime.key-source-not-static",
+                "type: static",
+            )),
         ),
         (
             filled.replace(
@@ -365,6 +381,11 @@ fn runtime_check_refuses_what_startup_refuses() {
                 "transport: private-network-plaintext",
             ),
             "flow.deployment.incompatible",
+            Some((
+                "/database/transport",
+                "flow.runtime.database-transport",
+                "verified-tls",
+            )),
         ),
     ] {
         std::fs::write(&file, text).unwrap();
@@ -377,5 +398,16 @@ fn runtime_check_refuses_what_startup_refuses() {
         assert_eq!(started.status.code(), Some(1));
         let answer: serde_json::Value = serde_json::from_slice(&started.stderr).unwrap();
         assert_eq!(answer["code"], code);
+        assert!(!answer.to_string().contains(root.to_str().unwrap()));
+        let Some((pointer, code, action)) = finding else {
+            assert!(answer["diagnostic"].is_null(), "{answer}");
+            continue;
+        };
+        let diagnostic = &answer["diagnostic"];
+        assert_eq!(diagnostic["path"], pointer, "{answer}");
+        assert_eq!(diagnostic["code"], code);
+        assert_eq!(diagnostic["source"]["file"], "runtime.yaml");
+        let suggested = diagnostic["suggestedAction"].as_str().unwrap();
+        assert!(suggested.contains(action), "{answer}");
     }
 }
