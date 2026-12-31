@@ -573,7 +573,12 @@ fn position_from_line_starts(source: &str, line_starts: &[usize], byte: usize) -
         .partition_point(|line_start| *line_start <= byte)
         .saturating_sub(1);
     let line_start = line_starts[line];
-    let character = source[line_start..byte].encode_utf16().count();
+    let prefix = &source[line_start..byte];
+    let character = if prefix.is_ascii() {
+        prefix.len()
+    } else {
+        prefix.encode_utf16().count()
+    };
     Position::new(line as u32, character as u32)
 }
 
@@ -869,6 +874,18 @@ mod tests {
             Position::new(0, (opening_quote + 1) as u32)
         );
         assert_eq!(scalar.range.end, Position::new(0, closing_quote as u32));
+    }
+
+    #[test]
+    fn token_columns_count_utf16_units_in_the_line_prefix() {
+        for (prefix, column) in [("A ", 2), ("é ", 2), ("😀 ", 3)] {
+            let source = format!("first line\n{prefix}token");
+            let map = SourceMap::new(&source);
+            assert_eq!(
+                map.position(source.find("token").unwrap()),
+                Position::new(1, column)
+            );
+        }
     }
 
     #[test]
