@@ -28,10 +28,10 @@ owning Rust output DTOs. Command-specific members are flat; a failure carries
 the common envelope and diagnostics, and may either omit command-specific
 members or carry one complete typed command payload. Partial payloads are
 invalid. The commands are
-`init`, `check`, `explain`, `test`, `types`, `provider-add`, `provider-pair`, `lifecycle`,
-`package`, `doctor`, `plan`, `apply`, `status`, and `usage`; `internal` is the closed failure-only
+`init`, `check`, `explain`, `test`, `types`, `provider-add`, `provider-pair`,
+`provider-refresh`, `lifecycle`, `package`, `doctor`, `plan`, `apply`, `status`, and `usage`; `internal` is the closed failure-only
 variant used when a hidden command or panic stops unexpectedly. Provider-add
-reports expose their command result as `outcome`; the envelope
+and provider-refresh reports expose their command result as `outcome`; the envelope
 `status` remains the process result class.
 
 Policy, context, stage, outcome, routing, clock, staffing and activation shapes

@@ -194,6 +194,15 @@ const STARTER: StarterProduct = StarterProduct {
 };
 
 pub(super) fn init(project: &Path, template: &str) -> Result<Value> {
+    init_with_deadline(project, template, None)
+}
+
+/// Create a project, with the working-day deadline that its author chose.
+pub(super) fn init_with_deadline(
+    project: &Path,
+    template: &str,
+    deadline: Option<&crate::deadline::Deadline>,
+) -> Result<Value> {
     if !crate::templates::TEMPLATE_NAMES.contains(&template) {
         bail!("unknown template; use caseworkctl init --help to list available templates");
     }
@@ -236,6 +245,9 @@ pub(super) fn init(project: &Path, template: &str) -> Result<Value> {
             STANDALONE_YAML
         },
     )?;
+    if let Some(deadline) = deadline {
+        deadline.write(stage.path())?;
+    }
     if canonical_review {
         fs::create_dir_all(stage.path().join("schemas"))?;
         fs::write(
@@ -328,8 +340,8 @@ pub(super) fn init(project: &Path, template: &str) -> Result<Value> {
         "Run caseworkctl check, test and types. Run rstack dev start with the generated dev.yaml."
     }
     .to_owned();
-    if let Some(note) = STARTER.join_parent_service(project) {
-        next = format!("{next} {note}.");
+    if deadline.is_some() {
+        next = format!("{next} {}", crate::deadline::NEXT);
     }
     Ok(json!({"ok":true,"command":"init","created":project,"template":template,"next":next}))
 }
@@ -807,7 +819,7 @@ pub(crate) fn read_context_export(project: &Path, description: &str) -> Result<B
     decode_context_export(description, &bytes)
 }
 
-fn decode_context_export(description: &str, bytes: &[u8]) -> Result<BregContextExport> {
+pub(crate) fn decode_context_export(description: &str, bytes: &[u8]) -> Result<BregContextExport> {
     let result = BregContextExport::read_current(bytes);
     if matches!(&result, Err(PackageContextExportError::RetiredVersion)) {
         // Keep the positioned replacement guidance for recognized retired JSON envelopes.
@@ -817,7 +829,7 @@ fn decode_context_export(description: &str, bytes: &[u8]) -> Result<BregContextE
     result.map_err(|_| ProjectRefusal::ProviderExportInvalid.into())
 }
 
-fn check_provider_export(
+pub(crate) fn check_provider_export(
     policy: &CaseworkProject,
     provider: &ReviewContextProviderPolicy,
     export: &BregContextExport,

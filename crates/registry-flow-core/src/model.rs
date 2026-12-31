@@ -224,6 +224,19 @@ pub struct Operation {
     pub recovery: Recovery,
 }
 
+impl Operation {
+    /// The register answers an immediate action with a commit receipt or not
+    /// at all, so no other code can ever reach the process. Export, the
+    /// checker and the host all apply this rule.
+    pub fn reports_immediate_results(&self) -> bool {
+        self.outputs.get("status").is_some_and(|f| {
+            f.kind == Type::Code
+                && f.codes.len() == 1
+                && f.codes.iter().all(|code| code.as_str() == "committed")
+        })
+    }
+}
+
 /// Repeated group names must bind the same task occurrence. A nested constraint
 /// follows a producer's actual input, not a value or a user-selected label.
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -2,20 +2,21 @@
 
 ## Unreleased
 
-- Casework can tell a receiver that an officer has something to do. Declare
-  optional `hooks` in `casework.yaml` for `task.opened`, `task.assigned` and
-  `task.reminder`, and bind each destination under `destinations.hooks` in the
-  runtime file. Events are signed and hold identifiers and times only. The new
-  `retention.hookPayloadRetentionDays` defaults to 7. Apply migration 0217.
-  A project without `hooks` works as before. See
-  [Tell officers about their tasks](../../docs/site/src/content/docs/configure/casework-task-hooks.mdx).
-
-- Before upgrading, rename any protocol or issuer-owned claim used for
-  `principalClaim` or `trustedInitiatorPrincipalClaim`. Have the issuer send
-  a stable identifier for each person under a dedicated name, then update
-  all human profiles and the initiator pin together and rebuild the package.
-  `sub` stays valid. Only a requester named by `trustedProducers` may use
-  `client_id` for its own service identity.
+- Fixed: when a BReg Action changes its review context, `caseworkctl provider add`
+  no longer sends the author to `provider pair --apply`, which refused the same
+  change. Both commands now name the new `caseworkctl provider refresh`. It lists
+  the fields that reviewers gain and lose. With `--apply` it writes the context
+  pins, the display schema file and the retained export, all of them or none, and
+  keeps every other byte of `casework.yaml`. It warns when the policy keeps its
+  version, and when the BReg project selects the policy by an exact digest that
+  must change too. It never changes stages, outcomes, queues, producers or people.
+- `caseworkctl init` and `caseworkctl provider add` can create a project with a
+  working-day deadline: `--deadline-working-days`, `--working-week` and
+  `--timezone`, all three chosen by the author, and an optional `--due-time`. The
+  clock marks each review stage as due and does nothing else. Fill the empty
+  `holiday-sets/holidays-1.yaml`. An administrator publishes it to the running
+  service, and until then no due time is calculated. Without these options the
+  created files are the same as before.
 
 - BREAKING: Replace `type: scheduling` with `type: booking` in task grant
   bounds. Keep the previous template and grant records. Stop issuance, list
