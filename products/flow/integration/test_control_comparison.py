@@ -8,12 +8,12 @@ import unittest
 from pathlib import Path
 
 from control_runs import flow
-from delivery_runs import capability, provider
 from projects import read, write
 from services import STACK
 
 BIN = Path(os.environ.get("FLOW_BIN_DIR", STACK / "target/debug"))
 RULES = STACK / "crates/registry-flow-core/tests/fixtures/rules"
+ADDRESS = "applicant@example.test"
 CASES = (
     (None, "ask", "missing", "information_required"),
     (1, "before", "unlisted", "outside_schedule"),
@@ -34,20 +34,22 @@ class FeeNotice(unittest.TestCase):
         providers = self.source / "contracts/providers"
         request = read(providers / "desk.incoming.json")
         reference = dict(type="reference", basis="confirmed")
-        request["requests"]["submit"]["fields"]["application"] = reference
+        address = dict(type="string", maximumLength=254, basis="confirmed")
+        request["requests"]["submit"]["fields"].update(application=reference, to=address)
         write(providers / "desk.incoming.json", request)
         settings = dict(sender="counter", template="fee_notice", version="1", locale="en",
-                        selector="applicant", evidence="accepted")
+                        evidence="accepted")
         reason = dict(type="code", codes=sorted({r for _, _, _, r in CASES}), basis="derived")
-        operation = capability("send-message", settings, dict(application=reference, reason=reason),
-                               dict(message=reference), ["accepted"], dict(
-                                   application=dict(start=True, group="admission", field="application"),
-                                   reason=dict(decision="classify", group="fee", field="reason")))
-        operation.update(purpose="fees", recipient="applicant")
-        operation["recovery"]["settlement"] = "by-key"
-        outbox = provider("messaging.fees", operations=dict(deliver=[operation]))
-        outbox["apiVersion"] = request["apiVersion"]
-        del outbox["capabilityVersion"]
+        operation = dict(activity="send-message", purpose="fees", recipient="applicant",
+                         settings=settings, inputs=dict(application=reference, reason=reason, to=address),
+                         recovery=dict(method="lookup", protection="business-key", settlement="by-key",
+                                       maximumAttempts=1, retryDelaySeconds=1, windowSeconds=600,
+                                       evidenceSeconds=86400),
+                         origins=dict(application=dict(start=True, group="admission", field="application"),
+                                      to=dict(start=True, group="admission", field="to"),
+                                      reason=dict(decision="classify", group="fee", field="reason")))
+        outbox = dict(apiVersion=request["apiVersion"], kind="FlowProvider", provider="messaging.fees",
+                      version="1", operations=dict(deliver=[operation]))
         write(providers / "messaging.fees.json", outbox)
         manifest = read(self.source / "flow.yaml")
         manifest["connections"]["outbox"] = outbox["provider"]
@@ -55,25 +57,37 @@ class FeeNotice(unittest.TestCase):
         write(self.source / "flow.yaml", manifest)
         self.bpmn = self.source / "processes/quote.bpmn"
         selection = " ".join(f'{key}="{value}"' for key, value in settings.items())
-        self.bpmn.write_text(self.bpmn.read_text().replace('targetRef="done"/>', f'''targetRef="notice"/>
+        process = self.bpmn.read_text().replace(
+            "<definitions ", '<definitions xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" '
+            'expressionLanguage="urn:registry:flow:condition:1" ')
+        self.bpmn.write_text(process.replace('targetRef="done"/>', f'''targetRef="notice"/>
     <serviceTask id="notice">
       <extensionElements><flow:call ref="outbox.deliver" {selection}>
+        <flow:input name="to" from="start.to"/>
         <flow:input name="application" from="start.application"/>
         <flow:input name="reason" from="fee.reason"/>
       </flow:call></extensionElements>
     </serviceTask>
-    <sequenceFlow id="s5" sourceRef="notice" targetRef="done"/>'''))
+    <exclusiveGateway id="outcome" gatewayDirection="Diverging"/>
+    <endEvent id="unreachable"/>
+    <sequenceFlow id="s5" sourceRef="notice" targetRef="outcome"/>
+    <sequenceFlow id="sent" sourceRef="outcome" targetRef="done">
+      <conditionExpression xsi:type="tFormalExpression">notice.status = "accepted"</conditionExpression>
+    </sequenceFlow>
+    <sequenceFlow id="unsent" sourceRef="outcome" targetRef="unreachable">
+      <conditionExpression xsi:type="tFormalExpression">notice.status = "no-recipient"</conditionExpression>
+    </sequenceFlow>'''))
 
     def test_notice_gets_the_selected_reason_and_no_other_fee_column(self):
         for level, rule, band, reason in CASES:
             example = read(RULES / "calls/examples/fees.json")
-            example["input"] = dict(application="fixture:quote", entries=[])
+            example["input"] = dict(application="fixture:quote", entries=[], to=ADDRESS)
             example["events"].append(dict(step="notice", response=dict(status="accepted", message="fixture:message")))
             if level is not None:
                 example["input"]["level"] = level
             # The assertions run inside Flow before CLI report redaction.
             call = dict(step="notice", operation="outbox.deliver",
-                        values=dict(application="fixture:quote", reason=reason))
+                        values=dict(application="fixture:quote", reason=reason, to=ADDRESS))
             example["expect"].update(calls=[call], values={"fee.band": band, "fee.reason": reason})
             write(self.source / f"examples/{rule}.json", example)
 
@@ -86,10 +100,11 @@ class FeeNotice(unittest.TestCase):
             self.assertEqual(example["matchedRules"]["fee"], [rule])
             self.assertEqual(example["calls"], [dict(step="notice", operation="outbox.deliver", values={})])
             disclosure = example["disclosures"]["notice"]
-            self.assertEqual(disclosure["fields"], ["application", "reason"])
+            self.assertEqual(disclosure["fields"], ["application", "reason", "to"])
             self.assertEqual(disclosure["recipient"], "applicant")
             self.assertEqual(example["output"], {})
             self.assertNotIn(reason, " ".join(report["trace"][name]))
+            self.assertNotIn(ADDRESS, " ".join(report["trace"][name]))
 
         path = self.source / "examples/ordinary.json"
         changed = read(path)

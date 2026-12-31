@@ -1297,7 +1297,14 @@ async fn notification_history(cases: &[&str]) {
             let row = effect().await;
             assert_eq!(row.get::<_, i16>(0), 1);
             if !matches!(case, "reported" | "pending") {
-                assert_eq!(row.get::<_, Option<&str>>(2), Some("acceptance-mismatch"));
+                // The effect keeps its close marker. The run carries the
+                // unresolved reason until an operator orders another check.
+                assert_eq!(row.get::<_, Option<&str>>(2), Some("settling"));
+                let status = flow.status(&caller, run).await.unwrap();
+                assert_eq!(status.state, "blocked", "{case}");
+                assert_eq!(status.reason.as_deref(), Some("acceptance-mismatch"));
+                assert!(status.receipt.is_none());
+                assert!(status.outcome.is_none());
                 assert!(row.get::<_, Option<Value>>(1).is_none());
                 assert!(row.get::<_, Option<&str>>(3).is_none());
                 assert!(matches!(next, Turn::Blocked | Turn::Wait(_)));

@@ -144,14 +144,23 @@ def action_binding(config):
     return action["register"]["action"]
 
 
-def require_refusal(host, root, bad, label, command):
+def require_refusal(host, root, bad, label, command, *, step=None, binding_path=None):
     path = root / "invalid.yaml"
     write(path, bad)
     result = subprocess.run(host.command[:-1] + [path, command], capture_output=True, timeout=60,
                             env=host.env, check=False)
     assert result.returncode == 1 and not result.stdout, label
     error = json.loads(result.stderr)
-    assert error == {"code": "flow.deployment.incompatible"}, error
+    expected = {"code": "flow.deployment.incompatible"}
+    if step is not None:
+        expected["diagnostic"] = {
+            "artifact": "FlowInstallation", "code": expected["code"], "severity": "error",
+            "message": f'The installation does not fit the step "{step}".',
+            "path": binding_path,
+            "suggestedAction": ("Compare its variant with the step: settings, mapped fields, "
+                                "roles and approved package."),
+        }
+    assert error == expected, error
     print("Rejected", label, error["code"], flush=True)
 
 
@@ -179,11 +188,13 @@ def check_file_installation(root, binaries):
     bad = deepcopy(config)
     removed = action_binding(bad)["approval"].pop("contextFiles")
     assert removed == ["report"]
-    require_refusal(host, root, bad, "scalar-only-file-guard", "capabilities")
+    require_refusal(host, root, bad, "scalar-only-file-guard", "capabilities",
+                    step="renew", binding_path="/providers/register/operations/action")
     bad = deepcopy(config)
     ask, = bad["providers"]["offices"]["operations"]["ask"]["variants"]
     ask["human"]["fileVersions"]["reportVersion"] = dict(field="photos", index=0)
-    require_refusal(host, root, bad, "changed-file-selection", "capabilities")
+    require_refusal(host, root, bad, "changed-file-selection", "capabilities",
+                    step="decide", binding_path="/providers/offices/operations/review")
 
 
 ROUTES = {

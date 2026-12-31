@@ -364,53 +364,115 @@ async fn a_cancel_closes_the_key_whatever_held_the_step() {
     }
 }
 
+async fn operation_key(flow: &Flow, run: Uuid) -> String {
+    let db = flow.db.protected_session().await.unwrap();
+    db.query_one(
+        "SELECT operation_key FROM flow_effects
+         WHERE run_id=$1 AND first_handed_at IS NOT NULL AND operation_key<>''",
+        &[&run],
+    )
+    .await
+    .unwrap()
+    .get(0)
+}
+
+async fn end_without_a_receipt(
+    flow: &Flow,
+    caller: &Principal,
+    owner: &Scripted,
+    run: Uuid,
+    reason: &str,
+) {
+    owner.then([Some(Observation::Unknown), Some(Observation::NoReceipt)]);
+    let mut at = 1;
+    called(flow, run, &mut at, owner, 1).await;
+    let original = operation_key(flow, run).await;
+    held(flow, run, reason).await;
+    // The case still runs, so its owner is asked first.
+    assert!(
+        matches!(close_unverified(flow, run).await, Err(Error::Conflict)),
+        "{reason}"
+    );
+    command(flow, caller, run, Action::Cancel).await;
+    if reason != "evidence-conflict" {
+        called(flow, run, &mut at, owner, 2).await;
+    }
+    // The owner may still promise to know the key.
+    assert!(
+        matches!(close_unverified(flow, run).await, Err(Error::Conflict)),
+        "{reason}"
+    );
+    late(flow, run).await;
+    let (_, view) = only(flow, run).await;
+    assert!(
+        matches!(view.next_action, Some(OccurrenceAction::CloseUnverified)),
+        "{reason}"
+    );
+    close_unverified(flow, run).await.unwrap();
+    let mut end = 200;
+    assert!(
+        matches!(work(flow, run, &mut end).await, Turn::Done(_)),
+        "{reason}"
+    );
+    assert_eq!(disposition(flow, run).await, "unverified", "{reason}");
+    assert_eq!(operation_key(flow, run).await, original, "{reason}");
+    assert_eq!(
+        owner
+            .modes()
+            .into_iter()
+            .filter(|m| *m == Mode::Dispatch)
+            .count(),
+        1,
+        "{reason}"
+    );
+}
+
 #[tokio::test]
 async fn a_person_can_end_every_step_that_its_owner_cannot_close() {
     let owner = Scripted::new([]);
     let (flow, caller, _dir) = office(owner.clone(), false, 1).await;
     for (number, reason) in HOLDS.into_iter().enumerate() {
-        owner.then([Some(Observation::Unknown), Some(Observation::NoReceipt)]);
         let run = filed(&flow, &caller, false, number).await;
-        let mut at = 1;
-        called(&flow, run, &mut at, &owner, 1).await;
-        held(&flow, run, reason).await;
-        // The case still runs, so its owner is asked first.
-        assert!(
-            matches!(close_unverified(&flow, run).await, Err(Error::Conflict)),
-            "{reason}"
-        );
-        command(&flow, &caller, run, Action::Cancel).await;
-        if reason != "evidence-conflict" {
-            called(&flow, run, &mut at, &owner, 2).await;
-        }
-        // The owner may still promise to know the key.
-        assert!(
-            matches!(close_unverified(&flow, run).await, Err(Error::Conflict)),
-            "{reason}"
-        );
-        late(&flow, run).await;
-        let (_, view) = only(&flow, run).await;
-        assert!(
-            matches!(view.next_action, Some(OccurrenceAction::CloseUnverified)),
-            "{reason}"
-        );
-        close_unverified(&flow, run).await.unwrap();
-        let mut end = 200;
-        assert!(
-            matches!(work(&flow, run, &mut end).await, Turn::Done(_)),
-            "{reason}"
-        );
-        assert_eq!(disposition(&flow, run).await, "unverified", "{reason}");
-        let db = flow.db.protected_session().await.unwrap();
-        let kept: i64 = db
-            .query_one(
-                "SELECT count(*) FROM flow_business_identities WHERE run_id=$1",
-                &[&run],
+        end_without_a_receipt(&flow, &caller, &owner, run, reason).await;
+    }
+}
+
+/// A register action also reserves a record across runs.
+#[tokio::test]
+async fn unverified_register_actions_keep_their_exclusive_keys() {
+    let owner = Scripted::prepared(Some(json!({"command":"frozen"})), []);
+    let (flow, caller, first, _dir) =
+        super::not_dispatched::write_once(owner.clone(), Kind::Exclusive, 60).await;
+    for (number, reason) in HOLDS.into_iter().enumerate() {
+        let record = format!("fixture:record-{}", number + 1);
+        let expected = digest(&json!(record)).unwrap();
+        let run = if number == 0 {
+            first
+        } else {
+            let input = json!({"finding":"clear","record":record});
+            flow.admit(
+                &caller,
+                "accept",
+                &format!("register-{number}"),
+                input,
+                None,
             )
             .await
             .unwrap()
-            .get(0);
+            .run
+        };
+        end_without_a_receipt(&flow, &caller, &owner, run, reason).await;
+        let db = flow.db.protected_session().await.unwrap();
+        let claim = db
+            .query_one(
+                "SELECT count(*),min(key_digest) FROM flow_business_identities WHERE run_id=$1",
+                &[&run],
+            )
+            .await
+            .unwrap();
+        let kept: i64 = claim.get(0);
         assert_eq!(kept, 1, "{reason}");
+        assert_eq!(claim.get::<_, String>(1), expected, "{reason}");
     }
 }
 
