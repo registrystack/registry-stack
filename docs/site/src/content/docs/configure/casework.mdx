@@ -801,11 +801,14 @@ it never changes stages, outcomes, queues, producers or people. A second run rep
   BReg project can read the fields that are named.
 - `casework.provider-refresh.inline-display-schema`: the command does not rewrite a schema inside
   `casework.yaml`. Move it to a file and name the file with `$ref`.
+- `casework.provider-refresh.shared-schema`: another policy, which the refresh does not cover, shows
+  the same schema file. Give each policy its own file.
 - A task template whose `subjects` read a lost field stops the refresh with
   `casework.task-template.unknown-subject-field`. Change the template first.
 
-Reviews that were already accepted keep the policy they started with. Then rebuild the BReg package,
-pair again if you deploy from it, and package the Casework project.
+Activating the refreshed package blocks the open reviews of these policies, and nobody can decide them
+any more. Before you activate it, let them finish or cancel them. Then rebuild the BReg package, pair
+again if you deploy from it, and package the Casework project.
 
 {/* Evidence: crates/registry-caseworkctl/src/provider_refresh.rs, refresh;
     crates/registry-caseworkctl/tests/provider_refresh.rs;

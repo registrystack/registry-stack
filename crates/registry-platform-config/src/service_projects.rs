@@ -6,7 +6,9 @@
 //! the owner's check, says which project was refused, and compares facts that
 //! two owners state about each other. It never repeats an owner's findings.
 
-use crate::service_authoring::{owner_report, ReviewToolFailure, ReviewToolOutput};
+use crate::service_authoring::{
+    owner_report, review_policies_elsewhere, ReviewToolFailure, ReviewToolOutput,
+};
 use crate::service_compiler::{shell_word, DevelopmentFlows, Product};
 use crate::service_roles::RoleDocument;
 use registry_platform_yaml::{
@@ -197,6 +199,14 @@ pub fn check_projects(
     if let Some(roles) = &roles {
         profiles_not_stated =
             compare_profiles(service, products, roles, &projects, &checks, &mut findings);
+    }
+    // An owner that refuses its project or is missing is already reported.
+    if products
+        .iter()
+        .zip(&checks)
+        .all(|(product, check)| check.is_ok() || !matches!(product.product, "breg" | "casework"))
+    {
+        findings.extend(review_policies_elsewhere(service, products, run)?);
     }
     templates::compare(service, products, &checks, &contracts, run, &mut findings)?;
     for (flow, contracts) in contracts {
@@ -500,7 +510,7 @@ impl ProjectFacts {
 fn decode<T: serde::de::DeserializeOwned>(
     report: Result<Value, ReviewToolFailure>,
 ) -> Result<T, ReviewToolFailure> {
-    serde_json::from_value(report?).map_err(|_| ReviewToolFailure::Failed)
+    serde_json::from_value(report?).map_err(|_may_quote_input| ReviewToolFailure::Failed)
 }
 
 fn ids(named: Vec<Named>) -> BTreeSet<String> {

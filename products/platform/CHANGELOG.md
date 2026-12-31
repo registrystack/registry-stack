@@ -123,11 +123,16 @@
   an Action with a policy elsewhere is refused with
   `rstack.service.review-authority-shared`, because one runtime binding would
   send both reviews to the same project.
+- `rstack service check`, `rstack service plan` and `rstack dev check` warn with
+  `rstack.service.review-policy-elsewhere` when no Casework project of the
+  service declares the policy that decides a reviewed BReg Action. An office
+  outside the service can decide it, so this is not an error.
 - `rstack dev` connects several review pairs. `dev.yaml` accepts
   `bindings.bregReviewAuthorities` and `bindings.caseworkContextProviders`,
   with one entry for each authority and provider of the plan. Each entry has
   its own machine identity and credentials. A missing entry, an unknown entry
-  or an identity that two entries share is refused. The single forms
+  or an identity that two entries share is refused. A status identity that can
+  also use the status profile of another pair is refused as well. The single forms
   `bregReviewAuthority` and `caseworkContextProvider` do not change.
 - BREAKING: `rstack service check` and `rstack service plan` run the offline
   check of every project that the service names, with the tool that owns it.
