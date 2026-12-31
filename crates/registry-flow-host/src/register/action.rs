@@ -144,6 +144,23 @@ fn mapped(op: &Operation, error: &BaseRegistryClientError) -> Option<Refusal> {
 
 type Targets = BTreeMap<String, (String, u64)>;
 
+/// Compare the record as it is now with the revision that this step was decided
+/// on. Only a later revision is a change of the record. Anything else does not
+/// fit what the register itself said before.
+fn check_revision(now: &str, decided: u64) -> Result<()> {
+    if now == decided.to_string() {
+        return Ok(());
+    }
+    let later = now
+        .parse::<u64>()
+        .is_ok_and(|n| n > decided && n <= MAX_REVISION && now == n.to_string());
+    Err(if later {
+        Error::Conflict
+    } else {
+        Error::Invalid
+    })
+}
+
 fn check_supporting(instant: bool, native: Option<&Value>, projected: &Value) -> Result<()> {
     let native = native.ok_or(Error::Invalid)?;
     if instant {
@@ -433,7 +450,8 @@ impl Action {
                     .value,
             );
             // After obtaining opaque conditions, verify each original, monotonic
-            // revision. Movement thereafter is guarded atomically by the owner.
+            // revision. The register would refuse an action that was decided on an
+            // earlier one. Movement thereafter is guarded atomically by the owner.
             let instants = self.check_readers(host).await?;
             for (api, target) in &self.targets {
                 let reader = host.readers.get(api.as_str()).ok_or(Error::Denied)?;
@@ -450,9 +468,9 @@ impl Action {
                         && row.meta.dataset_id == target.dataset.as_str()
                         && row.meta.record_type_id == target.record_type.as_str()
                         && row.data.record_id == *id
-                        && row.data.revision_id == revision.to_string()
                         && row.data.domain_data.len() == 1,
                 )?;
+                check_revision(&row.data.revision_id, *revision)?;
                 check_supporting(
                     instants.contains(api.as_str()),
                     row.data.domain_data.get(target.field.as_str()),

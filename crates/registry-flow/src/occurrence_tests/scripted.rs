@@ -12,6 +12,8 @@ pub(super) struct Scripted {
     calls: Mutex<Vec<Mode>>,
     prepared: Option<Value>,
     preparations: Mutex<usize>,
+    /// The step whose record changes before it can be prepared.
+    pub(super) changed: Mutex<Option<&'static str>>,
     absent: Mutex<BTreeMap<String, usize>>,
     /// The checks without an answer lack a token for the owner.
     pub(super) signed_out: Mutex<bool>,
@@ -41,6 +43,7 @@ impl Scripted {
             calls: Mutex::new(Vec::new()),
             prepared,
             preparations: Mutex::default(),
+            changed: Mutex::default(),
             absent: Mutex::default(),
             signed_out: Mutex::default(),
             unfit: Mutex::default(),
@@ -131,6 +134,9 @@ impl Owner for Scripted {
     async fn prepare(&self, request: &Invocation) -> Result<Option<Value>> {
         assert!(request.protected.get("prepared").is_none());
         *self.preparations.lock().unwrap() += 1;
+        if request.protected["step"].as_str() == *self.changed.lock().unwrap() {
+            return Err(Error::Conflict);
+        }
         Ok(self.prepared.clone())
     }
 
@@ -151,6 +157,18 @@ impl Owner for Scripted {
             Some(Observation::Closed { mut evidence }) => {
                 evidence["key"] = json!(request.operation_key);
                 Observation::Closed { evidence }
+            }
+            Some(Observation::Confirmed {
+                output,
+                mut evidence,
+                completed_at,
+            }) if evidence["prevented"] == true => {
+                evidence["key"] = json!(request.operation_key);
+                Observation::Confirmed {
+                    output,
+                    evidence,
+                    completed_at,
+                }
             }
             Some(answer) => answer,
             None => {

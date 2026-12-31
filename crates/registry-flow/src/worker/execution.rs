@@ -7,6 +7,7 @@ pub(crate) mod returns;
 use registry_flow_core::{Execution, Intent, Stimulus};
 use std::collections::BTreeSet;
 
+/// The owner confirmed that it saved nothing under this key and never will.
 fn prevented(evidence: &Value, operation_key: &str) -> bool {
     evidence["prevented"] == true && evidence["key"] == operation_key
 }
@@ -270,6 +271,17 @@ async fn freeze(
     .await
 }
 
+/// Give the business key of a step back. It protects against a second write, so
+/// it stays used while its own request was written or may have been.
+async fn free_business_key(tx: &Transaction<'_>, run: Uuid, step: &str) -> Result<()> {
+    tx.execute(
+        "DELETE FROM flow_business_identities WHERE run_id=$1 AND step=$2",
+        &[&run, &step],
+    )
+    .await?;
+    Ok(())
+}
+
 /// Close what has left nothing behind at its owner: a call that was never
 /// sent, or a read. A stopped run names no calls and means all of them.
 pub(crate) async fn suppress(
@@ -306,11 +318,7 @@ pub(crate) async fn suppress(
         let key: &str = row.get(0);
         let disposition: &str = row.get(1);
         if disposition == "suppressed" {
-            tx.execute(
-                "DELETE FROM flow_business_identities WHERE run_id=$1 AND step=$2",
-                &[&run, &key],
-            )
-            .await?;
+            free_business_key(tx, run, key).await?;
         }
         audit(
             tx,
@@ -449,18 +457,20 @@ fn closing_over(
         && first_sent.is_some_and(|first| now >= asks_until(first, binding.receipt_seconds))
 }
 
-/// After the send window ends, Flow may still ask for the original receipt.
-/// The owner's retention time and the run's deadline bound those lookups.
+/// After the send window ends, Flow may still ask for the original receipt, or
+/// for the answer that follows it, such as the delivery report of a message.
+/// The owner's retention time and the run's deadline bound those lookups. The
+/// answer of a person has no such limit but the run's deadline.
 /// A new send after the window needs a person's decision.
 fn looks_until(
     effect: &Row,
     op: &registry_flow_core::Operation,
-    receipt_seconds: i64,
+    binding: &Binding,
     deadline: i64,
 ) -> Result<Option<DateTime<Utc>>> {
     if effect.get::<_, &str>("kind") == "read"
         || effect.get::<_, &str>("phase") == "unsent"
-        || effect.get::<_, Option<Value>>("acceptance").is_some()
+        || human(binding.kind) && effect.get::<_, Option<Value>>("acceptance").is_some()
         || op.recovery.settlement == Some(registry_flow_core::Settlement::Manual)
     {
         return Ok(None);
@@ -470,9 +480,9 @@ fn looks_until(
         .get::<_, Option<DateTime<Utc>>>("first_handed_at")
         .map(|first| {
             if op.recovery.left_out {
-                asks_until(first, receipt_seconds)
+                asks_until(first, binding.receipt_seconds)
             } else {
-                first + chrono::Duration::seconds(receipt_seconds)
+                first + chrono::Duration::seconds(binding.receipt_seconds)
             }
             .min(end)
         }))
@@ -751,7 +761,7 @@ fn evidence_hold(reason: &str) -> bool {
 
 /// Every reason that can hold a step. A test walks a step of each kind through
 /// all of them to the end of its run.
-pub(crate) const HOLDS: [&str; 22] = [
+pub(crate) const HOLDS: [&str; 23] = [
     "acceptance-mismatch",
     OTHER_ACCOUNT,
     "attempt-budget",
@@ -769,12 +779,17 @@ pub(crate) const HOLDS: [&str; 22] = [
     OWNER_REFUSED,
     "owner-unavailable",
     RECIPIENT_ISSUER_UNKNOWN,
+    RECORD_CHANGED,
     "recovery-expired",
     RETURN_UNPROVEN,
     "token-unavailable",
     "unknown",
     UNTRUSTED_KEY,
 ];
+
+/// The record of a register action has a later revision than the one that the
+/// step was decided on. That never goes back, so no later try can fit.
+pub(crate) const RECORD_CHANGED: &str = "record-changed";
 
 /// An answer signed with a key that the operator has not activated.
 const UNTRUSTED_KEY: &str = "untrusted-key";
@@ -1830,8 +1845,8 @@ impl Flow {
                         .package()
                         .bindings
                         .get(&checked_request(e, run)?.operation);
-                    let keeps = binding.ok_or(Error::Incompatible)?.receipt_seconds;
-                    looks_until(e, op, keeps, state.deadline)?.is_some_and(|end| now < end)
+                    let binding = binding.ok_or(Error::Incompatible)?;
+                    looks_until(e, op, binding, state.deadline)?.is_some_and(|end| now < end)
                 }
                 _ => false,
             };
@@ -2121,13 +2136,16 @@ impl Flow {
         let patient =
             mode == Mode::Dispatch && operation.wait.is_none() && (open || plain_read(operation));
         if let Err(e) = access {
+            if e == Error::Conflict && never_handed && takes_conflict(operation) {
+                return superseded(tx, ticket, &current, state).await;
+            }
             let mut reason = match e {
                 Error::Unavailable if !audited => "audit-unavailable",
                 Error::Unavailable => "owner-unavailable",
                 Error::NoToken => "token-unavailable",
                 _ if unfit => UNFIT,
                 Error::Denied | Error::Unauthenticated => "authority-denied",
-                Error::Conflict => "condition-refused",
+                Error::Conflict => RECORD_CHANGED,
                 _ => "binding-invalid",
             };
             if repeats(&request) {
@@ -2145,7 +2163,7 @@ impl Flow {
             }
             let sending = mode == Mode::Dispatch;
             let first_sent = current.get::<_, Option<DateTime<Utc>>>("first_handed_at");
-            let looks = looks_until(&current, operation, binding.receipt_seconds, state.deadline)?
+            let looks = looks_until(&current, operation, &binding, state.deadline)?
                 .filter(|_| mode == Mode::Lookup && observed >= deadline);
             let limit = if patient {
                 timestamp(state.deadline)?
@@ -2730,7 +2748,7 @@ impl Flow {
         // The sends are over, and Flow still looks for the receipt.
         let looks = if a.mode == Mode::Lookup && now >= cutoff && !stopping {
             let deadline = load(&tx, run).await?.deadline;
-            looks_until(&e, operation, a.binding.receipt_seconds, deadline)?
+            looks_until(&e, operation, &a.binding, deadline)?
         } else {
             None
         };
@@ -2900,11 +2918,7 @@ impl Flow {
                         json!({"status":status}),
                     ));
                 } else if stopping && a.first {
-                    tx.execute(
-                        "DELETE FROM flow_business_identities WHERE run_id=$1 AND step=$2",
-                        &[&run, key],
-                    )
-                    .await?;
+                    free_business_key(&tx, run, key).await?;
                     terminal = Some((
                         "closed",
                         "suppressed",
@@ -3261,6 +3275,9 @@ impl Flow {
                     };
                 }
             }
+            if prevented(&evidence, &a.request.operation_key) {
+                free_business_key(&tx, run, key).await?;
+            }
             let accepted = acceptance.map(serde_json::to_value).transpose()?;
             tx.execute(
                 "UPDATE flow_effects SET phase=$3,disposition=$4,evidence=$5,output=$6,
@@ -3401,6 +3418,54 @@ async fn prepare_again(
         proposal::release(tx, &request).await?;
     }
     Ok(())
+}
+
+/// Whether the author drew a path for a register action that no longer fits the
+/// record.
+fn takes_conflict(op: &registry_flow_core::Operation) -> bool {
+    op.activity == registry_flow_core::Activity::RunRegistryAction
+        && op
+            .outputs
+            .get("status")
+            .is_some_and(|status| status.accepts(&json!("conflict")))
+}
+
+/// The record changed before its action could be prepared. The register would
+/// refuse the action as stale, so the process takes the path for a conflict.
+/// Nothing was sent, so the business key is free for another round.
+async fn superseded(
+    tx: deadpool_postgres::Transaction<'_>,
+    ticket: Ticket,
+    effect: &Row,
+    mut state: Execution,
+) -> Result<Turn> {
+    let run = ticket.run;
+    let key: &str = effect.get("step");
+    if clear_access_hold(&mut state, effect, true) {
+        save(&tx, run, &state).await?;
+    }
+    free_business_key(&tx, run, key).await?;
+    tx.execute(
+        "UPDATE flow_effects SET phase='confirmed',disposition='committed',evidence=$3,output=$4,
+        confirmed_at=clock_timestamp(),leased_until=NULL,next_check=NULL,reason=NULL,
+        settled_revision=(SELECT revision+1 FROM flow_runs WHERE run_id=$1)
+        WHERE run_id=$1 AND step=$2",
+        &[
+            &run,
+            &key,
+            &json!({"notDispatched":true,"condition":RECORD_CHANGED}),
+            &json!({"status":"conflict"}),
+        ],
+    )
+    .await?;
+    tx.execute(
+        "UPDATE flow_runs SET last_step=$2,revision=revision+1,checked_at=clock_timestamp()
+        WHERE run_id=$1",
+        &[&run, &key],
+    )
+    .await?;
+    audit(&tx, run, RECORD_CHANGED, "worker", json!({"key":key})).await?;
+    commit(tx, ticket, Turn::Continue).await
 }
 
 /// The execution that follows a replaced one may sleep until the lease of the

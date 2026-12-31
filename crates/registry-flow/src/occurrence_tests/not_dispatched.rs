@@ -32,7 +32,7 @@ pub(super) async fn timed_review(
     owner: Arc<Scripted>,
     days: u32,
 ) -> (Flow, Principal, Uuid, tempfile::TempDir) {
-    write_within(owner, Kind::Review, 60, 1, Some(days)).await
+    write_within(owner, Kind::Review, 60, 1, Some(days), |_| {}).await
 }
 
 async fn write(
@@ -41,7 +41,15 @@ async fn write(
     window: i64,
     attempts: i16,
 ) -> (Flow, Principal, Uuid, tempfile::TempDir) {
-    write_within(owner, kind, window, attempts, None).await
+    write_within(owner, kind, window, attempts, None, |_| {}).await
+}
+
+/// One register action with a single attempt, in a process drawn by the test.
+pub(super) async fn register_action(
+    owner: Arc<Scripted>,
+    draw: impl FnOnce(&mut registry_flow_core::Index<Vec<u8>>),
+) -> (Flow, Principal, Uuid, tempfile::TempDir) {
+    write_within(owner, Kind::Exclusive, 60, 1, None, draw).await
 }
 
 async fn write_within(
@@ -50,6 +58,7 @@ async fn write_within(
     window: i64,
     attempts: i16,
     days: Option<u32>,
+    draw: impl FnOnce(&mut registry_flow_core::Index<Vec<u8>>),
 ) -> (Flow, Principal, Uuid, tempfile::TempDir) {
     let office = kind == Kind::Review;
     let mut files = recovery::project(office);
@@ -105,6 +114,7 @@ async fn write_within(
         recovery::PROVIDER.into(),
         serde_json::to_vec(&source).unwrap(),
     );
+    draw(&mut files);
     let mut binding = customer_binding(true);
     binding.owner_expiry = days.is_some();
     binding.kind = kind;

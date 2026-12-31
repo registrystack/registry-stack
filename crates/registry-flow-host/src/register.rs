@@ -22,6 +22,8 @@ pub use config::Config;
 use config::*;
 mod action;
 mod approval;
+#[cfg(test)]
+mod change_tests;
 mod collection;
 pub(crate) mod commands;
 #[cfg(test)]

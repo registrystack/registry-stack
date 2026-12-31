@@ -24,6 +24,32 @@ fn invalid(at: &str) -> Diagnostic {
 fn graph(at: &str) -> Diagnostic {
     problem("route.invalid",at,"This route is incomplete, ambiguous, cyclic or unreachable.","Connect one start to named ends. Use exclusive splits and explicit merges, and cover every result once.")
 }
+/// The arrow that closes a circle on the way from the start, if any.
+fn arrow_back(p: &Process) -> Option<&crate::Route> {
+    let exits = |id: &str| {
+        let arrows = p.steps[id].outgoing.iter().map(|edge| {
+            let route = &p.routes[edge];
+            (Some(route), route.target.as_str())
+        });
+        let events = p.events(id).map(|event| (None, event.as_str()));
+        arrows.chain(events).collect::<Vec<_>>().into_iter()
+    };
+    let mut seen = BTreeSet::from([p.start.as_str()]);
+    let mut path = vec![(p.start.as_str(), exits(&p.start))];
+    while let Some((_, left)) = path.last_mut() {
+        let Some((arrow, next)) = left.next() else {
+            path.pop();
+            continue;
+        };
+        if arrow.is_some() && path.iter().any(|(id, _)| *id == next) {
+            return arrow;
+        }
+        if seen.insert(next) {
+            path.push((next, exits(next)));
+        }
+    }
+    None
+}
 fn origin_error(at: &str) -> Diagnostic {
     problem(
         "mapping.origin",
@@ -1106,6 +1132,17 @@ impl Plan {
             {
                 return Err(missing(&p.id));
             }
+        }
+        if let Some(arrow) = arrow_back(p) {
+            return Err(problem(
+                "route.invalid",
+                &arrow.id,
+                &format!(
+                    "An arrow leads back to \"{}\". Flow cannot go back to an earlier step.",
+                    arrow.target
+                ),
+                "Draw the next round as its own steps, or use a repeat.",
+            ));
         }
         for id in p.timers.keys() {
             let Some(step) = p.steps.get(id) else {

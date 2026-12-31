@@ -491,7 +491,8 @@ If a run is `blocked`, its `reason` says why. A person may be waiting, so decide
 | `owner-unavailable`, `token-unavailable`, `owner-incompatible` | A check that a `reconcile` asked for could not reach the owner, got no token, or found an owner that does not fit. | Yes. | [Repair the connection](#if-a-connection-cannot-be-used-after-the-start) and reconcile. |
 | `audit-unavailable` | Flow could not write its audit entry, so it sent nothing in this try. | Yes. | Make the audit folder writable again and reconcile. |
 | `condition-refused` | A condition of this step was no longer true when Flow wanted to do it. | Yes. If the request had left, Flow only asks the owner. | Look at the record at the owner. Reconcile if the condition is true again. Or cancel the run. |
-| `duplicate-business-key` | Another run already uses the same business key. | Only if the other run has given the key back, which is rare. | Find the other run. Reconcile if it gave the key back. Otherwise cancel this run. |
+| `record-changed` | The record changed after the step was decided, for example after an approval. Flow sent nothing to the register. | No. | Cancel the run and start again with the current record. To let the process go on by itself, its author can add a path for `conflict`. |
+| `duplicate-business-key` | Another run already uses the same business key. | Only if the other run has given the key back. It does that when nothing was written and nothing can be. | Find the other run. Reconcile if it gave the key back. Otherwise cancel this run. |
 | `invalid-evidence`, `evidence-mismatch`, `acceptance-mismatch` | The answer does not fit the request. Flow does not act on it. | Yes. Flow asks once more and never sends because of that answer. | Check that both sides run the approved versions, correct the cause and reconcile. Or cancel the run. |
 | `untrusted-key` | The answer is signed with a key that you have not activated. | Yes, after you activated the key. | Ask the owner whether it signed with this key. If yes, activate the key and reconcile. If you revoked the key on purpose, keep it revoked and cancel the run. |
 | `binding-invalid` | The request does not fit the approved installation. | For one held step, after the cause is gone. Not if the whole run stopped. | If `nextAction` is `operator-reconcile`, put the approved installation back and reconcile. Otherwise cancel the run. |
@@ -525,6 +526,7 @@ If the contract leaves out `recovery`, the send window is one hour and Flow uses
 In both cases the run's deadline ends the search.
 Check `flow summary` for each owner's `evidenceSeconds`. The default is one day.
 A receipt that the owner finds in this time lets the run go on without a person.
+The same time holds for an answer that follows the receipt, such as the delivery report of a message or the answer from a wallet.
 If the owner answers that it does not know the key, the run stops with `unknown` and a person decides.
 Flow does not send by itself then, because after a restore from a backup an owner does not know what it did after it.
 With `read-all`, check `occurrences.unanswered` for the connection and the time it stopped answering.

@@ -16,12 +16,16 @@
   update one more column of its delivery journal.
 - An officer can have more time for a review or an answer than the office keeps
   receipts. Flow asks until the answer comes or the run reaches its deadline.
-  Before, a longer due date stopped every run at that step with
-  `acceptance-mismatch`, and a task without a due date stopped with
-  `recovery-expired` when the receipt time was over.
 - After a cancel Flow asks an office to close the task of its officer until it
-  answers, also weeks after the task began. Before, a short absence of the
-  office at that moment left the officer with a task for a cancelled case.
+  answers, also weeks after the task began.
+- Flow waits for a delivery report, or another answer that follows a receipt,
+  as long as `evidenceSeconds` says.
+- When a record changes after its approval and before Flow prepares the register
+  action, Flow sends nothing and takes the `conflict` path of the process.
+  Without that path the run stops with `record-changed`.
+- A business key stays used only while something was written or may have been
+  written. When the register confirms that nothing was saved and nothing can be,
+  the key is free for a corrected filing or another round.
 - `flow-host` and `flow-runtime` say what is wrong in the service file: the file,
   the role and what to write. If they cannot use the file at all, they name
   `service` in the runtime file. Before, they printed only `flow.request.invalid`.
@@ -33,6 +37,8 @@
   It also says why it cannot use the database: no connection, a refused login, no
   such database, a certificate that does not fit, or no tables yet.
 - A review of a filed record needs an entry in `contract.origins` for each input it shows.
+- `flow check` names an arrow that leads back to an earlier step, and says to
+  draw the next round as its own steps or to use a repeat.
 - When a write may have arrived, Flow keeps looking for its receipt after the
   send window ends, even with an explicit `recovery`. It asks with the original
   key until the owner stops keeping the receipt or the run reaches its deadline.
@@ -230,8 +236,8 @@
 - A process can give a refused register action its own path. Add `refused` or
   `conflict` to the status codes, use by-key settlement and give every other
   output `on: [committed]`. The host reports a refusal only after the register
-  confirms that nothing was saved. The business key stays spent. Without the
-  code, a refusal still stops the run.
+  confirms that nothing was saved. Without the code, a refusal still stops the
+  run.
 - `flow export` accepts a whole-number input without a stated range. It uses
   the `storedRange` of the register's report and allows the numbers that JSON
   carries exactly where the owner states no end. A number that Flow reads

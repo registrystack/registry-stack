@@ -215,8 +215,12 @@ cancellation with a fixed text and not the condition that ended it.
 ### Return a filing for correction
 
 This section is about a filed record. In a case of the run,
-`changes-requested` ends the case like any other outcome. Draw the path back
-to the person, and the next round opens a new case.
+`changes-requested` ends the case like any other outcome. Flow cannot go back
+to an earlier step, so draw the next round as its own steps. Its question opens
+a new case.
+
+A [repeat](#repeat-a-called-process) can take the place of the drawn rounds
+only within its limits.
 
 An open supplement keeps its assignment and deadline. A formal return
 settles the review as `changes-requested` under an explicit Casework policy.
@@ -278,8 +282,16 @@ both changes. Do not rely on transactionality across separate actions.
 
 If a response is lost, look up the original command. A repeat requires
 confirmed absence, durable owner uniqueness and remaining time and
-attempts. A refused identity stays spent. Never change the key to
-escape an uncertain result. Verify the original receipt before resuming.
+attempts. Never change the key to escape an uncertain result. Verify the
+original receipt before resuming.
+
+The business key keeps a change from being written twice. It stays used
+while something was written or may have been written. Flow gives it back when
+it sent nothing, or when the register confirms that nothing was saved and
+that nothing can be. After a write the key is never free again. If the same
+change may come again later, such as the next yearly renewal, choose as key a
+value that is new then, such as the reference of that year's application, and
+not the licence.
 
 A refusal stops the run unless the contract gives it a path. To give it
 one, add `refused`, `conflict` or both to the `status` codes and route
@@ -294,10 +306,7 @@ each code in the process:
   path that somebody else changed the record can be wrong.
 
 A `conflict` path can tell the person who files that such a record exists.
-Say only what that person may know. A refused filing also uses up its
-business key. If the key holds only values that the person typed, such as a
-licence number, one refused filing can block the rightful person. Put a
-value that is new for each filing, such as a filing number, in the key.
+Say only what that person may know.
 
 The contract needs by-key settlement, and every other output has
 `on: [committed]`. After such a refusal the host settles the original
@@ -305,8 +314,15 @@ command under its original key. Only the register's confirmation that
 nothing was saved, and that nothing can be, becomes the result. A receipt
 found there is a normal `committed` result. A timeout, a lost reply, a
 refused login or any other answer follows ordinary recovery and never the
-refusal path. The business key stays spent, so the refusal path cannot
-repeat the action with that key. Correct the request under a new identity.
+refusal path.
+
+A record can also change after its approval and before Flow prepares the
+action. Flow then sends nothing and takes the `conflict` path. The approval
+of the earlier revision never reaches the register. Without a `conflict` path
+the run stops with `record-changed`.
+
+On both paths the process can read the record, ask for a new decision and do
+the action in another round.
 
 ## Make a project-defined HTTP request
 
@@ -662,6 +678,24 @@ cannot reveal them. On restart compare both the original admission and
 the terminal receipt. If a binding, authorization or witness cannot be
 reproduced, preserve the unresolved work and investigate against the
 original installation.
+
+### Repeat a called process
+
+A process cannot have an arrow that leads back to an earlier step. Draw every
+round as its own steps, or put the round in a called process and repeat the
+call with `flow:repeat`, as in the
+[site inspection](examples/renewal-sites/processes/inspect_site.bpmn). A repeat
+has these limits:
+
+- It repeats after one named outcome, `whileOutcome`, up to `loopMaximum`
+  rounds. The first round counts.
+- At least one day lies between two rounds. `delayDays` starts at 1.
+- The called process may read, decide by a table and ask an office one question.
+  That office must allow the outcome and the number of rounds in its contract.
+- It may hold no register action and no message. Put them after the repeat.
+
+A repeat therefore does not fit when the register refuses a change and an
+officer has to decide again at once. Draw that round.
 
 ## Evidence for operators
 

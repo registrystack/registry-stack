@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 //! How a letter and an email recover after a lost answer, a refusal and a
 //! cancellation. Each test requires its own empty disposable ledger.
-use super::not_dispatched::attempts;
+use super::absent_owner::{accepted as taken, answered};
+use super::not_dispatched::{attempts, goes_on, write_once};
 use super::scripted::{disposition, work, Scripted};
 use super::*;
 use uuid::Uuid;
@@ -459,13 +460,17 @@ pub(super) fn accepted() -> Option<Observation> {
 
 /// Let the given time pass for the only operation of this disposable run.
 async fn pass(flow: &Flow, run: Uuid, hours: i32) {
+    pass_minutes(flow, run, hours * 60).await;
+}
+
+async fn pass_minutes(flow: &Flow, run: Uuid, minutes: i32) {
     let db = flow.db.protected_session().await.unwrap();
     db.execute(
         "UPDATE flow_effects SET
-            first_handed_at=first_handed_at-make_interval(hours=>$2),
-            next_check=next_check-make_interval(hours=>$2),
-            recovery_until=recovery_until-make_interval(hours=>$2) WHERE run_id=$1",
-        &[&run, &hours],
+            first_handed_at=first_handed_at-make_interval(mins=>$2),
+            next_check=next_check-make_interval(mins=>$2),
+            recovery_until=recovery_until-make_interval(mins=>$2) WHERE run_id=$1",
+        &[&run, &minutes],
     )
     .await
     .unwrap();
@@ -1818,6 +1823,110 @@ async fn the_search_for_a_receipt_ends_with_the_time_that_the_owner_keeps_it() {
     assert_eq!(owner.modes(), [Mode::Dispatch, Mode::Lookup]);
     let status = flow.status(&caller, run).await.unwrap();
     assert_eq!(status.next_action.as_deref(), Some("operator-reconcile"));
+}
+
+/// A message that its receiver took, and whose delivery report is missing.
+async fn missing_report(
+    then: impl IntoIterator<Item = Option<Observation>>,
+) -> (Arc<Scripted>, Flow, Principal, Uuid, i64, tempfile::TempDir) {
+    let taken = [taken(600), Some(Observation::Pending)];
+    let owner = Scripted::new(taken.into_iter().chain(then));
+    let (flow, caller, dir) = recovering(owner.clone(), false, None).await;
+    let run = filed(&flow, &caller, false, 1).await;
+    let mut at = 1;
+    assert!(matches!(work(&flow, run, &mut at).await, Turn::Wait(_)));
+    assert_eq!(owner.modes(), [Mode::Dispatch, Mode::Lookup]);
+    (owner, flow, caller, run, at, dir)
+}
+
+#[tokio::test]
+async fn a_report_that_comes_after_five_hours_needs_no_person() {
+    let (owner, flow, caller, run, mut at, _dir) =
+        missing_report([Some(Observation::Pending), accepted()]).await;
+    // The phone is off, and the time to send the message ends.
+    pass(&flow, run, 5).await;
+    assert!(matches!(work(&flow, run, &mut at).await, Turn::Wait(_)));
+    asks_in(&flow, &caller, run, 15).await;
+    pass(&flow, run, 1).await;
+    ended(&flow, &caller, run, &mut at).await;
+    let mut asked = vec![Mode::Dispatch];
+    asked.extend([Mode::Lookup; 3]);
+    assert_eq!(owner.modes(), asked);
+    assert_eq!(attempts(&flow, run).await, 1);
+    assert_eq!(disposition(&flow, run).await, "committed");
+}
+
+#[tokio::test]
+async fn a_message_whose_receipt_is_found_late_still_waits_for_its_report() {
+    let (owner, flow, caller, run, mut at, _dir) =
+        lost_answer([taken(600), Some(Observation::Pending), accepted()]).await;
+    pass(&flow, run, 5).await;
+    assert!(matches!(work(&flow, run, &mut at).await, Turn::Wait(_)));
+    asks_in(&flow, &caller, run, 15).await;
+    pass(&flow, run, 1).await;
+    ended(&flow, &caller, run, &mut at).await;
+    let mut asked = vec![Mode::Dispatch];
+    asked.extend([Mode::Lookup; 3]);
+    assert_eq!(owner.modes(), asked);
+    assert_eq!(attempts(&flow, run).await, 1);
+    assert_eq!(disposition(&flow, run).await, "committed");
+}
+
+#[tokio::test]
+async fn a_report_that_never_comes_asks_a_person_after_one_day() {
+    let (owner, flow, caller, run, mut at, _dir) =
+        missing_report([Some(Observation::Pending), Some(Observation::Pending)]).await;
+    pass(&flow, run, 23).await;
+    assert!(matches!(work(&flow, run, &mut at).await, Turn::Wait(_)));
+    let status = flow.status(&caller, run).await.unwrap();
+    assert_eq!(status.state, "waiting", "{:?}", status.reason);
+    pass(&flow, run, 2).await;
+    stopped(&flow, &caller, run, &mut at, "recovery-expired").await;
+    // The day is over, and one last question found no report either.
+    let mut asked = vec![Mode::Dispatch];
+    asked.extend([Mode::Lookup; 3]);
+    assert_eq!(owner.modes(), asked);
+    assert_eq!(attempts(&flow, run).await, 1);
+}
+
+#[tokio::test]
+async fn a_receiver_that_forgot_a_message_it_took_stops_the_run() {
+    let (owner, flow, caller, run, mut at, _dir) =
+        missing_report([Some(Observation::NoReceipt)]).await;
+    pass(&flow, run, 5).await;
+    stopped(&flow, &caller, run, &mut at, "invalid-evidence").await;
+    assert_eq!(owner.modes(), [Mode::Dispatch, Mode::Lookup, Mode::Lookup]);
+    assert_eq!(attempts(&flow, run).await, 1);
+    // Flow offers no second message, because the first one was taken.
+    assert!(offer(&flow, run).await.is_none());
+}
+
+/// The contract gives one minute to send and two hours for the answer. A
+/// holder may answer in the last second of that minute, and Flow hears it later.
+#[tokio::test]
+async fn work_that_any_owner_took_has_the_time_that_the_contract_gives_the_answer() {
+    let owner = Scripted::prepared(
+        Some(json!({"command":"frozen"})),
+        [
+            taken(3600),
+            Some(Observation::Pending),
+            Some(Observation::Pending),
+            answered(),
+        ],
+    );
+    let (flow, caller, run, _dir) = write_once(owner.clone(), Kind::Exclusive, 60).await;
+    let mut at = 1;
+    called(&flow, run, &mut at, &owner, 2).await;
+    pass_minutes(&flow, run, 40).await;
+    assert!(matches!(work(&flow, run, &mut at).await, Turn::Wait(_)));
+    asks_in(&flow, &caller, run, 2).await;
+    pass_minutes(&flow, run, 40).await;
+    work(&flow, run, &mut at).await;
+    goes_on(&flow, &caller, run).await;
+    let mut asked = vec![Mode::Dispatch];
+    asked.extend([Mode::Lookup; 3]);
+    assert_eq!(owner.modes(), asked);
+    assert_eq!(attempts(&flow, run).await, 1);
 }
 
 #[tokio::test]

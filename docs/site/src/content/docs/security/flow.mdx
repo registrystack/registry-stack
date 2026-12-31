@@ -172,8 +172,10 @@ One of three things follows:
 
 If Flow stops between that confirmation and its own record, the run waits for an operator.
 The refusal path receives only the result code, with no rule or stored value.
-The business key of a refused request stays spent, so a later filing cannot use the same key again.
-If the key holds only values that the person typed, one refused filing can block somebody else, so add a value that is new for each filing.
+Only the first of these answers gives the business key back, so a corrected filing can use it again. The key stays used while something was written or may have been written.
+
+If the record has a later revision before Flow prepares the action, Flow sends nothing and takes the `conflict` path itself.
+An approval of the earlier revision therefore never reaches the register.
 
 A `conflict` can also mean that a unique value is already registered, or that a referenced record does not exist.
 A process that shows this path can therefore tell the person that such a record exists.
