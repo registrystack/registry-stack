@@ -1,0 +1,18 @@
+{
+  "apiVersion": "id.registrystack.org/formats/flow/example/v1alpha2",
+  "kind": "FlowExample",
+  "process": "assign",
+  "input": {"recordId": "pump-17", "revision": 4},
+  "events": [
+    {"step": "read", "response": {"status": "open", "recordId": "pump-17", "revision": 4, "workshop": "North depot", "initiator": "fixture:foreman"}},
+    {"step": "again[1]/review", "response": {"status": "rejected"}}
+  ],
+  "expect": {
+    "calls": [
+      {"step": "read", "operation": "register.read", "values": {"recordId": "pump-17", "revision": 4}},
+      {"step": "again[1]/review", "operation": "offices.review", "policy": "assignment", "initiator": "fixture:foreman", "values": {"recordId": "pump-17", "revision": 4, "workshop": "North depot"}}
+    ],
+    "end": "declined",
+    "output": {}
+  }
+}

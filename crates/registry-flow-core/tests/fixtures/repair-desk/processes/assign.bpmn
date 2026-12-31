@@ -1,0 +1,64 @@
+<definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL"
+    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+    xmlns:bpmn="http://www.omg.org/spec/BPMN/20100524/MODEL"
+    xmlns:flow="urn:registry:flow:1" targetNamespace="urn:example:repair-desk"
+    expressionLanguage="urn:registry:flow:condition:1">
+  <message id="order" name="Pump repair requested"/>
+  <process id="assign" isExecutable="true">
+    <startEvent id="start">
+      <extensionElements><flow:event ref="register.requested" version="1"/></extensionElements>
+      <messageEventDefinition messageRef="order"/>
+    </startEvent>
+    <serviceTask id="read" name="Read the work order">
+      <extensionElements>
+        <flow:call ref="register.read" projection="repair">
+          <flow:input name="recordId" from="start.recordId"/>
+          <flow:input name="revision" from="start.revision"/>
+        </flow:call>
+      </extensionElements>
+    </serviceTask>
+    <exclusiveGateway id="again" flow:maximumRounds="3" flow:exhausted="limit"/>
+    <userTask id="review" name="Approve the workshop assignment">
+      <extensionElements>
+        <flow:call ref="offices.review" policy="assignment" version="1" office="maintenance">
+          <flow:input name="recordId" from="read.recordId"/>
+          <flow:input name="revision" from="read.revision"/>
+          <flow:input name="workshop" from="read.workshop"/>
+          <flow:input name="previousReason" from="again.previousReason"/>
+        </flow:call>
+      </extensionElements>
+    </userTask>
+    <exclusiveGateway id="decision"/>
+    <serviceTask id="write" name="Assign the work order">
+      <extensionElements>
+        <flow:call ref="register.action" action="assign_workshop">
+          <flow:input name="recordId" from="read.recordId"/>
+          <flow:input name="revision" from="read.revision"/>
+          <flow:input name="workshop" from="read.workshop"/>
+          <flow:input name="approval" from="review.receipt"/>
+        </flow:call>
+      </extensionElements>
+    </serviceTask>
+    <exclusiveGateway id="result" default="back"/>
+    <endEvent id="declined"/>
+    <endEvent id="booked"/>
+    <endEvent id="escalated" name="Refer to the maintenance supervisor"/>
+
+    <sequenceFlow id="open" sourceRef="start" targetRef="read"/>
+    <sequenceFlow id="entry" sourceRef="read" targetRef="again"/>
+    <sequenceFlow id="ask" sourceRef="again" targetRef="review"/>
+    <sequenceFlow id="limit" sourceRef="again" targetRef="escalated"/>
+    <sequenceFlow id="answer" sourceRef="review" targetRef="decision"/>
+    <sequenceFlow id="accept" sourceRef="decision" targetRef="write">
+      <conditionExpression xsi:type="bpmn:tFormalExpression">review.status = "approved"</conditionExpression>
+    </sequenceFlow>
+    <sequenceFlow id="decline" sourceRef="decision" targetRef="declined">
+      <conditionExpression xsi:type="bpmn:tFormalExpression">review.status = "rejected"</conditionExpression>
+    </sequenceFlow>
+    <sequenceFlow id="check" sourceRef="write" targetRef="result"/>
+    <sequenceFlow id="success" sourceRef="result" targetRef="booked">
+      <conditionExpression xsi:type="bpmn:tFormalExpression">write.status = "committed"</conditionExpression>
+    </sequenceFlow>
+    <sequenceFlow id="back" sourceRef="result" targetRef="again"/>
+  </process>
+</definitions>

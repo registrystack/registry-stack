@@ -1,0 +1,11 @@
+apiVersion: id.registrystack.org/formats/flow/project/v1alpha2
+kind: FlowProject
+# Offline pump repair simulation. All owner pins, work orders and receipts are invented.
+project: {id: repair_desk, version: "1"}
+processes:
+  assign:
+    file: processes/assign.bpmn
+    asService: {role: repair-clerk, products: [register, offices]}
+connections:
+  register: breg.repairs
+  offices: casework.repairs

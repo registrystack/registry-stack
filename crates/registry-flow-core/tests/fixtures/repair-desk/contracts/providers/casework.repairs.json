@@ -1,0 +1,54 @@
+{
+  "apiVersion": "id.registrystack.org/formats/flow/provider/v1alpha2",
+  "kind": "FlowProvider",
+  "version": "1",
+  "provider": "casework.repairs",
+  "operations": {
+    "review": [
+      {
+        "activity": "request-decision",
+        "recipient": "maintenance",
+        "purpose": "assignment",
+        "settings": {"office": "maintenance", "policy": "assignment", "version": "1"},
+        "initiator": {"group": "order", "provider": "breg.repairs", "operation": "read", "settings": {"projection": "repair"}, "field": "initiator"},
+        "inputs": {
+          "recordId": {"type": "reference", "basis": "confirmed"},
+          "revision": {"type": "integer", "minimum": 1, "maximum": 9007199254740991, "basis": "confirmed"},
+          "workshop": {"type": "string", "maximumLength": 32, "basis": "confirmed"},
+          "previousReason": {"type": "string", "maximumLength": 8, "basis": "derived", "optional": true}
+        },
+        "origins": {
+          "recordId": {"group": "order", "provider": "breg.repairs", "operation": "read", "settings": {"projection": "repair"}, "field": "recordId"},
+          "revision": {"group": "order", "provider": "breg.repairs", "operation": "read", "settings": {"projection": "repair"}, "field": "revision"},
+          "workshop": {"group": "order", "provider": "breg.repairs", "operation": "read", "settings": {"projection": "repair"}, "field": "workshop"}
+        },
+        "outputs": {
+          "status": {"type": "code", "basis": "confirmed", "codes": ["approved", "rejected"]},
+          "receipt": {"type": "reference", "basis": "confirmed", "on": ["approved"]}
+        },
+        "native": {
+          "project": "repairs",
+          "revision": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+          "inputs": {
+            "recordId": "recordId",
+            "revision": "revision",
+            "workshop": "workshop",
+            "previousReason": "previousReason"
+          },
+          "outputs": {},
+          "effects": []
+        },
+        "recovery": {
+          "method": "lookup",
+          "protection": "business-key",
+          "maximumAttempts": 3,
+          "retryDelaySeconds": 5,
+          "windowSeconds": 3600,
+          "evidenceSeconds": 86400,
+          "settlement": "by-key",
+          "reconciliationIntervalSeconds": 5
+        }
+      }
+    ]
+  }
+}
