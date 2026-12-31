@@ -383,7 +383,11 @@ pub(super) fn project(source: Option<Source<'_>>) -> Result<Projection, ToolingE
                 audiences.insert(resource.to_owned());
             }
         }
-        if audiences.is_empty() || audiences.len() > 4 {
+        let reaches_flow = runtime
+            .modules
+            .iter()
+            .any(|module| module.product.as_deref() == Some("flow") && module.admits_kind(kind));
+        if (audiences.is_empty() && !reaches_flow) || audiences.len() > 4 {
             return Err(invalid(
                 "identity.session.audience-count",
                 "an external sign-in kind must reach one to four distinct module audiences",
@@ -461,11 +465,13 @@ pub(super) fn project(source: Option<Source<'_>>) -> Result<Projection, ToolingE
 
 impl Module {
     fn admits(&self, kind: &LocalId) -> bool {
-        self.product.as_deref() != Some("flow")
-            && self
-                .sign_ins
-                .as_ref()
-                .is_none_or(|kinds| kinds.iter().any(|allowed| allowed == kind))
+        self.product.as_deref() != Some("flow") && self.admits_kind(kind)
+    }
+
+    fn admits_kind(&self, kind: &LocalId) -> bool {
+        self.sign_ins
+            .as_ref()
+            .is_none_or(|kinds| kinds.iter().any(|allowed| allowed == kind))
     }
 
     fn audiences(&self) -> impl Iterator<Item = &String> {
@@ -520,6 +526,7 @@ impl Projection {
     pub(super) fn apply(
         &self,
         deployment: &IdentityDeployment,
+        pages: Option<&flow_pages::Pages>,
         service_roles: &ServiceRoles,
         facts: &MergedFacts,
         inputs: &Inputs<'_>,
@@ -681,6 +688,19 @@ impl Projection {
                     );
                     continue;
                 };
+                if let Some(page) = pages.filter(|_| name == "flow") {
+                    if !exchange.is_some_and(|e| page.admits_kind(&e.kind)) {
+                        findings.error(
+                            &format!("{pointer}/products/{position}"),
+                            "identity.deployment.client-not-admitted",
+                            "The Flow module does not admit this sign-in.",
+                            "List the sign-in on the Flow module or remove flow from its products.",
+                        );
+                    }
+                    // Flow accepts Session's page client. This sign-in
+                    // never exchanges an identity token for a Flow token.
+                    continue;
+                }
                 if !product.allowed_clients.admits(&entry.id) {
                     findings.error(
                         &format!("{pointer}/products/{position}"),
@@ -753,6 +773,14 @@ impl Projection {
                 })
                 .flatten();
             for product in assignment.iter().flat_map(|role| role.profiles.keys()) {
+                if *product == "flow" && pages.is_some() {
+                    findings.error(
+                        &format!("{pointer}/roles"),
+                        "identity.deployment.client-not-admitted",
+                        "Only Session's page client calls Flow for a person.",
+                        "Name the role in the page caller without giving it a Flow access profile.",
+                    );
+                }
                 if !entry.products.iter().any(|listed| listed == product) {
                     findings.error(
                         &format!("{pointer}/roles"),
@@ -822,6 +850,11 @@ impl Projection {
                     .scopes
                     .audience_mismatches(&admitted_list)
                     .is_empty();
+                if exchange.audiences.is_empty()
+                    && matches!(&exchange.scopes, ProductTokenScopes::All(list) if !list.as_slice().is_empty())
+                {
+                    scopes_differ = true;
+                }
                 for audience in &exchange.audiences {
                     let requested: Option<BTreeSet<String>> = exchange
                         .scopes
@@ -901,60 +934,66 @@ impl Projection {
                 continue;
             }
 
-            description.exchange_issuers.push(ExchangeIssuer {
-                id: local::derived_uuid(&format!(
-                    "{seed}:connection:session:{}",
-                    exchange.provider_id
-                )),
-                name: format!("Session identity provider {at}"),
-                issuer: exchange.provider_id.clone(),
-                jwks_endpoint: exchange.provider_jwks.clone(),
-                mapping: ExchangeMapping::IdentityToken {
-                    trusted_audience: exchange.trusted_audience.clone(),
-                },
-                clients: if enforces_exchange_grants {
-                    vec![client.to_owned()]
-                } else {
-                    Vec::new()
-                },
-                token_attributes: BTreeMap::new(),
-            });
-            let agent_id = local::derived_uuid(&format!("{seed}:machine:{client}"));
-            description.machine_clients.push(MachineClient {
-                agent_id: agent_id.clone(),
-                name: format!("Session exchange {client}"),
-                description: "Session product token exchange".to_owned(),
-                client_id: client.to_owned(),
-                public_jwks: String::from_utf8_lossy(jwks.expect("validated JWKS")).into_owned(),
-                attributes: BTreeMap::new(),
-                token_attributes: Vec::new(),
-                unit: None,
-                access_token_lifetime_seconds: exchange.lifetime_seconds,
-                token_exchange: None,
-                identity_exchange_only: true,
-            });
-            if enforces_exchange_grants && !role_permissions.is_empty() {
-                description.roles.push(Role {
-                    id: local::derived_uuid(&format!("{seed}:role:session-exchange:{client}")),
-                    name: format!("Session exchange {client}"),
-                    description: "Explicit Session exchange client permissions".to_owned(),
-                    permissions: role_permissions,
-                    assigned_agents: vec![agent_id.clone()],
-                    assigned_users: vec![],
-                    assigned_applications: vec![],
+            // Keep the office's role binding in the receipt, even when
+            // Session has no product token to request. In that case do
+            // not register an exchange client or its provider at ThunderID.
+            if !exchange.audiences.is_empty() {
+                description.exchange_issuers.push(ExchangeIssuer {
+                    id: local::derived_uuid(&format!(
+                        "{seed}:connection:session:{}",
+                        exchange.provider_id
+                    )),
+                    name: format!("Session identity provider {at}"),
+                    issuer: exchange.provider_id.clone(),
+                    jwks_endpoint: exchange.provider_jwks.clone(),
+                    mapping: ExchangeMapping::IdentityToken {
+                        trusted_audience: exchange.trusted_audience.clone(),
+                    },
+                    clients: if enforces_exchange_grants {
+                        vec![client.to_owned()]
+                    } else {
+                        Vec::new()
+                    },
+                    token_attributes: BTreeMap::new(),
                 });
+                let agent_id = local::derived_uuid(&format!("{seed}:machine:{client}"));
+                description.machine_clients.push(MachineClient {
+                    agent_id: agent_id.clone(),
+                    name: format!("Session exchange {client}"),
+                    description: "Session product token exchange".to_owned(),
+                    client_id: client.to_owned(),
+                    public_jwks: String::from_utf8_lossy(jwks.expect("validated JWKS"))
+                        .into_owned(),
+                    attributes: BTreeMap::new(),
+                    token_attributes: Vec::new(),
+                    unit: None,
+                    access_token_lifetime_seconds: exchange.lifetime_seconds,
+                    token_exchange: None,
+                    identity_exchange_only: true,
+                });
+                if enforces_exchange_grants && !role_permissions.is_empty() {
+                    description.roles.push(Role {
+                        id: local::derived_uuid(&format!("{seed}:role:session-exchange:{client}")),
+                        name: format!("Session exchange {client}"),
+                        description: "Explicit Session exchange client permissions".to_owned(),
+                        permissions: role_permissions,
+                        assigned_agents: vec![agent_id.clone()],
+                        assigned_users: vec![],
+                        assigned_applications: vec![],
+                    });
+                }
+                identities.insert(
+                    client.to_owned(),
+                    json!({
+                        "kind": "machine",
+                        "sub": agent_id,
+                        "exchange": true,
+                        "side": "registry",
+                        "publicJwksFile": path,
+                        "signingKeyRef": exchange.signing_key_ref,
+                    }),
+                );
             }
-            identities.insert(
-                client.to_owned(),
-                json!({
-                    "kind": "machine",
-                    "sub": agent_id,
-                    "exchange": true,
-                    "side": "registry",
-                    "publicJwksFile": path,
-                    "signingKeyRef": exchange.signing_key_ref,
-                }),
-            );
 
             // Receipt entry reusing ServiceProductBinding, and plain-word report line.
             let mut products_receipt = BTreeMap::new();

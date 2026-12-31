@@ -466,7 +466,7 @@ fn assert_invalid_products(text: &str, path: &str) {
     assert_eq!(diagnostic.path, path);
     assert_eq!(
         diagnostic.suggested_action,
-        "List 1 to 8 distinct references. Use the `product` name for a single instance and the name under `audiences` for each instance of a repeated product."
+        "List 1 to 8 distinct references. For Flow pages alone, use products: [flow]. Use the `product` name for a single instance and the name under `audiences` for each instance of a repeated product."
     );
 }
 

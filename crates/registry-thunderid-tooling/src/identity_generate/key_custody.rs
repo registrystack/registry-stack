@@ -67,9 +67,28 @@ pub(super) fn prepare(
         let existing = previous
             .as_ref()
             .and_then(|(root, receipt)| {
-                receipt["clients"]
-                    .get(client)
-                    .map(|entry| read_existing(root, directory, &path, entry))
+                if let Some(entry) = receipt["clients"].get(client) {
+                    return Some(read_existing(root, directory, &path, entry));
+                }
+                // A Flow-only sign-in has a dedicated local key, but no
+                // exchange client at the issuer. Reuse it only if both
+                // halves match the previous receipt's public key digest.
+                let reference = requested_reference?;
+                let binding = receipt["sessionExchangeClients"].get(client)?;
+                let expected = &receipt["inputs"]["publicJwks"][client]["digest"];
+                let local = json!({"signingKeyRef": reference, "publicJwksFile": path});
+                Some(
+                    read_existing(root, directory, &path, &local).and_then(|(key, public)| {
+                        if binding["audiences"] != json!([])
+                            || *expected != digest_of(&key.preserved_jwks)
+                        {
+                            return Err(refused(
+                                "the previous Session key differs from the identity receipt",
+                            ));
+                        }
+                        Ok((key, public))
+                    }),
+                )
             })
             .transpose()?;
         if let (Some((active, _)), Some(reference)) = (&existing, requested_reference) {

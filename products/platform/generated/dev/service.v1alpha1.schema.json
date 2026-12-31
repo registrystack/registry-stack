@@ -381,6 +381,20 @@
     },
     "ServiceRole": {
       "additionalProperties": false,
+      "anyOf": [
+        {
+          "properties": {
+            "actorKind": {
+              "const": "human"
+            }
+          }
+        },
+        {
+          "required": [
+            "accessProfiles"
+          ]
+        }
+      ],
       "properties": {
         "accessProfiles": {
           "additionalProperties": {
@@ -408,8 +422,7 @@
         }
       },
       "required": [
-        "actorKind",
-        "accessProfiles"
+        "actorKind"
       ],
       "type": "object"
     },

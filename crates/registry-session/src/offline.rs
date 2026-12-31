@@ -479,13 +479,34 @@ pub(crate) fn receipt_findings(
                     "Use signIns.<kind>.roles from the generated Session file.",
                 ));
             }
-            if receipt["issuer"].as_str() != Some(config.issuer.id.as_str())
-                || client["kind"].as_str() != Some("machine")
-                || client["side"].as_str() != Some("registry")
-                || client["exchange"].as_bool() != Some(true)
-                || client["signingKeyRef"].as_str() != Some(exchange.signing_key_ref.as_str())
-                || client["publicJwksFile"].as_str().is_none_or(str::is_empty)
-            {
+            // An outside sign-in reaching only Flow proves the office's
+            // page roles without exchanging a token. The receipt must name
+            // that exact route, with no grants and no registered client.
+            let paired = if config.audience_set(sign_in.id.as_str()).is_empty() {
+                receipt["clients"]
+                    .as_object()
+                    .is_some_and(|clients| !clients.contains_key(exchange.client_id.as_str()))
+                    && binding["audiences"] == serde_json::json!([])
+                    && binding["scopes"] == serde_json::json!({})
+                    && config.modules.iter().any(|module| {
+                        module.page_calls.is_some()
+                            && module.admits_browser(sign_in.id.as_str())
+                            && binding["products"]
+                                == serde_json::json!({"flow": {
+                                    "kind": "flow", "audience": config.module_audience(module),
+                                    "accessProfiles": [], "scopes": []
+                                }})
+                    })
+            } else {
+                client["kind"].as_str() == Some("machine")
+                    && client["side"].as_str() == Some("registry")
+                    && client["exchange"].as_bool() == Some(true)
+                    && client["signingKeyRef"].as_str() == Some(exchange.signing_key_ref.as_str())
+                    && client["publicJwksFile"]
+                        .as_str()
+                        .is_some_and(|file| !file.is_empty())
+            };
+            if receipt["issuer"].as_str() != Some(config.issuer.id.as_str()) || !paired {
                 findings.push(receipt_diagnostic(
                     "platform.session-check.exchange-client-mismatch",
                     &format!("{pointer}/productTokens"),
@@ -900,6 +921,53 @@ mod tests {
             exit,
             serde_json::from_slice(&stdout).expect("a JSON report"),
         )
+    }
+
+    #[test]
+    fn only_a_flow_page_without_product_audiences_can_omit_the_exchange_grant() {
+        let pages = crate::config::tests::flow_pages().replace(
+            "    audience: person\n",
+            "    audience: person\n    signIns: [staff]\n",
+        );
+        let runtime =
+            crate::config::tests::external_sign_in(&pages, "citizen", "https://outside.example")
+                .replace(
+                    "    identityProvider:",
+                    "    roles: [claimant]\n    identityProvider:",
+                );
+        let config = crate::config::tests::load(&runtime).unwrap();
+        let mut stated = receipt();
+        stated["issuer"] = json!("https://id.example");
+        stated["clients"] = json!({});
+        stated["sessionExchangeClients"]["citizen-exchange"] = json!({
+            "roles": ["claimant"], "audiences": [], "scopes": {},
+            "products": {"flow": {
+                "kind": "flow", "audience": "urn:example:flow", "accessProfiles": [], "scopes": []
+            }}
+        });
+        assert!(receipt_findings(&config, &stated).is_empty());
+        for (path, value) in [
+            ("/clients", json!({"citizen-exchange": {"exchange": true}})),
+            ("/issuer", json!("https://another.example")),
+            ("/sessionExchangeClients/citizen-exchange/roles", json!([])),
+            (
+                "/sessionExchangeClients/citizen-exchange/audiences",
+                json!(["urn:example:flow"]),
+            ),
+            (
+                "/sessionExchangeClients/citizen-exchange/products/flow/scopes",
+                json!(["flow:start"]),
+            ),
+        ] {
+            let mut changed = stated.clone();
+            *changed.pointer_mut(path).unwrap() = value;
+            assert!(!receipt_findings(&config, &changed).is_empty(), "{path}");
+        }
+        let mixed =
+            crate::config::tests::load(&runtime.replace("    signIns: [staff]\n", "")).unwrap();
+        assert!(receipt_findings(&mixed, &stated)
+            .iter()
+            .any(|d| d.code == "platform.session-check.exchange-client-mismatch"));
     }
 
     #[test]

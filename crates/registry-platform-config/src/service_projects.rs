@@ -86,7 +86,13 @@ pub fn flow_page_roles(
 ) -> Result<Option<BTreeSet<LocalId>>, Report> {
     let mut pages = None;
     let mut errors = Vec::new();
-    for product in crate::service_compiler::flow_projects(service)? {
+    let projects = crate::service_compiler::flow_projects(service)?;
+    // Report a malformed role at its declaration before the Flow tool
+    // can refuse the whole project for an unreadable service file.
+    if !projects.is_empty() && service.root().get("roles").is_some() {
+        crate::service_roles::roles_from_document(service)?;
+    }
+    for product in projects {
         let (check, roles) = checked_project(service, &product, run);
         match check {
             Ok(report) => {
@@ -836,6 +842,22 @@ fn compare_profiles(
             .find(|(project, _)| std::ptr::eq(*project, product))
             .map(|(_, facts)| facts)
     };
+    let mut page_roles = None;
+    let complete = products
+        .iter()
+        .zip(checks)
+        .filter(|(p, _)| p.product == "flow")
+        .all(|(_, check)| {
+            check
+                .as_ref()
+                .is_ok_and(|plan| read_pages(plan, &mut page_roles).is_ok())
+        });
+    if complete {
+        let names = page_roles.iter().flatten().map(LocalId::as_str).collect();
+        if let Err(report) = roles.validate_page_role_uses(&names) {
+            findings.extend(report.into_diagnostics());
+        }
+    }
     let compared = roles.validate_references(&BTreeSet::new(), |key, profile| {
         if roles.product_of_only_project(key).is_some() {
             return None;

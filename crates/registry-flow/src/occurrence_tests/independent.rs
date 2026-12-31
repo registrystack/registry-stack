@@ -9,12 +9,8 @@ struct Office {
     calls: Mutex<Vec<(String, Mode, bool)>>,
     lost: bool,
     unsent: bool,
-    /// The installation does not say where the recipient signs in.
-    unnamed: std::sync::atomic::AtomicBool,
-    /// It says so since the first request left, whose answer is still open.
-    changed: std::sync::atomic::AtomicBool,
-    /// Counts the preparations of an owner that freezes a condition.
-    prepared: Option<std::sync::atomic::AtomicUsize>,
+    /// The office can now prove that it returned the filing.
+    proven: std::sync::atomic::AtomicBool,
     pause: Option<Mode>,
     denied: std::sync::atomic::AtomicBool,
     refuse_reply: std::sync::atomic::AtomicBool,
@@ -65,10 +61,10 @@ impl Owner for Office {
         // before any acceptance reaches Flow.
         let result = match (mode, accepted.is_some()) {
             (Mode::Dispatch, false) if self.unsent => Observation::NotDispatched,
-            (Mode::Dispatch, false) if self.unnamed.load(Ordering::SeqCst) => {
-                Observation::RecipientSignInMissing
-            }
-            (Mode::Dispatch, false) if request.protected.get("returnPredecessor").is_some() => {
+            (Mode::Dispatch, false)
+                if request.protected.get("returnPredecessor").is_some()
+                    && !self.proven.load(Ordering::SeqCst) =>
+            {
                 Observation::ReturnUnavailable
             }
             (Mode::Dispatch, false) if self.lost && first => Observation::Unknown,
@@ -285,6 +281,68 @@ async fn expired_frozen_return_stops_before_handoff_and_remains_cancellable() {
         assert_eq!(row.get::<_, i16>(1), 0);
         assert_eq!(row.get::<_, &str>(2), "suppressed");
     }
+}
+
+/// The office gives the missing proof after a reconcile. It decides, and the run
+/// goes on from there.
+#[tokio::test]
+async fn a_correction_goes_on_after_the_office_gave_its_proof() {
+    let owner = Arc::new(Office::default());
+    let (flow, caller, run, _dir) = office_run(owner.clone()).await;
+    let db = flow.db.protected_session().await.unwrap();
+    let mut request: Value = db
+        .query_one("SELECT request FROM flow_effects WHERE run_id=$1", &[&run])
+        .await
+        .unwrap()
+        .get(0);
+    request["protected"]["returnPredecessor"] =
+        json!({"availableUntil":Utc::now()+Duration::hours(1)});
+    db.execute(
+        "UPDATE flow_effects SET request=$2,request_digest=$3 WHERE run_id=$1",
+        &[&run, &request, &digest(&request).unwrap()],
+    )
+    .await
+    .unwrap();
+    step(&flow, run, 2, false).await;
+    assert!(matches!(step(&flow, run, 3, false).await, Turn::Wait(_)));
+    let status = flow.status(&caller, run).await.unwrap();
+    assert_eq!(status.reason.as_deref(), Some("return-proof-unavailable"));
+
+    owner.proven.store(true, Ordering::SeqCst);
+    command(&flow, &caller, run, Action::Reconcile).await;
+    let mut at = 3;
+    loop {
+        at += 1;
+        assert!(at < 30, "the run does not go on");
+        match step(&flow, run, at, false).await {
+            Turn::Finalize => break,
+            // The office took the request, and its decision is due now.
+            Turn::Wait(_) => {
+                db.execute(
+                    "UPDATE flow_effects SET next_check=clock_timestamp()
+                     WHERE run_id=$1 AND next_check IS NOT NULL",
+                    &[&run],
+                )
+                .await
+                .unwrap();
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(
+        owner.modes(),
+        [
+            (Mode::Dispatch, false),
+            (Mode::Dispatch, false),
+            (Mode::Lookup, true)
+        ]
+    );
+    assert!(matches!(
+        step(&flow, run, at + 1, true).await,
+        Turn::Done(_)
+    ));
+    let status = flow.status(&caller, run).await.unwrap();
+    assert_eq!((status.state.as_str(), status.reason), ("completed", None));
 }
 
 /// A missing proof says only that this try did not leave.

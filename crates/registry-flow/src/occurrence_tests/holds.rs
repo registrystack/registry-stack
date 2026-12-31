@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Every held step has a way out. Each test requires its own empty disposable
 //! ledger.
-use super::delivery::{called, expire, filed, limited, office, prevented, stopped};
+use super::delivery::{
+    accepted, an_order_that_nobody_answers, called, expire, filed, limited, office, prevented,
+    stopped,
+};
 use super::external::{admit_booking, booking_fixture};
 use super::lookup;
 use super::scripted::{disposition, work, Scripted};
@@ -284,6 +287,120 @@ async fn every_hold(kind: &str) {
         assert_ne!(disposition(&flow, run).await, "committed", "{case}");
         assert!(erased(&flow, run).await, "{case}");
     }
+}
+
+/// Once the owner has the request, nothing that held it before holds the run.
+/// The status offers a reconcile, so the run must get to its end with it.
+#[tokio::test]
+async fn an_answer_after_a_reconcile_ends_every_hold_of_its_step() {
+    let owner = Scripted::new([]);
+    let (flow, caller, _dir) = office(owner.clone(), false, 3).await;
+    let db = flow.db.protected_session().await.unwrap();
+    let mut number = 0;
+    let mut stuck = Vec::new();
+    for (case, offered) in [
+        ("sent", 16),
+        ("unsent", 14),
+        ("answer lost", 14),
+        ("worker lost", 14),
+    ] {
+        let mut reconciled = 0;
+        for reason in HOLDS {
+            // Only the original receipt of the owner can resolve this one.
+            if reason == "acceptance-mismatch" {
+                continue;
+            }
+            number += 1;
+            owner.then([Some(Observation::Unknown)]);
+            let run = filed(&flow, &caller, false, number).await;
+            let mut at = 1;
+            called(&flow, run, &mut at, &owner, 1).await;
+            held(&flow, run, reason).await;
+            if case != "sent" {
+                db.execute(
+                    "UPDATE flow_effects SET first_handed_at=NULL,attempts=0,phase='unsent'
+                     WHERE run_id=$1",
+                    &[&run],
+                )
+                .await
+                .unwrap();
+            }
+            let action = only(&flow, run).await.1.next_action;
+            if !matches!(action, Some(OccurrenceAction::Reconcile)) {
+                continue;
+            }
+            reconciled += 1;
+            command(&flow, &operator(), run, Action::Reconcile).await;
+            if case == "worker lost" {
+                // It died after the request left and before any answer.
+                db.execute(
+                    "UPDATE flow_effects SET first_handed_at=clock_timestamp(),attempts=1,
+                     phase='reserved' WHERE run_id=$1",
+                    &[&run],
+                )
+                .await
+                .unwrap();
+            }
+            let lost = (case == "answer lost").then_some(Some(Observation::Unknown));
+            owner.then(lost.into_iter().chain([accepted()]));
+            if !matches!(work(&flow, run, &mut at).await, Turn::Done(_)) {
+                let status = flow.status(&operator(), run).await.unwrap();
+                stuck.push(format!("{case}, {reason}: {:?}", status.reason));
+            }
+        }
+        assert_eq!(reconciled, offered, "{case}");
+    }
+    assert!(stuck.is_empty(), "{stuck:#?}");
+}
+
+/// The receipt of the owner does not fit the request. The answer to a look that
+/// Flow takes by itself holds the step again while it does not fit either, and
+/// lets the run go on once it does.
+async fn a_later_receipt(kind: Kind, fitting: Vec<Option<Observation>>) {
+    let misfit = || {
+        let now = Utc::now();
+        // Nobody asked for a deadline.
+        Some(Observation::Accepted(Acceptance {
+            binding: json!({"id":"task"}),
+            created_at: now,
+            due_at: Some(now + Duration::minutes(1)),
+            available_until: now + Duration::hours(1),
+        }))
+    };
+    let prepared = Some(json!({"command":"frozen"}));
+    let owner = Scripted::prepared(prepared, [misfit(), Some(Observation::Unknown), misfit()]);
+    let (flow, caller, run, _dir) =
+        super::not_dispatched::write_once(owner.clone(), kind, 60).await;
+    let mut at = 1;
+    stopped(&flow, &caller, run, &mut at, "acceptance-mismatch").await;
+    an_order_that_nobody_answers(&flow, &caller, run, &mut at).await;
+    stopped(&flow, &caller, run, &mut at, "acceptance-mismatch").await;
+    assert_eq!(owner.modes(), [Mode::Dispatch, Mode::Lookup, Mode::Lookup]);
+    let status = flow.status(&caller, run).await.unwrap();
+    assert_eq!(status.state, "blocked");
+    assert_eq!(status.next_action.as_deref(), Some("operator-reconcile"));
+
+    owner.then([Some(Observation::Unknown)].into_iter().chain(fitting));
+    an_order_that_nobody_answers(&flow, &caller, run, &mut at).await;
+    let turn = work(&flow, run, &mut at).await;
+    let status = flow.status(&caller, run).await.unwrap();
+    assert!(matches!(turn, Turn::Done(_)), "{:?}", status.reason);
+    assert_eq!(disposition(&flow, run).await, "committed");
+    assert!(owner.modes().iter().all(|mode| *mode == Mode::Lookup));
+}
+
+#[tokio::test]
+async fn a_review_goes_on_once_a_later_receipt_fits() {
+    let fitting = [
+        super::absent_owner::accepted(3600),
+        super::absent_owner::answered(),
+    ];
+    a_later_receipt(Kind::Review, fitting.into()).await;
+}
+
+#[tokio::test]
+async fn a_register_action_goes_on_once_a_later_receipt_fits() {
+    a_later_receipt(Kind::Exclusive, [super::not_dispatched::known()].into()).await;
 }
 
 #[tokio::test]

@@ -167,6 +167,22 @@ fn an_unassigned_role_requires_a_known_product_or_supplied_facts() {
 }
 
 #[test]
+fn a_page_can_use_a_human_role_without_product_permissions() {
+    let page = "functions: {issue: {callers: {page: {roles: [officer]}}}}\n";
+    let officer = "roles: {officer: {actorKind: human}}\n";
+    assert!(roles(&format!("{page}{officer}")).unwrap()["officer"]
+        .access_profiles
+        .is_empty());
+    assert!(roles(officer)
+        .unwrap_err()
+        .render_human()
+        .contains("Nothing uses this role"));
+    for role in ["actorKind: service", "actorKind: human, accessProfiles: {}"] {
+        assert!(roles(&format!("{page}roles: {{officer: {{{role}}}}}\n")).is_err());
+    }
+}
+
+#[test]
 fn rejects_empty_duplicate_and_authority_bearing_role_members() {
     for body in [
         "roles: {}\n",

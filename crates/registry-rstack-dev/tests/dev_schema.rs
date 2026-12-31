@@ -235,6 +235,11 @@ fn service_schema_accepts_role_free_public_projects_and_checks_role_members() {
         )
         .is_err()
     );
+    let mut page = public.clone();
+    page["roles"] = json!({"officer": {"actorKind": "human"}});
+    assert!(schema.is_valid(&page));
+    page["roles"]["officer"]["actorKind"] = json!("service");
+    assert!(!schema.is_valid(&page));
     let mut empty = public;
     empty["roles"] = json!({});
     assert!(!schema.is_valid(&empty));

@@ -805,6 +805,7 @@ impl ThunderidArguments {
 impl From<Failure> for CliFailure {
     fn from(failure: Failure) -> Self {
         match failure {
+            Failure::Usage(message) => message.into(),
             Failure::Domain(message) => CliFailure::domain(message),
             Failure::Operational(message) => CliFailure::operational(message),
             Failure::Reported(code) => CliFailure::reported(code),
@@ -1535,9 +1536,6 @@ fn execute(cli: Cli, format_supplied: bool, forward_junit: bool) -> Result<(), C
                 target: IdentityTarget::Thunderid(arguments),
             } => {
                 let inputs = arguments.inputs();
-                if inputs.is_empty() && arguments.facts.is_empty() {
-                    return Err("select at least one product with its project and configuration flags, for example --breg-project and --breg-runtime-config, or pass a product's identity facts with --facts".into());
-                }
                 let mut options = GenerateOptions {
                     deployment: arguments.deployment.clone(),
                     output: arguments.output.clone(),
