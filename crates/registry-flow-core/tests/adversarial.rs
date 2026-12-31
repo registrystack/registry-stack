@@ -211,6 +211,82 @@ fn timer_needs_authoritative_expiry_and_never_exposes_a_result_on_the_expiry_exi
 }
 
 #[test]
+fn an_arrow_back_is_named_with_its_step_and_both_ways_out() {
+    const ASK: &str = "processes/check_file.bpmn";
+    let source = starter("renewal-sites").sources().clone();
+    let refused = |changes: &[(&str, &str)]| {
+        let mut files = source.clone();
+        for (before, after) in changes {
+            replace(&mut files, ASK, before, after);
+        }
+        load_sources(files).unwrap_err().remove(0)
+    };
+    // Without an answer the flow asks again, and no longer goes to the merge "missing".
+    let without_missing = [
+        (
+            r#"<exclusiveGateway id="missing" gatewayDirection="Converging"/>"#,
+            "",
+        ),
+        (
+            r#"sourceRef="result" targetRef="missing""#,
+            r#"sourceRef="result" targetRef="unavailable""#,
+        ),
+        (
+            r#"<sequenceFlow id="unfinished" sourceRef="missing" targetRef="unavailable"/>"#,
+            "",
+        ),
+    ];
+    let merge = (
+        r#"sourceRef="begin" targetRef="ask"/>"#,
+        r#"sourceRef="begin" targetRef="again"/>
+    <exclusiveGateway id="again"/>
+    <sequenceFlow id="enter" sourceRef="again" targetRef="ask"/>"#,
+    );
+    let timer = (
+        "</userTask>",
+        r#"</userTask>
+    <boundaryEvent id="late" attachedToRef="ask">
+      <timerEventDefinition><timeDuration>PT720H</timeDuration></timerEventDefinition>
+    </boundaryEvent>
+    <sequenceFlow id="ask_again" sourceRef="late" targetRef="again"/>"#,
+    );
+    let no_answer = r#"sourceRef="answered" targetRef="missing""#;
+    let mut direct = without_missing.to_vec();
+    direct.push((no_answer, r#"sourceRef="answered" targetRef="ask""#));
+    // The usual drawing of a round, with a merge before the question.
+    let mut round = without_missing.to_vec();
+    round.extend([
+        (no_answer, r#"sourceRef="answered" targetRef="again""#),
+        merge,
+    ]);
+    for (changes, arrow, step) in [
+        (direct, "no_answer", "ask"),
+        (round, "no_answer", "again"),
+        // The way back can begin at an event on the edge of a step.
+        (vec![timer, merge], "ask_again", "again"),
+    ] {
+        let found = refused(&changes);
+        assert_eq!(found.code, "flow.route.invalid");
+        assert_eq!(found.object_id, arrow);
+        assert_eq!(
+            found.message,
+            format!("An arrow leads back to \"{step}\". Flow cannot go back to an earlier step.")
+        );
+        assert_eq!(
+            found.suggested_action,
+            "Draw the next round as its own steps, or use a repeat."
+        );
+    }
+    // Without an arrow back, a result that has no route keeps its own message.
+    let found = refused(&[(r#"ask.finding = "unavailable""#, r#"ask.finding = "clear""#)]);
+    assert_eq!(found.code, "flow.route.invalid");
+    assert_eq!(
+        found.message,
+        "This route is incomplete, ambiguous, cyclic or unreachable."
+    );
+}
+
+#[test]
 fn no_receipt_on_refusal_or_missing_initiator_and_no_unmodelled_calls() {
     let p = starter("permit");
     let e = &p.examples["examples/refused.json"];

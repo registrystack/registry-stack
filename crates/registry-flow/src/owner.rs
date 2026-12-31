@@ -300,6 +300,8 @@ pub trait Owner: Send + Sync {
     /// Construct a non-sending owner request. Exclusive writes require
     /// preparation. The runtime persists the exact returned value before
     /// dispatch and supplies it to every observe in protected.prepared.
+    /// `Error::Conflict` says that the owner has a later revision of the
+    /// record that this step was decided on, and nothing else.
     async fn prepare(&self, _request: &Invocation) -> crate::Result<Option<Value>> {
         Ok(None)
     }

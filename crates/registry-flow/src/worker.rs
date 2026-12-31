@@ -322,7 +322,7 @@ pub(crate) async fn finish_damaged(tx: &Transaction<'_>, run: Uuid) -> Result<Op
 /// Reserve adjacent, unconditional occurrences whose keys are fixed by
 /// admission. Select the claim from the original activation. A restart of
 /// that exact run and step may reclaim its own reservation. No other
-/// occurrence may reuse it, even after an authoritative refusal.
+/// occurrence may use it until the step has given it back.
 async fn reserve_business(
     tx: &Transaction<'_>,
     plan: &dyn Plan,
@@ -848,7 +848,7 @@ impl Flow {
                 Err(Error::Denied | Error::Unauthenticated) => {
                     return block(tx, ticket, "authority-denied").await
                 }
-                Err(Error::Conflict) => return block(tx, ticket, "condition-refused").await,
+                Err(Error::Conflict) => return block(tx, ticket, execution::RECORD_CHANGED).await,
                 _ => return block(tx, ticket, "missing-preparation").await,
             }
             let hash = digest(&serde_json::to_value(&a.request)?)?;

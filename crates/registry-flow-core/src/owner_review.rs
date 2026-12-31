@@ -428,7 +428,7 @@ fn delivery(plan: &Plan, p: &Process, s: &Step, out: &mut Vec<String>) {
                 .iter()
                 .any(|code| matches!(code.as_str(), "refused" | "conflict"))
         }) {
-            out.push("A refused or conflicting request follows its own path only after the register confirms that it saved nothing. Its business key stays spent, so a later request with that key is refused.".into());
+            out.push("A refused or conflicting request follows its own path only after the register confirms that it saved nothing. Its business key is then free for another request.".into());
         }
     }
     for (required, path) in op.requires.iter().zip(s.evidence_sources()) {

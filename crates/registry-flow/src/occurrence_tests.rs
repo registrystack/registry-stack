@@ -856,6 +856,7 @@ mod page;
 mod person;
 mod planned_stop;
 mod recheck;
+mod record_changed;
 mod replaced_execution;
 mod revision;
 mod scripted;

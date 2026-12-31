@@ -128,11 +128,11 @@ The host signs in at each owner with `privateKeyJwt`, a client whose tokens it f
 
 An owner knows a request only under the account that sent it. For a register, a document, a message and a direct HTTP request the host compares the account of each attempt with the one that prepared the request, by issuer and subject. If they differ and an answer is missing, Flow sends nothing and believes no answer. The run stays `waiting` with `account-changed`, also while it is being cancelled, and goes on by itself once the earlier account is back. A request that never left is prepared again under the present account. The host does not compare the account for Casework, Evidence and an adapter. They refuse the request of another account themselves, and the run stops with another reason, for example `authority-denied` or `unknown`.
 
-The recovery time of a call begins when something of it may have left. Until then the call has the time of the whole run, so a long absence needs no operator. A wait for a proposal keeps the limit that its author set. When the time of accepted work is over, Flow asks its owner once more and then holds the run with `recovery-expired`.
+The recovery time of a call begins when something of it may have left. Until then the call has the time of the whole run, so a long absence needs no operator. A wait for a proposal keeps the limit that its author set. Accepted work has `evidenceSeconds` from its first request, and the work of a person has the time of the run. When that time is over, Flow asks its owner once more and then holds the run with `recovery-expired`.
 
 The `Wake` permission applies across the ledger. A hint names one run and can advance eligible observations there. It grants no access to results or permission to send. Flow still checks the current service authority at each attempt. Retrying an interrupted read consumes its original budget, even when another read is recovering independently.
 
-After automatic recovery ends, an authorised check can still confirm an existing operation. Only matching owner evidence can release its expiry. Stopping prevents further business steps. For delivery reports, Notifications’ `expiresAt` limits sending. A submitted message awaits its owner's final report.
+After automatic recovery ends, an authorised check can still confirm an existing operation. Only matching owner evidence can release its expiry. Stopping prevents further business steps. For delivery reports, Notifications’ `expiresAt` limits sending. A submitted message awaits its owner's final report, for `evidenceSeconds` from the first request.
 
 An authorised `cancel` stops remaining work on a blocked run or a retired definition.
 If the register already confirmed a write, that write stands. The cancellation
