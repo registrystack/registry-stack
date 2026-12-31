@@ -449,7 +449,7 @@ fn component(
         return Ok(Handler::Notification);
     }
     if op.activity == Activity::RenderDocument
-        || registry_flow_core::recovery::has_defaults(op) && op.recovery.settlement.is_some()
+        || registry_flow_core::recovery::delivers(op) && op.recovery.settlement.is_some()
     {
         let config = choice.delivery.as_ref().ok_or(Error::Incompatible)?;
         crate::delivery::check_operation(config, op)?;

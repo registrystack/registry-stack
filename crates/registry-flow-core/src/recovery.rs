@@ -15,6 +15,12 @@ const ATTEMPTS: u32 = 10;
 const DELAY_SECONDS: u32 = 120;
 const WINDOW_SECONDS: u32 = 3_600;
 const RECEIPT_SECONDS: u32 = 86_400;
+/// A person waits behind an office or a register action. Their owner answers at
+/// once that it never got the request, so the repeat follows soon.
+const PROMPT_ATTEMPTS: u32 = 3;
+const PROMPT_DELAY_SECONDS: u32 = 5;
+/// How often Flow asks an office whether a person has answered.
+const OFFICE_CHECK_SECONDS: u32 = 30;
 /// A form gives at most 128 values too.
 pub const MAXIMUM_VALUES: usize = 128;
 
@@ -45,9 +51,9 @@ fn issue(at: &str, message: String, fix: impl Into<String>) -> Option<Issue> {
 }
 
 impl Recovery {
-    /// What stands for a block that the contract does not have. Only the
-    /// delivery steps may leave it out. `left_out` keeps the fact for the check
-    /// and the review.
+    /// What stands for a block that the contract does not have, before `fill`
+    /// knows the activity. `left_out` keeps the fact for the check and the
+    /// review.
     pub(crate) fn left_out() -> Self {
         Self {
             settlement: None,
@@ -85,11 +91,55 @@ fn codes(names: &[&str]) -> Field {
     }
 }
 
-/// The operator's list names the recipient by a selector. Only the one-attempt
-/// SMS profile works like that. Every other message takes the address from its
-/// input `to`.
+/// The operator's list names the recipient by a selector. In v1alpha2 only a
+/// message that `tells_of_a_case` works like that. Every other message takes
+/// the address from its input `to`.
 pub fn from_the_list(op: &Operation) -> bool {
     op.activity == Activity::SendMessage && op.settings.contains_key("selector")
+}
+
+/// The SMS about a formal return or an applied change. It keeps the selector,
+/// because the host compares the entry of the list with the person of the case.
+/// The host also checks the template field and the steps before the message.
+pub fn tells_of_a_case(op: &Operation) -> bool {
+    let from = |name: &str| {
+        op.origins
+            .get(name)
+            .filter(|o| o.provider.is_some() && o.operation.is_some())
+    };
+    let confirmed = |name: &str, kind: Type| {
+        op.inputs.get(name).is_some_and(|f| {
+            f.kind == kind && f.basis == Basis::Confirmed && !f.optional && !f.constant
+        })
+    };
+    let set = |name: &str, value: &str| op.settings.get(name).is_some_and(|s| s == value);
+    let Some(case) = from("application") else {
+        return false;
+    };
+    let says_what_happened = if op.purpose.as_str() == "correction" {
+        op.recipient.as_str() == "initiator"
+            && confirmed("reason", Type::String)
+            && from("reason")
+                .is_some_and(|reason| reason.field == "publicReason" && reason.group != case.group)
+    } else {
+        case.field == "proposalId"
+            && confirmed("revision", Type::Integer)
+            && from("revision").is_some_and(|revision| {
+                revision.field == "revision"
+                    && revision.group == case.group
+                    && revision.provider == case.provider
+                    && revision.operation == case.operation
+                    && revision.settings == case.settings
+            })
+    };
+    says_what_happened
+        && op.activity == Activity::SendMessage
+        && set("selector", op.recipient.as_str())
+        && set("evidence", "delivered")
+        && op.requires.is_empty()
+        && op.origins.len() == 2
+        && op.inputs.len() == 2
+        && confirmed("application", Type::Reference)
 }
 
 /// Neither an email address nor a number with its country. A flow writes the
@@ -215,9 +265,8 @@ fn results(op: &Operation) -> Option<(Index<Field>, Vec<&'static str>)> {
     Some((all, statuses))
 }
 
-/// The steps that make, keep or open a document, or send a message. Only they
-/// may leave out how they recover.
-pub fn has_defaults(op: &Operation) -> bool {
+/// The steps that make, keep or open a document, or send a message.
+pub fn delivers(op: &Operation) -> bool {
     matches!(
         op.activity,
         Activity::RenderDocument
@@ -227,20 +276,49 @@ pub fn has_defaults(op: &Operation) -> bool {
     )
 }
 
-/// Fill in what a v1alpha2 delivery step leaves out. Everything else is
-/// kept as written, so a formal return without `recovery` stays refused.
+/// Only a step whose owner keeps the key of a request may leave out how it
+/// recovers. The two activities of an office share one owner.
+pub(crate) fn has_defaults(op: &Operation) -> bool {
+    delivers(op) || prompt(op)
+}
+
+fn asks_an_office(op: &Operation) -> bool {
+    matches!(
+        op.activity,
+        Activity::AskAnOffice | Activity::RequestDecision
+    )
+}
+
+fn prompt(op: &Operation) -> bool {
+    asks_an_office(op) || op.activity == Activity::RunRegistryAction
+}
+
+/// Fill in what a v1alpha2 operation leaves out. Everything else is kept as
+/// written.
 pub(crate) fn fill(op: &mut Operation) {
     if !has_defaults(op) {
         return;
+    }
+    if op.recovery.left_out {
+        // Flow keeps a rendered document itself, so there is no key to close.
+        if op.activity != Activity::RenderDocument {
+            op.recovery.settlement = Some(Settlement::ByKey);
+        }
+        if prompt(op) {
+            op.recovery.maximum_attempts =
+                BoundedU32::new(PROMPT_ATTEMPTS).expect("a bounded default");
+            op.recovery.retry_delay_seconds =
+                BoundedU32::new(PROMPT_DELAY_SECONDS).expect("a bounded default");
+        }
+        if asks_an_office(op) {
+            op.recovery.reconciliation_interval_seconds =
+                Some(BoundedU32::new(OFFICE_CHECK_SECONDS).expect("a bounded default"));
+        }
     }
     if op.activity == Activity::SendMessage {
         op.settings
             .entry("evidence".into())
             .or_insert_with(|| "accepted".into());
-    }
-    // A render needs no closing, because a repeat leaves nothing at its owner.
-    if op.recovery.left_out && op.activity != Activity::RenderDocument && !from_the_list(op) {
-        op.recovery.settlement = Some(Settlement::ByKey);
     }
     // A contract that only adds the outcome of a refusal gets the rest filled in.
     if op.outputs.is_empty() || op.outputs.len() == 1 && refusal(op).is_some() {
@@ -291,10 +369,10 @@ pub(crate) fn settlement_issue(op: &Operation, name: &str) -> Option<Issue> {
                 "Leave out recovery.",
             )
         }
-        Activity::SendMessage if from_the_list(op) && !one_attempt(op) => issue(
+        Activity::SendMessage if from_the_list(op) && !tells_of_a_case(op) => issue(
             "/settings/selector",
             format!("\"{name}\" still has the setting selector."),
-            "Remove selector here and in the process. Add the value to, the address of the recipient.",
+            "Remove selector here and in the process. Add the value to, the address of the recipient. Only the SMS about a formal return or an applied change keeps selector.",
         ),
         Activity::StoreDocument | Activity::GrantDocumentAccess | Activity::SendMessage => {
             (recovery.settlement != Some(Settlement::ByKey) || recovery.method != Method::Lookup)
@@ -319,7 +397,7 @@ pub(crate) fn settlement_issue(op: &Operation, name: &str) -> Option<Issue> {
 /// The complete closed shape of a delivery step: its settings, its
 /// results and the values it takes. The host refuses every other shape.
 pub fn delivery_issue(op: &Operation, name: &str) -> Option<Issue> {
-    has_defaults(op).then_some(())?;
+    delivers(op).then_some(())?;
     let Some((_, statuses)) = results(op) else {
         return issue(
             "/settings/evidence",
@@ -579,23 +657,12 @@ fn value_issue(op: &Operation, name: &str) -> Option<Issue> {
     None
 }
 
-/// The one-attempt SMS profile. The host also checks what it may say, and that
-/// the entry of the operator's list is the right one.
-fn one_attempt(op: &Operation) -> bool {
-    op.recovery.protection == Protection::None
-        && op.recovery.maximum_attempts.get() == 1
-        && op
-            .settings
-            .get("evidence")
-            .is_some_and(|s| s == "delivered")
-}
-
 /// A fixed text in a step that keeps or opens a document. The contract alone
 /// cannot show it, and the analysis of the flow would only report a missing
 /// source.
 pub(crate) fn fixed_value_issue(plan: &Plan, step: &Step) -> Option<Issue> {
     plan.operation(step)
-        .filter(|op| has_defaults(op) && !fills_a_template(op))?;
+        .filter(|op| delivers(op) && !fills_a_template(op))?;
     let (key, _) = step
         .inputs
         .iter()
@@ -607,10 +674,33 @@ pub(crate) fn fixed_value_issue(plan: &Plan, step: &Step) -> Option<Issue> {
     )
 }
 
+/// A step that may leave only once, although its owner would recognise the
+/// request by its key. A lost answer then needs a person without any reason.
+pub(crate) fn sent_once(op: &Operation, name: &str) -> Option<Issue> {
+    let fix = match op.activity {
+        Activity::RenderDocument
+        | Activity::StoreDocument
+        | Activity::GrantDocumentAccess
+        | Activity::SendMessage => {
+            "Leave out recovery in the contract. The product fills in one hour of careful retries."
+        }
+        Activity::AskAnOffice | Activity::RequestDecision => {
+            "In the mapping of this office, leave out recovery, or set protection to business-key and maximumAttempts to 3. Export the contract again and approve its new bytes."
+        }
+        _ => return None,
+    };
+    (op.recovery.protection == Protection::None).then_some(())?;
+    issue(
+        "/recovery",
+        format!("\"{name}\" is sent only once. If its answer is lost, the run waits for a person, although a repeated request would be recognised."),
+        fix,
+    )
+}
+
 /// The rules that need the whole flow. The check and the host both ask them
 /// for every delivery step.
 pub fn step_issue(plan: &Plan, process: &Process, step: &Step) -> Option<Issue> {
-    let op = plan.operation(step).filter(|op| has_defaults(op))?;
+    let op = plan.operation(step).filter(|op| delivers(op))?;
     plan.composition.as_ref()?;
     let name = called(step);
     if process.timers.contains_key(&step.id) {

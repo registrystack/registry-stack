@@ -507,9 +507,10 @@ fn submission_failure(error: NotificationsClientError) -> Failure {
         } => Failure::Refused,
         NotificationsClientError::Problem {
             status: 429,
+            code,
             retry_after_seconds,
             ..
-        } => Failure::Busy(retry_after_seconds),
+        } => Failure::Busy(retry_after_seconds, Some(code)),
         NotificationsClientError::Transport {
             kind: TransportKind::Connect,
         } => Failure::NotSent,
@@ -563,7 +564,10 @@ mod tests {
             trace_id: None,
             retry_after_seconds: Some(7),
         };
-        assert_eq!(submission_failure(limit()), Failure::Busy(Some(7)));
+        assert_eq!(
+            submission_failure(limit()),
+            Failure::Busy(Some(7), Some(ProblemCode::RateLimitExceeded))
+        );
         // A gateway answers for itself, and never proves that nothing left.
         let gateway = |status| NotificationsClientError::Protocol {
             status,

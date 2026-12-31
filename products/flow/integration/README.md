@@ -277,6 +277,7 @@ operator and owner assertions for each scenario before reporting coverage.
 | `dispatch-recovery` | Interrupt a register read and a Casework request. Check that a fresh read consumes an attempt, withdrawal stops more reads and a lost admission reply creates no second task. |
 | `notification-recovery` | Lose the send reply and the first status read. Check the original message by its saved ID after the send deadline. The recipient gets one message. |
 | `grant-restart` | Restart after the custodian lowers the maximum grant duration. Recover the original grant without issuing a new one or extending access. |
+| `message-limit` | Fill the daily limit of one address. The next letter waits, its status names the limit and the time, and it leaves by itself, once. A letter from another template leaves at once. |
 | `authoring`, `catalogue`, `local-controls`, `local-origins` | Native export comparisons, renamed operations, independent local tasks, limits and omitted grants. A narrower catalogue must agree with the refusal to install an ungranted step. |
 | `permits`, `timed`, `enquiry`, `renewal`, `independent` | Distinct approved packages run on the same executables. Compare the queue, visible fields, signer result and register revisions. |
 | `owner-deadline`, `expiry`, `delayed-wake`, `overdue` | Compare the owner's decision one second before expiry, at the exact deadline and one second later. Verify that only an owner expiry takes the timeout route and that recovery preserves a timely decision. |

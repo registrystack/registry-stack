@@ -128,6 +128,7 @@ fn known_to_format(v2: bool, observation: Observation) -> Observation {
 fn a_request_of_the_v1alpha1_format_that_never_left_stays_unknown() {
     let busy = Observation::Busy {
         retry_after_seconds: None,
+        limit: None,
     };
     for answer in [
         Observation::NotDispatched,

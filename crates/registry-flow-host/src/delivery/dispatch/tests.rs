@@ -6,10 +6,29 @@ use registry_platform_httputil::{client::StaticToken, PeerPolicy};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 #[test]
+fn the_status_can_name_every_limit_of_notifications() {
+    let names: Vec<_> = ProblemCode::ALL
+        .iter()
+        .filter(|code| code.http_status() == 429)
+        .map(|code| (code.code(), json!(limit(*code))))
+        .collect();
+    assert_eq!(
+        names,
+        [
+            ("quota.exceeded", json!("daily-limit")),
+            ("rate-limit.exceeded", json!("rate-limit")),
+            ("recipient-quota.exceeded", json!("recipient-limit")),
+        ]
+    );
+    assert_eq!(limit(ProblemCode::ServiceUnavailable), None);
+}
+
+#[test]
 fn a_notice_waits_until_its_own_list_says_where_the_person_signs_in() {
     let own = "https://issuer.example.test";
     let provider = "https://provider.example.test";
     let person = |subject: &str, issuer: Option<&str>| GranteeRef {
+        issuer: None,
         sign_in_issuer: issuer.map(|issuer| ExternalId::new(issuer).unwrap()),
         subject: ExternalId::new(subject).unwrap(),
         kind: ActorKind::Human,

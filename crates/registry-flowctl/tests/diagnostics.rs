@@ -480,3 +480,75 @@ fn a_deeply_nested_process_is_refused_with_a_report() {
         assert_eq!(finding["source"]["column"], 32 * 3 + 1, "{result}");
     }
 }
+
+/// Casework recognises a repeated request by its key. A contract that gives up
+/// after one still runs, so the check says so without refusing the project.
+#[test]
+fn a_question_that_leaves_only_once_is_a_warning_with_its_repair() {
+    const CONTRACT: &str = "contracts/providers/casework.licensing.json";
+    let dir = tempfile::tempdir().unwrap();
+    let project = registry_flow_core::load("../../products/flow/examples/renewal-sites").unwrap();
+    project.save_sources(&dir.path().join("draft")).unwrap();
+    let args = ["check", "draft"];
+    let strict = ["check", "draft", "--deny-warnings"];
+    assert_eq!(report(dir.path(), &strict, 0)["diagnostics"], json!([]));
+
+    edit(
+        dir.path(),
+        CONTRACT,
+        r#""maximumAttempts": 3"#,
+        r#""maximumAttempts": 1"#,
+    );
+    edit(
+        dir.path(),
+        CONTRACT,
+        r#""protection": "business-key""#,
+        r#""protection": "none""#,
+    );
+    let r = report(dir.path(), &args, 0);
+    assert_eq!(
+        (&r["ok"], &r["projectStatus"]),
+        (&json!(true), &json!("valid"))
+    );
+    let found = r["diagnostics"].as_array().unwrap();
+    let mut steps: Vec<_> = found
+        .iter()
+        .map(|d| {
+            assert_eq!(d["code"], "flow.operation.sent-once");
+            assert_eq!(d["severity"], "warning");
+            assert!(d["source"]["line"].is_u64(), "{d}");
+            let fix = d["suggestedAction"].as_str().unwrap();
+            assert!(fix.contains("business-key") && fix.contains("maximumAttempts to 3"));
+            (d["file"].as_str().unwrap(), d["objectId"].as_str().unwrap())
+        })
+        .collect();
+    steps.sort_unstable();
+    assert_eq!(
+        steps,
+        [
+            ("processes/check_file.bpmn", "ask"),
+            ("processes/service.bpmn", "decide"),
+            ("processes/visit.bpmn", "ask"),
+        ]
+    );
+    let (out, err) = flow(dir.path(), &args, 0);
+    assert!(err.contains("warning"), "{err}");
+    assert!(out.contains("0 errors, 3 warnings"), "{out}");
+    assert_eq!(report(dir.path(), &strict, 1)["ok"], false);
+
+    let accepted: Vec<_> = found
+        .iter()
+        .map(|d| json!({"code":d["code"],"scope":d["scope"],"reason":"The office is asked by hand."}))
+        .collect();
+    let file = json!({"apiVersion":registry_platform_yaml::CHECK_ACCEPTANCES_API_VERSION,
+        "kind":registry_platform_yaml::CHECK_ACCEPTANCES_KIND,"acceptances":accepted});
+    fs::write(
+        dir.path().join("draft/check-acceptances.yaml"),
+        file.to_string(),
+    )
+    .unwrap();
+    let r = report(dir.path(), &strict, 0);
+    for d in r["diagnostics"].as_array().unwrap() {
+        assert_eq!(d["acceptedReason"], "The office is asked by hand.");
+    }
+}

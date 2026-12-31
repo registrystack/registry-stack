@@ -545,7 +545,7 @@ fn absence(reason: &str) -> bool {
 
 // A repeated check is scheduled, so its reason holds nothing. The effect
 // keeps it for the status with the second in which the absence began, apart
-// from the reasons that fence the run.
+// from the reasons that fence the run. The limit of a busy owner stands last.
 const REPEATING: &str = "repeating:";
 
 fn repeating(effect: &Row) -> Option<(&str, DateTime<Utc>)> {
@@ -553,6 +553,7 @@ fn repeating(effect: &Row) -> Option<(&str, DateTime<Utc>)> {
         .get::<_, Option<&str>>("reason")?
         .strip_prefix(REPEATING)?
         .split_once(':')?;
+    let since = since.split_once(':').map_or(since, |(since, _limit)| since);
     Some((reason, DateTime::from_timestamp(since.parse().ok()?, 0)?))
 }
 
@@ -2092,6 +2093,7 @@ impl Flow {
             }
             Observation::Busy {
                 retry_after_seconds,
+                limit,
             } if acceptance.is_none() && a.mode == Mode::Dispatch => {
                 // No attempt is spent, but the first handover stays on record.
                 // Stopping asks the owner.
@@ -2104,6 +2106,9 @@ impl Flow {
                 };
                 let wait;
                 (absent_since, wait) = repeat(&e, "owner-busy", now, a.binding.retry_delay_seconds);
+                if let Some(Value::String(name)) = limit.map(|limit| json!(limit)) {
+                    absent_since = format!("{absent_since}:{name}");
+                }
                 reason = Some(absent_since.as_str());
                 delay = wait.max(asked_wait(
                     retry_after_seconds,
@@ -2275,6 +2280,7 @@ impl Flow {
             | Observation::Invalid => return hold(tx, ticket, key, "invalid-evidence").await,
         }
 
+        let mut long_wait = None;
         if let Some((phase, disposition, evidence, output)) = terminal {
             if proposal::selected(operation) {
                 if let Err(e) = proposal::record(&tx, &a.request, &evidence, &output).await {
@@ -2370,8 +2376,21 @@ impl Flow {
                 json!({"key":key,"phase":phase}),
             )
             .await?;
+            long_wait = (reason.is_some_and(|reason| reason.starts_with(REPEATING))
+                && next - now > chrono::Duration::hours(1))
+            .then_some(next);
         }
-        acknowledge(tx, ticket, &row).await
+        let turn = acknowledge(tx, ticket, &row).await?;
+        if let Some(next) = long_wait {
+            // Like the line of a held step, without an address or a value.
+            tracing::warn!(
+                %run,
+                step = a.request.protected["step"].as_str(),
+                next_check = %next.to_rfc3339(),
+                "a step waits for its owner for more than an hour"
+            );
+        }
+        Ok(turn)
     }
 }
 
