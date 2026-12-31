@@ -3,10 +3,9 @@
 use super::*;
 
 pub(crate) fn supports_review_work(policy: &ReviewPolicyClosure) -> bool {
-    policy.required_answers.is_empty()
-        && !policy
-            .office_controls()
-            .is_some_and(|office| office.corrections)
+    !policy
+        .office_controls()
+        .is_some_and(|office| office.corrections)
 }
 
 impl CaseworkService {

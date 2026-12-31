@@ -81,6 +81,10 @@ const PINS: &[(&str, &str)] = &[
         "0217_task_hook_events.sql",
         "d8121b7695bd4be09e9fd6fd6e384aad00bf2d525d6c36bd01edce6f7d61d69e",
     ),
+    (
+        "0218_review_answer_currency.sql",
+        "5bffdcac52c70ab3840b6ad777d2319b8024499acb3322c705d886e1fba284e7",
+    ),
 ];
 
 #[test]

@@ -591,6 +591,7 @@ async fn upgrading_live_legacy_work_preserves_its_original_key_and_open_task() {
     // request, then apply every pending migration as one upgrade.
     db.batch_execute(
         "BEGIN;
+         ALTER TABLE casework_review_requests DROP COLUMN answer_current;
          ALTER TABLE casework_review_submission_reservations DROP COLUMN formal_return;
          ALTER TABLE casework_review_requests DROP COLUMN return_binding, DROP COLUMN return_inputs, DROP COLUMN return_replaces;
          DROP TABLE casework_task_hook_events;
@@ -718,10 +719,15 @@ async fn independent_work_cannot_supply_or_consume_a_legacy_answer_or_start_a_co
         .closable_review_policy(auth(), "street_event")
         .await
         .unwrap();
-    assert!(client
-        .work_review_policy(auth(), "street_event")
-        .await
-        .is_err());
+    assert_eq!(
+        client
+            .work_review_policy(auth(), "street_event")
+            .await
+            .unwrap()
+            .value
+            .binding(),
+        approval
+    );
     let mut question = submission(&idp, "fire", true, 3600);
     question.request.work = Some(ReviewWork {
         procedure: "service".into(),
@@ -734,6 +740,7 @@ async fn independent_work_cannot_supply_or_consume_a_legacy_answer_or_start_a_co
         expires_after_seconds: Some(3600),
     };
     let digest = work_submission_digest("registry", "events", &work).unwrap();
+    let legacy = admit(&client, &producer, &question).await;
     let independent = client
         .create_or_recover_review_work(auth(), "independent", &work, &digest)
         .await
@@ -741,7 +748,6 @@ async fn independent_work_cannot_supply_or_consume_a_legacy_answer_or_start_a_co
         .value
         .timed_binding()
         .unwrap();
-    let legacy = admit(&client, &producer, &question).await;
     for (binding, success) in [(independent, false), (legacy, true)] {
         let held = claim(&client, &staff, &binding).await;
         client
@@ -769,18 +775,61 @@ async fn independent_work_cannot_supply_or_consume_a_legacy_answer_or_start_a_co
         if success {
             assert_eq!(call.status(), StatusCode::CREATED);
         } else {
-            assert!(call.status().is_client_error());
+            assert_eq!(call.status(), StatusCode::BAD_REQUEST);
         }
-        assert!(post(
-            &app,
-            &idp,
-            WORK,
-            "independent-sign",
-            &json!({"request":sign,"workId":Uuid::new_v4()})
-        )
-        .await
-        .status()
-        .is_client_error());
+        let submission = ReviewWorkSubmission {
+            request: sign,
+            work_id: Uuid::new_v4(),
+            expires_after_seconds: None,
+        };
+        let digest = work_submission_digest("registry", "events", &submission).unwrap();
+        if success {
+            let mixed = client
+                .create_or_recover_review_work(auth(), "mixed", &submission, &digest)
+                .await;
+            assert_eq!(refused(mixed), 400);
+        } else {
+            let send =
+                || client.create_or_recover_review_work(auth(), "sign", &submission, &digest);
+            let accepted = send().await.unwrap().value;
+            assert_eq!(accepted.accepted.submission_digest, digest);
+            assert_eq!(send().await.unwrap().value, accepted);
+            assert_eq!(
+                client
+                    .lookup_review_work_acceptance(auth(), "sign", &submission, &digest)
+                    .await
+                    .unwrap()
+                    .value,
+                accepted
+            );
+            assert_eq!(
+                refused(
+                    client
+                        .create_or_recover_review_work(auth(), "alias", &submission, &digest)
+                        .await
+                ),
+                409
+            );
+            let mut fresh = work.clone();
+            fresh.work_id = Uuid::new_v4();
+            let fresh_digest = work_submission_digest("registry", "events", &fresh).unwrap();
+            client
+                .create_or_recover_review_work(auth(), "again", &fresh, &fresh_digest)
+                .await
+                .unwrap();
+            let mut stale = submission.clone();
+            stale.work_id = Uuid::new_v4();
+            let stale_digest = work_submission_digest("registry", "events", &stale).unwrap();
+            assert_eq!(
+                refused(
+                    client
+                        .create_or_recover_review_work(auth(), "stale", &stale, &stale_digest)
+                        .await
+                ),
+                400
+            );
+            assert_eq!(send().await.unwrap().value, accepted);
+        }
     }
     server.abort();
     let mut corrections = policies(&idp.issuer());
@@ -802,16 +851,18 @@ async fn independent_work_cannot_supply_or_consume_a_legacy_answer_or_start_a_co
         .work_review_policy(auth(), "fire_safety")
         .await
         .is_err());
-    assert!(post(
-        &app,
-        &idp,
-        WORK,
-        "correction",
-        &json!({"request":question.request,"workId":Uuid::new_v4()})
-    )
-    .await
-    .status()
-    .is_client_error());
+    assert_eq!(
+        post(
+            &app,
+            &idp,
+            WORK,
+            "correction",
+            &json!({"request":question.request,"workId":Uuid::new_v4()})
+        )
+        .await
+        .status(),
+        StatusCode::BAD_REQUEST
+    );
     assert_eq!(
         post(
             &app,

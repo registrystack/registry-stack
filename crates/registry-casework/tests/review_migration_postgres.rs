@@ -352,7 +352,7 @@ async fn plan_against_an_empty_database_writes_nothing() {
         plan.pending_schema_versions,
         vec![
             200, 201, 202, 203, 204, 205, 206, 207, 208, 209, 210, 211, 212, 213, 214, 215, 216,
-            217
+            217, 218
         ]
     );
     assert!(plan.changes_pending, "{:?}", plan.refusals);
@@ -513,7 +513,7 @@ async fn initial_apply_records_the_package_and_a_previous_package_reapplies_as_a
         applied.schema_versions_applied,
         vec![
             200, 201, 202, 203, 204, 205, 206, 207, 208, 209, 210, 211, 212, 213, 214, 215, 216,
-            217
+            217, 218
         ]
     );
     fixture

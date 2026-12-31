@@ -18,7 +18,7 @@ use uuid::Uuid;
 /// Every schema version, in the order it is applied. The baseline is
 /// version [`BASELINE_SCHEMA_VERSION`], above every version an earlier
 /// release applied; each later migration takes the next number.
-pub(crate) const MIGRATIONS: [(i64, &str); 18] = [
+pub(crate) const MIGRATIONS: [(i64, &str); 19] = [
     (200, include_str!("../migrations/0200_reviews.sql")),
     (
         201,
@@ -60,6 +60,10 @@ pub(crate) const MIGRATIONS: [(i64, &str); 18] = [
     (
         TASK_HOOK_SCHEMA_VERSION,
         include_str!("../migrations/0217_task_hook_events.sql"),
+    ),
+    (
+        218,
+        include_str!("../migrations/0218_review_answer_currency.sql"),
     ),
 ];
 /// The first schema version that holds task hook events. It installs the
@@ -983,17 +987,17 @@ mod schema_version_tests {
         assert!(refuse_unsupported_schema(&[]).is_ok());
         assert!(refuse_unsupported_schema(&[
             200, 201, 202, 203, 204, 205, 206, 207, 208, 209, 210, 211, 212, 213, 214, 215, 216,
-            217
+            217, 218
         ])
         .is_ok());
         assert!(matches!(
             refuse_unsupported_schema(&[
                 200, 201, 202, 203, 204, 205, 206, 207, 208, 209, 210, 211, 212, 213, 214, 215,
-                216, 217, 218
+                216, 217, 218, 219
             ]),
             Err(StoreError::SchemaNewer {
-                found: 218,
-                supported: 217
+                found: 219,
+                supported: 218
             })
         ));
     }
