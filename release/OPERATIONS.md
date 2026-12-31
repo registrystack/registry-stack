@@ -2194,12 +2194,17 @@ docset rebuilt archives mark indexable.
    lists under `external`, which keeps its own pinned ref. Leave the archive
    lock and every other docset unchanged.
 4. In `deploy/helm/registry-stack/Chart.yaml`, set `appVersion` to
-   `"<version>"`. In `deploy/examples/local-breg/values.json`, set the BReg
-   image `digest` to the published `v<version>` image's digest:
+   `"<version>"`. In `deploy/examples/local-breg/values.json`, set `repository`
+   and `digest` under `serviceRuntime` and `serviceTools` to the two published
+   `v<version>` images:
 
    ```sh
-   docker buildx imagetools inspect "ghcr.io/registrystack/breg:v<version>"
+   docker buildx imagetools inspect "ghcr.io/registrystack/registry-service-runtime:v<version>"
+   docker buildx imagetools inspect "ghcr.io/registrystack/registry-service-tools:v<version>"
    ```
+
+   If the example still has `breg.image`, remove it and update the text about
+   the example's image pins in `deploy/README.md`.
 
    The release tooling tests refuse a chart `appVersion` that differs from
    the newest released manifest.

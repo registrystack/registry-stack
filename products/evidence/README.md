@@ -183,7 +183,10 @@ Doctor performs the runtime-owned startup preflight without opening the public
 listener or requesting an assertion. It can briefly hold the audit writer lock;
 `--without-audit-lock` supports inspection beside a serving instance.
 
-Registry Stack publishes the `ghcr.io/registrystack/evidence` runtime image.
+From v0.63.0, Evidence runs from the
+[shared runtime image](../../release/SERVICE-RUNTIME.md),
+`ghcr.io/registrystack/registry-service-runtime`, with `evidence` as its first
+argument. Releases through v0.62 publish `ghcr.io/registrystack/evidence`.
 Pin the digest from the selected release. The image runs as UID and GID 65532.
 Mount the Evidence runtime, reviewed bundle, secrets, and trust files at the
 absolute paths named by the runtime, with only the audit directory writable
