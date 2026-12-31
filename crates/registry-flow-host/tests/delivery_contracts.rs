@@ -429,6 +429,10 @@ fn project_with(
 
 const DONE: &str = r#"<endEvent id="end" name="Finished"/><sequenceFlow id="b" sourceRef="work" targetRef="end"/>"#;
 
+fn message_outcomes() -> String {
+    fork(&["accepted", "no-recipient"])
+}
+
 fn letter_form() -> Value {
     json!({"notice":text(),"issuedAt":{"type":"instant","basis":"confirmed"}})
 }
@@ -455,7 +459,13 @@ fn the_check_accepts_the_letter_and_the_email_that_the_host_installs() {
     );
     let form = email_form();
     assert_eq!(
-        project("notifications.email", &email(), &form, EMAIL_CALL, DONE),
+        project(
+            "notifications.email",
+            &email(),
+            &form,
+            EMAIL_CALL,
+            &message_outcomes()
+        ),
         none
     );
 }
@@ -552,21 +562,29 @@ fn a_refused_request_gets_a_path_of_its_own_if_the_author_draws_one() {
 /// missing, or written by a person.
 #[test]
 fn a_letter_and_a_message_take_any_value() {
-    for (name, whole, form, call) in [
+    let message = message_outcomes();
+    for (name, whole, form, call, after) in [
         (
             "document-generation.document",
             letter(),
             letter_form(),
             LETTER_CALL,
+            DONE,
         ),
-        ("notifications.email", email(), email_form(), EMAIL_CALL),
+        (
+            "notifications.email",
+            email(),
+            email_form(),
+            EMAIL_CALL,
+            message.as_str(),
+        ),
     ] {
         let mut fixed = whole.clone();
         fixed["inputs"]["notice"] = json!({"type":"string","maximumLength":60,"constant":true});
         fixed["origins"].as_object_mut().unwrap().remove("notice");
         install(name, &fixed, "smtp").unwrap();
         let written = call.replace(r#"from="start.notice""#, r#"value="Come on Monday""#);
-        let problems = project(name, &fixed, &form, &written, DONE);
+        let problems = project(name, &fixed, &form, &written, after);
         assert!(problems.is_empty(), "{name}: {problems:?}");
 
         let mut missing = whole.clone();
@@ -574,7 +592,7 @@ fn a_letter_and_a_message_take_any_value() {
         install(name, &missing, "smtp").unwrap();
         let mut perhaps = form.clone();
         perhaps["notice"]["optional"] = json!(true);
-        let problems = project(name, &missing, &perhaps, call, DONE);
+        let problems = project(name, &missing, &perhaps, call, after);
         assert!(problems.is_empty(), "{name}: {problems:?}");
     }
     for (to, transport) in [
@@ -588,7 +606,7 @@ fn a_letter_and_a_message_take_any_value() {
         install("notifications.email", &fixed, transport).unwrap();
         let call = EMAIL_CALL.replace(r#"from="start.to""#, &format!(r#"value="{to}""#));
         let form = json!({"notice":text()});
-        let problems = project("notifications.email", &fixed, &form, &call, DONE);
+        let problems = project("notifications.email", &fixed, &form, &call, &message);
         assert!(problems.is_empty(), "{to}: {problems:?}");
     }
     // A typing mistake would end every run without a message.
@@ -598,7 +616,7 @@ fn a_letter_and_a_message_take_any_value() {
         fixed["origins"].as_object_mut().unwrap().remove("to");
         let call = EMAIL_CALL.replace(r#"from="start.to""#, &format!(r#"value="{to}""#));
         let form = json!({"notice":text()});
-        let said = project("notifications.email", &fixed, &form, &call, DONE).join("\n");
+        let said = project("notifications.email", &fixed, &form, &call, &message).join("\n");
         assert!(said.contains("Make the letter"), "{to}: {said}");
         assert!(said.contains("Write one address"), "{to}: {said}");
     }
@@ -609,7 +627,7 @@ fn a_letter_and_a_message_take_any_value() {
     }
     let call = r#"<flow:input name="to" from="start.to"/>"#;
     let form = json!({"to":address()});
-    let problems = project("notifications.email", &bare, &form, call, DONE);
+    let problems = project("notifications.email", &bare, &form, call, &message);
     assert!(problems.is_empty(), "{problems:?}");
 }
 
@@ -680,13 +698,15 @@ fn one_departure_from_a_letter_or_an_email_is_refused_by_the_check_and_the_host(
             op["recovery"].as_object_mut().unwrap().remove("settlement");
         },
     ];
-    for (name, whole, own, form, call) in [
+    let message = message_outcomes();
+    for (name, whole, own, form, call, after) in [
         (
             "document-generation.document",
             &whole_letter,
             &letters[..],
             letter_form(),
             LETTER_CALL,
+            DONE,
         ),
         (
             "notifications.email",
@@ -694,15 +714,18 @@ fn one_departure_from_a_letter_or_an_email_is_refused_by_the_check_and_the_host(
             &emails[..],
             email_form(),
             EMAIL_CALL,
+            message.as_str(),
         ),
     ] {
         install(name, whole, "smtp").unwrap();
+        let valid = project(name, whole, &form, call, after);
+        assert!(valid.is_empty(), "{name}: {valid:?}");
         for (i, change) in both.iter().chain(own).enumerate() {
             let mut operation = whole.clone();
             change(&mut operation);
             assert!(install(name, &operation, "smtp").is_err(), "{name} {i}");
             assert!(
-                !project(name, &operation, &form, call, DONE).is_empty(),
+                !project(name, &operation, &form, call, after).is_empty(),
                 "{name} {i}: the check accepts what the host refuses"
             );
         }
@@ -742,7 +765,13 @@ fn an_sms_follows_the_same_rule_as_an_email() {
             assert!(binding.business_uniqueness);
         }
         if evidence == "accepted" {
-            let problems = project("notifications.mobile", &sms, &form, EMAIL_CALL, DONE);
+            let problems = project(
+                "notifications.mobile",
+                &sms,
+                &form,
+                EMAIL_CALL,
+                &fork(outcomes),
+            );
             assert!(problems.is_empty(), "{problems:?}");
         }
     }
@@ -763,7 +792,13 @@ fn a_left_out_evidence_means_accepted_for_the_contract_and_the_step() {
     let op = decoded("notifications.email", &operation);
     assert_eq!(op.settings["evidence"], "accepted");
     let form = email_form();
-    let problems = project("notifications.email", &operation, &form, EMAIL_CALL, DONE);
+    let problems = project(
+        "notifications.email",
+        &operation,
+        &form,
+        EMAIL_CALL,
+        &message_outcomes(),
+    );
     assert!(problems.is_empty(), "{problems:?}");
 }
 
@@ -778,7 +813,7 @@ fn two_contracts_of_one_operation_share_their_retries() {
         &[email(), slower],
         &form,
         EMAIL_CALL,
-        DONE,
+        &message_outcomes(),
     )
     .join("\n");
     assert!(said.contains("different retries"), "{said}");

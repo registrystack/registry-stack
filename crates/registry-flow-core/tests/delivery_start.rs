@@ -23,6 +23,21 @@ fn notice(origins: Value) -> Vec<u8> {
 const CALL: &str =
     r#"ref="offices.send" sender="registry" template="licence-due" version="1" locale="en""#;
 
+const CONDITIONS: &str = r#"xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" expressionLanguage="urn:registry:flow:condition:1""#;
+
+fn message_routes(accepted: &str, missing: &str) -> String {
+    format!(
+        r#"<exclusiveGateway id="report"/>
+<sequenceFlow id="result" sourceRef="tell" targetRef="report"/>
+<sequenceFlow id="sent" sourceRef="report" targetRef="{accepted}">
+  <conditionExpression xsi:type="tFormalExpression">tell.status = "accepted"</conditionExpression>
+</sequenceFlow>
+<sequenceFlow id="unsent" sourceRef="report" targetRef="{missing}">
+  <conditionExpression xsi:type="tFormalExpression">tell.status = "no-recipient"</conditionExpression>
+</sequenceFlow>"#
+    )
+}
+
 /// A change in the register sends an office a message about the licence.
 fn informs_an_office() -> Project {
     let origin = |field: &str| {
@@ -35,11 +50,14 @@ fn informs_an_office() -> Project {
         "provider":"breg.licences","version":"1",
         "events":{"changed":{"version":"1","fields":{"eventId":field,"record":field}}}
     });
+    let routes = message_routes("done", "nobody");
     let process = format!(
-        r#"<definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL" xmlns:flow="urn:registry:flow:1" targetNamespace="urn:example:inform"><message id="change" name="Licence changed"/><process id="inform" isExecutable="true">
+        r#"<definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL" xmlns:flow="urn:registry:flow:1" {CONDITIONS} targetNamespace="urn:example:inform"><message id="change" name="Licence changed"/><process id="inform" isExecutable="true">
 <startEvent id="start"><extensionElements><flow:event ref="register.changed" version="1"/></extensionElements><messageEventDefinition messageRef="change"/></startEvent>
 <serviceTask id="tell" name="Tell the office"><extensionElements><flow:call {CALL}><flow:input name="to" value="licensing-office"/><flow:input name="application" from="start.eventId"/></flow:call></extensionElements></serviceTask>
-<endEvent id="done"/><sequenceFlow id="a" sourceRef="start" targetRef="tell"/><sequenceFlow id="b" sourceRef="tell" targetRef="done"/></process></definitions>"#
+<sequenceFlow id="a" sourceRef="start" targetRef="tell"/>
+{routes}
+<endEvent id="done"/><endEvent id="nobody"/></process></definitions>"#
     );
     let files: Index<Vec<u8>> = [
         ("flow.yaml".to_owned(), b"apiVersion: id.registrystack.org/formats/flow/project/v1alpha2\nkind: FlowProject\nproject: {id: inform, version: \"1\"}\nconnections: {register: breg.licences, offices: notifications.offices}\nprocesses:\n  inform:\n    file: processes/inform.bpmn\n    asService: {role: informer, products: [offices]}\n".to_vec()),
@@ -131,12 +149,30 @@ fn on_the_clock(name: &str, contract: Vec<u8>, call: &str) -> Vec<String> {
         &format!("{{register: breg.licences, owner: {name}}}"),
     );
     replace(&mut files, manifest, "[register]", "[register, owner]");
+    let process = "processes/check.bpmn";
+    let finish = if name == "notifications.offices" {
+        replace(
+            &mut files,
+            process,
+            "<definitions ",
+            &format!("<definitions {CONDITIONS} "),
+        );
+        // The procedure returns that it checked the licence in either case.
+        let routes = message_routes("join", "join");
+        format!(
+            r#"{routes}
+<exclusiveGateway id="join" gatewayDirection="Converging"/>
+<sequenceFlow id="finish" sourceRef="join" targetRef="checked"/>"#
+        )
+    } else {
+        r#"<sequenceFlow id="finish" sourceRef="tell" targetRef="checked"/>"#.to_owned()
+    };
     replace(
         &mut files,
-        "processes/check.bpmn",
+        process,
         r#"<sequenceFlow id="finish" sourceRef="read" targetRef="checked"/>"#,
         &format!(
-            r#"<serviceTask id="tell" name="Tell the office"><extensionElements>{call}</extensionElements></serviceTask><sequenceFlow id="next" sourceRef="read" targetRef="tell"/><sequenceFlow id="finish" sourceRef="tell" targetRef="checked"/>"#
+            r#"<serviceTask id="tell" name="Tell the office"><extensionElements>{call}</extensionElements></serviceTask><sequenceFlow id="next" sourceRef="read" targetRef="tell"/>{finish}"#
         ),
     );
     let mut register: Value = serde_json::from_slice(&files[REGISTER]).unwrap();

@@ -579,11 +579,21 @@ fn tell(to: &str, field: Value, origins: Value) -> (registry_flow_core::Step, Op
             "settings":{"sender":"office","template":"ready","version":"1","locale":"en"},
             "inputs":{"to":field},"origins":origins}]}});
     let process = format!(
-        r#"<definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL" xmlns:flow="urn:registry:flow:1" targetNamespace="urn:example:notice"><process id="service" isExecutable="true">
+        r#"<definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL" xmlns:flow="urn:registry:flow:1" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" expressionLanguage="urn:registry:flow:condition:1" targetNamespace="urn:example:notice"><process id="service" isExecutable="true">
 <startEvent id="start"><extensionElements><flow:request ref="form.submit"/></extensionElements></startEvent>
 <scriptTask id="choose" scriptFormat="rhai"><extensionElements><flow:script ref="address"><flow:input name="given" from="start.to"/></flow:script></extensionElements></scriptTask>
 <serviceTask id="tell"><extensionElements><flow:call ref="mail.send" sender="office" template="ready" version="1" locale="en"><flow:input name="to" {to}/></flow:call></extensionElements></serviceTask>
-<endEvent id="done"/><sequenceFlow id="a" sourceRef="start" targetRef="choose"/><sequenceFlow id="b" sourceRef="choose" targetRef="tell"/><sequenceFlow id="c" sourceRef="tell" targetRef="done"/></process></definitions>"#
+<exclusiveGateway id="report"/>
+<endEvent id="done"/><endEvent id="nobody"/>
+<sequenceFlow id="a" sourceRef="start" targetRef="choose"/>
+<sequenceFlow id="b" sourceRef="choose" targetRef="tell"/>
+<sequenceFlow id="c" sourceRef="tell" targetRef="report"/>
+<sequenceFlow id="sent" sourceRef="report" targetRef="done">
+  <conditionExpression xsi:type="tFormalExpression">tell.status = "accepted"</conditionExpression>
+</sequenceFlow>
+<sequenceFlow id="unsent" sourceRef="report" targetRef="nobody">
+  <conditionExpression xsi:type="tFormalExpression">tell.status = "no-recipient"</conditionExpression>
+</sequenceFlow></process></definitions>"#
     );
     let flow = r#"apiVersion: id.registrystack.org/formats/flow/project/v1alpha2
 kind: FlowProject

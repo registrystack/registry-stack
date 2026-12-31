@@ -173,12 +173,18 @@ async fn a_question_before_the_check_goes_only_where_its_request_went() {
         assert!(!route.to_string().contains(private), "{route}");
     }
     let owner = Peculiar::new(|| Err(Error::Denied));
-    // Another address does not change the revision of the package.
+    // The package stays the same, but its installed binding pins the address.
     let mut moved = Installed::new(owner.clone(), tokens::FLOW).await;
-    assert_eq!(
+    let original = first.host.bound(&first.request).unwrap().plan.package();
+    let current = moved.host.bound(&moved.request).unwrap().plan.package();
+    assert_eq!(current.package_digest, original.package_digest);
+    assert_ne!(
         moved.request.binding_revision,
         first.request.binding_revision
     );
+    assert_eq!(moved.host.route(&first.request).await.unwrap(), None);
+    assert_eq!(moved.host.access(&first.request).await, Err(Error::Denied));
+    assert!(owner.take().is_empty());
     let here = moved.host.route(&moved.request).await.unwrap().unwrap();
     assert_eq!(here["account"], route["account"]);
     assert_ne!(here["address"], route["address"]);

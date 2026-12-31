@@ -801,6 +801,32 @@ pub(crate) fn process(text: &str, decl: &ProcessFile) -> Checked<Process> {
     read_process(text, decl, Profile::Legacy)
 }
 
+/// A provider error can be about a setting that also makes the call invalid.
+/// Read only the task label for that diagnostic, never an executable step.
+pub(crate) fn service_label(text: &str, reference: &str) -> Option<String> {
+    let doc = parse(text).ok()?;
+    let root = doc.root_element();
+    let process = one(root, "process").ok()?;
+    if !root.has_tag_name((BPMN, "definitions")) || !process.has_tag_name((BPMN, "process")) {
+        return None;
+    }
+    let label = children(process)
+        .filter(|task| task.has_tag_name((BPMN, "serviceTask")))
+        .find_map(|task| {
+            let ext = one(task, "extensionElements").ok()?;
+            let call = one(ext, "call").ok()?;
+            if !ext.has_tag_name((BPMN, "extensionElements"))
+                || !call.has_tag_name((EXT, "call"))
+                || call.attribute("ref") != Some(reference)
+            {
+                return None;
+            }
+            let id = id(task).ok()?;
+            Some(task.attribute("name").map_or(id, str::to_owned))
+        });
+    label
+}
+
 pub(crate) fn process_v2(text: &str, decl: &ProcessFile, callable: bool) -> Checked<Process> {
     let profile = if callable {
         Profile::Procedure

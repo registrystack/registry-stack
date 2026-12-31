@@ -571,8 +571,6 @@ fn switch(
 
 #[tokio::test]
 async fn an_upgrade_may_go_from_a_token_to_a_client_of_the_same_account() {
-    let dir = carry::fixture();
-    let root = dir.path().canonicalize().unwrap();
     let issuer = Peer::start(200, granted(tokens::RENEWED)).await;
     for (token, status, refused) in [
         (Some(tokens::FLOW), 200, None),
@@ -603,11 +601,13 @@ async fn an_upgrade_may_go_from_a_token_to_a_client_of_the_same_account() {
             )),
         ),
     ] {
+        let dir = carry::fixture();
+        let root = dir.path().canonicalize().unwrap();
         issuer.answers(status, granted(tokens::RENEWED));
+        secret(&root, "token", token.unwrap_or(tokens::FLOW));
         let ((mut old, prior), (active, current)) = switch(&root, &issuer, |_| {});
-        match token {
-            Some(text) => secret(&root, "token", text),
-            None => fs::remove_file(root.join("token")).unwrap(),
+        if token.is_none() {
+            fs::remove_file(root.join("token")).unwrap();
         }
         let switched = check_prior(&active, &old, &current, &prior, &mut None).unwrap();
         assert_eq!(switched, ["receiver.notify"]);
@@ -652,14 +652,14 @@ async fn a_change_to_a_client_moves_nothing_else_of_the_connection() {
 
 #[tokio::test]
 async fn an_upgrade_may_go_back_to_a_token_of_the_same_account() {
-    let dir = carry::fixture();
-    let root = dir.path().canonicalize().unwrap();
     let issuer = Peer::start(200, granted(tokens::FLOW)).await;
     for (token, refused) in [
         (tokens::RENEWED, None),
         (tokens::OTHER, Some("another account")),
         ("opaque", Some("another account")),
     ] {
+        let dir = carry::fixture();
+        let root = dir.path().canonicalize().unwrap();
         let ((active, current), (mut old, prior)) = switch(&root, &issuer, |_| {});
         secret(&root, "token", token);
         let switched = check_prior(&active, &old, &current, &prior, &mut None).unwrap();
