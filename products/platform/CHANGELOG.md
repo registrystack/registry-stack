@@ -150,6 +150,14 @@
 
   Confirm: `rstack service check service.yaml` passes, and
   `rstack service access-report service.yaml` lists the profiles you expect.
+- Fixed: `rstack identity generate` accepts `asService.products: [casework]`
+  when `service.yaml` names the only office by a path. It refused the function
+  with `identity.deployment.unknown-function-product`.
+- `rstack identity generate` accepts a function with
+  `asService.products: [document-generation]`. It refused every such function
+  with `identity.deployment.unknown-function-product`, because `service.yaml`
+  names the project under `products.documentGeneration`. The function's client
+  gets the scopes of the `document-generation` profiles that its role lists.
 - `rstack service plan` reports every pair of a reviewed BReg Action and a
   Casework policy. Before, a second pair was refused with
   `rstack.service.review-ambiguous`. A service with one pair keeps
@@ -170,6 +178,12 @@
   role that names a system outside the service, under `partner` or under the name
   of its connection in a Flow project. Flow needs this entry. Any other name
   that is not a project of the service still gives the warning.
+- Fixed: `rstack dev` and `rstack identity` accept the same role. They refused it
+  with `identity.deployment.unknown-product`, so a service with a role for an
+  outside system could not start in development or generate its identity
+  configuration. The name of a connection is accepted when `service.yaml` lists a
+  Flow project, and `rstack service check` compares the name. A role that a
+  person or client holds still needs identity facts for each product it names.
 - Fixed: when an `RSTACK_..._BIN` variable names a file that does not exist,
   `rstack service check`, `rstack service plan` and `rstack dev` name the
   variable instead of saying that the tool is not installed. When an owning tool

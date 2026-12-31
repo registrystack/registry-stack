@@ -138,7 +138,7 @@ fn openapi() -> serde_json::Result<Value> {
     items["Capabilities"] = json!({"type":"object","required":["project","version","packageDigest","bindingRevision","operations","eventTriggers","engineVersion","interpreterVersion"],
        "properties":{"project":{"type":"string"},"version":{"type":"string"},"packageDigest":{"type":"string"},"bindingRevision":{"type":"string"},"engineVersion":{"type":"string"},"interpreterVersion":{"type":"string"},"operations":{"type":"array","items":{"type":"string"}},"eventTriggers":{"type":"array","items":{"type":"string"}}}});
     items["Problem"] = json!({"type":"object","required":["type","title","status","code","detail","traceId"],
-        "properties":{"type":{"type":"string","format":"uri"},"title":{"type":"string"},"status":{"type":"integer"},"code":{"type":"string"},"detail":{"type":"string"},"traceId":{"type":"string"}}});
+        "properties":{"type":{"type":"string","format":"uri"},"title":{"type":"string"},"status":{"type":"integer"},"code":{"type":"string"},"detail":{"type":"string"},"traceId":{"type":"string"},"fieldPath":{"type":"string"}}});
     for (path, id, body, result, status) in [
         (START, "startRun", Some("StartInput"), "Admission", "202"),
         (
@@ -248,6 +248,9 @@ fn openapi() -> serde_json::Result<Value> {
                 crate::Error::Conflict,
                 crate::Error::ContextUsed,
             ));
+            op["responses"]["422"]["description"] = json!(
+                "The input does not fit this flow. When a declared field is missing or has a value outside its type, fieldPath names it, for example /level. A field inside a list is named without its row. No value is repeated."
+            );
         }
         let method = if body.is_some() { "post" } else { "get" };
         doc["paths"][path][method] = op;

@@ -11,7 +11,7 @@ use crate::service_authoring::{
     check_reviews, owner_report, review_policies_elsewhere, ReviewToolFailure, ReviewToolOutput,
 };
 use crate::service_compiler::{role_key, shell_word, DevelopmentFlows, Product};
-use crate::service_roles::RoleDocument;
+use crate::service_roles::{RoleDocument, OUTSIDE_SYSTEM};
 use registry_platform_yaml::{
     escape_pointer_segment, Diagnostic, Document, LocalId, Report, Severity,
 };
@@ -25,7 +25,7 @@ use std::sync::{Mutex, OnceLock};
 use std::thread;
 
 mod flow_contracts;
-use flow_contracts::{FlowContracts, Owner, OUTSIDE_SYSTEM};
+use flow_contracts::{FlowContracts, Owner};
 mod templates;
 
 /// How many owning tools run at once.

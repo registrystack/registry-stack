@@ -58,6 +58,7 @@ Use the operator's aliases and the exact provider identities in the approved fil
 Put each original export in `draft/contracts/providers/<provider>.json`.
 Declare the aliases together under `connections` in `draft/flow.yaml`.
 Each entry maps a local alias to the export's `provider` value.
+When the service has several BReg, Casework or Evidence projects, use the ID of the project in `service.yaml` as the alias. A role names its access profiles under the same ID.
 For a `v1alpha1` export declaring `capabilityVersion: 2`, add that same top-level field to the `v1alpha1` manifest.
 A `v1alpha2` project already includes those capabilities and uses `v1alpha2` providers.
 Keep the operator snapshot outside the project. Give the project its own ID.

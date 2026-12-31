@@ -448,3 +448,42 @@ roles:
         assert!(catalogue(&other).is_err());
     }
 }
+
+#[test]
+fn a_provider_is_held_to_the_profiles_of_its_own_register() {
+    use registry_platform_config::service_roles::decode_service_roles;
+    const RESIDENTS: &[u8] = include_bytes!(
+        "../../../products/flow/examples/notify/contracts/providers/breg.residents.json"
+    );
+    let mut config = install();
+    config["providers"] = json!({
+        "breg":{"provider":"breg.residents","contractRef":"secret:env/RESIDENTS",
+            "expectedDigest":sha256_uri(RESIDENTS)},
+        "permits":{"provider":"breg.events","contractRef":"secret:env/PERMITS",
+            "endpoint":"http://127.0.0.1:44001","audience":"urn:breg","expectedDigest":sha256_uri(READ),
+            "operations":{"read":{"profile":"permit_review_attendance","role":"permit-worker",
+                "tokenRef":"secret:env/READ_TOKEN","attemptTimeoutMilliseconds":2000}}}
+    });
+    let site = serde_json::from_value::<Installation>(config).unwrap();
+    let approved = |profiles: Value| {
+        let service = json!({
+            "apiVersion":"id.registrystack.org/formats/rstack/service/v1alpha1","kind":"RStackService",
+            "products":{"breg":{"projects":{"breg":{"path":"residents"},"permits":{"path":"permits"}}}},
+            "roles":{"permit-worker":{"actorKind":"service","accessProfiles":profiles}}
+        });
+        let roles = decode_service_roles("service.yaml", service.to_string().as_bytes()).unwrap();
+        site.catalogue(&roles, |provider| {
+            Ok(if provider.provider.as_str() == "breg.events" {
+                READ.to_vec()
+            } else {
+                RESIDENTS.to_vec()
+            })
+        })
+        .is_ok()
+    };
+    let granted = ["permit_review_attendance", "permit_readback"];
+    assert!(approved(json!({"permits": granted})));
+    assert!(approved(json!({"breg": ["other"], "permits": granted})));
+    assert!(!approved(json!({"breg": granted, "permits": ["other"]})));
+    assert!(!approved(json!({ "breg": granted })));
+}

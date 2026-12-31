@@ -180,6 +180,20 @@ impl Flow {
             .await
     }
 
+    /// Which declared field of a refused start is at fault. Only a caller who
+    /// may start this process learns the name.
+    pub(crate) fn refused_input_field(
+        &self,
+        caller: &Principal,
+        trigger: &str,
+        input: &Value,
+    ) -> Option<String> {
+        let current = &self.plans[&self.active];
+        caller.require(Permission::Start).ok()?;
+        current.authorize(trigger, &caller.role).ok()?;
+        current.refused_input_field(trigger, input)
+    }
+
     pub(crate) async fn admit_projected(
         &self,
         caller: &Principal,

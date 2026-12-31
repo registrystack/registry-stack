@@ -432,3 +432,120 @@ fn every_check_of_roles_asks_for_the_product_name_of_the_only_project() {
         .validate_references(&unassigned, |_, _| Some(true))
         .is_ok());
 }
+
+#[test]
+fn an_unassigned_role_can_name_a_system_outside_the_service() {
+    let found = |products: &str, key: &str, assigned: &[&str]| {
+        let source = format!(
+            "{HEADER}{products}roles: {{worker: {{actorKind: service, accessProfiles: {{{key}: [work]}}}}}}\n"
+        );
+        let document = decode_role_document("service.yaml", source.as_bytes()).unwrap();
+        let assigned = assigned.iter().copied().collect();
+        [
+            document.validate_references(&assigned, |_, _| None),
+            document.validate_development_references(&assigned, |_, _| None),
+        ]
+        .map(|checked| checked.is_err())
+    };
+    let register = "products: {breg: {projects: {births: {path: births}}}}\n";
+    let with_flow = "products: {flow: {projects: {steps: {path: steps}}}}\n";
+    for products in ["", register, with_flow] {
+        assert_eq!(found(products, "partner", &[]), [false; 2], "{products}");
+        // Someone who holds the role needs a token for that system.
+        assert_eq!(found(products, "partner", &["worker"]), [true; 2]);
+    }
+    assert_eq!(found(with_flow, "laboratory", &[]), [false; 2]);
+    assert_eq!(found(with_flow, "laboratory", &["worker"]), [true; 2]);
+    for products in ["", register] {
+        assert_eq!(found(products, "laboratory", &[]), [true; 2], "{products}");
+    }
+}
+
+#[test]
+fn a_connection_takes_the_profiles_of_its_own_project() {
+    let service = |roles: &str| {
+        let source = format!(
+            "apiVersion: {API_VERSION}
+kind: {KIND}
+products: {{breg: {{projects: {{breg: {{path: people}}, land: {{path: land}}}}}}}}
+roles:
+{roles}"
+        );
+        decode_service_roles("service.yaml", source.as_bytes()).unwrap()
+    };
+    let profiles = |roles: &ServiceRoles, connections: &[(&str, &str)], alias: &str| {
+        let assigned = assign_roles(roles, &["worker".to_owned()]).unwrap();
+        connection_profiles(
+            roles,
+            &assigned,
+            &connections.iter().copied().collect(),
+            alias,
+        )
+        .map(|profiles| profiles.iter().copied().collect::<Vec<_>>().join(" "))
+    };
+    let registers = [("breg", "breg"), ("land", "breg")];
+
+    let both = service("  worker: {actorKind: service, accessProfiles: {breg: [people-reader], land: [land-reader]}}\n");
+    assert_eq!(
+        profiles(&both, &registers, "breg").as_deref(),
+        Some("people-reader")
+    );
+    assert_eq!(
+        profiles(&both, &registers, "land").as_deref(),
+        Some("land-reader")
+    );
+
+    let first =
+        service("  worker: {actorKind: service, accessProfiles: {breg: [people-reader]}}\n");
+    assert_eq!(
+        profiles(&first, &registers, "breg").as_deref(),
+        Some("people-reader")
+    );
+    assert_eq!(profiles(&first, &registers, "land"), None);
+
+    // One other role shows that the service names this register by its ID.
+    let elsewhere = service(
+        "  worker: {actorKind: service, accessProfiles: {breg: [people-reader]}}
+  clerk: {actorKind: human, accessProfiles: {land: [clerk]}}\n",
+    );
+    assert_eq!(profiles(&elsewhere, &[("land", "breg")], "land"), None);
+}
+
+#[test]
+fn a_connection_may_have_any_alias_when_the_product_has_one_project() {
+    let roles = decode_service_roles(
+        "service.yaml",
+        format!(
+            "apiVersion: {API_VERSION}
+kind: {KIND}
+roles:
+  worker:
+    actorKind: service
+    accessProfiles: {{breg: [reader], documents: [custodian], notifications: [sender], partner: [notify]}}
+  second:
+    actorKind: service
+    accessProfiles: {{outbox: [sender], receiver: [notify]}}
+"
+        )
+        .as_bytes(),
+    )
+    .unwrap();
+    let connections = BTreeMap::from([
+        ("register", "breg"),
+        ("documents", "document-generation"),
+        ("outbox", "notifications"),
+        ("receiver", "partner"),
+    ]);
+    let held = |role: &str, alias: &str| {
+        let assigned = assign_roles(&roles, &[role.to_owned()]).unwrap();
+        connection_profiles(&roles, &assigned, &connections, alias)
+            .map(|profiles| profiles.iter().copied().collect::<Vec<_>>().join(" "))
+    };
+    assert_eq!(held("worker", "register").as_deref(), Some("reader"));
+    // The alias is the name of another product.
+    assert_eq!(held("worker", "documents"), None);
+    for role in ["worker", "second"] {
+        assert_eq!(held(role, "outbox").as_deref(), Some("sender"));
+        assert_eq!(held(role, "receiver").as_deref(), Some("notify"));
+    }
+}

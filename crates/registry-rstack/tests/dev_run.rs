@@ -2502,7 +2502,7 @@ fn dev_check_reports_unknown_products_in_unassigned_service_roles() {
     let scratch = tempfile::tempdir().unwrap();
     let state = scratch.path().join("state");
     semantic_project(scratch.path(), "breg", "");
-    for (product, code) in [("casework", 0), ("unknown-role-product", 1)] {
+    for (product, code) in [("casework", 0), ("partner", 0), ("unknown-role-product", 1)] {
         service(
             scratch.path(),
             &format!(

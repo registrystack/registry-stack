@@ -92,6 +92,8 @@ printf '%s' '{"level":3}' | flow-runtime --posture development --runtime "$FLOW_
 flow-runtime --posture development --runtime "$FLOW_RUNTIME" call --token-ref secret:env/FLOW_TOKEN status "$RUN_ID"
 ```
 
+A start whose input does not fit the flow is refused with HTTP 422 and `flow.request.invalid`. When a declared field is missing or has a value outside its type, `fieldPath` in the problem names it, for example `/level`. The problem never repeats a value.
+
 The `lookup` and `command RUN_ID` commands read their typed JSON document from standard input. A command requires the observed revision, command UUID, action and reason code. Choose `reconcile` after inspecting an interrupted execution. The worker fences its former generation, looks up unresolved reservations and uses the original checked plan to continue. Keep the item blocked if recovery cannot establish the required evidence.
 
 For a v2 run, one `reconcile` requests one check of each eligible held or interrupted operation. Retry the same command UUID and revision to retrieve the original response. An active lease defers that operation. Other accepted tasks keep their scheduled polls. If access is still denied or an owner remains unavailable, resolve the cause and issue a new command at the latest revision. A wait that was held with `owner-unavailable` before its first question gets its time again. An unresolved manual write without a close operation needs owner review.

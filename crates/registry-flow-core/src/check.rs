@@ -8,7 +8,7 @@ use crate::{
 };
 use registry_platform_config::{
     identity_facts::{ActorKind, IdentityFacts},
-    service_roles::{assign_roles, derive_roles, RoleAuthority, ServiceRoles},
+    service_roles::{assign_roles, connection_profiles, derive_roles, RoleAuthority, ServiceRoles},
 };
 use registry_platform_yaml::{LocalId, UniqueList};
 use std::collections::{BTreeSet, VecDeque};
@@ -539,6 +539,16 @@ impl Plan {
     /// Check the roles from the installation using the same platform resolver
     /// as machine functions. This is separate from checking a standalone draft.
     pub fn check_roles(&self, roles: &ServiceRoles) -> Checked<()> {
+        let connections = self
+            .contracts
+            .iter()
+            .filter_map(|(alias, contract)| {
+                Some((
+                    alias.as_str(),
+                    crate::provider_role_product(&contract.provider)?,
+                ))
+            })
+            .collect();
         for p in self.processes.values() {
             let role = |id: &LocalId| {
                 let assignment = assign_roles(roles, &[id.to_string()])
@@ -556,14 +566,8 @@ impl Plan {
             if let Some(s) = &p.definition.as_service {
                 let assigned = role(&s.role)?;
                 for product in &s.products {
-                    let provider = &self.contracts[product.as_str()].provider;
-                    let kind =
-                        crate::provider_role_product(provider).ok_or_else(|| missing(&p.id))?;
-                    if !assigned.profiles.contains_key(product.as_str())
-                        && !assigned.profiles.contains_key(kind)
-                    {
-                        return Err(missing(&p.id));
-                    }
+                    connection_profiles(roles, &assigned, &connections, product.as_str())
+                        .ok_or_else(|| missing(&p.id))?;
                 }
             }
         }
