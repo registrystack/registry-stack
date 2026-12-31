@@ -436,11 +436,16 @@ pub struct AccessRequest {
     request: IssueGrantRequest,
 }
 impl AccessRequest {
-    pub(crate) fn accepts(&self, grant: &Grant, token: &BearerToken) -> bool {
-        grant.covers(&self.ready) && self.names(&grant.receipt.grantee, token)
+    pub(crate) fn accepts(&self, grant: &Grant) -> bool {
+        grant.covers(&self.ready) && self.names(&grant.receipt.grantee)
     }
-    fn names(&self, answer: &GranteeRef, token: &BearerToken) -> bool {
-        answer.answers(&self.request.grantee, token.unverified_issuer().as_deref())
+    /// An answer always gives the issuer. A request that left it out asked for
+    /// the custodian's own, which the owner decides.
+    fn names(&self, answered: &GranteeRef) -> bool {
+        let asked = &self.request.grantee;
+        asked.subject == answered.subject
+            && asked.kind == answered.kind
+            && (asked.issuer.is_none() || asked.issuer == answered.issuer)
     }
     pub fn key(&self) -> &str {
         &self.key
@@ -936,8 +941,9 @@ impl Store {
         let mut request = IssueGrantRequest {
             version_id: ready.version.clone(),
             grantee: GranteeRef {
-                sign_in_issuer: None,
-                ..reader
+                issuer: None,
+                subject: recipient,
+                kind: ActorKind::Human,
             },
             expiry_hours: Some(self.expiry_hours),
         };
@@ -1023,7 +1029,7 @@ impl Store {
         if !valid_id(&receipt.id)
             || receipt.document_id != request.ready.document
             || receipt.version_id != request.ready.version
-            || !request.names(&receipt.grantee, token)
+            || !request.names(&receipt.grantee)
             || receipt.state != GrantState::Active
             || receipt.revoked_at.is_some()
             || instant(&receipt.expires_at)? - instant(&receipt.issued_at)?

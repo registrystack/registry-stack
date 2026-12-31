@@ -37,6 +37,10 @@ const PINS: &[(&str, &str)] = &[
         "0106_custody_sign_in_issuer.sql",
         "2e6f62298437c8eebc493ae8bdaeb5e12baa4cb9c61a9dc8e451065f72808e07",
     ),
+    (
+        "0107_closed_keys.sql",
+        "20ac8c315338a7662e8a076eb04e9d81c59d75763c2563adbe8c6cf11fdedce4",
+    ),
 ];
 
 #[test]

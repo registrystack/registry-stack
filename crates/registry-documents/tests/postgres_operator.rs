@@ -128,7 +128,7 @@ async fn a_fresh_database_is_refused_by_serve_until_the_package_is_applied() {
     assert!(applied.recorded);
     assert_eq!(
         applied.schema_versions_applied,
-        vec![100, 101, 102, 103, 104, 105, 106]
+        vec![100, 101, 102, 103, 104, 105, 106, 107]
     );
     assert_eq!(applied.activation.plan_kind, PlanKind::Initial);
     assert_eq!(applied.activation.role_mode, RoleMode::Single);
@@ -149,7 +149,7 @@ async fn plan_reports_the_change_and_writes_nothing() {
     assert_eq!(plan.active_digest, None);
     assert_eq!(
         plan.pending_schema_versions,
-        vec![100, 101, 102, 103, 104, 105, 106]
+        vec![100, 101, 102, 103, 104, 105, 106, 107]
     );
     assert_eq!(plan.database_id, DatabaseIdCheck::NotRecorded);
     assert!(plan.refusals.is_empty(), "{:?}", plan.refusals);
@@ -222,7 +222,10 @@ async fn apply_upgrades_schema_101_for_the_active_package_without_assigning_a_pa
     assert_eq!(plan.active_digest.as_deref(), Some(digest.as_str()));
     assert_eq!(plan.package_digest, digest);
     assert_eq!(plan.change, ActivationChange::Activate);
-    assert_eq!(plan.pending_schema_versions, vec![102, 103, 104, 105, 106]);
+    assert_eq!(
+        plan.pending_schema_versions,
+        vec![102, 103, 104, 105, 106, 107]
+    );
     assert!(plan.refusals.is_empty(), "{:?}", plan.refusals);
 
     let request = ApplyRequest::default();
@@ -230,10 +233,10 @@ async fn apply_upgrades_schema_101_for_the_active_package_without_assigning_a_pa
     assert!(applied.recorded);
     assert_eq!(
         applied.schema_versions_applied,
-        vec![102, 103, 104, 105, 106]
+        vec![102, 103, 104, 105, 106, 107]
     );
     let status = activation_status(&config).await.unwrap();
-    assert_eq!(status.schema_version, Some(106));
+    assert_eq!(status.schema_version, Some(107));
     assert_eq!(status.active.unwrap().package_digest, digest);
     assert!(
         deployment
@@ -316,14 +319,14 @@ async fn apply_upgrades_schema_103_and_backfills_each_finalized_versions_job_par
         .await;
 
     let plan = activation_plan(&config).await.unwrap();
-    assert_eq!(plan.pending_schema_versions, vec![104, 105, 106]);
+    assert_eq!(plan.pending_schema_versions, vec![104, 105, 106, 107]);
     let applied = apply_activation(&config, &ApplyRequest::default())
         .await
         .unwrap();
-    assert_eq!(applied.schema_versions_applied, vec![104, 105, 106]);
+    assert_eq!(applied.schema_versions_applied, vec![104, 105, 106, 107]);
     assert_eq!(
         activation_status(&config).await.unwrap().schema_version,
-        Some(106)
+        Some(107)
     );
     let part: String = deployment
         .scalar(&format!(
@@ -449,7 +452,7 @@ async fn status_reports_the_active_package_and_its_history() {
     assert_eq!(active.activation_id, second.activation.activation_id);
     assert_eq!(active.package_digest, second.activation.package_digest);
     assert_eq!(active.database_id, "registry-documents-test");
-    assert_eq!(status.schema_version, Some(106));
+    assert_eq!(status.schema_version, Some(107));
     assert_eq!(
         status
             .history

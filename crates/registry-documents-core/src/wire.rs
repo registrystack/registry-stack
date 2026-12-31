@@ -171,18 +171,17 @@ fn answered_custodian<'de, D: Deserializer<'de>>(
 fn answered_grantee<'de, D: Deserializer<'de>>(deserializer: D) -> Result<GranteeRef, D::Error> {
     #[derive(Deserialize)]
     struct Answered {
-        #[serde(rename = "signInIssuer")]
-        sign_in_issuer: Option<ExternalId>,
+        issuer: Option<ExternalId>,
         subject: ExternalId,
         kind: ActorKind,
     }
     let Answered {
-        sign_in_issuer,
+        issuer,
         subject,
         kind,
     } = Answered::deserialize(deserializer)?;
     Ok(GranteeRef {
-        sign_in_issuer,
+        issuer,
         subject,
         kind,
     })
@@ -276,21 +275,16 @@ pub struct IssueGrantRequest {
     pub expiry_hours: Option<u32>,
 }
 
-/// The recipient a grant names: a subject at the caller's issuer, and the
-/// actor kind a caller must resolve to for the grant to release
-/// anything to it.
+/// The recipient a grant names: a subject at one issuer, and the actor kind
+/// a caller must resolve to for the grant to release anything to it.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct GranteeRef {
-    /// The issuer the person signs in with, also when it is the issuer of
-    /// their access tokens. A grant to a person must name it when the
-    /// deployment verifies call contexts. With another issuer than the
-    /// tokens', the grant opens only for a call whose verified call context
-    /// names it and `subject`, and an answer gives it only then. Not for a
-    /// service.
+    /// The issuer of the recipient's own access tokens. A request that leaves
+    /// it out names the caller's issuer; an answer always gives it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub sign_in_issuer: Option<ExternalId>,
+    pub issuer: Option<ExternalId>,
     pub subject: ExternalId,
     pub kind: ActorKind,
 }
@@ -1148,5 +1142,17 @@ mod tests {
 #[serde(tag = "status", content = "value", rename_all = "kebab-case")]
 pub enum Receipt<T> {
     Absent,
+    Found(T),
+}
+
+/// How an idempotency key was settled. `Closed` is final: the key creates
+/// nothing now or later, also for a request that is still on its way.
+/// `Found` is what the key had already created, and closing undoes nothing.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[cfg_attr(feature = "schema", schemars(deny_unknown_fields))]
+#[serde(tag = "status", content = "value", rename_all = "kebab-case")]
+pub enum Settlement<T> {
+    Closed,
     Found(T),
 }

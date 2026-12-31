@@ -16,8 +16,8 @@
 
 use chrono::{DateTime, Utc};
 use registry_documents_core::{
-    grant_expiry_hours, place_grant, ActorKind, Caller, DocumentGrantPage, DocumentGrantView,
-    GrantState, GranteeRef, IssueGrantRequest, ProblemCode, Receipt,
+    grant_expiry_hours, ActorKind, Caller, DocumentGrantPage, DocumentGrantView, GrantState,
+    GranteeRef, IssueGrantRequest, ProblemCode, Receipt, Settlement,
 };
 use registry_platform_authcommon::FailedCheck;
 use registry_platform_yaml::ExternalId;
@@ -34,8 +34,8 @@ use crate::hooks::{DocumentEvent, GrantChange};
 
 /// The columns [`Grant::from_row`] reads, by name.
 const GRANT_COLUMNS: &str = "grant_record.grant_id, grant_record.document_id,
-    grant_record.version_id, grant_record.grantee_subject, grant_record.grantee_kind,
-    grant_record.grantee_sign_in_issuer,
+    grant_record.version_id, grant_record.grantee_issuer, grant_record.grantee_subject,
+    grant_record.grantee_kind,
     grant_record.issued_at,
     grant_record.expires_at, grant_record.revoked_at,
     grant_record.expires_at <= now() AS lapsed";
@@ -45,6 +45,7 @@ struct Grant {
     id: Uuid,
     document_id: Uuid,
     version_id: Uuid,
+    grantee_issuer: String,
     grantee: String,
     grantee_kind: ActorKind,
     grantee_sign_in_issuer: Option<String>,
@@ -66,6 +67,7 @@ impl Grant {
             id: get(row, "grant_id")?,
             document_id: get(row, "document_id")?,
             version_id: get(row, "version_id")?,
+            grantee_issuer: get(row, "grantee_issuer")?,
             grantee: get(row, "grantee_subject")?,
             grantee_kind: ActorKind::from_str_exact(&get::<String>(row, "grantee_kind")?)
                 .ok_or("an unknown grantee kind")?,
@@ -95,6 +97,10 @@ impl Grant {
             document_id: self.document_id.to_string(),
             version_id: self.version_id.to_string(),
             grantee: GranteeRef {
+                issuer: Some(
+                    ExternalId::new(self.grantee_issuer.clone())
+                        .map_err(|error| error.to_string())?,
+                ),
                 subject: ExternalId::new(self.grantee.clone())
                     .map_err(|error| error.to_string())?,
                 kind: self.grantee_kind,
@@ -201,6 +207,52 @@ impl DocumentService {
         request: &IssueGrantRequest,
     ) -> Result<Receipt<DocumentGrantView>, ServiceError> {
         self.issuance(caller, key, document_id, request, true).await
+    }
+
+    /// Close `key` so that it never issues a grant on `document_id`, or
+    /// answer with the grant it already issued. Closing does not revoke.
+    pub async fn settle_grant(
+        &self,
+        caller: &Caller,
+        key: &str,
+        document_id: Uuid,
+        request: &IssueGrantRequest,
+    ) -> Result<Settlement<DocumentGrantView>, ServiceError> {
+        let audit = self
+            .begin(
+                GRANT_ISSUE_EVENT,
+                json!({
+                    "event": GRANT_ISSUE_EVENT,
+                    "settlement": true,
+                    "actor": self.actor_reference(caller)?,
+                    "profile": caller.profile_id,
+                    "documentId": document_id.to_string(),
+                    "versionId": checked(Uuid::parse_str(&request.version_id).ok()),
+                }),
+            )
+            .await?;
+        let result = async {
+            let key = key_digest(caller, &issue_operation(document_id), key);
+            let Some(grant_id) = self.close_key(&key, &request_digest(request)?).await? else {
+                return Ok(Settlement::Closed);
+            };
+            let client = self.client().await?;
+            Self::recorded_grant_in(&**client, grant_id, document_id)
+                .await
+                .map(Settlement::Found)
+        }
+        .await;
+        let success = match &result {
+            Ok(Settlement::Found(view)) => json!({
+                "event": GRANT_ISSUE_EVENT,
+                "outcome": "receipt-found",
+                "grantId": view.id,
+                "expiresAt": view.expires_at,
+            }),
+            _ => json!({"event": GRANT_ISSUE_EVENT, "outcome": "key-closed"}),
+        };
+        Self::finish(audit, GRANT_ISSUE_EVENT, &result, success).await?;
+        result
     }
 
     async fn issuance(
@@ -312,7 +364,11 @@ impl DocumentService {
                             &grant_id,
                             &document_id,
                             &version_id,
-                            &caller.issuer,
+                            &request
+                                .grantee
+                                .issuer
+                                .as_ref()
+                                .map_or(caller.issuer.as_str(), ExternalId::as_str),
                             &request.grantee.subject.as_str(),
                             &request.grantee.kind.as_str(),
                             &caller.issuer,
@@ -324,13 +380,27 @@ impl DocumentService {
                     )
                     .await
                     .map_err(|error| unavailable("grant insert", &error))?;
-                record_key(&transaction, &key, &digest, grant_id, days).await?;
+                record_key(&transaction, &key, &digest, Some(grant_id), days).await?;
                 self.capture_grant_event(&transaction, caller, grant_id, GrantChange::Issued)
                     .await?;
                 grant_id
             }
         };
-        let row = transaction
+        let view = Self::recorded_grant_in(&*transaction, grant_id, document_id).await?;
+        transaction
+            .commit()
+            .await
+            .map_err(|error| unavailable("grant commit", &error))?;
+        Ok(Receipt::Found(view))
+    }
+
+    /// The grant an idempotency key recorded, as it stands.
+    async fn recorded_grant_in<C: tokio_postgres::GenericClient>(
+        client: &C,
+        grant_id: Uuid,
+        document_id: Uuid,
+    ) -> Result<DocumentGrantView, ServiceError> {
+        let row = client
             .query_opt(
                 &format!(
                     "SELECT {GRANT_COLUMNS} FROM documents_grants AS grant_record
@@ -341,13 +411,8 @@ impl DocumentService {
             .await
             .map_err(|error| unavailable("grant read", &error))?
             .ok_or_else(|| unavailable("grant read", &"the recorded grant is missing"))?;
-        transaction
-            .commit()
-            .await
-            .map_err(|error| unavailable("grant commit", &error))?;
         Grant::from_row(&row)
             .and_then(|grant| grant.view())
-            .map(Receipt::Found)
             .map_err(|error| unavailable("grant decode", &error))
     }
 

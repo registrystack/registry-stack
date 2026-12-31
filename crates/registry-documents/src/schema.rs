@@ -34,14 +34,14 @@ use serde_json::{json, Map, Value};
 use crate::config::RuntimeConfig;
 use crate::http::{
     DOCUMENTS_PATH, DOCUMENT_CONTENT_PATH, DOCUMENT_ERASURE_PATH, DOCUMENT_GRANTS_PATH,
-    DOCUMENT_PATH, GRANTS_PATH, GRANT_PATH, GRANT_RECEIPTS_PATH, MAXIMUM_IDEMPOTENCY_KEY_BYTES,
-    OPERATOR_ERASURE_JOBS_PATH, OPERATOR_ERASURE_JOB_DISCARD_PATH, OPERATOR_ERASURE_JOB_PATH,
-    OPERATOR_ERASURE_JOB_REPLAY_PATH, OPERATOR_HOOK_DELIVERIES_PATH,
+    DOCUMENT_PATH, GRANTS_PATH, GRANT_PATH, GRANT_RECEIPTS_PATH, GRANT_SETTLEMENTS_PATH,
+    MAXIMUM_IDEMPOTENCY_KEY_BYTES, OPERATOR_ERASURE_JOBS_PATH, OPERATOR_ERASURE_JOB_DISCARD_PATH,
+    OPERATOR_ERASURE_JOB_PATH, OPERATOR_ERASURE_JOB_REPLAY_PATH, OPERATOR_HOOK_DELIVERIES_PATH,
     OPERATOR_HOOK_DELIVERY_DISCARD_PATH, OPERATOR_HOOK_DELIVERY_PATH,
     OPERATOR_HOOK_DELIVERY_REPLAY_PATH, OPERATOR_VERIFICATION_JOBS_PATH,
     OPERATOR_VERIFICATION_JOB_DISCARD_PATH, OPERATOR_VERIFICATION_JOB_PATH,
     OPERATOR_VERIFICATION_JOB_REPLAY_PATH, POLICIES_PATH, RESERVATION_RECEIPTS_PATH,
-    UPLOAD_CONTENT_PATH,
+    RESERVATION_SETTLEMENTS_PATH, UPLOAD_CONTENT_PATH,
 };
 use crate::service::MAXIMUM_CURSOR_BYTES;
 use registry_documents_core::{WorkState, DEFAULT_PAGE_SIZE, MAXIMUM_PAGE_SIZE};
@@ -186,6 +186,16 @@ const ISSUE_GRANT_PROBLEMS: [ProblemCode; 16] = join(
         ProblemCode::ResourceNotFound,
     ],
 );
+/// Settling reads no policy and no document.
+const SETTLE_PROBLEMS: [ProblemCode; 13] = join(
+    CALLER,
+    JSON_BODY,
+    [
+        ProblemCode::IdempotencyExpired,
+        ProblemCode::IdempotencyKeyInvalid,
+        ProblemCode::IdempotencyKeyReused,
+    ],
+);
 const LIST_GRANTS_PROBLEMS: [ProblemCode; 8] = join(
     CALLER,
     [ProblemCode::RequestInvalid, ProblemCode::ResourceNotFound],
@@ -291,6 +301,36 @@ pub const OPERATIONS: &[Operation] = &[
         success: 200,
         response: Payload::Json("GrantReceipt"),
         problems: &ISSUE_GRANT_PROBLEMS,
+    },
+    Operation {
+        method: "post",
+        path: RESERVATION_SETTLEMENTS_PATH,
+        operation_id: "settleDocumentReservation",
+        summary: "Close the key of a reservation, or read what it reserved.",
+        description: Some("Submit the original caller's key and body. `closed` is final: the key reserves nothing, also for a request that arrives later, which answers `idempotency.expired`. `found` is the reservation the key already made, and settling leaves it as it is. Only the key, its caller and the body decide, never the document policy."),
+        authenticated: true,
+        idempotent: true,
+        paged: false,
+        filtered: false,
+        request: Payload::Json("ReserveDocumentRequest"),
+        success: 200,
+        response: Payload::Json("ReservationSettlement"),
+        problems: &SETTLE_PROBLEMS,
+    },
+    Operation {
+        method: "post",
+        path: GRANT_SETTLEMENTS_PATH,
+        operation_id: "settleDocumentGrant",
+        summary: "Close the key of a grant, or read the grant it issued.",
+        description: Some("Submit the original caller's key and body. `closed` is final: the key issues nothing, also for a request that arrives later, which answers `idempotency.expired`. `found` is the grant the key already issued. Settling never revokes it."),
+        authenticated: true,
+        idempotent: true,
+        paged: false,
+        filtered: false,
+        request: Payload::Json("IssueGrantRequest"),
+        success: 200,
+        response: Payload::Json("GrantSettlement"),
+        problems: &SETTLE_PROBLEMS,
     },
     Operation {
         method: "get",
@@ -704,6 +744,14 @@ fn component_schemas() -> Result<Map<String, Value>, serde_json::Error> {
         (
             "GrantReceipt",
             schemars::schema_for!(registry_documents_core::Receipt<DocumentGrantView>),
+        ),
+        (
+            "ReservationSettlement",
+            schemars::schema_for!(registry_documents_core::Settlement<ReservationView>),
+        ),
+        (
+            "GrantSettlement",
+            schemars::schema_for!(registry_documents_core::Settlement<DocumentGrantView>),
         ),
         ("DocumentView", schemars::schema_for!(DocumentView)),
         ("DocumentPage", schemars::schema_for!(DocumentPage)),
@@ -1918,6 +1966,8 @@ mod tests {
                 DOCUMENTS_PATH => "DOCUMENTS_PATH",
                 RESERVATION_RECEIPTS_PATH => "RESERVATION_RECEIPTS_PATH",
                 GRANT_RECEIPTS_PATH => "GRANT_RECEIPTS_PATH",
+                RESERVATION_SETTLEMENTS_PATH => "RESERVATION_SETTLEMENTS_PATH",
+                GRANT_SETTLEMENTS_PATH => "GRANT_SETTLEMENTS_PATH",
                 DOCUMENT_PATH => "DOCUMENT_PATH",
                 DOCUMENT_CONTENT_PATH => "DOCUMENT_CONTENT_PATH",
                 DOCUMENT_GRANTS_PATH => "DOCUMENT_GRANTS_PATH",

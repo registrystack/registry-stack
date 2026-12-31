@@ -67,14 +67,14 @@ pub const HTTP_PROBLEMS: &[ProblemCode] = ProblemCode::ALL;
 
 pub use registry_documents_core::{
     DOCUMENTS_PATH, DOCUMENT_CONTENT_PATH, DOCUMENT_ERASURE_PATH, DOCUMENT_GRANTS_PATH,
-    DOCUMENT_PATH, GRANTS_PATH, GRANT_PATH, GRANT_RECEIPTS_PATH, IDEMPOTENCY_KEY_HEADER,
-    MAXIMUM_IDEMPOTENCY_KEY_BYTES, OPERATOR_ERASURE_JOBS_PATH, OPERATOR_ERASURE_JOB_DISCARD_PATH,
-    OPERATOR_ERASURE_JOB_PATH, OPERATOR_ERASURE_JOB_REPLAY_PATH, OPERATOR_HOOK_DELIVERIES_PATH,
-    OPERATOR_HOOK_DELIVERY_DISCARD_PATH, OPERATOR_HOOK_DELIVERY_PATH,
-    OPERATOR_HOOK_DELIVERY_REPLAY_PATH, OPERATOR_VERIFICATION_JOBS_PATH,
-    OPERATOR_VERIFICATION_JOB_DISCARD_PATH, OPERATOR_VERIFICATION_JOB_PATH,
-    OPERATOR_VERIFICATION_JOB_REPLAY_PATH, POLICIES_PATH, RESERVATION_RECEIPTS_PATH,
-    UPLOAD_CONTENT_PATH,
+    DOCUMENT_PATH, GRANTS_PATH, GRANT_PATH, GRANT_RECEIPTS_PATH, GRANT_SETTLEMENTS_PATH,
+    IDEMPOTENCY_KEY_HEADER, MAXIMUM_IDEMPOTENCY_KEY_BYTES, OPERATOR_ERASURE_JOBS_PATH,
+    OPERATOR_ERASURE_JOB_DISCARD_PATH, OPERATOR_ERASURE_JOB_PATH, OPERATOR_ERASURE_JOB_REPLAY_PATH,
+    OPERATOR_HOOK_DELIVERIES_PATH, OPERATOR_HOOK_DELIVERY_DISCARD_PATH,
+    OPERATOR_HOOK_DELIVERY_PATH, OPERATOR_HOOK_DELIVERY_REPLAY_PATH,
+    OPERATOR_VERIFICATION_JOBS_PATH, OPERATOR_VERIFICATION_JOB_DISCARD_PATH,
+    OPERATOR_VERIFICATION_JOB_PATH, OPERATOR_VERIFICATION_JOB_REPLAY_PATH, POLICIES_PATH,
+    RESERVATION_RECEIPTS_PATH, RESERVATION_SETTLEMENTS_PATH, UPLOAD_CONTENT_PATH,
 };
 
 /// Apply the shared fallbacks and boundary layers. `limited` routes take
@@ -660,6 +660,8 @@ fn unbound_router(readiness: Readiness, report: PostureReport) -> Router<Documen
         .route(DOCUMENTS_PATH, post(reserve).get(list_documents))
         .route(RESERVATION_RECEIPTS_PATH, post(reservation_receipt))
         .route(GRANT_RECEIPTS_PATH, post(grant_receipt))
+        .route(RESERVATION_SETTLEMENTS_PATH, post(settle_reservation))
+        .route(GRANT_SETTLEMENTS_PATH, post(settle_grant))
         .route(DOCUMENT_PATH, get(read))
         .route(DOCUMENT_CONTENT_PATH, get(download))
         .route(DOCUMENT_GRANTS_PATH, post(issue_grant).get(document_grants))
@@ -916,6 +918,42 @@ async fn grant_receipt(
             Ok(Json(
                 service
                     .grant_receipt(&caller, key, document_id, &request)
+                    .await?,
+            )
+            .into_response())
+        }
+        .await,
+    )
+}
+
+async fn settle_reservation(State(routes): State<DocumentRoutes>, request: Request) -> Response {
+    answer(
+        async {
+            let headers = request.headers().clone();
+            let (caller, service) = routes.scoped(&headers).await?;
+            let key = idempotency_key(&headers)?;
+            let request: ReserveDocumentRequest = json_body(&headers, &buffered(request).await?)?;
+            Ok(Json(service.settle_reservation(&caller, key, &request).await?).into_response())
+        }
+        .await,
+    )
+}
+
+async fn settle_grant(
+    State(routes): State<DocumentRoutes>,
+    Path(document_id): Path<String>,
+    request: Request,
+) -> Response {
+    answer(
+        async {
+            let headers = request.headers().clone();
+            let (caller, service) = routes.scoped(&headers).await?;
+            let document_id = identifier(&document_id)?;
+            let key = idempotency_key(&headers)?;
+            let request: IssueGrantRequest = json_body(&headers, &buffered(request).await?)?;
+            Ok(Json(
+                service
+                    .settle_grant(&caller, key, document_id, &request)
                     .await?,
             )
             .into_response())
