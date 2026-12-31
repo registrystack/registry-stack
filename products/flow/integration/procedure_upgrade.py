@@ -228,7 +228,7 @@ def cancel_identity(env, runtime):
                                          scopes={"flow:inspect": "read-all", "flow:cancel": "cancel"})
     now = int(time.time())
     claims = dict(iss=hosted.ISSUER, aud="registry-flow", sub="stopper", client_id="stopper",
-                  actor_kind="service", scope="flow:inspect flow:cancel", iat=now, exp=now+900,
+                  registry_actor_kind="service", scope="flow:inspect flow:cancel", iat=now, exp=now+900,
                   jti=str(uuid4()))
     return jwt.encode(claims, key, algorithm="ES256", headers={"typ": "at+jwt", "kid": "stop-key"})
 

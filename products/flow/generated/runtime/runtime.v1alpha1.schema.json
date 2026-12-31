@@ -36,6 +36,80 @@
         }
       ]
     },
+    "AuthenticationConfig": {
+      "additionalProperties": false,
+      "description": "The one issuer of the services' tokens, the keys that let Flow verify what\nSession says about the person behind a call, and what the operator declares\nabout the kind of the callers.\nOnly a service may call. A token states its kind in the claim\n`registry_actor_kind`, or the operator declares it here.",
+      "properties": {
+        "actorKind": {
+          "$ref": "#/$defs/IssuerActorKind",
+          "default": null,
+          "description": "Every token from this issuer belongs to a service.",
+          "x-registry-explicit-production": [
+            "platform.posture.issuer-actor-kind"
+          ]
+        },
+        "allowInsecureHttp": {
+          "default": false,
+          "description": "Permit plain HTTP beyond loopback to the configured issuer and to a\nJWKS URI declared in configuration. Loopback needs no setting. The\nvalue `true` is a development-only setting: the loader records it, and\nproduction refuses it.",
+          "type": "boolean",
+          "x-registry-development-only": [
+            "platform.posture.insecure-issuer-http"
+          ]
+        },
+        "audience": {
+          "description": "The audience every accepted access token must carry in `aud`.",
+          "maxLength": 512,
+          "minLength": 1,
+          "type": "string"
+        },
+        "callContext": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CallContextVerifierConfig"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Verify Session's signed call context when present. If omitted, ignore\n`Txn-Token`, and no start names a person."
+        },
+        "clientActorKinds": {
+          "additionalProperties": {
+            "$ref": "#/$defs/DeclaredActorKind"
+          },
+          "default": null,
+          "description": "Tokens from each named client belong to a service. Not combined with\n`actorKind`.",
+          "minProperties": 1,
+          "propertyNames": {
+            "$ref": "#/$defs/ExternalId"
+          },
+          "type": "object",
+          "x-registry-explicit-production": [
+            "platform.posture.client-actor-kinds"
+          ]
+        },
+        "issuer": {
+          "$ref": "#/$defs/Url",
+          "description": "Exact issuer accepted in access-token `iss` claims, an absolute\n`https` URL, or a plain `http` URL when `allowInsecureHttp` is set."
+        },
+        "jwksSource": {
+          "$ref": "#/$defs/JwksSource",
+          "default": {
+            "type": "discovery"
+          },
+          "description": "Where the issuer's signing keys come from. Absent reads the issuer's\nOpenID Connect discovery document.",
+          "x-registry-development-only": [
+            "platform.posture.test-issuer"
+          ]
+        }
+      },
+      "required": [
+        "issuer",
+        "audience"
+      ],
+      "type": "object"
+    },
     "CallContextVerifierConfig": {
       "additionalProperties": false,
       "description": "A product's `authentication.callContext` block for verifying Session's\nsigned call context independently of the access token issuer.",
@@ -158,6 +232,15 @@
         }
       ]
     },
+    "DeclaredActorKind": {
+      "description": "An actor kind an operator declares for a caller.",
+      "enum": [
+        "human",
+        "agent",
+        "service"
+      ],
+      "type": "string"
+    },
     "Digest": {
       "description": "A SHA-256 digest: `sha256:` followed by 64 lowercase hex digits.",
       "pattern": "^sha256:[0-9a-f]{64}$",
@@ -196,6 +279,10 @@
         "root"
       ],
       "type": "object"
+    },
+    "IssuerActorKind": {
+      "$ref": "#/$defs/DeclaredActorKind",
+      "description": "The kind every token from one issuer is treated as."
     },
     "JwksSource": {
       "description": "Where a runtime obtains the OIDC issuer's signing keys.",
@@ -289,45 +376,6 @@
       "description": "A local identifier: a lowercase letter, then up to 63 lowercase letters, digits, `_`, or `-`.",
       "pattern": "^[a-z][a-z0-9_-]{0,63}$",
       "type": "string"
-    },
-    "OidcIssuerConfig": {
-      "additionalProperties": false,
-      "description": "The OIDC issuer a runtime accepts access tokens from: the exact `iss`\nvalue, the `aud` value a token must carry, and where the issuer's signing\nkeys come from, written under `authentication.oidc` beside the product's\nown token rules.",
-      "properties": {
-        "allowInsecureHttp": {
-          "default": false,
-          "description": "Permit plain HTTP beyond loopback to the configured issuer and to a\nJWKS URI declared in configuration. Loopback needs no setting. The\nvalue `true` is a development-only setting: the loader records it, and\nproduction refuses it.",
-          "type": "boolean",
-          "x-registry-development-only": [
-            "platform.posture.insecure-issuer-http"
-          ]
-        },
-        "audience": {
-          "description": "The audience every accepted access token must carry in `aud`.",
-          "maxLength": 512,
-          "minLength": 1,
-          "type": "string"
-        },
-        "issuer": {
-          "$ref": "#/$defs/Url",
-          "description": "Exact issuer accepted in access-token `iss` claims, an absolute\n`https` URL, or a plain `http` URL when `allowInsecureHttp` is set."
-        },
-        "jwksSource": {
-          "$ref": "#/$defs/JwksSource",
-          "default": {
-            "type": "discovery"
-          },
-          "description": "Where the issuer's signing keys come from. Absent reads the issuer's\nOpenID Connect discovery document.",
-          "x-registry-development-only": [
-            "platform.posture.test-issuer"
-          ]
-        }
-      },
-      "required": [
-        "issuer",
-        "audience"
-      ],
-      "type": "object"
     },
     "PackageConfig": {
       "additionalProperties": false,
@@ -509,13 +557,21 @@
     "authentication": {
       "allOf": [
         {
-          "$ref": "#/$defs/OidcIssuerConfig"
+          "$ref": "#/$defs/AuthenticationConfig"
         },
         {
           "properties": {
+            "actorKind": {
+              "const": "service"
+            },
             "callContext": {
               "$ref": "#/$defs/CallContextVerifierConfig",
               "description": "Verify Session's signed call context when present. If omitted, ignore Txn-Token, and no start names a person."
+            },
+            "clientActorKinds": {
+              "additionalProperties": {
+                "const": "service"
+              }
             },
             "jwksSource": {
               "additionalProperties": false,
@@ -537,6 +593,14 @@
           "required": [
             "jwksSource"
           ]
+        },
+        {
+          "not": {
+            "required": [
+              "actorKind",
+              "clientActorKinds"
+            ]
+          }
         }
       ],
       "unevaluatedProperties": false

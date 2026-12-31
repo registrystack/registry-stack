@@ -22,6 +22,8 @@ pub fn access_with(key: &PrivateJwk, scope: &str, overrides: Value) -> String {
         .as_object_mut()
         .unwrap()
         .extend(overrides.as_object().unwrap().clone());
+    // An override with null leaves the claim out.
+    claims.as_object_mut().unwrap().retain(|_, v| !v.is_null());
     let claims = part(claims);
     let input = format!("{header}.{claims}");
     let signature = BASE64.encode(sign(input.as_bytes(), key).unwrap());

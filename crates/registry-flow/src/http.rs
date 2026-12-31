@@ -54,6 +54,8 @@ pub struct Api {
     pub verifier: TokenVerifier,
     /// Without it a call context is ignored and no start names a person.
     pub call_context: Option<CallContext>,
+    /// What the operator declares about the kind of a caller.
+    pub declared: DeclaredKinds,
     pub machines: BTreeMap<String, Machine>,
     pub hooks: BTreeMap<String, HookSource>,
 }
@@ -334,13 +336,26 @@ impl Api {
             .map_err(|_unverified_client_claim| Error::Denied)?
             .ok_or(Error::Denied)?;
         let machine = self.machines.get(id).ok_or(Error::Denied)?;
-        caller_kind(
-            &DeclaredKinds::Issuer(ActorKind::Service),
+        let kind = caller_kind(
+            &self.declared,
             Some(id),
             &token.claims,
             &ClaimNames::default(),
         )
         .map_err(|_unverified_actor_kind| Error::Denied)?;
+        match kind.kind() {
+            Some(ActorKind::Service) => {}
+            Some(ActorKind::Human | ActorKind::Agent) => return Err(Error::Denied),
+            None => {
+                tracing::warn!(
+                    client = id,
+                    "Refused a token that does not say whether its caller is a service. \
+                     Let the issuer add registry_actor_kind, or declare the client in \
+                     authentication.clientActorKinds"
+                );
+                return Err(Error::Denied);
+            }
+        }
         if machine.role.contains(':') || machine.role.is_empty() {
             return Err(Error::Denied);
         }

@@ -222,6 +222,12 @@
   provider IDs, verified contract digests, message IDs and retry keys.
   `bookingId` continues to identify a reservation. The office protocol at
   `/v1/notifications` remains separate from the sender's `/v1/messages`.
+- BREAKING: Flow refuses a token that does not say what its caller is. Only a
+  service may call: let the issuer add the claim `registry_actor_kind: service`,
+  or declare it in the runtime file with `authentication.actorKind: service`
+  for the whole issuer or `authentication.clientActorKinds` for single clients.
+  Flow refuses any other kind there. The plan lists the clients that you have
+  not declared under `undeclaredCallers`.
 - The planned `flow` component installs `flow`, `flow-host` and `flow-runtime`
   together. Check the release manifest before using `rstack install flow`.
   The checker and both hosts now report the same build identity.
