@@ -3207,6 +3207,7 @@ dependencies = [
  "registry-platform-hooks",
  "registry-platform-httputil",
  "registry-platform-posture",
+ "registry-platform-testing",
  "registry-platform-yaml",
  "registry-review-protocol",
  "reqwest 0.12.28",
@@ -3531,11 +3532,14 @@ dependencies = [
  "registry-platform-oidc",
  "reqwest 0.12.28",
  "serde_json",
+ "sha2 0.11.3",
  "thiserror",
  "tokio",
  "tower",
  "tracing",
  "tracing-subscriber",
+ "url",
+ "uuid",
 ]
 
 [[package]]

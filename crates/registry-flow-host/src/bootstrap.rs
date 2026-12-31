@@ -3,6 +3,7 @@
 //! Each plan (including an older, still runnable plan) gets its own adapter
 //! set. Neither the process nor an event supplies a URL, role or token.
 
+mod account;
 #[cfg(test)]
 mod carry;
 mod certificates;
@@ -12,6 +13,7 @@ mod reviewed;
 #[cfg(test)]
 use crate::installation::{ENVELOPE, ENVELOPE_V2};
 use crate::{
+    caller::Caller,
     installation::{decode_export, Grant, Hook, Installation, Provider},
     NotificationInstallation, PermitInstallation, ProductOwner,
 };
@@ -19,8 +21,8 @@ use async_trait::async_trait;
 use registry_flow::{
     cli::{run_loaded, Cli, Operation},
     runtime::{startup_diagnostic, Providers, Runtime},
-    Acceptance, Database, Error, HookField, HookSource, HookSubject, Invocation, Mode, Observation,
-    Owner, Plan, Result,
+    Acceptance, Database, Error, HookField, HookSource, HookSubject, Invocation, Kind, Mode,
+    Observation, Owner, Plan, Result,
 };
 use registry_flow_core::Activity;
 use registry_platform_config::{self as cfg, SecretReference, SecretResolver};
@@ -37,7 +39,7 @@ use std::{
     future::Future,
     path::{Path, PathBuf},
     sync::{Arc, OnceLock},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 struct Credential {
@@ -151,6 +153,7 @@ struct Site {
     revision: String,
     config: Installation,
     resolver: Arc<SecretResolver>,
+    accounts: account::Accounts,
     /// Which contract, operation or step was refused first, for the operator's
     /// command only. A finding about the installation as a whole says more and
     /// goes before it.
@@ -203,6 +206,7 @@ impl Site {
             revision: loaded.effective_digest,
             config: loaded.config,
             resolver,
+            accounts: Default::default(),
             refusal: OnceLock::new(),
         })
     }
@@ -393,6 +397,9 @@ impl Site {
     }
 
     fn token(&self, operation: &str) -> Result<Arc<dyn TokenProvider>> {
+        if let Some(account) = self.account(operation) {
+            return Ok(Arc::new(account));
+        }
         Ok(Arc::new(Credential {
             resolver: self.resolver.clone(),
             reference: self
@@ -401,6 +408,69 @@ impl Site {
                 .clone()
                 .ok_or(Error::Denied)?,
         }))
+    }
+
+    /// The client with which the host fetches the tokens of this operation.
+    fn account(&self, operation: &str) -> Option<account::Account> {
+        let client = self.grant(operation).ok()?.private_key_jwt.as_ref()?;
+        Some(self.accounts.get(client, &self.resolver))
+    }
+
+    /// Whether this operation can sign in now. Asked before a request is
+    /// reserved, so an absent sign-in service uses up nothing of it.
+    async fn signed_in(&self, operation: &str) -> Result<()> {
+        // An operation without a credential has nothing to wait for.
+        let (Ok(grant), Ok(token)) = (self.grant(operation), self.token(operation)) else {
+            return Ok(());
+        };
+        // Leaves the check enough time to say what it waited for.
+        let budget = Duration::from_millis(grant.attempt_timeout_milliseconds.get().into()) / 2;
+        match tokio::time::timeout(budget, token.bearer_token()).await {
+            Ok(Ok(_token)) => Ok(()),
+            Ok(Err(error)) if crate::no_token(error) == Error::Denied => Err(Error::Denied),
+            Ok(Err(_)) | Err(_) => Err(Error::NoToken),
+        }
+    }
+
+    /// Why this operation has no token now. An operation without a credential
+    /// misses none.
+    async fn missing_token(&self, operation: &str) -> Option<TokenError> {
+        match self.account(operation) {
+            Some(account) => account.failure().await,
+            None => self.token(operation).ok()?.bearer_token().await.err(),
+        }
+    }
+
+    /// An earlier installation signs in with the present token or client, its
+    /// key, scopes and resource. `check_prior` has admitted every one of them.
+    fn adopt_credentials(&mut self, active: &Site) {
+        for (alias, provider) in &mut self.config.providers {
+            for (name, grant) in &mut provider.operations {
+                if let Ok(present) = active.grant(&format!("{alias}.{name}")) {
+                    grant.private_key_jwt = present.private_key_jwt.clone();
+                    grant.token_ref = present.token_ref.clone();
+                }
+            }
+        }
+    }
+
+    /// The open requests of `operation` were sent with the credential of an
+    /// earlier installation. The token or client that follows it must be the
+    /// same account. A token that has ended still names its account.
+    async fn same_account(&self, earlier: &Site, operation: &str) -> Result<()> {
+        let Ok(token) = earlier.token(operation)?.bearer_token().await else {
+            return Err(self.refuse_switch(operation, SwitchProblem::EarlierWithoutToken));
+        };
+        let Some(account) = Caller::of(token).id().cloned() else {
+            return Err(self.refuse_switch(operation, SwitchProblem::NamesNobody));
+        };
+        let Ok(token) = self.token(operation)?.bearer_token().await else {
+            return Err(self.refuse_switch(operation, SwitchProblem::WithoutToken));
+        };
+        if Caller::of(token).id() != Some(&account) {
+            return Err(self.refuse_switch(operation, SwitchProblem::OtherAccount));
+        }
+        Ok(())
     }
 
     fn endpoint(&self, alias: &str) -> Result<url::Url> {
@@ -806,36 +876,48 @@ struct BoundOwner {
 }
 
 impl BoundOwner {
+    /// Name the operation that cannot be used, and why. A missing token comes
+    /// first, because no owner has judged anything without one.
     async fn preflight_problem(
         &self,
         site: &Site,
         process: &str,
         step: &str,
-        error: &Error,
-    ) -> Option<Diagnostic> {
+        error: Error,
+    ) -> (Error, Option<Diagnostic>) {
         let site = self.prior.as_deref().unwrap_or(site);
-        let mut problem = match self.owner.component_finding(process, step).await {
-            Some(finding) => finding,
-            None => self.step_problem(site, process, step, error)?,
+        let plan = self.plan.checked();
+        let Some(called) = plan.processes.get(process).and_then(|p| p.steps.get(step)) else {
+            return (error, None);
         };
+        let missing = site.missing_token(&called.reference).await;
+        let (error, found) = if missing.is_some() {
+            (Error::NoToken, None)
+        } else {
+            let found = match self.owner.component_finding(process, step).await {
+                Some(finding) => Some(finding),
+                None => self.step_problem(site, called, &error),
+            };
+            (error, found)
+        };
+        let mut problem =
+            found.unwrap_or_else(|| site.unusable(&called.reference, &error, missing));
         problem.artifact = Some(site.envelope.kind.to_owned());
         problem.source = Some(registry_platform_yaml::Source {
             file: site.path.display().to_string(),
             line: None,
             column: None,
         });
-        Some(problem)
+        (error, Some(problem))
     }
 
     fn step_problem(
         &self,
         site: &Site,
-        process: &str,
-        step: &str,
+        step: &registry_flow_core::Step,
         error: &Error,
     ) -> Option<Diagnostic> {
         let plan = self.plan.checked();
-        let step = plan.processes.get(process)?.steps.get(step)?;
         let variant = site
             .grant(&step.reference)
             .ok()?
@@ -894,6 +976,37 @@ impl Dispatch {
         }
         Ok((&bound.owner, selected))
     }
+
+    fn bound(&self, request: &Invocation) -> Option<&BoundOwner> {
+        self.by_revision.get()?.get(&request.binding_revision)
+    }
+
+    /// Whether another try can bring a fresh token. Only a client of the host
+    /// can fetch one, and an account does so at most twice a minute.
+    async fn renewed(&self, request: &Invocation, since: Instant) -> Result<bool> {
+        match self.site.account(&request.operation) {
+            Some(account) => account
+                .renew(since)
+                .await
+                .map_err(|_no_fresh_token| Error::NoToken),
+            None => Ok(false),
+        }
+    }
+
+    /// A refusal took nothing. The same call may follow once more, unless its
+    /// receiver could not recognise it as the same.
+    fn repeatable(&self, request: &Invocation, mode: Mode) -> bool {
+        let binding = self
+            .bound(request)
+            .and_then(|bound| bound.plan.package().bindings.get(&request.operation));
+        match mode {
+            Mode::Lookup | Mode::Close => true,
+            Mode::Dispatch => {
+                binding.is_some_and(|b| b.business_uniqueness || b.kind == Kind::Read)
+            }
+            Mode::ResumeUpload => false,
+        }
+    }
 }
 
 #[async_trait]
@@ -944,7 +1057,17 @@ impl Owner for Dispatch {
 
     async fn access(&self, request: &Invocation) -> Result<()> {
         let (owner, selected) = self.owner(request)?;
-        crate::on_behalf(request, owner.access(&selected)).await
+        crate::on_behalf(request, async {
+            self.site.signed_in(&request.operation).await?;
+            let since = Instant::now();
+            match owner.access(&selected).await {
+                Err(Error::Denied) if self.renewed(request, since).await? => {
+                    owner.access(&selected).await
+                }
+                answer => answer,
+            }
+        })
+        .await
     }
 
     async fn permits(&self, request: &Invocation) -> bool {
@@ -981,7 +1104,28 @@ impl Owner for Dispatch {
                         return refused;
                     }
                 }
-                crate::on_behalf(request, owner.observe(&selected, mode, accepted)).await
+                crate::on_behalf(request, async {
+                    let since = Instant::now();
+                    let answer = owner.observe(&selected, mode, accepted).await;
+                    if !matches!(answer, Observation::Denied | Observation::Refused) {
+                        return answer;
+                    }
+                    match self.renewed(request, since).await {
+                        _ if !self.repeatable(request, mode) => answer,
+                        Ok(true) => owner.observe(&selected, mode, accepted).await,
+                        Ok(false) => answer,
+                        // The owner has judged a token, and nobody can say yet
+                        // whether a fresh one fares better.
+                        Err(_no_fresh_token) if mode == Mode::Dispatch => {
+                            let v2 = self
+                                .bound(request)
+                                .is_some_and(|b| b.plan.checked().composition.is_some());
+                            crate::known_to_format(v2, Observation::NotDispatched)
+                        }
+                        Err(_no_fresh_token) => Observation::Unknown,
+                    }
+                })
+                .await
             }
             Err(Error::Unavailable) => Observation::Unknown,
             Err(_no_authorized_route) => Observation::Denied,
@@ -992,6 +1136,7 @@ impl Owner for Dispatch {
 mod catalogue;
 mod refusal;
 pub use catalogue::{catalogue, catalogue_target};
+use refusal::SwitchProblem;
 
 pub async fn run(cli: Cli, installation: &Path) -> Result<Value> {
     run_with_prior(cli, installation, &[]).await
@@ -999,13 +1144,16 @@ pub async fn run(cli: Cli, installation: &Path) -> Result<Value> {
 
 /// A prior deployment retains its checked exports, never an old grant.
 /// Require today's same identities, recipients, routes and operation access.
+/// The answer names each operation that goes from a token to a client of the
+/// host, or back. Before an approval, `Site::same_account` must confirm each of them.
 fn check_prior(
     active: &Site,
     old: &Site,
     current: &Runtime,
     prior: &Runtime,
     diagnostic: &mut Option<Diagnostic>,
-) -> Result<()> {
+) -> Result<Vec<String>> {
+    let mut switched = Vec::new();
     old.validate(
         prior.plan.checked(),
         current.service_roles(),
@@ -1029,9 +1177,25 @@ fn check_prior(
             {
                 return Err(Error::Denied);
             }
-            if grant.token_ref.as_ref().map(|r| r.as_str())
-                != present.token_ref.as_ref().map(|r| r.as_str())
-            {
+            let account = |grant: &Grant| {
+                let client = grant.private_key_jwt.as_ref();
+                (
+                    grant.token_ref.clone(),
+                    client.map(|c| (c.token_endpoint.clone(), c.client_id_ref.clone())),
+                )
+            };
+            let switches = grant.token_ref.is_some() && present.private_key_jwt.is_some()
+                || grant.private_key_jwt.is_some() && present.token_ref.is_some();
+            if switches {
+                let operation = format!("{alias}.{name}");
+                if !active
+                    .config
+                    .same_connection(&old.config, alias.as_str(), name.as_str())
+                {
+                    return Err(active.refuse_switch(&operation, SwitchProblem::OtherChange));
+                }
+                switched.push(operation);
+            } else if account(grant) != account(present) {
                 return Err(active.refuse_credential(alias.as_str(), name.as_str()));
             }
         }
@@ -1081,7 +1245,7 @@ fn check_prior(
             }
         }
     }
-    Ok(())
+    Ok(switched)
 }
 
 /// An earlier run refuses every Evidence key that any loaded installation
@@ -1202,30 +1366,37 @@ async fn run_installed(
     if !prior_installations.is_empty() && prior_installations.len() != paths.len() {
         return Err(Error::Invalid);
     }
-    let mut earlier = Vec::new();
-    for path in prior_installations {
-        let mut site = Site::load(path, posture, diagnostic)?;
-        site.resolver = dispatch.site.resolver.clone();
-        site.config.follow_sign_in_issuers(&dispatch.site.config);
-        earlier.push(site);
-    }
-    share_revoked_keys(&dispatch.site, &mut earlier);
-    let mut earlier = earlier.into_iter();
-    for path in paths {
-        let old = earlier.next();
+    for (i, path) in paths.into_iter().enumerate() {
+        let mut old = prior_installations
+            .get(i)
+            .map(|p| Site::load(p, posture, diagnostic))
+            .transpose()?;
+        if let Some(site) = &mut old {
+            site.resolver = dispatch.site.resolver.clone();
+            site.accounts = dispatch.site.accounts.clone();
+        }
         let site = old.as_ref().unwrap_or(&dispatch.site);
         let prior =
             site.load_runtime(&path, cli.posture.as_deref(), dispatch.clone(), diagnostic)?;
-        if old.is_some() {
-            check_prior(&dispatch.site, site, &runtime, &prior, diagnostic)?;
+        if let Some(site) = &mut old {
+            let switched = check_prior(&dispatch.site, site, &runtime, &prior, diagnostic)?;
+            if proposed {
+                // The earlier credential is needed until the approval, and not
+                // afterwards. Each request then compares its own account.
+                for operation in &switched {
+                    dispatch.site.same_account(site, operation).await?;
+                }
+            }
+            site.adopt_credentials(&dispatch.site);
         } else {
-            site.validate(
+            dispatch.site.validate(
                 prior.plan.checked(),
                 runtime.service_roles(),
                 true,
                 diagnostic,
             )?;
         }
+        let site = old.as_ref().unwrap_or(&dispatch.site);
         let revision = prior.plan.package().binding_revision()?;
         let bound = site.bind(&prior, database.as_ref(), Deployment::Prior, diagnostic);
         if bound.is_err() && diagnostic.is_none() {
@@ -1241,9 +1412,10 @@ async fn run_installed(
     if proposed || matches!(cli.command, Operation::Serve { .. }) {
         for bound in owners.values() {
             if let Err((process, step, error)) = bound.owner.preflight_components().await {
-                *diagnostic = bound
-                    .preflight_problem(&dispatch.site, process, step, &error)
+                let (error, problem) = bound
+                    .preflight_problem(&dispatch.site, process, step, error)
                     .await;
+                *diagnostic = problem;
                 return Err(error);
             }
         }

@@ -177,7 +177,9 @@ fn installed_posture_carries_only_the_approved_production_route() {
         refusal.path,
         "/providers/receiver/operations/notify/tokenRef"
     );
-    assert!(refusal.suggested_action.contains("the same account"));
+    assert!(refusal
+        .suggested_action
+        .contains("let the open requests finish first"));
     let changed = change(
         &active.path,
         "/providers/receiver/endpoint",
@@ -187,6 +189,86 @@ fn installed_posture_carries_only_the_approved_production_route() {
     assert_eq!(
         check_prior(&active, &old, &current, &prior, &mut None),
         Err(Error::Denied)
+    );
+    dir.close().unwrap();
+}
+
+/// Load a deployment after a change of its provider `receiver`.
+pub(super) fn changed(
+    (runtime, installation): &(PathBuf, PathBuf),
+    change: impl FnOnce(&mut Value),
+) -> (Site, Runtime) {
+    let mut document: Value = serde_json::from_slice(&fs::read(installation).unwrap()).unwrap();
+    change(&mut document["providers"]["receiver"]);
+    fs::write(installation, document.to_string()).unwrap();
+    let posture = registry_platform_posture::declared_from(Some("development"), None).unwrap();
+    let site = Site::load(installation, posture, &mut None).unwrap();
+    let runtime = Runtime::load(
+        runtime,
+        Some("development"),
+        site.providers(Arc::new(Standalone), &mut None).unwrap(),
+    )
+    .unwrap();
+    (site, runtime)
+}
+
+/// Install the one operation with a client of the host instead of a token.
+fn with_client(
+    paths: &(PathBuf, PathBuf),
+    client: &str,
+    key: &str,
+    mode: Deployment,
+) -> (Site, Runtime) {
+    let (site, runtime) = changed(paths, |receiver| {
+        let grant = &mut receiver["operations"]["notify"];
+        grant.as_object_mut().unwrap().remove("tokenRef");
+        grant["privateKeyJwt"] = json!({"tokenEndpoint":"https://issuer.example.org/token",
+            "clientIdRef":client,"clientAssertionKeyRef":key,
+            "clientAssertionAudience":"https://issuer.example.org"});
+    });
+    site.bind(&runtime, None, mode, &mut None).unwrap();
+    (site, runtime)
+}
+
+#[test]
+fn an_earlier_installation_signs_in_with_the_present_key_of_the_same_client() {
+    let dir = fixture();
+    let root = dir.path().canonicalize().unwrap();
+    let first = deployment(&root, "1", false);
+    let second = deployment(&root, "2", false);
+    let (mut old, prior) = with_client(
+        &first,
+        "secret:file/client",
+        "secret:file/key",
+        Deployment::Prior,
+    );
+    let (active, current) = with_client(
+        &second,
+        "secret:file/client",
+        "secret:file/next-key",
+        Deployment::Proposed,
+    );
+    check_prior(&active, &old, &current, &prior, &mut None).unwrap();
+    old.adopt_credentials(&active);
+    let key = |site: &Site| {
+        let grant = site.grant("receiver.notify").unwrap();
+        let client = grant.private_key_jwt.as_ref().unwrap();
+        client.client_assertion_key_ref.as_str().to_owned()
+    };
+    assert_eq!(key(&old), key(&active));
+    let (another, current) = with_client(
+        &second,
+        "secret:file/another",
+        "secret:file/next-key",
+        Deployment::Proposed,
+    );
+    assert_eq!(
+        check_prior(&another, &old, &current, &prior, &mut None),
+        Err(Error::Denied)
+    );
+    assert_eq!(
+        another.refusal.get().unwrap().path,
+        "/providers/receiver/operations/notify/privateKeyJwt"
     );
     dir.close().unwrap();
 }
@@ -228,7 +310,7 @@ fn startup_keeps_the_checked_installation_and_its_diagnostics() {
     assert_eq!(diagnostic.unwrap().code, "config.missing-key");
 }
 
-fn deployment(root: &Path, version: &str, extra: bool) -> (PathBuf, PathBuf) {
+pub(super) fn deployment(root: &Path, version: &str, extra: bool) -> (PathBuf, PathBuf) {
     let flow = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../products/flow");
     let project = registry_flow_core::load(flow.join("examples/notify")).unwrap();
     let mut files = project.sources().clone();
@@ -367,7 +449,7 @@ fn load(runtime: &Path, installation: &Path) -> Result<Runtime> {
     Ok(runtime)
 }
 
-fn fixture() -> tempfile::TempDir {
+pub(super) fn fixture() -> tempfile::TempDir {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     fs::write(root.join("audit"), [b'a'; 32]).unwrap();

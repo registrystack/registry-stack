@@ -624,10 +624,13 @@ fn refused(reason: &str) -> bool {
 
 const RECIPIENT_ISSUER_UNKNOWN: &str = "recipient-issuer-unknown";
 
-// Neither reason follows from an answer. Nothing was sent, and the check may
-// be repeated without an operator while the operation has time left.
+// None of these reasons follows from an answer. Nothing was sent, and the check
+// may be repeated without an operator while the operation has time left.
 fn absence(reason: &str) -> bool {
-    matches!(reason, "owner-unavailable" | "audit-unavailable")
+    matches!(
+        reason,
+        "owner-unavailable" | "token-unavailable" | "audit-unavailable"
+    )
 }
 
 // A repeated check is scheduled, so its reason holds nothing. The effect
@@ -1627,6 +1630,7 @@ impl Flow {
             let mut reason = match e {
                 Error::Unavailable if !audited => "audit-unavailable",
                 Error::Unavailable => "owner-unavailable",
+                Error::NoToken => "token-unavailable",
                 Error::Denied | Error::Unauthenticated => "authority-denied",
                 Error::Conflict => "condition-refused",
                 _ => "binding-invalid",

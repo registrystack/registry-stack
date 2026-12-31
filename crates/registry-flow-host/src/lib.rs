@@ -193,7 +193,7 @@ fn a_request_of_the_v1alpha1_format_that_never_left_stays_unknown() {
 fn failed_attempt(error: Error) -> Observation {
     match error {
         Error::Denied | Error::Unauthenticated => Observation::Denied,
-        Error::Unavailable => Observation::Unknown,
+        Error::Unavailable | Error::NoToken => Observation::Unknown,
         Error::Malformed
         | Error::IdempotencyKeyInvalid
         | Error::Invalid

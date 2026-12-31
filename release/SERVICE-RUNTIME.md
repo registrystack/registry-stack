@@ -218,6 +218,37 @@ provider. For example, replace `secret:env/FLOW_DATABASE_URL` with
 in both secret directories. Put the separate `flow-migration-url` file only
 in `admin/`. Keep secret values out of the YAML files.
 
+Let Flow fetch its own tokens for the owners. Register a client for it at your
+sign-in service, with a signing key. Put the client identifier and the private
+JSON Web Key into both secret directories, and name them in each operation of
+`installation.yaml`:
+
+```yaml
+privateKeyJwt:
+  tokenEndpoint: https://sign-in.example.org/oauth/token
+  clientIdRef: secret:file/flow-client
+  clientAssertionKeyRef: secret:file/flow-client-key
+  clientAssertionAudience: https://sign-in.example.org
+  resource: urn:example:licences
+  scopes: [licences:write]
+```
+
+`clientAssertionAudience` is the issuer identifier of the sign-in service.
+Leave out `resource` and `scopes` if the service needs none. Flow renews each
+token 30 seconds before it ends. The container needs a route to the token
+endpoint.
+
+If a private certificate authority signs the certificate of your sign-in
+service, mount its PEM bundle and
+[name it in `SSL_CERT_FILE`](https://docs.registrystack.org/dev/operate/advanced/connect-an-oidc-issuer/#trust-an-internal-certificate-authority).
+The bundle must also hold every other root that Flow needs.
+
+For a partner outside your sign-in service, name a file with
+`tokenRef: secret:file/partner-token` instead. Flow reads this file at each call
+and never renews it. Run a job that puts a new token there before the old one
+ends. Let it write a second file in the same directory and rename it to the
+first one, so that Flow never reads half a token.
+
 Use Bash. Check both files offline. Then migrate and inspect the plan.
 
 ```bash

@@ -23,6 +23,7 @@ registry-casework-client = { path = "../registry-casework-client" }
 registry-review-protocol = { path = "../registry-review-protocol" }
 registry-platform-canonical-json = { path = "../registry-platform-canonical-json" }
 registry-platform-config = { path = "../registry-platform-config" }
+registry-platform-crypto = { path = "../registry-platform-crypto" }
 registry-platform-httputil = { path = "../registry-platform-httputil" }
 registry-platform-buildinfo = { path = "../registry-platform-buildinfo" }
 registry-platform-posture = { path = "../registry-platform-posture" }
@@ -32,10 +33,9 @@ base64 = "0.22"
 chrono = { version = "0.4", features = ["serde"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal", "net"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "signal", "net", "sync", "time"] }
 tracing = "0.1"
 url = "2"
-tracing = "0.1"
 uuid = { version = "1", features = ["serde", "v4"] }
 zeroize = "1"
 registry-document-generation-client = { path = "../registry-document-generation-client" }
@@ -51,6 +51,7 @@ schemars = { version = "1", optional = true }
 registry-platform-crypto = { path = "../registry-platform-crypto" }
 tracing-subscriber = { version = "0.3", features = ["fmt"] }
 registry-cli-reference = { path = "../registry-cli-reference" }
+registry-platform-testing = { path = "../registry-platform-testing", features = ["test-authorization-server"] }
 tempfile = "3"
 tokio-rustls = { version = "0.26", default-features = false }
 

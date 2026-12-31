@@ -192,3 +192,27 @@ fn versioned_grants_require_variants_for_product_and_external_operations() {
         );
     }
 }
+
+#[test]
+fn an_operation_names_one_credential_at_most() {
+    let legacy: Value =
+        serde_json::from_slice(&registry_flow_host::installation::schema().unwrap()).unwrap();
+    let either = json!([{"required":["tokenRef"]},{"required":["privateKeyJwt"]}]);
+    assert_eq!(legacy["$defs"]["Grant"]["oneOf"], either);
+    let doc = profile();
+    let grant = &doc["$defs"]["Grant"];
+    assert_eq!(
+        grant["not"]["required"],
+        json!(["tokenRef", "privateKeyJwt"])
+    );
+    assert_eq!(grant["then"]["not"]["anyOf"], either);
+    assert_eq!(grant["else"]["then"]["if"]["anyOf"], either);
+    assert_eq!(grant["else"]["else"]["anyOf"], either);
+    for doc in [&legacy, &doc] {
+        let client = &doc["$defs"]["PrivateKeyJwtClient"];
+        assert_eq!(client["additionalProperties"], false);
+        for key in ["clientIdRef", "clientAssertionKeyRef"] {
+            assert_eq!(client["properties"][key]["$ref"], "#/$defs/SecretReference");
+        }
+    }
+}

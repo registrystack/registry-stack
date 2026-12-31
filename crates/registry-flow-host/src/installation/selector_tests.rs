@@ -870,3 +870,79 @@ fn predecessor_field_matches_each_installation_schema() {
     check(ENVELOPE_V2, json!("registry.prior")).unwrap();
     assert!(check(ENVELOPE_V2, Value::Null).is_err());
 }
+
+#[test]
+fn an_operation_signs_in_with_a_token_or_with_a_client() {
+    const TOKEN: &str = "        tokenRef: secret:env/NOTIFY_TOKEN\n";
+    let client = |endpoint: &str, rest: &str| {
+        format!(
+            "        privateKeyJwt:
+          tokenEndpoint: {endpoint}
+          clientIdRef: secret:env/CLIENT
+          clientAssertionKeyRef: secret:env/KEY
+          clientAssertionAudience: https://issuer.example.org
+{rest}"
+        )
+    };
+    let inspect = |posture: &str, credential: &str| {
+        assert!(LEGACY.contains(TOKEN));
+        // The example uses HTTP on loopback, which both postures admit.
+        let text = LEGACY.replace(TOKEN, credential);
+        let posture = registry_platform_posture::declared_from(Some(posture), None).unwrap();
+        let path = Path::new("installation.yaml");
+        match super::check::read_bytes(path, text.as_bytes(), posture, false) {
+            Ok(_) => Vec::new(),
+            Err((_, report)) => report
+                .diagnostics()
+                .iter()
+                .map(|d| {
+                    let path = "/providers/receiver/operations/notify";
+                    let place = d.path.strip_prefix(path).unwrap();
+                    (d.code.clone(), place.to_owned())
+                })
+                .collect(),
+        }
+    };
+    let problem = |code: &str, place: &str| vec![(code.to_owned(), place.to_owned())];
+    let safe = "https://issuer.example.org/token";
+    let local = "http://127.0.0.1:8080/token";
+    let full = "          resource: urn:example:office\n          scopes: [notify]\n";
+    for posture in ["development", "production"] {
+        assert_eq!(inspect(posture, TOKEN), []);
+        assert_eq!(inspect(posture, &client(safe, full)), []);
+        assert_eq!(
+            inspect(posture, &(client(safe, "") + TOKEN)),
+            problem("config.invalid-value", "/privateKeyJwt")
+        );
+        assert_eq!(inspect(posture, ""), problem("config.invalid-value", ""));
+        for endpoint in [
+            "http://issuer.example.org/token",
+            "https://issuer.example.org/#x",
+        ] {
+            assert_eq!(
+                inspect(posture, &client(endpoint, "")),
+                problem("flow.runtime.insecure-url", "/privateKeyJwt/tokenEndpoint")
+            );
+        }
+        for (rest, field) in [
+            ("          resource: not a uri\n", "resource"),
+            ("          scopes: []\n", "scopes"),
+            ("          scopes: [notify, notify]\n", "scopes"),
+        ] {
+            assert_eq!(
+                inspect(posture, &client(safe, rest)),
+                problem("config.invalid-value", &format!("/privateKeyJwt/{field}"))
+            );
+        }
+        let inline = client(safe, "").replace("secret:env/KEY", "private-value");
+        assert_eq!(
+            inspect(posture, &inline)[0].1,
+            "/privateKeyJwt/clientAssertionKeyRef"
+        );
+    }
+    assert_eq!(inspect("development", &client(local, "")), []);
+    assert_eq!(
+        inspect("production", &client(local, "")),
+        problem("flow.runtime.insecure-url", "/privateKeyJwt/tokenEndpoint")
+    );
+}

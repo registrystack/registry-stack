@@ -329,6 +329,36 @@ impl<'a> Handoff<'a> {
             .is_some())
     }
 
+    /// What the journal binds a key at Document Store to. The worker of an
+    /// independent store prepares and compares the account itself, and may
+    /// prepare a request that never left for another one. Its journal binds the
+    /// request alone. A row that counts the same account stays valid.
+    async fn custody(
+        &self,
+        store: &Store,
+        key: &str,
+        request: &str,
+        token: &BearerToken,
+    ) -> Result<String, Failure> {
+        let counted = custody_binding(request, token)?;
+        if !store.independent {
+            return Ok(counted);
+        }
+        let kept = self
+            .db
+            .query_opt(
+                "SELECT 1 FROM flow_delivery_attempts WHERE operation_key=$1 AND binding=$2",
+                &[&key, &counted],
+            )
+            .await
+            .map_err(unavailable)?;
+        Ok(if kept.is_some() {
+            counted
+        } else {
+            request.to_owned()
+        })
+    }
+
     /// Recover a protected receipt for this exact child request. Only
     /// owner observations belong here, never credentials or contact data.
     pub async fn receipt<T: DeserializeOwned>(
@@ -587,7 +617,7 @@ impl<'a> Handoff<'a> {
         let lookup = mode == Transfer::Operation(Mode::Lookup);
         let close = mode == Transfer::Close;
         let key = request.key();
-        let binding = &custody_binding(request.digest(), token)?;
+        let binding = &self.custody(store, key, request.digest(), token).await?;
         let upload_binding = digest(&(binding, request.upload_key()))?;
         let mut saved = self.receipt::<Reserved>(key, binding).await?;
         if first && saved.is_some() {
@@ -599,15 +629,17 @@ impl<'a> Handoff<'a> {
         if saved.is_none() && !first {
             // Do not trust an earlier absence when a delayed write could
             // have committed since the worker authorized its protected retry.
-            saved = if close {
-                store.settle_reservation(request, token).await?
+            let found = if close {
+                store.settle_reservation(request, token).await
             } else {
-                let found = store.reservation_receipt(request, token).await;
-                if lookup {
-                    found?
-                } else {
-                    found.map_err(unwritten)?
-                }
+                store.reservation_receipt(request, token).await
+            };
+            saved = match found {
+                // Reserved in a custody that Flow sends no file into. Nothing
+                // is stored under this key now or later.
+                Err(Failure::Refused) if lookup || close => None,
+                found if lookup || close => found?,
+                found => found.map_err(unwritten)?,
             };
             if let Some(reserved) = &saved {
                 self.save(key, binding, reserved, !store.independent)
@@ -742,7 +774,7 @@ impl<'a> Handoff<'a> {
         budget: TimeDelta,
     ) -> Result<Option<Grant>, Failure> {
         let key = request.key();
-        let binding = &custody_binding(request.digest(), token)?;
+        let binding = &self.custody(store, key, request.digest(), token).await?;
         let mut saved = self.receipt::<Grant>(key, binding).await?;
         if saved.is_none() && mode != Mode::First {
             let found = store.grant_receipt(request, token).await;
