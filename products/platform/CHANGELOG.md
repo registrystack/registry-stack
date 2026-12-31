@@ -123,10 +123,17 @@
   an Action with a policy elsewhere is refused with
   `rstack.service.review-authority-shared`, because one runtime binding would
   send both reviews to the same project.
-- `rstack service check`, `rstack service plan` and `rstack dev check` warn with
-  `rstack.service.review-policy-elsewhere` when no Casework project of the
-  service declares the policy that decides a reviewed BReg Action. An office
-  outside the service can decide it, so this is not an error.
+- `rstack service check`, `rstack service plan` and `rstack dev check` give the
+  warning `rstack.service.review-policy-elsewhere` when no Casework project of
+  the service declares the policy that decides a reviewed BReg Action, and also
+  when the service has no Casework project. An office outside the service can
+  decide it, so `--deny-warnings` does not fail on this warning. When a project
+  cannot be explained, `rstack.service.review-policies-not-compared` names it,
+  and `--deny-warnings` fails on that one.
+- A diagnostic in a report can have `advisory: true`. It marks a warning that a
+  correct project can keep, and `--deny-warnings` does not fail on it. The
+  member is left out of every other diagnostic. Only the checking command sets
+  it, never a project file.
 - `rstack dev` connects several review pairs. `dev.yaml` accepts
   `bindings.bregReviewAuthorities` and `bindings.caseworkContextProviders`,
   with one entry for each authority and provider of the plan. Each entry has
@@ -164,9 +171,10 @@
   of the service. A contract that `flow export` wrote for another version of a
   register or policy is refused with `rstack.service.action-contract-outdated`.
   The message says which Action or policy has changed, or that only something
-  else in the register has. A contract that names no version, or a project that
-  the service does not have, is the warning
-  `rstack.service.action-contracts-not-compared`.
+  else in the register has. A contract that names no version is the warning
+  `rstack.service.action-contracts-not-compared`. So is a contract for a project
+  that the service does not have, but `--deny-warnings` does not fail on it,
+  because another office can own that project.
   This covers record reads, immediate Actions, proposal steps, questions and
   decisions. The warning for a contract without a version says whether
   `flow export` can write it.
@@ -180,9 +188,12 @@
   `flow check --template-contracts`. A step whose values the template does not
   accept is refused with `rstack.service.template-values-refused`. Names that
   only an installation can connect are the warning
-  `rstack.service.template-names-differ`. A template of a product that the
-  service does not name is the warning
-  `rstack.service.templates-not-compared`.
+  `rstack.service.template-names-differ`. A template, or a version of one, that
+  the service does not have is the warning
+  `rstack.service.templates-not-compared`. `--deny-warnings` does not fail on
+  it, because another office can own the template. When Flow cannot use the
+  exported templates, the same warning gives Flow's code for the cause, and
+  `--deny-warnings` fails on it.
   - Migration: run the commands in the message, and correct the provider
     contract and the process, or the template.
   - Confirm: `rstack service check service.yaml --deny-warnings` passes.

@@ -34,6 +34,7 @@ pub fn report_documents() -> Result<BTreeMap<&'static str, String>, serde_json::
     require_success_payloads(&mut value);
     registry_casework_core::schema::type_identifier_keyed_maps(&mut value)?;
     type_casework_activation_digests(&mut value)?;
+    type_casework_policy_binding(&mut value);
     close_direct_output_structs(&mut value);
     state_native_integer_bounds(&mut value);
 
@@ -139,6 +140,18 @@ fn type_casework_activation_digests(schema: &mut Value) -> Result<(), serde_json
         .entry("Digest")
         .or_insert(definition);
     Ok(())
+}
+
+/// The shared review protocol leaves a provider's policy ID open. Here the
+/// policy comes from the project, whose policies are keyed by local ID.
+fn type_casework_policy_binding(schema: &mut Value) {
+    let definitions = &mut schema["$defs"];
+    for (member, definition) in [("id", "LocalId"), ("digest", "Digest")] {
+        assert!(definitions[definition].is_object());
+        let member = &mut definitions["PolicyBinding"]["properties"][member];
+        assert!(member.is_object());
+        *member = serde_json::json!({"$ref": format!("#/$defs/{definition}")});
+    }
 }
 
 /// Close only direct serialized struct definitions. Foreign, passthrough,
@@ -348,6 +361,9 @@ mod tests {
             serde_json::json!({"anyOf":[{"$ref":"#/$defs/Digest"},{"type":"null"}]})
         );
         assert_eq!(definitions["Digest"]["pattern"], "^sha256:[0-9a-f]{64}$");
+        let policy = &definitions["PolicyBinding"]["properties"];
+        assert_eq!(policy["id"]["$ref"], "#/$defs/LocalId");
+        assert_eq!(policy["digest"]["$ref"], "#/$defs/Digest");
         assert_native_integer_bounds(&document, "");
     }
 

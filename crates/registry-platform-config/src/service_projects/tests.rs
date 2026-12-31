@@ -128,15 +128,25 @@ fn refused(product: &str) -> ToolResult {
 }
 
 fn refused_command(product: &str, command: &str) -> ToolResult {
+    refused_for(product, command, &["owner.finding"])
+}
+
+fn refused_for(product: &str, command: &str, codes: &[&str]) -> ToolResult {
+    let diagnostics = codes
+        .iter()
+        .map(|code| {
+            json!({
+                "severity": "error", "code": code, "path": "/private",
+                "message": "private-owner-finding", "suggestedAction": "Correct it.",
+            })
+        })
+        .collect::<Vec<_>>();
     Ok(report(
         product,
         command,
         1,
         "domain-refusal",
-        json!({"diagnostics": [{
-            "severity": "error", "code": "owner.finding", "path": "/private",
-            "message": "private-owner-finding", "suggestedAction": "Correct it.",
-        }]}),
+        json!({"diagnostics": diagnostics}),
     ))
 }
 
@@ -549,6 +559,11 @@ fn a_flow_contract_that_cannot_be_compared_is_a_warning() {
             .collect::<Vec<_>>();
         assert_eq!(compared.len(), 1, "{findings:?}");
         assert!(compared[0].message.contains(expected), "{findings:?}");
+        // Another office can own the project. The other reasons are gaps.
+        assert_eq!(
+            compared[0].is_advisory(),
+            expected == "which this service does not name"
+        );
     }
 }
 
@@ -559,6 +574,85 @@ fn proposal(revision: &str, action_revision: &str) -> Value {
         "proposal": {"command": "submit"},
         "native": {"project": "births", "revision": revision, "actionRevision": action_revision,
             "inputs": {}, "outputs": {}, "effects": []}})
+}
+
+/// The answer of `bregctl explain actions` for one reviewed Action.
+fn reviewed_action(action: &str, policy: &str) -> ToolResult {
+    Ok(complete(
+        "breg",
+        "explain",
+        json!({"revision": OLD, "explanation": {
+            "apiVersion": "id.registrystack.org/formats/breg/actions-explanation/v2",
+            "kind": "BRegActionsExplanation",
+            "reviewAuthorities": [
+                {"id": "desk", "protocol": "id.registrystack.org/protocols/review/v1"},
+            ],
+            "actions": [{"id": action, "execution": {"mode": "proposal", "proposal": {
+                "permissions": [],
+                "review": {"type": "required", "authority": "desk", "source": "filings",
+                    "policy": {"id": policy}},
+            }}}],
+        }}),
+    ))
+}
+
+#[test]
+fn a_review_comparison_names_every_project_that_could_not_be_explained() {
+    let mut service = Service::new(
+        "products:
+  breg:
+    projects:
+      births: {path: births}
+      land: {path: land}
+  casework:
+    projects:
+      office: {path: office}
+      branch: {path: branch}
+",
+    );
+    for project in ["births", "land"] {
+        let file = service
+            ._directory
+            .path()
+            .join(project)
+            .join("registry.yaml");
+        fs::write(file, "reviewAuthorities: {desk: {}}\n").unwrap();
+    }
+    service.answer("births", "explain", Err(ReviewToolFailure::TimedOut));
+    service.answer("land", "explain", reviewed_action("divide", "division"));
+    service.answer("office", "explain", Err(ReviewToolFailure::Failed));
+    service.answer(
+        "branch",
+        "explain",
+        Ok(complete(
+            "casework",
+            "explain",
+            json!({"reviewPolicies": [], "contextProviders": [], "trustedProducers": []}),
+        )),
+    );
+    let findings = service.findings();
+    assert_eq!(
+        findings
+            .iter()
+            .map(|finding| (finding.code.as_str(), finding.path.as_str()))
+            .collect::<Vec<_>>(),
+        [
+            (
+                "rstack.service.review-policies-not-compared",
+                "/products/breg/projects/births/path"
+            ),
+            (
+                "rstack.service.review-policies-not-compared",
+                "/products/casework/projects/office/path"
+            ),
+        ]
+    );
+    assert!(findings
+        .iter()
+        .all(|finding| finding.severity == Severity::Warning));
+    assert!(findings[0].message.contains("did not finish in time"));
+    assert!(!findings[0].suggested_action.contains("release"));
+    assert!(findings[1].suggested_action.contains("release"));
 }
 
 #[test]
@@ -686,7 +780,11 @@ fn the_values_of_a_flow_are_compared_with_the_templates_of_the_service() {
 fn a_value_that_a_template_does_not_take_refuses_the_service() {
     let mut service = Service::new(WITH_TEMPLATES);
     service.answer("steps", "check", sends_values());
-    service.answer("steps", "compare", refused("flow"));
+    service.answer(
+        "steps",
+        "compare",
+        refused_for("flow", "check", &["flow.template.mismatch"]),
+    );
     let findings = service.findings();
     assert_eq!(findings.len(), 1, "{findings:?}");
     assert_eq!(findings[0].code, TEMPLATE_VALUES_REFUSED);
@@ -714,6 +812,48 @@ fn a_value_that_a_template_does_not_take_refuses_the_service() {
     assert_eq!(findings.len(), 1, "{findings:?}");
     assert_eq!(findings[0].code, TEMPLATE_NAMES_DIFFER);
     assert_eq!(findings[0].severity, Severity::Warning);
+}
+
+#[test]
+fn a_template_of_another_office_is_advisory_and_a_wrong_value_stays_an_error() {
+    let mut service = Service::new(WITH_TEMPLATES);
+    service.answer("steps", "check", sends_values());
+    let mut findings = |codes: &[&str]| {
+        service.answer("steps", "compare", refused_for("flow", "check", codes));
+        service
+            .findings()
+            .into_iter()
+            .map(|finding| {
+                assert!(!format!("{finding:?}").contains("private"), "{finding:?}");
+                finding
+            })
+            .collect::<Vec<_>>()
+    };
+    let elsewhere = findings(&["flow.template.unknown"]);
+    assert_eq!(elsewhere.len(), 1, "{elsewhere:?}");
+    assert_eq!(elsewhere[0].code, TEMPLATES_NOT_COMPARED);
+    assert!(elsewhere[0].is_advisory());
+    assert!(elsewhere[0].suggested_action.contains("another office"));
+
+    let both = findings(&["flow.template.unknown", "flow.template.unknown-locale"]);
+    assert_eq!(
+        both.iter()
+            .map(|finding| (finding.code.as_str(), finding.is_advisory()))
+            .collect::<Vec<_>>(),
+        [
+            (TEMPLATE_VALUES_REFUSED, false),
+            (TEMPLATES_NOT_COMPARED, true)
+        ]
+    );
+
+    // Flow refused the export, so no value was compared.
+    let unread = findings(&["flow.template.export-too-large"]);
+    assert_eq!(unread.len(), 1, "{unread:?}");
+    assert_eq!(unread[0].code, TEMPLATES_NOT_COMPARED);
+    assert_eq!(unread[0].severity, Severity::Warning);
+    assert!(!unread[0].is_advisory());
+    assert!(unread[0].message.contains("flow.template.export-too-large"));
+    assert!(!unread[0].message.contains("does not accept"));
 }
 
 #[test]
@@ -745,6 +885,7 @@ fn templates_that_cannot_be_compared_are_said_once() {
     assert_eq!(findings.len(), 1, "{findings:?}");
     assert_eq!(findings[0].code, TEMPLATES_NOT_COMPARED);
     assert_eq!(findings[0].severity, Severity::Warning);
+    assert!(findings[0].is_advisory());
     assert!(
         findings[0].message.contains("Document Generation"),
         "{findings:?}"

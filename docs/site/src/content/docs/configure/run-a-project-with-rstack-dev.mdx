@@ -264,6 +264,8 @@ If you add a second BReg project, both projects of that kind start once with new
 For Casework, use `products.casework.path` for one project, or `products.casework.projects.<id>.path` to name several.
 Each role must then name the project it means by its ID. A role that says only `casework` is refused.
 `rstack service check` and `rstack service plan` read every Casework project. `rstack dev` starts one, and names the projects when it refuses a service that has several.
+
+An office outside the service can decide the reviews of a BReg Action. The checks then give the warning `rstack.service.review-policy-elsewhere`, also when the service has no Casework project. `--deny-warnings` does not fail on it. If the office is part of the service, correct the policy ID or declare the policy in its Casework project.
 For other products, use a single `products.<kind>.path`.
 For example, the licensing project sets `products.breg.projects.breg.path` to `registry` and `products.casework.path` to `casework`.
 
@@ -721,7 +723,7 @@ Put each handler at `functions/<id>/index.ts` exporting `defineFunction('<id>', 
 `rstack service check` validates every declaration and prints the JSON pointer and remedy for every finding.
 It also runs the offline check of each project the service names, with the tool that owns the project. For a refused project it prints the command that shows the findings.
 It refuses a Flow provider contract that was made for another version of a register or policy, and says how to write it again.
-It also refuses a Flow step whose values do not fit the document or message template of the service, and prints the commands that show each value.
+It also refuses a Flow step whose values do not fit the document or message template of the service, and prints the commands that show each value. A template that the service does not have gives a warning, which `--deny-warnings` does not fail on, because another office can own the template.
 Install the tool of each product you use: a missing tool is a warning, and `--deny-warnings` refuses it.
 The tools check for production by default. For a project with local addresses, set `REGISTRY_STACK_POSTURE=development` for this command.
 

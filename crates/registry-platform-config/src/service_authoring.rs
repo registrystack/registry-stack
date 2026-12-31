@@ -54,6 +54,7 @@ pub enum ReviewToolFailure {
     Unavailable,
     Refused,
     Failed,
+    TimedOut,
     Interrupted,
 }
 
@@ -126,7 +127,10 @@ fn run_review_tool_with_timeout(
     if terminate.load(Ordering::Relaxed) {
         return Err(ReviewToolFailure::Interrupted);
     }
-    let bytes = captured.map_err(|_| ReviewToolFailure::Failed)?;
+    let bytes = captured.map_err(|error| match error.kind() {
+        ErrorKind::TimedOut => ReviewToolFailure::TimedOut,
+        _ => ReviewToolFailure::Failed,
+    })?;
     let report = parse_json_preserving_integers(&bytes).map_err(|_| ReviewToolFailure::Failed)?;
     Ok(ReviewToolOutput {
         exit: status.code(),
@@ -462,8 +466,9 @@ fn required_reviews(
     })
 }
 
-/// Warn about each reviewed Action whose policy no Casework project of the
-/// service declares. Another office can decide it, so this is no error.
+/// Name each reviewed Action whose policy no Casework project of the service
+/// declares. An office outside the service can decide it, so the finding is
+/// advisory.
 pub fn review_policies_elsewhere(
     service: &Document,
     products: &[Product],
@@ -474,41 +479,25 @@ pub fn review_policies_elsewhere(
             .iter()
             .filter(move |product| product.product == kind)
     };
-    let not_compared = |product: &Product, failure| {
-        match failure {
-        ReviewToolFailure::Interrupted => Err(inspection_error(service, product, failure)),
-        _ => Ok(vec![service.diagnostic_at_value(
-            Severity::Warning,
-            "rstack.service.review-policies-not-compared",
-            product.source_pointer(),
-            &format!(
-                "The review policies that BReg Actions select were not compared with the Casework projects, because project {} could not be explained.",
-                product.id.as_str(),
-            ),
-            "Check that bregctl and caseworkctl are from the same release as rstack, then run the command again.",
-        )]),
-    }
-    };
+    let mut findings = Vec::new();
     let mut reviews = Vec::new();
-    if of("casework").next().is_some() {
-        for breg in of("breg") {
-            if !has_review_authority(service, breg)? {
-                continue;
-            }
-            let report = match breg_explanation(run, breg) {
-                Ok(report) => report,
-                Err(failure) => return not_compared(breg, failure),
-            };
-            reviews.extend(
+    for breg in of("breg") {
+        if !has_review_authority(service, breg)? {
+            continue;
+        }
+        match breg_explanation(run, breg) {
+            Ok(report) => reviews.extend(
                 required_reviews(&report.explanation)
                     .map(|(action, _, _, policy, _)| (breg, action.clone(), policy.id.clone())),
-            );
+            ),
+            Err(failure) => findings.push(policies_not_compared(service, breg, failure)?),
         }
     }
-    if reviews.is_empty() {
-        return Ok(Vec::new());
+    if reviews.is_empty() && findings.is_empty() {
+        return Ok(findings);
     }
     let mut declared = BTreeSet::new();
+    let mut every_office_read = true;
     for office in of("casework") {
         match casework_explanation(run, office) {
             Ok(report) => declared.extend(
@@ -517,20 +506,59 @@ pub fn review_policies_elsewhere(
                     .into_iter()
                     .map(|policy| policy.binding.id.as_str().to_owned()),
             ),
-            Err(failure) => return not_compared(office, failure),
+            Err(failure) => {
+                every_office_read = false;
+                findings.push(policies_not_compared(service, office, failure)?);
+            }
         }
     }
-    Ok(reviews
-        .into_iter()
-        .filter(|(_, _, policy)| !declared.contains(policy.as_str()))
-        .map(|(breg, action, policy)| service.diagnostic_at_value(
-            Severity::Warning,
-            "rstack.service.review-policy-elsewhere",
-            breg.source_pointer(),
-            &format!("No Casework project of this service declares review policy {policy}, which decides BReg Action {action}."),
-            "If an office outside this service decides these reviews, nothing is missing here. Otherwise declare the policy in a Casework project of the service, or correct the policy ID in the BReg Action.",
-        ))
-        .collect())
+    if every_office_read {
+        findings.extend(
+            reviews
+                .into_iter()
+                .filter(|(_, _, policy)| !declared.contains(policy.as_str()))
+                .map(|(breg, action, policy)| service.diagnostic_at_value(
+                    Severity::Warning,
+                    "rstack.service.review-policy-elsewhere",
+                    breg.source_pointer(),
+                    &format!("No Casework project of this service declares review policy {policy}, which decides BReg Action {action}."),
+                    "If an office outside this service decides these reviews, nothing is missing here. Otherwise declare the policy in a Casework project of the service, or correct the policy ID in the BReg Action.",
+                ).into_advisory()),
+        );
+    }
+    Ok(findings)
+}
+
+/// The warning for a project whose review policies could not be read. An
+/// interruption stops the whole comparison instead.
+fn policies_not_compared(
+    service: &Document,
+    product: &Product,
+    failure: ReviewToolFailure,
+) -> Result<Diagnostic, Report> {
+    let id = product.id.as_str();
+    let command = match product.product {
+        "breg" => "bregctl explain actions",
+        _ => "caseworkctl explain",
+    };
+    let (reason, action) = match failure {
+        ReviewToolFailure::Interrupted => return Err(inspection_error(service, product, failure)),
+        ReviewToolFailure::TimedOut => (
+            format!("{command} did not finish in time for project {id}"),
+            format!("Run {command} on the project to see how long it takes, then run this command again."),
+        ),
+        _ => (
+            format!("project {id} could not be explained"),
+            "Check that bregctl and caseworkctl are from the same release as rstack, then run the command again.".to_owned(),
+        ),
+    };
+    Ok(service.diagnostic_at_value(
+        Severity::Warning,
+        "rstack.service.review-policies-not-compared",
+        product.source_pointer(),
+        &format!("The review policies that BReg Actions select were not compared with the Casework projects, because {reason}."),
+        &action,
+    ))
 }
 
 /// Check that native pairing can write the descriptions of these pairs into
@@ -944,6 +972,19 @@ pub(crate) fn owner_report(
     product: &str,
     args: &[&OsStr],
 ) -> Result<Value, ReviewToolFailure> {
+    match owner_answer(run, product, args)? {
+        report if report["ok"] == true => Ok(report),
+        _ => Err(ReviewToolFailure::Refused),
+    }
+}
+
+/// Like [`owner_report`], but a refusal is an answer too: `ok` is false and
+/// `diagnostics` says why.
+pub(crate) fn owner_answer(
+    run: &impl Fn(&str, &[&OsStr]) -> Result<ReviewToolOutput, ReviewToolFailure>,
+    product: &str,
+    args: &[&OsStr],
+) -> Result<Value, ReviewToolFailure> {
     let format = report_format(product).ok_or(ReviewToolFailure::Failed)?;
     let command = args
         .first()
@@ -971,7 +1012,7 @@ pub(crate) fn owner_report(
         (Some(1), Some("domain-refusal"), Some(false))
             if valid_domain_refusal(&report, product != "casework") =>
         {
-            Err(ReviewToolFailure::Refused)
+            Ok(report)
         }
         _ => Err(ReviewToolFailure::Failed),
     }
@@ -1022,7 +1063,7 @@ fn inspection_error(service: &Document, product: &Product, failure: ReviewToolFa
             "The owning authoring tool refused the project during review inspection.",
             "Run the owning tool's check on the referenced project and resolve its diagnostics.",
         ),
-        ReviewToolFailure::Failed => (
+        ReviewToolFailure::Failed | ReviewToolFailure::TimedOut => (
             TOOL_FAILED,
             "The owning authoring tool did not complete with compatible review metadata.",
             "Check that bregctl and caseworkctl are from the same build, then run the owning tool's check on the referenced project.",
@@ -1430,7 +1471,7 @@ fi
                 timeout,
                 &AtomicBool::new(false),
             );
-            assert!(matches!(result, Err(ReviewToolFailure::Failed)));
+            assert!(matches!(result, Err(ReviewToolFailure::TimedOut)));
             assert!((timeout..Duration::from_secs(4)).contains(&started.elapsed()));
 
             let mut pid_text = Vec::new();
