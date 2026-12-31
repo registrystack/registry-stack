@@ -27,6 +27,8 @@ a PDF, the first one kept is the letter.
 
 Cancelling settles the key for ever. For an email Notifications closes it. For a
 letter the journal gets a closed row, and a slow worker can then keep no letter.
+Document Store closes the key of a store or an access step in the same way. What
+it already took stays there.
 
 ## Recover a reservation
 

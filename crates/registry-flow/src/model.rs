@@ -94,12 +94,23 @@ impl From<serde_json::Error> for Error {
 }
 
 pub(crate) const MAX_JSON_BYTES: usize = 1_048_576;
+/// The status of a run names each of its open requests, so a reply can be
+/// larger than a request.
+pub(crate) const MAX_REPLY_BYTES: usize = 2 * MAX_JSON_BYTES;
 pub(crate) const MAX_LOOKUP_CURSOR: usize = 256;
 pub(crate) const LOOKUP_REMEDY: &str =
     r#"Add "page": {} to the request to list runs. Open a run for its result."#;
 
 pub fn decode(bytes: &[u8]) -> Result<Value> {
-    if bytes.len() > MAX_JSON_BYTES {
+    decode_up_to(bytes, MAX_JSON_BYTES)
+}
+
+pub fn decode_reply(bytes: &[u8]) -> Result<Value> {
+    decode_up_to(bytes, MAX_REPLY_BYTES)
+}
+
+fn decode_up_to(bytes: &[u8], maximum: usize) -> Result<Value> {
+    if bytes.len() > maximum {
         return Err(Error::Malformed);
     }
     parse_json_strict(bytes).map_err(|_may_quote_request_json| Error::Malformed)
@@ -429,6 +440,10 @@ pub struct OccurrenceStatus {
     pub disposition: Option<OccurrenceDisposition>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub next_action: Option<OccurrenceAction>,
+    /// The document that this step stored. A cancel or the end of the run does
+    /// not remove it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub document: Option<String>,
     /// The access to a document that this step gave. A cancel or the end of
     /// the run does not take it back.
     #[serde(default, skip_serializing_if = "Option::is_none")]

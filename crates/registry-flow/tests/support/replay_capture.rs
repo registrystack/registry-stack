@@ -715,12 +715,13 @@ async fn current_writer() {
                 capability,
                 json!({"finding":finding}),
                 None,
-                Some(admission::Producer::Machine {
-                    caller: VerifiedCaller {
+                admission::Evidence::machine(
+                    VerifiedCaller {
                         issuer: "urn:synthetic".into(),
                         subject: "synthetic-clerk".into(),
                     },
-                }),
+                    admission::Applicant::Unnamed,
+                ),
             )
             .await
             .unwrap()

@@ -21,7 +21,8 @@
         "evidence-oid4vp",
         "notifications",
         "document-generation",
-        "booking"
+        "booking",
+        "flow"
       ],
       "type": "string"
     },

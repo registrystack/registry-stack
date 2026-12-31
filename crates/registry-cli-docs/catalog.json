@@ -33105,7 +33105,7 @@
             {
               "name": "capabilities",
               "invocation": "rstack service capabilities",
-              "about": "Show the supported service file, plan and function access report versions",
+              "about": "Show the supported service file, plan and function access report versions, and the plan options",
               "long_about": null,
               "usage": "rstack service capabilities [OPTIONS]",
               "arguments": [],
@@ -33766,7 +33766,7 @@
               "name": "plan",
               "invocation": "rstack service plan",
               "about": "Resolve project paths and prepare development and client generator inputs",
-              "long_about": "Resolve project paths and prepare development and client generator inputs. The projects are checked as service check does.",
+              "long_about": "Resolve project paths and prepare development and client generator inputs. The projects are checked as service check does, unless --declaration-only is set.",
               "usage": "rstack service plan [OPTIONS] <FILE>",
               "arguments": [
                 {
@@ -33812,6 +33812,15 @@
                   "description": "Override a checked Session route ID, which defaults to the service product ID",
                   "always_required": false,
                   "repeatable": true,
+                  "default_values": [],
+                  "possible_values": [],
+                  "environment": null
+                },
+                {
+                  "display": "--declaration-only",
+                  "description": "Read service.yaml alone. No product tool runs, so the projects are not checked and their review connections are left out",
+                  "always_required": false,
+                  "repeatable": false,
                   "default_values": [],
                   "possible_values": [],
                   "environment": null
@@ -33882,6 +33891,14 @@
                   "when": "--session-route <PRODUCT=ROUTE>",
                   "arguments": [
                     "--session-routes <SESSION_ROUTES>"
+                  ]
+                },
+                {
+                  "kind": "mutually-exclusive",
+                  "when": null,
+                  "arguments": [
+                    "--declaration-only",
+                    "--dev-config <DEV_CONFIG>"
                   ]
                 }
               ],

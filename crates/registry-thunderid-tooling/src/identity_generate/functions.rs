@@ -503,13 +503,13 @@ pub(super) fn bind(
             }
             for (index, product) in identity.products.iter().enumerate() {
                 let at = format!("{pointer}/asService/products/{index}");
-                // One Casework or Evidence project is named by its product,
+                // One Casework, Evidence or Flow project is named by its product,
                 // also when Casework has a path and no project ID.
                 let matching: Vec<_> = inventory
                     .iter()
                     .filter(
                         |(kind, entry)| match (kind.as_str(), entry.projects.len()) {
-                            ("breg", _) | ("casework" | "evidence", 2..) => {
+                            ("breg", _) | ("casework" | "evidence" | "flow", 2..) => {
                                 entry.projects.contains_key(product)
                             }
                             ("evidence", 0) => false,

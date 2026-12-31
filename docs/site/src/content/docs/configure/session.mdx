@@ -559,13 +559,15 @@ The function calls Flow with its service role, and Session signs the person into
    Write the same text as `authentication.audience` in Flow's runtime file.
 
 3. In the `functions` block that Session reads, name the same product and module, and the scope that Flow expects from this client.
+   The `clientId` is the service ID, `-functions-` and the role. Session refuses any other name.
    Session signs the person with the key under `callContext.signingKeyRef`, so set that key too:
 
    ```yaml
    functions:
+     serviceId: permits
      serviceIdentities:
        - role: start-renewal
-         clientId: permits-start-renewal
+         clientId: permits-functions-start-renewal
          signingKeyRef: secret:file/start-renewal-key
          requiredScopes: {flow: [flow:start]}
      entries:
