@@ -747,7 +747,11 @@ fn a_missing_owner_tool_is_a_warning_that_can_be_denied() {
         let human = run(&[]);
         assert!(human.status.success(), "{human:?}");
         let warning = String::from_utf8(human.stderr).unwrap();
-        assert!(warning.contains("Run rstack install flow"), "{warning}");
+        assert!(
+            warning.contains("RSTACK_FLOW_BIN names a file that does not exist"),
+            "{warning}"
+        );
+        assert!(!warning.contains("not installed"), "{warning}");
     }
 }
 
@@ -778,6 +782,39 @@ fn a_warning_of_an_owner_reaches_the_service_report_and_can_be_denied() {
         let denied = run(&["--deny-warnings"]);
         assert_eq!(denied.status.code(), Some(1), "{denied:?}");
     }
+}
+
+#[test]
+fn the_flow_installation_example_passes_with_denied_warnings() {
+    let example = include_str!("../../../products/flow/examples/installation-v2/service.yaml");
+    let fixture = Fixture::new();
+    fs::create_dir(fixture.root.join("portal")).unwrap();
+    write_small_flow(&fixture.root.join("steps"));
+    let products = "products: {flow: {projects: {steps: {path: ../steps}}}}\n";
+    let run = |text: &str| {
+        fs::write(fixture.root.join("portal/service.yaml"), text).unwrap();
+        service_command(&fixture, "check")
+            .args(["--deny-warnings", "--format", "json"])
+            .output()
+            .unwrap()
+    };
+    // The example alone names no project. With its Flow project, the name of
+    // the outside system is compared.
+    for text in [example.to_owned(), format!("{example}{products}")] {
+        let output = run(&text);
+        assert!(output.status.success(), "{output:?}");
+    }
+    assert_eq!(example.matches("{partner: [hours]}").count(), 1);
+    let refused = run(&format!("{example}{products}").replace("partner:", "partnr:"));
+    assert_eq!(refused.status.code(), Some(1), "{refused:?}");
+    let report: Value = serde_json::from_slice(&refused.stdout).unwrap();
+    assert_eq!(
+        codes_and_paths(&report),
+        [(
+            "rstack.service.profiles-not-compared",
+            "/roles/hours-reader/accessProfiles/partnr"
+        )]
+    );
 }
 
 #[test]
@@ -1684,7 +1721,8 @@ fn actions_of_one_office_can_share_a_review_authority() {
         assert_eq!(pair["contextProvider"], provider);
     }
 
-    // The development runner still connects one pair, and names them all.
+    // These development settings name one pair, so the refusal names the
+    // Action of every pair that they must connect.
     let refused = assert_refusal(
         fixture.run(&["--dev-config", "dev.yaml"]),
         "rstack.service.review-binding",

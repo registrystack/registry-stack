@@ -84,11 +84,11 @@ fn installed_posture_enforces_production_file_permissions() {
     let site = Site::load(&installation, production, &mut None).unwrap();
     fs::set_permissions(&key, fs::Permissions::from_mode(0o644)).unwrap();
     assert!(matches!(
-        site.providers(Arc::new(Standalone)),
+        site.providers(Arc::new(Standalone), &mut None),
         Err(Error::Unavailable)
     ));
     fs::set_permissions(&key, fs::Permissions::from_mode(0o600)).unwrap();
-    site.providers(Arc::new(Standalone)).unwrap();
+    site.providers(Arc::new(Standalone), &mut None).unwrap();
     dir.close().unwrap();
 }
 
@@ -153,15 +153,15 @@ fn installed_posture_carries_only_the_approved_production_route() {
         let runtime = Runtime::load(
             &runtime,
             Some("production"),
-            site.providers(Arc::new(Standalone)).unwrap(),
+            site.providers(Arc::new(Standalone), &mut None).unwrap(),
         )
         .unwrap();
-        site.bind(&runtime, None, mode).unwrap();
+        site.bind(&runtime, None, mode, &mut None).unwrap();
         (site, runtime)
     };
     let (active, current) = load("2", Deployment::Proposed);
     let (old, prior) = load("1", Deployment::Prior);
-    check_prior(&active, &old, &current, &prior).unwrap();
+    check_prior(&active, &old, &current, &prior, &mut None).unwrap();
     let changed = change(
         &active.path,
         "/providers/receiver/endpoint",
@@ -169,7 +169,7 @@ fn installed_posture_carries_only_the_approved_production_route() {
     );
     let active = Site::load(&changed, production, &mut None).unwrap();
     assert_eq!(
-        check_prior(&active, &old, &current, &prior),
+        check_prior(&active, &old, &current, &prior, &mut None),
         Err(Error::Denied)
     );
     dir.close().unwrap();
@@ -345,9 +345,9 @@ fn load(runtime: &Path, installation: &Path) -> Result<Runtime> {
     let runtime = Runtime::load(
         runtime,
         Some("development"),
-        site.providers(Arc::new(Standalone))?,
+        site.providers(Arc::new(Standalone), &mut None)?,
     )?;
-    site.bind(&runtime, None, Deployment::Current)?;
+    site.bind(&runtime, None, Deployment::Current, &mut None)?;
     Ok(runtime)
 }
 

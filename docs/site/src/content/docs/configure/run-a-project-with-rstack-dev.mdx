@@ -272,6 +272,7 @@ A project ID cannot be the name of another product.
 
 In a role's `accessProfiles`, name a product by its kind when the service has one project of it, for example `breg`.
 When the service has several BReg, Casework or Evidence projects, name each project by its ID. A role that says only `breg`, `casework` or `evidence` is then refused, because it does not say which project it means.
+For a system outside the service that a Flow project calls, use `partner` or the name of its connection in that Flow project.
 
 If an existing project declares `products` in `dev.yaml`, you can keep it there or move the whole section to `service.yaml`.
 Declaring it in both files makes `rstack dev check` fail.

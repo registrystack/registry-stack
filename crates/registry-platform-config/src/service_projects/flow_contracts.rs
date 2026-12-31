@@ -46,9 +46,15 @@ impl Owner {
     }
 }
 
+/// The namespace of a contract with a system outside the service. A role can
+/// use it, or the name of the connection, for the profile of its calls.
+pub(super) const OUTSIDE_SYSTEM: &str = "partner";
+
 /// The provider contracts of one checked Flow project.
 pub(super) struct FlowContracts {
     providers: Vec<Provider>,
+    /// The names of the connections to systems outside the service.
+    pub(super) outside: BTreeSet<String>,
     /// The products whose templates receive values of this project.
     pub(super) template_owners: BTreeSet<&'static str>,
 }
@@ -138,6 +144,18 @@ impl FlowContracts {
             .flat_map(|contract| contract.operations.values().flatten())
             .filter_map(|operation| templates::owner(&operation.activity))
             .collect();
+        let outside = report
+            .plan
+            .contracts
+            .iter()
+            .filter(|(_, contract)| {
+                contract
+                    .provider
+                    .split_once('.')
+                    .is_some_and(|(namespace, _)| namespace == OUTSIDE_SYSTEM)
+            })
+            .map(|(name, _)| name.clone())
+            .collect();
         // Several aliases can bind one provider document.
         let mut names = BTreeSet::new();
         let providers = report
@@ -157,6 +175,7 @@ impl FlowContracts {
             .collect();
         Ok(Self {
             providers,
+            outside,
             template_owners,
         })
     }

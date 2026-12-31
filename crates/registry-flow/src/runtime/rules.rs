@@ -13,7 +13,7 @@ use registry_platform_yaml::Diagnostic;
 /// One broken rule. The message names the member and never repeats its value.
 pub(super) struct Problem {
     /// What startup answers.
-    pub error: Error,
+    error: Error,
     pointer: String,
     code: &'static str,
     message: String,
@@ -35,6 +35,13 @@ impl Problem {
             message: message.to_owned(),
             action,
         }
+    }
+
+    /// What startup answers, and the reason it prints to the operator.
+    pub(super) fn refusal(self) -> (Error, Diagnostic) {
+        let mut reason = Diagnostic::error(self.code, self.pointer, self.message, self.action);
+        reason.artifact = Some(super::ENVELOPE.kind.to_owned());
+        (self.error, reason)
     }
 
     fn block(error: &ConfigBlockError) -> Self {

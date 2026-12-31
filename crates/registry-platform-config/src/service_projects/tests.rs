@@ -223,6 +223,52 @@ fn every_refused_project_is_reported_without_the_owners_findings() {
 }
 
 #[test]
+fn a_role_can_name_a_connection_to_a_system_outside_the_service() {
+    // Several registers, whose keys must be project IDs, do not change this.
+    let source = format!(
+        "{TWO_REGISTERS}roles:
+  by-kind: {{actorKind: service, accessProfiles: {{partner: [work]}}}}
+  by-connection: {{actorKind: service, accessProfiles: {{laboratory: [work]}}}}
+  misspelled: {{actorKind: service, accessProfiles: {{labratory: [work]}}}}
+  other-connection: {{actorKind: service, accessProfiles: {{form: [work]}}}}
+"
+    );
+    let mut service = Service::new(&source);
+    service.answer(
+        "steps",
+        "check",
+        flow(json!({
+            "form": {"provider": "service.check-a-well"},
+            "laboratory": {"provider": "partner.laboratory"},
+        })),
+    );
+    assert_eq!(
+        service
+            .findings()
+            .iter()
+            .map(|finding| (finding.code.as_str(), finding.path.as_str()))
+            .collect::<Vec<_>>(),
+        [
+            (
+                PROFILES_NOT_COMPARED,
+                "/roles/misspelled/accessProfiles/labratory"
+            ),
+            (
+                PROFILES_NOT_COMPARED,
+                "/roles/other-connection/accessProfiles/form"
+            ),
+        ]
+    );
+
+    // The connections of a project that was not read are unknown.
+    service.answer("steps", "check", Err(ReviewToolFailure::Unavailable));
+    let [finding] = &service.findings()[..] else {
+        panic!("expected one finding");
+    };
+    assert_eq!(finding.code, PROJECT_NOT_CHECKED);
+}
+
+#[test]
 fn the_warnings_of_an_owner_are_counted_and_not_repeated() {
     let warning = |code: &str, member: Option<(&str, Value)>| {
         let mut warning = json!({
@@ -287,6 +333,38 @@ fn a_tool_that_is_not_installed_is_a_warning_that_says_how_to_get_it() {
         finding.suggested_action,
         "Run rstack install flow, or set RSTACK_FLOW_BIN to a matching flow. Then run the command again."
     );
+}
+
+#[test]
+fn a_wrong_tool_path_is_named_as_the_cause() {
+    let mut service = Service::new(TWO_REGISTERS);
+    service.answer("steps", "check", Err(ReviewToolFailure::OverrideNotFound));
+    let [finding] = &service.findings()[..] else {
+        panic!("expected one finding");
+    };
+    assert_eq!(finding.code, PROJECT_NOT_CHECKED);
+    assert_eq!(finding.severity, Severity::Warning);
+    assert_eq!(
+        finding.message,
+        "Project steps was not checked, because RSTACK_FLOW_BIN names a file that does not exist."
+    );
+    assert!(finding.suggested_action.contains("Correct RSTACK_FLOW_BIN"));
+}
+
+#[test]
+fn a_slow_tool_is_reported_as_slow() {
+    let mut service = Service::new(TWO_REGISTERS);
+    service.answer("land", "check", Err(ReviewToolFailure::TimedOut));
+    let report = service.check().findings;
+    let [finding] = report.diagnostics() else {
+        panic!("expected one finding");
+    };
+    assert_eq!(finding.code, PROJECT_CHECK_FAILED);
+    assert_eq!(
+        finding.message,
+        "bregctl did not finish the check of project land in time."
+    );
+    assert!(!finding.suggested_action.contains("release"), "{finding:?}");
 }
 
 #[test]
@@ -1065,6 +1143,16 @@ fn a_flow_beside_a_run_is_checked_and_named_as_not_started() {
             Err(ReviewToolFailure::Unavailable),
             FlowCheck::NotChecked,
             "Run rstack install flow",
+        ),
+        (
+            Err(ReviewToolFailure::OverrideNotFound),
+            FlowCheck::NotChecked,
+            "RSTACK_FLOW_BIN names a file that does not exist",
+        ),
+        (
+            Err(ReviewToolFailure::TimedOut),
+            FlowCheck::NotChecked,
+            "did not finish in time",
         ),
         (
             Err(ReviewToolFailure::Failed),
