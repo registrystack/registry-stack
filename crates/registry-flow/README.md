@@ -292,7 +292,7 @@ line with the run, the step and the reason. It never has an address or a value.
 
 | Reason | What happened | What to do |
 |---|---|---|
-| `not-sent` | The owner refused the first request. Nothing was sent. | Correct the cause, for example a withdrawn template or a token that the owner no longer accepts, and reconcile. Or cancel, which asks nobody. |
+| `not-sent` | The owner refused the first request and took nothing. | Correct the cause, for example a withdrawn template or a missing right of the account, and reconcile. Or cancel, which asks nobody. |
 | `recipient-issuer-unknown` | Document Store accepts no sign-in from the issuer of this person. Nobody got the access. The document is already stored. | Add the issuer to the runtime configuration of Document Store, and reconcile. Or cancel, and remove the document there. |
 | `delivered-access-inactive` | The notice arrived after the access had ended. | [Check the grant](#delivery-after-document-access-ended), then cancel. |
 | `authority-denied` | The owner, or the operator's list, does not permit this step any more. For a repeat, the first request may have been taken. | Give the permission back and reconcile. Or cancel. If Flow then cannot close the key, it asks for the permission again. |

@@ -33,6 +33,7 @@ from receiver import wait_for
 PROFILES = dict(current="observer", retry="recovery", add="uploader", resolution="observer", revise="reviser")
 SLOT = "supporting"
 RETURNED = "changes-requested"
+PUBLIC_REASON = "Please include your unit number."
 
 
 def grants(registry):
@@ -56,7 +57,7 @@ def grants(registry):
     profiles["observer"]["permissions"]["proposals"][0]["readableInputs"] = ["address"]
 
 
-def owner_project(root, binaries, origin):
+def owner_project(root, binaries, origin, explained=True):
     source = address.owner_project(root, binaries, "manual", origin)
     registry = read(source / "registry/registry.yaml")
     grants(registry)
@@ -77,7 +78,7 @@ def owner_project(root, binaries, origin):
     policy = office["reviewPolicies"]["address-review"]
     assert policy["context"]["contract"] == dict(id=pin["id"], revision=pin["revision"], schemaDigest=pin["digest"])
     policy["outcomes"][RETURNED] = dict(label="Request changes", settlement=RETURNED,
-                                        reasonRequired=True, publicReason="required")
+                                        reasonRequired=True, publicReason="required" if explained else "optional")
     write(source / "casework/casework.yaml", office)
     return source
 
@@ -122,6 +123,10 @@ def project(root):
                 operation["requires"] = [origin("current", "proposalId", "attachment")]
                 inputs["content"] = "current.content"
         operation["outputs"]["status"] = dict(type="code", basis="confirmed", codes=codes)
+        if name == "resolution":
+            operation["outputs"]["publicReason"] = dict(
+                type="string", maximumLength=2000, maximumUtf8Bytes=2000, optional=True,
+                on=["rejected", RETURNED], basis="confirmed")
         journey.call(name, "register", name, operation, inputs)
     journey.end("revised")
     contract["operations"].update(journey.providers["register"])
@@ -222,7 +227,7 @@ def receipt(service, prior, verb, row):
     assert held["submissionVersion"] == row["output"]["submissionVersion"]
 
 
-def returned_review(service, submitted):
+def returned_review(service, submitted, explained=True):
     """An applicant answers one exact Casework ask, then staff return this submission."""
     def staff(path, **options):
         return service.request("casework", "/v1/review-tasks" + path, "reviewer",
@@ -269,8 +274,9 @@ def returned_review(service, submitted):
     assert mirrored["askId"] == ask and mirrored["taskId"] == task["taskId"]
     assert mirrored["answer"]["text"] == address.ANSWER
     print("One applicant answer mirrored. Service, different party and unrelated ask refused.")
-    decision = dict(type=RETURNED, outcome=RETURNED, reason="Unit number missing",
-                    publicReason="Please include your unit number.")
+    decision = dict(type=RETURNED, outcome=RETURNED, reason="Unit number missing")
+    if explained:
+        decision["publicReason"] = PUBLIC_REASON
     staff(path + "/decisions", method="POST", revision=answered["revision"], key="return",
           body=dict(decision=decision), expected=(204,))
     result = service.request("casework", f"/v1/review-requests/{task['requestId']}/result", "producer")[1]
@@ -317,7 +323,7 @@ def exercise(args):
         listener = replay_listener(stack)
 
         def prepare(directory, binaries, _):
-            owner = owner_project(directory, binaries, f"http://127.0.0.1:{listener.server_port}")
+            owner = owner_project(directory, binaries, f"http://127.0.0.1:{listener.server_port}", args.reason)
             listener.binding = (f"/v1/triggers/{PROCESS}/events", (owner / "fixture/submissions-key").read_bytes())
             return owner
 
@@ -363,7 +369,7 @@ def exercise(args):
             assert item["byteSize"] == len(content.encode()) and item["contentType"] == "text/plain"
             assert not slot["links"]["add"]["availability"]["available"] and addition["revision"] == added["revision"]
             print("One keyed Retry and one bounded Add committed. The full slot refuses another upload.")
-        request, ask = returned_review(service, submitted)
+        request, ask = returned_review(service, submitted, args.reason)
         returned = wait_for(lambda: promoted(service, submitted, "revise"), 60)
         assert not current(service, submitted, "recovery")["links"]["retry"]["availability"]["available"]
         print("Casework requested changes. BReg no longer offers Retry and now offers Revise.")
@@ -373,7 +379,8 @@ def exercise(args):
             assert set(rows) == set(PROFILES) and all(rows[k]["key"] == v["key"] for k, v in before.items())
             wait = rows["resolution"]
             handle = dict(added, revision=returned["revision"])
-            assert wait["phase"] == "confirmed" and wait["output"] == dict(handle, status=RETURNED)
+            told = dict(publicReason=PUBLIC_REASON) if args.reason else {}
+            assert wait["phase"] == "confirmed" and wait["output"] == dict(handle, status=RETURNED, **told)
             assert wait["proof"]["effectDigest"] == submitted["effectDigest"] and wait["proof"]["current"]
             revised = check_command(rows["revise"], submitted, handle, binding, draft=True)
             receipt(service, returned, "revise", rows["revise"])
@@ -392,6 +399,8 @@ if __name__ == "__main__":
     parser.add_argument("--bin-dir", type=Path, required=True)
     parser.add_argument("--flow-bin-dir", type=Path, required=True)
     parser.add_argument("--postgres-bin-dir", type=Path, default=os.getenv("FLOW_PG_BIN"))
+    parser.add_argument("--no-reason", dest="reason", action="store_false",
+                        help="the reviewer gives no public reason, and the run goes on without one")
     args = parser.parse_args()
     if not args.postgres_bin_dir:
         parser.error("set FLOW_PG_BIN or --postgres-bin-dir")

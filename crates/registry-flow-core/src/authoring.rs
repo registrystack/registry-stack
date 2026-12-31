@@ -748,7 +748,7 @@ fn eligible(
                             .and_then(|k| available(state, k))
                             .is_some_and(|f| f.accepts_type(from))
                 }
-                Kind::End => from.publish && !from.optional,
+                Kind::End => from.publish,
                 Kind::Split => from.kind == Type::Code && !from.optional && from.codes.len() > 1,
                 _ => false,
             };

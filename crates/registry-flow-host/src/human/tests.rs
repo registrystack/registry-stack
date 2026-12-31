@@ -1033,3 +1033,40 @@ fn the_decision_sends_only_the_exact_permitted_answer_reference() {
     protected["findings"] = json!({});
     assert!(bind(&protected).is_err());
 }
+
+/// Casework checks the account before it opens a review. A page of something in
+/// between, or a lost answer, leaves open what Casework did.
+#[test]
+fn only_casework_says_that_it_opened_no_review() {
+    use registry_casework_client::{CaseworkProblemCode, CaseworkProtocolFailure};
+    let opened = |error| dispatch::unopened(error);
+    for (status, code) in [
+        (401, CaseworkProblemCode::AuthenticationRefused),
+        (403, CaseworkProblemCode::OperationNotAuthorized),
+    ] {
+        let refusal = CaseworkClientError::Problem {
+            status,
+            code,
+            problem_type: None,
+            detail: None,
+            trace_id: None,
+            validation: None,
+        };
+        assert!(matches!(opened(refusal), Ok(Observation::Refused)));
+        let page = CaseworkClientError::Protocol {
+            status,
+            failure: CaseworkProtocolFailure::Status,
+            trace_id: None,
+        };
+        assert!(matches!(opened(page), Err(Error::Unavailable)));
+    }
+    let transport = |kind| CaseworkClientError::Transport { kind };
+    assert!(matches!(
+        opened(transport(TransportKind::Connect)),
+        Ok(Observation::NotDispatched)
+    ));
+    assert!(matches!(
+        opened(transport(TransportKind::Timeout)),
+        Err(Error::Unavailable)
+    ));
+}

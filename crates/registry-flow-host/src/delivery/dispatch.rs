@@ -195,6 +195,21 @@ impl GrantCheck {
 }
 
 impl Delivery {
+    /// What a write proves that its owner did not take. The v1alpha1 worker has
+    /// no name for a missing right of one request, which stays a denial there.
+    fn unsent(&self, error: Failure) -> Result<Observation> {
+        Ok(match error {
+            Failure::Refused => Observation::Refused,
+            Failure::NotAllowed if self.v2 => Observation::Refused,
+            Failure::NotSent => Observation::NotDispatched,
+            Failure::Busy(retry_after_seconds, code) => Observation::Busy {
+                retry_after_seconds,
+                limit: code.and_then(limit),
+            },
+            error => return Err(failure(error)),
+        })
+    }
+
     /// The checked request. Its account is that of the preparation, and only
     /// `Caller::changed` compares it with the present one.
     fn binding(&self, r: &Invocation, caller: &Caller) -> Result<(Trace, Option<Value>)> {
@@ -423,15 +438,7 @@ impl Delivery {
                         // Rendering has no durable mutation. The protected staging
                         // table is the authoritative receipt for this operation.
                         Err(Failure::NoReceipt) => return Ok(Observation::NoReceipt),
-                        Err(Failure::Refused) => return Ok(Observation::Refused),
-                        Err(Failure::NotSent) => return Ok(Observation::NotDispatched),
-                        Err(Failure::Busy(retry_after_seconds, code)) => {
-                            return Ok(Observation::Busy {
-                                retry_after_seconds,
-                                limit: code.and_then(limit),
-                            })
-                        }
-                        Err(error) => return Err(failure(error)),
+                        Err(error) => return self.unsent(error),
                     }
                 };
                 if !consumed {
@@ -464,6 +471,7 @@ impl Delivery {
                         journal.attach(&trace.key, &[&key]).await.map_err(failure)?;
                         let bytes = match office.read(id, &file).await {
                             Err(Error::Unavailable) => return Ok(Observation::NotDispatched),
+                            Err(Error::Denied) => return self.unsent(Failure::NotAllowed),
                             bytes => bytes?,
                         };
                         journal
@@ -519,9 +527,8 @@ impl Delivery {
                         .archive(&key, &request, store, &bearer, mode, budget)
                         .await
                     {
-                        Err(Failure::Refused) => return Ok(Observation::Refused),
-                        Err(Failure::NotSent) => return Ok(Observation::NotDispatched),
-                        status => status.map_err(failure)?,
+                        Ok(status) => status,
+                        Err(error) => return self.unsent(error),
                     }
                 };
                 if matches!(status, Some(Status::Ready(_))) && !reuse_after_ready
@@ -587,6 +594,7 @@ impl Delivery {
                     Err(Failure::Unavailable | Failure::Unknown) if first => {
                         return Ok(Observation::NotDispatched)
                     }
+                    Err(Failure::Denied) if first => return self.unsent(Failure::NotAllowed),
                     ready => ready.map_err(failure)?,
                 };
                 let (issuer, subject) = match row {
@@ -628,11 +636,11 @@ impl Delivery {
                         .release(&request, store, &bearer, mode, budget)
                         .await
                     {
-                        Err(Failure::NotSent) => return Ok(Observation::NotDispatched),
                         // The Document Store accepts no sign-in from the issuer
                         // of this person. It gave no access.
                         Err(Failure::Refused) => return Ok(Observation::RecipientIssuerUnknown),
-                        grant => grant.map_err(failure)?,
+                        Ok(grant) => grant,
+                        Err(error) => return self.unsent(error),
                     };
                     let Some(grant) = grant else {
                         return Ok(Observation::NoReceipt);
@@ -700,6 +708,7 @@ impl Delivery {
                 let reader = if let Some(a) = access {
                     match token(&a.connection.token).await {
                         Err(Error::Unavailable) if first => return Ok(Observation::NotDispatched),
+                        Err(Error::Denied) if first => return self.unsent(Failure::NotAllowed),
                         reader => Some(reader?),
                     }
                 } else {
@@ -772,15 +781,7 @@ impl Delivery {
                             Err(Failure::NoReceipt) if accepted.is_none() => {
                                 return Ok(Observation::NoReceipt)
                             }
-                            Err(Failure::Refused) => return Ok(Observation::Refused),
-                            Err(Failure::NotSent) => return Ok(Observation::NotDispatched),
-                            Err(Failure::Busy(retry_after_seconds, code)) => {
-                                return Ok(Observation::Busy {
-                                    retry_after_seconds,
-                                    limit: code.and_then(limit),
-                                })
-                            }
-                            Err(error) => return Err(failure(error)),
+                            Err(error) => return self.unsent(error),
                         }
                     };
                     journal

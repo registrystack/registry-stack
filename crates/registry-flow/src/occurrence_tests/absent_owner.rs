@@ -271,6 +271,20 @@ async fn an_absent_office_cannot_extend_the_time_of_a_question() {
 }
 
 #[tokio::test]
+async fn a_stopped_question_that_may_have_been_taken_asks_its_office() {
+    let closed = Some(Observation::Closed {
+        evidence: json!({"request":"task"}),
+    });
+    let owner = Scripted::new([Some(Observation::Unknown), closed]);
+    let (flow, caller, run, _dir) = write_once(owner.clone(), Kind::Review, 60).await;
+    let mut at = until_called(&flow, run, &owner, 1).await;
+    command(&flow, &caller, run, Action::Cancel).await;
+    assert!(matches!(work(&flow, run, &mut at).await, Turn::Done(_)));
+    assert_eq!(owner.modes(), [Mode::Dispatch, Mode::Close]);
+    assert_eq!(disposition(&flow, run).await, "closed");
+}
+
+#[tokio::test]
 async fn a_stopped_run_asks_an_absent_owner_again_without_spinning() {
     let owner = register([Some(Observation::Unknown), known()]);
     let (flow, caller, run, _dir) = write_once(owner.clone(), Kind::Exclusive, 60).await;

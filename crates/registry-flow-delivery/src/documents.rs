@@ -7,9 +7,7 @@ use std::collections::BTreeSet;
 
 use base64::{engine::general_purpose::STANDARD, Engine};
 use chrono::{DateTime, TimeDelta, Utc};
-use registry_document_generation_client::{
-    DocumentGenerationClient, DocumentGenerationClientError, DocumentTypeFit,
-};
+use registry_document_generation_client::{DocumentGenerationClient, DocumentTypeFit};
 use registry_documents_client::{
     ActorKind, CustodianRef, DocumentGrantView, DocumentLabel, DocumentStatus, DocumentView,
     DocumentsClient, DocumentsClientError, GrantState, GranteeRef, IssueGrantRequest, PageRequest,
@@ -121,7 +119,7 @@ impl DocumentTemplate {
                 self.package.as_str(),
             )
             .await
-            .map_err(|e| unrendered(&e))
+            .map_err(|e| unrendered(e.status, e.code.is_some()))
     }
 
     pub fn prepare<'a>(
@@ -182,9 +180,8 @@ impl DocumentTemplate {
 /// answer can come from something in front of it, for example a proxy while the
 /// service restarts. A PDF changes nothing outside, so the same request simply
 /// goes again.
-fn unrendered(error: &DocumentGenerationClientError) -> Failure {
-    let owner = error.code.is_some();
-    match error.status {
+fn unrendered(status: Option<u16>, owner: bool) -> Failure {
+    match status {
         Some(429) if owner => Failure::Busy(None, None),
         Some(401 | 403) if owner => Failure::Denied,
         _ => Failure::Unavailable,
@@ -224,15 +221,7 @@ impl Render<'_> {
                 &self.request,
             )
             .await
-            .map_err(|e| match e.status {
-                // The same request would be refused again. The code shows that
-                // Document Generation itself answered.
-                Some(400 | 401 | 403 | 404 | 405 | 413 | 415 | 422) if e.code.is_some() => {
-                    Failure::Refused
-                }
-                _ if e.transport_kind == Some(TransportKind::Connect) => Failure::NotSent,
-                _ => unrendered(&e),
-            })?;
+            .map_err(|e| render_failure(e.transport_kind, e.status, e.code.is_some()))?;
         if !document.warnings.is_empty() {
             return Err(Failure::InvalidEvidence);
         }
@@ -1226,10 +1215,25 @@ impl Store {
     }
 }
 
-/// The first write of a step. A refused connection carried nothing. An answer
-/// with an error can come from something in between, so it proves no such thing.
+/// A code shows that Document Generation itself answered. Its refusal of a
+/// request would come again.
+fn render_failure(transport: Option<TransportKind>, status: Option<u16>, owner: bool) -> Failure {
+    match status {
+        Some(401 | 403) if owner => Failure::NotAllowed,
+        Some(400 | 404 | 405 | 413 | 415 | 422) if owner => Failure::Refused,
+        _ if transport == Some(TransportKind::Connect) => Failure::NotSent,
+        _ => unrendered(status, owner),
+    }
+}
+
+/// The first write of a step. A refused connection carried nothing, and the
+/// owner checks the account before it takes anything. Any other answer with an
+/// error can come from something in between, so it proves no such thing.
 fn write_failure(error: DocumentsClientError) -> Failure {
     match error {
+        DocumentsClientError::Problem {
+            status: 401 | 403, ..
+        } => Failure::NotAllowed,
         DocumentsClientError::Transport {
             kind: TransportKind::Connect,
         } => Failure::NotSent,
@@ -1247,6 +1251,7 @@ fn write_failure(error: DocumentsClientError) -> Failure {
 pub(crate) fn unwritten(error: Failure) -> Failure {
     match error {
         Failure::Unavailable | Failure::Unknown => Failure::NotSent,
+        Failure::Denied => Failure::NotAllowed,
         error => error,
     }
 }
@@ -1286,6 +1291,41 @@ fn an_answer_that_is_not_of_the_owner_decides_nothing() {
             };
             assert_eq!(failure(foreign()), Failure::Unknown, "{status}");
             assert_eq!(write_failure(foreign()), Failure::Unknown, "{status}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use registry_documents_client::DocumentsProtocolFailure;
+
+    #[test]
+    fn only_the_owner_says_that_it_did_not_allow_a_write() {
+        let denied = |status, code| DocumentsClientError::Problem {
+            status,
+            code,
+            current_generation: None,
+            trace_id: None,
+        };
+        let page = |status| DocumentsClientError::Protocol {
+            status,
+            failure: DocumentsProtocolFailure::Status,
+            trace_id: None,
+        };
+        for (status, code) in [
+            (401, ProblemCode::AuthenticationRefused),
+            (403, ProblemCode::ProfileNotAuthorized),
+        ] {
+            assert_eq!(write_failure(denied(status, code)), Failure::NotAllowed);
+            // A read says nothing about a write before it.
+            let read = failure(denied(status, code));
+            assert_eq!(read, Failure::Denied);
+            assert_eq!(unwritten(read), Failure::NotAllowed);
+            assert_eq!(write_failure(page(status)), Failure::Unknown);
+            let render = |owner| render_failure(None, Some(status), owner);
+            assert_eq!(render(true), Failure::NotAllowed);
+            assert_eq!(render(false), Failure::Unavailable);
         }
     }
 }

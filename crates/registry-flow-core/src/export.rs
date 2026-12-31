@@ -8,7 +8,7 @@ use crate::{
         MAPPING_V2_FORMAT, PROVIDER_FORMAT, PROVIDER_V2_FORMAT,
     },
     problem,
-    proposal::{self, Verb, HANDLE},
+    proposal::{self, Verb, HANDLE, PUBLIC_REASON},
     verify_provider, Activity, Basis, Diagnostic, Errors, Field, FlowProvider, Index, Operation,
     Settlement, Trigger, Type,
 };
@@ -857,7 +857,12 @@ fn bind_proposal(
     }
     for (at, absent) in [
         ("/contract/inputs", op.inputs.is_empty()),
-        ("/contract/outputs", op.outputs.is_empty()),
+        (
+            "/contract/outputs",
+            op.outputs
+                .keys()
+                .all(|key| op.activity == Activity::AwaitProposal && key == PUBLIC_REASON),
+        ),
         ("/contract/correlates", op.correlates.is_empty()),
         (
             "/contract/proposal/inputs",
@@ -990,7 +995,8 @@ fn bind_proposal(
             }
             op.inputs = handle(&[])?;
             handle_origins(op);
-            op.outputs = handle(&[])?;
+            // The reviewer's reason is the one result that an author asks for.
+            op.outputs.extend(handle(&[])?);
             if wait.until == proposal::Until::AskOrResolution {
                 let ask = serde_json::from_value(
                     json!({"type":"reference","basis":"confirmed","on":["ask-open"]}),
@@ -1043,6 +1049,11 @@ fn proposal_cause(op: &Operation, finding: &Diagnostic) -> Cause {
             "/contract/origins/proposalId",
             "The proposal handle must come from one step that confirmed it.",
             "Name the operation that returned the proposal of this action, with its settings.",
+        ),
+        "outputs" => cause(
+            member("contract/outputs", PUBLIC_REASON),
+            "The public reason has another form than the register gives it.",
+            "Write type string, maximumLength 2000, maximumUtf8Bytes 2000, optional true, basis confirmed, and on with rejected and changes-requested.",
         ),
         _ => cause(
             "/contract/settings",

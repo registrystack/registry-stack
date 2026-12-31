@@ -308,7 +308,7 @@ fn digest(value: &impl Serialize) -> Result<String> {
 }
 pub(crate) fn failure(error: Failure) -> Error {
     match error {
-        Failure::Denied | Failure::InactiveGrant => Error::Denied,
+        Failure::Denied | Failure::NotAllowed | Failure::InactiveGrant => Error::Denied,
         Failure::Unavailable
         | Failure::Unknown
         | Failure::NoReceipt

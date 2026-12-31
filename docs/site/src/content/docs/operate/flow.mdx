@@ -362,7 +362,7 @@ If a run is `blocked`, its `reason` says why. A person may be waiting, so decide
 
 | Reason | What happened | What to do |
 | --- | --- | --- |
-| `not-sent` | The owner refused the first request of this step. The step made and sent nothing. Earlier steps stay done. | Correct the cause, for example a withdrawn template, and reconcile. Or cancel the run. |
+| `not-sent` | The owner refused the first request of this step. The step made and sent nothing. Earlier steps stay done. | Correct the cause, for example a withdrawn template or a missing right of the account, and reconcile. Or cancel the run. |
 | `recipient-issuer-unknown` | Registry Documents accepts no sign-in from the issuer of this person. Nobody got the access. The document is already stored. | Add the issuer to the Registry Documents runtime configuration and reconcile. Or cancel the run and [remove the document](#find-a-document-that-nobody-can-open). |
 | `unknown` | Nobody knows yet whether the request arrived. | Reconcile. To give the request up, cancel the run and reconcile again. Flow then asks the owner to close its key, so a late request can no longer arrive. |
 | `recovery-expired` | The time for this step ended without a certain answer. | The same as for `unknown`. |
@@ -388,9 +388,14 @@ Give the client a token that states its lifetime and lives longer than 30 second
 
 If an owner refuses a token that has not ended, Flow fetches one fresh token and asks once more.
 It does not repeat a change that the owner could not recognise as the same one.
-If the owner refuses that one too, the run stops with `authority-denied`. Check the grants of the client at the owner, then reconcile.
+If no fresh token comes and the owner may have taken the change, Flow asks the owner before it sends again or closes a cancelled run.
+If the owner refuses that one too, check the grants of the client at the owner. The reason of the run says what follows:
 
-{/* Evidence: crates/registry-flow-host/src/bootstrap/account.rs Account Client::token, crates/registry-flow-host/src/bootstrap.rs signed_in renewed, crates/registry-flow/src/occurrence_tests/absent_owner.rs a_change_waits_for_a_token_and_is_then_sent_once, products/flow/integration/token_runs.py exercise */}
+- **`not-sent`:** The owner refused the change itself and took nothing. Correct the grants and reconcile. Flow then sends the change.
+- **`authority-denied`:** The owner refused a read, or a question about a change that was sent before. Correct the grants and reconcile. Flow asks again.
+- **`unknown`:** An earlier try of the same change got no answer, or the refusal did not come from the owner itself, for example from a proxy. Flow asks the owner before it sends anything again.
+
+{/* Evidence: crates/registry-flow-host/src/bootstrap/account.rs Account Client::token, crates/registry-flow-host/src/bootstrap.rs signed_in renewed, crates/registry-flow-delivery/src/documents.rs only_the_owner_says_that_it_did_not_allow_a_write, crates/registry-flow-host/src/register/action.rs only_the_register_says_that_it_did_not_allow_an_action, crates/registry-flow/src/occurrence_tests/absent_owner.rs a_change_waits_for_a_token_and_is_then_sent_once, products/flow/integration/token_runs.py exercise deny */}
 
 ### Change the account of Flow at an owner
 
@@ -398,8 +403,8 @@ An owner answers an account only about its own requests.
 There are three different changes.
 
 - **A new token, secret or key of the same account.** Keep the reference and put the new value behind it. You can do this at any time, and there is nothing else to do. With `privateKeyJwt`, Flow renews its tokens itself.
-- **Another account.** Pause new submissions, let the open requests to that owner finish, and then change it. A new token issuer counts as another account, because issuer and subject together name the account. If a register or Casework names its callers by another claim (`principalClaim`), a new value of that claim is another account too, and Flow does not notice it.
-- **From `tokenRef` to `privateKeyJwt` for the same account, or back.** You can do this while requests are open, in an [upgrade](https://github.com/registrystack/registry-stack/blob/main/crates/registry-flow/README.md#upgrading-an-installation) with `--prior` and `--prior-installation`. Change nothing else of the operation or its provider, and keep the earlier token file or client until `apply` has finished. The token may have ended. `plan` and `apply` compare the two accounts. They refuse another account, and a token that does not name its account. In both cases let the open requests finish first, or keep the earlier credential. A request that an earlier Flow version prepared does not name its account, so only this comparison protects it: make sure that the token file still belongs to the account that sent the request.
+- **Another account.** Pause new submissions, let the open requests to that owner finish, and then change it. A new token issuer counts as another account, because issuer and subject together name the account. If a register, Casework, the Document Store or Notifications names its callers by another claim (`principalClaim`), a new value of that claim is another account too, and Flow does not notice it.
+- **From `tokenRef` to `privateKeyJwt` for the same account, or back.** You can do this while requests are open, in an [upgrade](https://github.com/registrystack/registry-stack/blob/main/crates/registry-flow/README.md#upgrading-an-installation) with `--prior` and `--prior-installation`. Change nothing else of the operation or its provider, and keep the earlier token file or client until `apply` has finished. Flow reads it where the earlier installation says, and nobody needs it afterwards. The token may have ended. The owner must admit the new client too: the Document Store and Notifications choose the access profile by the client that asks. `plan` and `apply` compare the two accounts. They refuse another account, and a token that does not name its account. In both cases let the open requests finish first, or keep the earlier credential. A request that an earlier Flow version prepared does not name its account, so only this comparison protects it: make sure that the token file still belongs to the account that sent the request.
 
 If another account comes earlier, the runs that miss an answer wait with the reason `account-changed` until the earlier account is back.
 Flow sends nothing and asks the owner nothing, because its answer to the new account would say nothing about the earlier request.

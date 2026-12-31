@@ -202,7 +202,7 @@ impl Field {
 
     // A Unicode scalar occupies one to four UTF-8 bytes. Both limits must
     // hold, including when mapping a character-only source to a byte limit.
-    fn string_limits(&self) -> Option<(u32, u32)> {
+    pub(crate) fn string_limits(&self) -> Option<(u32, u32)> {
         let chars = self.maximum_length?.get();
         let bytes = self.maximum_utf8_bytes.map_or(4 * chars, |m| m.get());
         Some((chars.min(bytes), bytes.min(4 * chars)))

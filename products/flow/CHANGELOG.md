@@ -227,6 +227,11 @@
 - An `await-proposal` task can have a timer boundary. If the register answers
   at the deadline that the change is still open, the run takes that path. See
   [wait for a reviewed change](activities.md#wait-for-a-reviewed-change).
+- `await-proposal` can pass on the public reason of a refusal or a return. List
+  the optional output `publicReason` in its contract or mapping. The run stores
+  the text only then.
+- An end event can give an optional value to the caller. The result leaves out
+  the field when there is no value. Before, `flow check` refused such an end.
 - A condition event on an office step or an `await-proposal` task ends the wait
   when an earlier read gives another code, for example because the record was
   withdrawn. Flow repeats that read, closes the open work and takes the path of
@@ -259,7 +264,14 @@
   `tokenRef` still needs somebody to renew it. An operation with both is refused.
 - An upgrade can move an operation from `tokenRef` to `privateKeyJwt`, or back,
   while its requests are open, if both are the same account and nothing else of
-  the connection changes. `plan` and `apply` compare the two accounts.
+  the connection changes. `plan` and `apply` compare the two accounts. After
+  `apply` nobody needs the earlier token file or client. The host reads it from
+  the secret providers of the earlier installation.
+- In format v1alpha2, a write that its owner itself refuses with 401 or 403 took
+  nothing. The run holds with the reason `not-sent`, and after the grants are
+  corrected `reconcile` sends it. A 401 or 403 that does not come from the owner,
+  for example from a proxy, leaves open what became of the write. This covers
+  register actions, proposal commands, reviews, documents and messages.
 - A run without a token for its owner waits with the reason `token-unavailable`,
   uses up no attempt and goes on by itself. A client that the sign-in service
   refuses is reported once as a warning. Before, a missing token had the reason

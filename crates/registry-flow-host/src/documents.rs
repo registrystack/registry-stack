@@ -259,7 +259,7 @@ async fn token(source: &Arc<dyn TokenProvider>) -> Result<BearerToken> {
 
 fn failure(error: Failure) -> Error {
     match error {
-        Failure::Denied | Failure::InactiveGrant => Error::Denied,
+        Failure::Denied | Failure::NotAllowed | Failure::InactiveGrant => Error::Denied,
         Failure::Unavailable
         | Failure::Unknown
         | Failure::NoReceipt

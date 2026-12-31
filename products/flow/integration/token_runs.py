@@ -2,6 +2,7 @@
 """Move an installation from a token file to a client of the host while a change is open.
 
 Then let the host renew its own tokens while changes wait, and send each of them once.
+At last deny the Document Store to a run that has just given an access, and cancel that run.
 """
 
 import argparse
@@ -11,6 +12,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
+import re
+import secrets
 import subprocess
 import tempfile
 import threading
@@ -23,10 +26,12 @@ import psycopg
 
 import account_runs
 import creation_runs as creation
+import delivery_runs as delivery
 import hosted
 from projects import read, write
 from receiver import wait_for
 from services import database, loopback
+from verifier import verified_store
 
 ISSUER = "https://sign-in.example.test"
 CLIENT = "flow-worker"
@@ -35,6 +40,7 @@ SCOPES = ["storage:open"]
 # The host renews 30 seconds before the end, so each token serves for three seconds.
 LIFETIME = 33
 DONE = ("completed", None, "committed", 1)
+SKIP = {"host", "connection", "content-length", "transfer-encoding"}
 
 
 class Quiet(BaseHTTPRequestHandler):
@@ -56,6 +62,27 @@ class Quiet(BaseHTTPRequestHandler):
         self.reply(status, json.dumps(value).encode(),
                    [("Content-Type", "application/json"), ("Cache-Control", "no-store")])
 
+    def problem(self, product, status, code):
+        """Refuse the request in the words of the owner itself."""
+        trace = secrets.token_hex(16)
+        body = dict(type=f"https://id.registrystack.org/problems/{product}/" + code.replace(".", "/"),
+                    title="Refused", status=status, detail="The test refused this request.", code=code, traceId=trace)
+        self.reply(status, json.dumps(body).encode(),
+                   [("Content-Type", "application/problem+json"), ("Cache-Control", "no-store"),
+                    ("traceparent", f"00-{trace}-{secrets.token_hex(8)}-01")])
+
+    def ask(self, owner, raw):
+        """The answer of the owner to this request."""
+        peer = HTTPConnection(owner.hostname, owner.port, timeout=30)
+        try:
+            peer.request(self.command, self.path, raw or None,
+                         {k: v for k, v in self.headers.items() if k.lower() not in SKIP})
+            reply = peer.getresponse()
+            data = reply.read(4 * 1024 * 1024)
+        finally:
+            peer.close()
+        return reply.status, data, [(k, v) for k, v in reply.getheaders() if k.lower() not in SKIP]
+
 
 @contextmanager
 def serve(handler):
@@ -70,9 +97,9 @@ def serve(handler):
 
 
 class SignIn:
-    """A sign-in service that checks each client assertion and gives short tokens of the register."""
-    def __init__(self, service):
-        self.service = service
+    """A sign-in service that checks each client assertion and gives short tokens of one person at an owner."""
+    def __init__(self, service, person, resource):
+        self.service, self.person, self.resource = service, person, resource
         self.away, self.known = threading.Event(), threading.Event()
         self.known.set()
         self.lock, self.used = threading.Lock(), set()
@@ -87,10 +114,14 @@ class SignIn:
         return token
 
     def fresh(self):
-        """A new token of the same person, as the register accepts it."""
-        person = account_runs.PEOPLE["first"]
-        self.service.roles.pop((person, None), None)
-        return self.service.token(person)["Authorization"].split(" ", 1)[1]
+        """A new token of the same person, as the owner accepts it."""
+        self.service.roles.pop((self.person, None), None)
+        return self.service.token(self.person)["Authorization"].split(" ", 1)[1]
+
+    def client(self, origin, client, key):
+        """What an installation says about the client of the host."""
+        return dict(tokenEndpoint=origin + "/token", clientIdRef=client, clientAssertionKeyRef=key,
+                    clientAssertionAudience=ISSUER, resource=self.resource, scopes=SCOPES)
 
     def verify(self, fields):
         claims = jwt.decode(fields["client_assertion"][0], self.public, algorithms=["ES256"], issuer=CLIENT,
@@ -98,7 +129,7 @@ class SignIn:
         assert claims["sub"] == CLIENT and claims["jti"] not in self.used
         self.used.add(claims["jti"])
         assert fields["grant_type"] == ["client_credentials"]
-        assert fields["resource"] == [RESOURCE] and fields["scope"] == SCOPES
+        assert fields["resource"] == [self.resource] and fields["scope"] == SCOPES
 
     def handler(self):
         owner = self
@@ -150,27 +181,54 @@ class Gate:
                                             if name in json.loads(raw)), "create"))
                     if gate.refuse.is_set():
                         gate.refuse.clear()
-                        self.answer(401, dict(code="unauthenticated"))
+                        self.problem("registry-breg", 401, "authentication.refused")
                         return
-                ignore = {"host", "connection", "content-length", "transfer-encoding"}
-                peer = HTTPConnection(gate.owner.hostname, gate.owner.port, timeout=30)
-                try:
-                    peer.request(self.command, self.path, raw or None,
-                                 {k: v for k, v in self.headers.items() if k.lower() not in ignore})
-                    reply = peer.getresponse()
-                    data = reply.read(4 * 1024 * 1024)
-                finally:
-                    peer.close()
+                answer = self.ask(gate.owner, raw)
                 if self.command == "POST" and gate.lost:
                     act, gate.lost = gate.lost, None
                     act()
                     self.close_connection = True
                     return
-                self.reply(reply.status, data, [(k, v) for k, v in reply.getheaders() if k.lower() not in ignore])
+                self.reply(*answer)
 
             do_GET = do_POST = handle_request
 
         return Channel
+
+
+class Shelf:
+    """The Document Store. Once it has given an access, it denies the account while the sign-in service is away."""
+    ROUTES = (("POST", "grants", "grant"), ("POST", "grant-settlements", "settle"), ("GET", "", "read"))
+
+    def __init__(self, service, sign_in):
+        self.owner, self.sign_in = loopback(service.origins["documents"]), sign_in
+        self.given, self.denied, self.calls = threading.Event(), threading.Event(), []
+
+    def handler(self):
+        shelf = self
+
+        class Documents(Quiet):
+            def handle_request(self):
+                raw = self.body()
+                found = re.fullmatch(r"/v1/documents/[a-f0-9-]+/?([a-z-]*)", self.path)
+                call = next((name for method, route, name in shelf.ROUTES
+                             if found and (method, route) == (self.command, found[1])), None)
+                if call:
+                    shelf.calls.append(call)
+                if shelf.given.is_set() and shelf.sign_in.away.is_set():
+                    self.problem("registry-documents", 403, "profile.not-authorized")
+                    if call == "read":
+                        shelf.denied.set()
+                    return
+                answer = self.ask(shelf.owner, raw)
+                if call == "grant" and answer[0] == 201:
+                    shelf.sign_in.away.set()
+                    shelf.given.set()
+                self.reply(*answer)
+
+            do_GET = do_POST = handle_request
+
+        return Documents
 
 
 class Vault:
@@ -296,19 +354,92 @@ def run(binaries, postgres):
         place = root / "flow-db"
         place.mkdir(mode=0o700)
         db = stack.enter_context(database(place, postgres))
-        sign_in = SignIn(service)
+        sign_in = SignIn(service, account_runs.PEOPLE["first"], RESOURCE)
         gate = Gate(service, sign_in)
         vault = Vault(root / "vault", sign_in, db["RSTACK_DEV_DATABASE_CA"])
         tokens = stack.enter_context(serve(sign_in.handler()))
         endpoint = stack.enter_context(serve(gate.handler()))
-        client = dict(tokenEndpoint=tokens + "/token", clientIdRef="secret:file/client",
-                      clientAssertionKeyRef="secret:file/key", clientAssertionAudience=ISSUER,
-                      resource=RESOURCE, scopes=SCOPES)
+        client = sign_in.client(tokens, "secret:file/client", "secret:file/key")
         host = creation.install(root, binaries, db, service, draft, digest, endpoint, vault=vault.root)
         case, command, prior = switch(root, binaries, host, service, vault, gate, client)
         with hosted.serving(command, host.env, host.origin, prior=prior):
             assert case.ended() == (*DONE, ["create", "observeReceipt"])
             exercise(case.host, service, vault, sign_in, gate, prior)
+
+
+def current(project):
+    """The project of a journey in the format of today."""
+    for path in (project / "flow.yaml", *sorted((project / "contracts/providers").iterdir())):
+        doc = read(path)
+        doc["apiVersion"] = doc["apiVersion"].replace("/v1alpha1", "/v1alpha2")
+        doc.pop("capabilityVersion")
+        for contracts in doc.get("operations", {}).values():
+            for contract in contracts:
+                contract["recovery"]["settlement"] = "by-key"
+        write(path, doc)
+
+
+def deny(binaries, postgres):
+    """The store has given the access when it denies the next read. Cancelling must not call it unsent."""
+    with tempfile.TemporaryDirectory(prefix="denied-") as directory, ExitStack() as stack:
+        root = Path(directory)
+        journey = delivery.build_project(root / "flow", "grant")
+        current(root / "flow")
+        db = stack.enter_context(database(root, postgres))
+        service = stack.enter_context(delivery.owners(binaries, postgres))
+        stack.enter_context(verified_store(service, root, expected="Membership"))
+        existing = delivery.existing_version(service, delivery.reference_pdf(service, delivery.LETTER))
+        sign_in = SignIn(service, "documents-reader", read(service.source / "dev.yaml")["audiences"]["documents"])
+        shelf = Shelf(service, sign_in)
+        tokens = stack.enter_context(serve(sign_in.handler()))
+        env = dict(creation.environment(), **hosted.operator(documents=True, cancel=True),
+                   DATABASE=db["RSTACK_DEV_DATABASE_URL"], CA=Path(db["RSTACK_DEV_DATABASE_CA"]).read_text(),
+                   AUDIT_KEY=secrets.token_hex(32), CLIENT=CLIENT, CLIENT_KEY=json.dumps(sign_in.key))
+
+        def adapt(config, runtime):
+            grant = config["providers"]["custody"]["operations"]["release"]
+            del grant["tokenRef"]
+            grant["privateKeyJwt"] = sign_in.client(tokens, "secret:env/CLIENT", "secret:env/CLIENT_KEY")
+            runtime["clients"]["supervisor"]["scopes"]["flow:cancel"] = "cancel"
+
+        store = service.origins["documents"]
+        service.origins["documents"] = stack.enter_context(serve(shelf.handler()))
+        host, _ = delivery.hosted_setup(argparse.Namespace(flow_bin_dir=binaries), service, root, env, journey,
+                                        existing, stack, adapt)
+        service.origins["documents"] = store
+
+        def cancel(admission):
+            assert shelf.denied.wait(60), shelf.calls
+            assert host.status(admission)["state"] not in account_runs.ENDS
+            with psycopg.connect(env["DATABASE"], sslmode="verify-full", sslrootcert=db["RSTACK_DEV_DATABASE_CA"],
+                                 options="-c default_transaction_read_only=on") as ledger:
+                def effect():
+                    ledger.rollback()
+                    return ledger.execute("SELECT disposition, first_handed_at IS NOT NULL, evidence"
+                                          " FROM registry_flow.flow_effects WHERE run_id=%s",
+                                          (admission["run"],)).fetchone()
+
+                account_runs.command(host, admission, "cancel")
+                # Nobody can be asked now, so the run cannot end.
+                time.sleep(5)
+                status, open_effect = host.status(admission), effect()
+                print("denied and cancelled", status["state"], status["reason"], *open_effect[:2], shelf.calls,
+                      flush=True)
+                assert status["state"] not in account_runs.ENDS and open_effect[:2] == (None, True)
+                sign_in.away.clear()
+                status = wait_for(lambda: (now := host.status(admission))["state"] in account_runs.ENDS and now, 90)
+                disposition, _, evidence = effect()
+            print("signed in again", status["state"], status["reason"], disposition, shelf.calls, flush=True)
+            assert (status["state"], status["reason"], disposition) == ("cancelled", None, "committed")
+            # The ledger names the one access that the store holds.
+            held = service.request("documents", f"/v1/documents/{existing[0]}/grants", "documents-reader")[1]
+            [grant] = held["items"]
+            assert evidence["receipt"]["grant"]["receipt"]["id"] == grant["id"] and grant["state"] == "active"
+
+        with hosted.serving(host.command, env, host.origin):
+            delivery.submit(host, journey.process, delivery.values(journey, existing), observe=cancel)
+        assert shelf.calls.count("grant") == 1 and shelf.calls.count("settle") >= 1, shelf.calls
+        assert not sign_in.failures, sign_in.failures
 
 
 if __name__ == "__main__":
@@ -319,3 +450,4 @@ if __name__ == "__main__":
                         required="FLOW_PG_BIN" not in os.environ)
     args = parser.parse_args()
     run(args.bin_dir.resolve(), args.postgres_bin_dir.resolve())
+    deny(args.bin_dir.resolve(), args.postgres_bin_dir.resolve())

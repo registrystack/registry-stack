@@ -91,6 +91,23 @@ While the register cannot be reached, the run keeps waiting. The timer does not
 withdraw the change: it stays open in the register. An approval that expired
 there before it was used gives `needs-resubmission`.
 
+To pass on why a change was refused, list the output `publicReason` in the
+contract of `await-proposal`:
+
+```json
+"publicReason": {"type": "string", "maximumLength": 2000, "maximumUtf8Bytes": 2000,
+                 "optional": true, "on": ["rejected", "changes-requested"], "basis": "confirmed"}
+```
+
+It holds the text that the reviewer released for the person who asked, never the
+private note. The register does not promise one, so the output is always
+optional. A document or a message takes it through an optional input. Write the
+template so that it also reads well without a reason, for example "Your change
+was refused. Ask the office for the reason." An end gives the reason to the
+caller when the output has `"publish": true`, and leaves it out when nobody gave
+one. If every refusal must carry a reason, set `publicReason: required` for that
+outcome in the review policy.
+
 ## Ask an office or request a decision
 
 `ask-an-office` and `request-decision` select one installed Casework policy
@@ -126,8 +143,8 @@ Use `shownFiles` for explicitly selected prior files. Check each field
 and index against its answer role and frozen version. A write that relies
 on a displayed file must bind that exact evidence in its BReg approval
 guard. Private notes stay with the owner. An optional public reason may
-be omitted. Only an authorized result with a guaranteed field may make
-that field mandatory at an end event.
+be omitted. An end event then leaves out that field. Only an authorized
+result with a guaranteed field may make that field mandatory at an end event.
 
 The approval reference must be the configured receipt field. When named
 `receipt`, it remains reserved for that use. The installation checks its

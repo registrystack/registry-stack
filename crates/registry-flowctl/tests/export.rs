@@ -630,6 +630,51 @@ fn proposal_steps_export_the_contract_that_a_reviewer_would_write() {
     assert!(!check().0);
 }
 
+/// The exporter writes every other result of a wait. The author asks for the
+/// reviewer's words, because a run stores what its contract lists.
+#[test]
+fn a_wait_exports_the_public_reason_only_when_its_author_asks_for_it() {
+    let report = proposal_report("manual");
+    let reason = json!({"type":"string","maximumLength":2000,"maximumUtf8Bytes":2000,
+        "optional":true,"on":["rejected","changes-requested"],"basis":"confirmed"});
+    let outputs = |step: &str, fields: Value| {
+        let mut mapping = proposal_mapping();
+        mapping["operations"][step][0]["contract"]["outputs"] = fields;
+        export(&mapping, &report).map(|exported| exported["operations"][step][0]["outputs"].clone())
+    };
+    let plain = outputs("eligible", json!({})).unwrap();
+    assert!(plain.get("publicReason").is_none());
+    let mut asked = outputs("eligible", json!({"publicReason":reason})).unwrap();
+    let field = asked
+        .as_object_mut()
+        .unwrap()
+        .remove("publicReason")
+        .unwrap();
+    assert_eq!(asked, plain);
+    for member in [
+        "type",
+        "maximumLength",
+        "maximumUtf8Bytes",
+        "optional",
+        "on",
+        "basis",
+    ] {
+        assert_eq!(field[member], reason[member], "{member}");
+    }
+    let mut certain = reason.clone();
+    certain["optional"] = json!(false);
+    refused(
+        outputs("eligible", json!({"publicReason":certain})),
+        "/operations/eligible/0/contract/outputs/publicReason",
+        "public reason",
+    );
+    refused(
+        outputs("submit", json!({"publicReason":reason})),
+        "/operations/submit/0/contract/outputs",
+        "exporter writes",
+    );
+}
+
 #[test]
 fn a_proposal_step_that_the_register_would_refuse_is_not_exported() {
     let report = proposal_report("manual");
