@@ -347,7 +347,8 @@ async fn certificate_owner_installs_payload_cleanup_after_the_journal() {
             "handoff-v1",
             "handoff-retention-v1",
             "handoff-upload-v1",
-            "handoff-terminal-v1"
+            "handoff-terminal-v1",
+            "handoff-spent-v1"
         ]
     );
 }

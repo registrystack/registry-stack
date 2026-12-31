@@ -253,6 +253,7 @@ pub const OPERATIONS: &[Operation] = &[
             ProblemCode::TemplateRenderRefused,
             ProblemCode::RateLimitExceeded,
             ProblemCode::QuotaExceeded,
+            ProblemCode::RecipientQuotaExceeded,
             ProblemCode::ServiceUnavailable,
         ],
     },
@@ -587,12 +588,13 @@ async fn submit_message(
     Ok((status, Json(answer.receipt)).into_response())
 }
 
-/// Count a refusal by the request rate or the daily limit under the limit
+/// Count a refusal by the request rate or a daily limit under the limit
 /// that refused.
 fn count_limit_refusal(metrics: &Metrics, problem: ProblemCode) {
     match problem {
         ProblemCode::RateLimitExceeded => metrics.record_limit_refusal(LimitKind::Rate),
         ProblemCode::QuotaExceeded => metrics.record_limit_refusal(LimitKind::Daily),
+        ProblemCode::RecipientQuotaExceeded => metrics.record_limit_refusal(LimitKind::Recipient),
         _ => {}
     }
 }
@@ -1272,6 +1274,7 @@ const fn attribution(problem: ProblemCode) -> Attribution {
         | ProblemCode::MessageTerminal
         | ProblemCode::QuotaExceeded
         | ProblemCode::ReceiptUnresolved
+        | ProblemCode::RecipientQuotaExceeded
         | ProblemCode::RequestBodyTooLarge
         | ProblemCode::RequestInvalid
         | ProblemCode::RequestMethodNotAllowed

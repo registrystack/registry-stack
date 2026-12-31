@@ -2,7 +2,7 @@
 //! Entries are installed capabilities. Re-read the pinned source on every
 //! attempt. No contact or secret may be persisted in an effect or echoed.
 use super::*;
-use registry_documents_client::{ActorKind, GranteeRef};
+use registry_flow_core::recovery::{INVALID_ADDRESS, NO_ADDRESS};
 use registry_notifications_client::Recipient;
 use registry_platform_yaml::Url;
 
@@ -126,86 +126,55 @@ pub(super) fn select(
         .ok_or(Error::Denied)
 }
 
-/// A row that one step reads. `person` tells rows apart and is never shown.
-pub(crate) struct Listed {
-    row: usize,
-    person: String,
-    named: bool,
+/// The one check of an address: a single email address or an E.164 number.
+pub(super) fn address(text: &str) -> Option<Recipient> {
+    let recipient = if text.contains('@') {
+        Recipient::Email(text.into())
+    } else {
+        Recipient::Phone(text.into())
+    };
+    recipient.is_well_formed().then_some(recipient)
 }
 
-pub(super) fn listed(entries: Value, process: &str, selector: &str) -> Result<Vec<Listed>> {
-    Ok(rows(entries)?
-        .into_iter()
-        .enumerate()
-        .filter(|(_, e)| e.process.as_str() == process && e.selector.as_str() == selector)
-        .map(|(i, e)| Listed {
-            row: i + 1,
-            person: json!([
-                e.issuer,
-                e.subject,
-                e.source,
-                e.object_type,
-                e.application,
-                e.selector,
-                e.recipient
-            ])
-            .to_string(),
-            named: e.recipient_sign_in_issuer.is_some(),
-        })
-        .collect())
+/// The recipient of a message whose address the run or the step gives, or the
+/// reason why there is none. The reason never repeats the address.
+pub(super) fn recipient(
+    given: Option<&str>,
+    channel: Transport,
+) -> std::result::Result<Recipient, &'static str> {
+    let text = given
+        .filter(|text| !text.trim().is_empty())
+        .ok_or(NO_ADDRESS)?;
+    address(text)
+        .filter(|found| carries(channel, found))
+        .ok_or(INVALID_ADDRESS)
 }
 
-/// The rows that do not say where a person signs in, by their place in the
-/// file. `steps` are all the lists of one process, because the grant and the
-/// notice about it can read different ones.
-pub(crate) fn unnamed(process: &str, steps: &[(&str, Vec<Listed>)]) -> Vec<Value> {
-    let named: BTreeSet<_> = steps
-        .iter()
-        .flat_map(|(_, rows)| rows)
-        .filter(|row| row.named)
-        .map(|row| row.person.as_str())
-        .collect();
-    let mut found = Vec::new();
-    for (step, rows) in steps {
-        let open = || rows.iter().filter(|row| !row.named);
-        if open().next().is_none() {
-            continue;
-        }
-        let places: Vec<_> = open().map(|row| row.row).collect();
-        let mut item = json!({"process":process,"step":step,"rows":places});
-        let elsewhere: Vec<_> = open()
-            .filter(|row| named.contains(row.person.as_str()))
-            .map(|row| row.row)
-            .collect();
-        if !elsewhere.is_empty() {
-            item["namedInAnotherList"] = json!(elsewhere);
-        }
-        found.push(item);
-    }
-    found
-}
-
-impl Config {
-    /// The people whom this step gives access, or tells about it.
-    pub(crate) fn readers(
-        &self,
-        resolver: &SecretResolver,
-        process: &str,
-        selector: &str,
-    ) -> Result<Option<Vec<Listed>>> {
-        match self {
-            Self::Grant { directory, .. }
-            | Self::Message {
-                directory,
-                access: Some(_),
-                ..
-            } => listed(directory.read(resolver)?, process, selector).map(Some),
-            _ => Ok(None),
-        }
+pub(super) fn carries(channel: Transport, recipient: &Recipient) -> bool {
+    match recipient {
+        Recipient::Email(_) => matches!(channel, Transport::Smtp | Transport::Email),
+        Recipient::Phone(_) => matches!(channel, Transport::Sms | Transport::SmsReports),
     }
 }
 
 impl Directory {
+    /// The address of an office that the operator listed by name.
+    pub(super) fn office(
+        &self,
+        resolver: &SecretResolver,
+        name: &str,
+        channel: Transport,
+    ) -> Result<Recipient> {
+        let entries: BTreeMap<LocalId, String> = serde_json::from_value(self.read(resolver)?)?;
+        let (_, text) = entries
+            .iter()
+            .find(|(entry, _)| entry.as_str() == name)
+            .ok_or(Error::Denied)?;
+        address(text)
+            .filter(|found| carries(channel, found))
+            .ok_or(Error::Invalid)
+    }
+
     fn read(&self, resolver: &SecretResolver) -> Result<Value> {
         let raw = resolver
             .resolve_binary_reference(&self.entries_ref)
@@ -239,16 +208,7 @@ impl Directory {
                 return Err(Error::Incompatible);
             }
             if let Some(channel) = channel {
-                require(matches!(
-                    (&row.address, channel),
-                    (
-                        Some(Recipient::Email(_)),
-                        Transport::Smtp | Transport::Email
-                    ) | (
-                        Some(Recipient::Phone(_)),
-                        Transport::Sms | Transport::SmsReports
-                    )
-                ))?;
+                require(row.address.as_ref().is_some_and(|to| carries(channel, to)))?;
             }
         }
         if !matched {

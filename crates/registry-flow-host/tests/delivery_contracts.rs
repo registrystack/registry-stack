@@ -25,13 +25,17 @@ fn letter() -> Value {
         "origins":{"notice":start("notice"),"issuedAt":start("issuedAt")}})
 }
 
+fn address() -> Value {
+    json!({"type":"string","maximumLength":254,"optional":true,"basis":"confirmed"})
+}
+
 fn email() -> Value {
     json!({"activity":"send-message",
         "settings":{"sender":"office","template":"ready","version":"1","locale":"en",
-            "selector":"applicant","evidence":"accepted"},
+            "evidence":"accepted"},
         "recipient":"mail-service","purpose":"send-email",
-        "inputs":{"application":{"type":"reference","basis":"confirmed"},"notice":text()},
-        "origins":{"application":start("application"),"notice":start("notice")}})
+        "inputs":{"to":address(),"notice":text()},
+        "origins":{"to":start("to"),"notice":start("notice")}})
 }
 
 fn provider(name: &str, operation: &Value) -> Vec<u8> {
@@ -67,8 +71,7 @@ fn install(
             }
             grant
         }
-        _ => json!({"type":"message","transport":transport,"data":data,
-            "directory":people()}),
+        _ => json!({"type":"message","transport":transport,"data":data}),
     };
     install_as(name, operation, &delivery)
 }
@@ -121,7 +124,15 @@ fn an_email_without_recovery_is_installed_with_one_hour_of_patience() {
         .iter()
         .map(|c| c.as_str())
         .collect();
-    assert_eq!(codes, ["accepted"]);
+    assert_eq!(codes, ["accepted", "no-recipient"]);
+    assert_eq!(op.outputs["message"].on.len(), 1);
+    let reason = &op.outputs["reason"];
+    assert!(reason
+        .codes
+        .iter()
+        .map(|c| c.as_str())
+        .eq(["no-address", "invalid-address"]));
+    assert!(reason.on.iter().map(|c| c.as_str()).eq(["no-recipient"]));
     for transport in ["smtp", "email"] {
         assert!(install("notifications.email", &email(), transport).is_ok());
     }
@@ -421,7 +432,12 @@ const DONE: &str = r#"<endEvent id="end" name="Finished"/><sequenceFlow id="b" s
 fn letter_form() -> Value {
     json!({"notice":text(),"issuedAt":{"type":"instant","basis":"confirmed"}})
 }
-const EMAIL_CALL: &str = r#"<flow:input name="application" from="start.application"/><flow:input name="notice" from="start.notice"/>"#;
+fn email_form() -> Value {
+    json!({"to":address(),"notice":text()})
+}
+
+const EMAIL_CALL: &str =
+    r#"<flow:input name="to" from="start.to"/><flow:input name="notice" from="start.notice"/>"#;
 const LETTER_CALL: &str = r#"<flow:input name="notice" from="start.notice"/><flow:input name="issuedAt" from="start.issuedAt"/>"#;
 
 #[test]
@@ -437,7 +453,7 @@ fn the_check_accepts_the_letter_and_the_email_that_the_host_installs() {
         ),
         none
     );
-    let form = json!({"application":{"type":"reference","basis":"confirmed"},"notice":text()});
+    let form = email_form();
     assert_eq!(
         project("notifications.email", &email(), &form, EMAIL_CALL, DONE),
         none
@@ -446,32 +462,150 @@ fn the_check_accepts_the_letter_and_the_email_that_the_host_installs() {
 
 #[test]
 fn the_check_names_the_step_and_the_remedy_for_what_the_host_refuses() {
-    let mut failed = letter();
-    failed["outputs"] =
-        json!({"status":{"type":"code","codes":["rendered","failed"],"basis":"confirmed"}});
-    let fork = r#"<exclusiveGateway id="made" name="Made?"/><sequenceFlow id="b" sourceRef="work" targetRef="made"/><endEvent id="end" name="Finished"/><endEvent id="none" name="Failed"/><sequenceFlow id="c" sourceRef="made" targetRef="end"><conditionExpression xsi:type="bpmn:tFormalExpression">work.status = "rendered"</conditionExpression></sequenceFlow><sequenceFlow id="d" sourceRef="made" targetRef="none"><conditionExpression xsi:type="bpmn:tFormalExpression">work.status = "failed"</conditionExpression></sequenceFlow>"#;
-    let problems = project(
+    let mut odd = letter();
+    odd["settings"]["channel"] = json!("print");
+    let said = project(
         "document-generation.document",
-        &failed,
+        &odd,
         &letter_form(),
         LETTER_CALL,
-        fork,
+        DONE,
+    )
+    .join("\n");
+    assert!(
+        said.contains("Make the letter") && said.contains("Remove channel"),
+        "{said}"
     );
-    let said = problems.join("\n");
-    assert!(said.contains("Make the letter"), "{said}");
     for word in ["settlement", "digest", "pin", "by-key", "protection"] {
         assert!(!said.contains(word), "{word}: {said}");
     }
-    assert!(install("document-generation.document", &failed, "").is_err());
+    assert!(install("document-generation.document", &odd, "").is_err());
 
-    // A fixed value in an email: the host takes values of the flow only.
-    let form = json!({"application":{"type":"reference","basis":"confirmed"}});
-    let call = r#"<flow:input name="application" from="start.application"/><flow:input name="notice" value="Ready"/>"#;
-    let said = project("notifications.email", &email(), &form, call, DONE).join("\n");
+    let mut listed = email();
+    listed["settings"]["selector"] = json!("applicant");
+    let said = project(
+        "notifications.email",
+        &listed,
+        &email_form(),
+        EMAIL_CALL,
+        DONE,
+    )
+    .join("\n");
     assert!(
-        said.contains("Make the letter") && said.contains("notice"),
+        said.contains("Make the letter")
+            && said.contains("Remove selector")
+            && said.contains("Add the value to"),
         "{said}"
     );
+    assert!(install("notifications.email", &listed, "smtp").is_err());
+}
+
+/// One path and one end for each outcome.
+fn fork(outcomes: &[&str]) -> String {
+    let mut xml = String::from(
+        r#"<exclusiveGateway id="made" name="Made?"/><sequenceFlow id="b" sourceRef="work" targetRef="made"/>"#,
+    );
+    for (i, code) in outcomes.iter().enumerate() {
+        xml += &format!(
+            r#"<endEvent id="end{i}" name="End {i}"/><sequenceFlow id="to{i}" sourceRef="made" targetRef="end{i}"><conditionExpression xsi:type="bpmn:tFormalExpression">work.status = "{code}"</conditionExpression></sequenceFlow>"#
+        );
+    }
+    xml
+}
+
+/// The status alone asks for the path. The rest is filled in.
+#[test]
+fn a_refused_request_gets_a_path_of_its_own_if_the_author_draws_one() {
+    for (name, mut operation, form, call, outcomes) in [
+        (
+            "document-generation.document",
+            letter(),
+            letter_form(),
+            LETTER_CALL,
+            &["rendered", "failed"][..],
+        ),
+        (
+            "notifications.email",
+            email(),
+            email_form(),
+            EMAIL_CALL,
+            &["accepted", "refused", "no-recipient"][..],
+        ),
+    ] {
+        operation["outputs"] =
+            json!({"status":{"type":"code","codes":&outcomes[..2],"basis":"confirmed"}});
+        install(name, &operation, "smtp").unwrap();
+        let op = decoded(name, &operation);
+        assert!(op.outputs.len() > 1);
+        assert_eq!(op.outputs["status"].codes.len(), outcomes.len());
+        let problems = project(name, &operation, &form, call, &fork(outcomes));
+        assert!(problems.is_empty(), "{problems:?}");
+    }
+}
+
+/// The values of a template and the address come from anywhere: fixed, perhaps
+/// missing, or written by a person.
+#[test]
+fn a_letter_and_a_message_take_any_value() {
+    for (name, whole, form, call) in [
+        (
+            "document-generation.document",
+            letter(),
+            letter_form(),
+            LETTER_CALL,
+        ),
+        ("notifications.email", email(), email_form(), EMAIL_CALL),
+    ] {
+        let mut fixed = whole.clone();
+        fixed["inputs"]["notice"] = json!({"type":"string","maximumLength":60,"constant":true});
+        fixed["origins"].as_object_mut().unwrap().remove("notice");
+        install(name, &fixed, "smtp").unwrap();
+        let written = call.replace(r#"from="start.notice""#, r#"value="Come on Monday""#);
+        let problems = project(name, &fixed, &form, &written, DONE);
+        assert!(problems.is_empty(), "{name}: {problems:?}");
+
+        let mut missing = whole.clone();
+        missing["inputs"]["notice"]["optional"] = json!(true);
+        install(name, &missing, "smtp").unwrap();
+        let mut perhaps = form.clone();
+        perhaps["notice"]["optional"] = json!(true);
+        let problems = project(name, &missing, &perhaps, call, DONE);
+        assert!(problems.is_empty(), "{name}: {problems:?}");
+    }
+    for (to, transport) in [
+        ("office@example.test", "smtp"),
+        ("+15555550100", "sms"),
+        ("licensing-office", "email"),
+    ] {
+        let mut fixed = email();
+        fixed["inputs"]["to"] = json!({"type":"string","maximumLength":254,"constant":true});
+        fixed["origins"].as_object_mut().unwrap().remove("to");
+        install("notifications.email", &fixed, transport).unwrap();
+        let call = EMAIL_CALL.replace(r#"from="start.to""#, &format!(r#"value="{to}""#));
+        let form = json!({"notice":text()});
+        let problems = project("notifications.email", &fixed, &form, &call, DONE);
+        assert!(problems.is_empty(), "{to}: {problems:?}");
+    }
+    // A typing mistake would end every run without a message.
+    for to in ["office@example", "office@example,test", "+0555550100"] {
+        let mut fixed = email();
+        fixed["inputs"]["to"] = json!({"type":"string","maximumLength":254,"constant":true});
+        fixed["origins"].as_object_mut().unwrap().remove("to");
+        let call = EMAIL_CALL.replace(r#"from="start.to""#, &format!(r#"value="{to}""#));
+        let form = json!({"notice":text()});
+        let said = project("notifications.email", &fixed, &form, &call, DONE).join("\n");
+        assert!(said.contains("Make the letter"), "{to}: {said}");
+        assert!(said.contains("Write one address"), "{to}: {said}");
+    }
+    // A message without any value for its template.
+    let mut bare = email();
+    for part in ["inputs", "origins"] {
+        bare[part].as_object_mut().unwrap().remove("notice");
+    }
+    let call = r#"<flow:input name="to" from="start.to"/>"#;
+    let form = json!({"to":address()});
+    let problems = project("notifications.email", &bare, &form, call, DONE);
+    assert!(problems.is_empty(), "{problems:?}");
 }
 
 /// Every single departure from the closed shape, once. The reader, and with
@@ -487,19 +621,16 @@ fn one_departure_from_a_letter_or_an_email_is_refused_by_the_check_and_the_host(
     whole_letter["outputs"] = json!({"status":code(&["rendered"]),"content":reference,
         "digest":digest,"length":length,"mediaType":code(&["pdf"])});
     let mut whole_email = email();
-    whole_email["outputs"] = json!({"status":code(&["accepted"]),"message":reference});
+    let mut sent = reference.clone();
+    sent["on"] = json!(["accepted"]);
+    let mut reason = code(&["no-address", "invalid-address"]);
+    reason["on"] = json!(["no-recipient"]);
+    whole_email["outputs"] =
+        json!({"status":code(&["accepted","no-recipient"]),"message":sent,"reason":reason});
     whole_email["recovery"] = one_attempt();
-    let both: [Change; 7] = [
-        |op| {
-            op["inputs"]["place"] = json!({"type":"string","maximumLength":7,"constant":true});
-        },
-        |op| op["inputs"]["notice"]["optional"] = json!(true),
-        |op| op["inputs"]["notice"]["basis"] = json!("proposed"),
+    let both: [Change; 3] = [
         |op| {
             op["inputs"].as_object_mut().unwrap().remove("notice");
-            op["origins"].as_object_mut().unwrap().remove("notice");
-        },
-        |op| {
             op["origins"].as_object_mut().unwrap().remove("notice");
         },
         |op| op["settings"]["channel"] = json!("print"),
@@ -508,7 +639,7 @@ fn one_departure_from_a_letter_or_an_email_is_refused_by_the_check_and_the_host(
             codes.as_array_mut().unwrap().push(json!("failed"));
         },
     ];
-    let letters: [Change; 7] = [
+    let letters: [Change; 6] = [
         |op| op["outputs"]["mediaType"]["codes"] = json!(["html"]),
         |op| {
             op["outputs"].as_object_mut().unwrap().remove("length");
@@ -516,13 +647,23 @@ fn one_departure_from_a_letter_or_an_email_is_refused_by_the_check_and_the_host(
         |op| op["outputs"]["content"]["basis"] = json!("proposed"),
         |op| op["outputs"]["content"]["on"] = json!(["rendered"]),
         |op| op["settings"]["template"] = json!("other"),
-        |op| op["settings"]["template"] = json!("letter"),
         |op| op["settings"]["version"] = json!("01"),
     ];
-    let emails: [Change; 5] = [
+    let emails: [Change; 8] = [
         |op| {
-            op["inputs"].as_object_mut().unwrap().remove("application");
-            op["origins"].as_object_mut().unwrap().remove("application");
+            op["outputs"].as_object_mut().unwrap().remove("reason");
+        },
+        |op| {
+            op["inputs"].as_object_mut().unwrap().remove("to");
+            op["origins"].as_object_mut().unwrap().remove("to");
+        },
+        |op| op["inputs"]["to"] = json!({"type":"reference","basis":"confirmed"}),
+        // An outcome without the rule that the message then does not exist.
+        |op| {
+            op["outputs"]["message"]
+                .as_object_mut()
+                .unwrap()
+                .remove("on");
         },
         |op| op["settings"]["evidence"] = json!("delivered"),
         |op| op["settings"]["evidence"] = json!("read"),
@@ -546,7 +687,7 @@ fn one_departure_from_a_letter_or_an_email_is_refused_by_the_check_and_the_host(
             "notifications.email",
             &whole_email,
             &emails[..],
-            json!({"application":reference,"notice":text()}),
+            email_form(),
             EMAIL_CALL,
         ),
     ] {
@@ -565,13 +706,23 @@ fn one_departure_from_a_letter_or_an_email_is_refused_by_the_check_and_the_host(
 
 #[test]
 fn an_sms_follows_the_same_rule_as_an_email() {
-    let form = json!({"application":{"type":"reference","basis":"confirmed"},"notice":text()});
+    let form = email_form();
     for (evidence, transports, outcomes) in [
-        ("accepted", &["sms", "sms-reports"][..], &["accepted"][..]),
+        (
+            "accepted",
+            &["sms", "sms-reports"][..],
+            &["accepted", "no-recipient"][..],
+        ),
         (
             "delivered",
             &["sms-reports"][..],
-            &["delivered", "failed", "delivery-expired", "cancelled"][..],
+            &[
+                "delivered",
+                "failed",
+                "delivery-expired",
+                "cancelled",
+                "no-recipient",
+            ][..],
         ),
     ] {
         let mut sms = email();
@@ -606,7 +757,7 @@ fn a_left_out_evidence_means_accepted_for_the_contract_and_the_step() {
         .remove("evidence");
     let op = decoded("notifications.email", &operation);
     assert_eq!(op.settings["evidence"], "accepted");
-    let form = json!({"application":{"type":"reference","basis":"confirmed"},"notice":text()});
+    let form = email_form();
     let problems = project("notifications.email", &operation, &form, EMAIL_CALL, DONE);
     assert!(problems.is_empty(), "{problems:?}");
 }
@@ -616,7 +767,7 @@ fn two_contracts_of_one_operation_share_their_retries() {
     let mut slower = email();
     slower["settings"]["template"] = json!("later");
     slower["recovery"] = one_attempt();
-    let form = json!({"application":{"type":"reference","basis":"confirmed"},"notice":text()});
+    let form = email_form();
     let said = project_with(
         "notifications.email",
         &[email(), slower],
@@ -628,16 +779,15 @@ fn two_contracts_of_one_operation_share_their_retries() {
     assert!(said.contains("different retries"), "{said}");
 }
 
+/// The one-attempt SMS of a formal return keeps its list of recipients. What
+/// any other message says about a decision is its author's own choice.
 #[test]
-fn a_formal_return_without_recovery_gets_no_default() {
-    for (purpose, field) in [("correction", "notice"), ("send-email", "publicReason")] {
-        let mut operation = email();
-        operation["purpose"] = json!(purpose);
-        operation["origins"]["notice"]["field"] = json!(field);
-        let bytes = provider("notifications.email", &operation);
-        assert!(
-            decode_export(&bytes, "notifications.email", &sha256_uri(&bytes)).is_err(),
-            "{purpose} {field}"
-        );
-    }
+fn only_a_message_from_the_list_needs_its_own_recovery() {
+    let mut operation = email();
+    operation["purpose"] = json!("correction");
+    operation["origins"]["notice"]["field"] = json!("publicReason");
+    install("notifications.email", &operation, "smtp").unwrap();
+    operation["settings"]["selector"] = json!("applicant");
+    let bytes = provider("notifications.email", &operation);
+    assert!(decode_export(&bytes, "notifications.email", &sha256_uri(&bytes)).is_err());
 }

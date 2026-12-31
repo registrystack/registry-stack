@@ -65,6 +65,7 @@ mod tests {
                 requests_per_minute: 1,
                 burst: 1,
                 maximum_messages_per_day: None,
+                maximum_messages_per_recipient_per_day: 100,
             },
         }
     }

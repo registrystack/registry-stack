@@ -276,6 +276,7 @@ The database holds runs of an earlier v2 interpreter, which the new version cann
 Start the earlier version again and finish or cancel its open runs.
 Then start the new version with a new database, and keep the old one for its records.
 Follow the [upgrade procedure](https://github.com/registrystack/registry-stack/blob/main/crates/registry-flow/README.md#upgrading-an-installation) for open runs.
+Upgrade Notifications before Flow: an earlier Notifications refuses a message to an address written in the step, and Flow holds that step with `not-sent` until you upgrade Notifications and use `reconcile`.
 If you must [restore a backup](https://github.com/registrystack/registry-stack/blob/main/crates/registry-flow/README.md#if-the-upgrade-fails), keep the other copy offline and reconcile the original requests with their owners before resuming.
 Restoring Flow cannot undo a licence change.
 

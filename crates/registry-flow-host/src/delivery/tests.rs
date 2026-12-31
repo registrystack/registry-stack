@@ -58,6 +58,93 @@ fn no_raw_address_or_unreviewed_input_can_cross_the_projection() {
 }
 
 #[test]
+fn a_value_that_the_step_left_out_is_left_out_of_the_template() {
+    let map: Projection = serde_json::from_value(json!({"name":"holder","reason":"note"})).unwrap();
+    let data = json!({"to":"person@example.test","holder":"M"});
+    assert_eq!(project(&map, &data, &["to"]).unwrap(), json!({"name":"M"}));
+    let nothing = Projection::new();
+    let only = json!({"to":"person@example.test"});
+    assert_eq!(project(&nothing, &only, &["to"]).unwrap(), json!({}));
+}
+
+#[test]
+fn an_address_is_one_mailbox_or_one_number_of_the_right_channel() {
+    use directory::{address, carries};
+    let email = address("person@example.test").unwrap();
+    let phone = address("+15555550100").unwrap();
+    for channel in [Transport::Smtp, Transport::Email] {
+        assert!(carries(channel, &email) && !carries(channel, &phone));
+    }
+    for channel in [Transport::Sms, Transport::SmsReports] {
+        assert!(carries(channel, &phone) && !carries(channel, &email));
+    }
+    let written = registry_flow_core::recovery::is_an_address;
+    assert!(written("person@example.test") && written("+15555550100"));
+    for other in [
+        "",
+        " ",
+        "licensing-office",
+        "0555 550 100",
+        "+0555550100",
+        "+1",
+        "+1555555010012345",
+        "person@example",
+        "person@.test",
+        "person@example.test.",
+        "<person@example.test>",
+        "one@two@example.test",
+        "one@example.test,two@example.test",
+        "\"person\"@example.test",
+        "\\person@example.test",
+        "one@example.test two@example.test",
+        "person@example.test\r\nBcc: other@example.test",
+    ] {
+        assert!(address(other).is_none(), "{other:?}");
+        assert!(!written(other), "the check lets {other:?} through");
+    }
+    let long = format!("{}@example.test", "a".repeat(242));
+    assert!(address(&long).is_none() && !written(&long));
+    assert!(address(&long[1..]).is_some() && written(&long[1..]));
+}
+
+#[test]
+fn a_message_without_a_recipient_says_why_and_never_repeats_the_address() {
+    use directory::recipient;
+    for nothing in [None, Some(""), Some("  ")] {
+        assert_eq!(recipient(nothing, Transport::Smtp), Err("no-address"));
+    }
+    for (given, channel) in [
+        ("person@example,test", Transport::Smtp),
+        ("+15555550100", Transport::Email),
+        ("person@example.test", Transport::Sms),
+    ] {
+        assert_eq!(recipient(Some(given), channel), Err("invalid-address"));
+    }
+    assert!(recipient(Some("person@example.test"), Transport::Smtp).is_ok());
+}
+
+/// The check knows no transport, so the host refuses the wrong kind.
+#[test]
+fn the_host_refuses_a_written_address_that_its_transport_cannot_reach() {
+    let config = |transport: &str| -> Config {
+        serde_json::from_value(json!({"type":"message","transport":transport})).unwrap()
+    };
+    let constant = json!({"type":"string","maximumLength":254,"constant":true});
+    for (to, fits, not) in [
+        ("office@example.test", "smtp", "sms"),
+        ("+15555550100", "sms-reports", "email"),
+    ] {
+        let to = format!(r#"value="{to}""#);
+        let (step, op) = tell(&to, constant.clone(), json!({}));
+        assert!(!config(fits).misses_the_address(&op, &step), "{to}");
+        assert!(config(not).misses_the_address(&op, &step), "{to}");
+    }
+    // The operator's list gives the address of an office.
+    let (step, op) = tell(r#"value="licensing-office""#, constant, json!({}));
+    assert!(!config("smtp").misses_the_address(&op, &step));
+}
+
+#[test]
 fn authorized_identity_is_unique_and_grant_only_needs_no_phone() {
     let row = json!({"process":"submit","issuer":"https://issuer.example","subject":"worker","application":"ABC","selector":"attorney","recipient":"rep"});
     let identity = json!({"issuer":"https://issuer.example","subject":"worker"});
@@ -461,4 +548,91 @@ fn a_run_without_a_person_gives_the_applicant_no_access() {
     }
     let unsigned = json!({"caller":portal,"person":{"subject":"mara"}});
     assert!(dispatch::applicant(&run(unsigned)).is_err());
+}
+
+fn addressed(to: &str, field: Value, origins: Value) -> bool {
+    let (step, op) = tell(to, field, origins);
+    install::fixed_recipient(&step, &op)
+}
+
+/// The step of a message whose address the author mapped as given. A script of
+/// the same flow always returns one address.
+fn tell(to: &str, field: Value, origins: Value) -> (registry_flow_core::Step, Operation) {
+    let person = json!({"type":"string","maximumLength":254,"basis":"confirmed"});
+    let form = json!({"apiVersion":"id.registrystack.org/formats/flow/provider/v1alpha2",
+        "kind":"FlowProvider","provider":"service.notice","version":"1",
+        "requests":{"submit":{"version":"1","fields":{"to":person}}}});
+    let mail = json!({"apiVersion":"id.registrystack.org/formats/flow/provider/v1alpha2",
+        "kind":"FlowProvider","provider":"notifications.email","version":"1",
+        "operations":{"send":[{"activity":"send-message","recipient":"mail-service",
+            "purpose":"send-email",
+            "settings":{"sender":"office","template":"ready","version":"1","locale":"en"},
+            "inputs":{"to":field},"origins":origins}]}});
+    let process = format!(
+        r#"<definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL" xmlns:flow="urn:registry:flow:1" targetNamespace="urn:example:notice"><process id="service" isExecutable="true">
+<startEvent id="start"><extensionElements><flow:request ref="form.submit"/></extensionElements></startEvent>
+<scriptTask id="choose" scriptFormat="rhai"><extensionElements><flow:script ref="address"><flow:input name="given" from="start.to"/></flow:script></extensionElements></scriptTask>
+<serviceTask id="tell"><extensionElements><flow:call ref="mail.send" sender="office" template="ready" version="1" locale="en"><flow:input name="to" {to}/></flow:call></extensionElements></serviceTask>
+<endEvent id="done"/><sequenceFlow id="a" sourceRef="start" targetRef="choose"/><sequenceFlow id="b" sourceRef="choose" targetRef="tell"/><sequenceFlow id="c" sourceRef="tell" targetRef="done"/></process></definitions>"#
+    );
+    let flow = r#"apiVersion: id.registrystack.org/formats/flow/project/v1alpha2
+kind: FlowProject
+project: {id: notice, version: "1"}
+connections: {form: service.notice, mail: notifications.email}
+processes:
+  service:
+    file: processes/service.bpmn
+    callers: {machine: {roles: [intake]}}
+    asService: {role: worker, products: [mail]}
+scripts:
+  address:
+    runtime: rhai
+    file: scripts/address.rhai
+    inputs: {given: {type: string, maximumLength: 254, basis: confirmed}}
+    outputs: {to: {type: string, maximumLength: 254}}
+"#;
+    let script = r#"fn transform(input) { #{to: "office@example.test"} }"#;
+    let files = [
+        ("flow.yaml", flow.as_bytes().to_vec()),
+        ("processes/service.bpmn", process.into_bytes()),
+        ("scripts/address.rhai", script.as_bytes().to_vec()),
+        (
+            "contracts/providers/service.notice.json",
+            serde_json::to_vec(&form).unwrap(),
+        ),
+        (
+            "contracts/providers/notifications.email.json",
+            serde_json::to_vec(&mail).unwrap(),
+        ),
+    ];
+    let files = files.map(|(name, bytes)| (name.to_owned(), bytes));
+    let plan = match registry_flow_core::load_sources(files.into_iter().collect()) {
+        Ok(project) => project.plan,
+        Err(problems) => panic!("{to}: {problems:?}"),
+    };
+    let step = &plan.processes["service"].steps["tell"];
+    (step.clone(), plan.operation(step).unwrap().clone())
+}
+
+#[test]
+fn only_an_address_that_stands_in_the_installed_step_is_fixed() {
+    let constant = json!({"type":"string","maximumLength":254,"constant":true});
+    for to in ["office@example.test", "+15555550100", "licensing-office"] {
+        let written = format!(r#"value="{to}""#);
+        assert!(addressed(&written, constant.clone(), json!({})), "{to}");
+    }
+    let value = |basis: &str| json!({"type":"string","maximumLength":254,"basis":basis});
+    let from_the_form = json!({"to":{"group":"request","field":"to","start":true,
+        "trigger":{"provider":"service.notice","request":"submit","version":"1"}}});
+    assert!(!addressed(
+        r#"from="start.to""#,
+        value("confirmed"),
+        from_the_form
+    ));
+    // The script returns the address of the office for every run.
+    assert!(!addressed(
+        r#"from="choose.to""#,
+        value("derived"),
+        json!({})
+    ));
 }

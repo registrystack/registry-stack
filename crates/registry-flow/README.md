@@ -207,10 +207,11 @@ the current workers finish the affected runs and reconcile unresolved
 deliveries. Complete that work on the original version before shutdown.
 Rebuild and approve the replacement package for new work separately.
 
-A ledger with a v2 run of interpreter `2.0.0`, open or ended, cannot be
-upgraded. Every command that opens it for the new version reports
-`flow.deployment.history-unsupported` and changes nothing. Finish its open
-runs on the original version and start the new one with a new database.
+Upgrade Notifications before Flow. A Notifications that does not know
+`fixedRecipient` refuses each message to an address written in the step with
+400 and sends nothing. Flow holds the step with `not-sent`, or takes the path
+for `refused` if the author drew one. After the upgrade of Notifications,
+`reconcile` sends a held message.
 
 Pause admissions and automatic restarts. Stop **every** worker and writer
 for the ledger and wait for shutdown. Take a consistent backup as described
@@ -282,13 +283,17 @@ proof cannot be recreated from an admission receipt. Reconciliation cannot
 renew eligibility or turn the correction into a first filing.
 
 A letter or a message can stop a run with one of these reasons. In each case
-somebody may be waiting for it, so decide soon.
+somebody may be waiting for it, so decide soon. The log of the host then has a
+line with the run, the step and the reason. It never has an address or a value.
 
 | Reason | What happened | What to do |
 |---|---|---|
 | `not-sent` | The owner refused the first request. Nothing was sent. | Correct the cause, for example a withdrawn template or a token that the owner no longer accepts, and reconcile. Or cancel, which asks nobody. |
 | `recipient-issuer-unknown` | Document Store accepts no sign-in from the issuer of this person. Nobody got the access. The document is already stored. | Add the issuer to the runtime configuration of Document Store, and reconcile. Or cancel, and remove the document there. |
 | `delivered-access-inactive` | The notice arrived after the access had ended. | [Check the grant](#delivery-after-document-access-ended), then cancel. |
+| `authority-denied` | The owner, or the operator's list, does not permit this step any more. For a repeat, the first request may have been taken. | Give the permission back and reconcile. Or cancel. If Flow then cannot close the key, it asks for the permission again. |
+| `owner-unavailable` | The owner gave no answer to a check that a `reconcile` asked for, or its proof could not be read. | Restore the connection to the owner and reconcile. |
+| `invalid-evidence` | The answer does not belong to this request, or does not have the agreed form. Flow does not use it. | Compare the installed version and address of the owner with the approved ones. Correct them and reconcile. |
 | `unknown`, `recovery-expired`, `attempt-budget` | It is not known whether the message left. | Reconcile. Flow asks the owner with the first key. If the owner does not know it, decide whether to [send it again](#send-a-request-again). To give the message up, cancel and reconcile: Flow closes the key, or learns that the message was taken. |
 
 ### Send a request again

@@ -43,10 +43,13 @@ client's camel-case wire DTOs inside a
 detail, the status, and trace context, so a caller handles a reused or
 expired idempotency key, a cancellation that lost the race to dispatch, and a
 template refusal explicitly. A submission over its access profile's request
-rate or daily limit answers `rate-limit.exceeded` or `quota.exceeded` with
-status 429, and `retry_after_seconds` carries the wait the runtime asked for,
-at most one day; it is `None` on every other failure. The client never waits
-on a 429 or retries it.
+rate, daily limit or daily limit for one address answers `rate-limit.exceeded`,
+`quota.exceeded` or `recipient-quota.exceeded` with status 429, and
+`retry_after_seconds` carries the wait the runtime asked for, at most one day;
+it is `None` on every other failure. The client never waits on a 429 or retries
+it. Send `"fixedRecipient": True` when `to` stands in your own configuration,
+such as the mailbox of an office: the limit for one address does not count that
+message. Leave it out for the address of a person.
 
 A submission whose outcome is unknown (a timeout or broken exchange after it
 was sent, an unusable answer, or a 5xx) is resent identically under the same

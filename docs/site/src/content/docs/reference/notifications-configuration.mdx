@@ -67,7 +67,7 @@ Run `notifications --runtime-config ABSOLUTE_FILE serve` with envelope `apiVersi
 | `notifications_authentication_refusals_total` | counter | `reason` |
 | `notifications_provider_callbacks_total` | counter | `outcome` (`unverified`, `unreadable`, `ignored`, `applied`, `unchanged`, `unmatched`, `ambiguous`, `unavailable`) |
 | `notifications_provider_attempts_total` | counter | `outcome` (`accepted`, `transient`, `permanent`, `maybe-sent`) |
-| `notifications_limit_refusals_total` | counter | `limit` (`rate`, `daily`, `pacing`, `callback`) |
+| `notifications_limit_refusals_total` | counter | `limit` (`rate`, `daily`, `recipient`, `pacing`, `callback`) |
 | `notifications_request_refusals_total` | counter | `check` (45 closed checks, published at zero) |
 | `notifications_retention_runs_total` | counter | `outcome` (`erased`, `idle`, `failed`) |
 | `notifications_sending_held` | gauge | none (`1` when the process was started without sending, else `0`) |
@@ -152,7 +152,7 @@ Unverified or wrong-route callbacks answer `403 callback.unverified`, unreadable
 
 `package.root/notifications.yaml` uses `apiVersion: id.registrystack.org/formats/notifications/project/v1alpha1` and `kind: NotificationsProject` (the former `NotificationsPackage` kind and `registry.registrystack.org/notifications-package/v1alpha1` version are refused). `accessProfiles`, `providers`, and `senderProfiles` are keyed maps without nested `id` fields (list form and nested `id` fail as `config.removed-key`). `templates` is a list of `{id, version}` entries (quote numeric versions).
 
-- **Access profiles**: each `requesterClient` belongs to at most one profile. `requiredScopes` is a nonempty list or `unrestricted`. `actsAs` is `sender` (at least one sender profile and template) or `operator` (none, and `allowDirectContent` forbidden). Per-caller `requestsPerMinute` (1 to 60,000) and `burst` (1 to 10,000) use an in-process token bucket (`429 rate-limit.exceeded`). `maximumMessagesPerDay` (1 to 10,000,000) is counted across replicas in the acceptance transaction (`429 quota.exceeded`, replays not counted).
+- **Access profiles**: each `requesterClient` belongs to at most one profile. `requiredScopes` is a nonempty list or `unrestricted`. `actsAs` is `sender` (at least one sender profile and template) or `operator` (none, and `allowDirectContent` forbidden). Per-caller `requestsPerMinute` (1 to 60,000) and `burst` (1 to 10,000) use an in-process token bucket (`429 rate-limit.exceeded`). `maximumMessagesPerDay` (1 to 10,000,000) is counted across replicas in the acceptance transaction (`429 quota.exceeded`, replays not counted). `maximumMessagesPerRecipientPerDay` (1 to 10,000,000, default 100) is counted the same way for each address and template id, and once for direct content (`429 recipient-quota.exceeded`), except for messages that the caller marks with `fixedRecipient`.
 - **Providers and sender profiles**: only `http` providers may set `idempotentSubmit: true` (which exposes the idempotency key to `prepareScript`). SMS sender profiles require `maximumSegments` (1 to 10, exceeding fails `422 content.too-many-segments`).
 
 ### Dispatch policy

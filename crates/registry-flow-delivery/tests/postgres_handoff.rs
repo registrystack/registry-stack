@@ -3,7 +3,7 @@
 //! A disposable, independent Flow connection. These tests never access product stores.
 use chrono::{TimeDelta, Utc};
 use registry_flow_delivery::{
-    handoff::{Handoff, MIGRATION, RETENTION, TERMINAL, UPLOAD},
+    handoff::{Handoff, MIGRATION, RETENTION, SPENT, TERMINAL, UPLOAD},
     Failure, Mode,
 };
 use uuid::Uuid;
@@ -70,6 +70,18 @@ async fn recover_same_attempt_with_original_clock_and_distinct_operation_keys() 
     .unwrap();
     db.batch_execute(UPLOAD).await.unwrap();
     db.batch_execute(TERMINAL).await.unwrap();
+    // An attempt whose request was erased before this migration.
+    db.batch_execute(
+        "INSERT INTO flow_delivery_attempts(operation_key,binding,budget_ms,receipt)
+         VALUES ('erased before','bound',1,'null')",
+    )
+    .await
+    .unwrap();
+    db.batch_execute(SPENT).await.unwrap();
+    assert_eq!(kept_binding(&db, "erased before").await, "");
+    db.batch_execute("DELETE FROM flow_delivery_attempts WHERE operation_key='erased before'")
+        .await
+        .unwrap();
     assert!(db
         .query_one(
             "SELECT content IS NULL AND cleared_at IS NOT NULL FROM flow_delivery_content
@@ -266,21 +278,31 @@ async fn recover_same_attempt_with_original_clock_and_distinct_operation_keys() 
     .await
     .unwrap();
     assert!(two.attach(&parent, &[&key]).await.is_err());
+    // The digest of a message covers its address. A reader of this table could
+    // use it to test guesses, so it goes with the request. The spent key stays.
+    assert_eq!(kept_binding(&db, &short).await, binding);
     for erased in [&key, &second_key] {
+        assert_eq!(kept_binding(&db, erased).await, "");
+        for mode in [Mode::First, Mode::Repeat, Mode::Lookup] {
+            assert!(matches!(
+                two.attempt(erased, &binding, mode, ttl).await,
+                Err(Failure::Expired)
+            ));
+        }
         assert!(matches!(
             two.receipt::<serde_json::Value>(erased, &binding).await,
             Err(Failure::Expired)
         ));
         assert!(two.record(erased, &binding, &accepted).await.is_err());
-        assert!(two
-            .attempt(erased, &binding, Mode::First, ttl)
-            .await
-            .is_err());
-        assert!(two
-            .attempt(erased, &binding, Mode::Repeat, ttl)
-            .await
-            .is_err());
     }
+    // Only a retired attempt can lose its digest.
+    assert!(db
+        .execute(
+            "UPDATE flow_delivery_attempts SET binding='' WHERE operation_key=$1",
+            &[&short],
+        )
+        .await
+        .is_err());
     assert_eq!(
         two.receipt::<serde_json::Value>(&short, &binding)
             .await
@@ -299,4 +321,14 @@ async fn recover_same_attempt_with_original_clock_and_distinct_operation_keys() 
     db.batch_execute(&format!("DROP SCHEMA {schema} CASCADE"))
         .await
         .unwrap();
+}
+
+async fn kept_binding(db: &tokio_postgres::Client, key: &str) -> String {
+    db.query_one(
+        "SELECT binding FROM flow_delivery_attempts WHERE operation_key=$1",
+        &[&key],
+    )
+    .await
+    .unwrap()
+    .get(0)
 }
