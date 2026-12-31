@@ -22,7 +22,7 @@ pub enum Format {
 #[derive(Parser)]
 #[command(name="flow",version=DISPLAY_VERSION,about="Check, simulate and package native Registry Flow projects offline.",
 after_help="Begin with flow init draft, then flow test draft and flow inspect draft.
-Open v1alpha1 or v1alpha2 projects. Commands return FlowReport v1alpha2.
+Open v1alpha2 projects. Commands return FlowReport v1alpha2.
 Use flow inspect draft --at PROCESS ID --scaffold ALIAS.NAME to preview native edits.
 Use flow inspect draft --from 2027-01-01T00:00:00Z to preview calendar starts.
 Local exports describe choices. Examples use invented responses and send nothing.

@@ -13,21 +13,11 @@ from jsonschema import Draft202012Validator
 FLOW = Path(__file__).resolve().parents[1]
 
 
-def validators(name: str) -> dict[str, Draft202012Validator]:
-    versions = {}
-    for suffix in ("", ".v1alpha2"):
-        path = FLOW / "generated/authoring" / f"{name}{suffix}.schema.json"
-        schema = json.loads(path.read_bytes())
-        Draft202012Validator.check_schema(schema)
-        versions[schema["properties"]["apiVersion"]["const"]] = Draft202012Validator(schema)
-    return versions
-
-
-def validate(body: object, versions: dict[str, Draft202012Validator]) -> None:
-    version = body.get("apiVersion") if isinstance(body, dict) else None
-    if not isinstance(version, str) or version not in versions:
-        raise ValueError("Missing or unsupported Flow apiVersion for this document")
-    versions[version].validate(body)
+def validator(name: str) -> Draft202012Validator:
+    path = FLOW / "generated/authoring" / f"{name}.v1alpha2.schema.json"
+    schema = json.loads(path.read_bytes())
+    Draft202012Validator.check_schema(schema)
+    return Draft202012Validator(schema)
 
 
 def check_build_identity(tools: Path) -> str:
@@ -49,8 +39,8 @@ def main() -> None:
     parser.add_argument("--bin-dir", required=True, type=Path)
     tools = parser.parse_args().bin_dir.resolve()
     version = check_build_identity(tools)
-    reports = validators("report")
-    examples = validators("example")
+    reports = validator("report")
+    examples = validator("example")
 
     def check(binary: str, *args: str, code: int = 0) -> None:
         result = subprocess.run(
@@ -59,21 +49,21 @@ def main() -> None:
         if result.returncode != code or result.stderr:
             raise RuntimeError(f"{binary} {args} exited {result.returncode} or wrote to stderr")
         body = json.loads(result.stdout)
-        validate(body, reports)
+        reports.validate(body)
         if body["version"] != version:
             raise ValueError(f"{binary} {args} reported a different build than --version")
         if body["ok"] != (code == 0) or (code and not body["diagnostics"]):
             raise ValueError(f"{binary} {args} did not report the expected outcome")
 
     for sample in sorted((FLOW / "examples/ctl-report").glob("*.json")):
-        validate(json.loads(sample.read_bytes()), reports)
+        reports.validate(json.loads(sample.read_bytes()))
 
     projects = sorted((FLOW / "examples").glob("*/flow.yaml"))
     if not projects:
         raise ValueError("No Flow projects found")
     for project in projects:
         for sample in sorted((project.parent / "examples").glob("*.json")):
-            validate(json.loads(sample.read_bytes()), examples)
+            examples.validate(json.loads(sample.read_bytes()))
         check("flow", "check", str(project.parent))
 
     # These reports contain a direct mapping expanded from a project request.

@@ -243,18 +243,12 @@ fn version_and_owner_mismatches_never_fall_back_to_another_profile() {
 #[test]
 fn mapping_schema_is_versioned_independently_of_the_provider() {
     let docs = registry_flow_core::schema::documents().unwrap();
-    let v1: Value = serde_json::from_slice(&docs["mapping.schema.json"]).unwrap();
     let v2: Value = serde_json::from_slice(&docs["mapping.v1alpha2.schema.json"]).unwrap();
     assert_eq!(
         v2["properties"]["apiVersion"]["const"],
         "id.registrystack.org/formats/flow/mapping/v1alpha2"
     );
     assert_eq!(v2["additionalProperties"], false);
-    assert!(v1["required"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .any(|k| k == "capabilityVersion"));
     assert!(v2["properties"].get("capabilityVersion").is_none());
     assert!(!v2["required"]
         .as_array()
@@ -262,7 +256,6 @@ fn mapping_schema_is_versioned_independently_of_the_provider() {
         .iter()
         .any(|k| k == "capabilityVersion"));
     for name in ["settlement", "reconciliationIntervalSeconds"] {
-        assert!(v1["$defs"]["Recovery"]["properties"].get(name).is_none());
         assert!(v2["$defs"]["Recovery"]["properties"].get(name).is_some());
     }
 }

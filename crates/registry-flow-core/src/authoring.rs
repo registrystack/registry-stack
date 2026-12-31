@@ -213,10 +213,9 @@ pub fn analyze_sources(
     facts.partial = project.is_err();
     facts.complete = !facts.partial && facts.blocker.is_none();
     if let Some(root) = files.get("flow.yaml") {
-        if let Ok((doc, composition)) = native::manifest(root) {
-            let v2 = composition.is_some();
-            let version = if v2 { "v1alpha2" } else { "v1alpha1" };
-            facts.local(version, v2 || doc.value.capability_version.is_some());
+        if let Ok((doc, _)) = native::manifest(root) {
+            let version = "v1alpha2";
+            facts.local(version);
             if let Ok(checked) = &project {
                 facts.resources(version, &checked.plan);
             }
@@ -239,8 +238,8 @@ pub fn analyze_sources(
                     contract
                 } else {
                     partial =
-                        match native::provider_contract(&name, bytes, provider, v2).and_then(|c| {
-                            check_provider(&c, v2)
+                        match native::provider_contract(&name, bytes, provider).and_then(|c| {
+                            check_provider(&c)
                                 .map(|()| c)
                                 .map_err(|d| vec![d.at(&name)])
                         }) {
@@ -477,7 +476,7 @@ impl Authoring {
         }
     }
 
-    fn local(&mut self, version: &str, extended: bool) {
+    fn local(&mut self, version: &str) {
         let mut add = |id: &str, element: &str, syntax: &str, description: &str| {
             self.activities.push(Choice {
                 reference: id.into(),
@@ -506,30 +505,26 @@ impl Authoring {
             r#"<endEvent id="finished"/>"#,
             "Publish only permitted fields present on this route.",
         );
-        if extended {
-            add(
-                "prepare",
-                "task",
-                r#"<flow:prepare><flow:input name="field" from="start.field"/><flow:project name="copy" from="field"/></flow:prepare>"#,
-                "Project, filter, count or test for any match using mapped inputs. No external call.",
-            );
-            add("each-local","task",r#"<flow:each items="start.items" item="row" output="result" maxItems="10" maxBytes="4096"><flow:decision ref="table_id"><flow:input name="field" from="row.field"/></flow:decision></flow:each>"#,
+        add(
+            "prepare",
+            "task",
+            r#"<flow:prepare><flow:input name="field" from="start.field"/><flow:project name="copy" from="field"/></flow:prepare>"#,
+            "Project, filter, count or test for any match using mapped inputs. No external call.",
+        );
+        add("each-local","task",r#"<flow:each items="start.items" item="row" output="result" maxItems="10" maxBytes="4096"><flow:decision ref="table_id"><flow:input name="field" from="row.field"/></flow:decision></flow:each>"#,
                 "Map one row and explicit outer fields to a local decision or projection. Limit rows and encoded bytes. This makes no external calls.");
-        }
-        if version == "v1alpha2" {
-            add(
-                "call",
-                "callActivity",
-                r#"<callActivity id="invoke" calledElement="procedure_id"/>"#,
-                "Choose a reviewed callable. Map explicit inputs and route each named outcome.",
-            );
-            add(
-                "wait",
-                "intermediateCatchEvent",
-                "<timerEventDefinition><timeDuration>P14D</timeDuration></timerEventDefinition>",
-                "Wait for a positive duration or until a confirmed instant. No request is sent.",
-            );
-        }
+        add(
+            "call",
+            "callActivity",
+            r#"<callActivity id="invoke" calledElement="procedure_id"/>"#,
+            "Choose a reviewed callable. Map explicit inputs and route each named outcome.",
+        );
+        add(
+            "wait",
+            "intermediateCatchEvent",
+            "<timerEventDefinition><timeDuration>P14D</timeDuration></timerEventDefinition>",
+            "Wait for a positive duration or until a confirmed instant. No request is sent.",
+        );
     }
 }
 
@@ -742,8 +737,7 @@ fn eligible(
                     }
                 }
                 Kind::Decide => {
-                    (plan.composition.is_some() || from.basis != crate::Basis::Proposed)
-                        && plan.decisions[&step.reference].inputs.get(name) == Some(&from.kind)
+                    plan.decisions[&step.reference].inputs.get(name) == Some(&from.kind)
                         && current
                             .and_then(|k| available(state, k))
                             .is_some_and(|f| f.accepts_type(from))

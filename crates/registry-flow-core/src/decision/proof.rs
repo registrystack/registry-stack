@@ -134,14 +134,6 @@ impl Decision {
         Ok(values)
     }
 
-    pub(crate) fn prove(&self, fields: &Fields) -> Checked<Field> {
-        self.require_scalar()?;
-        Ok(self
-            .prove_outputs(fields)?
-            .remove(&self.output)
-            .expect("one code field"))
-    }
-
     /// Check every cell of this invocation's finite input domain and return
     /// just the typed output fields, with no rule identity or authority.
     pub fn prove_outputs(&self, inputs: &Fields) -> Checked<Fields> {

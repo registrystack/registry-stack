@@ -53,8 +53,7 @@ pub use decision::{Decision, Rule};
 pub use execute::{Progress, TestReport};
 pub use model::*;
 pub use native::{
-    load, load_sources, verify_provider, Project, EXAMPLE_FORMAT, EXAMPLE_V2_FORMAT,
-    PROJECT_FORMAT, PROJECT_V2_FORMAT, PROVIDER_FORMAT, PROVIDER_V2_FORMAT,
+    load, load_sources, verify_provider, Project, EXAMPLE_FORMAT, PROJECT_FORMAT, PROVIDER_FORMAT,
 };
 pub use package::verify;
 pub use review::{Review, BASELINE_NOTE};

@@ -4832,7 +4832,6 @@ class CiChangesTest(unittest.TestCase):
             ("products/document-generation/schemas/project.schema.json", "registry-document-generation"),
             ("products/discovery/schemas/origins.schema.json", "registry-discovery"),
             ("products/manifest/schemas/metadata.schema.json", "registry-manifest-core"),
-            ("products/flow/generated/authoring/project.schema.json", "registry-flow-core"),
             ("products/flow/generated/authoring/project.v1alpha2.schema.json", "registry-flow-core"),
         ):
             with self.subTest(path=path):

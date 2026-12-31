@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-use super::{selectors::decode, Installation, ENVELOPE, ENVELOPE_V2};
+use super::{Installation, ENVELOPE};
 use registry_platform_config as cfg;
 use serde_json::{json, Value};
 use std::path::Path;
@@ -9,10 +9,10 @@ const ADDRESS: &str =
 const CURRENT: &str =
     include_str!("../../../../products/flow/examples/installation-v2/installation.yaml");
 
-fn fixture(envelope: cfg::RuntimeEnvelope, tag: &str) -> String {
+fn fixture(tag: &str) -> String {
     let digest = format!("sha256:{}", "a".repeat(64));
     let mut doc = json!({
-        "apiVersion":envelope.api_version,"kind":envelope.kind,"capabilityVersion":2,
+        "apiVersion":ENVELOPE.api_version,"kind":ENVELOPE.kind,"capabilityVersion":2,
         "secretProviders":{"environment":{}}, "hooks":{},
         "providers":{"test":{"provider":"service.test","contractRef":"secret:env/EXPORT",
             "expectedDigest":digest,"operations":{"work":{"role":"reader","profile":"office",
@@ -36,10 +36,11 @@ fn fixture(envelope: cfg::RuntimeEnvelope, tag: &str) -> String {
     serde_json::to_string_pretty(&doc).unwrap()
 }
 
-fn read(envelope: cfg::RuntimeEnvelope, text: &str) -> Result<(), cfg::RuntimeConfigError> {
+fn read(text: &str) -> Result<(), cfg::RuntimeConfigError> {
     let posture = registry_platform_posture::declared_from(Some("development"), None).unwrap();
-    let loader = cfg::RuntimeConfigLoader::new(envelope, posture);
-    decode(&loader, |reader| reader.parse_str(text, |_| None)).map(|_| ())
+    super::selectors::loader(posture)
+        .parse_str::<Installation>(text, |_| None)
+        .map(|_| ())
 }
 
 fn check(
@@ -53,12 +54,12 @@ fn check(
         posture,
         environment,
     )
-    .map(|(_, loaded, _)| loaded)
+    .map(|(loaded, _)| loaded)
     .map_err(|(_, report)| report)
 }
 
-fn with_return(envelope: cfg::RuntimeEnvelope) -> String {
-    let mut doc: Value = serde_json::from_str(&fixture(envelope, "type")).unwrap();
+fn with_return() -> String {
+    let mut doc: Value = serde_json::from_str(&fixture("type")).unwrap();
     let variants = &mut doc["providers"]["test"]["operations"]["work"]["variants"];
     variants.as_array_mut().unwrap().push(json!({
         "settings": {"policy":"review"},
@@ -117,14 +118,10 @@ fn declarations(site: &Installation) -> Value {
 #[test]
 fn offline_and_startup_agree_on_the_selected_installation() {
     let posture = registry_platform_posture::declared_from(Some("development"), None).unwrap();
-    for (envelope, text) in [
-        (ENVELOPE_V2, ADDRESS),
-        (ENVELOPE_V2, CURRENT),
-        (ENVELOPE, &fixture(ENVELOPE, "type")),
-        (ENVELOPE_V2, &with_return(ENVELOPE_V2)),
-    ] {
-        let loader = cfg::RuntimeConfigLoader::new(envelope, posture);
-        let expected = decode(&loader, |reader| reader.parse_str(text, |_| None)).unwrap();
+    for text in [ADDRESS, CURRENT, &fixture("type"), &with_return()] {
+        let expected = super::selectors::loader(posture)
+            .parse_str::<Installation>(text, |_| None)
+            .unwrap();
         let checked = check(text, false).unwrap();
         let startup = check(text, true).unwrap();
         assert_eq!(checked.effective_digest, expected.effective_digest);
@@ -198,27 +195,23 @@ fn installed_schedules_stop_at_the_published_limit() {
 
 #[test]
 fn duplicate_settings_name_the_first_and_repeated_variants() {
-    for envelope in [ENVELOPE, ENVELOPE_V2] {
-        let mut doc: Value = serde_json::from_str(&fixture(envelope, "type")).unwrap();
-        let variants = "/providers/test/operations/work/variants";
-        for index in [0, 1] {
-            doc.pointer_mut(variants).unwrap()[index]["settings"] = json!({"name":"private-value"});
-        }
-        let text = serde_json::to_string_pretty(&doc).unwrap();
-        for environment in [false, true] {
-            let report = check(&text, environment).unwrap_err();
-            let problem = cfg::deciding_diagnostic(report.diagnostics()).unwrap();
-            assert_eq!(problem.code, "config.duplicate-item");
-            assert_eq!(problem.path, format!("{variants}/1/settings"));
-            assert_eq!(problem.related[0].path, format!("{variants}/0/settings"));
-            assert!(
-                problem.related[0].line.unwrap() < problem.source.as_ref().unwrap().line.unwrap()
-            );
-            assert!(!report.render_human().contains("private-value"));
-        }
-        let deferred = text.replace("private-value", "${FLOW_FIXTURE_REGION}");
-        check(&deferred, false).unwrap();
+    let mut doc: Value = serde_json::from_str(&fixture("type")).unwrap();
+    let variants = "/providers/test/operations/work/variants";
+    for index in [0, 1] {
+        doc.pointer_mut(variants).unwrap()[index]["settings"] = json!({"name":"private-value"});
     }
+    let text = serde_json::to_string_pretty(&doc).unwrap();
+    for environment in [false, true] {
+        let report = check(&text, environment).unwrap_err();
+        let problem = cfg::deciding_diagnostic(report.diagnostics()).unwrap();
+        assert_eq!(problem.code, "config.duplicate-item");
+        assert_eq!(problem.path, format!("{variants}/1/settings"));
+        assert_eq!(problem.related[0].path, format!("{variants}/0/settings"));
+        assert!(problem.related[0].line.unwrap() < problem.source.as_ref().unwrap().line.unwrap());
+        assert!(!report.render_human().contains("private-value"));
+    }
+    let deferred = text.replace("private-value", "${FLOW_FIXTURE_REGION}");
+    check(&deferred, false).unwrap();
 }
 
 #[test]
@@ -243,16 +236,16 @@ fn references_require_a_declared_provider_without_opening_it() {
     }
 }
 
-fn single_variant(envelope: cfg::RuntimeEnvelope, mut variant: Value) -> String {
-    let mut doc: Value = serde_json::from_str(&fixture(envelope, "type")).unwrap();
+fn single_variant(mut variant: Value) -> String {
+    let mut doc: Value = serde_json::from_str(&fixture("type")).unwrap();
     variant["settings"] = json!({});
     doc["providers"]["test"]["operations"]["work"]["variants"] = json!([variant]);
     serde_json::to_string_pretty(&doc).unwrap()
 }
 
-fn nested_reference(envelope: cfg::RuntimeEnvelope, mut variant: Value, pointer: &str) {
+fn nested_reference(mut variant: Value, pointer: &str) {
     *variant.pointer_mut(pointer).unwrap() = json!("secret:env/DECLARED");
-    let text = single_variant(envelope, variant);
+    let text = single_variant(variant);
     for environment in [false, true] {
         check(&text, environment).unwrap();
     }
@@ -272,20 +265,16 @@ fn delivery_directories_require_a_declared_provider() {
         json!({"type":"grant","custodian":"office","directory":directory,
             "policy":{"id":"report","version":"1","digest":digest}}),
     ] {
-        for envelope in [ENVELOPE, ENVELOPE_V2] {
-            nested_reference(
-                envelope,
-                json!({"delivery":delivery}),
-                "/delivery/directory/entriesRef",
-            );
-        }
+        nested_reference(
+            json!({"delivery":delivery}),
+            "/delivery/directory/entriesRef",
+        );
     }
 }
 
 #[test]
 fn evidence_key_sets_require_a_declared_provider() {
     nested_reference(
-        ENVELOPE_V2,
         json!({"evidence":crate::evidence::installation_fixture()}),
         "/evidence/jwksRef",
     );
@@ -304,7 +293,7 @@ fn direct_http(ranges: Value) -> Value {
 fn installed_posture_requires_nonlocal_evidence_in_production() {
     let mut evidence = crate::evidence::installation_fixture();
     evidence["jwksRef"] = json!("secret:env/DECLARED");
-    let text = single_variant(ENVELOPE_V2, json!({"evidence":evidence}));
+    let text = single_variant(json!({"evidence":evidence}));
     let mut doc: Value = serde_json::from_str(&text).unwrap();
     doc["providers"]["test"]["endpoint"] = json!("https://evidence.example.org");
     let production = registry_platform_posture::declared_from(None, None).unwrap();
@@ -337,7 +326,7 @@ fn installed_posture_keeps_each_handlers_stricter_transport() {
         (function, "https://gateway.example.org", false),
         (direct, "http://10.20.30.1", false),
     ] {
-        let mut doc: Value = serde_json::from_str(&single_variant(ENVELOPE_V2, variant)).unwrap();
+        let mut doc: Value = serde_json::from_str(&single_variant(variant)).unwrap();
         doc["providers"]["test"]["endpoint"] = json!(endpoint);
         let text = serde_json::to_string_pretty(&doc).unwrap();
         for flag in [None, Some("development")] {
@@ -366,7 +355,7 @@ fn installed_posture_keeps_each_handlers_stricter_transport() {
 #[test]
 fn installed_posture_checks_literal_http_even_with_a_deferred_network() {
     let direct = direct_http(json!(["${FLOW_FIXTURE_RANGE}"]));
-    let mut doc: Value = serde_json::from_str(&single_variant(ENVELOPE_V2, direct)).unwrap();
+    let mut doc: Value = serde_json::from_str(&single_variant(direct)).unwrap();
     doc["providers"]["test"]["endpoint"] = json!("http://10.20.30.1");
     let report = check(&doc.to_string(), false).unwrap_err();
     let problem = cfg::deciding_diagnostic(report.diagnostics()).unwrap();
@@ -377,7 +366,6 @@ fn installed_posture_checks_literal_http_even_with_a_deferred_network() {
 #[test]
 fn direct_http_trust_bundles_require_a_declared_provider() {
     nested_reference(
-        ENVELOPE_V2,
         direct_http(json!(["10.20.30.0/24"])),
         "/directHttp/caBundleRef",
     );
@@ -386,7 +374,7 @@ fn direct_http_trust_bundles_require_a_declared_provider() {
 #[test]
 fn direct_http_checks_each_literal_range_and_defers_only_substitutions() {
     let deferred = "${FLOW_FIXTURE_RANGE}";
-    let text = |ranges| single_variant(ENVELOPE_V2, direct_http(ranges));
+    let text = |ranges| single_variant(direct_http(ranges));
     check(&text(json!([deferred])), false).unwrap();
     for (first, environment) in [(deferred, false), ("10.20.30.0/24", true)] {
         let input = text(json!([first, "private-value"]));
@@ -474,14 +462,13 @@ fn grants_require_variants_and_reject_fixed_handlers() {
 }
 
 #[test]
-fn predecessor_identifiers_follow_the_envelope_even_with_capability_two() {
-    let mut doc: Value = serde_json::from_str(&fixture(ENVELOPE_V2, "type")).unwrap();
+fn predecessor_identifiers_preserve_external_spelling() {
+    let mut doc: Value = serde_json::from_str(&fixture("type")).unwrap();
     doc["hooks"]["renewal"] = json!({"provider":"test","source":"registry","eventType":"renewal_filed",
         "objectType":"licence","schema":"urn:example:renewal","replaySeconds":60,
         "hmacSha256KeyRef":"secret:env/EVENT_KEY","predecessorField":"CANARY.invalid",
         "projection":{"recordId":"data.recordId"}});
     let current = serde_json::to_string_pretty(&doc).unwrap();
-    let legacy = current.replace(ENVELOPE_V2.api_version, ENVELOPE.api_version);
     for environment in [false, true] {
         let site = check(&current, environment).unwrap();
         let prior = site
@@ -494,15 +481,14 @@ fn predecessor_identifiers_follow_the_envelope_even_with_capability_two() {
             .as_ref()
             .unwrap();
         assert_eq!(prior.as_str(), "CANARY.invalid");
-        check(&legacy.replace("CANARY.invalid", "prior"), environment).unwrap();
+        check(&current.replace("CANARY.invalid", "prior"), environment).unwrap();
     }
     refused(
-        &legacy,
+        &current.replace("CANARY.invalid", r"CANARY\ninvalid"),
         "/hooks/renewal/predecessorField",
         "config.invalid-value",
     );
-    read(ENVELOPE_V2, &current).unwrap();
-    assert!(read(ENVELOPE, &legacy).is_err());
+    read(&current).unwrap();
 }
 
 #[test]
@@ -531,7 +517,7 @@ fn malformed_members_do_not_change_the_declared_version() {
 
 #[test]
 fn installation_errors_keep_the_declared_version_and_the_source() {
-    let nested = fixture(ENVELOPE_V2, "type");
+    let nested = fixture("type");
     let tag = r#""type": "render""#;
     let mut missing: Value = serde_json::from_str(&nested).unwrap();
     missing["providers"]["test"]["operations"]["work"]
@@ -600,13 +586,13 @@ fn installation_errors_keep_the_declared_version_and_the_source() {
             "render",
         ),
         (
-            with_return(ENVELOPE),
+            with_return().replace("changes-requested", "changes_requested"),
             "config.unknown-variant",
             "/correct/settlement",
             "settlement",
         ),
         (
-            with_return(ENVELOPE_V2).replace(
+            with_return().replace(
                 r#""code": "changes-requested""#,
                 r#""code": "private-value""#,
             ),
@@ -658,8 +644,8 @@ fn installation_errors_keep_the_declared_version_and_the_source() {
 fn envelope_is_literal_but_environment_substitution_remains_opt_in() {
     let variable = "${FLOW_FIXTURE_REGION:?private-value}";
     for (value, pointer) in [
-        (ENVELOPE_V2.api_version, "/apiVersion"),
-        (ENVELOPE_V2.kind, "/kind"),
+        (ENVELOPE.api_version, "/apiVersion"),
+        (ENVELOPE.kind, "/kind"),
         (
             "secret:env/HOURS_EXPORT",
             "/providers/directory/contractRef",
@@ -710,7 +696,7 @@ fn both_readers_enforce_the_declared_posture_for_an_external_origin() {
 
 #[test]
 fn missing_component_suggests_an_installed_selector() {
-    let text = single_variant(ENVELOPE_V2, json!({}));
+    let text = single_variant(json!({}));
     for environment in [false, true] {
         let report = check(&text, environment).unwrap_err();
         let problem = cfg::deciding_diagnostic(report.diagnostics()).unwrap();
@@ -722,10 +708,10 @@ fn missing_component_suggests_an_installed_selector() {
 
 #[test]
 fn failed_read_cannot_select_the_next_settlement_rules() {
-    let extended = with_return(ENVELOPE_V2);
-    let legacy = with_return(ENVELOPE);
+    let extended = with_return();
+    let retired = extended.replace("/v1alpha2", "/v1alpha1");
     for environment in [false, true] {
-        for text in [&extended, &legacy, &extended] {
+        for text in [&extended, &retired, &extended] {
             assert_eq!(check(text, environment).is_ok(), text == &extended);
         }
     }
@@ -733,13 +719,9 @@ fn failed_read_cannot_select_the_next_settlement_rules() {
 
 #[test]
 fn selectors_follow_the_checked_installation_version_even_after_a_failure() {
-    let prior = fixture(ENVELOPE, "type");
-    let current = fixture(ENVELOPE_V2, "type");
-    read(ENVELOPE, &prior).unwrap();
-    assert!(read(ENVELOPE, &fixture(ENVELOPE, "kind")).is_err());
-    assert!(read(ENVELOPE_V2, &fixture(ENVELOPE_V2, "kind")).is_err());
-    read(ENVELOPE, &prior).unwrap();
-    read(ENVELOPE_V2, &current).unwrap();
+    let current = fixture("type");
+    assert!(read(&fixture("kind")).is_err());
+    read(&current).unwrap();
     for (kind, misplaced) in [
         ("render", "custodian"),
         ("query", "path"),
@@ -754,7 +736,7 @@ fn selectors_follow_the_checked_installation_version_even_after_a_failure() {
             format!(r#"{tag}, "{misplaced}": "private-value""#),
         ] {
             let invalid = current.replacen(&tag, &replacement, 1);
-            let error = read(ENVELOPE_V2, &invalid).unwrap_err();
+            let error = read(&invalid).unwrap_err();
             assert!(!format!("{error:?}").contains("private-value"));
             if replacement.contains(misplaced) {
                 assert!(error
@@ -765,39 +747,18 @@ fn selectors_follow_the_checked_installation_version_even_after_a_failure() {
             }
         }
     }
-    read(ENVELOPE, &prior).unwrap();
-    read(ENVELOPE_V2, &current).unwrap();
-}
-
-#[test]
-fn nested_or_interrupted_reads_restore_the_outer_version() {
-    let current = cfg::RuntimeConfigLoader::new_without_posture(ENVELOPE_V2);
-    let prior = cfg::RuntimeConfigLoader::new_without_posture(ENVELOPE);
-    decode(&current, |reader| {
-        read(ENVELOPE, &fixture(ENVELOPE, "type"))?;
-        assert!(std::panic::catch_unwind(|| {
-            let _ = decode(&prior, |_| panic!("interrupted read"));
-        })
-        .is_err());
-        reader.parse_str(&fixture(ENVELOPE_V2, "type"), |_| None)
-    })
-    .unwrap();
-    let unknown = cfg::RuntimeConfigLoader::new_without_posture(cfg::RuntimeEnvelope {
-        api_version: "id.registrystack.org/formats/flow/installation/unknown",
-        ..ENVELOPE
-    });
-    assert!(decode(&unknown, |_| panic!("unsupported envelope reached reader")).is_err());
+    read(&current).unwrap();
 }
 
 #[test]
 fn published_installations_still_decode_as_typed_documents() {
-    read(ENVELOPE_V2, ADDRESS).unwrap();
-    read(ENVELOPE_V2, CURRENT).unwrap();
+    read(ADDRESS).unwrap();
+    read(CURRENT).unwrap();
 }
 
 #[test]
-fn legacy_delivery_pins_keep_their_serialized_form() {
-    let doc: Value = serde_json::from_str(&fixture(ENVELOPE, "type")).unwrap();
+fn delivery_pins_keep_their_serialized_form() {
+    let doc: Value = serde_json::from_str(&fixture("type")).unwrap();
     let raw = &doc["providers"]["test"]["operations"]["work"]["variants"][0]["delivery"];
     let pin: crate::delivery::Config = serde_json::from_value(raw.clone()).unwrap();
     let mut expected = raw.clone();
@@ -806,21 +767,19 @@ fn legacy_delivery_pins_keep_their_serialized_form() {
 }
 
 #[test]
-fn predecessor_field_matches_each_installation_schema() {
-    let check = |envelope, field: Value| {
-        let mut doc: Value = serde_json::from_str(&fixture(envelope, "type")).unwrap();
+fn predecessor_field_matches_the_installation_schema() {
+    let check = |field: Value| {
+        let mut doc: Value = serde_json::from_str(&fixture("type")).unwrap();
         doc["hooks"]["renewal"] = json!({
             "provider":"test", "source":"registry", "eventType":"renewed",
             "schema":"urn:example:renewal", "replaySeconds":60, "objectType":"licence",
             "hmacSha256KeyRef":"secret:env/EVENT_KEY", "projection":{}, "predecessorField":field
         });
-        read(envelope, &doc.to_string())
+        read(&doc.to_string())
     };
-    check(ENVELOPE, json!("prior")).unwrap();
-    assert!(check(ENVELOPE, Value::Null).is_err());
-    assert!(check(ENVELOPE, json!("registry.prior")).is_err());
-    check(ENVELOPE_V2, json!("registry.prior")).unwrap();
-    assert!(check(ENVELOPE_V2, Value::Null).is_err());
+    check(json!("prior")).unwrap();
+    check(json!("registry.prior")).unwrap();
+    assert!(check(Value::Null).is_err());
 }
 
 #[test]
@@ -897,4 +856,16 @@ fn an_operation_signs_in_with_a_token_or_with_a_client() {
         inspect("production", &client(local, "")),
         problem("flow.runtime.insecure-url", "/privateKeyJwt/tokenEndpoint")
     );
+}
+
+#[test]
+fn the_retired_installation_names_its_replacement() {
+    let old = ADDRESS.replace("/v1alpha2", "/v1alpha1");
+    for environment in [false, true] {
+        let report = check(&old, environment).unwrap_err();
+        let problem = cfg::deciding_diagnostic(report.diagnostics()).unwrap();
+        assert_eq!(problem.code, "config.retired-api-version");
+        assert_eq!(problem.path, "/apiVersion");
+        assert!(problem.suggested_action.contains("v1alpha2"));
+    }
 }

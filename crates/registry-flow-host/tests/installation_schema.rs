@@ -4,31 +4,25 @@
 use serde_json::{json, Value};
 
 fn profile() -> Value {
-    serde_json::from_slice(&registry_flow_host::installation::schema_v2().unwrap()).unwrap()
+    serde_json::from_slice(&registry_flow_host::installation::schema().unwrap()).unwrap()
 }
 
 #[test]
-fn installation_schemas_exclude_fixed_handlers() {
-    let legacy: Value =
-        serde_json::from_slice(&registry_flow_host::installation::schema().unwrap()).unwrap();
+fn the_installation_schema_excludes_fixed_handlers() {
     let current = profile();
     assert_eq!(current["additionalProperties"], false);
     for handler in ["permit", "documents", "publication"] {
         assert!(current["properties"].get(handler).is_none(), "{handler}");
-        assert!(legacy["properties"].get(handler).is_none(), "{handler}");
     }
 }
 
 #[test]
-fn both_installation_schemas_explain_the_bearer_transport_boundary() {
-    let legacy: Value =
-        serde_json::from_slice(&registry_flow_host::installation::schema().unwrap()).unwrap();
-    for doc in [legacy, profile()] {
-        let endpoint = &doc["$defs"]["Provider"]["properties"]["endpoint"];
-        let description = endpoint["description"].as_str().unwrap();
-        assert!(description.contains("HTTPS"));
-        assert!(description.contains("numeric loopback"));
-    }
+fn the_installation_schema_explains_the_bearer_transport_boundary() {
+    let doc = profile();
+    let endpoint = &doc["$defs"]["Provider"]["properties"]["endpoint"];
+    let description = endpoint["description"].as_str().unwrap();
+    assert!(description.contains("HTTPS"));
+    assert!(description.contains("numeric loopback"));
 }
 
 #[test]
@@ -206,10 +200,7 @@ fn versioned_grants_require_variants_for_product_and_external_operations() {
 
 #[test]
 fn an_operation_names_one_credential_at_most() {
-    let legacy: Value =
-        serde_json::from_slice(&registry_flow_host::installation::schema().unwrap()).unwrap();
     let either = json!([{"required":["tokenRef"]},{"required":["privateKeyJwt"]}]);
-    assert_eq!(legacy["$defs"]["Grant"]["oneOf"], either);
     let doc = profile();
     let grant = &doc["$defs"]["Grant"];
     assert_eq!(
@@ -219,33 +210,30 @@ fn an_operation_names_one_credential_at_most() {
     assert_eq!(grant["then"]["not"]["anyOf"], either);
     assert_eq!(grant["else"]["then"]["if"]["anyOf"], either);
     assert_eq!(grant["else"]["else"]["anyOf"], either);
-    for doc in [&legacy, &doc] {
-        let grant = &doc["$defs"]["Grant"];
-        let required = grant["required"].as_array().unwrap();
-        for (field, target) in [
-            ("tokenRef", "SecretReference"),
-            ("privateKeyJwt", "PrivateKeyJwtClient"),
-        ] {
-            assert!(!required.contains(&json!(field)));
-            assert_eq!(
-                grant["properties"][field],
-                json!({"$ref":format!("#/$defs/{target}")})
-            );
-            assert!(doc["$defs"][target].is_object(), "{field}");
-        }
-        let client = &doc["$defs"]["PrivateKeyJwtClient"];
-        assert_eq!(client["additionalProperties"], false);
+    let required = grant["required"].as_array().unwrap();
+    for (field, target) in [
+        ("tokenRef", "SecretReference"),
+        ("privateKeyJwt", "PrivateKeyJwtClient"),
+    ] {
+        assert!(!required.contains(&json!(field)));
         assert_eq!(
-            client["required"],
-            json!([
-                "tokenEndpoint",
-                "clientIdRef",
-                "clientAssertionKeyRef",
-                "clientAssertionAudience"
-            ])
+            grant["properties"][field],
+            json!({"$ref":format!("#/$defs/{target}")})
         );
-        for key in ["clientIdRef", "clientAssertionKeyRef"] {
-            assert_eq!(client["properties"][key]["$ref"], "#/$defs/SecretReference");
-        }
+        assert!(doc["$defs"][target].is_object(), "{field}");
+    }
+    let client = &doc["$defs"]["PrivateKeyJwtClient"];
+    assert_eq!(client["additionalProperties"], false);
+    assert_eq!(
+        client["required"],
+        json!([
+            "tokenEndpoint",
+            "clientIdRef",
+            "clientAssertionKeyRef",
+            "clientAssertionAudience"
+        ])
+    );
+    for key in ["clientIdRef", "clientAssertionKeyRef"] {
+        assert_eq!(client["properties"][key]["$ref"], "#/$defs/SecretReference");
     }
 }

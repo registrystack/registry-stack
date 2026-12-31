@@ -22,7 +22,7 @@ fn installed_posture_uses_the_declared_policy_for_operator_endpoints() {
             "http://127.0.0.1:8809/",
             "http://[::1]:8809/",
         ] {
-            let (_, offline, _) = check(endpoint, false).unwrap();
+            let (offline, _) = check(endpoint, false).unwrap();
             let site = Site::from_config(path, posture, check(endpoint, true), &mut None).unwrap();
             assert_eq!(site.revision, offline.effective_digest);
             assert_eq!(site.endpoint("receiver").unwrap().as_str(), endpoint);
@@ -283,10 +283,9 @@ fn startup_keeps_the_checked_installation_and_its_diagnostics() {
     let current =
         include_str!("../../../../products/flow/examples/installation-v2/installation.yaml");
     let address = include_str!("../../../../products/flow/examples/installation/installation.yaml");
-    for (text, envelope) in [(address, ENVELOPE_V2), (current, ENVELOPE_V2)] {
-        let (_, offline, _) = check(text, false).unwrap();
+    for text in [address, current] {
+        let (offline, _) = check(text, false).unwrap();
         let site = Site::from_config(path, posture, check(text, true), &mut None).unwrap();
-        assert_eq!(site.envelope, envelope);
         assert_eq!(site.revision, offline.effective_digest);
         assert_eq!(
             site.config.capability_version,
@@ -318,7 +317,7 @@ fn a_signed_event_selects_the_installed_register_read() {
     let site: Value = serde_json::from_slice(&fs::read(installation).unwrap()).unwrap();
     assert_eq!(
         site["apiVersion"],
-        crate::installation::ENVELOPE_V2.api_version
+        crate::installation::ENVELOPE.api_version
     );
     let grant = &site["providers"]["receiver"]["operations"]["notify"];
     assert_eq!(grant["variants"][0]["settings"]["projection"], "receipt");
@@ -396,7 +395,7 @@ pub(super) fn deployment(root: &Path, version: &str, extra: bool) -> (PathBuf, P
     let installation = root.join(format!("installation-{version}.yaml"));
     fs::write(
         &installation,
-        json!({"apiVersion":ENVELOPE_V2.api_version, "kind":ENVELOPE_V2.kind,"capabilityVersion":2,
+        json!({"apiVersion":ENVELOPE.api_version, "kind":ENVELOPE.kind,"capabilityVersion":2,
         "secretProviders":{"file":{"root":root}},"providers":providers,"hooks":hooks})
         .to_string(),
     )
@@ -966,7 +965,7 @@ async fn installed_external_read_uses_the_approved_budget() {
     let provider = "contracts/providers/partner.hours.json";
     fs::write(root.join("hours.json"), &project.sources()[provider]).unwrap();
     let config = json!({
-        "apiVersion":ENVELOPE_V2.api_version, "kind":ENVELOPE_V2.kind,"capabilityVersion":2,
+        "apiVersion":ENVELOPE.api_version, "kind":ENVELOPE.kind,"capabilityVersion":2,
         "secretProviders":{"file":{"root":root}},
         "providers":{"directory":{"provider":"partner.hours","contractRef":"secret:file/hours.json",
             "expectedDigest":project.plan.provider_digests["directory"],
@@ -975,7 +974,11 @@ async fn installed_external_read_uses_the_approved_budget() {
             "variants":[{"settings":{"version":"1"},"external":{"allowedPrivateCidrs":[format!("{ip}/{}",if ip.is_ipv4(){32}else{128})],"maximumResponseBytes":4096}}]}}}},
         "hooks":{}});
     fs::write(&paths.1, config.to_string()).unwrap();
-    let old = change(&paths.1, "/apiVersion", ENVELOPE.api_version);
+    let old = change(
+        &paths.1,
+        "/apiVersion",
+        "id.registrystack.org/formats/flow/installation/v1alpha1",
+    );
     assert!(load(&paths.0, &old).is_err());
     let missing = change(
         &paths.1,

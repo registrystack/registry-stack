@@ -61,11 +61,7 @@ fn inspection_shows_the_limit_and_the_last_arrow() {
 fn only_the_newer_report_can_describe_the_merge() {
     let docs = registry_flow_core::schema::documents().unwrap();
     let schema = |name: &str| serde_json::from_slice::<serde_json::Value>(&docs[name]).unwrap();
-    assert!(
-        schema("report.schema.json")["$defs"]["Process"]["properties"]
-            .get("rounds")
-            .is_none()
-    );
+    assert!(!docs.contains_key("report.schema.json"));
     let v2 = schema("report.v1alpha2.schema.json");
     assert!(v2["$defs"]["Process"]["properties"]["rounds"].is_object());
     let bounds = &v2["$defs"]["Rounds"]["properties"]["maximumRounds"];

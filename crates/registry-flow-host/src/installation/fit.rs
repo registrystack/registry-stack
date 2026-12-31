@@ -59,7 +59,7 @@ impl Installation {
                 "capability-version",
                 "/capabilityVersion",
                 format!("{owner} was made without the capabilityVersion 2 that this installation declares."),
-                "Install a package and provider contracts that declare capabilityVersion: 2, or use a v1alpha1 installation without capabilityVersion.",
+                "Install a package and provider contracts that declare capabilityVersion: 2.",
             )),
             _ => None,
         }

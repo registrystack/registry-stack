@@ -4,8 +4,7 @@
 use crate::{
     fields::EXACT,
     native::{
-        decode_profiles, project_version, recovery_contract, recovery_issue, MAPPING_FORMAT,
-        MAPPING_V2_FORMAT, PROVIDER_FORMAT, PROVIDER_V2_FORMAT,
+        decode, project_version, recovery_contract, recovery_issue, MAPPING_FORMAT, PROVIDER_FORMAT,
     },
     problem,
     proposal::{self, Verb, HANDLE, PUBLIC_REASON},
@@ -513,7 +512,6 @@ fn bind(
     owner: &Owner,
     provider: &str,
     report: &Value,
-    v2: bool,
 ) -> Result<Operation, Cause> {
     if s.contract.native.is_some() {
         return Err(cause(
@@ -559,7 +557,7 @@ fn bind(
                 }
                 Activity::RunRegistryAction => Some(bind_action(&mut s, model)?),
                 Activity::ProposalOperation | Activity::AwaitProposal => {
-                    Some(bind_proposal(&mut s, model, provider, v2)?)
+                    Some(bind_proposal(&mut s, model, provider)?)
                 }
                 _ => return Err(other_activity()),
             };
@@ -574,7 +572,7 @@ fn bind(
             if !activity.human() {
                 return Err(other_activity());
             }
-            let policy = bind_review(&mut s, report, v2)?;
+            let policy = bind_review(&mut s, report)?;
             (&policy["binding"]["digest"], None, answer_roles(policy)?)
         }
     };
@@ -830,12 +828,7 @@ fn action_inputs(
 /// Write everything about one proposal step that the register or the closed
 /// proposal protocol already fixes: the handle, the results and the types.
 /// `proposal::validate` stays the only judge of the outcome.
-fn bind_proposal(
-    s: &mut Selection,
-    model: &Value,
-    provider: &str,
-    v2: bool,
-) -> Result<Digest, Cause> {
+fn bind_proposal(s: &mut Selection, model: &Value, provider: &str) -> Result<Digest, Cause> {
     for (at, absent) in [
         ("/recordType", s.record_type.is_none()),
         ("/outputs", s.outputs.is_empty()),
@@ -848,13 +841,6 @@ fn bind_proposal(
         }
     }
     let op = &mut s.contract;
-    if !v2 {
-        return Err(cause(
-            "/contract/activity",
-            "Proposal steps need the v1alpha2 contract.",
-            "Use a flow/mapping/v1alpha2 mapping.",
-        ));
-    }
     for (at, absent) in [
         ("/contract/inputs", op.inputs.is_empty()),
         (
@@ -1159,7 +1145,7 @@ fn case_problem(s: &Selection, report: &Value) -> Option<Cause> {
     )
 }
 
-fn bind_review<'a>(s: &mut Selection, report: &'a Value, v2: bool) -> Result<&'a Value, Cause> {
+fn bind_review<'a>(s: &mut Selection, report: &'a Value) -> Result<&'a Value, Cause> {
     for (at, absent) in [
         ("/recordType", s.record_type.is_none()),
         ("/effects", s.effects.is_empty()),
@@ -1259,7 +1245,7 @@ fn bind_review<'a>(s: &mut Selection, report: &'a Value, v2: bool) -> Result<&'a
                 basis: Basis::Confirmed,
                 ..Default::default()
             }
-        } else if v2 && schema["type"] == "array" {
+        } else if schema["type"] == "array" {
             display_collection(schema, basis).ok_or_else(|| unsupported("inputs", dst))?
         } else if schema["type"] == "integer" {
             sent_integer(&[schema], basis).ok_or_else(|| unsupported("inputs", dst))?
@@ -1311,19 +1297,16 @@ pub struct Comparison {
     pub notes: Vec<String>,
 }
 
-/// The declared mapping profile selects the output envelope. The owner's
-/// explanation keeps its own version and is checked independently by bind.
-fn read_mapping(bytes: &[u8]) -> Result<(FlowMapping, Document, bool), Errors> {
-    let (decoded, v2) = decode_profiles::<FlowMapping>(
-        "mapping.json", bytes, MAPPING_FORMAT, MAPPING_V2_FORMAT,
-    )
+/// The owner's explanation has its own version and is checked independently by bind.
+fn read_mapping(bytes: &[u8]) -> Result<(FlowMapping, Document), Errors> {
+    let decoded = decode::<FlowMapping>("mapping.json",bytes,&MAPPING_FORMAT)
         .map_err(|mut errors| {
             for d in &mut errors {
                 if d.path.ends_with("/contract/recovery/settlement")
                     || d.path.ends_with("/contract/recovery/reconciliationIntervalSeconds")
                 {
                     d.finding.suggested_action.push_str(
-                        " Omit both keys for v1alpha1 and pure reads. A v1alpha2 office task needs \
+                        " Omit both keys for pure reads. A v1alpha2 office task needs \
                          by-key settlement and a positive reconciliationIntervalSeconds within windowSeconds.",
                     );
                 }
@@ -1331,17 +1314,10 @@ fn read_mapping(bytes: &[u8]) -> Result<(FlowMapping, Document, bool), Errors> {
             errors
         })?;
     let mut spec = decoded.value;
-    if spec.capability_version.is_some() == v2 {
-        let remedy = if v2 {
-            "Remove capabilityVersion. The v1alpha2 mapping declares its profile through apiVersion."
-        } else {
-            "Add capabilityVersion 2 to the v1alpha1 mapping."
-        };
-        let at = if v2 {
-            "/capabilityVersion"
-        } else {
-            "/apiVersion"
-        };
+    if spec.capability_version.is_some() {
+        let remedy =
+            "Remove capabilityVersion. The mapping declares its profile through apiVersion.";
+        let at = "/capabilityVersion";
         return Err(vec![decoded
             .document
             .diagnostic_at_key(
@@ -1355,7 +1331,7 @@ fn read_mapping(bytes: &[u8]) -> Result<(FlowMapping, Document, bool), Errors> {
     }
     for (name, variants) in &mut spec.operations {
         for (i, selection) in variants.iter_mut().enumerate() {
-            if let Some(found) = recovery_contract(&mut selection.contract, name, v2) {
+            if let Some(found) = recovery_contract(&mut selection.contract, name) {
                 let at = format!("/operations/{}/{i}/contract", escape_pointer_segment(name));
                 return Err(vec![decoded
                     .document
@@ -1368,7 +1344,7 @@ fn read_mapping(bytes: &[u8]) -> Result<(FlowMapping, Document, bool), Errors> {
                     )
                     .into()]);
             }
-            if let Some((key, remedy)) = recovery_issue(&selection.contract, v2) {
+            if let Some((key, remedy)) = recovery_issue(&selection.contract) {
                 return Err(vec![placed(
                     &decoded.document,
                     "flow.operation.settlement",
@@ -1381,7 +1357,7 @@ fn read_mapping(bytes: &[u8]) -> Result<(FlowMapping, Document, bool), Errors> {
             }
         }
     }
-    Ok((spec, decoded.document, v2))
+    Ok((spec, decoded.document))
 }
 
 /// Report a problem in one selection at the closest member the mapping has.
@@ -1413,7 +1389,7 @@ pub fn export(
     output: &Path,
     against: Option<&Path>,
 ) -> Result<(String, Comparison), Errors> {
-    let (spec, document, v2) = read_mapping(&load(mapping, MAXIMUM_DOCUMENT_BYTES)?)?;
+    let (spec, document) = read_mapping(&load(mapping, MAXIMUM_DOCUMENT_BYTES)?)?;
     let report = parse_json_strict_within(
         &load(report, 8 * MAXIMUM_DOCUMENT_BYTES)?,
         ParseLimits {
@@ -1443,7 +1419,7 @@ pub fn export(
                 // `bind` names every other fault of the selection.
                 None => (
                     "flow.export.incompatible",
-                    bind(selection, &spec.owner, spec.provider.as_str(), &report, v2),
+                    bind(selection, &spec.owner, spec.provider.as_str(), &report),
                 ),
             };
             match bound {
@@ -1467,11 +1443,7 @@ pub fn export(
         requests: spec.requests,
         operations
     });
-    let format = if v2 {
-        PROVIDER_V2_FORMAT
-    } else {
-        PROVIDER_FORMAT
-    };
+    let format = PROVIDER_FORMAT;
     contract["apiVersion"] = json!(project_version(format).name);
     contract["kind"] = json!(format.kind);
     let mut bytes =

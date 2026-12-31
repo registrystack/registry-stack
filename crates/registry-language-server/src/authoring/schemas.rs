@@ -78,11 +78,6 @@ const INVENTORY: &[Association] = &[
     association!(
         "flow",
         "flow.yaml",
-        "products/flow/generated/authoring/project.schema.json"
-    ),
-    association!(
-        "flow",
-        "flow.yaml",
         "products/flow/generated/authoring/project.v1alpha2.schema.json"
     ),
 ];

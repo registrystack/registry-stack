@@ -17,7 +17,7 @@ mod reader;
 #[cfg(test)]
 mod tests;
 
-pub(crate) use reader::{read, read_v2};
+pub(crate) use reader::read;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -53,8 +53,6 @@ struct Column {
 #[derive(Debug, Clone, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub(crate) struct Table {
-    #[serde(skip)]
-    v2: bool,
     #[cfg_attr(
         feature = "schema",
         schemars(with = "registry_platform_yaml::ExternalId")
@@ -152,39 +150,12 @@ impl Decision {
     }
 
     fn failure(&self, code: &str, message: &str, fix: &str) -> crate::Diagnostic {
-        let id = if self.table.v2 && local(&self.table.id) {
+        let id = if local(&self.table.id) {
             &self.table.id
         } else {
             &self.id
         };
         problem(code, id, message, fix).at(&self.file)
-    }
-
-    fn require_scalar(&self) -> Checked<()> {
-        if self.table.scalar() {
-            return Ok(());
-        }
-        Err(self.failure(
-            "decision.result",
-            "This use expects one UNIQUE code output.",
-            "Map the complete decision result or use a UNIQUE table with one code column.",
-        ))
-    }
-
-    pub(crate) fn evaluate<'a>(&'a self, values: &'a Index<Value>) -> Checked<&'a Rule> {
-        self.require_scalar()?;
-        let mut matching = self.matches(values);
-        if let Some(row) = matching.next() {
-            if matching.next().is_none() {
-                return Ok(row);
-            }
-        }
-        Err(problem(
-            "decision.invalid",
-            &self.id,
-            "The checked table did not have one matching rule.",
-            "Check the input projection and table version.",
-        ))
     }
 
     // A table's declaration has no authority of its own. Only a proof at
@@ -200,10 +171,7 @@ impl Decision {
             .collect::<std::collections::BTreeMap<_, _>>())
     }
 
-    pub(crate) fn explanation(&self) -> Option<String> {
-        if !self.table.v2 {
-            return None;
-        }
+    pub(crate) fn explanation(&self) -> String {
         let columns = self
             .table
             .outputs
@@ -211,14 +179,14 @@ impl Decision {
             .map(|c| c.name.as_str())
             .collect::<Vec<_>>()
             .join(", ");
-        Some(match self.table.policy {
+        match self.table.policy {
             Policy::Unique => format!("UNIQUE returns {columns} from the only matching row."),
             Policy::First => format!("FIRST returns {columns} from the first matching row in table order."),
             Policy::Any => format!("ANY returns {columns} once. All matching rows must agree on every output."),
             Policy::RuleOrder => format!("RULE ORDER returns an item with {columns} for each match in table order, including duplicates, and the total count."),
             Policy::Count => format!("COLLECT COUNT returns the number of matches in {columns}, or zero for no matches."),
             Policy::Sum => format!("COLLECT SUM adds {columns} from each match, or returns zero for no matches."),
-        })
+        }
     }
 
     // A decision has a single atomic business projection. Record its rule
@@ -230,11 +198,6 @@ impl Decision {
         progress: &mut crate::Progress,
         trace: Option<&mut Vec<String>>,
     ) -> Checked<Index<Value>> {
-        if !self.table.v2 {
-            let rule = self.evaluate(inputs)?;
-            progress.rule.insert(path.to_owned(), rule.id.clone());
-            return Ok(Index::from([(self.output.clone(), json!(rule.result))]));
-        }
         let (values, ids) = self.evaluate_outputs(inputs)?;
         if let Some(trace) = trace {
             let selection = match ids.as_slice() {

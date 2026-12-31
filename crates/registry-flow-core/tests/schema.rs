@@ -6,7 +6,7 @@ use std::{fs, path::Path};
 #[test]
 fn report_uses_shared_digests_and_the_same_collection_keys_as_the_cli() {
     let docs = registry_flow_core::schema::documents().unwrap();
-    let schema: Value = serde_json::from_slice(&docs["report.schema.json"]).unwrap();
+    let schema: Value = serde_json::from_slice(&docs["report.v1alpha2.schema.json"]).unwrap();
     assert_eq!(
         schema["$defs"]["Comparison"]["properties"]["previousDigest"]["$ref"],
         "#/$defs/Digest"
@@ -55,10 +55,10 @@ fn checked_in_formats_are_closed_and_current() {
 
 #[test]
 fn project_maps_enforce_the_same_local_ids_as_the_native_reader() {
-    use registry_flow_core::FlowProject;
+    use registry_flow_core::ProjectV2;
     use serde_json::json;
     let docs = registry_flow_core::schema::documents().unwrap();
-    let schema: Value = serde_json::from_slice(&docs["project.schema.json"]).unwrap();
+    let schema: Value = serde_json::from_slice(&docs["project.v1alpha2.schema.json"]).unwrap();
     let project = json!({
         "project":{"id":"example","version":"1"},
         "processes":{"permit_issue":{"file":"processes/issue.bpmn"}},
@@ -75,7 +75,7 @@ fn project_maps_enforce_the_same_local_ids_as_the_native_reader() {
         );
         assert_eq!(map["additionalProperties"], false);
         assert!(map["patternProperties"].get(local).is_some());
-        assert!(serde_json::from_value::<FlowProject>(project.clone()).is_ok());
+        assert!(serde_json::from_value::<ProjectV2>(project.clone()).is_ok());
         for invalid in ["", "UPPER", "not.local", "../path", "1start"] {
             let mut bad = project.clone();
             let value = bad[field]
@@ -87,7 +87,7 @@ fn project_maps_enforce_the_same_local_ids_as_the_native_reader() {
                 .clone();
             bad[field] = json!({(invalid):value});
             assert!(
-                serde_json::from_value::<FlowProject>(bad).is_err(),
+                serde_json::from_value::<ProjectV2>(bad).is_err(),
                 "{field}/{invalid}"
             );
         }
@@ -95,14 +95,10 @@ fn project_maps_enforce_the_same_local_ids_as_the_native_reader() {
 }
 
 #[test]
-fn separate_flow_profiles_keep_their_own_envelopes_and_shapes() {
+fn flow_schemas_expose_only_supported_envelopes_and_shapes() {
     let docs = registry_flow_core::schema::documents().unwrap();
     let schema = |name: &str, version: &str| {
-        let path = if version == "v1alpha1" {
-            format!("{name}.schema.json")
-        } else {
-            format!("{name}.{version}.schema.json")
-        };
+        let path = format!("{name}.{version}.schema.json");
         let doc: Value = serde_json::from_slice(
             docs.get(&path)
                 .unwrap_or_else(|| panic!("missing schema {path}")),
@@ -120,10 +116,16 @@ fn separate_flow_profiles_keep_their_own_envelopes_and_shapes() {
         );
         doc
     };
-    for name in ["project", "example", "provider", "report"] {
-        let v1 = schema(name, "v1alpha1");
-        let v2 = schema(name, "v1alpha2");
-        assert_eq!(v1["properties"]["kind"], v2["properties"]["kind"]);
+    for (name, kind) in [
+        ("project", "FlowProject"),
+        ("example", "FlowExample"),
+        ("provider", "FlowProvider"),
+        ("report", "FlowReport"),
+        ("mapping", "FlowMapping"),
+    ] {
+        assert!(!docs.contains_key(&format!("{name}.schema.json")));
+        let doc = schema(name, "v1alpha2");
+        assert_eq!(doc["properties"]["kind"]["const"], kind);
     }
     let project = schema("project", "v1alpha2");
     assert_eq!(
@@ -138,24 +140,15 @@ fn separate_flow_profiles_keep_their_own_envelopes_and_shapes() {
         project["$defs"]["ProcessV2"]["properties"]["runDeadlineDays"]["maximum"],
         3650
     );
-    assert!(schema("project", "v1alpha1")["properties"]
-        .get("imports")
-        .is_none());
     let example = schema("example", "v1alpha2");
     assert_eq!(example["properties"]["events"]["maxItems"], 10000);
     assert!(example["properties"].get("responses").is_none());
     let report = schema("report", "v1alpha2");
-    let old = schema("report", "v1alpha1");
     assert!(report["properties"].get("trace").is_some());
-    assert!(old["properties"].get("trace").is_none());
     assert!(report["$defs"]["Plan"]["properties"]
         .get("composition")
         .is_some());
-    assert!(old["$defs"]["Plan"]["properties"]
-        .get("composition")
-        .is_none());
     assert!(report["$defs"]["Step"]["properties"].get("wait").is_some());
-    assert!(old["$defs"]["Step"]["properties"].get("wait").is_none());
     for member in ["sources", "sourceNames", "localOutputs", "wait"] {
         assert!(
             report["$defs"]["Step"]["required"]
@@ -168,7 +161,6 @@ fn separate_flow_profiles_keep_their_own_envelopes_and_shapes() {
     }
     for kind in ["provider", "report"] {
         let current = schema(kind, "v1alpha2");
-        let earlier = schema(kind, "v1alpha1");
         let recovery = &current["$defs"]["Recovery"]["properties"];
         assert_eq!(
             recovery["settlement"]["enum"],
@@ -178,9 +170,6 @@ fn separate_flow_profiles_keep_their_own_envelopes_and_shapes() {
             recovery["reconciliationIntervalSeconds"]["maximum"],
             31_536_000
         );
-        assert!(earlier["$defs"]["Recovery"]["properties"]
-            .get("settlement")
-            .is_none());
     }
     for name in ["wait", "call", "callable"] {
         assert!(report["$defs"]["Kind"]["enum"]
@@ -188,11 +177,6 @@ fn separate_flow_profiles_keep_their_own_envelopes_and_shapes() {
             .unwrap()
             .iter()
             .any(|k| k == name));
-        assert!(old["$defs"]["Kind"]["enum"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .all(|k| k != name));
     }
 }
 
@@ -215,11 +199,6 @@ fn ordered_examples_accept_checked_occurrence_paths_and_require_payload_objects(
         let keys = &expect[name]["propertyNames"];
         assert!(keys.to_string().contains("OccurrencePath"), "{keys}");
     }
-    let v1: Value = serde_json::from_slice(&docs["example.schema.json"]).unwrap();
-    assert_eq!(
-        v1["$defs"]["Expectation"]["properties"]["rule"]["propertyNames"]["anyOf"][0]["$ref"],
-        "#/$defs/LocalId"
-    );
 }
 
 #[test]
@@ -236,11 +215,10 @@ fn new_report_accepts_composition_without_scripts_or_schedules() {
 }
 
 #[test]
-fn report_describes_authoring_and_synthetic_results_only_in_the_new_profile() {
+fn report_describes_authoring_and_synthetic_results() {
     let docs = registry_flow_core::schema::documents().unwrap();
     let schema = |name: &str| serde_json::from_slice::<Value>(&docs[name]).unwrap();
     let current = schema("report.v1alpha2.schema.json");
-    let stored = schema("report.schema.json");
     for key in [
         "projectStatus",
         "starter",
@@ -249,14 +227,10 @@ fn report_describes_authoring_and_synthetic_results_only_in_the_new_profile() {
         "target",
     ] {
         assert!(current["properties"].get(key).is_some(), "{key}");
-        assert!(stored["properties"].get(key).is_none());
     }
     assert!(current["$defs"]["Diagnostic"]["properties"]
         .get("mapping")
         .is_some());
-    assert!(stored["$defs"]["Diagnostic"]["properties"]
-        .get("mapping")
-        .is_none());
     assert_eq!(
         current["$defs"]["Progress"]["properties"]["route"]["items"]["$ref"],
         "#/$defs/OccurrencePath"
@@ -322,13 +296,6 @@ fn report_and_mapping_use_the_same_external_operation_as_the_checked_export() {
         ] {
             assert_eq!(current[key], provider["$defs"][key], "{name}.{key}");
         }
-        let v1 = schema(&format!("{name}.schema.json"));
-        assert!(v1["$defs"]["Operation"]["properties"].get("http").is_none());
-        assert!(!v1["$defs"]["Activity"]["enum"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|id| id == "call-external"));
     }
 }
 
@@ -337,7 +304,6 @@ fn rich_results_and_scheduled_starts_are_closed_and_v2_only() {
     let docs = registry_flow_core::schema::documents().unwrap();
     let schema = |name: &str| -> Value { serde_json::from_slice(&docs[name]).unwrap() };
     let report = schema("report.v1alpha2.schema.json");
-    let prior = schema("report.schema.json");
     for pointer in [
         "/$defs/Decision/properties/table",
         "/$defs/Rule/properties/outputs",
@@ -346,7 +312,6 @@ fn rich_results_and_scheduled_starts_are_closed_and_v2_only() {
         "/$defs/Flatten",
     ] {
         assert!(report.pointer(pointer).is_some(), "{pointer}");
-        assert!(prior.pointer(pointer).is_none(), "{pointer}");
     }
     let matched = &report["$defs"]["Progress"]["properties"]["matchedRules"];
     assert_eq!(

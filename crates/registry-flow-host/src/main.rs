@@ -123,7 +123,12 @@ async fn main() -> ExitCode {
                 for_check: None,
             },
             None,
-        ) => registry_flow_host::catalogue(cli.posture.as_deref(), &cli.installation, &service),
+        ) => registry_flow_host::catalogue_with_diagnostic(
+            cli.posture.as_deref(),
+            &cli.installation,
+            &service,
+            &mut diagnostic,
+        ),
         (Command::Doctor { prior }, Some(runtime)) => {
             let report = registry_flow_host::doctor(
                 cli.posture,

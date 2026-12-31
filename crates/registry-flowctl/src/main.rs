@@ -17,11 +17,10 @@ use std::{
 
 const ID: Identity = Identity {
     binary: "flow",
-    api_version: ID_V2,
+    api_version: "id.registrystack.org/formats/flow/report/v1alpha2",
     kind: "FlowReport",
     version: DISPLAY_VERSION,
 };
-const ID_V2: &str = "id.registrystack.org/formats/flow/report/v1alpha2";
 
 fn parent_or_here(path: &Path) -> &Path {
     path.parent()
@@ -30,7 +29,6 @@ fn parent_or_here(path: &Path) -> &Path {
 }
 
 fn procedure(action: Procedure, body: &mut Value) -> Result<Vec<Diagnostic>, Vec<Diagnostic>> {
-    body["apiVersion"] = json!(ID_V2);
     match action {
         Procedure::Export { project, output } => {
             body["digest"] = json!(load(project)?.export_callable(&output)?);
@@ -88,7 +86,6 @@ fn run(action: Action, body: &mut Value, text: bool) -> Result<Vec<Diagnostic>, 
     match action {
         Action::Procedure { action } => procedure(action, body),
         Action::Summary { project, against } => {
-            body["apiVersion"] = json!(ID_V2);
             let (p, prior) = guidance::comparison(&project, against.as_deref(), body)?;
             body["summary"] = json!(p.plan.owner_summary(prior.as_ref().map(|p| &p.plan)));
             Ok(Vec::new())
@@ -181,9 +178,7 @@ fn output(
             2 => "usage-error",
             _ => "operational-failure",
         });
-        if body.get("apiVersion").is_none() {
-            body["apiVersion"] = json!(ID.api_version);
-        }
+        body["apiVersion"] = json!(ID.api_version);
         body["kind"] = json!(ID.kind);
         // Only Flow's own findings carry process, mapping and simulation context.
         body["diagnostics"] = Value::Array(

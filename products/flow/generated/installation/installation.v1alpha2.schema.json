@@ -2732,7 +2732,8 @@
           "$ref": "#/$defs/DirectHttp"
         },
         "evidence": {
-          "$ref": "#/$defs/EvidenceConfig"
+          "$ref": "#/$defs/EvidenceConfig",
+          "default": null
         },
         "external": {
           "$ref": "#/$defs/ExternalRead"

@@ -26,9 +26,6 @@ pub(super) struct Metadata<'a> {
 impl<'a> Metadata<'a> {
     pub(super) fn read(body: Node<'a, '_>, p: &Process, profile: Profile) -> Checked<Self> {
         let mut metadata = Self::default();
-        if profile == Profile::Legacy {
-            return Ok(metadata);
-        }
         let mut notes = BTreeSet::new();
         for n in children(body) {
             if n.has_tag_name((BPMN, "laneSet")) {

@@ -168,8 +168,7 @@ fn include(peaks: &mut Index<u64>, child: &Index<u64>, slots: u64) -> Option<()>
 
 impl Plan {
     /// Simultaneous calls per named operation in one run of a checked process.
-    /// An empty map means no operations. Unknown processes and legacy plans
-    /// have no composition bounds.
+    /// An empty map means no operations. Unknown processes have no composition bounds.
     pub fn operation_peaks(&self, process: &str) -> Option<&Index<u64>> {
         self.composition.as_ref()?.operation_peaks.get(process)
     }

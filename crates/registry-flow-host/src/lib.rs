@@ -26,7 +26,8 @@ pub mod installation;
 
 mod bootstrap;
 pub use bootstrap::{
-    catalogue, catalogue_target, doctor, run, run_with_prior, run_with_prior_diagnostic, Report,
+    catalogue, catalogue_target, catalogue_with_diagnostic, doctor, run, run_with_prior,
+    run_with_prior_diagnostic, Report,
 };
 
 // Only a fully checked submission, receipt or result can serve as review evidence.

@@ -74,6 +74,68 @@ fn project_reader_diagnostics_have_standard_members_and_related_paths() {
 }
 
 #[test]
+fn the_default_starter_uses_the_current_project_and_example_formats() {
+    let dir = tempfile::tempdir().unwrap();
+    let result = report(dir.path(), &["init", "draft"], 0);
+    assert_eq!(
+        result["apiVersion"],
+        "id.registrystack.org/formats/flow/report/v1alpha2"
+    );
+    let draft = dir.path().join("draft");
+    let project = fs::read_to_string(draft.join("flow.yaml")).unwrap();
+    assert!(project.contains("apiVersion: id.registrystack.org/formats/flow/project/v1alpha2"));
+    let example: Value =
+        serde_json::from_slice(&fs::read(draft.join("examples/received.json")).unwrap()).unwrap();
+    assert_eq!(
+        example["apiVersion"],
+        "id.registrystack.org/formats/flow/example/v1alpha2"
+    );
+    assert_eq!(example["events"], json!([]));
+    let tested = report(dir.path(), &["test", "draft", "--trace"], 0);
+    let trace = tested["trace"]["examples/received.json"]
+        .as_array()
+        .unwrap();
+    assert_eq!(trace.last().unwrap(), "received · End");
+}
+
+#[test]
+fn a_retired_file_names_the_current_format_in_the_report_and_terminal() {
+    for (name, format) in [
+        ("flow.yaml", "project"),
+        ("contracts/providers/breg.events.json", "provider"),
+        ("examples/approved.json", "example"),
+    ] {
+        let dir = starter("permit");
+        let current = format!("id.registrystack.org/formats/flow/{format}/v1alpha2");
+        edit(
+            dir.path(),
+            name,
+            &current,
+            &current.replace("v1alpha2", "v1alpha1"),
+        );
+        let args = ["check", "draft"];
+        let body = report(dir.path(), &args, 1);
+        assert_eq!(
+            body["apiVersion"],
+            "id.registrystack.org/formats/flow/report/v1alpha2"
+        );
+        let d = &body["diagnostics"][0];
+        assert_eq!(d["code"], "config.retired-api-version", "{name}: {d}");
+        assert_eq!(d["source"]["file"], format!("draft/{name}"));
+        assert_eq!(d["path"], "/apiVersion");
+        assert!(
+            d["suggestedAction"].as_str().unwrap().contains("v1alpha2"),
+            "{d}"
+        );
+        let (_, err) = flow(dir.path(), &args, 1);
+        assert!(
+            err.contains("config.retired-api-version") && err.contains("v1alpha2"),
+            "{err}"
+        );
+    }
+}
+
+#[test]
 fn blank_starter_tests_the_request_through_receipt() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
@@ -457,7 +519,8 @@ fn the_starter_identifies_its_example_and_the_next_command() {
     );
     assert_eq!(body["starter"]["next"], "flow test desk2");
     let (help, _) = flow(dir.path(), &["--help"], 0);
-    for term in ["--scaffold", "--target", "v1alpha1", "v1alpha2"] {
+    assert!(!help.contains("v1alpha1"), "{help}");
+    for term in ["--scaffold", "--target", "v1alpha2"] {
         assert!(help.contains(term), "{term} missing in {help}");
     }
 }

@@ -26,18 +26,13 @@ pub(crate) fn role_occurrence(request: &Invocation, role: &str, step: &str) -> R
     Ok(source)
 }
 
-fn check_review(process: &Process, step: &Step, prior: &Value, legacy: bool) -> Result<()> {
+fn check_review(process: &Process, step: &Step, prior: &Value) -> Result<()> {
     let receipt: ReviewAcceptance =
         serde_json::from_value(prior["acceptance"]["binding"]["receipt"].clone())?;
     receipt.check().map_err(crate::invalid_review)?;
     let policy = &receipt.accepted.policy;
     if step.settings.get("policy") != Some(&policy.id)
-        || step
-            .settings
-            .get("version")
-            .map(String::as_str)
-            .or(legacy.then_some("1"))
-            != Some(policy.version.as_str())
+        || step.settings.get("version").map(String::as_str) != Some(policy.version.as_str())
     {
         return Err(Error::Invalid);
     }
@@ -56,13 +51,7 @@ fn check_review(process: &Process, step: &Step, prior: &Value, legacy: bool) -> 
 }
 
 pub(crate) fn select(plan: &Plan, request: &Invocation) -> Result<Invocation> {
-    let projected;
-    let request = if plan.composition.is_some() {
-        projected = occurrence::project(plan, request)?;
-        &projected
-    } else {
-        request
-    };
+    let request = &occurrence::project(plan, request)?;
     let call = Call {
         step: request.step.clone(),
         operation: request.operation.clone(),
@@ -126,7 +115,7 @@ pub(crate) fn select(plan: &Plan, request: &Invocation) -> Result<Invocation> {
             return Err(Error::Invalid);
         }
         if producer.kind == Kind::User {
-            check_review(process, producer, prior, plan.capability_version.is_none())?;
+            check_review(process, producer, prior)?;
         }
     }
     steps.retain(|id, _| sources.contains_key(id.as_str()));

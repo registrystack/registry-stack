@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 use super::{Due, Overlap, Schedule, Transition, RULES_REVISION};
-use crate::{native::decode, Errors, PROJECT_V2_FORMAT};
+use crate::{native::decode, Errors, PROJECT_FORMAT};
 use chrono::{DateTime, Duration, NaiveDate, Utc};
 
 const LOCAL: &str =
@@ -10,7 +10,7 @@ fn read(fields: &str) -> Result<Schedule, Errors> {
     let source = format!(
         "apiVersion: id.registrystack.org/formats/flow/project/v1alpha2\nkind: FlowProject\n{fields}\n"
     );
-    decode("flow.yaml", source.as_bytes(), &PROJECT_V2_FORMAT).map(|d| d.value)
+    decode("flow.yaml", source.as_bytes(), &PROJECT_FORMAT).map(|d| d.value)
 }
 
 fn schedule(zone: &str, days: &str, at: &str, late: u32) -> Schedule {

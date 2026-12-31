@@ -167,19 +167,7 @@ pub(super) fn inspect(action: &Action, root: &Path, body: &mut Value) -> Errors 
     body["simulated"] = json!(simulation.run > 0);
     body["simulation"] = json!(simulation);
     if matches!(action, Action::Test { trace: true, .. }) {
-        if p.plan.composition.is_none() {
-            findings.push(
-                Finding::error(
-                    "flow.trace.version",
-                    "",
-                    "Ordered step traces require v1alpha2 examples.",
-                    "Run flow test without --trace for this project.",
-                )
-                .into(),
-            );
-        } else {
-            body["trace"] = json!(r.trace);
-        }
+        body["trace"] = json!(r.trace);
     }
     match p.digest() {
         Ok(digest) => body["digest"] = json!(digest),

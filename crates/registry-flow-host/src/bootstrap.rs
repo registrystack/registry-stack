@@ -10,11 +10,10 @@ mod reviewed;
 mod serving;
 pub use serving::Report;
 
-#[cfg(test)]
-use crate::installation::{ENVELOPE, ENVELOPE_V2};
+use crate::installation::ENVELOPE;
 use crate::{
     caller::Caller,
-    installation::{decode_export, Grant, Hook, Installation, Provider},
+    installation::{contract_correction, decode_approved, Grant, Hook, Installation, Provider},
     ProductOwner,
 };
 use async_trait::async_trait;
@@ -146,7 +145,6 @@ enum Deployment {
 
 struct Site {
     path: PathBuf,
-    envelope: cfg::RuntimeEnvelope,
     posture: DeclaredPosture,
     report: cfg::PostureReport,
     revision: String,
@@ -175,7 +173,7 @@ impl Site {
         checked: crate::installation::Checked,
         diagnostic: &mut Option<Diagnostic>,
     ) -> Result<Self> {
-        let (envelope, loaded, _) = checked.map_err(|(error, report)| {
+        let (loaded, _) = checked.map_err(|(error, report)| {
             *diagnostic = cfg::deciding_diagnostic(report.diagnostics())
                 .map(|problem| startup_diagnostic(path, problem.clone()));
             error
@@ -184,7 +182,7 @@ impl Site {
         if let (None, Some(file)) = (&loaded.development, &providers.file) {
             cfg::validate_secret_root(&file.root).map_err(|error| {
                 let mut problem = error.diagnostic();
-                problem.artifact = Some(envelope.kind.to_owned());
+                problem.artifact = Some(ENVELOPE.kind.to_owned());
                 *diagnostic = Some(problem);
                 match error {
                     cfg::SecretRootError::Unavailable => Error::Unavailable,
@@ -199,7 +197,6 @@ impl Site {
         );
         Ok(Self {
             path: path.to_owned(),
-            envelope,
             posture,
             report: loaded.posture,
             revision: loaded.effective_digest,
@@ -265,12 +262,17 @@ impl Site {
                 .resolver
                 .resolve_public_document_reference(&provider.contract_ref)
                 .map_err(crate::unavailable_reference)?;
-            let export = decode_export(
+            let export = decode_approved(
                 raw.expose_secret(),
                 provider.provider.as_str(),
                 provider.expected_digest.as_str(),
+                |d| *diagnostic = Some(contract_correction(alias, d)),
             )
             .map_err(|error| {
+                if diagnostic.is_some() {
+                    self.locate(diagnostic);
+                    return error;
+                }
                 self.refuse_contract(alias.as_str(), provider, raw.expose_secret(), error)
             })?;
             self.config.version(&export).map_err(|error| {
@@ -621,7 +623,7 @@ impl Site {
     }
 
     fn in_this_file(&self, mut problem: Diagnostic) -> Diagnostic {
-        problem.artifact = Some(self.envelope.kind.to_owned());
+        problem.artifact = Some(ENVELOPE.kind.to_owned());
         problem.source = Some(registry_platform_yaml::Source {
             file: self.path.display().to_string(),
             line: None,
@@ -748,7 +750,8 @@ impl Site {
             .split_once('.')
             .ok_or(Error::Incompatible)?;
         let provider = self.provider(alias)?;
-        let current = crate::installation::selectors::load(&self.path, self.envelope, self.posture)
+        let current = crate::installation::selectors::loader(self.posture)
+            .load::<Installation>(&self.path)
             .map_err(|error| {
                 if error
                     .diagnostics()
@@ -1127,7 +1130,7 @@ impl Owner for Dispatch {
 
 mod catalogue;
 mod refusal;
-pub use catalogue::{catalogue, catalogue_target};
+pub use catalogue::{catalogue, catalogue_target, catalogue_with_diagnostic};
 use refusal::SwitchProblem;
 
 pub async fn run(cli: Cli, installation: &Path) -> Result<Value> {

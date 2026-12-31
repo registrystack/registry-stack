@@ -24,32 +24,40 @@ use std::{
 };
 
 macro_rules! format_spec {
-    ($kind:literal,$name:literal) => {
-        format_spec!($kind, $name, "/v1alpha1")
-    };
-    ($kind:literal,$name:literal,$version:literal) => {
+    ($kind:literal,$name:literal,$replacement:literal) => {
         FormatSpec {
             kind: $kind,
             envelope: EnvelopeRule::ApiVersionKind {
                 api_versions: &[ApiVersion::current(concat!(
                     "id.registrystack.org/formats/flow/",
                     $name,
-                    $version
+                    "/v1alpha2"
                 ))],
-                retired_api_versions: &[],
+                retired_api_versions: &[registry_platform_yaml::RetiredApiVersion {
+                    api_version: concat!("id.registrystack.org/formats/flow/", $name, "/v1alpha1"),
+                    replacement: $replacement,
+                }],
             },
             removed_keys: &[],
         }
     };
 }
-pub const PROJECT_FORMAT: FormatSpec = format_spec!("FlowProject", "project");
-pub const EXAMPLE_FORMAT: FormatSpec = format_spec!("FlowExample", "example");
-pub const MAPPING_FORMAT: FormatSpec = format_spec!("FlowMapping", "mapping");
-pub const PROVIDER_FORMAT: FormatSpec = format_spec!("FlowProvider", "provider");
-pub const PROJECT_V2_FORMAT: FormatSpec = format_spec!("FlowProject", "project", "/v1alpha2");
-pub const EXAMPLE_V2_FORMAT: FormatSpec = format_spec!("FlowExample", "example", "/v1alpha2");
-pub const MAPPING_V2_FORMAT: FormatSpec = format_spec!("FlowMapping", "mapping", "/v1alpha2");
-pub const PROVIDER_V2_FORMAT: FormatSpec = format_spec!("FlowProvider", "provider", "/v1alpha2");
+pub const PROJECT_FORMAT: FormatSpec = format_spec!("FlowProject", "project","Write a v1alpha2 project, export the provider contracts again and list example replies in event order.");
+pub const EXAMPLE_FORMAT: FormatSpec = format_spec!(
+    "FlowExample",
+    "example",
+    "Write a v1alpha2 example with replies and clock advances in one ordered events list."
+);
+pub const MAPPING_FORMAT: FormatSpec = format_spec!(
+    "FlowMapping",
+    "mapping",
+    "Write a v1alpha2 mapping without capabilityVersion and export the contract again."
+);
+pub const PROVIDER_FORMAT: FormatSpec = format_spec!(
+    "FlowProvider",
+    "provider",
+    "Export a v1alpha2 provider contract and write the new digest wherever it is pinned."
+);
 pub(super) const JSON_SCHEMA: FormatSpec = FormatSpec {
     kind: "JSONSchema",
     envelope: EnvelopeRule::Exempt {
@@ -273,37 +281,26 @@ pub(crate) fn provider_contract(
     name: &str,
     bytes: &[u8],
     provider: &str,
-    v2: bool,
 ) -> Result<FlowProvider, Errors> {
-    let format = if v2 {
-        &PROVIDER_V2_FORMAT
-    } else {
-        &PROVIDER_FORMAT
-    };
+    let format = &PROVIDER_FORMAT;
     validate_provider(
         name,
         decode::<FlowProvider>(name, bytes, format)?.value,
         provider,
-        v2,
     )
 }
 
 // Keep owner mappings and standalone exports on exactly the same policy.
 // The platform reader has already rejected explicit nulls and invalid bounds.
-pub(crate) fn recovery_issue(
-    op: &crate::Operation,
-    v2: bool,
-) -> Option<(&'static str, &'static str)> {
+pub(crate) fn recovery_issue(op: &crate::Operation) -> Option<(&'static str, &'static str)> {
     let recovery = &op.recovery;
     let settlement = "settlement";
     let interval = "reconciliationIntervalSeconds";
     if recovery.keeps_every_key
-        && !(v2
-            && matches!(
-                op.activity,
-                crate::Activity::CallExternal | crate::Activity::HttpRequest
-            )
-            && recovery.settlement == Some(crate::Settlement::ByKey))
+        && !(matches!(
+            op.activity,
+            crate::Activity::CallExternal | crate::Activity::HttpRequest
+        ) && recovery.settlement == Some(crate::Settlement::ByKey))
     {
         return Some((
             "keepsEveryKey",
@@ -317,37 +314,6 @@ pub(crate) fn recovery_issue(
     } else {
         None
     };
-    if !v2 {
-        if op.per_item {
-            return Some((
-                "perItem",
-                "Use a v1alpha2 provider for owner-authorized per-item changes.",
-            ));
-        }
-        if op.evidence.is_some() || op.proposal.is_some() || op.wait.is_some() || op.per_item {
-            return Some((
-                "activity",
-                "Use the v1alpha2 provider format for this activity.",
-            ));
-        }
-        if op.function.is_some() {
-            return Some(("function", "Use a v1alpha2 provider for a named Function."));
-        }
-        if matches!(
-            op.activity,
-            crate::Activity::CallExternal | crate::Activity::HttpRequest
-        ) || op.http.is_some()
-        {
-            return Some((
-                "http",
-                "Use a v1alpha2 provider for a named external operation.",
-            ));
-        }
-        return Some((
-            present?,
-            "Remove settlement and reconciliationIntervalSeconds or use the v1alpha2 format.",
-        ));
-    }
     if op.activity == crate::Activity::RenderDocument {
         return Some((
             present?,
@@ -414,12 +380,8 @@ pub(crate) fn recovery_issue(
 
 /// Fill in what the author left out. Only some activities of the v1alpha2
 /// format have defaults.
-pub(crate) fn recovery_contract(
-    op: &mut crate::Operation,
-    name: &str,
-    v2: bool,
-) -> Option<recovery::Issue> {
-    if v2 && recovery::has_defaults(op) {
+pub(crate) fn recovery_contract(op: &mut crate::Operation, name: &str) -> Option<recovery::Issue> {
+    if recovery::has_defaults(op) {
         recovery::fill(op);
         return None;
     }
@@ -435,19 +397,15 @@ fn validate_provider(
     name: &str,
     mut export: FlowProvider,
     provider: &str,
-    v2: bool,
 ) -> Result<FlowProvider, Errors> {
     if export.provider != provider || export.version.is_empty() {
         return Err(vec![file_error(name)]);
     }
     for (operation, variants) in &mut export.operations {
         for op in variants.iter_mut() {
-            let found = recovery_contract(op, operation, v2).or_else(|| {
-                v2.then(|| {
-                    recovery::settlement_issue(op, operation)
-                        .or_else(|| recovery::delivery_issue(op, operation))
-                })
-                .flatten()
+            let found = recovery_contract(op, operation).or_else(|| {
+                recovery::settlement_issue(op, operation)
+                    .or_else(|| recovery::delivery_issue(op, operation))
             });
             if let Some(found) = found {
                 return Err(vec![problem(
@@ -464,8 +422,7 @@ fn validate_provider(
                     "Keep the approved signature here and define the request in flow.yaml under httpRequests.").at(name)]);
             }
             if let Some(roles) = op.native.as_ref().and_then(|n| n.answer_roles.as_ref()) {
-                if !v2
-                    || op.activity != crate::Activity::RequestDecision
+                if op.activity != crate::Activity::RequestDecision
                     || !(1..=16).contains(&roles.len())
                     || roles.iter().any(|(name, role)| {
                         registry_platform_yaml::LocalId::new(name).is_err() || !role.valid()
@@ -478,7 +435,7 @@ fn validate_provider(
                     ).at(name)]);
                 }
             }
-            if let Some((_, remedy)) = recovery_issue(op, v2) {
+            if let Some((_, remedy)) = recovery_issue(op) {
                 return Err(vec![problem(
                     "operation.settlement",
                     operation,
@@ -489,9 +446,7 @@ fn validate_provider(
             }
         }
     }
-    if v2 {
-        export.capability_version = Some(registry_platform_yaml::BoundedU32::new(2).unwrap());
-    }
+    export.capability_version = Some(registry_platform_yaml::BoundedU32::new(2).unwrap());
     Ok(export)
 }
 
@@ -515,31 +470,12 @@ pub fn verify_provider(
         )]);
     }
     let name = format!("contracts/providers/{provider}.json");
-    let (decoded, v2) =
-        decode_profiles::<FlowProvider>(&name, bytes, PROVIDER_FORMAT, PROVIDER_V2_FORMAT)?;
-    let contract = validate_provider(&name, decoded.value, provider, v2)?;
-    check_provider(&contract, v2).map_err(|d| vec![d.at(&name)])?;
+    let decoded = decode::<FlowProvider>(&name, bytes, &PROVIDER_FORMAT)?;
+    let contract = validate_provider(&name, decoded.value, provider)?;
+    check_provider(&contract).map_err(|d| vec![d.at(&name)])?;
     Ok(contract)
 }
 
-pub(crate) fn decode_profiles<T: DeserializeOwned>(
-    name: &str,
-    bytes: &[u8],
-    original: FormatSpec<'static>,
-    next: FormatSpec<'static>,
-) -> Result<(Decoded<T>, bool), Errors> {
-    let versions = [project_version(original), project_version(next)];
-    let spec = FormatSpec {
-        envelope: EnvelopeRule::ApiVersionKind {
-            api_versions: &versions,
-            retired_api_versions: &[],
-        },
-        ..original
-    };
-    let decoded = decode::<T>(name, bytes, &spec)?;
-    let v2 = decoded.document.envelope().api_version.as_deref() == Some(versions[1].name);
-    Ok((decoded, v2))
-}
 fn text<'a>(files: &'a Index<Vec<u8>>, name: &str) -> Result<&'a str, Errors> {
     let data = files.get(name).ok_or_else(|| unavailable(name))?;
     std::str::from_utf8(data).map_err(|_source_not_utf8| vec![file_error(name)])
@@ -548,7 +484,7 @@ fn text<'a>(files: &'a Index<Vec<u8>>, name: &str) -> Result<&'a str, Errors> {
 fn project_manifest(
     files: &Index<Vec<u8>>,
     non_regular: bool,
-) -> Result<(Decoded<FlowProject>, Option<crate::Composition>), Errors> {
+) -> Result<(Decoded<FlowProject>, crate::Composition), Errors> {
     let bytes = files.get(ROOT).ok_or_else(|| unavailable(ROOT))?;
     let (decoded, composition) = manifest(bytes)?;
     for (id, process) in &decoded.value.processes {
@@ -594,22 +530,9 @@ pub(crate) fn load_nested(
         &mut crate::authoring::Query::default(),
     )
 }
-pub(crate) fn manifest(
-    root: &[u8],
-) -> Result<(Decoded<FlowProject>, Option<crate::Composition>), Errors> {
+pub(crate) fn manifest(root: &[u8]) -> Result<(Decoded<FlowProject>, crate::Composition), Errors> {
     let fail = || vec![file_error(ROOT)];
-    // Read a single envelope with both supported project versions. Dispatch
-    // using the declared version before decoding fields, even when another
-    // diagnostic is present. Never infer a version from a decoding failure.
-    let versions = [
-        project_version(PROJECT_FORMAT),
-        project_version(PROJECT_V2_FORMAT),
-    ];
     let spec = FormatSpec {
-        envelope: EnvelopeRule::ApiVersionKind {
-            api_versions: &versions,
-            retired_api_versions: &[],
-        },
         removed_keys: &[RemovedKey {
             pointer: "/processes/*/schedule",
             replacement: "The schedule now stands under callers. Move it to callers.schedule.",
@@ -639,59 +562,51 @@ pub(crate) fn manifest(
         }
         errors
     };
-    let (value, composition) = match document.envelope().api_version.as_deref() {
-        Some(name) if name == versions[0].name => (
-            document.decode::<FlowProject>().map_err(project_errors)?,
-            None,
-        ),
-        Some(name) if name == versions[1].name => {
-            let value = document
-                .decode::<crate::ProjectV2>()
-                .map_err(project_errors)?;
-            let paths: Vec<_> = value
-                .scripts
-                .keys()
-                .map(|name| format!("/scripts/{name}"))
-                .collect();
-            let ids: Vec<_> = value
-                .scripts
-                .keys()
-                .zip(&paths)
-                .map(|(id, path)| AuthoredId::at_key(id, path))
-                .collect();
-            let collisions =
-                local_id_collision_diagnostics(&document, "flow.project.collision", &ids);
-            if !collisions.is_empty() {
-                return Err(collisions.into_iter().map(Diagnostic::from).collect());
-            }
-            let (value, c) = value.split().map_err(|d| vec![authored(d, &document)])?;
-            let mut ids = Index::new();
-            for (key, schedule) in &c.schedules {
-                let path = format!("/processes/{key}/callers/schedule/id");
-                if let Some(previous) = ids.insert(schedule.id.to_string(), path.clone()) {
-                    let mut d = document.diagnostic_at_value(
-                        registry_platform_yaml::Severity::Error,
-                        "flow.schedule.duplicate-id",
-                        &path,
-                        "Two schedules have the same identifier.",
-                        "Give each schedule its own identifier in this project.",
-                    );
-                    document.add_related_value(&mut d, &previous, "The other schedule is here.");
-                    return Err(vec![d.into()]);
-                }
-            }
-            let entries: Vec<_> = ids
-                .iter()
-                .map(|(id, path)| AuthoredId::at_value(id, path))
-                .collect();
-            let collisions =
-                local_id_collision_diagnostics(&document, "flow.schedule.collision", &entries);
-            if !collisions.is_empty() {
-                return Err(collisions.into_iter().map(Diagnostic::from).collect());
-            }
-            (value, Some(c))
+    let (value, composition) = {
+        let value = document
+            .decode::<crate::ProjectV2>()
+            .map_err(project_errors)?;
+        let paths: Vec<_> = value
+            .scripts
+            .keys()
+            .map(|name| format!("/scripts/{name}"))
+            .collect();
+        let ids: Vec<_> = value
+            .scripts
+            .keys()
+            .zip(&paths)
+            .map(|(id, path)| AuthoredId::at_key(id, path))
+            .collect();
+        let collisions = local_id_collision_diagnostics(&document, "flow.project.collision", &ids);
+        if !collisions.is_empty() {
+            return Err(collisions.into_iter().map(Diagnostic::from).collect());
         }
-        _ => return Err(fail()),
+        let (value, c) = value.split().map_err(|d| vec![authored(d, &document)])?;
+        let mut ids = Index::new();
+        for (key, schedule) in &c.schedules {
+            let path = format!("/processes/{key}/callers/schedule/id");
+            if let Some(previous) = ids.insert(schedule.id.to_string(), path.clone()) {
+                let mut d = document.diagnostic_at_value(
+                    registry_platform_yaml::Severity::Error,
+                    "flow.schedule.duplicate-id",
+                    &path,
+                    "Two schedules have the same identifier.",
+                    "Give each schedule its own identifier in this project.",
+                );
+                document.add_related_value(&mut d, &previous, "The other schedule is here.");
+                return Err(vec![d.into()]);
+            }
+        }
+        let entries: Vec<_> = ids
+            .iter()
+            .map(|(id, path)| AuthoredId::at_value(id, path))
+            .collect();
+        let collisions =
+            local_id_collision_diagnostics(&document, "flow.schedule.collision", &entries);
+        if !collisions.is_empty() {
+            return Err(collisions.into_iter().map(Diagnostic::from).collect());
+        }
+        (value, c)
     };
     let decoded = Decoded { value, document };
     let manifest = &decoded.value;
@@ -761,14 +676,16 @@ fn second_owner(plan: &Plan) -> Option<(&crate::Process, &crate::Step, recovery:
         .values()
         .filter(|p| plan.callable(&p.id).is_none())
     {
-        let reachable = plan
+        let reachable = &plan
             .composition
             .as_ref()
-            .map(|c| &c.requirements[&root.id].processes);
+            .expect("checked project")
+            .requirements[&root.id]
+            .processes;
         for process in plan
             .processes
             .values()
-            .filter(|p| reachable.map_or(p.id == root.id, |r| r.contains(&p.id)))
+            .filter(|p| reachable.contains(&p.id))
         {
             for step in process.steps.values() {
                 let action = plan
@@ -817,9 +734,6 @@ fn second_owner(plan: &Plan) -> Option<(&crate::Process, &crate::Step, recovery:
 /// for true. A reason in the acceptance file of the project settles a warning.
 pub(crate) fn warnings(project: &Project, root: &Path) -> Errors {
     let plan = &project.plan;
-    if plan.composition.is_none() {
-        return Vec::new();
-    }
     let mut found: Errors = plan
         .processes
         .values()
@@ -868,19 +782,14 @@ fn name_steps(
     files: &Index<Vec<u8>>,
     processes: &std::collections::BTreeMap<registry_platform_yaml::LocalId, crate::ProcessFile>,
     alias: &str,
-    v2: bool,
 ) -> Errors {
     let steps: Vec<_> = processes
         .values()
         .filter_map(|decl| {
             let source = text(files, &decl.file).ok()?;
-            if v2 {
-                xml::process_v2(source, decl, false)
-                    .or_else(|_not_an_entry| xml::process_v2(source, decl, true))
-                    .ok()
-            } else {
-                xml::process(source, decl).ok()
-            }
+            xml::process(source, decl, false)
+                .or_else(|_| xml::process(source, decl, true))
+                .ok()
         })
         .flat_map(|p| p.steps.into_values())
         .collect();
@@ -928,7 +837,6 @@ pub(crate) fn load_analyzed(
         return Err(fail());
     }
     let (decoded, composition) = project_manifest(&files, false)?;
-    let v2 = composition.is_some();
     let Decoded {
         value: manifest,
         document,
@@ -936,12 +844,8 @@ pub(crate) fn load_analyzed(
     let mut consumed = BTreeSet::from([ROOT.to_string()]);
     let mut plan = Plan {
         capability_version: manifest.capability_version,
-        composition,
-        profile: if v2 {
-            "registry-flow/v1alpha2"
-        } else {
-            "registry-flow/v1alpha1"
-        },
+        composition: Some(composition),
+        profile: "registry-flow/v1alpha2",
         project: manifest.project,
         processes: Index::new(),
         decisions: Index::new(),
@@ -958,16 +862,11 @@ pub(crate) fn load_analyzed(
     let mut timelines = Index::new();
     for (name, bytes) in &files {
         if named(name, "examples/", ".json") {
-            let e = if v2 {
-                let (e, timeline) = decode::<crate::ExampleV2>(name, bytes, &EXAMPLE_V2_FORMAT)?
-                    .value
-                    .split()
-                    .map_err(|d| vec![d.at(name)])?;
-                timelines.insert(name.clone(), timeline);
-                e
-            } else {
-                decode::<FlowExample>(name, bytes, &EXAMPLE_FORMAT)?.value
-            };
+            let (e, timeline) = decode::<crate::ExampleV2>(name, bytes, &EXAMPLE_FORMAT)?
+                .value
+                .split()
+                .map_err(|d| vec![d.at(name)])?;
+            timelines.insert(name.clone(), timeline);
             if !manifest.processes.contains_key(&e.process) {
                 return Err(vec![file_error(name)]);
             }
@@ -987,9 +886,9 @@ pub(crate) fn load_analyzed(
             return Err(fail());
         }
         let bytes = files.get(&name).ok_or_else(|| unavailable(&name))?;
-        let mut contract = provider_contract(&name, bytes, &provider, v2)
-            .map_err(|errors| name_steps(errors, &files, &manifest.processes, &alias, v2))?;
-        if let Err(d) = check_provider(&contract, v2) {
+        let mut contract = provider_contract(&name, bytes, &provider)
+            .map_err(|errors| name_steps(errors, &files, &manifest.processes, &alias))?;
+        if let Err(d) = check_provider(&contract) {
             let mut errors = Vec::new();
             if d.code == "flow.provider.field" {
                 // Refuse the malformed export. When the remaining XML is
@@ -998,7 +897,7 @@ pub(crate) fn load_analyzed(
                     let Ok(source) = text(&files, &decl.file) else {
                         continue;
                     };
-                    let Ok(p) = xml::process(source, decl) else {
+                    let Ok(p) = xml::process(source, decl, false) else {
                         continue;
                     };
                     for (step, port) in p.invalid_consumers(&alias, &contract) {
@@ -1036,7 +935,8 @@ pub(crate) fn load_analyzed(
             )
             .at(ROOT)]);
         }
-        if let Some(c) = &mut plan.composition {
+        {
+            let c = plan.composition.as_mut().expect("checked project");
             for op in contract
                 .operations
                 .values_mut()
@@ -1090,17 +990,13 @@ pub(crate) fn load_analyzed(
             return Err(fail());
         }
         consumed.insert(name.clone());
-        let read = if v2 {
-            decision::read_v2
-        } else {
-            decision::read
-        };
-        let d = read(&name, text(&files, &name)?).map_err(|d| vec![d.at(&name)])?;
+        let d = decision::read(&name, text(&files, &name)?).map_err(|d| vec![d.at(&name)])?;
         if plan.decisions.insert(d.id.clone(), d).is_some() {
             return Err(vec![file_error(&name)]);
         }
     }
-    if let Some(c) = &mut plan.composition {
+    {
+        let c = plan.composition.as_mut().expect("checked project");
         for (name, script) in &c.scripts {
             let file = &script.file;
             if !named(file, "scripts/", ".rhai") || !consumed.insert(file.clone()) {
@@ -1135,13 +1031,10 @@ pub(crate) fn load_analyzed(
                 .collect()
         };
         let source = text(&files, &decl.file)?;
-        let parsed = if let Some(c) = &mut plan.composition {
-            c.definitions
-                .insert(key.to_string(), sha256_uri(source.as_bytes()));
-            xml::process_v2(source, &decl, c.interfaces.contains_key(key.as_str()))
-        } else {
-            xml::process(source, &decl)
-        };
+        let c = plan.composition.as_mut().expect("checked project");
+        c.definitions
+            .insert(key.to_string(), sha256_uri(source.as_bytes()));
+        let parsed = xml::process(source, &decl, c.interfaces.contains_key(key.as_str()));
         let mut p = match parsed {
             Ok(p) => p,
             Err(error) => {
@@ -1193,26 +1086,6 @@ pub(crate) fn load_analyzed(
         {
             used.insert(step.reference.clone());
         }
-        if let Err(mut d) = if v2 {
-            Ok(())
-        } else {
-            plan.check_process(&mut p, query)
-        } {
-            if d.file.is_empty() {
-                d = d.at(&decl.file)
-            }
-            d.examples = affected();
-            let consumers = p.affected(&d.object_id);
-            if !consumers.is_empty() {
-                d.affected = Some(Box::new(consumers));
-            }
-            let source = text(&files, &d.file)?;
-            diagnostics.push(xml::locate(d, source));
-            for mut extra in query.additional.drain(..) {
-                extra.examples = affected();
-                diagnostics.push(xml::locate(extra.at(&decl.file), source));
-            }
-        }
         for step in p.steps.values_mut() {
             recovery::fill_step(step, &plan.contracts);
         }
@@ -1221,7 +1094,8 @@ pub(crate) fn load_analyzed(
     if !diagnostics.is_empty() {
         return Err(diagnostics);
     }
-    if let Some(c) = &plan.composition {
+    {
+        let c = plan.composition.as_ref().expect("checked project");
         // Resolve local names before expanding imports. An imported procedure
         // does not expose its private script namespace to the calling project.
         let mut called = BTreeSet::new();
@@ -1298,7 +1172,7 @@ pub(crate) fn load_analyzed(
                 .collect::<Errors>()
         })?;
     }
-    for (alias, contract) in plan.contracts.iter().filter(|_| v2) {
+    for (alias, contract) in &plan.contracts {
         for (operation, variants) in &contract.operations {
             if variants
                 .iter()

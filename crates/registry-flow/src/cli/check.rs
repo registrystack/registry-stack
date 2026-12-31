@@ -51,7 +51,7 @@ impl Check {
     ) -> ExitCode {
         let id = Identity {
             binary,
-            api_version: "id.registrystack.org/formats/flow/report/v1alpha1",
+            api_version: "id.registrystack.org/formats/flow/report/v1alpha2",
             kind: "FlowReport",
             version: registry_platform_buildinfo::DISPLAY_VERSION,
         };

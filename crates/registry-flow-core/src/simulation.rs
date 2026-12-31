@@ -228,12 +228,7 @@ pub fn empty_diagnostic(project: &Project) -> Option<Diagnostic> {
         .values()
         .find(|p| plan.callable(&p.id).is_none())
         .or_else(|| plan.processes.values().next())?;
-    let ordered = plan.composition.is_some();
-    let format = if ordered {
-        crate::EXAMPLE_V2_FORMAT
-    } else {
-        crate::EXAMPLE_FORMAT
-    };
+    let format = crate::EXAMPLE_FORMAT;
     let registry_platform_yaml::EnvelopeRule::ApiVersionKind {
         api_versions: [version],
         ..
@@ -241,11 +236,7 @@ pub fn empty_diagnostic(project: &Project) -> Option<Diagnostic> {
     else {
         unreachable!("a Flow example has one version")
     };
-    let instructions = if ordered {
-        "Write events in order. Use step and response for a pending call or advanceSeconds for elapsed time. Use [] for no events."
-    } else {
-        "Key responses by the step of each call on your route. Use {} for no calls."
-    };
+    let instructions="Write events in order. Use step and response for a pending call or advanceSeconds for elapsed time. Use [] for no events.";
     let mut action = format!(
         "Create examples/{}.json with kind {}, apiVersion {} and process {}. Supply synthetic input {}. {instructions}",
         p.id, format.kind, version.name, p.id, shape(&p.input),

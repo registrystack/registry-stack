@@ -115,12 +115,20 @@ pub fn snapshot(
     for (alias, provider) in &site.providers {
         let path = format!("/providers/{alias}");
         let bytes = resolve(provider).map_err(|e| failure(e, &format!("{path}/contractRef")))?;
-        let export = super::decode_export(
+        let mut correction = None;
+        let export = super::decode_approved(
             &bytes,
             provider.provider.as_str(),
             provider.expected_digest.as_str(),
+            |d| correction = Some(super::contract_correction(alias, d)),
         )
         .map_err(|error| {
+            if let Some(problem) = correction {
+                return ExportError {
+                    error,
+                    diagnostic: Box::new(problem),
+                };
+            }
             let field = if error == Error::Incompatible {
                 "expectedDigest"
             } else {
@@ -236,16 +244,9 @@ fn project(
         hooks[id.as_str()] = json!({"provider":hook.provider,"eventType":event,"version":trigger.version,
             "fields":hook.projection.keys().collect::<Vec<_>>()});
     }
-    // Both provider envelopes use the installed reader. Composed projects
-    // require the extended execution profile even when no calls are made.
-    let versions = if site.capability_version.is_some() {
-        vec!["v1alpha1", "v1alpha2"]
-    } else {
-        vec!["v1alpha1"]
-    };
     let projected = json!({
         "apiVersion":target::API_VERSION,"kind":target::KIND,"build":env!("CARGO_PKG_VERSION"),
-        "installationRevision":revision,"projectVersions":versions,
+        "installationRevision":revision,"projectVersions":["v1alpha2"],
         "capabilities":target::capabilities(site.capability_version,site.work_limits.as_ref().map(|v|v.budget()),site.allow_local_scripts.unwrap_or(true)),
         "schedules":site.schedules.iter().map(|(id,g)|(id.as_str(),g.state)).collect::<BTreeMap<_,_>>(),
         "providers":providers,"hooks":hooks,"callerRoles":callers,"unresolved":unresolved

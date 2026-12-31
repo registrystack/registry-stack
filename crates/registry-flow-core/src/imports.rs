@@ -3,7 +3,7 @@
 //! the supplier first. Only the selected procedure's closure enters the plan.
 use crate::{
     native::{decode, load_nested, read_files},
-    problem, Diagnostic, Errors, Index, Kind, Plan, Project, ProjectV2, PROJECT_V2_FORMAT,
+    problem, Diagnostic, Errors, Index, Kind, Plan, Project, ProjectV2, PROJECT_FORMAT,
 };
 use registry_platform_canonical_json::{canonicalize_json, parse_json_strict_within, ParseLimits};
 use registry_platform_config::sha256_uri;
@@ -116,7 +116,7 @@ impl Project {
         }
         let mut files = read_files(root, false)?;
         let document =
-            decode::<ProjectV2>(ROOT, files.get(ROOT).ok_or_else(fail)?, &PROJECT_V2_FORMAT)?;
+            decode::<ProjectV2>(ROOT, files.get(ROOT).ok_or_else(fail)?, &PROJECT_FORMAT)?;
         let mut manifest = document.document.to_json_value();
         let file = format!("vendor/{alias}.flowpkg");
         if let Some(previous) = manifest.get("imports").and_then(|v| v.get(alias)) {
