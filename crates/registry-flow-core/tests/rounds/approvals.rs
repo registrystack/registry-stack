@@ -214,9 +214,13 @@ fn owner_counts_both_proposal_commands_in_every_round() {
 }
 
 fn without_receipt(files: &mut Files) {
+    remove_receipt(files, PROCESS);
+}
+
+fn remove_receipt(files: &mut Files, process: &str) {
     replace(
         files,
-        PROCESS,
+        process,
         r#"<flow:input name="approval" from="review.receipt"/>"#,
         "",
     );
@@ -768,3 +772,6 @@ fn a_refused_child_change_must_retry_the_filing_the_caller_reviewed() {
     files.insert(PROCESS.into(), changed.into_bytes());
     refuses(files);
 }
+
+#[path = "approvals/fresh.rs"]
+mod fresh;
