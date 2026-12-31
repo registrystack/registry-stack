@@ -1071,6 +1071,83 @@ fn answer_roles(policy: &Value) -> Result<Option<Index<AnswerRole>>, Cause> {
         .ok_or_else(|| unread("/contract/settings/policy"))
 }
 
+/// An office step names a filed record and the person who filed it, or
+/// neither. Casework refuses a case that leaves out a person or a filing time
+/// its policy needs, so say here which rule asks for it and where to change it.
+fn case_problem(s: &Selection, report: &Value) -> Option<Cause> {
+    const POLICY: &str = "/contract/settings/policy";
+    let op = &s.contract;
+    if !op.activity.human() {
+        return None;
+    }
+    let id = op.settings.get("policy")?;
+    let policy = find(&report["reviewPolicies"], "/binding/id", id)?;
+    let stage = |excludes: bool| {
+        policy["stages"]
+            .as_array()?
+            .iter()
+            .find(|stage| stage["excludeInitiator"] == excludes)?["id"]
+            .as_str()
+    };
+    let refuse = |at: &str, message: &str, fix: &str| {
+        Some(cause(
+            at,
+            message,
+            format!("{fix} Then run flow export again."),
+        ))
+    };
+    if let Some(actor) = &op.initiator {
+        let filed = op
+            .inputs
+            .keys()
+            .filter(|key| op.origins.get(*key).is_some_and(|o| o.group == actor.group))
+            .count();
+        if filed != 1 || op.inputs.len() != 1 {
+            return refuse(
+                "/contract/initiator",
+                "The step names who filed the record, but not exactly one input for that record.",
+                "Keep one input for the filed record, with an origin in the same group as initiator.",
+            );
+        }
+        if let Some(stage) = stage(false) {
+            return refuse(
+                POLICY,
+                &format!("Stage \"{stage}\" of the policy \"{id}\" lets the person who filed the record decide about it."),
+                "Set excludeInitiator: true on that stage in casework.yaml.",
+            );
+        }
+        return None;
+    }
+    if let Some(input) = op.inputs.keys().next() {
+        return refuse(
+            &format!("/contract{}", member("inputs", input)),
+            &format!("The step sends \"{input}\", but the office does not show it and the step names nobody who filed a record."),
+            "Remove that input, or name the person who filed the record with initiator.",
+        );
+    }
+    let without = "Or read a filed record first and name the person who filed it with initiator in this mapping.";
+    if let Some(stage) = stage(true) {
+        return refuse(
+            POLICY,
+            &format!("Stage \"{stage}\" of the policy \"{id}\" keeps the person who asked away from the decision, and this step names nobody who asked."),
+            &format!("Remove excludeInitiator: true from that stage in casework.yaml, or use a policy without it. {without}"),
+        );
+    }
+    let rule = ["answerRoles", "requiredAnswers"]
+        .into_iter()
+        .find(|rule| policy.get(rule).is_some())
+        .or_else(|| {
+            policy["displaySchema"]
+                .get("x-registry-office")
+                .map(|_| "x-registry-office")
+        })?;
+    refuse(
+        POLICY,
+        &format!("The policy \"{id}\" has {rule}. Casework then checks the filed record itself, and this step names no filed record."),
+        &format!("Remove {rule} from the policy in casework.yaml, or use a policy without it. {without}"),
+    )
+}
+
 fn bind_review<'a>(s: &mut Selection, report: &'a Value, v2: bool) -> Result<&'a Value, Cause> {
     for (at, absent) in [
         ("/recordType", s.record_type.is_none()),
@@ -1138,10 +1215,14 @@ fn bind_review<'a>(s: &mut Selection, report: &'a Value, v2: bool) -> Result<&'a
     let op = &mut s.contract;
     for (dst, name) in &s.inputs {
         let schema = shown.get(name).ok_or_else(|| unknown("inputs", dst))?;
-        let origin = op.origins.get(dst).ok_or_else(|| no_origin(dst))?;
+        // The office reads what the author shows. Without a named origin that
+        // is a value nobody has confirmed.
+        let origin = op.origins.get(dst);
+        let basis = origin.map_or(Basis::Proposed, |o| o.basis.unwrap_or_default());
         let mut f = if let Some(file) = schema.get("x-registry-file") {
             // The office owns the file and schema. Flow sends only the
             // version selected by a completed, required answer.
+            let origin = origin.ok_or_else(|| no_origin(dst))?;
             if !file.is_object()
                 || schema.get("type").is_some_and(|kind| kind != "object")
                 || origin.basis.is_some_and(|b| b != Basis::Confirmed)
@@ -1164,14 +1245,11 @@ fn bind_review<'a>(s: &mut Selection, report: &'a Value, v2: bool) -> Result<&'a
                 ..Default::default()
             }
         } else if v2 && schema["type"] == "array" {
-            display_collection(schema, origin.basis.unwrap_or_default())
-                .ok_or_else(|| unsupported("inputs", dst))?
+            display_collection(schema, basis).ok_or_else(|| unsupported("inputs", dst))?
         } else if schema["type"] == "integer" {
-            sent_integer(&[schema], origin.basis.unwrap_or_default())
-                .ok_or_else(|| unsupported("inputs", dst))?
+            sent_integer(&[schema], basis).ok_or_else(|| unsupported("inputs", dst))?
         } else {
-            field(schema, origin.basis.unwrap_or_default())
-                .ok_or_else(|| unsupported("inputs", dst))?
+            field(schema, basis).ok_or_else(|| unsupported("inputs", dst))?
         };
         f.optional = !list(&display["required"]).iter().any(|n| n == name);
         if op.inputs.insert(dst.clone(), f).is_some() {
@@ -1345,17 +1423,19 @@ pub fn export(
     for (name, choices) in spec.operations {
         let mut selections = Vec::new();
         for (i, selection) in choices.into_iter().enumerate() {
-            match bind(selection, &spec.owner, spec.provider.as_str(), &report, v2) {
-                Ok(op) => selections.push(op),
-                Err(Cause { at, message, fix }) => refused.push(placed(
-                    &document,
+            let (code, bound) = match case_problem(&selection, &report) {
+                Some(cause) => ("flow.review.case", Err(cause)),
+                // `bind` names every other fault of the selection.
+                None => (
                     "flow.export.incompatible",
-                    &name,
-                    i,
-                    &at,
-                    &message,
-                    &fix,
-                )),
+                    bind(selection, &spec.owner, spec.provider.as_str(), &report, v2),
+                ),
+            };
+            match bound {
+                Ok(op) => selections.push(op),
+                Err(Cause { at, message, fix }) => {
+                    refused.push(placed(&document, code, &name, i, &at, &message, &fix))
+                }
             }
         }
         operations.insert(name, selections);

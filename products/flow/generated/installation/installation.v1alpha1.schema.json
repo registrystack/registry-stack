@@ -529,10 +529,24 @@
           "type": "object"
         },
         "initiatorClaim": {
-          "$ref": "#/$defs/ExternalId"
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ExternalId"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "initiatorIssuer": {
-          "$ref": "#/$defs/Url"
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Url"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "label": {
           "anyOf": [
@@ -628,21 +642,32 @@
           "$ref": "#/$defs/LocalId"
         },
         "subject": {
-          "$ref": "#/$defs/ExternalId",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ExternalId"
+            },
+            {
+              "type": "null"
+            }
+          ],
           "description": "Input holding the protected submission reference. Never displayed."
         },
         "subjectType": {
-          "$ref": "#/$defs/ExternalId"
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ExternalId"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Type of the filed record. Set it with initiatorIssuer, initiatorClaim\nand subject, or omit all four for a case of the run itself."
         }
       },
       "required": [
         "producerId",
         "source",
-        "subjectType",
         "policy",
-        "initiatorIssuer",
-        "initiatorClaim",
-        "subject",
         "display",
         "outcomes"
       ],

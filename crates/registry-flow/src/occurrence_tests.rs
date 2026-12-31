@@ -473,7 +473,7 @@ async fn worker_fixture(
     operation: &str,
     binding: Binding,
 ) -> (Flow, Principal, tempfile::TempDir) {
-    fixture_with(owner, files, caller_role, &[operation], binding).await
+    bound_fixture(owner, files, caller_role, &[(operation, binding)]).await
 }
 
 /// An installation of these sources that has no operation yet.
@@ -507,6 +507,21 @@ async fn fixture_with(
     operations: &[&str],
     binding: Binding,
 ) -> (Flow, Principal, tempfile::TempDir) {
+    let bindings: Vec<_> = operations
+        .iter()
+        .map(|operation| (*operation, binding.clone()))
+        .collect();
+    bound_fixture(owner, files, caller_role, &bindings).await
+}
+
+/// Every operation runs under the service role and audience of the first one.
+async fn bound_fixture(
+    owner: Arc<dyn Owner>,
+    files: registry_flow_core::Index<Vec<u8>>,
+    caller_role: &str,
+    bindings: &[(&str, Binding)],
+) -> (Flow, Principal, tempfile::TempDir) {
+    let binding = &bindings[0].1;
     let db=Database::local(&std::env::var("FLOW_TEST_DATABASE_URL").unwrap()).await.unwrap().with_retention(
         serde_json::from_value(json!({"payloadSeconds":3600,"historySeconds":3600,"auditSeconds":86400,"backupSeconds":86400})).unwrap());
     db.migrate_with(&[]).await.unwrap();
@@ -523,16 +538,16 @@ async fn fixture_with(
     let source = registry_flow_core::load_sources(files).unwrap();
     let package = dir.path().join("package");
     let digest = source.build(&package).unwrap();
-    let mut deployment = deployment(&source, caller_role, &binding);
+    let mut deployment = deployment(&source, caller_role, binding);
     assert!(matches!(
         InstalledPlan::verify(&package, &digest, deployment.clone()),
         Err(Error::Incompatible)
     ));
-    for operation in operations {
-        deployment
-            .bindings
-            .insert((*operation).into(), binding.clone());
-    }
+    deployment.bindings.extend(
+        bindings
+            .iter()
+            .map(|(name, binding)| ((*name).to_owned(), binding.clone())),
+    );
     let plan = Arc::new(InstalledPlan::verify(&package, &digest, deployment).unwrap());
     let p = plan.package();
     db.activate(
@@ -793,6 +808,7 @@ async fn v2_refuses_conflicting_bound_completion_field() {
 
 mod absent_owner;
 mod dates;
+mod deadline;
 mod delivery;
 mod external;
 mod fair_lookup;

@@ -180,6 +180,19 @@
 - In a `v1alpha2` provider contract, an input with `basis: proposed` no longer
   needs an origin to take an answer from outside. A later request can use the
   reply of an earlier one. `flow check` names the files that must accept it.
+- BREAKING: `flow export` and `flow check` refuse the settlement
+  `after-cutoff`, and the schemas no longer offer it. No host could run such an
+  operation. Use `by-key` settlement with `business-key` protection.
+- `ask-an-office` and `request-decision` work after any start. Without a filed
+  record the case is the run and names nobody who asked. See
+  [what the case is about](activities.md#ask-an-office-or-request-a-decision).
+  `flow export` refuses a policy that needs the person who asked, and names the
+  setting to change. A filed record keeps its checks. `flow export` now also
+  refuses its policy when a stage lacks `excludeInitiator: true`. Before, only
+  the installed host refused it.
+- An `await-proposal` task can have a timer boundary. If the register answers
+  at the deadline that the change is still open, the run takes that path. See
+  [wait for a reviewed change](activities.md#wait-for-a-reviewed-change).
 - A call that certainly never left the host uses up no attempt. The next try
   follows after a pause. Before, such a call counted, so an operation with one
   attempt was never made. In format v1alpha2, an answer to a message or

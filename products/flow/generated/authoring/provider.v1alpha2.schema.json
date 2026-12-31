@@ -1597,7 +1597,6 @@
         "settlement": {
           "enum": [
             "by-key",
-            "after-cutoff",
             "manual"
           ],
           "type": "string"

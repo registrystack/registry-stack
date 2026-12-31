@@ -94,6 +94,20 @@ The provider requires `PT172800S` (two days) for this question.
 
 {/* Evidence: products/flow/examples/renewal-findings/contracts/providers/casework.licensing.json filing_check and products/flow/examples/renewal-findings/processes/service.bpmn verify_timer and crates/registry-flow-core/src/check.rs permitted_deadline_seconds */}
 
+### Ask an office without a filed record
+
+An office task also works in a process that starts with a form, a schedule or another program.
+Leave `initiator` and the input for the filed record out of the office mapping.
+The case is then the run itself, and Casework knows nobody who asked.
+Any earlier value can fill a field the officer sees.
+A name typed in a form stays an unconfirmed value.
+
+The office policy must fit.
+If a stage has `excludeInitiator: true`, `flow export` refuses the mapping and says what to change.
+To keep the person who asked away from the decision, read a filed record first and name the person who filed it.
+
+{/* Evidence: crates/registry-flow-core/src/export.rs case_problem and crates/registry-flow-core/tests/office_case.rs and crates/registry-flow-host/src/human.rs run_body */}
+
 ### Request a decision and use the receipt
 
 In the basic renewal, the `review` task selects `office="licensing"`, `policy="licence_renewal"` and `version="1"`.
@@ -209,7 +223,7 @@ The task takes no direct inputs.
 
 | Activity | Selection | What the result establishes |
 | --- | --- | --- |
-| `await-proposal` | Keep the Proposal ID, submission version and revision together. | Wait for `applied` before announcing a change. |
+| `await-proposal` | Keep the Proposal ID, submission version and revision together. | Wait for `applied` before announcing a change. Attach a timer for the path when nobody has decided in time. |
 | `proposal-operation` | For manual application, select `command: apply` with a separate Apply grant. | Check settlement again after the command. |
 | `check-evidence` | Bind the question to the verified applicant and filing. | Only `verified` supplies the Boolean answer and validity interval. A false answer differs from `not-established`. |
 | `request-presentation` | Check the holder, audience and purpose in the profile. | Distinguish `verified` from `declined`, `not-verified` and `presentation-expired`. |

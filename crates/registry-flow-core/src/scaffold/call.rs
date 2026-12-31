@@ -370,11 +370,12 @@ impl Draft {
                 .and_then(|s| s.outgoing.first())
                 .and_then(|e| p.routes.get(e))
                 .map(|r| r.target.clone());
-            if !op.enforces_expiry
-                || op
-                    .permitted_deadline_seconds
-                    .as_ref()
-                    .is_some_and(|v| !v.iter().any(|t| u64::from(t.get()) == timer.seconds))
+            if op.wait.is_none()
+                && (!op.enforces_expiry
+                    || op
+                        .permitted_deadline_seconds
+                        .as_ref()
+                        .is_some_and(|v| !v.iter().any(|t| u64::from(t.get()) == timer.seconds)))
             {
                 self.questions.push("The existing timer needs an approved duration and an owner that enforces expiry. Which timer and policy apply?".into());
             }

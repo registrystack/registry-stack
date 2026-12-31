@@ -38,12 +38,14 @@ mod tests;
 pub struct Config {
     pub producer_id: LocalId,
     pub source: LocalId,
-    pub subject_type: ExternalId,
+    /// Type of the filed record. Set it with initiatorIssuer, initiatorClaim
+    /// and subject, or omit all four for a case of the run itself.
+    pub subject_type: Option<ExternalId>,
     pub policy: HumanPolicy,
-    pub initiator_issuer: Url,
-    pub initiator_claim: ExternalId,
+    pub initiator_issuer: Option<Url>,
+    pub initiator_claim: Option<ExternalId>,
     /// Input holding the protected submission reference. Never displayed.
-    pub subject: ExternalId,
+    pub subject: Option<ExternalId>,
     /// Optional static text for the assigned human.
     pub label: Option<DisplayText>,
     /// Casework display property to checked Flow input.
@@ -186,6 +188,14 @@ impl Settlement {
     }
 }
 
+/// The filed record of a case and the person who filed it.
+struct Filed<'a> {
+    subject: &'a ExternalId,
+    subject_type: &'a ExternalId,
+    issuer: &'a Url,
+    claim: &'a ExternalId,
+}
+
 struct Office {
     group: Option<group::Group>,
     config: Config,
@@ -198,7 +208,6 @@ struct Office {
     process: String,
     step: String,
     deadline: Option<i64>,
-    source: String,
     /// Exact provider-produced inputs. Start and local decision values have
     /// already been checked and computed in the deterministic replay.
     fields: BTreeMap<String, (String, String)>,
@@ -210,11 +219,8 @@ struct Office {
 
 pub(crate) fn install(config: &Config, ctx: Context<'_>) -> Result<Arc<dyn Owner>> {
     let op = ctx.operation;
-    let subject = op
-        .origins
-        .get(config.subject.as_str())
-        .ok_or(Error::Incompatible)?;
-    let source = subject.group.to_string();
+    config.check_operation(op)?;
+    config.check_case(op)?;
     let mut groups = BTreeMap::new();
     let mut fields = BTreeMap::new();
     let mut locate = |group: &str, path: &str| -> Result<()> {
@@ -261,7 +267,11 @@ pub(crate) fn install(config: &Config, ctx: Context<'_>) -> Result<Arc<dyn Owner
         if let Mapping::From(path) = mapping {
             let path = ctx.process.direct_source(path).ok_or(Error::Incompatible)?;
             let (step, field) = path.split_once('.').ok_or(Error::Incompatible)?;
-            let origin = op.origins.get(name).ok_or(Error::Incompatible)?;
+            // Without an origin the author may show any earlier value. The
+            // engine computed it from the checked plan.
+            let Some(origin) = op.origins.get(name) else {
+                continue;
+            };
             if origin.operation.is_some() {
                 locate(origin.group.as_str(), path)?;
                 fields.insert(name.clone(), (step.to_owned(), field.to_owned()));
@@ -271,22 +281,16 @@ pub(crate) fn install(config: &Config, ctx: Context<'_>) -> Result<Arc<dyn Owner
     for (origin, path) in op.requires.iter().zip(ctx.step.evidence_sources()) {
         locate(origin.group.as_str(), path)?;
     }
-    if !groups.contains_key(&source)
+    if op
+        .initiator
+        .as_ref()
+        .is_some_and(|o| !groups.contains_key(o.group.as_str()))
         || ctx.step.evidence_sources().len() != op.requires.len()
-        || config
-            .answers
-            .values()
-            .any(|g| !op.requires.iter().any(|o| o.group == *g))
-        || op
-            .initiator
-            .as_ref()
-            .is_none_or(|o| o.group != subject.group)
         || op.settings != ctx.step.settings
         || !op.activity.human()
     {
         return Err(Error::Incompatible);
     }
-    config.check_operation(op)?;
     let collections = nested::sources(&ctx, &fields)?;
     let deadline = ctx
         .process
@@ -326,7 +330,6 @@ pub(crate) fn install(config: &Config, ctx: Context<'_>) -> Result<Arc<dyn Owner
         process: ctx.process.id.clone(),
         step: ctx.step.id.clone(),
         deadline,
-        source,
         groups,
         fields,
         collections,
@@ -349,6 +352,17 @@ struct Filing {
     subject: SubjectBinding,
     initiator: HumanIdentity,
     first_submitted_at: chrono::DateTime<chrono::Utc>,
+}
+
+/// Subject type of a case that names no filed record.
+const RUN_SUBJECT: &str = "flow-run";
+
+/// What a case is about, and who asked when a filed record proves it.
+struct Case<'a> {
+    subject: SubjectBinding,
+    initiator: Option<HumanIdentity>,
+    first_submitted_at: Option<chrono::DateTime<chrono::Utc>>,
+    evidence: &'a Value,
 }
 
 fn subject_matches(evidence: &Value, subject: &SubjectBinding) -> bool {
@@ -400,6 +414,25 @@ fn proof<'a>(protected: &'a Value, group: &str) -> Result<&'a Value> {
 }
 
 impl Config {
+    /// All four settings name one filed record, or none of them is set.
+    fn filed(&self) -> Result<Option<Filed<'_>>> {
+        match (
+            &self.subject,
+            &self.subject_type,
+            &self.initiator_issuer,
+            &self.initiator_claim,
+        ) {
+            (Some(subject), Some(subject_type), Some(issuer), Some(claim)) => Ok(Some(Filed {
+                subject,
+                subject_type,
+                issuer,
+                claim,
+            })),
+            (None, None, None, None) => Ok(None),
+            _ => Err(Error::Incompatible),
+        }
+    }
+
     fn binding(&self) -> Result<PolicyBinding> {
         let pin = PolicyBinding {
             id: self.policy.id.to_string(),
@@ -421,19 +454,65 @@ impl Config {
         protected: &Value,
         source: &str,
     ) -> Result<Body> {
+        let filed = self.filed()?.ok_or(Error::Invalid)?;
         let evidence = &proof(protected, source)?["evidence"];
         let filing: Filing = serde_json::from_value(evidence["submission"].clone())?;
         let subject = &filing.subject;
         require(
             subject.source == self.source.as_str()
-                && subject.subject_type == self.subject_type.as_str()
+                && subject.subject_type == filed.subject_type.as_str()
                 && evidence["source"] == subject.source
                 && subject_matches(evidence, subject)
-                && filing.initiator.issuer == self.initiator_issuer.as_str()
-                && filing.initiator.principal_claim == self.initiator_claim.as_str()
+                && filing.initiator.issuer == filed.issuer.as_str()
+                && filing.initiator.principal_claim == filed.claim.as_str()
                 && protected["initiator"] == digest(&filing.initiator)?.as_str()
-                && values[self.subject.as_str()] == digest(&evidence["submission"])?.as_str(),
+                && values[filed.subject.as_str()] == digest(&evidence["submission"])?.as_str(),
         )?;
+        let case = Case {
+            subject: filing.subject,
+            initiator: Some(filing.initiator),
+            first_submitted_at: Some(filing.first_submitted_at),
+            evidence,
+        };
+        self.compose(step, key, timer, values, protected, case)
+    }
+
+    /// Without a filed record the case is the run. Every step and round of the
+    /// run names the same subject. Nobody asked, and no filing time is known.
+    fn run_body(
+        &self,
+        step: &str,
+        key: &str,
+        timer: Option<i64>,
+        values: &Value,
+        protected: &Value,
+        run: uuid::Uuid,
+    ) -> Result<Body> {
+        require(self.filed()?.is_none() && !run.is_nil())?;
+        let case = Case {
+            subject: SubjectBinding {
+                source: self.source.to_string(),
+                subject_type: RUN_SUBJECT.into(),
+                id: run.to_string(),
+                version: "1".into(),
+                digest: digest(&json!({"source":self.source,"type":RUN_SUBJECT,"id":run}))?,
+            },
+            initiator: None,
+            first_submitted_at: None,
+            evidence: &Value::Null,
+        };
+        self.compose(step, key, timer, values, protected, case)
+    }
+
+    fn compose(
+        &self,
+        step: &str,
+        key: &str,
+        timer: Option<i64>,
+        values: &Value,
+        protected: &Value,
+        case: Case<'_>,
+    ) -> Result<Body> {
         let mut display = json!({});
         for (property, input) in &self.display {
             if let Some(value) = values.get(input.as_str()) {
@@ -459,9 +538,9 @@ impl Config {
                     .and_then(|r| r.split_once('.'))
                     .ok_or(Error::Invalid)?;
                 require(
-                    answer.subject == filing.subject
-                        && answer.initiator.as_ref() == Some(&filing.initiator)
-                        && answer.first_submitted_at == Some(filing.first_submitted_at)
+                    answer.subject == case.subject
+                        && answer.initiator == case.initiator
+                        && answer.first_submitted_at == case.first_submitted_at
                         && answer
                             .work
                             .as_ref()
@@ -499,11 +578,11 @@ impl Config {
         };
         let request = ReviewCreateRequest {
             policy: self.binding()?.into(),
-            subject: filing.subject,
+            subject: case.subject,
             requester_reference: key.into(),
             title: self.label.as_ref().map(ToString::to_string),
-            first_submitted_at: Some(filing.first_submitted_at),
-            initiator: Some(filing.initiator),
+            first_submitted_at: case.first_submitted_at,
+            initiator: case.initiator,
             work: Some(ReviewWork {
                 procedure: procedure.into(),
                 step: step.into(),
@@ -532,7 +611,7 @@ impl Config {
                 expires_after_seconds,
             };
             if self.formal_return() {
-                returns::bind(self, &mut work, protected, evidence, key)?;
+                returns::bind(self, &mut work, protected, case.evidence, key)?;
             } else {
                 require(protected["round"] == 1)?;
             }
@@ -606,11 +685,12 @@ impl Office {
                 == (self.operation.recovery.settlement
                     == Some(registry_flow_core::Settlement::ByKey)),
         )?;
-        let initiator = self.operation.initiator.as_ref().ok_or(Error::Invalid)?;
-        require(
-            proof(&r.protected, &self.source)?["output"][&initiator.field]
-                == r.protected["initiator"],
-        )?;
+        if let Some(initiator) = &self.operation.initiator {
+            require(
+                proof(&r.protected, initiator.group.as_str())?["output"][&initiator.field]
+                    == r.protected["initiator"],
+            )?;
+        }
         require(
             values
                 .as_object()
@@ -623,14 +703,20 @@ impl Office {
                     .map_or(field.optional, |v| field.accepts(v)),
             )?;
         }
-        let body = self.config.body(
-            &self.step,
-            &r.operation_key,
-            r.deadline_seconds,
-            values,
-            &r.protected,
-            &self.source,
-        )?;
+        let (step, key, timer) = (&self.step, &r.operation_key, r.deadline_seconds);
+        let body = match &self.operation.initiator {
+            Some(initiator) => self.config.body(
+                step,
+                key,
+                timer,
+                values,
+                &r.protected,
+                initiator.group.as_str(),
+            ),
+            None => self
+                .config
+                .run_body(step, key, timer, values, &r.protected, r.run),
+        }?;
         match &self.group {
             Some(selected) => selected.bind(body, &self.config, &r.protected),
             None => Ok(body),

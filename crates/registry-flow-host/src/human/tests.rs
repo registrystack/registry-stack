@@ -3,6 +3,8 @@ use super::*;
 use registry_review_protocol::ReviewRequestAccepted;
 use uuid::Uuid;
 
+mod run_case;
+
 #[test]
 fn one_form_uses_only_the_authorized_subset_of_the_frozen_tree() {
     let row = json!({"type":"collection","basis":"confirmed","maximumItems":3,"maximumBytes":4096,
@@ -328,7 +330,7 @@ fn rejects_partial_incompatible_and_ambiguous_mappings() {
     let mut extra = c.clone();
     extra
         .display
-        .insert("who".parse().unwrap(), c.subject.clone());
+        .insert("who".parse().unwrap(), c.subject.clone().unwrap());
     assert!(extra.check_operation(&op).is_err());
     let mut wrong = c.clone();
     wrong.outcomes.values_mut().next().unwrap().settlement = Settlement::Approved;
@@ -380,7 +382,7 @@ fn projects_only_the_named_file_version_and_requires_a_complete_file_reference()
 fn proposal_filing_requires_the_exact_submission_and_effect_and_is_not_a_record() {
     let (mut values, mut proof) = filing();
     let mut config = configuration();
-    config.subject_type = ExternalId::new("proposal").unwrap();
+    config.subject_type = Some(ExternalId::new("proposal").unwrap());
     let evidence = &mut proof["steps"]["load"]["evidence"];
     let mut filing = evidence["submission"].clone();
     filing["subject"]["type"] = json!("proposal");
