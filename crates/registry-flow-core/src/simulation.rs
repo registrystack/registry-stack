@@ -252,10 +252,13 @@ pub fn empty_diagnostic(project: &Project) -> Option<Diagnostic> {
             if step.kind == Kind::Call {
                 pending.push((plan.processes.get(&step.reference)?, format!("{path}/")));
             } else if matches!(step.kind, Kind::User | Kind::Service) {
-                let outputs = &plan.operation(step)?.outputs;
-                action.push_str(&format!(" For {path} supply {}.", shape(outputs)));
+                let op = plan.operation(step)?;
+                action.push_str(&format!(" For {path} supply {}.", shape(&op.outputs)));
                 if process.timers.contains_key(&step.id) {
-                    action.push_str(" For the timer exit, supply only status expired. Elapsed time alone does not confirm expiry.");
+                    action.push_str(" For the timer exit, supply only status expired.");
+                    if op.wait.is_none() {
+                        action.push_str(" Elapsed time alone does not confirm expiry.");
+                    }
                 }
             }
         }

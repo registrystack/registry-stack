@@ -6,7 +6,10 @@ use crate::admission::{Predecessor, VerifiedEvent};
 use registry_flow_core::{Activity, Operation};
 
 pub(crate) fn selected(operation: &Operation) -> bool {
+    // Only a filed record can come back corrected. In a case of the run itself
+    // the author draws where a returned request goes.
     operation.activity == Activity::RequestDecision
+        && operation.initiator.is_some()
         && operation.outputs.get("status").is_some_and(|field| {
             field
                 .codes

@@ -5,7 +5,7 @@ use super::{Hook, Installation, Provider};
 use registry_flow::{Error, Result};
 use registry_flow_core::{
     target::{self, Handler, Status, Target},
-    Activity, FlowProvider, Operation, Plan,
+    Activity, FlowProvider, Operation, Origin, Plan,
 };
 use registry_platform_config::{
     self as cfg,
@@ -322,6 +322,26 @@ pub(super) fn validate(
     Ok(())
 }
 
+/// The configured offices that can produce this origin.
+fn offices<'a>(
+    site: &'a Installation,
+    origin: &'a Origin,
+) -> impl Iterator<Item = &'a crate::human::Config> {
+    site.providers
+        .values()
+        .filter(move |p| Some(p.provider.as_str()) == origin.provider.as_deref())
+        .filter_map(move |p| p.operations.get(origin.operation.as_ref()?))
+        .flat_map(|g| g.variants.iter().flatten())
+        .filter(move |v| {
+            v.settings == origin.settings
+                || origin
+                    .alternative_settings
+                    .as_ref()
+                    .is_some_and(|s| s.contains(&v.settings))
+        })
+        .filter_map(|v| v.human.as_ref())
+}
+
 // Installation::binding and Grant::selection have already established one
 // handler for the exact tuple and verified any native export pin. Reuse the
 // corresponding owner validators without building clients or fetching keys.
@@ -376,20 +396,7 @@ fn component(
                     .origins
                     .get(guard.receipt.as_str())
                     .ok_or(Error::Incompatible)?;
-                let mut candidates = site
-                    .providers
-                    .values()
-                    .filter(|p| Some(p.provider.as_str()) == origin.provider.as_deref())
-                    .filter_map(|p| p.operations.get(origin.operation.as_ref()?))
-                    .flat_map(|g| g.variants.iter().flatten())
-                    .filter(|v| {
-                        v.settings == origin.settings
-                            || origin
-                                .alternative_settings
-                                .as_ref()
-                                .is_some_and(|s| s.contains(&v.settings))
-                    })
-                    .filter_map(|v| v.human.as_ref());
+                let mut candidates = offices(site, origin);
                 let Some(office) = candidates.next() else {
                     return Ok(Handler::Unresolved);
                 };
@@ -401,6 +408,8 @@ fn component(
                     || office.policy.id != guard.policy.id
                     || office.policy.version != guard.policy.version
                     || office.policy.digest != guard.policy.digest
+                    // The register compares the decision with the filed record.
+                    || office.subject.is_none()
                     || office.receipt.as_deref() != Some(origin.field.as_str())
                     || !office.answers.keys().eq(guard.answers.keys())
                     || office.approval_form
@@ -424,18 +433,13 @@ fn component(
     }
     if let Some(office) = &choice.human {
         office.check_operation(op)?;
-        let subject = op
-            .origins
-            .get(office.subject.as_str())
-            .ok_or(Error::Incompatible)?;
+        office.check_case(op)?;
+        // An earlier answer counts only when it is about a filed record too.
         if op
-            .initiator
-            .as_ref()
-            .is_none_or(|o| o.group != subject.group)
-            || office
-                .answers
-                .values()
-                .any(|group| !op.requires.iter().any(|o| o.group == *group))
+            .requires
+            .iter()
+            .filter(|o| office.answers.values().any(|group| o.group == *group))
+            .any(|o| offices(site, o).any(|question| question.subject.is_none()))
         {
             return Err(Error::Incompatible);
         }

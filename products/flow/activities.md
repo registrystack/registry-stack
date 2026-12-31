@@ -82,15 +82,40 @@ Apply link. Check settlement again. A read-only service keeps waiting while
 an authorized clerk applies the change. Send the resident's notice only
 after `applied`.
 
+To leave the wait when nobody has decided in time, attach a timer boundary to
+the `await-proposal` task and draw its path. The timer can last at most the
+contract's `maximumProposalWaitSeconds`. At the deadline Flow reads the change
+once more. A decision found by that read takes its ordinary route. If the
+register answers that the change is still open, the run takes the timer path.
+While the register cannot be reached, the run keeps waiting. The timer does not
+withdraw the change: it stays open in the register. An approval that expired
+there before it was used gives `needs-resubmission`.
+
 ## Ask an office or request a decision
 
 `ask-an-office` and `request-decision` select one installed Casework policy
 by ID, version and digest. Map each permitted display field, outcome and
 result field. Check requiredness, types, code sets, string and byte bounds
-against the native form. A missing optional value stays absent. The
-protected subject and initiator come from verified filing information.
+against the native form. A missing optional value stays absent.
 The service principal opens work under the producer profile. Casework
 controls queues, staffing, signer eligibility and the settlement time.
+
+The step works after any start: a form, a schedule, another program or a
+register event. Choose in the mapping what the case is about.
+
+| Case | Mapping and installation | What Casework knows |
+| --- | --- | --- |
+| Filed record | The contract has one input for the record and an `initiator` from the same read. The installation sets `subject`, `subjectType`, `initiatorIssuer` and `initiatorClaim`. | The protected record, the person who filed it and the first filing time. Every stage has `excludeInitiator: true`, so this person cannot decide. |
+| The run | The contract has no inputs of its own and no `initiator`. The installation omits these four settings. | The run, with type `flow-run`. No person and no filing time. Every step and round of the run is about the same case. |
+
+Without a filed record, any earlier value can fill a display field. It has the
+basis `proposed` unless the mapping names an origin. A name typed in a form is
+such a value and never becomes the person who asked. `flow export` refuses a
+policy that needs the filed record: a stage with `excludeInitiator: true`,
+`answerRoles`, `requiredAnswers` or a display schema with `x-registry-office`.
+It says which setting to change. A decision about the run cannot serve as the
+approval of a guarded register action, because the register compares that
+approval with the filed record.
 
 | Activity | Settlement and permitted successor | Evidence |
 | --- | --- | --- |
@@ -108,12 +133,16 @@ The approval reference must be the configured receipt field. When named
 `receipt`, it remains reserved for that use. The installation checks its
 projected codes against the policy’s actual approval outcomes. Withdrawal, replacement and expiry
 cannot count as approvals. On a lost response, recover the original
-Casework acceptance before polling the exact request. Only a verified
-owner expiry can take a timer boundary. A contract or identity mismatch
+Casework acceptance before polling the exact request. For an
+office task, only a verified owner expiry can take a timer boundary. A contract or identity mismatch
 blocks the run. See [the repeat visits](examples/renewal-visits/) and
 [the inspection with attachments](examples/inspection/).
 
 ### Return a filing for correction
+
+This section is about a filed record. In a case of the run,
+`changes-requested` ends the case like any other outcome. Draw the path back
+to the person, and the next round opens a new case.
 
 An open supplement keeps its assignment and deadline. A formal return
 settles the review as `changes-requested` under an explicit Casework policy.
