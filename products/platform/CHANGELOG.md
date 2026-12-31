@@ -117,6 +117,9 @@
   `rateLimits.perCitizen` to `rateLimits.perPrincipal`. Set `logLevel` in the
   file, because `BREG_MCP_LOG` is not read.
 
+  Under `roles` in `service.yaml`, write the `accessProfiles` key `mcp` instead
+  of `breg-mcp`. A project in `service.yaml` cannot have the ID `mcp`.
+
   Audit entries use the schema `registry-mcp.tool-call/v1`, the event
   `mcp.tool_call` and new pseudonyms, so do not match people across the change.
 
