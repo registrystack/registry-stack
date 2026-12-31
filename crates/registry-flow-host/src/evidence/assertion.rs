@@ -8,11 +8,22 @@ use registry_evidence_client::{
     PublicValue, SelectorValueOrigin, SubjectBindingMode, SubjectExpectations, SubjectRequest,
 };
 
-pub(super) fn failure(error: EvidenceClientError) -> Error {
+pub(crate) fn failure(error: EvidenceClientError) -> Error {
     use EvidenceClientError::*;
     match error {
         Token(missing) => crate::no_token(missing),
-        Transport { .. } | Unavailable { .. } | Denied { status: 429, .. } => Error::Unavailable,
+        // Without a code of the owner the answer can come from something in
+        // front of it, and decides nothing.
+        Protocol {
+            status, code: None, ..
+        } => crate::foreign_answer(status),
+        Transport { .. }
+        | Unavailable { .. }
+        | Denied { status: 429, .. }
+        | Protocol {
+            status: 429 | 500..=599,
+            ..
+        } => Error::Unavailable,
         Denied { .. } | DevelopmentPeer => Error::Denied,
         _ => Error::Invalid,
     }

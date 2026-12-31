@@ -7,7 +7,9 @@ use std::collections::BTreeSet;
 
 use base64::{engine::general_purpose::STANDARD, Engine};
 use chrono::{DateTime, TimeDelta, Utc};
-use registry_document_generation_client::{DocumentGenerationClient, DocumentTypeFit};
+use registry_document_generation_client::{
+    DocumentGenerationClient, DocumentGenerationClientError, DocumentTypeFit,
+};
 use registry_documents_client::{
     ActorKind, CustodianRef, DocumentGrantView, DocumentLabel, DocumentStatus, DocumentView,
     DocumentsClient, DocumentsClientError, GrantState, GranteeRef, IssueGrantRequest, PageRequest,
@@ -119,11 +121,7 @@ impl DocumentTemplate {
                 self.package.as_str(),
             )
             .await
-            .map_err(|e| match e.status {
-                Some(401 | 403) => Failure::Denied,
-                _ if e.kind == "protocol" => Failure::InvalidEvidence,
-                _ => Failure::Unavailable,
-            })
+            .map_err(|e| unrendered(&e))
     }
 
     pub fn prepare<'a>(
@@ -180,6 +178,19 @@ impl DocumentTemplate {
     }
 }
 
+/// Only a problem with a code of Document Generation is its own word. Any other
+/// answer can come from something in front of it, for example a proxy while the
+/// service restarts. A PDF changes nothing outside, so the same request simply
+/// goes again.
+fn unrendered(error: &DocumentGenerationClientError) -> Failure {
+    let owner = error.code.is_some();
+    match error.status {
+        Some(429) if owner => Failure::Busy(None, None),
+        Some(401 | 403) if owner => Failure::Denied,
+        _ => Failure::Unavailable,
+    }
+}
+
 pub struct Render<'a> {
     key: String,
     binding: String,
@@ -219,11 +230,8 @@ impl Render<'_> {
                 Some(400 | 401 | 403 | 404 | 405 | 413 | 415 | 422) if e.code.is_some() => {
                     Failure::Refused
                 }
-                Some(401 | 403) => Failure::Denied,
-                _ if e.kind == "protocol" => Failure::InvalidEvidence,
-                Some(429) => Failure::Busy(None, None),
                 _ if e.transport_kind == Some(TransportKind::Connect) => Failure::NotSent,
-                _ => Failure::Unavailable,
+                _ => unrendered(&e),
             })?;
         if !document.warnings.is_empty() {
             return Err(Failure::InvalidEvidence);
@@ -1256,4 +1264,20 @@ fn a_key_that_the_store_leaves_open_for_now_is_neither_closed_nor_refused() {
         trace_id: None,
     };
     assert_eq!(failure(limited), Failure::Unavailable);
+}
+
+#[test]
+fn an_answer_that_is_not_of_the_owner_decides_nothing() {
+    use registry_documents_client::DocumentsProtocolFailure;
+    for status in [200, 401, 403, 404, 409, 410, 429, 502, 503, 504] {
+        for trace_id in [None, Some("a".repeat(32))] {
+            let foreign = || DocumentsClientError::Protocol {
+                status,
+                failure: DocumentsProtocolFailure::Status,
+                trace_id: trace_id.clone(),
+            };
+            assert_eq!(failure(foreign()), Failure::Unknown, "{status}");
+            assert_eq!(write_failure(foreign()), Failure::Unknown, "{status}");
+        }
+    }
 }

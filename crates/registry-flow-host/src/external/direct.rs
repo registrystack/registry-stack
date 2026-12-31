@@ -30,6 +30,8 @@ mod files;
 mod policy;
 mod protocol;
 mod transport;
+#[cfg(test)]
+pub(crate) use files::unreadable;
 use files::{FileGrant, Files};
 pub(crate) use policy::Config;
 use policy::{Authentication, Limits, Network};
@@ -45,13 +47,7 @@ fn require(condition: bool) -> Result<()> {
     condition.then_some(()).ok_or(Error::Incompatible)
 }
 
-/// The operator can raise only the limit of the installation. An equal limit of
-/// the approved package stays in force, and what exceeds it breaks the contract.
-fn raisable(approved: Option<BoundedU32<1, 1048576>>, in_force: usize) -> bool {
-    approved.is_none_or(|limit| limit.get() as usize > in_force)
-}
-
-struct Direct {
+pub(super) struct Direct {
     named: bool,
     config: Config,
     limits: Limits,
@@ -115,6 +111,14 @@ pub(crate) fn install(
     package: &registry_flow::Package,
     ctx: Context<'_>,
 ) -> Result<Arc<dyn Owner>> {
+    Ok(Arc::new(build(config, package, ctx)?))
+}
+
+pub(super) fn build(
+    config: &Config,
+    package: &registry_flow::Package,
+    ctx: Context<'_>,
+) -> Result<Direct> {
     let op = ctx.operation;
     let mapping = op.direct_http().ok_or(Error::Incompatible)?;
     let named = op.activity == Activity::CallExternal;
@@ -159,7 +163,7 @@ pub(crate) fn install(
         &op.outputs,
         r,
     ))?;
-    Ok(Arc::new(Direct {
+    Ok(Direct {
         named,
         config: config.clone(),
         limits,
@@ -181,7 +185,7 @@ pub(crate) fn install(
         roots,
         policy_digest,
         files,
-    }))
+    })
 }
 
 struct Command {
@@ -267,12 +271,11 @@ impl Direct {
         let Some(token) = &self.token else {
             return Ok(None);
         };
-        token.bearer_token().await.map(Some).map_err(|e| match e {
-            http::TokenError::Unavailable | http::TokenError::Transport { .. } => {
-                Error::Unavailable
-            }
-            _ => Error::Denied,
-        })
+        token
+            .bearer_token()
+            .await
+            .map(Some)
+            .map_err(crate::no_token)
     }
 
     async fn attempt(
@@ -313,30 +316,58 @@ impl Direct {
             accepted,
         };
         proof.check_prior(self)?;
-        let approved = self.mapping.limits.as_ref();
-        match self.exchange(command, &r.operation_key, mode, left).await? {
-            Exchange::Answered(response) => proof.observe(self, response),
-            Exchange::RequestOverLimit => {
-                let limit = self.limits.request;
-                over_limit(&self.operation, "maximumRequestBytes", limit);
-                require(
-                    mode != Mode::Dispatch
-                        || raisable(approved.and_then(|l| l.maximum_request_bytes), limit),
-                )?;
-                // `left` tells whether an earlier hop reached the partner. For
-                // a lookup or a close the write itself may have arrived.
-                Err(Error::Unavailable)
+        let response = self.exchange(command, &r.operation_key, mode).await?;
+        self.judge(&proof, response)
+    }
+
+    fn judge(
+        &self,
+        proof: &protocol::Proof<'_>,
+        response: transport::Response,
+    ) -> Result<Observation> {
+        let status = response.status;
+        proof.observe(self, response).map_err(|e| {
+            if self.config.protocol.is_some() {
+                // The partner repeated the key, so these are its own words.
+                e
+            } else {
+                super::unread(e, status)
             }
-            Exchange::AnswerOverLimit => {
-                let limit = self.limits.response;
-                over_limit(&self.operation, "maximumResponseBytes", limit);
-                require(
-                    self.mapping.effect == Effect::Write
-                        || raisable(approved.and_then(|l| l.maximum_response_bytes), limit),
-                )?;
-                Ok(Observation::Unknown)
+        })
+    }
+
+    /// What one answer says about a first send or a question, without a connection.
+    #[cfg(test)]
+    pub(super) async fn answered(
+        &self,
+        r: &Invocation,
+        mode: Mode,
+        answer: reqwest::Response,
+    ) -> Observation {
+        let digest = r.protected["prepared"]["requestDigest"].as_str().unwrap();
+        let proof = protocol::Proof {
+            key: &r.operation_key,
+            digest: digest.to_owned(),
+            mode,
+            first: true,
+            accepted: None,
+        };
+        let read = async {
+            match self.receive(answer, None).await? {
+                transport::Reply::Answer(response) => self.judge(&proof, response),
+                transport::Reply::Redirect(_) => Err(Error::Invalid),
             }
-        }
+        };
+        observation(read.await)
+    }
+}
+
+fn observation(result: Result<Observation>) -> Observation {
+    match result {
+        Ok(value) => value,
+        Err(Error::Denied | Error::Unauthenticated) => Observation::Denied,
+        Err(Error::Unavailable) => Observation::Unknown,
+        Err(_) => Observation::Invalid,
     }
 }
 
@@ -368,21 +399,8 @@ impl Owner for Direct {
         mode: Mode,
         accepted: Option<&Acceptance>,
     ) -> Observation {
-        let left = AtomicBool::new(false);
-        let attempt = self.attempt(r, mode, accepted, &left);
-        match tokio::time::timeout(self.limits.attempt, attempt).await {
-            Ok(Ok(value)) => value,
-            Ok(Err(Error::Denied | Error::Unauthenticated)) => Observation::Denied,
-            // A route for an exhausted budget is reached by counted attempts.
-            Ok(Err(Error::Unavailable)) | Err(_)
-                if mode == Mode::Dispatch
-                    && !left.load(Ordering::SeqCst)
-                    && self.mapping.after_budget.is_none() =>
-            {
-                Observation::NotDispatched
-            }
-            Ok(Err(Error::Unavailable)) | Err(_) => Observation::Unknown,
-            Ok(Err(_)) => Observation::Invalid,
-        }
+        tokio::time::timeout(self.limits.attempt, self.attempt(r, mode, accepted))
+            .await
+            .map_or(Observation::Unknown, observation)
     }
 }

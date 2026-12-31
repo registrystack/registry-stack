@@ -38,7 +38,10 @@
               "status": "found",
               "fields": {"availability": {"pointer": "/availability", "type": "code"}}
             },
-            "404": {"status": "absent"}
+            "404": {
+              "status": "absent",
+              "when": {"pointer": "/code", "equals": "title-unknown"}
+            }
           },
           "afterBudget": "not-checked"
         },

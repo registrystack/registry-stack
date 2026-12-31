@@ -18,9 +18,14 @@ fn close(exchange) {
 
 fn project(exchange) {
     let status = exchange.headers.camelhttpresponsecode;
-    if status == 404 { return #{source_status: 404}; }
     let body = exchange.body;
     let key = exchange.headers["idempotency-key"] ?? ("sha256:" + exchange.headers.recordid);
+    // Something in front of the partner can answer 404 too. Only the partner
+    // repeats the key that it does not know.
+    if status == 404 {
+        if type_of(body) != "map" || body.requestKey != key { throw "uncorrelated receipt"; }
+        return #{source_status: 404};
+    }
     if body.requestKey != key || body.len() != 3 || type_of(body.requestDigest) != "string" {
         throw "uncorrelated receipt";
     }

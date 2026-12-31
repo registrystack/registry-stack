@@ -310,20 +310,26 @@ fn confirmed(
     })
 }
 
-pub(super) fn failure(error: &BaseRegistryClientError, mode: Mode) -> Observation {
-    if matches!(error.status(), Some(401 | 403))
-        || matches!(error, BaseRegistryClientError::Token(_))
-    {
+pub(crate) fn failure(error: &BaseRegistryClientError, mode: Mode) -> Observation {
+    // A limit asks to wait, and says nothing about an earlier send.
+    let open = crate::register::foreign(error) || error.status() == Some(429);
+    // The client gets its token and its connection before it sends anything.
+    let connect = match error {
+        BaseRegistryClientError::Token(missing) => {
+            if crate::no_token(*missing) == Error::Denied {
+                return Observation::Denied;
+            }
+            true
+        }
+        BaseRegistryClientError::Transport { kind } => *kind == TransportKind::Connect,
+        _ => false,
+    };
+    if matches!(error.status(), Some(401 | 403)) && !open {
         return Observation::Denied;
     }
-    let connect = matches!(
-        error,
-        BaseRegistryClientError::Transport {
-            kind: TransportKind::Connect
-        }
-    );
     if mode == Mode::Lookup
         && (error.is_outcome_unknown()
+            || open
             || connect
             || error.problem_code() == Some(BRegProblemCode::MutationConflict))
     {
@@ -332,7 +338,7 @@ pub(super) fn failure(error: &BaseRegistryClientError, mode: Mode) -> Observatio
     if connect {
         return Observation::NotDispatched;
     }
-    if error.is_outcome_unknown() {
+    if error.is_outcome_unknown() || open {
         return Observation::Unknown;
     }
     Observation::Invalid

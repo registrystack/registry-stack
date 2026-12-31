@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
-use super::direct::Config;
-use registry_flow_core::external::HttpRequest;
+use super::{answer, direct::Config, unread};
+use crate::proxy_tests::{pages, received};
+use registry_flow::Error;
+use registry_flow_core::{external::HttpRequest, Operation};
+use registry_platform_httputil::PeerPolicy;
 use serde_json::{json, Value};
 
 fn policy() -> Value {
@@ -108,6 +111,32 @@ fn no_recovery_without_an_independent_owner_binding() {
         let mut v = booking_grant();
         *v.pointer_mut(path).unwrap() = bad;
         assert!(!check(v), "{path}");
+    }
+}
+
+/// A partner has no mark in a plain read, so only an answer in the approved
+/// form counts. A direct refusal of the credential still stops the run.
+#[tokio::test]
+async fn a_page_of_something_in_front_is_no_answer_to_a_plain_read() {
+    let spec: Value = serde_json::from_str(include_str!(
+        "../../../../products/flow/examples/district-hours/contracts/providers/partner.hours.json"
+    ))
+    .unwrap();
+    let operation: Operation =
+        serde_json::from_value(spec["operations"]["hours"][0].clone()).unwrap();
+    let mapping = operation.fixed_read().unwrap();
+    for (name, status, page) in pages() {
+        let page = received(status, page).await;
+        let peer = PeerPolicy::RefuseDevelopmentPeer;
+        let error = answer(mapping, &operation.outputs, 1024, peer, page)
+            .await
+            .map_err(|e| unread(e, status))
+            .unwrap_err();
+        let expected = match status {
+            401 | 403 => Error::Denied,
+            _ => Error::Unavailable,
+        };
+        assert_eq!(error, expected, "{name}");
     }
 }
 

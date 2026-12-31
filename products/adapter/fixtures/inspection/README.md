@@ -14,7 +14,7 @@ key in the path for direct HTTP tests.
 | Partner request | Authenticated result |
 | --- | --- |
 | `POST /visits` with `applicationRef` and `requestKey` | 201 with `id`, `requestKey` and SHA-256 `requestDigest` of the exact JSON bytes |
-| `GET /visits/by-request/{key}` | 200 with the saved receipt or 404 with no proof |
+| `GET /visits/by-request/{key}` | 200 with the saved receipt or 404 with `requestKey` |
 | `POST /visits/by-request/{key}/settle` with `requestDigest` and `requestKey` | 200 with the same receipt or 410 with correlated `key_retired` |
 
 The facade returns the upstream status in `receipt.source_status`. Its

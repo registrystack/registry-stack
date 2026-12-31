@@ -31,6 +31,8 @@ mod projection;
 mod returns;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+pub(crate) use dispatch::owner_error;
 
 #[derive(Clone, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]

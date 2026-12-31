@@ -28,6 +28,10 @@ invalid protocol response may follow a completed render. Rendering remains a
 pure calculation and establishes no issuance authority. Retain the exact
 inputs when deciding whether to repeat it.
 
+A `protocol` error keeps the HTTP status of the answer, and has no `code`.
+Without a `traceId` the answer did not come from the service. A proxy in front
+of it answers this way while the service restarts, for example with `502`.
+
 The method performs one exchange and adds no mutation retry. Pure CLI and
 library rendering require neither this client nor an issuer.
 

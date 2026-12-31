@@ -38,6 +38,8 @@ mod dispatch;
 mod file;
 mod install;
 mod returns;
+#[cfg(test)]
+pub(crate) use file::unreadable;
 pub(crate) use install::{check_operation, install, preflight_problem};
 pub(crate) use returns::check_message;
 
@@ -304,7 +306,7 @@ fn digest(value: &impl Serialize) -> Result<String> {
         .map_err(|_may_quote_delivery_data| Error::Invalid)?;
     Ok(registry_platform_config::sha256_uri(&bytes))
 }
-fn failure(error: Failure) -> Error {
+pub(crate) fn failure(error: Failure) -> Error {
     match error {
         Failure::Denied | Failure::InactiveGrant => Error::Denied,
         Failure::Unavailable

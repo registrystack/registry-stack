@@ -78,7 +78,7 @@ class Partner(BaseHTTPRequestHandler):
         receipt = read(key, lookup=True)
         if receipt and "id" in receipt:
             return self.reply(200, receipt)
-        return self.reply(404, {})
+        return self.reply(404, dict(requestKey=key))
 
     def do_POST(self):
         if not self.authorized():

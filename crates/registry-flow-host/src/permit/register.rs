@@ -162,10 +162,15 @@ fn subject_digest(
     digest(&facts)
 }
 
-pub(super) fn breg_error(error: BaseRegistryClientError) -> Error {
+pub(crate) fn breg_error(error: BaseRegistryClientError) -> Error {
+    if let BaseRegistryClientError::Token(missing) = error {
+        return crate::no_token(missing);
+    }
     match error.status() {
+        _ if crate::register::foreign(&error) => Error::Unavailable,
         Some(401 | 403) => Error::Denied,
-        _ if matches!(error, BaseRegistryClientError::Token(_)) => Error::Denied,
+        // The gateway of the register asks to wait. Nothing is refused.
+        Some(429) => Error::Unavailable,
         _ if error.is_outcome_unknown()
             || matches!(error, BaseRegistryClientError::Transport { .. }) =>
         {

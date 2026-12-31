@@ -36,6 +36,8 @@ use review::Office;
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+pub(crate) use review::office_error;
 
 /// Implemented by the host's authorised contact directory. A missing,
 /// ambiguous or no-longer-authorised tuple must fail closed.
@@ -252,10 +254,7 @@ impl DocumentOwner {
 }
 
 async fn token(source: &Arc<dyn TokenProvider>) -> Result<BearerToken> {
-    source
-        .bearer_token()
-        .await
-        .map_err(|_no_authorizing_token| Error::Denied)
+    source.bearer_token().await.map_err(crate::no_token)
 }
 
 fn failure(error: Failure) -> Error {

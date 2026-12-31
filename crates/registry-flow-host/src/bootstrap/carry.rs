@@ -806,7 +806,13 @@ async fn installed_external_read_uses_the_approved_budget() {
             r#"{"available":true,"private":"omit"}"#,
             1,
         ),
-        ("central", "unlisted", "404 Not Found", "", 1),
+        (
+            "central",
+            "unlisted",
+            "404 Not Found",
+            r#"{"code":"district-unknown"}"#,
+            1,
+        ),
         ("east", "follow_up", "503 Service Unavailable", "", 2),
     ];
     let mut starts = BTreeMap::new();

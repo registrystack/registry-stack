@@ -116,6 +116,9 @@ can ask one file question and two site questions together. An
   Presentation, credential offer and status checks require their own
   installed operations. A missing status cannot establish that a credential is current.
 - The Adapter supports `inspection.book` version 1 with a reviewed pack.
+  The `problemEnvelope` of its profile must put the problem code into a member
+  called `code`. Flow takes a refusal under another name for the page of a proxy
+  and asks again.
   A JavaScript Function needs an immutable local Session gateway deployment
   pinned by service, handler and full bundle digest. Direct HTTP requires
   an enabled policy for the selected network, methods and limits.

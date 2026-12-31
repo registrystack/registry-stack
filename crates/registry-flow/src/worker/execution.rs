@@ -2429,7 +2429,9 @@ impl Flow {
                         && now < cutoff;
                     if !retry && a.binding.kind == Kind::Read && !stopping {
                         // Only the checked operation can designate a synthetic route.
-                        // A missing receipt, a denial or a malformed response never does.
+                        // A missing receipt or a denial never does. An answer outside the
+                        // approved form counts as no answer, because anything in front of
+                        // the owner can give it.
                         let Some(status) = after_budget.filter(|_| {
                             !absent
                                 && a.mode == Mode::Dispatch
@@ -2437,6 +2439,17 @@ impl Flow {
                         }) else {
                             return hold(tx, ticket, key, "attempt-budget").await;
                         };
+                        // A partner that changes its answers for good ends every run
+                        // here, so the operator has to learn about it.
+                        let (connection, operation) = a.request.operation.split_once('.').unzip();
+                        tracing::warn!(
+                            %run,
+                            connection,
+                            operation,
+                            status,
+                            attempts = a.attempts,
+                            "a read got no usable answer, and the run goes on without it"
+                        );
                         terminal = Some((
                             "confirmed",
                             "not-checked",

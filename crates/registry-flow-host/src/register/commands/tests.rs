@@ -3,7 +3,7 @@ mod live;
 use super::*;
 use registry_breg_client::{BRegProposal, BRegProposalSubmission};
 use registry_flow_core::proposal::{ApplicationMode, Until, Wait};
-use registry_platform_httputil::client::{BearerToken, TokenError, TokenProvider};
+use registry_platform_httputil::client::{BearerToken, OAuthErrorCode, TokenError, TokenProvider};
 use uuid::Uuid;
 use wait::{classify, Resolution};
 
@@ -103,11 +103,10 @@ async fn a_refused_token_denies_a_proposal_command_at_once() {
         token: Arc::new(Issuer(failure)),
         producer: None,
     };
-    for status in [400, 401, 403] {
-        let refused = commands(TokenError::Protocol { status }).caller().await;
-        assert_eq!(refused.err(), Some(Error::Denied));
-    }
-    for status in [429, 502, 503, 504] {
+    let code = OAuthErrorCode::InvalidClient;
+    let refused = commands(TokenError::Refused { code }).caller().await;
+    assert_eq!(refused.err(), Some(Error::Denied));
+    for status in [400, 401, 403, 429, 502, 503, 504] {
         let absent = commands(TokenError::Protocol { status }).caller().await;
         assert_eq!(absent.err(), Some(Error::Unavailable));
     }

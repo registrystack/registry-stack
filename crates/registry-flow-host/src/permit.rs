@@ -26,6 +26,8 @@ use call::Call;
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+pub(crate) use {action::failure, register::breg_error, review::office_error};
 
 pub struct PermitOwner {
     config: PermitInstallation,

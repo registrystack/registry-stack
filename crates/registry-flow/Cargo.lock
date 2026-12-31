@@ -3218,7 +3218,6 @@ dependencies = [
  "tokio-postgres",
  "tokio-rustls",
  "tracing",
- "tracing-subscriber",
  "url",
  "uuid",
  "zeroize",

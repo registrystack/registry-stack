@@ -252,43 +252,43 @@ async fn one_real_request_per_observation() {
     let target = "/availability/North%20%2F%20%E5%8D%97?period=5";
     let cases = [
         (404, "", "", "absent"),
-        (404, "Content-Type: application/json\r\n", "{", "invalid"),
+        (404, "Content-Type: application/json\r\n", "{", "unknown"),
         (
             200,
             "Content-Type: application/json\r\n",
             "{\"available\":1}",
-            "invalid",
+            "unknown",
         ),
         (
             200,
             "Content-Type: application/json\r\n",
             "{\"available\":true,\"available\":false}",
-            "invalid",
+            "unknown",
         ),
-        (200, "Content-Type: application/json\r\n", "{}", "invalid"),
+        (200, "Content-Type: application/json\r\n", "{}", "unknown"),
         (
             200,
             "Content-Type: application/json\r\n",
             "{\"available\":true,\"extra\":9007199254740993}",
-            "invalid",
+            "unknown",
         ),
         (
             200,
             "Content-Type: text/plain\r\n",
             "{\"available\":true}",
-            "invalid",
+            "unknown",
         ),
         (
             200,
             "Content-Encoding: gzip\r\nContent-Type: application/json\r\n",
             "{\"available\":true}",
-            "invalid",
+            "unknown",
         ),
         (
             200,
             "Content-Type: application/json\r\nContent-Length: 500\r\n",
             "",
-            "invalid",
+            "unknown",
         ),
         (
             200,
@@ -296,13 +296,13 @@ async fn one_real_request_per_observation() {
             "{\"available\":true}",
             "unknown",
         ),
-        (307, "Location: /other\r\n", "", "invalid"),
+        (307, "Location: /other\r\n", "", "unknown"),
         (401, "", "", "denied"),
         (403, "", "", "denied"),
         (408, "", "", "unknown"),
         (429, "", "", "unknown"),
         (503, "", "", "unknown"),
-        (202, "", "", "invalid"),
+        (202, "", "", "unknown"),
     ];
     for (code, headers, body, expected) in cases {
         let response = format!("HTTP/1.1 {code} Test\r\nConnection: close\r\n{headers}\r\n{body}");
@@ -320,7 +320,6 @@ async fn one_real_request_per_observation() {
                 "absent"
             }
             Observation::Denied => "denied",
-            Observation::Invalid => "invalid",
             Observation::Unknown => "unknown",
             _ => panic!("unexpected business outcome"),
         };
@@ -371,7 +370,7 @@ async fn one_real_request_per_observation() {
             Some(want) => {
                 assert!(matches!(result,Observation::Confirmed{output,..} if output==want))
             }
-            None => assert!(matches!(result, Observation::Invalid)),
+            None => assert!(matches!(result, Observation::Unknown)),
         }
     }
     println!("Six independent text/header exchanges checked a second mapping, repeated query names and bounded fields.");
