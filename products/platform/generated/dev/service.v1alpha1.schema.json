@@ -381,20 +381,18 @@
     },
     "ServiceRole": {
       "additionalProperties": false,
-      "anyOf": [
-        {
-          "properties": {
-            "actorKind": {
-              "const": "human"
-            }
+      "else": {
+        "required": [
+          "accessProfiles"
+        ]
+      },
+      "if": {
+        "properties": {
+          "actorKind": {
+            "const": "human"
           }
-        },
-        {
-          "required": [
-            "accessProfiles"
-          ]
         }
-      ],
+      },
       "properties": {
         "accessProfiles": {
           "additionalProperties": {
