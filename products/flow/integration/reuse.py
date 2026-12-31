@@ -15,7 +15,8 @@ from contextlib import nullcontext
 
 HERE = Path(__file__).resolve().parent
 EXECUTABLES = ("flow", "flow-host", "rstack", "breg", "bregctl", "casework", "caseworkctl",
-               "documents", "documentsctl", "registry-document-generation", "notifications", "notificationsctl")
+               "documents", "documentsctl", "registry-document-generation", "notifications", "notificationsctl",
+               "registry-session")
 
 
 def manifest(folder):

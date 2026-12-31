@@ -11,7 +11,7 @@ fi
 	-p registry-flowctl -p registry-rstack -p registry-breg -p registry-bregctl \
 	-p registry-casework -p registry-caseworkctl -p registry-document-generation \
 	-p registry-documents -p registry-documentsctl \
-	-p registry-notifications -p registry-notificationsctl \
+	-p registry-notifications -p registry-notificationsctl -p registry-session \
 	--features registry-breg/runtime,registry-bregctl/schema
 "${build[@]}" --locked --manifest-path crates/registry-flow/Cargo.toml \
 	-p registry-flow-host --bin flow-host --target-dir "${CARGO_TARGET_DIR:-target}"

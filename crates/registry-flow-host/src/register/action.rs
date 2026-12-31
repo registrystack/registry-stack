@@ -571,7 +571,7 @@ impl Action {
                         // Never report this as an attempt that sent nothing.
                         Err(error) => {
                             return Ok(match error.status() {
-                                Some(401 | 403) => Observation::Denied,
+                                Some(401 | 403) if !foreign(&error) => Observation::Denied,
                                 _ => Observation::Unknown,
                             })
                         }

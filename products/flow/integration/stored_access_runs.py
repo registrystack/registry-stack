@@ -35,6 +35,8 @@ from services import database, exchange
 from verifier import verified_store
 
 PROCESS = "membership_permit"
+STARTER = (hosted.ISSUER, delivery.CLIENT)
+START = f"/v1/flows/{PROCESS}/runs"
 FORMAT = "id.registrystack.org/formats/flow/{}/v1alpha2"
 RENDER = dict(documentType="summary", version="1", locale="en")
 STORE = dict(policy=delivery.PIN, custodian="archive")
@@ -115,6 +117,9 @@ class People:
     """A sign-in service for the readers, beside the one of the services, and the
     Session that vouches for them when a portal starts a flow."""
 
+    issuer = PEOPLE
+    seconds = 60
+
     def __init__(self):
         self.key = ec.generate_private_key(ec.SECP256R1())
         self.scope = None
@@ -125,7 +130,7 @@ class People:
 
     def sign(self, claims, kind):
         now = int(time.time())
-        return jwt.encode(dict(claims, iat=now, exp=now + 60), self.key, algorithm="ES256",
+        return jwt.encode(dict(claims, iat=now, exp=now + self.seconds), self.key, algorithm="ES256",
                           headers=dict(kid="people", typ=kind))
 
     def prepare(self, root, bin_dir, scenario):
@@ -139,6 +144,11 @@ class People:
                 profile["requesterClients"].append(PORTAL)
                 self.scope = " ".join(profile["requiredScopes"])
         write(source / "documents/documents.yaml", model)
+        # A run admits only the clients of its own people, and the profile names the portal.
+        plan = read(source / "dev.yaml")
+        plan["people"]["portal-reader"] = dict(plan["people"]["documents-staff"], subject="portal-reader",
+                                               client=PORTAL)
+        write(source / "dev.yaml", plan)
         return source
 
     def issuers(self, entries, env):
@@ -147,12 +157,12 @@ class People:
         self.audience = main["audience"]
         if PORTAL in (clients := main["allowedClients"]):
             main["allowedClients"] = [client for client in clients if client != PORTAL]
-        entries["people"] = dict(issuer=PEOPLE, audience=self.audience, scopeClaim="scope",
+        entries["people"] = dict(issuer=self.issuer, audience=self.audience, scopeClaim="scope",
                                  allowedClients=[PORTAL],
                                  jwksSource=dict(type="static", documentRef="secret:env/PEOPLE_KEYS"))
 
     def token(self, subject):
-        return self.sign(dict(iss=PEOPLE, aud=self.audience, sub=subject, client_id=PORTAL, azp=PORTAL,
+        return self.sign(dict(iss=self.issuer, aud=self.audience, sub=subject, client_id=PORTAL, azp=PORTAL,
                               scope=self.scope, registry_actor_kind="human"), "at+jwt")
 
     def context(self, subject, issuer, bearer):
@@ -188,10 +198,10 @@ def build_project(root):
     return owners
 
 
-def clerks(env, **issuer):
+def clerks(env, starter=STARTER, **issuer):
     """The operator's list. It names the clerk of each case and never stands in the flow.
     The person who applied stands in no list."""
-    row = dict(issuer=hosted.ISSUER, subject=delivery.CLIENT, process=PROCESS,
+    row = dict(issuer=starter[0], subject=starter[1], process=PROCESS,
                selector=CLERK_ACCESS["selector"], recipient=CLERK, **issuer)
     return delivery.prepare_directory(env, "CLERKS", [{**row, "application": case} for case in CASES])
 
@@ -299,13 +309,16 @@ class Runs:
         self.host, self.service, self.people = host, service, people
 
     def start(self, case, issuer=PEOPLE, *, person=APPLICANT, expected=(202,)):
-        body = dict(application=case, name=NAME, issuedAt=ISSUED)
         bearer = self.host.env["INTAKE"]
-        headers = {"Authorization": "Bearer " + bearer, "Idempotency-Key": case}
+        headers = {"Authorization": "Bearer " + bearer}
         if person:
             headers["Txn-Token"] = self.people.context(person, issuer, bearer)
-        return exchange(self.host.origin, f"/v1/flows/{PROCESS}/runs", headers, method="POST",
-                        body=body, expected=expected)[1]
+        return self.request(case, headers, expected)
+
+    def request(self, case, credentials, expected=(202,)):
+        body = dict(application=case, name=NAME, issuedAt=ISSUED)
+        return exchange(self.host.origin, START, {**credentials, "Idempotency-Key": case},
+                        method="POST", body=body, expected=expected)[1]
 
     def access(self, run):
         """What the operator sees of the accesses that this run gave, by grant."""
@@ -321,7 +334,7 @@ class Runs:
         assert {grant["id"] for grant in grants.values()} == set(access)
         for subject in (APPLICANT, CLERK):
             assert grants[subject]["state"] == "active"
-            assert grants[subject]["grantee"] == dict(issuer=PEOPLE, subject=subject, kind="human")
+            assert grants[subject]["grantee"] == dict(issuer=self.people.issuer, subject=subject, kind="human")
         return document, view["version"]["id"], grants
 
     def grants(self, document):
@@ -367,6 +380,52 @@ def refused_plan(host, *sentences):
     reject_leaks(said.encode(), host.env["CUSTODY_TOKEN"], CLERK)
 
 
+def environment(db, **given):
+    env = {name: os.environ[name] for name in ("PATH", "HOME", "LD_LIBRARY_PATH", "TMPDIR")
+           if name in os.environ}
+    env.update(given, DATABASE=db["RSTACK_DEV_DATABASE_URL"],
+               CA=Path(db["RSTACK_DEV_DATABASE_CA"]).read_text(), AUDIT_KEY=secrets.token_hex(32))
+    return env
+
+
+def installed_host(args, root, env, roles, session_keys, starter=STARTER, trust_domain=SESSION):
+    """Build the flow and prepare a host for it beside the installation in `root`."""
+    issuer, client = starter
+    report = hosted.run([args.flow_bin_dir / "flow", "build", root / "flow",
+                         "--output", root / "package", "--format", "json"], env)
+    assert report["ok"]
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        address = f"127.0.0.1:{sock.getsockname()[1]}"
+    runtime = hosted.runtime(root, report["digest"], address)
+    runtime["clients"]["supervisor"]["scopes"]["flow:cancel"] = "cancel"
+    # Flow accepts the public keys of Session only from a mounted file.
+    mounted = root / "mounted"
+    mounted.mkdir(mode=0o700)
+    (mounted / "session-keys").write_text(session_keys)
+    (mounted / "session-keys").chmod(0o600)
+    runtime["secretProviders"]["file"] = dict(root=str(mounted))
+    runtime["authentication"].update(issuer=issuer, audience=FLOW, callContext=dict(
+        trustDomain=trust_domain,
+        jwksSource=dict(type="static", documentRef="secret:file/session-keys")))
+    runtime["clients"][client] = dict(role=delivery.CLIENT, mayNamePerson=True, scopes={
+        "flow:start": "start", "flow:own": "read-own", "flow:result": "read-result"})
+    write(root / "runtime.yaml", runtime)
+    write(root / "service.yaml", dict(
+        apiVersion="id.registrystack.org/formats/rstack/service/v1alpha1",
+        kind="RStackService", roles=roles))
+    command = [args.flow_bin_dir / "flow-host", "--posture", "development",
+               "--runtime", root / "runtime.yaml", "--installation", root / "installation.yaml"]
+    host = hosted.Host("http://" + address, command, env, None)
+    host.cli("migrate")
+    return host
+
+
+def activate(host):
+    plan = host.cli("plan")
+    host.cli("apply", "--approved-plan", plan["planDigest"], "--operator", "supervisor")
+
+
 def exercise(args):
     if not __debug__:
         raise RuntimeError("tests require Python assertions")
@@ -381,37 +440,13 @@ def exercise(args):
                                            issuers=people.issuers))
         store = service.documents
         letter = delivery.reference_pdf(service, delivery.SUMMARY)
-        env = {name: os.environ[name] for name in ("PATH", "HOME", "LD_LIBRARY_PATH", "TMPDIR")
-               if name in os.environ}
-        env.update(hosted.operator(documents=True, cancel=True, audience=FLOW),
-                   SESSION_KEYS=people.keys(), DATABASE=db["RSTACK_DEV_DATABASE_URL"],
-                   CA=Path(db["RSTACK_DEV_DATABASE_CA"]).read_text(), AUDIT_KEY=secrets.token_hex(32))
-        report = hosted.run([args.flow_bin_dir / "flow", "build", root / "flow",
-                             "--output", root / "package", "--format", "json"], env)
-        assert report["ok"]
+        env = environment(db, **hosted.operator(documents=True, cancel=True, audience=FLOW))
         state = Road()
         with road(service, state):
             config, roles = configuration(service, root / "flow", env, owners, clerks(env))
-            with socket.socket() as sock:
-                sock.bind(("127.0.0.1", 0))
-                address = f"127.0.0.1:{sock.getsockname()[1]}"
-            runtime = hosted.runtime(root, report["digest"], address)
-            runtime["clients"]["supervisor"]["scopes"]["flow:cancel"] = "cancel"
-            runtime["authentication"].update(audience=FLOW, callContext=dict(
-                trustDomain=SESSION,
-                jwksSource=dict(type="static", documentRef="secret:env/SESSION_KEYS")))
-            runtime["clients"][delivery.CLIENT] = dict(role=delivery.CLIENT, mayNamePerson=True, scopes={
-                "flow:start": "start", "flow:own": "read-own", "flow:result": "read-result"})
-            write(root / "runtime.yaml", runtime)
             installation = root / "installation.yaml"
             write(installation, config)
-            write(root / "service.yaml", dict(
-                apiVersion="id.registrystack.org/formats/rstack/service/v1alpha1",
-                kind="RStackService", roles=roles))
-            command = [args.flow_bin_dir / "flow-host", "--posture", "development",
-                       "--runtime", root / "runtime.yaml", "--installation", installation]
-            host = hosted.Host("http://" + address, command, env, None)
-            host.cli("migrate")
+            host = installed_host(args, root, env, roles, people.keys())
             refused_plan(host, NO_ISSUER, "Add recipientIssuer")
             print("A list that does not say where a reader signs in is refused", flush=True)
             config, _ = configuration(service, root / "flow", env, owners,
@@ -421,9 +456,8 @@ def exercise(args):
             refused_plan(host, TOO_OLD, "Install the Document Store")
             state.earlier = False
             print("An earlier document store is refused before activation", flush=True)
-            plan = host.cli("plan")
-            host.cli("apply", "--approved-plan", plan["planDigest"], "--operator", "supervisor")
-            with hosted.serving(command, env, host.origin):
+            activate(host)
+            with hosted.serving(host.command, env, host.origin):
                 journeys(Runs(host, service, people), store, state, people, letter)
 
 

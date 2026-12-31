@@ -99,12 +99,12 @@ def check_recipient(rows, event_id, record):
 
 
 def operator(*, documents=False, recovery=False, reconcile=False, cancel=False, wake=False,
-             audience="registry-flow"):
+             audience="registry-flow", issuer=ISSUER):
     key = ec.generate_private_key(ec.SECP256R1())
     public = json.loads(jwt.algorithms.ECAlgorithm.to_jwk(key.public_key()))
     public.update(kid="operator-key", use="sig", alg="ES256")
     now = int(time.time())
-    claims = dict(iss=ISSUER, aud=audience, sub="supervisor", client_id="supervisor",
+    claims = dict(iss=issuer, aud=audience, sub="supervisor", client_id="supervisor",
                   scope="flow:inspect", iat=now, exp=now+900, jti=str(uuid.uuid4()), actor_kind="service")
     token = jwt.encode(claims, key, algorithm="ES256", headers={"typ": "at+jwt", "kid": "operator-key"})
     # Give only the explicit results probe access to terminal outputs.
@@ -147,8 +147,8 @@ def run(command, env, *, denied=False, timeout=90):
 
 
 @contextmanager
-def serving(command, env, origin, probe="/v1/capabilities", *, prior=None):
-    serve = ["serve"] if prior is None else ["serve", "--prior", prior]
+def serving(command, env, origin, probe="/v1/capabilities", *, action=("serve",), prior=None):
+    serve = [*action] if prior is None else [*action, "--prior", prior]
     process = subprocess.Popen(command + serve, env=env, stdout=subprocess.DEVNULL,
                                stderr=subprocess.DEVNULL)
     try:
@@ -156,7 +156,7 @@ def serving(command, env, origin, probe="/v1/capabilities", *, prior=None):
             if process.poll() is not None:
                 raise RuntimeError(f"{Path(command[0]).name} exited during startup")
             try:
-                exchange(origin, probe, expected=(200,) if probe == "/ready" else (401,))
+                exchange(origin, probe, expected=(200,) if probe in ("/ready", "/readyz") else (401,))
             except OSError:
                 return False
             return True
