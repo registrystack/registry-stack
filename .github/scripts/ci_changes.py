@@ -1123,6 +1123,17 @@ PLATFORM_FUZZ_INPUTS = (
 )
 PREVIEWS = "products/platform/examples/service-previews/"
 
+# These embedded schemas live outside the routed directories below. Their
+# owners' Cargo dependency closures do not reach the language server.
+LANGUAGE_SERVER_SCHEMA_INPUTS = frozenset({
+    "crates/registry-evidencectl/schemas/authoring/project.schema.json",
+    "products/booking/generated/project/project.schema.json",
+    "products/discovery/schemas/origins.schema.json",
+    "products/flow/generated/authoring/project.schema.json",
+    "products/flow/generated/authoring/project.v1alpha2.schema.json",
+    "products/notifications/generated/authoring/project.schema.json",
+})
+
 # The product directories below hold files of many owners, so each file names
 # the crates that read it instead of seeding every platform crate, or, outside
 # products/platform/, the complete matrix. A path takes the union of every
@@ -1205,7 +1216,7 @@ PRODUCT_FILE_READERS: tuple[tuple[tuple[str, ...], frozenset[str]], ...] = (
     (
         (
             "products/platform/generated/dev/service.v1alpha1.schema.json",
-            "products/render/schemas/project.schema.json",
+            "products/document-generation/schemas/project.schema.json",
         ),
         frozenset({"registry-language-server"}),
     ),
@@ -2166,6 +2177,8 @@ def classify(
         seeds.update(RUST_POLICY_CARRIER_PACKAGES)
     if not force_all:
         for path in paths:
+            if path in LANGUAGE_SERVER_SCHEMA_INPUTS:
+                seeds.add("registry-language-server")
             package = workspace.package_for_path(path)
             if package is not None:
                 seeds.add(package)

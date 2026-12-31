@@ -67,6 +67,57 @@ fn only_the_reviewed_owner_classifies_a_filter_change() {
     assert!(host(REVIEW, input, false).get("changes").is_none());
 }
 #[test]
+fn consent_changes_outside_profiles_keep_the_owner_guard_without_recipient_values() {
+    let source = include_str!("../../registry-breg/tests/fixtures/consent-access.yaml");
+    for (old, new, warning) in [
+        (
+            "[wfp-scope]",
+            "[wfp-scope, wfp-field]",
+            "onto the new client",
+        ),
+        ("[wfp, ngo-alpha]", "[wfp]", "prefer a new group id"),
+        (
+            "[wfp, ngo-alpha]",
+            "[wfp, ngo-alpha, ngo-beta]",
+            "prefer a new group id",
+        ),
+        (
+            "maximumDurationDays: 365",
+            "maximumDurationDays: 730",
+            "longer than the notice said",
+        ),
+    ] {
+        let changed = source.replace(old, new);
+        let result = host(REVIEW, pair("registry.yaml", source, &changed), true);
+        let changes = result["changes"].as_array().unwrap();
+        assert_eq!(changes.len(), 1, "{warning}");
+        let guard = &changes[0];
+        assert_eq!(guard["subject"], "consent");
+        assert_eq!(guard["direction"], "review-required");
+        assert!(guard["reason"].as_str().unwrap().contains(warning));
+        assert!(guard.get("before").is_none() && guard.get("after").is_none());
+        for hidden in ["wfp", "ngo-", "referral-network", "example.test", "730"] {
+            assert!(!guard.to_string().contains(hidden));
+        }
+        assert_eq!(result["readable"], "unchanged");
+        assert_eq!(result["partial"], true);
+    }
+    let more = source.replace("[wfp-scope]", "[wfp-scope, wfp-field]");
+    let reduced = host(REVIEW, pair("registry.yaml", &more, source), true);
+    assert_eq!(reduced["changes"][0]["direction"], "narrowing");
+    assert!(reduced["changes"][0].get("reason").is_none());
+    let reordered = more
+        .replace("[wfp-scope, wfp-field]", "[wfp-field, wfp-scope]")
+        .replace("[wfp, ngo-alpha]", "[ngo-alpha, wfp]");
+    let order_only = host(REVIEW, pair("registry.yaml", &more, &reordered), true);
+    assert_eq!(order_only["changes"], json!([]));
+    assert_eq!(order_only["partial"], false);
+    let unchanged = host(REVIEW, pair("registry.yaml", source, source), true);
+    assert_eq!(unchanged["changes"], json!([]));
+    assert_eq!(unchanged["partial"], false);
+}
+
+#[test]
 fn purpose_only_consent_guard_survives_without_exposing_purpose_values() {
     let source = include_str!("../../registry-breg/tests/fixtures/consent-access.yaml");
     let changed = source.replace(
@@ -197,6 +248,48 @@ fn prepare(snapshot: &Snapshot) -> Value {
         json!({"protocol":PROTOCOL,"snapshot":snapshot}),
         true,
     )
+}
+
+#[test]
+fn prepare_scopes_type_bindings_to_each_function_and_omits_host_details() {
+    let source = SERVICE.replace(
+        "functions:\n  renew:\n",
+        "connections:
+  ledger: {kind: postgres, migrations: migrations/ledger}
+  relay: {kind: tcp}
+store: {collections: [letters, receipts]}
+functions:
+  notify:
+    callers:
+      webhook: {scheme: standard-webhooks, secret: session-only, delivery: inline}
+    connections: [relay]
+    store: [letters]
+  renew:
+    secrets: [dispatch-key]
+    connections: [ledger]
+    store: [receipts]
+    outbound: [example.invalid]
+",
+    );
+    let result = prepare(&renewal(&source));
+    assert_eq!(
+        result["functions"],
+        json!({
+            "notify": {
+                "page":false, "public":false, "products":{}, "serviceProducts":{},
+                "secrets":[], "connections":[{"name":"relay", "kind":"tcp"}], "store":["letters"]
+            },
+            "renew": {
+                "page":true, "public":false, "products":{"licences":"breg"}, "serviceProducts":{},
+                "secrets":["dispatch-key"], "connections":[{"name":"ledger", "kind":"postgres"}],
+                "store":["receipts"]
+            }
+        })
+    );
+    let serialized = result.to_string();
+    for omitted in ["session-only", "migrations/ledger", "example.invalid"] {
+        assert!(!serialized.contains(omitted));
+    }
 }
 
 #[test]

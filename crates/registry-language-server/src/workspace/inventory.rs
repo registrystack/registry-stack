@@ -77,7 +77,7 @@ impl<'a> Inventory<'a> {
         }
         let present = match secure_regular_file(root, path) {
             Ok(file) => file.is_some(),
-            Err(_) => {
+            Err(_private_source_path) => {
                 self.unreadable = true;
                 false
             }
@@ -114,7 +114,7 @@ impl<'a> Inventory<'a> {
                                 self.exceeded = true;
                                 Vec::new()
                             }
-                            Err(_) => {
+                            Err(_private_directory) => {
                                 self.unreadable = true;
                                 Vec::new()
                             }
@@ -238,8 +238,8 @@ impl NativeFiles {
         if !relative(path) {
             return Err(Invalid);
         }
-        let Some(file) =
-            secure_regular_file(authority, &authority.join(path)).map_err(|_| Unavailable)?
+        let Some(file) = secure_regular_file(authority, &authority.join(path))
+            .map_err(|_private_source_path| Unavailable)?
         else {
             self.absent.insert(path.to_owned());
             return self.check_budget();
@@ -249,13 +249,15 @@ impl NativeFiles {
         } else {
             MAX_DOCUMENT_BYTES
         };
-        let SecureFileRead::Bytes(bytes) = file.read_bounded(limit).map_err(|_| Unavailable)?
+        let SecureFileRead::Bytes(bytes) = file
+            .read_bounded(limit)
+            .map_err(|_private_source_read| Unavailable)?
         else {
             return Err(Limit);
         };
         self.sources.insert(
             path.to_owned(),
-            String::from_utf8(bytes).map_err(|_| Unavailable)?,
+            String::from_utf8(bytes).map_err(|_private_source_bytes| Unavailable)?,
         );
         self.check_budget()
     }
@@ -278,12 +280,16 @@ impl NativeFiles {
             ("contracts/requests", ".schema.json"),
         ] {
             let directory = authority.join(root).join(folder);
-            for candidate in list(authority, &directory).map_err(|_| Unavailable)? {
+            for candidate in
+                list(authority, &directory).map_err(|_private_directory| Unavailable)?
+            {
                 visited += 1;
                 if visited > 512 {
                     return Err(Limit);
                 }
-                let path = candidate.strip_prefix(authority).map_err(|_| Invalid)?;
+                let path = candidate
+                    .strip_prefix(authority)
+                    .map_err(|_outside_authority| Invalid)?;
                 if !relative(path)
                     || !path
                         .file_name()
@@ -294,7 +300,7 @@ impl NativeFiles {
                 }
                 if path
                     .strip_prefix(root)
-                    .map_err(|_| Invalid)?
+                    .map_err(|_outside_project| Invalid)?
                     .as_os_str()
                     .len()
                     > 256
@@ -320,7 +326,7 @@ impl ProjectIndex {
         let manifest = authority.join(entry);
         let root = manifest.parent().ok_or(Invalid)?;
         if !plain_directory(authority)
-            || !secure_directory(authority, root).map_err(|_| Unavailable)?
+            || !secure_directory(authority, root).map_err(|_private_root| Unavailable)?
         {
             return Err(Unavailable);
         }
@@ -338,7 +344,7 @@ impl ProjectIndex {
             ),
             ProjectFamily::Evidence => evidence::load_selected(authority, root),
         }
-        .map_err(|_| Unavailable)?;
+        .map_err(|_private_document_error| Unavailable)?;
         if loaded.indexing_ceiling_path.is_some()
             || loaded.diagnostics.iter().any(|d| {
                 d.code
@@ -364,7 +370,8 @@ impl ProjectIndex {
         for (path, source) in &loaded.documents {
             check_size(path, source.len())?;
             if family.parses_as_yaml(path) {
-                let document = crate::yaml::parse_yaml(source).map_err(|_| Unavailable)?;
+                let document =
+                    crate::yaml::parse_yaml(source).map_err(|_may_quote_source| Unavailable)?;
                 if family == ProjectFamily::Product(ProductKind::Breg) {
                     plans.extend(products::plan_sources(root, &manifest, path, &document));
                 }

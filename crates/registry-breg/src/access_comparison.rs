@@ -39,6 +39,130 @@ pub fn compare_profile(
     compare_fields(json!(before), json!(after), gated, false)
 }
 
+const CLIENT_ADDED: &str = "a new client extends every existing consent given to this organization, and to every group it belongs to, onto the new client";
+const GROUP_MEMBERS_CHANGED: &str = "changing a group's members changes who holds every existing consent given to the group; prefer a new group id with a new notice clause";
+const MAX_DURATION_RAISED: &str =
+    "raising maximumDurationDays makes existing gives last longer than the notice said";
+pub(crate) const CODE_REMOVED: &str = "consent vocabulary codes are append-only; retire the code instead (an organization with no clients, or an id in retiredConsentScopes), since the migration also fails against existing rows that carry it";
+
+/// Pair declarations by stable id. A changed order alone grants no access.
+fn changed<'a, T: PartialEq + 'a>(
+    before: impl Iterator<Item = (&'a str, &'a T)>,
+    after: impl Iterator<Item = (&'a str, &'a T)>,
+) -> impl Iterator<Item = (Option<&'a T>, Option<&'a T>)> {
+    let mut pairs = std::collections::BTreeMap::new();
+    for (id, value) in before {
+        pairs.insert(id, (Some(value), None));
+    }
+    for (id, value) in after {
+        pairs.entry(id).or_default().1 = Some(value);
+    }
+    pairs.into_values().filter(|(old, new)| old != new)
+}
+
+/// Compare recipient declarations and consent records with the same guards as
+/// the package diff. The values in each detail are for the owner, not for display.
+pub fn compare_consent<'a>(
+    before: &'a crate::CompiledRegistry,
+    after: &'a crate::CompiledRegistry,
+) -> impl Iterator<Item = AccessChangeDetail> + 'a {
+    let organizations = |r: &'a crate::CompiledRegistry| {
+        r.recipients()
+            .organizations
+            .iter()
+            .map(|org| (org.id.as_str(), org))
+    };
+    let groups = |r: &'a crate::CompiledRegistry| {
+        r.recipients()
+            .groups
+            .iter()
+            .map(|group| (group.id.as_str(), group))
+    };
+    let records = |r: &'a crate::CompiledRegistry| {
+        r.entities()
+            .iter()
+            .filter_map(|(id, entity)| Some((id.as_str(), entity.consent_record.as_ref()?)))
+    };
+    changed(organizations(before), organizations(after))
+        .flat_map(|(old, new)| recipient_changes("organization", json!(old), json!(new)))
+        .chain(
+            changed(groups(before), groups(after))
+                .flat_map(|(old, new)| recipient_changes("group", json!(old), json!(new))),
+        )
+        .chain(
+            changed(records(before), records(after))
+                .flat_map(|(old, new)| consent_record_details(old, new)),
+        )
+}
+
+pub(crate) fn recipient_changes(
+    field: &str,
+    before: Value,
+    after: Value,
+) -> Vec<AccessChangeDetail> {
+    use AccessChangeDirection::{Narrowing, ReviewRequired};
+    if before.is_null() || after.is_null() {
+        // A new code has no consent yet; a removed one breaks every row that
+        // carries it.
+        return vec![AccessChangeDetail {
+            field: field.into(),
+            direction: ReviewRequired,
+            reason: after.is_null().then(|| CODE_REMOVED.to_owned()),
+            before,
+            after,
+        }];
+    }
+    // The runtime resolves membership by containment. A new list order
+    // alone neither removes a client nor transfers existing consent.
+    fn ids(list: &Value) -> std::collections::BTreeSet<&str> {
+        list.as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .collect()
+    }
+    let key = if field == "organization" {
+        "clients"
+    } else {
+        "members"
+    };
+    let previous = ids(&before[key]);
+    let current = ids(&after[key]);
+    let mut details = object_details(&before, &after, |field, _, _| match field {
+        "clients" if !current.is_subset(&previous) => (ReviewRequired, Some(CLIENT_ADDED)),
+        "clients" => (Narrowing, None),
+        "members" => (ReviewRequired, Some(GROUP_MEMBERS_CHANGED)),
+        _ => (ReviewRequired, None),
+    });
+    if previous == current {
+        details.retain(|detail| detail.field != key);
+    }
+    details
+}
+
+pub(crate) fn consent_record_details(
+    before: Option<&crate::model::CompiledConsentRecord>,
+    after: Option<&crate::model::CompiledConsentRecord>,
+) -> Vec<AccessChangeDetail> {
+    use serde_json::json;
+    use AccessChangeDirection::{Narrowing, ReviewRequired};
+    let (Some(before), Some(after)) = (before, after) else {
+        return vec![AccessChangeDetail {
+            field: "consentRecord".into(),
+            direction: ReviewRequired,
+            before: json!(before),
+            after: json!(after),
+            reason: None,
+        }];
+    };
+    let raised = after.maximum_duration_days > before.maximum_duration_days;
+    object_details(&json!(before), &json!(after), |field, _, _| match field {
+        "maximumDurationDays" if raised => (ReviewRequired, Some(MAX_DURATION_RAISED)),
+        "maximumDurationDays" => (Narrowing, None),
+        _ => (ReviewRequired, None),
+    })
+}
+
 pub(crate) fn compare_fields(
     before: Value,
     after: Value,

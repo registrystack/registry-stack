@@ -58,22 +58,30 @@ fn relative(entry: &str, reference: &Path) -> Result<String, Failure> {
     }
     path.into_os_string()
         .into_string()
-        .map_err(|_| Failure::Unavailable)
+        .map_err(|_private_path_bytes| Failure::Unavailable)
 }
 
 pub(super) fn read(selection: &str, source: &str) -> Result<Declaration, Failure> {
-    let declaration =
-        Declaration::read(selection, source.as_bytes()).map_err(|_| Failure::Unavailable)?;
+    let declaration = Declaration::read(selection, source.as_bytes())
+        .map_err(|_may_quote_service| Failure::Unavailable)?;
+    check_limits(&declaration)?;
+    Ok(declaration)
+}
+
+pub(super) fn check_limits(declaration: &Declaration) -> Result<(), Failure> {
     if declaration.projects.len() > MAX_BINDINGS
         || declaration.functions.len() > MAX_LINKS
         || declaration.roles.len() > MAX_LINKS
     {
         return Err(Failure::Limit);
     }
-    Ok(declaration)
+    Ok(())
 }
 
-fn projects(selection: &str, declaration: &Declaration) -> Result<Vec<Binding>, Failure> {
+pub(super) fn projects(
+    selection: &str,
+    declaration: &Declaration,
+) -> Result<Vec<Binding>, Failure> {
     declaration
         .projects
         .iter()
@@ -109,7 +117,7 @@ fn source(snapshot: &Snapshot, path: &str) -> Result<Option<String>, Failure> {
 }
 
 fn syntax(text: &str) -> Result<YamlValue, Failure> {
-    let parsed = parse_yaml(text).map_err(|_| Failure::Unavailable)?;
+    let parsed = parse_yaml(text).map_err(|_may_quote_source| Failure::Unavailable)?;
     if parsed.syntax_error.is_some() {
         return Err(Failure::Unavailable);
     }
@@ -475,7 +483,7 @@ struct Register {
     project: RegistryProject,
     root: YamlValue,
     fields: BTreeMap<(String, String), Field>,
-    records: BTreeSet<String>,
+    records: BTreeMap<String, Field>,
 }
 
 impl Register {
@@ -489,7 +497,7 @@ impl Register {
         };
         let root = syntax(&text)?;
         let mut fields = BTreeMap::new();
-        let mut records = BTreeSet::new();
+        let mut records = BTreeMap::new();
         let mut collect =
             |tree: &YamlValue, file: &str, module: Option<&str>| -> Result<(), Failure> {
                 for section in ["recordTypes", "extendRecordTypes"] {
@@ -497,9 +505,18 @@ impl Register {
                         continue;
                     };
                     for record in types {
-                        if LocalId::new(&record.key.value).is_err()
-                            || (section == "recordTypes"
-                                && !records.insert(record.key.value.clone()))
+                        if LocalId::new(&record.key.value).is_err() {
+                            return Err(Failure::Unavailable);
+                        }
+                        let declaration = |range| Field {
+                            file: file.into(),
+                            module: module.map(str::to_owned),
+                            range,
+                        };
+                        if section == "recordTypes"
+                            && records
+                                .insert(record.key.value.clone(), declaration(record.key.range))
+                                .is_some()
                         {
                             return Err(Failure::Unavailable);
                         }
@@ -513,11 +530,7 @@ impl Register {
                             if LocalId::new(&id.value).is_err() {
                                 return Err(Failure::Unavailable);
                             }
-                            let entry = Field {
-                                file: file.into(),
-                                module: module.map(str::to_owned),
-                                range: id.range,
-                            };
+                            let entry = declaration(id.range);
                             if fields
                                 .insert((record.key.value.clone(), id.value.clone()), entry)
                                 .is_some()
@@ -575,8 +588,13 @@ impl Register {
         Some((profile, nodes.get(name)?, key(nodes, name)?))
     }
 
-    fn field(&self, record: &str, name: &str) -> Option<&Field> {
-        self.fields.get(&(record.into(), name.into()))
+    fn field(&self, record: &str, name: &str, allow_implicit_id: bool) -> Option<&Field> {
+        // The native index anchors an implicit id at the record type key.
+        // Only row boundaries may use it among the grant fields reported here.
+        match self.fields.get(&(record.into(), name.into())) {
+            None if allow_implicit_id && name == "id" => self.records.get(record),
+            declared => declared,
+        }
     }
 
     fn matches(&self, selection: &str, binding: &Binding, target: &Identity) -> bool {
@@ -587,7 +605,7 @@ impl Register {
                 let Some(record) = target.container.as_deref() else {
                     return false;
                 };
-                let Some(field) = self.field(record, &target.key) else {
+                let Some(field) = self.field(record, &target.key, true) else {
                     return false;
                 };
                 id.container = Some(record.into());
@@ -786,7 +804,8 @@ impl Evidence<'_> {
             return Ok(());
         }
         for (i, grant) in profile.permissions.entities.iter().enumerate() {
-            if !records.insert(&grant.entity) || !self.register.records.contains(&grant.entity) {
+            if !records.insert(&grant.entity) || !self.register.records.contains_key(&grant.entity)
+            {
                 gap(response, "record-unavailable");
                 continue;
             }
@@ -918,7 +937,10 @@ impl Evidence<'_> {
             return Ok(());
         }
         for (field, relationship) in uses {
-            let Some(declaration) = self.register.field(&grant.entity, &field.value) else {
+            let Some(declaration) =
+                self.register
+                    .field(&grant.entity, &field.value, relationship == "row-boundary")
+            else {
                 gap(response, "field-unavailable");
                 return Ok(());
             };
@@ -1019,7 +1041,7 @@ impl Evidence<'_> {
         };
         response
             .facts
-            .push(serde_json::to_value(fact).map_err(|_| Failure::Unavailable)?);
+            .push(serde_json::to_value(fact).map_err(|_may_quote_fact| Failure::Unavailable)?);
         Ok(())
     }
 }
@@ -1291,6 +1313,26 @@ actionPlans:
     limits: {maximumOperations: 10000, maximumOutputBytes: 8192}
 ",
         )
+        .unwrap();
+        let lock = ModuleLockSource {
+            id: module.id.clone(),
+            version: module.version.clone(),
+            digest: Some(registry_breg::compiler::module_digest(&module)),
+        };
+        assert!(!registry_breg::rhai_planner::authoring::module_matches(
+            &module,
+            &lock,
+            |_, _| None
+        ));
+    }
+
+    #[test]
+    fn a_module_digest_cannot_leave_out_its_derived_sql() {
+        use registry_breg::contract::{parse_module_yaml, ModuleLockSource};
+        let module = parse_module_yaml(include_bytes!(concat!(
+            "../../../../products/breg/acceptance/business-establishments/",
+            "modules/business-establishment-summary/module.yaml"
+        )))
         .unwrap();
         let lock = ModuleLockSource {
             id: module.id.clone(),

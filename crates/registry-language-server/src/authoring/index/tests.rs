@@ -78,9 +78,9 @@ fn stale_versions_and_half_surrogate_positions_are_rejected() {
 
 #[test]
 fn name_only_completion_does_not_authorize_navigation() {
-    let entry = "render.yaml";
+    let entry = "document-generation.yaml";
     let source = concat!(
-        "kind: RenderProject\ndocumentTypes:\n",
+        "kind: DocumentGenerationProject\ndocumentTypes:\n",
         "  - id: note\n    entryFile: templates/note.typ\n"
     );
     let snapshot = Snapshot {
