@@ -209,7 +209,7 @@ impl Site {
         let label = recovery::called(step);
         match (found, config) {
             (Some(found), _) => self.refuse(error, path, &found.message, &found.fix),
-            (None, Some((op, None))) if recovery::has_defaults(op) => {
+            (None, Some((op, None))) if recovery::delivers(op) => {
                 self.refuse(
                     error,
                     path,

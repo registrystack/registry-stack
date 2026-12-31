@@ -118,6 +118,36 @@ fn refused(files: Index<Vec<u8>>) {
 }
 
 #[test]
+fn a_register_action_without_recovery_repeats_soon_and_the_summary_says_so() {
+    let body = format!(
+        r#"{}<sequenceFlow id="entry" sourceRef="start" targetRef="left"/>
+      <sequenceFlow id="finish" sourceRef="left" targetRef="done"/>"#,
+        command("left", "first")
+    );
+    let mut files = project(&body, None, false);
+    let contract = files
+        .get_mut("contracts/providers/breg.stock.json")
+        .unwrap();
+    let mut provider: Value = serde_json::from_slice(contract).unwrap();
+    for op in provider["operations"]["action"].as_array_mut().unwrap() {
+        op.as_object_mut().unwrap().remove("recovery").unwrap();
+    }
+    *contract = serde_json::to_vec(&provider).unwrap();
+    let plan = load_sources(files).unwrap().plan;
+    assert_eq!(
+        json!(plan.contracts["book"].operations["action"][0].recovery),
+        json!({"settlement":"by-key","method":"lookup","protection":"business-key",
+            "maximumAttempts":3,"retryDelaySeconds":5,"windowSeconds":3600,
+            "evidenceSeconds":86400})
+    );
+    let summary = json!(plan.owner_summary(None)).to_string();
+    assert!(
+        summary.contains("Flow tries up to 3 times, 5 seconds apart, for at most 1 hour."),
+        "{summary}"
+    );
+}
+
+#[test]
 fn shared_source_conflicts_only_on_simultaneous_paths() {
     let left = command("left", "first");
     let both = fork(&left, &command("right", "first"));

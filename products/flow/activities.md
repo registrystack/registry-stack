@@ -248,7 +248,10 @@ installed choice before approving the plan.
 
 In a contract of format v1alpha2, these four activities need no `recovery`
 and no `outputs`. The product fills in the safe choice: up to 10 tries, 2
-minutes apart, within one hour. After a lost answer Flow asks with the first
+minutes apart, within one hour. An office question, a decision and a register
+action need no `recovery` either. For them it is up to 3 tries, 5 seconds
+apart, within one hour, and Flow asks an office for the answer every 30
+seconds. After a lost answer Flow asks with the first
 key, and only an answer that there is no receipt permits the same request
 again. `flow summary` prints every value that was filled in. Write `recovery`
 only to choose other numbers. `render-document` never has a `settlement`,
@@ -414,9 +417,11 @@ perhaps missing, lists, or texts that a person wrote.
 In this format a notice about a stored document is an ordinary message after the
 step that gives the access. It has no `access` clause.
 
-A message of format v1alpha1, and the SMS of a formal return in v1alpha2 with
-one attempt and delivery reports, select `sender`, `template`, `version`,
-`locale`, `selector` and `evidence`. Supply the application and approved template
+A message of format v1alpha1, and the SMS with delivery reports about a formal
+return or an applied change in v1alpha2, select `sender`, `template`, `version`,
+`locale`, `selector` and `evidence`. That SMS can leave out `recovery` too, or
+name `"protection": "business-key"` and more than one attempt, because
+Notifications keeps the key. Supply the application and approved template
 fields. A protected directory resolves the address. It binds the
 recipient to the authenticated caller or event scope. A document notice
 also requires the exact document and grant roles, custodian, policy and

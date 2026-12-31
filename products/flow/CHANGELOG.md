@@ -61,11 +61,20 @@
   values in the review. After a lost answer it asks with the first key. Only an
   answer without a receipt permits the same request again. Cancelling closes
   the key, so a late request cannot arrive.
+- An office question, a decision and a register action of format v1alpha2 need no
+  `recovery` either. Flow tries them up to 3 times, 5 seconds apart, within one
+  hour, asks an office for the answer every 30 seconds, and prints the values in
+  the summary.
+- `flow check` warns with `flow.operation.sent-once` when a step may leave only
+  once, although its owner recognises a repeated request by its key. The sentence
+  says what to change. A warning refuses nothing. With `--deny-warnings` it does,
+  unless `check-acceptances.yaml` gives a reason for it.
 - BREAKING: A message of format v1alpha2 takes its address from its input `to`,
   which can come from any earlier value of the flow or be written in the step:
   an email address, a telephone number in international form, or the name of an
   office from the operator's list. The setting `selector` and the input
-  `application` are gone, except for the SMS of a formal return with one attempt.
+  `application` are gone, except for the SMS about a formal return or an applied
+  change. That SMS follows the same retries as every other message.
   The list of recipients in the installation is needed for office names only.
 - A message whose address or office name is written in the step tells
   Notifications so with `fixedRecipient`. The daily limit of Notifications for one
@@ -180,6 +189,11 @@
   reason is `owner-busy`, and `checkExpectedAt` says when it goes on. Stopping
   the run still asks the receiver. A 429 of Notifications without its typed
   problem can come from a gateway, so Flow looks before it sends again.
+- A message that waits for a limit of Notifications says so. For a caller with
+  `read-all` its occurrence has `limit` with a `name` (`recipient-limit`,
+  `daily-limit` or `rate-limit`) and `until`, the time of the next try. When a
+  wait is longer than an hour, the host writes one log line with the run, the
+  step and the next check. It has no address and no value.
 - An owner that gives no answer to the check before a call holds no run. The
   check is repeated after a pause, uses up no attempt and leaves other
   branches free. Meanwhile the status is `waiting` with the reason

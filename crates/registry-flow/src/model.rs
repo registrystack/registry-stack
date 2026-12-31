@@ -455,6 +455,33 @@ pub struct OccurrenceStatus {
     /// What one more order does with a held request that it can send again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub send_again: Option<SendAgain>,
+    /// Only while the receiver of a message asked Flow to wait for its limit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<LimitStatus>,
+}
+
+/// The message waits for a limit of Notifications and goes by itself.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct LimitStatus {
+    pub name: Limit,
+    /// The next try. The time of the run ends the wait if it comes first.
+    pub until: DateTime<Utc>,
+}
+
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Limit {
+    /// The messages of one day to this address.
+    #[serde(rename = "recipient-limit")]
+    Recipient,
+    /// The messages of one day from this sender.
+    #[serde(rename = "daily-limit")]
+    Daily,
+    /// The requests in a short time from this sender.
+    #[serde(rename = "rate-limit")]
+    Rate,
 }
 
 /// A request that a person can have sent again under its first key.

@@ -369,6 +369,44 @@
         "title": "HookEnvelope",
         "type": "object"
       },
+      "Limit": {
+        "oneOf": [
+          {
+            "const": "recipient-limit",
+            "description": "The messages of one day to this address.",
+            "type": "string"
+          },
+          {
+            "const": "daily-limit",
+            "description": "The messages of one day from this sender.",
+            "type": "string"
+          },
+          {
+            "const": "rate-limit",
+            "description": "The requests in a short time from this sender.",
+            "type": "string"
+          }
+        ]
+      },
+      "LimitStatus": {
+        "additionalProperties": false,
+        "description": "The message waits for a limit of Notifications and goes by itself.",
+        "properties": {
+          "name": {
+            "$ref": "#/components/schemas/Limit"
+          },
+          "until": {
+            "description": "The next try. The time of the run ends the wait if it comes first.",
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "until"
+        ],
+        "type": "object"
+      },
       "LocalId": {
         "description": "A local identifier: a lowercase letter, then up to 63 lowercase letters, digits, `_`, or `-`.",
         "pattern": "^[a-z][a-z0-9_-]{0,63}$",
@@ -635,6 +673,17 @@
               "string",
               "null"
             ]
+          },
+          "limit": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/LimitStatus"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Only while the receiver of a message asked Flow to wait for its limit."
           },
           "nextAction": {
             "anyOf": [
