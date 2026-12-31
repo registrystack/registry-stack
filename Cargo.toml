@@ -456,6 +456,16 @@ opt-level = 3
 [profile.dev.package.hybrid-array]
 opt-level = 3
 
+# The language server reads large service and register files within a
+# five-second query limit. Keep YAML parsing and indexing fast in development
+# and in tests that run the server.
+[profile.dev.package.registry-platform-yaml]
+opt-level = 3
+[profile.dev.package.tree-sitter]
+opt-level = 3
+[profile.dev.package.registry-language-server]
+opt-level = 3
+
 [profile.test]
 debug = "line-tables-only"
 
