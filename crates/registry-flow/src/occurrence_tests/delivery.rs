@@ -337,10 +337,21 @@ async fn an_unclear_answer_never_takes_the_path_of_a_refusal() {
     let (flow, caller, _dir) = drawn(owner.clone(), false, Some(3), Some("refused")).await;
     let run = filed(&flow, &caller, false, 1).await;
     let mut at = 1;
-    assert!(matches!(work(&flow, run, &mut at).await, Turn::Blocked));
+    // The process deadline still wakes the worker while the send is held.
+    assert!(matches!(work(&flow, run, &mut at).await, Turn::Wait(_)));
+    let status = flow.status(&caller, run).await.unwrap();
+    assert_eq!(status.state, "blocked");
+    assert_eq!(status.reason.as_deref(), Some("unknown"));
+    assert!(status.outcome.is_none());
+    assert!(status.receipt.is_none());
+    assert_eq!(owner.modes(), [Mode::Dispatch, Mode::Lookup, Mode::Dispatch]);
     command(&flow, &caller, run, Action::Cancel).await;
     assert!(matches!(work(&flow, run, &mut at).await, Turn::Done(_)));
-    assert_eq!(owner.modes().last(), Some(&Mode::Close));
+    assert_eq!(
+        owner.modes(),
+        [Mode::Dispatch, Mode::Lookup, Mode::Dispatch, Mode::Close]
+    );
+    assert_eq!(disposition(&flow, run).await, "prevented");
 }
 
 #[tokio::test]

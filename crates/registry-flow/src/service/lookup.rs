@@ -21,7 +21,7 @@ pub(crate) fn lookup_sql(all: bool) -> String {
         "WITH candidates AS MATERIALIZED (
         SELECT run_id,activation_id,revision,state,reason,outcome,last_step,admitted_at,
                checked_at,check_expected_at,due_at,terminal_receipt,source_key,generation,
-               interrupted,stopping,interpreter_version
+               interrupted,quiet_from,quiet_for_stop,quiet_to,stopping,interpreter_version
           FROM registry_flow.flow_runs
          WHERE reference_key=$1 {own}
            AND (admitted_at,run_id) > (coalesce($2::timestamptz,'-infinity'),$3)

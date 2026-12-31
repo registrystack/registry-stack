@@ -205,7 +205,7 @@ async fn a_sent_change_waits_until_its_owner_may_be_asked() {
 #[tokio::test]
 async fn a_stopped_change_is_closed_once_its_owner_may_be_asked() {
     let closed = Some(Observation::Closed {
-        evidence: json!({"request":"task"}),
+        evidence: json!({"prevented":true}),
     });
     let owner = register([Some(Observation::Unknown), closed]);
     let (flow, caller, run, _dir) = write_once(owner.clone(), Kind::Exclusive, 60).await;
@@ -218,7 +218,20 @@ async fn a_stopped_change_is_closed_once_its_owner_may_be_asked() {
     owner.unfit(&[]);
     assert!(matches!(work(&flow, run, &mut at).await, Turn::Done(_)));
     assert_eq!(owner.modes(), [Mode::Dispatch, Mode::Close]);
-    assert_eq!(disposition(&flow, run).await, "closed");
+    let db = flow.db.protected_session().await.unwrap();
+    let row = db
+        .query_one(
+            "SELECT phase,disposition,evidence,operation_key FROM flow_effects WHERE run_id=$1",
+            &[&run],
+        )
+        .await
+        .unwrap();
+    assert_eq!(row.get::<_, &str>("phase"), "closed");
+    assert_eq!(row.get::<_, &str>("disposition"), "prevented");
+    assert_eq!(
+        row.get::<_, Value>("evidence"),
+        json!({"prevented":true,"key":row.get::<_, &str>("operation_key")})
+    );
 }
 
 #[tokio::test]
@@ -364,8 +377,9 @@ async fn the_recovery_time_begins_when_something_may_have_left() {
 
 #[tokio::test]
 async fn an_answer_given_while_the_host_was_stopped_is_still_found() {
-    let owner = Scripted::new([accepted(2), answered()]);
+    let owner = Scripted::new([]);
     let (flow, _, run, _dir) = write_once(owner.clone(), Kind::Review, 2).await;
+    owner.then([accepted(2), answered()]);
     let mut at = until_called(&flow, run, &owner, 1).await;
     // Nobody works on the run until all of its time is over.
     tokio::time::sleep(std::time::Duration::from_secs(3)).await;
@@ -377,8 +391,9 @@ async fn an_answer_given_while_the_host_was_stopped_is_still_found() {
 
 #[tokio::test]
 async fn accepted_work_without_an_answer_is_held_after_one_last_question() {
-    let owner = Scripted::new([accepted(2), Some(Observation::Pending)]);
+    let owner = Scripted::new([]);
     let (flow, caller, run, _dir) = write_once(owner.clone(), Kind::Review, 2).await;
+    owner.then([accepted(2), Some(Observation::Pending)]);
     let mut at = until_called(&flow, run, &owner, 1).await;
     tokio::time::sleep(std::time::Duration::from_secs(3)).await;
     work(&flow, run, &mut at).await;
@@ -403,8 +418,9 @@ async fn a_question_keeps_its_own_time_while_the_office_is_away() {
 
 #[tokio::test]
 async fn an_absent_office_cannot_extend_the_time_of_a_question() {
-    let owner = Scripted::new([accepted(4), answered()]);
+    let owner = Scripted::new([]);
     let (flow, caller, run, _dir) = write_once(owner.clone(), Kind::Review, 60).await;
+    owner.then([accepted(4), answered()]);
     let mut at = until_called(&flow, run, &owner, 1).await;
     owner.absent(WRITE, usize::MAX);
     work(&flow, run, &mut at).await;
