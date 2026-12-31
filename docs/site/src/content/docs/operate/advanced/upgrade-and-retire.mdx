@@ -36,6 +36,8 @@ Move the three components, their clients and their callers together.
 | `scheduling` | [`booking`](../../booking/) | `booking.yaml` with `BookingProject` | `booking` |
 | `render` | [`document-generation`](../../registry-document-generation/) | `document-generation.yaml` with `DocumentGenerationProject` | `documentGeneration` |
 | `messaging` | [`notifications`](../../notifications/) | `notifications.yaml` with `NotificationsProject` | `notifications` |
+| `breg-mcp`, installed with `breg` | [`registry-mcp`](../../../configure/citizen-chat-assistant/), installed with `breg` | Runtime file with `PlatformMcpRuntimeConfig` | None |
+| `breg-review`, installed with `breg` | [`confirmation`](../../../configure/citizen-chat-assistant/), installed with `breg` | Runtime file with `ConfirmationRuntimeConfig` | None |
 
 Use `registry-document-generation` for both local generation and serving. The Document Store still uses `documents.yaml`.
 Keep `/v1/render/{documentType}`, `/v1/seal/{documentType}` and `/v1/messages` in your clients.

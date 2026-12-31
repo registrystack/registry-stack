@@ -15,8 +15,7 @@
 - BREAKING: `bregctl mcp` now starts `registry-mcp`, found with
   `--registry-mcp-bin` or `REGISTRY_MCP_BIN`. The `breg-mcp` program is gone.
   The Platform changelog has the new runtime file. `rstack install breg`
-  installs `registry-mcp` and `confirmation`. v0.63.0 publishes no container
-  image for either.
+  installs `registry-mcp` and `confirmation`.
 - `bregctl explain actions` and `explain model` report `storedRange` on an
   Action input that fills a field with an `int-range` constraint. It holds
   the tightest `minimum` and `maximum` of every field the input fills. Only
