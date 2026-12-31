@@ -351,6 +351,24 @@
                 },
                 "titleField": {
                   "type": "string"
+                },
+                "storedRange": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "minProperties": 1,
+                  "description": "The whole-number range that the register enforces when this input is stored unchanged. Stated to the author only.",
+                  "properties": {
+                    "minimum": {
+                      "type": "integer",
+                      "minimum": -9223372036854775808,
+                      "maximum": 9223372036854775807
+                    },
+                    "maximum": {
+                      "type": "integer",
+                      "minimum": -9223372036854775808,
+                      "maximum": 9223372036854775807
+                    }
+                  }
                 }
               },
               "x-registry-passthrough": "Normalized compiled logical field metadata; its field type and schema are owned by the engine."

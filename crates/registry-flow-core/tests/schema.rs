@@ -11,6 +11,11 @@ fn report_uses_shared_digests_and_the_same_collection_keys_as_the_cli() {
         schema["$defs"]["Comparison"]["properties"]["previousDigest"]["$ref"],
         "#/$defs/Digest"
     );
+    // The report leaves out empty notes.
+    assert_eq!(
+        schema["$defs"]["Comparison"]["required"],
+        serde_json::json!(["provider", "changedOperations"])
+    );
     let map = registry_flow_core::local::Local::Each {
         item: "row".into(),
         output: "rows".into(),

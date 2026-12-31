@@ -224,16 +224,57 @@ pub struct Operation {
     pub recovery: Recovery,
 }
 
+/// A result that an immediate register action cannot give. `at` is a pointer
+/// inside the operation.
+pub struct ResultIssue {
+    pub at: String,
+    pub message: &'static str,
+    pub fix: &'static str,
+}
+
 impl Operation {
-    /// The register answers an immediate action with a commit receipt or not
-    /// at all, so no other code can ever reach the process. Export, the
-    /// checker and the host all apply this rule.
-    pub fn reports_immediate_results(&self) -> bool {
-        self.outputs.get("status").is_some_and(|f| {
-            f.kind == Type::Code
-                && f.codes.len() == 1
-                && f.codes.iter().all(|code| code.as_str() == "committed")
-        })
+    /// The register answers an immediate action with a commit receipt or a
+    /// refusal, so no other code can ever reach the process. A refusal is a
+    /// result only when settlement by key can confirm that nothing was saved.
+    /// Export, the checker and the host all apply this rule.
+    pub fn immediate_result_issue(&self) -> Option<ResultIssue> {
+        const COMMITTED: &str = "committed";
+        let codes = self
+            .outputs
+            .get("status")
+            .filter(|f| f.kind == Type::Code)
+            .map_or(&[][..], |f| &f.codes[..]);
+        if !codes.iter().any(|code| code.as_str() == COMMITTED)
+            || codes
+                .iter()
+                .any(|code| !matches!(code.as_str(), COMMITTED | "refused" | "conflict"))
+        {
+            return Some(ResultIssue {
+                at: "/outputs/status/codes".into(),
+                message: "An immediate action reports only committed, refused or conflict, and it must declare committed.",
+                fix: "Declare status as a code with committed. Add refused or conflict only when the process has a path for it.",
+            });
+        }
+        if codes.len() == 1 {
+            return None;
+        }
+        if self.recovery.settlement != Some(Settlement::ByKey) {
+            return Some(ResultIssue {
+                at: "/recovery/settlement".into(),
+                message: "Without by-key settlement the register cannot confirm that a refused action saved nothing.",
+                fix: "Use by-key settlement in a v1alpha2 contract, or remove refused and conflict and their routes.",
+            });
+        }
+        self.outputs
+            .iter()
+            .find(|(name, f)| {
+                *name != "status" && !(f.on.len() == 1 && f.on[0].as_str() == COMMITTED)
+            })
+            .map(|(name, _)| ResultIssue {
+                at: format!("/outputs/{name}/on"),
+                message: "A refused action saved nothing, so it has no such result.",
+                fix: "Give this output only on committed.",
+            })
     }
 }
 

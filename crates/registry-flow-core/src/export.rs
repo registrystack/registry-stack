@@ -2,12 +2,15 @@
 //! Compile a reviewed mapping against the owner's public explanation.
 //! No CLI invocation, live service, secret provider or owner crate is needed.
 use crate::{
+    fields::EXACT,
     native::{
         decode_profiles, project_version, recovery_contract, recovery_issue, MAPPING_FORMAT,
         MAPPING_V2_FORMAT, PROVIDER_FORMAT, PROVIDER_V2_FORMAT,
     },
-    problem, verify_provider, Activity, Basis, Diagnostic, Errors, Field, FlowProvider, Index,
-    Operation, Settlement, Trigger, Type,
+    problem,
+    proposal::{self, Verb, HANDLE},
+    verify_provider, Activity, Basis, Diagnostic, Errors, Field, FlowProvider, Index, Operation,
+    Settlement, Trigger, Type,
 };
 use registry_platform_canonical_json::{parse_json_strict_within, ParseLimits};
 use registry_platform_config::sha256_uri;
@@ -239,6 +242,27 @@ fn field(schema: &Value, basis: Basis) -> Option<Field> {
     f.well_formed().then_some(f)
 }
 
+/// A whole number that Flow sends. An owner may state one end of the range or
+/// none. Flow then uses the numbers that JSON carries exactly, so the form
+/// decides what a person can enter and the owner still checks every value.
+fn sent_integer(ranges: &[&Value], basis: Basis) -> Option<Field> {
+    let end = |name: &str| {
+        ranges
+            .iter()
+            .filter_map(|range| range.get(name))
+            .map(Value::as_i64)
+            .collect::<Option<Vec<_>>>()
+    };
+    let f = Field {
+        kind: Type::Integer,
+        basis,
+        minimum: end("minimum")?.into_iter().chain([-EXACT]).max(),
+        maximum: end("maximum")?.into_iter().chain([EXACT]).min(),
+        ..Default::default()
+    };
+    f.well_formed().then_some(f)
+}
+
 /// The same owner-approved display contract is checked during export and
 /// installation. Keys and revision metadata are never implicit display fields.
 pub fn display_collection(schema: &Value, basis: Basis) -> Option<Field> {
@@ -346,6 +370,20 @@ fn unsupported(group: &str, key: &str) -> Cause {
         "Select a closed code list, a text with a maximum length, a whole number with \
          a minimum and a maximum, a date, a date and time, a yes or no value or a reference.",
     )
+}
+
+/// A value that Flow receives needs both ends, because a value outside them
+/// would stop the run.
+fn unbounded(group: &str, key: &str, fix: String) -> Cause {
+    cause(
+        member(group, key),
+        "The owner states no minimum and maximum for this whole number, so Flow cannot check a value it receives.",
+        fix,
+    )
+}
+
+fn open_integer(schema: &Value) -> bool {
+    schema["type"] == "integer" && !(schema["minimum"].is_i64() && schema["maximum"].is_i64())
 }
 
 fn duplicate(group: &str, key: &str) -> Cause {
@@ -470,7 +508,13 @@ fn check_decisions(s: &Selection, policy: &Value) -> Result<(), Cause> {
     Ok(())
 }
 
-fn bind(mut s: Selection, owner: &Owner, report: &Value, v2: bool) -> Result<Operation, Cause> {
+fn bind(
+    mut s: Selection,
+    owner: &Owner,
+    provider: &str,
+    report: &Value,
+    v2: bool,
+) -> Result<Operation, Cause> {
     if s.contract.native.is_some() {
         return Err(cause(
             "/contract/native",
@@ -514,6 +558,9 @@ fn bind(mut s: Selection, owner: &Owner, report: &Value, v2: bool) -> Result<Ope
                     None
                 }
                 Activity::RunRegistryAction => Some(bind_action(&mut s, model)?),
+                Activity::ProposalOperation | Activity::AwaitProposal => {
+                    Some(bind_proposal(&mut s, model, provider, v2)?)
+                }
                 _ => return Err(other_activity()),
             };
             (&model["revision"], action, None)
@@ -543,6 +590,9 @@ fn bind(mut s: Selection, owner: &Owner, report: &Value, v2: bool) -> Result<Ope
         effects: s.effects,
         answer_roles,
     });
+    if op.proposal.is_some() || op.wait.is_some() {
+        proposal::validate(&op, provider).map_err(|finding| proposal_cause(&op, &finding))?;
+    }
     Ok(op)
 }
 
@@ -558,7 +608,7 @@ fn other_activity() -> Cause {
     cause(
         "/contract/activity",
         "This command cannot export the activity from this owner's report.",
-        "Use a record read or an immediate action for a register, and a question or a decision for an office.",
+        "Use a record read, an action or a proposal step for a register, and a question or a decision for an office.",
     )
 }
 
@@ -612,8 +662,34 @@ fn bind_read(s: &mut Selection, model: &Value) -> Result<(), Cause> {
             Some(_) => return Err(unsupported("outputs", dst)),
             None => schema,
         };
+        // The model lists the rules of a record type beside its fields.
+        let mut schema = schema.clone();
+        if open_integer(&schema) {
+            let rules = record["constraints"].as_object();
+            for rule in rules.into_iter().flat_map(|rules| rules.values()) {
+                if rule["type"] != "int-range" || rule["field"] != source["id"] {
+                    continue;
+                }
+                for (end, tighter) in [
+                    ("minimum", i64::max as fn(i64, i64) -> i64),
+                    ("maximum", i64::min),
+                ] {
+                    if let Some(limit) = rule[end].as_i64() {
+                        let stated = schema[end].as_i64().unwrap_or(limit);
+                        schema[end] = json!(tighter(stated, limit));
+                    }
+                }
+            }
+            if open_integer(&schema) {
+                return Err(unbounded(
+                    "outputs",
+                    dst,
+                    format!("Add an int-range constraint with a minimum and a maximum for {name} to the record type and create the owner report again, or leave the field out of the selection."),
+                ));
+            }
+        }
         let mut f = field(
-            schema,
+            &schema,
             if proposed {
                 Basis::Proposed
             } else {
@@ -646,17 +722,7 @@ fn bind_action(s: &mut Selection, model: &Value) -> Result<Digest, Cause> {
         }
     }
     let op = &mut s.contract;
-    let action = op
-        .settings
-        .get("action")
-        .and_then(|id| find(&model["actions"], "/id", id))
-        .ok_or_else(|| {
-            cause(
-                "/contract/settings/action",
-                "The register has no action with this name.",
-                "Use the identifier of an action in the owner report.",
-            )
-        })?;
+    let action = selected_action(op, model)?;
     if action["execution"]["mode"] != "immediate" {
         return Err(cause(
             "/contract/settings/action",
@@ -664,11 +730,11 @@ fn bind_action(s: &mut Selection, model: &Value) -> Result<Digest, Cause> {
             "Select an immediate action, or use proposal steps for a reviewed change.",
         ));
     }
-    if !op.reports_immediate_results() {
+    if let Some(issue) = op.immediate_result_issue() {
         return Err(cause(
-            "/contract/outputs/status/codes",
-            "An immediate action reports only the status committed.",
-            "Declare status as a code with committed as its only code.",
+            format!("/contract{}", issue.at),
+            issue.message,
+            issue.fix,
         ));
     }
     let effects = &action["plan"]["effects"];
@@ -713,19 +779,277 @@ fn bind_action(s: &mut Selection, model: &Value) -> Result<Digest, Cause> {
             ));
         }
     }
-    for (dst, name) in &s.inputs {
+    action_inputs(op, &s.inputs, action)?;
+    action_revision(action)
+}
+
+fn selected_action<'a>(op: &Operation, model: &'a Value) -> Result<&'a Value, Cause> {
+    op.settings
+        .get("action")
+        .and_then(|id| find(&model["actions"], "/id", id))
+        .ok_or_else(|| {
+            cause(
+                "/contract/settings/action",
+                "The register has no action with this name.",
+                "Use the identifier of an action in the owner report.",
+            )
+        })
+}
+
+fn action_revision(action: &Value) -> Result<Digest, Cause> {
+    serde_json::from_value(action["revision"].clone())
+        .map_err(|_may_quote_owner_report| unread("/contract/settings/action"))
+}
+
+/// Give each selected input the type and the bounds of the action's own.
+fn action_inputs(
+    op: &mut Operation,
+    selected: &Index<String>,
+    action: &Value,
+) -> Result<(), Cause> {
+    for (dst, name) in selected {
         let source =
             find(&action["inputs"], "/apiName", name).ok_or_else(|| unknown("inputs", dst))?;
         let origin = op.origins.get(dst).ok_or_else(|| no_origin(dst))?;
-        let mut f = field(&source["schema"], origin.basis.unwrap_or_default())
-            .ok_or_else(|| unsupported("inputs", dst))?;
+        let (schema, basis) = (&source["schema"], origin.basis.unwrap_or_default());
+        let mut f = if schema["type"] == "integer" {
+            // The register states what its records accept in the author's report.
+            sent_integer(&[schema, &source["storedRange"]], basis)
+        } else {
+            field(schema, basis)
+        }
+        .ok_or_else(|| unsupported("inputs", dst))?;
         f.optional = source["required"] != true;
         if op.inputs.insert(dst.clone(), f).is_some() {
             return Err(duplicate("inputs", dst));
         }
     }
-    serde_json::from_value(action["revision"].clone())
-        .map_err(|_may_quote_owner_report| unread("/contract/settings/action"))
+    Ok(())
+}
+
+/// Write everything about one proposal step that the register or the closed
+/// proposal protocol already fixes: the handle, the results and the types.
+/// `proposal::validate` stays the only judge of the outcome.
+fn bind_proposal(
+    s: &mut Selection,
+    model: &Value,
+    provider: &str,
+    v2: bool,
+) -> Result<Digest, Cause> {
+    for (at, absent) in [
+        ("/recordType", s.record_type.is_none()),
+        ("/outputs", s.outputs.is_empty()),
+        ("/proposed", s.proposed.is_empty()),
+        ("/resultOn", s.result_on.is_empty()),
+        ("/effects", s.effects.is_empty()),
+    ] {
+        if !absent {
+            return Err(unwanted(at));
+        }
+    }
+    let op = &mut s.contract;
+    if !v2 {
+        return Err(cause(
+            "/contract/activity",
+            "Proposal steps need the v1alpha2 contract.",
+            "Use a flow/mapping/v1alpha2 mapping.",
+        ));
+    }
+    for (at, absent) in [
+        ("/contract/inputs", op.inputs.is_empty()),
+        ("/contract/outputs", op.outputs.is_empty()),
+        ("/contract/correlates", op.correlates.is_empty()),
+        (
+            "/contract/proposal/inputs",
+            op.proposal.as_ref().is_none_or(|c| c.inputs.is_empty()),
+        ),
+    ] {
+        if !absent {
+            return Err(cause(
+                at,
+                "The exporter writes this member of a proposal step.",
+                "Leave it empty. Select the inputs of the action under inputs.",
+            ));
+        }
+    }
+    let action = selected_action(op, model)?;
+    if action["execution"]["mode"] != "proposal" {
+        return Err(cause(
+            "/contract/settings/action",
+            "This action does not work through a proposal.",
+            "Use a run-registry-action step for an immediate action.",
+        ));
+    }
+    let mode = &action["execution"]["proposal"]["application"]["mode"];
+    let revision = action_revision(action)?;
+    let name = op.settings.get("action").cloned().unwrap_or_default();
+    if let Some(taken) = s.inputs.keys().find(|key| HANDLE.contains(&key.as_str())) {
+        return Err(cause(
+            format!("/inputs/{taken}"),
+            "This name belongs to the proposal handle.",
+            "Give the selected input another name.",
+        ));
+    }
+    let handle = |on: &[&str]| {
+        proposal::handle_fields(provider, &name, on)
+            .ok_or_else(|| unread("/contract/settings/action"))
+    };
+    let codes: Vec<&str>;
+    match op.activity {
+        Activity::ProposalOperation => {
+            let verb = op
+                .proposal
+                .as_ref()
+                .ok_or_else(|| {
+                    cause(
+                        "/contract/proposal",
+                        "The step names no command.",
+                        "Add proposal.command, for example start or submit.",
+                    )
+                })?
+                .command;
+            match verb {
+                Verb::Start | Verb::Edit | Verb::Revise | Verb::Rebase => {}
+                Verb::Submit | Verb::Retry | Verb::Cancel | Verb::Apply => {
+                    if !s.inputs.is_empty() {
+                        return Err(cause(
+                            "/inputs",
+                            format!(
+                                "The command {} sends no input of the action.",
+                                verb.as_str()
+                            ),
+                            "Remove the selected inputs. The step carries the proposal handle.",
+                        ));
+                    }
+                }
+                Verb::Add | Verb::Answer | Verb::Message => return Err(cause(
+                    "/contract/proposal/command",
+                    format!("This command cannot export {}.", verb.as_str()),
+                    "Write this operation by hand in a separate provider document and review it.",
+                )),
+            }
+            if verb == Verb::Start {
+                let missing = list(&action["inputs"]).iter().find(|input| {
+                    input["required"] == true && s.inputs.values().all(|v| input["apiName"] != **v)
+                });
+                if let Some(input) = missing {
+                    let api = input["apiName"].as_str().ok_or_else(|| unread("/inputs"))?;
+                    return Err(cause(
+                        "/inputs",
+                        format!(
+                            "The action requires the input {api}, which the selection leaves out."
+                        ),
+                        format!("Select {api} under inputs and state its origin."),
+                    ));
+                }
+            } else {
+                op.inputs = handle(&[])?;
+                handle_origins(op);
+            }
+            if verb == Verb::Apply && mode != "manual" {
+                return Err(cause(
+                    "/contract/proposal/command",
+                    "The register applies this action itself after its review.",
+                    "Remove the apply step and wait for the status applied.",
+                ));
+            }
+            action_inputs(op, &s.inputs, action)?;
+            if let Some(command) = &mut op.proposal {
+                for (dst, api) in &s.inputs {
+                    let pair = ExternalId::new(api)
+                        .ok()
+                        .zip(ExternalId::new(dst).ok())
+                        .ok_or_else(|| unknown("inputs", dst))?;
+                    command.inputs.insert(pair.0, pair.1);
+                }
+            }
+            op.outputs = handle(&proposal::RESULTS[..1])?;
+            codes = proposal::RESULTS.to_vec();
+        }
+        _ => {
+            if !s.inputs.is_empty() {
+                return Err(unwanted("/inputs"));
+            }
+            let wait = op.wait.ok_or_else(|| {
+                cause(
+                    "/contract/wait",
+                    "The step does not say what it waits for.",
+                    "Add wait with until, applicationMode and the two intervals.",
+                )
+            })?;
+            if json!(wait.application_mode) != *mode {
+                return Err(cause(
+                    "/contract/wait/applicationMode",
+                    "The register applies this action in the other way.",
+                    if mode == "manual" {
+                        "Use manual, and give ready-to-apply a path."
+                    } else {
+                        "Use automatic, and wait for applied."
+                    },
+                ));
+            }
+            op.inputs = handle(&[])?;
+            handle_origins(op);
+            op.outputs = handle(&[])?;
+            if wait.until == proposal::Until::AskOrResolution {
+                let ask = serde_json::from_value(
+                    json!({"type":"reference","basis":"confirmed","on":["ask-open"]}),
+                )
+                .map_err(|_invalid_ask_field| unread("/contract/wait"))?;
+                op.outputs.insert("askId".into(), ask);
+            }
+            op.correlates = [HANDLE[0], HANDLE[2]]
+                .map(|key| (key.to_owned(), key.to_owned()))
+                .into_iter()
+                .collect();
+            codes = wait.statuses().collect();
+        }
+    }
+    let status = serde_json::from_value(json!({"type":"code","basis":"confirmed","codes":codes}))
+        .map_err(|_invalid_status_field| unread("/contract/outputs"))?;
+    op.outputs.insert("status".into(), status);
+    Ok(revision)
+}
+
+/// All three parts of a handle come from one step. Its author names that step
+/// for proposalId, and the other parts follow under their own names.
+fn handle_origins(op: &mut Operation) {
+    let Some(first) = op.origins.get(HANDLE[0]).cloned() else {
+        return;
+    };
+    for key in &HANDLE[1..] {
+        op.origins.entry((*key).to_owned()).or_insert_with(|| {
+            let mut origin = first.clone();
+            origin.field = (*key).to_owned();
+            origin
+        });
+    }
+}
+
+/// Say what is wrong with a proposal step in the words of its mapping.
+fn proposal_cause(op: &Operation, finding: &Diagnostic) -> Cause {
+    match finding.path.trim_start_matches('/') {
+        "proposal" if op.wait.is_some() => cause(
+            "/contract/recovery",
+            "The wait does not fit its own time limits, or it is not a plain read.",
+            "Use method read, protection none and no settlement. Keep reconciliationIntervalSeconds within maximumProposalWaitSeconds, and that within windowSeconds.",
+        ),
+        "proposal" => cause(
+            "/contract/recovery",
+            "A proposal command is sent once and settled by its key.",
+            "Use method lookup, settlement by-key, protection none and maximumAttempts 1.",
+        ),
+        "origins" => cause(
+            "/contract/origins/proposalId",
+            "The proposal handle must come from one step that confirmed it.",
+            "Name the operation that returned the proposal of this action, with its settings.",
+        ),
+        _ => cause(
+            "/contract/settings",
+            "The settings of a proposal step are the action and its version, and no guard of another activity applies.",
+            "Set action and version only, and remove members that belong to other activities.",
+        ),
+    }
 }
 
 fn no_origin(key: &str) -> Cause {
@@ -842,6 +1166,9 @@ fn bind_review<'a>(s: &mut Selection, report: &'a Value, v2: bool) -> Result<&'a
         } else if v2 && schema["type"] == "array" {
             display_collection(schema, origin.basis.unwrap_or_default())
                 .ok_or_else(|| unsupported("inputs", dst))?
+        } else if schema["type"] == "integer" {
+            sent_integer(&[schema], origin.basis.unwrap_or_default())
+                .ok_or_else(|| unsupported("inputs", dst))?
         } else {
             field(schema, origin.basis.unwrap_or_default())
                 .ok_or_else(|| unsupported("inputs", dst))?
@@ -856,6 +1183,13 @@ fn bind_review<'a>(s: &mut Selection, report: &'a Value, v2: bool) -> Result<&'a
         let schema = result["properties"]
             .get(name)
             .ok_or_else(|| unknown("outputs", dst))?;
+        if open_integer(schema) {
+            return Err(unbounded(
+                "outputs",
+                dst,
+                format!("Add a minimum and a maximum to {name} in the result schema of the policy, then create the owner report again."),
+            ));
+        }
         let mut f = field(schema, Basis::Confirmed).ok_or_else(|| unsupported("outputs", dst))?;
         f.on = s.result_on.clone();
         f.optional = !list(&result["required"]).iter().any(|n| n == name);
@@ -878,6 +1212,10 @@ pub struct Comparison {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub previous_digest: Option<Digest>,
     pub changed_operations: Vec<String>,
+    /// What the owner still has to grant. An export gives no permission.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(feature = "schema", schemars(default))]
+    pub notes: Vec<String>,
 }
 
 /// The declared mapping profile selects the output envelope. The owner's
@@ -1007,7 +1345,7 @@ pub fn export(
     for (name, choices) in spec.operations {
         let mut selections = Vec::new();
         for (i, selection) in choices.into_iter().enumerate() {
-            match bind(selection, &spec.owner, &report, v2) {
+            match bind(selection, &spec.owner, spec.provider.as_str(), &report, v2) {
                 Ok(op) => selections.push(op),
                 Err(Cause { at, message, fix }) => refused.push(placed(
                     &document,
@@ -1051,7 +1389,25 @@ pub fn export(
         changed: None,
         previous_digest: None,
         changed_operations: Vec::new(),
+        notes: Vec::new(),
     };
+    for (name, op) in next
+        .operations
+        .iter()
+        .flat_map(|(name, ops)| ops.iter().map(move |op| (name, op)))
+    {
+        let reviewed = selected_action(op, &report["explanation"])
+            .is_ok_and(|action| action["execution"]["proposal"]["review"]["type"] != "none");
+        match op.proposal.as_ref().map(|c| c.command) {
+            Some(Verb::Apply) => comparison.notes.push(format!(
+                "{name}: this contract gives no right to apply. Only a caller with a separate Apply grant at the register can act on ready-to-apply."
+            )),
+            Some(Verb::Start | Verb::Submit) if reviewed => comparison.notes.push(format!(
+                "{name}: check whether the review policy excludes the person who asked. If it does, the office refuses a proposal that a service account submitted. The register's report does not say this."
+            )),
+            _ => {}
+        }
+    }
     if let Some(path) = against {
         let previous = load(path, MAXIMUM_DOCUMENT_BYTES)?;
         let prior_digest = sha256_uri(&previous);

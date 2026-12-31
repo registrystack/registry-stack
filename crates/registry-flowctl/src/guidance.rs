@@ -2,6 +2,7 @@
 //! Presentation of authoring and simulation facts. The CLI has no input
 //! eligibility, grant or route selection rules.
 mod target;
+mod templates;
 
 use super::{Action, Diagnostic, Finding, Project};
 use registry_flow_core::{
@@ -18,7 +19,11 @@ use std::{
 pub(super) fn operational(d: &Diagnostic) -> bool {
     matches!(
         d.code.as_str(),
-        "flow.io.read" | "flow.io.target" | "flow.init.destination" | "flow.io.destination"
+        "flow.io.read"
+            | "flow.io.target"
+            | "flow.io.templates"
+            | "flow.init.destination"
+            | "flow.io.destination"
     )
 }
 
@@ -106,9 +111,15 @@ pub(super) fn inspect(action: &Action, root: &Path, body: &mut Value) -> Errors 
         body["authoring"] = json!(result.authoring);
     }
     let mut findings = result.findings;
-    if let Action::Check { target, .. } = action {
+    if let Action::Check {
+        target,
+        template_contracts,
+        ..
+    } = action
+    {
         let plan = result.project.as_ref().ok().map(|p| &p.plan);
         findings.extend(target::check(plan, target.as_deref(), body));
+        findings.extend(templates::check(plan, template_contracts, body));
     }
     let p = match result.project {
         Ok(p) => p,
@@ -534,6 +545,9 @@ pub(super) fn render(out: &mut impl Write, body: &Value) -> io::Result<()> {
             writeln!(out, "Project status · {status}")?;
         }
         target::render(out, comparison)?;
+    }
+    if let Some(coverage) = body.get("templateContracts") {
+        templates::render(out, coverage)?;
     }
     if let Some(starter) = body.get("starter") {
         let endings = starter["ends"]

@@ -1,7 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 //! BReg owns authorization, review and application. The installed binding
 //! consumes a checked call and one protected producer selected by Flow.
-use super::{breg_error, check_id, digest, read, require, validate, Context, MAX_REVISION};
+use super::{
+    breg_error, check_id, digest, read,
+    refusal::{Refusal, SendError},
+    require, validate, Context, MAX_REVISION,
+};
 use registry_breg_client::{
     BRegActionApplication, BRegActionMode, BRegMetadata, BRegProposal, BRegProposalGetBinding,
     BaseRegistryClient, BaseRegistryClientConfig,
@@ -39,6 +43,15 @@ pub(crate) struct Config {
     /// Exact exported command name, or wait for a read-only observation.
     operation: LocalId,
     maximum_bytes: BoundedU32<1, 8388608>,
+}
+
+impl Config {
+    /// The installed action is the one the exported contract was written for.
+    pub(crate) fn matches_pin(&self, pin: &registry_flow_core::export::Native) -> bool {
+        pin.project == self.source
+            && pin.revision == self.registry_revision
+            && pin.action_revision.as_ref() == Some(&self.definition_revision)
+    }
 }
 
 pub(crate) fn check_contract(config: &Config, op: &Operation, provider: &str) -> Result<()> {

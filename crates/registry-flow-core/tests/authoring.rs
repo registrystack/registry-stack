@@ -40,6 +40,32 @@ fn one_origin_substitution_and_scoped_edges() {
     assert_eq!(json!(m.expected)["type"], "reference");
     assert!(d.suggested_action.contains("review.receipt"));
 }
+/// A person sets the range of a question. The register sets its own, and the
+/// author has to see both to repair the form.
+#[test]
+fn a_wider_range_names_both_ranges_and_the_field_to_limit() {
+    let mut files = load("../../products/flow/examples/inventory")
+        .unwrap()
+        .sources()
+        .clone();
+    let request = "contracts/providers/service.inventory.json";
+    let mut contract: serde_json::Value = serde_json::from_slice(&files[request]).unwrap();
+    contract["requests"]["order"]["fields"]["fromQuantity"]["maximum"] = json!(40);
+    files.insert(request.into(), contract.to_string().into_bytes());
+    let diagnostics = analyze_sources(files, None, None).project.unwrap_err();
+    let d = &diagnostics[0];
+    assert_eq!(d.code, "flow.mapping.invalid");
+    assert_eq!(d.field, "origin.quantity");
+    assert!(
+        d.message
+            .contains("start.fromQuantity allows 0 to 40, and the step accepts only 0 to 1."),
+        "{}",
+        d.message
+    );
+    assert!(d
+        .suggested_action
+        .starts_with("Limit start.fromQuantity to a range within 0 to 1"));
+}
 #[test]
 fn only_checked_named_exports_are_discoverable() {
     let mut files = load(PERMIT).unwrap().sources().clone();

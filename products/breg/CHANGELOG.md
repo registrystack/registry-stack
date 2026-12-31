@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- `bregctl explain actions` and `explain model` report `storedRange` on an
+  Action input that fills a field with an `int-range` constraint. It holds
+  the tightest `minimum` and `maximum` of every field the input fills. Only
+  the author's reports state it. The metadata, the OpenAPI document and the
+  input schemas that callers read are unchanged.
 - BREAKING: `listener.tlsTermination` is now required in the BReg runtime file.
   BReg and `bregctl` refuse a `listener.bind` that it and
   `listener.networkExposure` do not allow, with `breg.runtime.public-bind`.

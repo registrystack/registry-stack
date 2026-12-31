@@ -344,9 +344,423 @@ fn an_immediate_action_offers_only_results_the_host_accepts() {
         accepted["operations"]["add"][0]["outputs"]["status"]["codes"],
         json!(["committed"])
     );
-    for codes in [json!(["committed", "declined"]), json!(["declined"])] {
+    for codes in [
+        json!(["committed", "declined"]),
+        json!(["declined"]),
+        json!(["refused", "conflict"]),
+    ] {
         let mut changed = mapping.clone();
         *changed.pointer_mut(STATUS).unwrap() = codes;
         refused(export(&changed, &native), STATUS, "committed");
     }
+}
+
+/// A refusal is a result only when the register can confirm that it saved
+/// nothing, and then the action has no other result to give.
+#[test]
+fn a_refused_action_can_have_a_path_only_with_settlement_by_key() {
+    const CONTRACT: &str = "/operations/add/0/contract";
+    let native = action_report(json!({"type":"integer","minimum":1,"maximum":9}));
+    let mut mapping = action_mapping();
+    let contract = mapping.pointer_mut(CONTRACT).unwrap();
+    contract["outputs"]["status"]["codes"] = json!(["committed", "refused", "conflict"]);
+    contract["outputs"]["item"] =
+        json!({"type":"reference","basis":"confirmed","on":["committed"]});
+    let accepted = export(&mapping, &native).unwrap();
+    let outputs = &accepted["operations"]["add"][0]["outputs"];
+    assert_eq!(
+        outputs["status"]["codes"],
+        json!(["committed", "refused", "conflict"])
+    );
+    assert_eq!(outputs["item"]["on"], json!(["committed"]));
+
+    let changed = |edit: &dyn Fn(&mut Value)| {
+        let mut mapping = mapping.clone();
+        edit(mapping.pointer_mut(CONTRACT).unwrap());
+        export(&mapping, &native)
+    };
+    // The first mapping version has no settlement by key.
+    let mut original = mapping.clone();
+    original["apiVersion"] = json!("id.registrystack.org/formats/flow/mapping/v1alpha1");
+    original["capabilityVersion"] = json!(2);
+    original.pointer_mut(CONTRACT).unwrap()["recovery"]
+        .as_object_mut()
+        .unwrap()
+        .remove("settlement");
+    let at = format!("{CONTRACT}/recovery/settlement");
+    refused(export(&original, &native), &at, "saved nothing");
+    let at = format!("{CONTRACT}/outputs/item/on");
+    for on in [json!([]), json!(["committed", "refused"])] {
+        let promised = changed(&|c| c["outputs"]["item"]["on"] = on.clone());
+        refused(promised, &at, "no such result");
+    }
+}
+
+#[test]
+fn a_whole_number_sent_to_an_action_needs_no_stated_range() {
+    let bounds = |quantity: Value, stored: Option<Value>| {
+        let mut report = action_report(quantity);
+        if let Some(range) = stored {
+            report["explanation"]["actions"][0]["inputs"][1]["storedRange"] = range;
+        }
+        let provider = export(&action_mapping(), &report).unwrap();
+        let input = &provider["operations"]["add"][0]["inputs"]["quantity"];
+        assert_eq!(input["type"], "integer");
+        (
+            input["minimum"].as_i64().unwrap(),
+            input["maximum"].as_i64().unwrap(),
+        )
+    };
+    // JSON carries these numbers exactly in every reader.
+    let exact = 9_007_199_254_740_991_i64;
+    let open = json!({"type":"integer","format":"int64"});
+    assert_eq!(bounds(open.clone(), None), (-exact, exact));
+    assert_eq!(bounds(open.clone(), Some(json!({"minimum":0}))), (0, exact));
+    assert_eq!(
+        bounds(open.clone(), Some(json!({"minimum":3,"maximum":40}))),
+        (3, 40)
+    );
+    // The input's own bounds and the stored range both hold.
+    assert_eq!(
+        bounds(
+            json!({"type":"integer","minimum":5,"maximum":90}),
+            Some(json!({"minimum":3,"maximum":40}))
+        ),
+        (5, 40)
+    );
+    for range in [json!({"minimum":9,"maximum":2}), json!({"minimum":"3"})] {
+        let mut report = action_report(open.clone());
+        report["explanation"]["actions"][0]["inputs"][1]["storedRange"] = range;
+        refused(
+            export(&action_mapping(), &report),
+            "/operations/add/0/inputs/quantity",
+            "bounds",
+        );
+    }
+}
+
+#[test]
+fn a_whole_number_read_from_a_register_uses_the_range_of_its_record_type() {
+    const AT: &str = "/operations/read/0/outputs/quantity";
+    let mapping = json!({"apiVersion":"id.registrystack.org/formats/flow/mapping/v1alpha2","kind":"FlowMapping",
+        "provider":"breg.holdings","version":"1","owner":{"product":"breg","project":"holdings"},
+        "operations":{"read":[{"contract":{
+            "activity":"read-record","recipient":"holdings","purpose":"intake",
+            "settings":{"projection":"item"},
+            "inputs":{"subject":{"type":"reference","basis":"confirmed"}},"origins":{},
+            "outputs":{"status":{"type":"code","codes":["found"],"basis":"confirmed"}},
+            "recovery":{"method":"read","protection":"none",
+                "maximumAttempts":3,"retryDelaySeconds":1,"windowSeconds":10,"evidenceSeconds":86400}},
+            "recordType":"item","inputs":{},"outputs":{"quantity":"itemQuantity"}}]}});
+    let report = |constraints: Value| {
+        let mut report = action_report(json!({"type":"integer"}));
+        report["explanation"]["recordTypes"] = json!([{"id":"item","constraints":constraints,"fields":[
+            {"id":"item-quantity","apiName":"itemQuantity","required":true,
+                "schema":{"type":"integer","format":"int64"}}]}]);
+        report
+    };
+    let range = |field: &str, minimum: i64, maximum: Value| json!({"type":"int-range","field":field,"minimum":minimum,"maximum":maximum});
+    let provider = export(
+        &mapping,
+        &report(
+            json!({"a":range("item-quantity",0,json!(50)),"b":range("item-quantity",2,json!(90)),
+            "c":range("other",7,json!(8)),"d":{"type":"unique","fields":["item-quantity"]}}),
+        ),
+    )
+    .unwrap();
+    let read = &provider["operations"]["read"][0]["outputs"]["quantity"];
+    assert_eq!(
+        (&read["minimum"], &read["maximum"]),
+        (&json!(2), &json!(50))
+    );
+    for constraints in [
+        json!({}),
+        json!({"a":range("item-quantity",0,Value::Null)}),
+        json!({"a":range("other",0,json!(50))}),
+    ] {
+        let finding = export(&mapping, &report(constraints)).unwrap_err();
+        assert!(finding["suggestedAction"]
+            .as_str()
+            .unwrap()
+            .contains("int-range constraint with a minimum and a maximum for itemQuantity"));
+        refused(Err(finding), AT, "no minimum and maximum");
+    }
+}
+
+const PROPOSAL: &str = "tests/fixtures/proposal";
+
+/// The register's report for one action that works through a proposal.
+fn proposal_report(application: &str) -> Value {
+    json!({"ok":true,"command":"explain","kind":"BRegCtlReport",
+        "apiVersion":"id.registrystack.org/formats/breg/ctl-report/v1alpha1",
+        "explanation":{"kind":"BRegModelExplanation","registryId":"registry",
+            "revision":digest('d'),"recordTypes":[],
+            "actions":[{"id":"change-address","revision":digest('a'),
+                "execution":{"mode":"proposal","proposal":{
+                    "review":{"type":"required"},"application":{"mode":application}}},
+                "plan":{"effects":[{"id":"residence"}]},
+                "inputs":[
+                    {"apiName":"subjectId","required":true,
+                        "schema":{"type":"string","format":"uuid"}},
+                    {"apiName":"rooms","required":false,"storedRange":{"minimum":0,"maximum":60},
+                        "schema":{"type":"integer"}},
+                    {"apiName":"address","required":true,
+                        "schema":{"type":"string","minLength":1,"maxLength":100}}]}]}})
+}
+
+/// What an author writes for one step: no handle fields and no results.
+fn proposal_step(contract: Value, inputs: Value) -> Value {
+    let mut step = json!({"contract":{"recipient":"registry","purpose":"address",
+        "settings":{"action":"change-address","version":"R2"},"inputs":{},"outputs":{},
+        "recovery":{"method":"lookup","settlement":"by-key","protection":"none",
+            "maximumAttempts":1,"retryDelaySeconds":2,"windowSeconds":86400,"evidenceSeconds":86400}},
+        "inputs":inputs,"outputs":{}});
+    for (key, value) in contract.as_object().unwrap() {
+        step["contract"][key] = value.clone();
+    }
+    step
+}
+
+fn from_step(operation: &str) -> Value {
+    json!({"proposalId":{"group":"handle","provider":"breg.registry","operation":operation,
+        "field":"proposalId","settings":{"action":"change-address","version":"R2"}}})
+}
+
+fn proposal_mapping() -> Value {
+    let asked = |field: &str| {
+        json!({"group":"request","field":field,"start":true,
+            "trigger":{"provider":"service.intake","request":"submit","version":"1"}})
+    };
+    json!({"apiVersion":"id.registrystack.org/formats/flow/mapping/v1alpha2","kind":"FlowMapping",
+        "provider":"breg.registry","version":"2","owner":{"product":"breg","project":"registry"},
+        "operations":{
+            "start":[proposal_step(json!({"activity":"proposal-operation",
+                "proposal":{"command":"start"},
+                "origins":{"resident":asked("resident"),"address":asked("address"),
+                    "rooms":asked("rooms")}}),
+                json!({"resident":"subjectId","address":"address","rooms":"rooms"}))],
+            "submit":[proposal_step(json!({"activity":"proposal-operation",
+                "proposal":{"command":"submit"},"origins":from_step("start")}), json!({}))],
+            "eligible":[proposal_step(json!({"activity":"await-proposal",
+                "origins":from_step("submit"),
+                "recovery":{"method":"read","protection":"none","maximumAttempts":1,
+                    "retryDelaySeconds":2,"windowSeconds":86400,"evidenceSeconds":86400},
+                "wait":{"until":"resolution","applicationMode":"manual",
+                    "reconciliationIntervalSeconds":3,"maximumProposalWaitSeconds":86400}}),
+                json!({}))],
+            "apply":[proposal_step(json!({"activity":"proposal-operation",
+                "proposal":{"command":"apply"},"origins":from_step("eligible")}), json!({}))]}})
+}
+
+/// The exporter writes the handle, the results and the types. The outcome is
+/// the contract that a reviewer wrote by hand for the same steps.
+#[test]
+fn proposal_steps_export_the_contract_that_a_reviewer_would_write() {
+    let exported = export(&proposal_mapping(), &proposal_report("manual")).unwrap();
+    let start = &exported["operations"]["start"][0];
+    assert_eq!(
+        start["proposal"]["inputs"],
+        json!({"subjectId":"resident","address":"address","rooms":"rooms"})
+    );
+    assert_eq!(start["inputs"]["address"]["maximumLength"], 100);
+    assert_eq!(start["inputs"]["rooms"]["maximum"], 60);
+    assert_eq!(start["inputs"]["rooms"]["optional"], true);
+    assert_eq!(start["native"]["actionRevision"], digest('a'));
+    assert_eq!(
+        exported["operations"]["submit"][0]["origins"]["submissionVersion"]["field"],
+        "submissionVersion"
+    );
+
+    let path = format!("{PROPOSAL}/contracts/providers/breg.registry.json");
+    let mut reviewed = read_json(&path);
+    for name in ["eligible", "apply"] {
+        let mut ours = exported["operations"][name][0].clone();
+        let pin = ours.as_object_mut().unwrap().remove("native").unwrap();
+        assert_eq!(pin["project"], "registry");
+        let theirs = &mut reviewed["operations"][name][0];
+        // An export writes the defaults that a reviewer may leave out.
+        let parsed: registry_flow_core::Operation = serde_json::from_value(theirs.clone()).unwrap();
+        *theirs = serde_json::to_value(parsed).unwrap();
+        for part in ["inputs", "outputs", "correlates", "settings"] {
+            let codes = |v: &Value| -> Option<std::collections::BTreeSet<String>> {
+                serde_json::from_value(v["status"]["codes"].clone()).ok()
+            };
+            let (mut a, mut b) = (ours[part].clone(), theirs[part].clone());
+            if part == "outputs" {
+                assert_eq!(codes(&a), codes(&b));
+                a["status"]["codes"] = Value::Null;
+                b["status"]["codes"] = Value::Null;
+            }
+            assert_eq!(a, b, "{name} {part}");
+        }
+        // The process of the reviewed project starts from an event.
+        ours["origins"] = theirs["origins"].clone();
+        ours["native"] = pin;
+        *theirs = ours;
+    }
+    // The checker accepts the exported steps inside that project.
+    let dir = tempfile::tempdir().unwrap();
+    for file in [
+        "flow.yaml",
+        "processes/change.bpmn",
+        "contracts/providers/breg.registry.json",
+    ] {
+        let to = dir.path().join(file);
+        std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+        std::fs::copy(format!("{PROPOSAL}/{file}"), to).unwrap();
+    }
+    let provider = dir.path().join("contracts/providers/breg.registry.json");
+    std::fs::write(&provider, reviewed.to_string()).unwrap();
+    let check = || {
+        let result = Command::new(env!("CARGO_BIN_EXE_flow"))
+            .args(["check", "--format", "json"])
+            .arg(dir.path())
+            .output()
+            .unwrap();
+        (
+            result.status.success(),
+            String::from_utf8(result.stdout).unwrap(),
+        )
+    };
+    let (passed, report) = check();
+    assert!(passed, "{report}");
+    // A pin that no longer matches its step is not an export.
+    reviewed["operations"]["apply"][0]["native"]["effects"] = json!(["residence"]);
+    std::fs::write(&provider, reviewed.to_string()).unwrap();
+    assert!(!check().0);
+}
+
+#[test]
+fn a_proposal_step_that_the_register_would_refuse_is_not_exported() {
+    let report = proposal_report("manual");
+    let changed = |at: &str, value: Value, report: &Value| {
+        let mut mapping = proposal_mapping();
+        let parent = at.rsplit_once('/').unwrap();
+        mapping.pointer_mut(parent.0).unwrap()[parent.1] = value;
+        export(&mapping, report)
+    };
+    let at = |step: &str, member: &str| format!("/operations/{step}/0{member}");
+
+    // The register applies an automatic action itself.
+    let automatic = proposal_report("automatic");
+    let mut mapping = proposal_mapping();
+    *mapping
+        .pointer_mut("/operations/eligible/0/contract/wait/applicationMode")
+        .unwrap() = json!("automatic");
+    refused(
+        export(&mapping, &automatic),
+        &at("apply", "/contract/proposal/command"),
+        "applies this action itself",
+    );
+    mapping["operations"]
+        .as_object_mut()
+        .unwrap()
+        .remove("apply");
+    let codes = export(&mapping, &automatic).unwrap()["operations"]["eligible"][0]["outputs"]
+        ["status"]["codes"]
+        .clone();
+    assert!(!codes.as_array().unwrap().contains(&json!("ready-to-apply")));
+    refused(
+        export(&mapping, &report),
+        &at("eligible", "/contract/wait/applicationMode"),
+        "the other way",
+    );
+
+    // Commands that carry free text or a file stay with a reviewer.
+    for verb in ["add", "answer", "message"] {
+        let path = at("submit", "/contract/proposal/command");
+        refused(changed(&path, json!(verb), &report), &path, verb);
+    }
+    // A register action of the other kind needs the other step.
+    let mut immediate = report.clone();
+    immediate["explanation"]["actions"][0]["execution"] = json!({"mode":"immediate"});
+    let result = export(&proposal_mapping(), &immediate).expect_err("not a proposal");
+    assert!(result["path"]
+        .as_str()
+        .unwrap()
+        .ends_with("/contract/settings/action"));
+
+    let inputs = json!({"address":"address","rooms":"rooms"});
+    let path = at("start", "/inputs");
+    refused(changed(&path, inputs, &report), &path, "input subjectId");
+    let path = at("submit", "/inputs");
+    refused(
+        changed(&path, json!({"address":"address"}), &report),
+        &path,
+        "sends no input",
+    );
+    let path = at("start", "/inputs");
+    let taken = json!({"revision":"subjectId","address":"address"});
+    refused(
+        changed(&path, taken, &report),
+        &at("start", "/inputs/revision"),
+        "proposal handle",
+    );
+    // The exporter owns the handle and the results.
+    let path = at("submit", "/contract/outputs");
+    let own = json!({"status":{"type":"code","basis":"confirmed","codes":["committed"]}});
+    refused(changed(&path, own, &report), &path, "exporter writes");
+    // More than one send, or a handle from the applicant, is not a proposal step.
+    refused(
+        changed(
+            &at("submit", "/contract/recovery/maximumAttempts"),
+            json!(3),
+            &report,
+        ),
+        &at("submit", "/contract/recovery"),
+        "sent once",
+    );
+    let typed = json!({"proposalId":{"group":"request","field":"proposal","start":true,
+        "trigger":{"provider":"service.intake","request":"submit","version":"1"}}});
+    refused(
+        changed(&at("submit", "/contract/origins"), typed, &report),
+        &at("submit", "/contract/origins/proposalId"),
+        "one step",
+    );
+}
+
+#[test]
+fn a_proposal_export_says_what_the_register_still_has_to_grant() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = |name: &str| dir.path().join(name);
+    std::fs::write(path("mapping.json"), proposal_mapping().to_string()).unwrap();
+    let mut report = proposal_report("manual");
+    std::fs::write(path("report.json"), report.to_string()).unwrap();
+    let run = |format: &str| {
+        let result = Command::new(env!("CARGO_BIN_EXE_flow"))
+            .arg("export")
+            .arg(path("mapping.json"))
+            .arg("--owner-report")
+            .arg(path("report.json"))
+            .arg("--output")
+            .arg(path(format))
+            .args(["--format", format])
+            .output()
+            .unwrap();
+        assert!(result.status.success());
+        String::from_utf8(result.stdout).unwrap()
+    };
+    let body: Value = serde_json::from_str(&run("json")).unwrap();
+    let notes = body["export"]["notes"].as_array().unwrap();
+    assert_eq!(notes.len(), 3, "{notes:?}");
+    let text = run("text");
+    for (start, words) in [
+        ("apply: ", "separate Apply grant"),
+        ("start: ", "excludes the person who asked"),
+        ("submit: ", "excludes the person who asked"),
+    ] {
+        let note = notes
+            .iter()
+            .filter_map(Value::as_str)
+            .find(|note| note.starts_with(start))
+            .unwrap();
+        assert!(note.contains(words), "{note}");
+        assert!(text.contains(note));
+    }
+    // Without a review there is no office to refuse the proposal.
+    report["explanation"]["actions"][0]["execution"]["proposal"]["review"] = json!({"type":"none"});
+    std::fs::write(path("report.json"), report.to_string()).unwrap();
+    std::fs::remove_file(path("json")).unwrap();
+    let body: Value = serde_json::from_str(&run("json")).unwrap();
+    assert_eq!(body["export"]["notes"].as_array().unwrap().len(), 1);
 }

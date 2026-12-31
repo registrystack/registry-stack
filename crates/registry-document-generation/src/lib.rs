@@ -49,6 +49,7 @@ pub mod runtime;
 pub mod schema;
 pub mod seal;
 pub mod server;
+mod template_contracts;
 mod test_seal;
 pub mod worker;
 pub mod world;
