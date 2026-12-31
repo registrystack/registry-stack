@@ -338,6 +338,12 @@ fn closing(state: &Execution, key: &str) -> bool {
 }
 
 /// This read is repeated while another step waits.
+fn in_pass(request: &Invocation) -> bool {
+    request.protected["occurrence"]["scope"]
+        .as_array()
+        .is_some_and(|scope| scope.iter().any(|frame| frame["kind"] == "pass"))
+}
+
 fn repeats(request: &Invocation) -> bool {
     request.protected["occurrence"]["scope"]
         .as_array()
@@ -2522,6 +2528,18 @@ impl Flow {
             return acknowledge(tx, ticket, &row).await;
         }
         if let Some(disposition) = e.get::<_, Option<&str>>("disposition") {
+            // A decision made after the owner closed this round cannot
+            // contradict its expiry. An earlier decision still can.
+            if human(a.binding.kind)
+                && disposition == "committed"
+                && matches!(&observation, Observation::Confirmed { completed_at: Some(at), .. }
+                    if saved_acceptance.as_ref().and_then(|task| task.due_at).is_some_and(|due| *at >= due))
+                && e.get::<_, Option<Value>>("output")
+                    .is_some_and(|v| v["status"] == "expired")
+                && in_pass(&a.request)
+            {
+                return acknowledge(tx, ticket, &row).await;
+            }
             // A read explicitly abandoned by Stop has no business result.
             // Every other late terminal answer must agree with the exact
             // disposition and evidence already verified for this occurrence.
@@ -2591,6 +2609,20 @@ impl Flow {
             }
             return acknowledge(tx, ticket, &row).await;
         }
+        // A refusal can start another round only once the register has
+        // closed this exact key. A status alone still needs a lookup.
+        let observation = match &observation {
+            Observation::Confirmed {
+                output, evidence, ..
+            } if operation.activity == registry_flow_core::Activity::RunRegistryAction
+                && matches!(output["status"].as_str(), Some("refused" | "conflict"))
+                && !prevented(evidence, &a.request.operation_key)
+                && in_pass(&a.request) =>
+            {
+                Observation::Unknown
+            }
+            _ => observation,
+        };
         // Positive owner evidence survives a lease takeover. A delayed
         // absence cannot erase a newer acceptance or authorize dispatch.
         let stale = a.revision != e.get::<_, i64>("lease_epoch");

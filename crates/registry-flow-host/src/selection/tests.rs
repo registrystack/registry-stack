@@ -6,7 +6,7 @@ use registry_flow_core::{load, load_sources, Frame, Intent, Occurrence, Stimulus
 use serde_json::json;
 use uuid::Uuid;
 
-fn project() -> (Plan, Value) {
+fn renewal() -> (registry_flow_core::Index<Vec<u8>>, Value) {
     let source = load("../../products/flow/examples/renewal").unwrap();
     let mut files = source.sources().clone();
     let example: Value = serde_json::from_slice(&files["examples/success.json"]).unwrap();
@@ -38,7 +38,7 @@ fn project() -> (Plan, Value) {
         }
         *bytes = serde_json::to_vec(&v).unwrap();
     }
-    (load_sources(files).unwrap().plan, example)
+    (files, example)
 }
 
 fn request(plan: &Plan, run: Uuid, intent: &Intent, proofs: Value) -> Invocation {
@@ -75,7 +75,8 @@ fn request(plan: &Plan, run: Uuid, intent: &Intent, proofs: Value) -> Invocation
 
 #[test]
 fn occurrence_selection_requires_the_frozen_filing_in_the_same_scope() {
-    let (plan, example) = project();
+    let (files, example) = renewal();
+    let plan = load_sources(files).unwrap().plan;
     let run = Uuid::new_v4();
     let admitted = plan
         .begin(&run.to_string(), "renewal", &example["input"], 1)
@@ -136,6 +137,104 @@ fn occurrence_selection_requires_the_frozen_filing_in_the_same_scope() {
     assert!(select(&plan, &forged).is_err());
 }
 
+#[test]
+fn a_round_uses_its_own_approval_even_for_the_same_filing() {
+    use registry_review_protocol::ContentDigest;
+    let (mut files, case) = renewal();
+    let provider = files
+        .get_mut("contracts/providers/breg.licensing.json")
+        .unwrap();
+    let mut registry: Value = serde_json::from_slice(provider).unwrap();
+    let outputs = &mut registry["operations"]["action"][0]["outputs"];
+    outputs["status"]["codes"] = json!(["committed", "refused"]);
+    for field in ["licence", "revision"] {
+        outputs[field]["on"] = json!(["committed"]);
+    }
+    *provider = serde_json::to_vec(&registry).unwrap();
+    let drawing = files.get_mut("processes/service.bpmn").unwrap();
+    *drawing = std::str::from_utf8(drawing)
+        .unwrap()
+        .replace(
+            r#"sourceRef="start" targetRef="read"/>"#,
+            r#"sourceRef="start" targetRef="again"/>
+            <exclusiveGateway id="again" flow:maximumRounds="2" flow:exhausted="last"/>
+            <sequenceFlow id="last" sourceRef="again" targetRef="unsaved"/>
+            <endEvent id="unsaved"/>
+            <sequenceFlow id="body" sourceRef="again" targetRef="read"/>"#,
+        )
+        .replace(
+            r#"sourceRef="renew" targetRef="done"/>"#,
+            r#"sourceRef="renew" targetRef="saved"/>
+            <exclusiveGateway id="saved" default="back"/>
+            <sequenceFlow id="back" sourceRef="saved" targetRef="again"/>
+            <sequenceFlow id="ok" sourceRef="saved" targetRef="done">
+              <conditionExpression xsi:type="bpmn:tFormalExpression">renew.status = "committed"</conditionExpression>
+            </sequenceFlow>"#,
+        )
+        .into_bytes();
+    let plan = load_sources(files).unwrap().plan;
+    let run = Uuid::new_v4();
+    let begin = plan
+        .begin(&run.to_string(), "renewal", &case["input"], 0)
+        .unwrap();
+    let mut next = plan.decide(&begin, 0, Stimulus::Wake).unwrap();
+    let mut approvals = Vec::new();
+    let mut history = json!({});
+    for step in ["read", "review", "renew", "read", "review", "renew"] {
+        let intent = &next.intents[0];
+        assert_eq!(intent.call.step, step);
+        let ticket = request(&plan, run, intent, history.clone());
+        let selected = select(&plan, &ticket).unwrap();
+        let key = ticket.step.clone();
+        let mut output = case["responses"][step].clone();
+        let mut prior = json!({"operation":ticket.operation,"operationKey":ticket.operation_key,
+            "procedure":intent.process,"occurrence":intent.occurrence,"evidence":{"verified":true}});
+        if step == "review" {
+            approvals.push(key.clone());
+            output["receipt"] = json!(format!("fixture:approval-{}", approvals.len()));
+            let review = &plan.processes["renewal"].steps["review"];
+            let op = plan.operation(review).unwrap();
+            prior["acceptance"] = json!({"binding":{"receipt":{
+                "accepted":{"requestId":Uuid::new_v4(),
+                    "subject":{"source":"licensing","type":"licence","id":case["input"]["recordId"],
+                        "version":"2","digest":ContentDigest::for_bytes(b"filing")},
+                    "policy":{"id":"licence_renewal","version":"1","digest":op.native.as_ref().unwrap().revision},
+                    "submissionDigest":ContentDigest::for_bytes(b"question")},
+                "createdAt":"2026-03-15T10:00:00Z","recoveryDeadline":"2026-03-18T10:00:00Z"
+            }}});
+        } else if step == "renew" {
+            let current = approvals.last().unwrap();
+            assert_eq!(selected.protected["steps"]["review"], history[current]);
+            assert_eq!(
+                ticket.call["values"]["approval"],
+                history[current]["output"]["receipt"]
+            );
+            if approvals.len() == 2 {
+                let mut stale = ticket;
+                stale.protected["roles"]["approval"] = json!([approvals[0]]);
+                assert!(select(&plan, &stale).is_err());
+                assert_ne!(approvals[0], approvals[1]);
+                return;
+            }
+            output = json!({"status":"refused"});
+        }
+        prior["output"] = output.clone();
+        history[&key] = prior;
+        next = plan
+            .decide(
+                &next.state,
+                1,
+                Stimulus::Verified {
+                    key,
+                    output,
+                    receipt: format!("{step}-verified"),
+                },
+            )
+            .unwrap();
+    }
+    panic!("expected a second write");
+}
+
 #[path = "../../../registry-flow-core/tests/support/call_origin.rs"]
 mod nested;
 
@@ -192,11 +291,8 @@ fn an_answer_in_a_child_selects_only_the_exact_ancestor_filing() {
 #[path = "../../../registry-flow-core/tests/support/findings.rs"]
 mod findings;
 
-#[test]
-fn an_answer_in_a_child_reaches_only_its_declared_decision_role() {
+fn with_finding(plan: &Plan, case: &Value) -> (Invocation, String) {
     use registry_review_protocol::ContentDigest;
-    let (files, case) = findings::question();
-    let plan = load_sources(files).unwrap().plan;
     let run = Uuid::new_v4();
     let begin = plan
         .begin(&run.to_string(), "enquiry", &case["input"], 0)
@@ -206,7 +302,7 @@ fn an_answer_in_a_child_reaches_only_its_declared_decision_role() {
     let mut answer_key = String::new();
     for step in ["read", "inspect"] {
         let intent = &next.intents[0];
-        let ticket = request(&plan, run, intent, json!({}));
+        let ticket = request(plan, run, intent, json!({}));
         let key = ticket.step.clone();
         let data = case["responses"][step].clone();
         let mut prior = json!({"operation":ticket.operation,"operationKey":ticket.operation_key,
@@ -240,8 +336,16 @@ fn an_answer_in_a_child_reaches_only_its_declared_decision_role() {
             )
             .unwrap();
     }
-    let mut decision = request(&plan, run, &next.intents[0], history);
+    let mut decision = request(plan, run, &next.intents[0], history);
     decision.protected["process"] = json!("enquiry");
+    (decision, answer_key)
+}
+
+#[test]
+fn an_answer_in_a_child_reaches_only_its_declared_decision_role() {
+    let (files, case) = findings::question();
+    let plan = load_sources(files).unwrap().plan;
+    let (mut decision, answer_key) = with_finding(&plan, &case);
     let selected =
         select(&plan, &decision).expect("the exact reviewed child returns a finding to its role");
     assert_eq!(
@@ -264,6 +368,65 @@ fn an_answer_in_a_child_reaches_only_its_declared_decision_role() {
     }
     decision.protected["roles"]["file"] = json!([&answer_key, &answer_key]);
     assert!(select(&plan, &decision).is_err());
+}
+
+#[test]
+fn a_round_selects_the_shared_filing_and_only_its_own_child_answer() {
+    let (mut files, case) = findings::question();
+    let drawing = files.get_mut("processes/service.bpmn").unwrap();
+    *drawing = std::str::from_utf8(drawing)
+        .unwrap()
+        .replace(
+            r#"sourceRef="read" targetRef="visit"/>"#,
+            r#"sourceRef="read" targetRef="again"/>
+            <exclusiveGateway id="again" flow:maximumRounds="2" flow:exhausted="last"/>
+            <sequenceFlow id="last" sourceRef="again" targetRef="declined"/>
+            <sequenceFlow id="body" sourceRef="again" targetRef="visit"/>"#,
+        )
+        .replace(
+            r#"sourceRef="decided" targetRef="declined""#,
+            r#"sourceRef="decided" targetRef="again""#,
+        )
+        .into_bytes();
+    let plan = load_sources(files).unwrap().plan;
+    let (first, answer) = with_finding(&plan, &case);
+    let selected = select(&plan, &first).unwrap();
+    assert_eq!(
+        selected.protected["steps"]["read"]["occurrence"]["scope"],
+        json!([])
+    );
+    let round = |pass| Frame::Pass {
+        site: "again".into(),
+        pass,
+    };
+    let mut current: Occurrence =
+        serde_json::from_value(first.protected["occurrence"].clone()).unwrap();
+    assert_eq!(current.scope, [round(1)]);
+    for pass in [0, 2, 3] {
+        let mut next = first.clone();
+        current.scope[0] = round(pass);
+        next.protected["occurrence"] = json!(current);
+        next.step = current.key().unwrap();
+        // The first answer agrees with the policy, filing and step, but
+        // belongs only to round one.
+        assert!(select(&plan, &next).is_err(), "pass {pass}");
+        let mut prior = first.protected["steps"][&answer].clone();
+        let mut child: Occurrence = serde_json::from_value(prior["occurrence"].clone()).unwrap();
+        child.scope[0] = round(pass);
+        let key = child.key().unwrap();
+        prior["occurrence"] = json!(child);
+        next.protected["steps"][&key] = prior.clone();
+        next.protected["roles"]["file"] = json!([key]);
+        let selected = select(&plan, &next);
+        if pass == 2 {
+            assert_eq!(
+                selected.unwrap().protected["findings"]["file"],
+                json!([prior])
+            );
+        } else {
+            assert!(selected.is_err(), "pass {pass}");
+        }
+    }
 }
 
 // Apply the same selection code to the installed occurrence request shape.

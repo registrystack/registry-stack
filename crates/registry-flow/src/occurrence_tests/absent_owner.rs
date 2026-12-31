@@ -7,6 +7,8 @@ use super::*;
 use std::time::Instant;
 use uuid::Uuid;
 
+mod review_rounds;
+
 const WRITE: &str = "question";
 
 pub(super) fn accepted(seconds: i64) -> Option<Observation> {
