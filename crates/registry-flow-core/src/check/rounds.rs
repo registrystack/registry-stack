@@ -57,7 +57,7 @@ impl Process {
             .filter(move |r| r.members.contains(from) && !r.members.contains(to))
     }
 
-    pub(super) fn check_rounds(&mut self, query: &mut crate::authoring::Query) -> Checked<()> {
+    pub(super) fn check_rounds(&mut self, errors: &mut Vec<Diagnostic>) -> Checked<()> {
         // Find every edge to an ancestor, including paths via boundary events.
         let exits = |id: &str| {
             self.steps[id]
@@ -70,7 +70,6 @@ impl Process {
         };
         let mut seen = BTreeSet::from([self.start.as_str()]);
         let mut path = vec![(self.start.as_str(), exits(&self.start))];
-        let mut errors = Vec::new();
         let mut backs = Vec::new();
         while let Some((_, left)) = path.last_mut() {
             let Some((arrow, next)) = left.next() else {
@@ -92,23 +91,36 @@ impl Process {
                         &format!("An arrow leads back to \"{next}\" without a bounded merge."),
                         fix,
                     ));
+                    if self.steps[next].kind != Kind::Merge {
+                        return Err(errors.pop().unwrap());
+                    }
+                    backs.push((next.to_owned(), edge.clone()));
                 }
             } else if seen.insert(next) {
                 path.push((next, exits(next)));
             }
         }
         for (id, edge) in backs {
-            self.rounds.get_mut(&id).unwrap().back.insert(edge);
+            // Keep checking the forward paths of an incomplete drawing.
+            // A missing declaration already has an error and cannot run.
+            self.rounds
+                .entry(id)
+                .or_insert_with(|| Rounds {
+                    maximum_rounds: 0,
+                    exhausted: String::new(),
+                    members: BTreeSet::new(),
+                    back: BTreeSet::new(),
+                })
+                .back
+                .insert(edge);
         }
         for (site, rule) in &self.rounds {
+            if rule.maximum_rounds == 0 && rule.exhausted.is_empty() {
+                continue;
+            }
             if let Err(d) = declaration(site, rule, &self.steps[site]) {
                 errors.push(d);
             }
-        }
-        if !errors.is_empty() {
-            let first = errors.remove(0);
-            query.additional.extend(errors);
-            return Err(first);
         }
 
         // Natural loop: follow predecessors of every return up to the
@@ -143,7 +155,29 @@ impl Process {
                     }
                 }
             }
-            if members.contains(&self.routes[&rule.exhausted].target)
+            // A boundary event may be the only return. The guarded step's
+            // normal result still belongs to this visit until its split.
+            let splits: Vec<_> = members
+                .iter()
+                .filter(|id| self.events(id).next().is_some())
+                .flat_map(|id| &self.steps[id].outgoing)
+                .map(|edge| &self.routes[edge].target)
+                .filter(|target| self.steps[*target].kind == Kind::Split)
+                .cloned()
+                .collect();
+            members.extend(splits);
+            if self.steps[&self.start].kind == Kind::Callable && members.contains("start") {
+                return Err(invalid(
+                    "start",
+                    "start",
+                    "this name belongs to the procedure inputs",
+                    "Keep start for the procedure inputs and rename this step.",
+                ));
+            }
+            if self
+                .routes
+                .get(&rule.exhausted)
+                .is_some_and(|route| members.contains(&route.target))
                 || !members.iter().any(|id| {
                     self.steps[id]
                         .outgoing

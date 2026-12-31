@@ -373,3 +373,47 @@ fn an_unclear_answer_of_another_system_never_ends_a_wait() {
         assert!(errors[0].render_human().contains("200 to 299 or 410"));
     }
 }
+
+#[test]
+fn a_changed_record_returns_to_a_fresh_question_after_the_owner_closes() {
+    let events = event("replaced", r#"filing.state = "replaced""#, None)
+        .replace(r#"<endEvent id="replaced_end"/>"#, "")
+        .replace(r#"targetRef="replaced_end""#, r#"targetRef="again""#);
+    let mut files = project(&events);
+    let xml = files.get_mut(support::PROCESS).unwrap();
+    *xml = std::str::from_utf8(xml)
+        .unwrap()
+        .replace(
+            r#"sourceRef="filing" targetRef="review"/>"#,
+            r#"sourceRef="filing" targetRef="again"/>
+        <exclusiveGateway id="again" flow:maximumRounds="2" flow:exhausted="last"/>
+        <sequenceFlow id="ask" sourceRef="again" targetRef="review"/>
+        <sequenceFlow id="last" sourceRef="again" targetRef="limit"/>
+        <endEvent id="limit"/>"#,
+        )
+        .into_bytes();
+    let plan = plan(files);
+    let (asked, office, again) = waiting(&plan);
+    let left = plan
+        .decide(&asked, 2, verified(&again, answer("replaced")))
+        .unwrap();
+    assert!(left.intents.is_empty());
+    assert_eq!(left.state.leaving(&office), Some("replaced"));
+    let next = plan
+        .decide(&stored(&left.state), 3, Stimulus::Closed { key: office })
+        .unwrap();
+    let [review, recheck] = next.intents.as_slice() else {
+        panic!("fresh question and read")
+    };
+    assert_eq!(review.occurrence.example_path(), "again[2]/review");
+    assert_ne!(key(&recheck.occurrence), again);
+    let done = plan
+        .decide(
+            &stored(&next.state),
+            4,
+            verified(&key(&review.occurrence), json!({"status":"approved"})),
+        )
+        .unwrap();
+    assert_eq!(done.state.progress.end.as_deref(), Some("approved"));
+    assert_eq!(done.dropped, [key(&recheck.occurrence)]);
+}

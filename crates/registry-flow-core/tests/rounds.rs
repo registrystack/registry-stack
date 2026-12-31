@@ -379,9 +379,105 @@ fn the_approved_filing_cannot_be_substituted_one_field_at_a_time() {
             .into_bytes(),
         );
         assert_eq!(
-            load_sources(files).unwrap_err()[0].code,
+            load_sources(files.clone()).unwrap_err()[0].code,
             "flow.mapping.origin",
+            "{name}"
+        );
+        // Even a contract which checks each read separately cannot prove
+        // a second write is still about the filing shown to the office.
+        if name == "newExpiry" {
+            // A proposed field also needs an independent confirmed input.
+            continue;
+        }
+        provider["operations"]["action"][0]["origins"][name]["group"] = json!("independent");
+        files.insert(REGISTER.into(), serde_json::to_vec(&provider).unwrap());
+        assert_eq!(
+            load_sources(files).unwrap_err()[0].code,
+            "flow.round.approval",
             "{name}"
         );
     }
 }
+
+#[path = "rounds/replay.rs"]
+mod replay;
+
+#[test]
+fn a_callable_cannot_shadow_its_inputs_with_a_round_member() {
+    refuses(&BODY.replace("pause", "start"), "start", "rename");
+}
+
+#[path = "rounds/branches.rs"]
+mod branches;
+
+#[test]
+fn an_unbounded_return_does_not_hide_a_bad_condition() {
+    let bad = BODY
+        .replace(r#" flow:maximumRounds="3" flow:exhausted="last""#, "")
+        .replace(r#"start.outcome = "done""#, r#"start.outcome = "unknown""#);
+    for xml in [
+        bad.clone(),
+        bad.replace(
+            r#"<sequenceFlow id="last" sourceRef="retry" targetRef="limit"/>"#,
+            "",
+        )
+        .replace(r#"<endEvent id="limit"/>"#, ""),
+    ] {
+        let errors = load_sources(drawing(&xml)).unwrap_err();
+        assert!(
+            errors.iter().any(
+                |d| d.message.contains("retry") && d.suggested_action.contains("maximumRounds")
+            ),
+            "{errors:?}"
+        );
+        assert!(errors.iter().any(|d| d.object_id == "result"), "{errors:?}");
+    }
+}
+
+#[test]
+fn a_repeat_cannot_carry_a_private_answer_out_of_a_closed_round() {
+    let mut files = renewal("members");
+    let child = files.get_mut("processes/visit.bpmn").unwrap();
+    *child = std::str::from_utf8(child)
+        .unwrap()
+        .replace(
+            r#"sourceRef="begin" targetRef="ask"/>"#,
+            r#"sourceRef="begin" targetRef="again"/>
+        <exclusiveGateway id="again" flow:maximumRounds="2" flow:exhausted="last"/>
+        <sequenceFlow id="body" sourceRef="again" targetRef="ask"/>
+        <sequenceFlow id="last" sourceRef="again" targetRef="revisit"/>"#,
+        )
+        .replace(
+            r#"sourceRef="result" targetRef="revisit""#,
+            r#"sourceRef="result" targetRef="again""#,
+        )
+        .into_bytes();
+    assert_eq!(
+        load_sources(files).unwrap_err()[0].code,
+        "flow.repeat.answer"
+    );
+}
+
+#[test]
+fn an_approved_status_is_also_a_decision_when_the_return_can_follow_a_write() {
+    let mut files = renewal("renew");
+    change(
+        &mut files,
+        r#"renew.status = "committed""#,
+        r#"renew.status = "refused""#,
+    );
+    change(&mut files, "decide.receipt", "decide.status");
+    let mut provider: serde_json::Value = serde_json::from_slice(&files[REGISTER]).unwrap();
+    let action = &mut provider["operations"]["action"][0];
+    action["inputs"]["approval"] = json!({"type":"code","codes":["approved"],"basis":"confirmed"});
+    action["origins"]["approval"]["field"] = json!("status");
+    action["origins"]["approval"]["code"] = json!("approved");
+    files.insert(REGISTER.into(), serde_json::to_vec(&provider).unwrap());
+    assert_eq!(
+        load_sources(files).unwrap_err()[0].code,
+        "flow.round.approval"
+    );
+}
+
+#[path = "rounds/messages.rs"]
+mod messages;

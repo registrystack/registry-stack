@@ -1095,7 +1095,7 @@ impl Plan {
             .filter(|(_, rule)| !(2..=10_000).contains(&rule.maximum_rounds))
             .map(|(site, _)| rounds::limit(site))
             .collect();
-        let checked = self.check_forward(p, query, repeat_ends, errors.is_empty());
+        let checked = self.check_forward(p, query, repeat_ends, &mut errors);
         if errors.is_empty() {
             return checked;
         }
@@ -1110,7 +1110,7 @@ impl Plan {
         p: &mut Process,
         query: &mut crate::authoring::Query,
         repeat_ends: BTreeSet<&str>,
-        within_limits: bool,
+        errors: &mut Vec<Diagnostic>,
     ) -> Checked<()> {
         p.input = match self.callable(&p.id) {
             Some(c) => c.inputs.clone(),
@@ -1133,7 +1133,7 @@ impl Plan {
                 return Err(missing(&p.id));
             }
         }
-        p.check_rounds(query)?;
+        p.check_rounds(errors)?;
         for id in p.timers.keys() {
             let Some(step) = p.steps.get(id) else {
                 return Err(graph(id));
@@ -1210,7 +1210,7 @@ impl Plan {
                     incoming == 0 && outgoing == 1
                 }
                 Kind::Fork | Kind::Split => incoming == 1 && outgoing >= 2,
-                Kind::Merge if round.is_some() => incoming >= 2 && outgoing == 2,
+                Kind::Merge if round.is_some() => incoming >= 2 && (1..=2).contains(&outgoing),
                 Kind::Join | Kind::Merge => incoming >= 2 && outgoing == 1,
                 Kind::End => incoming == 1 && outgoing == 0 && path.is_empty(),
                 _ => incoming == 1 && outgoing == 1,
@@ -1351,7 +1351,7 @@ impl Plan {
                     if !next_path.is_empty() {
                         return Err(rounds::parallel(&target.id));
                     }
-                    if origins.contains(&target.id) {
+                    if origins.contains(&target.id) && round.is_none_or(|r| r.exhausted != *edge) {
                         return Err(rounds::automatic_return(&target.id));
                     }
                     let refused = next
@@ -1476,7 +1476,7 @@ impl Plan {
         }
         self.check_round_approvals(p, &refusals)?;
         // Paths can be costed once every fork has its matching join.
-        if within_limits && self.capability_version.is_some() {
+        if errors.is_empty() && self.capability_version.is_some() {
             let peak = self.work_for(p, &costs)?;
             p.work = (peak != crate::Work::default()).then_some(peak);
         }

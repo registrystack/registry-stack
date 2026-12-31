@@ -159,10 +159,10 @@ impl Plan {
                 }),
             );
             // Authority may be a required proof that is never disclosed
-            // to the recipient, as well as a mapped approval reference.
+            // to the recipient, a mapped reference or a decision code.
             let inputs = op.origins.iter().filter_map(|(port, origin)| {
                 let path = step.inputs.get(port)?.source()?;
-                (op.inputs[port].kind == Type::Reference).then_some((origin, path))
+                Some((origin, path))
             });
             let required = op
                 .requires
@@ -198,6 +198,49 @@ impl Plan {
         Ok(uses)
     }
 
+    fn same_filing(&self, p: &Process, write: &Step, ask: &str, rule: &crate::Rounds) -> bool {
+        let (Some(op), Some(question)) = (self.operation(write), p.source_step(ask)) else {
+            return false;
+        };
+        if op.exclusive_key.is_none()
+            || op.recovery.settlement != Some(crate::Settlement::ByKey)
+            || op.recovery.protection != crate::Protection::BusinessKey
+            || op.recovery.method != crate::Method::Lookup
+        {
+            return false;
+        }
+        let reviewed: BTreeSet<_> = question
+            .inputs
+            .values()
+            .filter_map(Mapping::source)
+            .filter_map(|s| p.direct_source(s))
+            .collect();
+        // An identity or revision can be implicit in the reviewed read. A
+        // second read, even of the same operation, is a different filing.
+        let producers: BTreeSet<_> = reviewed
+            .iter()
+            .filter_map(|field| field.split_once('.').map(|(id, _)| id))
+            .chain([ask])
+            .collect();
+        let same_record = write.sources().all(|s| {
+            p.direct_source(s).is_some_and(|source| {
+                !rule.owns(source)
+                    && source
+                        .split_once('.')
+                        .is_some_and(|(id, _)| producers.contains(id))
+            })
+        });
+        same_record
+            && write.inputs.iter().all(|(port, mapping)| {
+                op.origins.contains_key(port)
+                    && (op.inputs[port].basis != Basis::Proposed
+                        || mapping
+                            .source()
+                            .and_then(|s| p.direct_source(s))
+                            .is_some_and(|s| reviewed.contains(s)))
+            })
+    }
+
     /// Reusing a decision from outside a round requires a proof on every
     /// return. A conflict changes the revision, so only a settled refusal
     /// of the same write can qualify. Origin groups still bind the read.
@@ -216,18 +259,25 @@ impl Plan {
                 {
                     continue;
                 }
-                let uses = self.exclusive_uses(p, step)?;
+                let mut uses = self.exclusive_uses(p, step)?;
+                if step.kind == Kind::Service {
+                    // A decision still comes from the officer if a contract
+                    // leaves a port unconstrained. Such a port cannot prove
+                    // that the inputs are the ones the officer was shown.
+                    for source in step.sources().filter_map(|s| p.direct_source(s)) {
+                        if source
+                            .split_once('.')
+                            .and_then(|(id, _)| p.source_step(id))
+                            .and_then(|s| self.operation(s))
+                            .is_some_and(|o| o.activity == Activity::RequestDecision)
+                        {
+                            uses.approvals.insert(source.to_owned());
+                        }
+                    }
+                }
                 for approval in uses.approvals.iter().filter(|a| !rule.owns(a)) {
                     let ask = approval.split_once('.').ok_or_else(|| conflict(step))?.0;
-                    let unchanged = self.operation(step).is_some_and(|op| {
-                        op.recovery.settlement == Some(crate::Settlement::ByKey)
-                            && op.recovery.protection == crate::Protection::BusinessKey
-                            && op.recovery.method == crate::Method::Lookup
-                            && step.inputs.keys().all(|port| op.origins.contains_key(port))
-                            && step.sources().all(|s| {
-                                p.direct_source(s).is_some_and(|source| !rule.owns(source))
-                            })
-                    });
+                    let unchanged = self.same_filing(p, step, ask, rule);
                     if !unchanged || !rule.back.iter().all(|edge| refusals[edge].contains(id)) {
                         return Err(problem(
                             "round.approval",
