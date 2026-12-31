@@ -25,6 +25,15 @@ fn graph(at: &str) -> Diagnostic {
     problem("route.invalid",at,"This route is incomplete, ambiguous, cyclic or unreachable.","Connect one start to named ends. Use exclusive splits and explicit merges, and cover every result once.")
 }
 mod rounds;
+
+/// Visit each step once, after its forward predecessors. Refusals are
+/// guaranteed on the named return edge, not just possible outcomes.
+#[derive(Default)]
+pub(crate) struct Forward {
+    pub order: Vec<String>,
+    pub refusals: Index<BTreeSet<String>>,
+}
+
 fn origin_error(at: &str) -> Diagnostic {
     problem(
         "mapping.origin",
@@ -1078,7 +1087,7 @@ impl Plan {
         p: &mut Process,
         query: &mut crate::authoring::Query,
     ) -> Checked<()> {
-        self.check_routes(p, query, BTreeSet::new())
+        self.check_routes(p, query, BTreeSet::new()).map(|_| ())
     }
 
     pub(crate) fn check_routes(
@@ -1086,7 +1095,7 @@ impl Plan {
         p: &mut Process,
         query: &mut crate::authoring::Query,
         repeat_ends: BTreeSet<&str>,
-    ) -> Checked<()> {
+    ) -> Checked<Forward> {
         // An invalid number does not prevent checking independent mappings
         // and conditions. Never cost a process with an invalid multiplier.
         let mut errors: Vec<_> = p
@@ -1111,7 +1120,7 @@ impl Plan {
         query: &mut crate::authoring::Query,
         repeat_ends: BTreeSet<&str>,
         errors: &mut Vec<Diagnostic>,
-    ) -> Checked<()> {
+    ) -> Checked<Forward> {
         p.input = match self.callable(&p.id) {
             Some(c) => c.inputs.clone(),
             None => self.trigger(p)?,
@@ -1176,12 +1185,13 @@ impl Plan {
         let mut arrivals = Index::<(String, BTreeSet<String>)>::new();
         let mut queue = VecDeque::from([(p.start.clone(), Fields::new())]);
         let mut automatic = Index::from([(p.start.clone(), BTreeSet::from([p.start.clone()]))]);
-        let mut refusals = Index::<BTreeSet<String>>::new();
+        let mut forward = Forward::default();
         let mut partial: Index<(usize, Fields)> = Index::new();
         let mut seen = BTreeSet::new();
         let mut scopes = crate::authoring::Scopes::default();
         let mut costs = Index::<crate::Work>::new();
         while let Some((id, mut state)) = queue.pop_front() {
+            forward.order.push(id.clone());
             let step = &p.steps[&id];
             let path = regions.get(&id).cloned().unwrap_or_default();
             if !seen.insert(id.clone()) {
@@ -1359,7 +1369,7 @@ impl Plan {
                                 .then(|| id.to_owned())
                         })
                         .collect();
-                    refusals.insert(edge.clone(), refused);
+                    forward.refusals.insert(edge.clone(), refused);
                     continue;
                 }
                 // A join needs every arm. One automatic alternative suffices
@@ -1469,14 +1479,13 @@ impl Plan {
         if let Some(id) = p.steps.keys().find(|s| !seen.contains(*s)) {
             return Err(graph(id));
         }
-        self.check_round_approvals(p, &refusals)?;
         // Paths can be costed once every fork has its matching join.
         if errors.is_empty() && self.capability_version.is_some() {
             let peak = self.work_for(p, &costs)?;
             p.work = (peak != crate::Work::default()).then_some(peak);
         }
         scopes.finish(query, self, p);
-        Ok(())
+        Ok(forward)
     }
 
     /// Returns the codes that no event names. They are no error.

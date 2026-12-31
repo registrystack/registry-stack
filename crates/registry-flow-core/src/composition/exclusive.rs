@@ -78,6 +78,21 @@ fn argument<'a>(step: &'a Step, field: &str) -> Option<&'a str> {
 }
 
 impl Plan {
+    pub(super) fn decision_origin(&self, origin: &crate::Origin) -> bool {
+        self.contracts.values().any(|owner| {
+            origin.provider.as_ref() == Some(&owner.provider)
+                && origin
+                    .operation
+                    .as_ref()
+                    .and_then(|name| owner.operations.get(name.as_str()))
+                    .is_some_and(|variants| {
+                        variants
+                            .iter()
+                            .any(|o| o.activity == Activity::RequestDecision)
+                    })
+        })
+    }
+
     fn exclusive_uses(&self, p: &Process, step: &Step) -> Checked<Summary> {
         let mut uses = Summary::default();
         let error = || conflict(step);
@@ -177,132 +192,13 @@ impl Plan {
                 if self
                     .operation(producer)
                     .is_some_and(|o| o.activity == Activity::RequestDecision)
-                    || producer.kind == Kind::Callable
-                        && self.contracts.values().any(|owner| {
-                            origin.provider.as_ref() == Some(&owner.provider)
-                                && origin
-                                    .operation
-                                    .as_ref()
-                                    .and_then(|name| owner.operations.get(name.as_str()))
-                                    .is_some_and(|variants| {
-                                        variants
-                                            .iter()
-                                            .any(|o| o.activity == Activity::RequestDecision)
-                                    })
-                        })
+                    || producer.kind == Kind::Callable && self.decision_origin(origin)
                 {
                     uses.approvals.insert(source.to_owned());
                 }
             }
         }
         Ok(uses)
-    }
-
-    fn same_filing(&self, p: &Process, write: &Step, ask: &str, rule: &crate::Rounds) -> bool {
-        let (Some(op), Some(question)) = (self.operation(write), p.source_step(ask)) else {
-            return false;
-        };
-        if op.exclusive_key.is_none()
-            || op.recovery.settlement != Some(crate::Settlement::ByKey)
-            || op.recovery.protection != crate::Protection::BusinessKey
-            || op.recovery.method != crate::Method::Lookup
-        {
-            return false;
-        }
-        let reviewed: BTreeSet<_> = question
-            .inputs
-            .values()
-            .filter_map(Mapping::source)
-            .filter_map(|s| p.direct_source(s))
-            .collect();
-        let unchanged = |path| {
-            let Some(source) = p.direct_source(path).filter(|s| !rule.owns(s)) else {
-                return false;
-            };
-            let Some((id, field)) = source.split_once('.') else {
-                return false;
-            };
-            if id == ask || reviewed.contains(source) {
-                return true;
-            }
-            // A native read can carry its identity and revision implicitly.
-            // A projected business field must itself have been reviewed.
-            reviewed
-                .iter()
-                .any(|s| s.split_once('.').is_some_and(|(owner, _)| owner == id))
-                && p.source_step(id)
-                    .and_then(|s| self.operation(s))
-                    .is_some_and(|read| {
-                        read.activity == Activity::ReadRecord
-                            && read.native.as_ref().is_some_and(|pin| {
-                                pin.record_type.is_some() && !pin.outputs.contains_key(field)
-                            })
-                            && read.outputs.get(field).is_some_and(|f| {
-                                f.basis == Basis::Confirmed
-                                    && matches!(f.kind, Type::Reference | Type::Integer)
-                            })
-                    })
-        };
-        write
-            .inputs
-            .keys()
-            .all(|port| op.origins.contains_key(port))
-            && write.sources().all(unchanged)
-    }
-
-    /// Reusing a decision from outside a round requires a proof on every
-    /// return. A conflict changes the revision, so only a settled refusal
-    /// of the same write can qualify. Origin groups still bind the read.
-    pub(crate) fn check_round_approvals(
-        &self,
-        p: &Process,
-        refusals: &Index<BTreeSet<String>>,
-    ) -> Checked<()> {
-        for rule in p.rounds.values() {
-            for id in &rule.members {
-                let step = &p.steps[id];
-                if step.kind != Kind::Call
-                    && self
-                        .operation(step)
-                        .is_none_or(|op| op.activity != Activity::RunRegistryAction)
-                {
-                    continue;
-                }
-                let mut uses = self.exclusive_uses(p, step)?;
-                if step.kind == Kind::Service {
-                    // A decision still comes from the officer if a contract
-                    // leaves a port unconstrained. Such a port cannot prove
-                    // that the inputs are the ones the officer was shown.
-                    for source in step.sources().filter_map(|s| p.direct_source(s)) {
-                        if source
-                            .split_once('.')
-                            .and_then(|(id, _)| p.source_step(id))
-                            .and_then(|s| self.operation(s))
-                            .is_some_and(|o| o.activity == Activity::RequestDecision)
-                        {
-                            uses.approvals.insert(source.to_owned());
-                        }
-                    }
-                }
-                for approval in uses.approvals.iter().filter(|a| !rule.owns(a)) {
-                    let ask = approval.split_once('.').ok_or_else(|| conflict(step))?.0;
-                    let unchanged = self.same_filing(p, step, ask, rule);
-                    if !unchanged || !rule.back.iter().all(|edge| refusals[edge].contains(id)) {
-                        return Err(problem(
-                            "round.approval",
-                            id,
-                            &format!(
-                                r#"The approval from "{ask}" cannot authorize "{id}" in another round."#
-                            ),
-                            &format!(
-                                r#"Ask "{ask}" again in this round. Only a confirmed refusal with the same record, revision and values permits reuse."#
-                            ),
-                        ));
-                    }
-                }
-            }
-        }
-        Ok(())
     }
 
     pub(super) fn exclusive_for(&self, p: &Process) -> Checked<Summary> {

@@ -160,7 +160,10 @@ fn an_outer_return_retires_the_inner_approval_even_after_an_ordinary_exit() {
         "outer[1]/again[1]/review",
         json!({"status":"approved","receipt":"old"}),
     );
-    assert_eq!(write.intents[0].roles["approval"], [old.clone()]);
+    assert_eq!(
+        write.intents[0].roles["approval"],
+        std::slice::from_ref(&old)
+    );
     let next = answer(&plan, &write, "outer[1]/write", json!({"status":"refused"}));
     let third = answer(
         &plan,
@@ -252,4 +255,36 @@ fn exhaustion_can_show_the_last_refusal_to_an_officer() {
         load_sources(desk(&bad)).unwrap_err()[0].code,
         "flow.round.information"
     );
+}
+
+#[test]
+fn an_approval_leaving_a_round_cannot_authorize_two_changes() {
+    let task = &DRAWING[DRAWING.find(r#"<serviceTask id="write""#).unwrap()
+        ..DRAWING.find(r#"<exclusiveGateway id="result""#).unwrap()];
+    let xml = until_approved()
+        .replace(r#"targetRef="booked""#, r#"targetRef="another""#)
+        .replace(
+            "</process>",
+            &format!(
+                r#"{}
+        <sequenceFlow id="updated" sourceRef="another" targetRef="booked"/>
+        </process>"#,
+                task.replace("assign_workshop", "assign_crew")
+                    .replace(r#"id="write""#, r#"id="another""#)
+            ),
+        );
+    let mut files = desk(&xml);
+    let mut register: Value = serde_json::from_slice(&files[REGISTER]).unwrap();
+    let mut second = register["operations"]["action"][0].clone();
+    second["settings"]["action"] = json!("assign_crew");
+    second["outputs"]["status"]["codes"] = json!(["committed"]);
+    register["operations"]["action"]
+        .as_array_mut()
+        .unwrap()
+        .push(second);
+    files.insert(REGISTER.into(), serde_json::to_vec(&register).unwrap());
+    let Err(errors) = load_sources(files) else {
+        panic!("spent the approval twice")
+    };
+    assert_eq!(errors[0].code, "flow.round.approval", "{errors:?}");
 }

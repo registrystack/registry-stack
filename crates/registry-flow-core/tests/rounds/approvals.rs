@@ -64,11 +64,31 @@ fn approved(back: &str) -> Files {
     files
 }
 
+fn refuses(files: Files) {
+    let Err(errors) = load_sources(files) else {
+        panic!("a prior decision was accepted for another change")
+    };
+    assert_eq!(errors[0].code, "flow.round.approval", "{errors:?}");
+}
+
 fn substitute(files: &mut Files, step: &str) {
     let xml = std::str::from_utf8(&files[PROCESS]).unwrap();
     let old = &xml[xml.find(r#"<serviceTask id="write""#).unwrap()
         ..xml.find(r#"<exclusiveGateway id="result""#).unwrap()];
     files.insert(PROCESS.into(), xml.replace(old, step).into_bytes());
+}
+
+fn assignment_source(files: &mut Files, source: &str) {
+    let xml = std::str::from_utf8(&files[PROCESS]).unwrap();
+    let (begin, write) = xml.split_once("assign_workshop").unwrap();
+    files.insert(
+        PROCESS.into(),
+        format!(
+            "{begin}assign_workshop{}",
+            write.replace("read.workshop", source)
+        )
+        .into_bytes(),
+    );
 }
 
 fn proposal(back: &str, proof: &str) -> Files {
@@ -160,12 +180,321 @@ fn proposal(back: &str, proof: &str) -> Files {
 }
 
 #[test]
+fn applying_a_new_proposal_cannot_reuse_a_hidden_approval() {
+    refuses(proposal("committed", "apply"));
+}
+
+#[test]
+fn opening_a_proposal_cannot_reuse_a_proof_after_commit() {
+    refuses(proposal("committed", "requires"));
+}
+
+#[test]
+fn opening_a_proposal_cannot_reuse_an_input_after_commit() {
+    refuses(proposal("committed", "input"));
+}
+
+#[test]
+fn opening_a_proposal_cannot_reuse_a_proof_after_conflict() {
+    refuses(proposal("conflict", "requires"));
+}
+
+#[test]
+fn opening_a_proposal_cannot_reuse_an_input_after_conflict() {
+    refuses(proposal("conflict", "input"));
+}
+
+#[test]
 fn owner_counts_both_proposal_commands_in_every_round() {
     let checked = load_sources(proposal("committed", "none")).unwrap();
     let summary = checked.plan.owner_summary(None);
     let view = &summary.services["assign"];
     assert_eq!(view.maximum_writes, Some(6));
     assert!(view.statements.join(" ").contains("6 registry writes"));
+}
+
+fn without_receipt(files: &mut Files) {
+    replace(
+        files,
+        PROCESS,
+        r#"<flow:input name="approval" from="review.receipt"/>"#,
+        "",
+    );
+    edit(files, REGISTER, |contract| {
+        let action = &mut contract["operations"]["action"][0];
+        for section in ["inputs", "origins"] {
+            action[section].as_object_mut().unwrap().remove("approval");
+        }
+    });
+}
+
+fn table(back: &str, before: bool) -> Files {
+    let mut files = approved(back);
+    let mut register: Value = serde_json::from_slice(&files[REGISTER]).unwrap();
+    let mut approval = register["operations"]["action"][0]["origins"]["approval"].clone();
+    approval["field"] = json!("status");
+    approval["code"] = json!("approved");
+    let read = &mut register["operations"]["read"][0];
+    read["outputs"]["class"] = json!({"type":"code","codes":["light","heavy"],"basis":"confirmed"});
+    read["native"]["outputs"]["class"] = json!("class");
+    let action = &mut register["operations"]["action"][0];
+    action["inputs"]["workshop"] =
+        json!({"type":"code","codes":["north","south"],"basis":"derived"});
+    action["origins"]["workshop"] =
+        json!({"decision":"pick","group":"rule","field":"place","inputs":{"verdict":approval}});
+    files.insert(REGISTER.into(), serde_json::to_vec(&register).unwrap());
+    without_receipt(&mut files);
+    replace(
+        &mut files,
+        "flow.yaml",
+        "connections:",
+        "decisions: [decisions/pick.dmn]\nconnections:",
+    );
+    files.insert("decisions/pick.dmn".into(), br#"
+    <definitions xmlns="https://www.omg.org/spec/DMN/20191111/MODEL/" id="rules" name="rules" namespace="urn:example:repair">
+      <decision id="pick" name="pick"><decisionTable id="table" hitPolicy="UNIQUE">
+        <input id="i1"><inputExpression id="e1" typeRef="string"><text>verdict</text></inputExpression></input>
+        <input id="i2"><inputExpression id="e2" typeRef="string"><text>class</text></inputExpression></input>
+        <output id="out" name="place" typeRef="string"><outputValues><text>"north","south"</text></outputValues></output>
+        <rule id="a"><inputEntry><text>"approved"</text></inputEntry><inputEntry><text>"light"</text></inputEntry><outputEntry><text>"north"</text></outputEntry></rule>
+        <rule id="b"><inputEntry><text>"approved"</text></inputEntry><inputEntry><text>"heavy"</text></inputEntry><outputEntry><text>"south"</text></outputEntry></rule>
+      </decisionTable></decision>
+    </definitions>"#.to_vec());
+    let task = r#"<businessRuleTask id="choose"><extensionElements><flow:decision ref="pick">
+      <flow:input name="verdict" from="review.status"/>
+      <flow:input name="class" from="read.class"/>
+    </flow:decision></extensionElements></businessRuleTask>"#;
+    if before {
+        replace(
+            &mut files,
+            PROCESS,
+            r#"sourceRef="review" targetRef="again"/>"#,
+            &format!(
+                r#"sourceRef="review" targetRef="choose"/>{task}<sequenceFlow id="chosen" sourceRef="choose" targetRef="again"/>"#
+            ),
+        );
+    } else {
+        let read = &DRAWING
+            [DRAWING.find("<serviceTask").unwrap()..DRAWING.find("<exclusiveGateway").unwrap()];
+        replace(
+            &mut files,
+            PROCESS,
+            r#"sourceRef="again" targetRef="write"/>"#,
+            &format!(
+                r#"sourceRef="again" targetRef="fresh"/>{}{}
+            <sequenceFlow id="latest" sourceRef="fresh" targetRef="choose"/>
+            <sequenceFlow id="chosen" sourceRef="choose" targetRef="write"/>"#,
+                read.replace(r#"id="read""#, r#"id="fresh""#),
+                task.replace("read.class", "fresh.class")
+            ),
+        );
+    }
+    assignment_source(&mut files, "choose.place");
+    files
+}
+
+#[test]
+fn a_table_before_the_merge_still_depends_on_the_decision() {
+    refuses(table("conflict", true));
+}
+
+#[test]
+fn a_table_combining_the_decision_with_a_new_read_cannot_retry_after_conflict() {
+    refuses(table("conflict", false));
+}
+
+#[test]
+fn a_table_combining_the_decision_with_a_new_read_cannot_repeat_after_commit() {
+    refuses(table("committed", false));
+}
+
+#[test]
+fn a_changed_table_input_is_not_the_same_filing_even_on_refusal() {
+    refuses(table("refused", false));
+}
+
+#[test]
+fn a_decision_can_control_the_write_without_being_an_action_input() {
+    let mut files = approved("conflict");
+    without_receipt(&mut files);
+    edit(&mut files, OFFICE, |office| {
+        office["operations"]["review"][0]["outputs"]["status"]["codes"] =
+            json!(["approved", "rejected"]);
+    });
+    replace(
+        &mut files,
+        PROCESS,
+        r#"sourceRef="review" targetRef="again"/>"#,
+        r#"sourceRef="review" targetRef="verdict"/>
+        <exclusiveGateway id="verdict" default="reject"/>
+        <sequenceFlow id="reject" sourceRef="verdict" targetRef="rejected"/>
+        <endEvent id="rejected"/>
+        <sequenceFlow id="approve" sourceRef="verdict" targetRef="again">
+          <conditionExpression xsi:type="bpmn:tFormalExpression">review.status = "approved"</conditionExpression>
+        </sequenceFlow>"#,
+    );
+    refuses(files);
+}
+
+fn script(source: &str) -> Files {
+    let mut files = approved("committed");
+    without_receipt(&mut files);
+    edit(&mut files, REGISTER, |contract| {
+        let action = &mut contract["operations"]["action"][0];
+        action["origins"]
+            .as_object_mut()
+            .unwrap()
+            .remove("workshop");
+        action["inputs"]["workshop"]["basis"] = json!("derived");
+    });
+    replace(
+        &mut files,
+        "flow.yaml",
+        "connections:",
+        &format!(
+            r#"scripts:
+  suggest:
+    runtime: rhai
+    file: scripts/suggest.rhai
+    inputs:
+      verdict: {{type: code, codes: [{}], basis: confirmed}}
+    outputs:
+      place: {{type: string, maximumLength: 32}}
+connections:"#,
+            if source == "review" {
+                "approved"
+            } else {
+                "open"
+            }
+        ),
+    );
+    files.insert(
+        "scripts/suggest.rhai".into(),
+        br#"fn transform(input) {
+      #{place: if input.verdict == "approved" { "north" } else { "south" }}
+    }"#
+        .to_vec(),
+    );
+    replace(
+        &mut files,
+        PROCESS,
+        r#"sourceRef="again" targetRef="write"/>"#,
+        &format!(
+            r#"sourceRef="again" targetRef="suggest"/>
+        <scriptTask id="suggest" scriptFormat="rhai"><extensionElements><flow:script ref="suggest">
+          <flow:input name="verdict" from="{source}.status"/>
+        </flow:script></extensionElements></scriptTask>
+        <sequenceFlow id="suggested" sourceRef="suggest" targetRef="write"/>"#
+        ),
+    );
+    assignment_source(&mut files, "suggest.place");
+    files
+}
+
+#[test]
+fn script_outputs_depend_on_their_inputs_even_without_an_origin_pin() {
+    load_sources(script("read")).unwrap();
+    refuses(script("review"));
+}
+
+#[test]
+fn a_called_procedure_cannot_open_another_proposal_on_the_same_receipt() {
+    let mut files = proposal("committed", "input");
+    replace(
+        &mut files,
+        "flow.yaml",
+        "connections:",
+        r#"  propose:
+    file: processes/propose.bpmn
+    callable:
+      inputs:
+        workshop: {type: string, maximumLength: 32, basis: confirmed}
+        receipt: {type: reference, basis: confirmed}
+      returns: {saved: {}, failed: {}}
+connections:"#,
+    );
+    let xml = std::str::from_utf8(&files[PROCESS]).unwrap();
+    let (head, _) = xml.split_once("<message").unwrap();
+    let (start, _) = xml.split_once(r#"<exclusiveGateway id="result""#).unwrap();
+    let open = &start[start.find(r#"<serviceTask id="write""#).unwrap()..];
+    let child = format!(
+        r#"{head}<process id="propose" isExecutable="true">
+        <startEvent id="begin"/>{}
+        <sequenceFlow id="enter" sourceRef="begin" targetRef="write"/>
+        <sequenceFlow id="check" sourceRef="write" targetRef="result"/>
+        <exclusiveGateway id="result" default="no"/>
+        <sequenceFlow id="ok" sourceRef="result" targetRef="saved">
+          <conditionExpression xsi:type="bpmn:tFormalExpression">write.status = "committed"</conditionExpression>
+        </sequenceFlow>
+        <sequenceFlow id="no" sourceRef="result" targetRef="failed"/>
+        <endEvent id="saved"/><endEvent id="failed"/>
+        </process></definitions>"#,
+        open.replace("review.receipt", "start.receipt")
+            .replace("read.workshop", "start.workshop")
+    );
+    let parent = format!(
+        r#"{}
+        <callActivity id="propose" calledElement="propose"><extensionElements>
+          <flow:input name="workshop" from="read.workshop"/>
+          <flow:input name="receipt" from="review.receipt"/>
+        </extensionElements></callActivity>
+        <exclusiveGateway id="result" default="no"/>
+        <endEvent id="failed"/><endEvent id="exhausted"/>
+        <sequenceFlow id="begin" sourceRef="start" targetRef="read"/>
+        <sequenceFlow id="question" sourceRef="read" targetRef="review"/>
+        <sequenceFlow id="enter" sourceRef="review" targetRef="again"/>
+        <sequenceFlow id="ask" sourceRef="again" targetRef="propose"/>
+        <sequenceFlow id="limit" sourceRef="again" targetRef="exhausted"/>
+        <sequenceFlow id="check" sourceRef="propose" targetRef="result"/>
+        <sequenceFlow id="back" sourceRef="result" targetRef="again">
+          <conditionExpression xsi:type="bpmn:tFormalExpression">propose.outcome = "saved"</conditionExpression>
+        </sequenceFlow>
+        <sequenceFlow id="no" sourceRef="result" targetRef="failed"/>
+        </process></definitions>"#,
+        start.split_once(r#"<serviceTask id="write""#).unwrap().0
+    );
+    files.insert("processes/propose.bpmn".into(), child.into_bytes());
+    files.insert(PROCESS.into(), parent.into_bytes());
+    refuses(files);
+}
+
+#[test]
+fn a_procedure_with_its_own_round_checks_the_required_receipt_even_before_a_call() {
+    let mut files = proposal("conflict", "input");
+    let xml = std::str::from_utf8(&files[PROCESS]).unwrap();
+    let (head, _) = xml.split_once("<message").unwrap();
+    let (_, body) = xml.split_once(r#"<serviceTask id="write""#).unwrap();
+    let (_, routes) = body.split_once(r#"<sequenceFlow id="ask""#).unwrap();
+    let tasks = body.split_once(r#"<sequenceFlow id="begin""#).unwrap().0;
+    let child = format!(
+        r#"{head}<process id="propose" isExecutable="true">
+        <startEvent id="begin"/>
+        <sequenceFlow id="enter" sourceRef="begin" targetRef="again"/>
+        <exclusiveGateway id="again" flow:maximumRounds="3" flow:exhausted="limit"/>
+        <serviceTask id="write"{tasks}<sequenceFlow id="ask"{routes}"#
+    )
+    .replace("read.workshop", "start.workshop")
+    .replace("review.receipt", "start.receipt");
+    files.insert("processes/propose.bpmn".into(), child.into_bytes());
+    files.insert(PROCESS.into(), DRAWING.as_bytes().to_vec());
+    edit(&mut files, OFFICE, |office| {
+        office["operations"]["review"][0]["outputs"]["status"]["codes"] =
+            json!(["approved", "rejected"]);
+    });
+    replace(
+        &mut files,
+        "flow.yaml",
+        "connections:",
+        r#"  propose:
+    file: processes/propose.bpmn
+    callable:
+      inputs:
+        workshop: {type: string, maximumLength: 32, basis: confirmed}
+        receipt: {type: reference, basis: confirmed}
+      returns: {booked: {}, declined: {}, escalated: {}}
+connections:"#,
+    );
+    refuses(files);
 }
 
 #[test]
