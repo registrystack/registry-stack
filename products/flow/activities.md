@@ -703,8 +703,11 @@ and the same filing, revision and values still apply. Flow looks up a missing
 receipt before it proceeds.
 
 An approval leaving a round can authorize one register change. Opening and
-applying a proposal each count as a change. A condition, rule table, script
-or called process that uses a decision still depends on that decision.
+applying a proposal each count as a change. If the change requires proof
+of a fresh decision or maps its receipt or code, earlier decisions that
+only routed the work do not count as approvals for that change. Without
+such a binding, a condition, rule table, script or called process that
+uses a decision still depends on it.
 
 A question or message can display `again.previousReason` in an optional
 string field. It is absent initially. On a return it carries the last refusal

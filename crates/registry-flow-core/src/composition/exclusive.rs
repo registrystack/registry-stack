@@ -77,6 +77,27 @@ fn argument<'a>(step: &'a Step, field: &str) -> Option<&'a str> {
     step.inputs.get(field.strip_prefix("start.")?)?.source()
 }
 
+impl Step {
+    /// Required proofs and origin-pinned inputs of the selected types.
+    pub(super) fn approval_sources<'a>(
+        &'a self,
+        op: &'a crate::Operation,
+        kinds: &'a [Type],
+    ) -> impl Iterator<Item = (&'a crate::Origin, &'a str)> {
+        let inputs = op.origins.iter().filter_map(|(port, origin)| {
+            let path = self.inputs.get(port)?.source()?;
+            kinds
+                .contains(&op.inputs.get(port)?.kind)
+                .then_some((origin, path))
+        });
+        let required = op
+            .requires
+            .iter()
+            .zip(self.evidence_sources().iter().map(String::as_str));
+        inputs.chain(required)
+    }
+}
+
 impl Plan {
     pub(super) fn decision_origin(&self, origin: &crate::Origin) -> bool {
         self.contracts.values().any(|owner| {
@@ -175,15 +196,7 @@ impl Plan {
             );
             // Authority may be a required proof that is never disclosed
             // to the recipient, as well as a mapped approval reference.
-            let inputs = op.origins.iter().filter_map(|(port, origin)| {
-                let path = step.inputs.get(port)?.source()?;
-                (op.inputs[port].kind == Type::Reference).then_some((origin, path))
-            });
-            let required = op
-                .requires
-                .iter()
-                .zip(step.evidence_sources().iter().map(String::as_str));
-            for (origin, path) in inputs.chain(required) {
+            for (origin, path) in step.approval_sources(op, &[Type::Reference]) {
                 let source = p.direct_source(path).ok_or_else(error)?;
                 let Some((id, _)) = source.split_once('.') else {
                     continue;

@@ -69,6 +69,8 @@ fn refuses(files: Files) {
         panic!("a prior decision was accepted for another change")
     };
     assert_eq!(errors[0].code, "flow.round.approval", "{errors:?}");
+    assert!(errors[0].suggested_action.contains("new decision"));
+    assert!(errors[0].suggested_action.contains("required proof"));
 }
 
 fn substitute(files: &mut Files, step: &str) {
