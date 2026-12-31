@@ -263,7 +263,7 @@ fn lookup<'a>(
         return Err(Error::Invalid);
     }
     if step.kind == Kind::User {
-        check_review(p, step, prior, false)?;
+        check_review(p, step, prior)?;
     }
     Ok((key, prior))
 }
@@ -479,7 +479,7 @@ pub(super) fn project(plan: &Plan, request: &Invocation) -> Result<Invocation> {
                     {
                         return Err(Error::Invalid);
                     }
-                    check_review(process, consumer, prior, false)?;
+                    check_review(process, consumer, prior)?;
                     protected["previous"] = prior.clone();
                     expected["@previous"] = json!([key]);
                 }
@@ -584,7 +584,7 @@ pub(super) fn project(plan: &Plan, request: &Invocation) -> Result<Invocation> {
                 {
                     return Err(Error::Invalid);
                 }
-                check_review(child, producer, prior, false)?;
+                check_review(child, producer, prior)?;
                 if prior["acceptance"]["binding"]["receipt"]["accepted"]["policy"]
                     != json!(rule.policy)
                 {

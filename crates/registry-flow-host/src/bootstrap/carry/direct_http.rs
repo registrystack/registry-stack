@@ -92,7 +92,7 @@ roles:
         let path = self.root.join(name);
         fs::write(
             &path,
-            json!({"apiVersion":ENVELOPE_V2.api_version,"kind":ENVELOPE_V2.kind,
+            json!({"apiVersion":ENVELOPE.api_version,"kind":ENVELOPE.kind,
                 "capabilityVersion":2,"secretProviders":{"file":{"root":self.root}},
                 "providers":{(alias):provider},"hooks":{}})
             .to_string(),

@@ -1130,7 +1130,6 @@ LANGUAGE_SERVER_SCHEMA_INPUTS = frozenset({
     "crates/registry-evidencectl/schemas/authoring/project.schema.json",
     "products/booking/generated/project/project.schema.json",
     "products/discovery/schemas/origins.schema.json",
-    "products/flow/generated/authoring/project.schema.json",
     "products/flow/generated/authoring/project.v1alpha2.schema.json",
     "products/notifications/generated/authoring/project.schema.json",
 })

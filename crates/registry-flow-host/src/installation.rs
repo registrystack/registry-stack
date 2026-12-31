@@ -22,11 +22,6 @@ use serde::Deserialize;
 use std::collections::BTreeMap;
 
 pub const ENVELOPE: cfg::RuntimeEnvelope = cfg::RuntimeEnvelope {
-    api_version: "id.registrystack.org/formats/flow/installation/v1alpha1",
-    kind: "FlowInstallation",
-};
-
-pub const ENVELOPE_V2: cfg::RuntimeEnvelope = cfg::RuntimeEnvelope {
     api_version: "id.registrystack.org/formats/flow/installation/v1alpha2",
     kind: "FlowInstallation",
 };
@@ -146,7 +141,7 @@ pub struct Hook {
     pub replay_seconds: BoundedU32<1, 31536000>,
     pub object_type: LocalId,
     pub action_id: Option<LocalId>,
-    #[cfg_attr(feature = "schema", schemars(!default, with = "Option<LocalId>"))]
+    #[cfg_attr(feature = "schema", schemars(!default, with = "Option<ExternalId>"))]
     #[serde(default, deserialize_with = "selectors::predecessor_field")]
     pub predecessor_field: Option<ExternalId>,
     pub hmac_sha256_key_ref: cfg::SecretReference,
@@ -169,11 +164,40 @@ fn operations<'de, D: serde::Deserializer<'de>>(
 /// Verify the installed export before interpreting its operations. Approval
 /// covers the original bytes, so formatting changes also require review.
 pub fn decode_export(bytes: &[u8], identity: &str, digest: &str) -> Result<FlowProvider> {
+    decode_approved(bytes, identity, digest, |_| {})
+}
+
+pub(crate) fn decode_approved(
+    bytes: &[u8],
+    identity: &str,
+    digest: &str,
+    correction: impl FnOnce(&Diagnostic),
+) -> Result<FlowProvider> {
     if cfg::sha256_uri(bytes) != digest {
         return Err(Error::Incompatible);
     }
-    registry_flow_core::verify_provider(bytes, identity, digest)
-        .map_err(|_private_provider_diagnostics| Error::Invalid)
+    registry_flow_core::verify_provider(bytes, identity, digest).map_err(|errors| {
+        if let Some(error) = errors.iter().find(|e| {
+            matches!(
+                e.finding.code.as_str(),
+                "config.retired-api-version" | "config.removed-key"
+            )
+        }) {
+            correction(&error.finding);
+        }
+        Error::Invalid
+    })
+}
+
+pub(crate) fn contract_correction(alias: &LocalId, finding: &Diagnostic) -> Diagnostic {
+    let mut problem = Diagnostic::error(
+        &finding.code,
+        format!("/providers/{alias}/contractRef"),
+        &finding.message,
+        &finding.suggested_action,
+    );
+    problem.artifact = Some(ENVELOPE.kind.into());
+    problem
 }
 
 impl Installation {
@@ -413,15 +437,25 @@ impl Installation {
         roles: &cfg::service_roles::ServiceRoles,
         resolve: impl Fn(&Provider) -> Result<Vec<u8>>,
     ) -> Result<serde_json::Value> {
+        self.catalogue_with_diagnostic(roles, resolve, &mut None)
+    }
+
+    pub(crate) fn catalogue_with_diagnostic(
+        &self,
+        roles: &cfg::service_roles::ServiceRoles,
+        resolve: impl Fn(&Provider) -> Result<Vec<u8>>,
+        diagnostic: &mut Option<Diagnostic>,
+    ) -> Result<serde_json::Value> {
         use serde_json::json;
         self.approved_providers(roles).map_err(|(error, _)| error)?;
         let mut providers = json!({});
         let mut hooks = json!({});
         for (alias, provider) in &self.providers {
-            let export = decode_export(
+            let export = decode_approved(
                 &resolve(provider)?,
                 provider.provider.as_str(),
                 provider.expected_digest.as_str(),
+                |d| *diagnostic = Some(contract_correction(alias, d)),
             )?;
             self.version(&export)?;
             let mut operations = json!({});
@@ -539,26 +573,16 @@ pub(crate) fn local_keys(schema: &mut schemars::Schema) {
 /// Emit the envelope consumed by RuntimeConfigLoader and the typed fields it passes on.
 #[cfg(feature = "schema")]
 pub fn schema() -> serde_json::Result<Vec<u8>> {
-    schema_for(ENVELOPE)
-}
-
-#[cfg(feature = "schema")]
-pub fn schema_v2() -> serde_json::Result<Vec<u8>> {
-    schema_for(ENVELOPE_V2)
-}
-
-#[cfg(feature = "schema")]
-fn schema_for(envelope: cfg::RuntimeEnvelope) -> serde_json::Result<Vec<u8>> {
     use serde_json::json;
     let mut doc = serde_json::to_value(schemars::schema_for!(Installation))?;
-    let mut parts = envelope.api_version.rsplit('/');
+    let mut parts = ENVELOPE.api_version.rsplit('/');
     let version = parts.next().unwrap();
     let name = parts.next().expect("installation format name");
     doc["$id"] = json!(format!(
         "https://id.registrystack.org/schemas/flow/{name}/{name}.{version}.schema.json"
     ));
-    doc["properties"]["apiVersion"] = json!({"type":"string","const":envelope.api_version});
-    doc["properties"]["kind"] = json!({"type":"string","const":envelope.kind});
+    doc["properties"]["apiVersion"] = json!({"type":"string","const":ENVELOPE.api_version});
+    doc["properties"]["kind"] = json!({"type":"string","const":ENVELOPE.kind});
     doc["required"]
         .as_array_mut()
         .expect("required fields")
@@ -567,7 +591,20 @@ fn schema_for(envelope: cfg::RuntimeEnvelope) -> serde_json::Result<Vec<u8>> {
         doc["properties"][key]["propertyNames"] = json!({"$ref":"#/$defs/LocalId"});
     }
     for (definition, selectors) in [
-        ("Variant", &["register", "human", "delivery"][..]),
+        (
+            "Variant",
+            &[
+                "register",
+                "human",
+                "delivery",
+                "external",
+                "function",
+                "directHttp",
+                "adapter",
+                "commands",
+                "evidence",
+            ][..],
+        ),
         (
             "RegisterConfig",
             &["read", "action", "collection", "proposal"][..],
@@ -597,9 +634,6 @@ fn schema_for(envelope: cfg::RuntimeEnvelope) -> serde_json::Result<Vec<u8>> {
     // An operation signs in with a token or with a client, never with both.
     let grant = &mut doc["$defs"]["Grant"];
     let credentials = json!([{"required":["tokenRef"]},{"required":["privateKeyJwt"]}]);
-    if envelope == ENVELOPE {
-        grant["oneOf"] = credentials.clone();
-    }
     // Derive the optional fields first so schemars registers both definitions.
     // A selected credential must be non-null.
     grant["properties"]["tokenRef"] = json!({"$ref":"#/$defs/SecretReference"});
@@ -609,80 +643,49 @@ fn schema_for(envelope: cfg::RuntimeEnvelope) -> serde_json::Result<Vec<u8>> {
         json!({"$ref":"#/$defs/LocalId"});
     doc["$defs"]["Hook"]["properties"]["projection"]["propertyNames"] =
         json!({"$ref":"#/$defs/ExternalId"});
-    if envelope == ENVELOPE_V2 {
-        let mut generator = schemars::SchemaGenerator::default();
-        doc["properties"]["schedules"] =
-            json!(generator.subschema_for::<BTreeMap<LocalId, ScheduleGrant>>());
-        doc["properties"]["schedules"]["propertyNames"] = json!({"$ref":"#/$defs/LocalId"});
-        doc["properties"]["schedules"]["maxProperties"] =
-            json!(registry_flow_core::target::MAXIMUM_HOOKS);
-        doc["properties"]["allowLocalScripts"] = json!({"type":"boolean","default":true});
-        doc["$defs"]["Hook"]["properties"]["predecessorField"] =
-            json!({"$ref":"#/$defs/ExternalId"});
-        doc["$defs"]["Settlement"]["enum"]
-            .as_array_mut()
-            .unwrap()
-            .push(json!("changes-requested"));
-        doc["$defs"]["HumanOutcome"]["if"] =
-            json!({"properties":{"settlement":{"const":"changes-requested"}}});
-        doc["$defs"]["HumanOutcome"]["then"] =
-            json!({"properties":{"code":{"const":"changes-requested"}}});
-        doc["$defs"]["Variant"]["properties"]["directHttp"] =
-            json!(generator.subschema_for::<crate::external::direct::Config>());
-        doc["$defs"]["Variant"]["properties"]["commands"] =
-            json!(generator.subschema_for::<crate::register::commands::Config>());
-        doc["$defs"]["Variant"]["properties"]["evidence"] =
-            json!(generator.subschema_for::<crate::evidence::Config>());
-        doc["$defs"]["Variant"]["properties"]["adapter"] =
-            json!(generator.subschema_for::<crate::adapter::Config>());
-        doc["$defs"]["Variant"]["properties"]["function"] =
-            json!(generator.subschema_for::<crate::function::Config>());
-        doc["$defs"]["Variant"]["properties"]["external"] =
-            json!(generator.subschema_for::<crate::external::Config>());
-        doc["$defs"]
-            .as_object_mut()
-            .unwrap()
-            .extend(generator.take_definitions(false));
-        doc["$defs"]["Variant"]["oneOf"]
-            .as_array_mut()
-            .unwrap()
-            .extend([
-                json!({"required":["external"]}),
-                json!({"required":["function"]}),
-                json!({"required":["directHttp"]}),
-                json!({"required":["adapter"]}),
-                json!({"required":["commands"]}),
-                json!({"required":["evidence"]}),
-            ]);
-        doc["required"]
-            .as_array_mut()
-            .unwrap()
-            .push(json!("capabilityVersion"));
-        doc["properties"]["capabilityVersion"] = json!({"const":2,"type":"integer"});
-        let grant = &mut doc["$defs"]["Grant"];
-        grant["properties"]["maximumConcurrent"] =
-            json!({"type":"integer","minimum":1,"maximum":256});
-        grant["properties"]["reconciliationRole"] = json!({"$ref":"#/$defs/LocalId"});
-        grant["required"]
-            .as_array_mut()
-            .unwrap()
-            .push(json!("variants"));
-        grant["properties"]["variants"]["type"] = json!("array");
-        grant["if"] = json!({"properties":{"variants":{"contains":{"required":["external"]}}}});
-        grant["not"] = json!({"required":["tokenRef","privateKeyJwt"]});
-        grant["then"] = json!({"not":{"anyOf":credentials},
+    let mut generator = schemars::SchemaGenerator::default();
+    doc["properties"]["schedules"] =
+        json!(generator.subschema_for::<BTreeMap<LocalId, ScheduleGrant>>());
+    doc["properties"]["schedules"]["propertyNames"] = json!({"$ref":"#/$defs/LocalId"});
+    doc["properties"]["schedules"]["maxProperties"] =
+        json!(registry_flow_core::target::MAXIMUM_HOOKS);
+    doc["properties"]["allowLocalScripts"] = json!({"type":"boolean","default":true});
+    doc["$defs"]["Hook"]["properties"]["predecessorField"] = json!({"$ref":"#/$defs/ExternalId"});
+    doc["$defs"]["HumanOutcome"]["if"] =
+        json!({"properties":{"settlement":{"const":"changes-requested"}}});
+    doc["$defs"]["HumanOutcome"]["then"] =
+        json!({"properties":{"code":{"const":"changes-requested"}}});
+    doc["$defs"]
+        .as_object_mut()
+        .unwrap()
+        .extend(generator.take_definitions(false));
+    doc["required"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("capabilityVersion"));
+    doc["properties"]["capabilityVersion"] = json!({"const":2,"type":"integer"});
+    let grant = &mut doc["$defs"]["Grant"];
+    grant["properties"]["maximumConcurrent"] = json!({"type":"integer","minimum":1,"maximum":256});
+    grant["properties"]["reconciliationRole"] = json!({"$ref":"#/$defs/LocalId"});
+    grant["required"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("variants"));
+    grant["properties"]["variants"]["type"] = json!("array");
+    grant["if"] = json!({"properties":{"variants":{"contains":{"required":["external"]}}}});
+    grant["not"] = json!({"required":["tokenRef","privateKeyJwt"]});
+    grant["then"] = json!({"not":{"anyOf":credentials},
             "properties":{"variants":{"items":{"required":["external"]}},
             "attemptTimeoutMilliseconds":{"maximum":MAXIMUM_EXTERNAL_TIMEOUT_MS}}});
-        grant["else"] = json!({
-            "if":{"properties":{"variants":{"contains":{"required":["directHttp"]}}}},
-            "then":{"properties":{"variants":{"items":{"required":["directHttp"]}}},
-                "if":{"anyOf":credentials},
-                "then":{"properties":{"variants":{"items":{"properties":{"directHttp":{"properties":{"authentication":{"const":"bearer"}}}}}}}},
-                "else":{"properties":{"variants":{"items":{"properties":{"directHttp":{"properties":{"authentication":{"const":"none"}}}}}}}}},
-            "else":{"anyOf":credentials}
-        });
-        component_schemas(&mut doc["$defs"]);
-    }
+    grant["else"] = json!({
+        "if":{"properties":{"variants":{"contains":{"required":["directHttp"]}}}},
+        "then":{"properties":{"variants":{"items":{"required":["directHttp"]}}},
+            "if":{"anyOf":credentials},
+            "then":{"properties":{"variants":{"items":{"properties":{"directHttp":{"properties":{"authentication":{"const":"bearer"}}}}}}}},
+            "else":{"properties":{"variants":{"items":{"properties":{"directHttp":{"properties":{"authentication":{"const":"none"}}}}}}}}},
+        "else":{"anyOf":credentials}
+    });
+    component_schemas(&mut doc["$defs"]);
     let mut bytes = serde_json::to_vec_pretty(&doc)?;
     bytes.push(b'\n');
     Ok(bytes)

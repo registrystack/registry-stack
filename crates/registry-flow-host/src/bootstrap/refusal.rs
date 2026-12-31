@@ -51,7 +51,7 @@ impl Site {
             return error;
         }
         let mut problem = Diagnostic::error(error.to_string(), path, message, fix);
-        problem.artifact = Some(self.envelope.kind.to_owned());
+        problem.artifact = Some(crate::installation::ENVELOPE.kind.to_owned());
         // A later refusal of the same command finds the first one here.
         let _first_reason_stays = self.refusal.set(problem);
         error
@@ -273,7 +273,7 @@ impl Site {
         let (alias, name) = operation.split_once('.').unwrap_or((operation, ""));
         let path = format!("/providers/{alias}/operations/{name}");
         let mut problem = Diagnostic::error(error.to_string(), path, message, fix);
-        problem.artifact = Some(self.envelope.kind.to_owned());
+        problem.artifact = Some(crate::installation::ENVELOPE.kind.to_owned());
         problem
     }
 

@@ -79,11 +79,11 @@ fn missing(at: &str) -> Diagnostic {
     )
 }
 
-fn valid_fields(fields: &Fields, v2: bool, source: bool) -> bool {
+fn valid_fields(fields: &Fields, source: bool) -> bool {
     fields.len() <= 128
         && fields.iter().all(|(k, f)| {
             field_name(k)
-                && f.contract_field(v2, source)
+                && f.contract_field(source)
                 && f.on
                     .iter()
                     .all(|c| fields.get("status").is_some_and(|s| s.codes.contains(c)))
@@ -188,7 +188,7 @@ fn extended(f: &Field) -> bool {
 fn extended_origin(o: &Origin) -> bool {
     o.basis.is_some() || o.inputs.values().any(extended_origin)
 }
-pub(crate) fn check_provider(provider: &FlowProvider, v2: bool) -> Checked<()> {
+pub(crate) fn check_provider(provider: &FlowProvider) -> Checked<()> {
     if !selection(&provider.version)
         || provider.events.len() + provider.requests.len() + provider.operations.len() > 512
     {
@@ -197,7 +197,7 @@ pub(crate) fn check_provider(provider: &FlowProvider, v2: bool) -> Checked<()> {
     for (name, t) in provider.events.iter().chain(provider.requests.iter()) {
         if !local(name)
             || !selection(&t.version)
-            || !valid_fields(&t.fields, v2, true)
+            || !valid_fields(&t.fields, true)
             || t.fields.values().any(|f| {
                 f.kind == Type::Collection && f.identity.is_none()
                     || extended(f) && provider.capability_version.is_none()
@@ -254,8 +254,7 @@ pub(crate) fn check_provider(provider: &FlowProvider, v2: bool) -> Checked<()> {
                 ));
             }
             if op.per_item
-                && (!v2
-                    || op.activity != Activity::RunRegistryAction
+                && (op.activity != Activity::RunRegistryAction
                     || r.method != Method::Lookup
                     || r.protection != Protection::BusinessKey
                     || r.settlement != Some(crate::Settlement::ByKey)
@@ -276,8 +275,7 @@ pub(crate) fn check_provider(provider: &FlowProvider, v2: bool) -> Checked<()> {
                 ));
             }
             if let Some(function) = &op.function {
-                if !v2
-                    || !function.accepts(op)
+                if !function.accepts(op)
                     || function.handler.as_str() != name
                     || provider.provider != format!("functions.{}", function.service)
                 {
@@ -295,8 +293,7 @@ pub(crate) fn check_provider(provider: &FlowProvider, v2: bool) -> Checked<()> {
             if modes != usize::from(external && !signature)
                 || op.settings.contains_key("request") != generic
                 || external
-                    && (!v2
-                        || provider.capability_version.is_none()
+                    && (provider.capability_version.is_none()
                         || op.native.is_some()
                         || op.settings.len() != 1 + usize::from(adapter || generic)
                         || !op.settings.contains_key("version")
@@ -365,7 +362,7 @@ pub(crate) fn check_provider(provider: &FlowProvider, v2: bool) -> Checked<()> {
             if let Some((field, _)) = op
                 .outputs
                 .iter()
-                .find(|(k, f)| field_name(k) && !f.contract_field(v2, true))
+                .find(|(k, f)| field_name(k) && !f.contract_field(true))
             {
                 return Err(problem(
                     "provider.field",
@@ -399,8 +396,8 @@ pub(crate) fn check_provider(provider: &FlowProvider, v2: bool) -> Checked<()> {
                     .chain(&op.requires)
                     .chain(&op.initiator)
                     .all(|o| valid_origin(o, 0))
-                || !valid_fields(&op.inputs, v2, false)
-                || !valid_fields(&op.outputs, v2, true)
+                || !valid_fields(&op.inputs, false)
+                || !valid_fields(&op.outputs, true)
                 || op.outputs.values().any(|f| f.basis == Basis::Unclassified)
                 || op.correlates.iter().any(|(out, input)| {
                     op.outputs
@@ -948,7 +945,7 @@ impl Plan {
                             return Err(outside_error(step, op, k, source, &file));
                         }
                     }
-                    if self.composition.is_some() && from.is_nested() {
+                    if from.is_nested() {
                         crate::nested::projection_shape(from, f, &at)?;
                     } else if !f.accepts_type(from) {
                         return Err(invalid(&at));
@@ -1064,8 +1061,7 @@ impl Plan {
                 .and_then(Mapping::source)
                 .and_then(|k| available(fields, k))
                 .ok_or_else(fail)?;
-            if source.kind != *ty || (self.composition.is_none() && source.basis == Basis::Proposed)
-            {
+            if source.kind != *ty {
                 return Err(fail());
             }
             inputs.insert(name.clone(), source.clone());
@@ -1073,23 +1069,11 @@ impl Plan {
         if inputs.len() != step.inputs.len() {
             return Err(invalid(&step.id));
         }
-        if self.composition.is_some() {
-            return d.prove_outputs(inputs);
-        }
-        let output = d.prove(inputs)?;
-        Ok(Index::from([(d.output.clone(), output)]))
+        d.prove_outputs(inputs)
     }
 
     // Check candidate substitutions with the actual origin groups from the
     // other mappings. A second equally typed read does not by itself qualify.
-    pub(crate) fn check_process(
-        &self,
-        p: &mut Process,
-        query: &mut crate::authoring::Query,
-    ) -> Checked<()> {
-        self.check_routes(p, query, BTreeSet::new()).map(|_| ())
-    }
-
     pub(crate) fn check_routes(
         &self,
         p: &mut Process,
@@ -1127,17 +1111,9 @@ impl Plan {
         };
         if let Some(s) = &p.definition.as_service {
             if s.products.is_empty()
-                || s.products.iter().any(|a| {
-                    !self.contracts.contains_key(a.as_str())
-                        || self.composition.is_none()
-                            && !p.steps.values().any(|step| {
-                                matches!(step.kind, Kind::Service | Kind::User)
-                                    && step
-                                        .reference
-                                        .split_once('.')
-                                        .is_some_and(|(alias, _)| alias == a.as_str())
-                            })
-                })
+                || s.products
+                    .iter()
+                    .any(|a| !self.contracts.contains_key(a.as_str()))
             {
                 return Err(missing(&p.id));
             }
@@ -1450,9 +1426,7 @@ impl Plan {
             step.roles = roles;
             step.item_identity = item_identity;
             step.local_outputs = local_outputs;
-            if self.composition.is_some() || decision_inputs.values().any(|f| f.step.is_some()) {
-                step.decision_inputs = decision_inputs;
-            }
+            step.decision_inputs = decision_inputs;
             step.initiator = hidden;
             step.evidence_sources = evidence;
             step.exit_codes = exits

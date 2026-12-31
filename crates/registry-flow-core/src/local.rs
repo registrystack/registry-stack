@@ -153,7 +153,7 @@ fn flatten(n: Node<'_, '_>) -> Checked<Transform> {
     }))
 }
 
-fn prepare(node: Node<'_, '_>, step: &mut Step, v2: bool) -> Checked<Local> {
+fn prepare(node: Node<'_, '_>, step: &mut Step) -> Checked<Local> {
     shape(
         node,
         &[],
@@ -172,7 +172,7 @@ fn prepare(node: Node<'_, '_>, step: &mut Step, v2: bool) -> Checked<Local> {
                 shape(n, &["name", "from"], &[])?;
                 Transform::Project(name(n, "from")?.into())
             }
-            "flatten" if v2 => flatten(n)?,
+            "flatten" => flatten(n)?,
             _ => selection(n)?,
         };
         if ops.insert(key.into(), op).is_some() {
@@ -185,14 +185,14 @@ fn prepare(node: Node<'_, '_>, step: &mut Step, v2: bool) -> Checked<Local> {
     Ok(Local::Prepare(ops))
 }
 
-pub(crate) fn parse(ext: Node<'_, '_>, step: &mut Step, v2: bool) -> Checked<()> {
+pub(crate) fn parse(ext: Node<'_, '_>, step: &mut Step) -> Checked<()> {
     shape(ext, &[], &["prepare", "each"])?;
     let n = children(ext).next().ok_or_else(|| reject(ext))?;
     if children(ext).count() != 1 {
         return Err(reject(ext));
     }
     if n.tag_name().name() == "prepare" {
-        step.local = Some(prepare(n, step, v2)?);
+        step.local = Some(prepare(n, step)?);
         return Ok(());
     }
     shape(
@@ -233,10 +233,8 @@ pub(crate) fn parse(ext: Node<'_, '_>, step: &mut Step, v2: bool) -> Checked<()>
             return Err(reject(body));
         }
         step.reference = key.into();
-    } else if v2 {
-        shape(body, &[], &["input", "project", "count", "filter", "any"])?;
     } else {
-        shape(body, &[], &["input", "project"])?;
+        shape(body, &[], &["input", "project", "count", "filter", "any"])?;
     }
     for c in children(body) {
         let id = name(c, "name")?.to_owned();
@@ -482,21 +480,12 @@ pub(crate) fn check(
         let mut failure = None;
         let decide = |fields: &Fields| {
             let d = plan.decisions.get(&step.reference)?;
-            if plan.composition.is_some() {
-                let outputs = d
-                    .prove_outputs(fields)
-                    .map_err(|d| failure = Some(d))
-                    .ok()?;
-                decision_inputs.clone_from(fields);
-                return Some(outputs);
-            }
-            if fields
-                .values()
-                .any(|f| !matches!(f.basis, Basis::Confirmed | Basis::Derived))
-            {
-                return None;
-            }
-            Some(Index::from([(d.output.clone(), d.prove(fields).ok()?)]))
+            let outputs = d
+                .prove_outputs(fields)
+                .map_err(|d| failure = Some(d))
+                .ok()?;
+            decision_inputs.clone_from(fields);
+            Some(outputs)
         };
         let outputs =
             infer_each(p, step, &inputs, decide).ok_or_else(|| failure.unwrap_or_else(error))?;
@@ -887,15 +876,7 @@ pub(crate) fn execute_with_paths(
                 } else {
                     let decision = &plan.decisions[&step.reference];
                     let site = format!("{path}[{i}]");
-                    let result = decision
-                        .apply(&args, &site, progress, trace.as_deref_mut())
-                        .map_err(|d| {
-                            if plan.composition.is_some() {
-                                d
-                            } else {
-                                bad(&site)
-                            }
-                        })?;
+                    let result = decision.apply(&args, &site, progress, trace.as_deref_mut())?;
                     json!(result)
                 };
                 values.push(value);

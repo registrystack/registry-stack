@@ -30,43 +30,27 @@ fn scalar(policy: &str) -> String {
 }
 
 #[test]
-fn legacy_single_output_bytes_and_profile_stay_fixed() {
+fn single_output_bytes_and_policy_defaults_are_stable() {
     let expected = r#"{"id":"demo","file":"decisions/sample.dmn","label":"","inputs":{"flag":"boolean"},"output":"code","codes":["go","hold"],"rules":[{"id":"all","label":"","tests":{"flag":"-"},"result":"go"}]}"#;
     let xml = scalar("UNIQUE");
     let implicit = xml.replace(r#" hitPolicy="UNIQUE""#, "");
-    assert!(read(FILE, &implicit).is_err());
-    for invalid in [
-        xml.replace(">-<", ">not-boolean<"),
-        xml.replace(">\"go\"<", ">null<"),
+    for (invalid, code) in [
+        (xml.replace(">-<", ">not-boolean<"), "flow.decision.test"),
+        (xml.replace(">\"go\"<", ">null<"), "flow.decision.literal"),
     ] {
-        assert_eq!(
-            read(FILE, &invalid).unwrap_err().code,
-            "flow.xml.unsupported"
-        );
+        assert_eq!(read(FILE, &invalid).unwrap_err().code, code);
     }
     let missing = read(FILE, &xml.replace(">-<", ">false<")).unwrap();
-    let err = missing.prove(&flag()).unwrap_err();
-    assert_eq!(err.object_id, "demo");
-    for d in [
-        read(FILE, &xml),
-        read_v2(FILE, &xml),
-        read_v2(FILE, &implicit),
-    ] {
+    let err = missing.prove_outputs(&flag()).unwrap_err();
+    assert_eq!(err.object_id, "sample");
+    for d in [read(FILE, &xml), read(FILE, &implicit)] {
         assert_eq!(serde_json::to_string(&d.unwrap()).unwrap(), expected);
-    }
-    assert!(read(
-        FILE,
-        &LEVELS.replace(r#"id="levels""#, r#"id="levels" hitPolicy="UNIQUE""#)
-    )
-    .is_err());
-    for policy in ["ANY", "FIRST", "RULE ORDER"] {
-        assert!(read(FILE, &scalar(policy)).is_err());
     }
 }
 
 #[test]
 fn native_v2_tables_accept_ordered_columns_and_supported_policies_only() {
-    let decision = read_v2(
+    let decision = read(
         FILE,
         &LEVELS.replace(r#"id="levels""#, r#"id="_Levels.2026""#),
     )
@@ -80,15 +64,14 @@ fn native_v2_tables_accept_ordered_columns_and_supported_policies_only() {
         ("FIRST", "first"),
         ("RULE ORDER", "rule-order"),
     ] {
-        let d = read_v2(FILE, &scalar(policy)).unwrap();
+        let d = read(FILE, &scalar(policy)).unwrap();
         assert_eq!(json!(d.table)["policy"], expected);
         assert_eq!(json!(d.table)["inputs"][0]["xmlId"], "in_flag");
     }
     for aggregate in ["COUNT", "SUM"] {
         let policy = format!(r#"COLLECT" aggregation="{aggregate}"#);
         let xml = table(&policy, FLAG, POINTS, &row("a", &["-"], &["1"]));
-        assert!(read(FILE, &xml).is_err());
-        let d = read_v2(FILE, &xml).unwrap();
+        let d = read(FILE, &xml).unwrap();
         assert_eq!(
             json!(d.table)["policy"],
             if aggregate == "COUNT" {
@@ -105,32 +88,31 @@ fn every_table_and_column_in_v2_has_a_stable_unique_id() {
     let xml = scalar("UNIQUE");
     for id in ["sample", "in_flag", "out_code"] {
         let missing = xml.replace(&format!(r#" id="{id}""#), "");
-        read(FILE, &missing).unwrap();
-        assert!(read_v2(FILE, &missing).is_err(), "{id}");
-        assert!(read_v2(FILE, &xml.replace(id, "all")).is_err());
+        assert!(read(FILE, &missing).is_err(), "{id}");
+        assert!(read(FILE, &xml.replace(id, "all")).is_err());
     }
 }
 
 #[test]
-fn old_single_code_calls_fail_closed_for_richer_policies() {
-    for xml in [
-        scalar("FIRST"),
-        scalar("ANY"),
-        scalar("RULE ORDER"),
-        LEVELS.to_string(),
+fn richer_decisions_never_record_a_single_code_rule() {
+    for (xml, input, expected) in [
+        (scalar("FIRST"), json!({"flag":true}), "all"),
+        (scalar("ANY"), json!({"flag":true}), "all"),
+        (scalar("RULE ORDER"), json!({"flag":true}), "all"),
+        (LEVELS.to_string(), json!({}), "ask"),
     ] {
-        let d = read_v2(FILE, &xml).unwrap();
-        let fields = Fields::from([(
-            "flag".into(),
-            Field {
-                kind: Type::Boolean,
-                ..Default::default()
-            },
-        )]);
-        assert!(d.prove(&fields).is_err());
-        assert!(d
-            .evaluate(&Index::from([("flag".into(), json!(true))]))
-            .is_err());
+        let d = read(FILE, &xml).unwrap();
+        assert!(!d.table.scalar());
+        let mut progress = crate::Progress::default();
+        d.apply(
+            &serde_json::from_value(input).unwrap(),
+            "choice",
+            &mut progress,
+            None,
+        )
+        .unwrap();
+        assert!(progress.rule.is_empty());
+        assert_eq!(progress.matched_rules["choice"], [expected]);
     }
 }
 
@@ -147,7 +129,7 @@ fn run(d: &Decision, input: Value, result: Value, rules: &[&str]) {
 
 #[test]
 fn schedule_partitions_absence_and_exact_integer_boundaries() {
-    let d = read_v2(FILE, LEVELS).unwrap();
+    let d = read(FILE, LEVELS).unwrap();
     let levels: Fields = serde_json::from_value(
         json!({"level":{"type":"integer","minimum":-1,"maximum":7,"optional":true}}),
     )
@@ -188,7 +170,7 @@ fn schedule_partitions_absence_and_exact_integer_boundaries() {
         ("[3..5]", "[2..5]", "overlap", json!({"level":2})),
         (">null<", ">8<", "gap", json!({})),
     ] {
-        let e = read_v2(FILE, &LEVELS.replace(from, to))
+        let e = read(FILE, &LEVELS.replace(from, to))
             .unwrap()
             .prove_outputs(&levels)
             .unwrap_err();
@@ -209,7 +191,7 @@ fn any_matches_the_entire_tuple_and_keeps_each_private_rule_id() {
         (format!("{other}{narrow}"), ["broad", "narrow"]),
     ] {
         let xml = table("ANY", FLAG, &outputs, &rows);
-        let d = read_v2(FILE, &xml).unwrap();
+        let d = read(FILE, &xml).unwrap();
         d.prove_outputs(&flag()).unwrap();
         run(
             &d,
@@ -218,7 +200,7 @@ fn any_matches_the_entire_tuple_and_keeps_each_private_rule_id() {
             &ids,
         );
         run(&d, json!({}), json!({"code":"go","points":2}), &["broad"]);
-        let changed = read_v2(FILE, &xml.replacen(">2<", ">3<", 1)).unwrap();
+        let changed = read(FILE, &xml.replacen(">2<", ">3<", 1)).unwrap();
         let err = changed.prove_outputs(&flag()).unwrap_err();
         assert_eq!(err.code, "flow.decision.overlap");
         assert_eq!(err.counterexample.as_ref().unwrap()["rules"], json!(ids));
@@ -232,7 +214,7 @@ fn any_matches_the_entire_tuple_and_keeps_each_private_rule_id() {
 fn first_reports_order_dependent_overlaps_and_refuses_a_wholly_shadowed_rule() {
     let a = row("specific", &["false"], &["1"]);
     let b = row("fallback", &["-"], &["2"]);
-    let d = read_v2(FILE, &table("FIRST", FLAG, POINTS, &format!("{a}{b}"))).unwrap();
+    let d = read(FILE, &table("FIRST", FLAG, POINTS, &format!("{a}{b}"))).unwrap();
     let review = d.review(&flag()).unwrap();
     let overlap = review["witnesses"]
         .as_array()
@@ -249,13 +231,13 @@ fn first_reports_order_dependent_overlaps_and_refuses_a_wholly_shadowed_rule() {
         &["specific"],
     );
     run(&d, json!({}), json!({"points":2}), &["fallback"]);
-    let shadowed = read_v2(FILE, &table("FIRST", FLAG, POINTS, &format!("{b}{a}"))).unwrap();
+    let shadowed = read(FILE, &table("FIRST", FLAG, POINTS, &format!("{b}{a}"))).unwrap();
     let e = shadowed.prove_outputs(&flag()).unwrap_err();
     assert_eq!(e.code, "flow.decision.hidden");
     assert_eq!(e.object_id, "specific");
     assert_eq!(e.counterexample.as_ref().unwrap()["winner"], "fallback");
     for policy in ["FIRST", "ANY", "UNIQUE"] {
-        let gap = read_v2(FILE, &table(policy, FLAG, POINTS, &a)).unwrap();
+        let gap = read(FILE, &table(policy, FLAG, POINTS, &a)).unwrap();
         assert_eq!(
             gap.prove_outputs(&flag()).unwrap_err().code,
             "flow.decision.gap"
@@ -272,7 +254,7 @@ fn rule_order_retains_duplicates_and_both_limits_with_proposed_control() {
         (format!("{a}{b}{c}"), [1, 2, 1], ["a", "b", "c"]),
         (format!("{b}{c}{a}"), [2, 1, 1], ["b", "c", "a"]),
     ] {
-        let d = read_v2(FILE, &table("RULE ORDER", FLAG, POINTS, &rows)).unwrap();
+        let d = read(FILE, &table("RULE ORDER", FLAG, POINTS, &rows)).unwrap();
         let mut f = flag();
         f.get_mut("flag").unwrap().basis = crate::Basis::Proposed;
         let output = d.prove_outputs(&f).unwrap();
@@ -310,7 +292,7 @@ fn collect(op: &str, values: &[i64]) -> Decision {
         .enumerate()
         .map(|(i, v)| row(&format!("r{i}"), &["true"], &[&v.to_string()]))
         .collect();
-    read_v2(
+    read(
         FILE,
         &table(
             &format!(r#"COLLECT" aggregation="{op}"#),
@@ -376,7 +358,7 @@ fn separate_missing_false_zero_and_proposed_absence_in_each_result() {
         row("positive", &["true", "null"], &["3", "true"]),
     ]
     .concat();
-    let d = read_v2(
+    let d = read(
         FILE,
         &table(
             "FIRST",
@@ -444,7 +426,7 @@ fn malformed_cells_and_unsupported_policies_fail_before_proof() {
         r#"UNIQUE" aggregation="SUM"#,
         r#"COLLECT" aggregation="COUNT"#,
     ] {
-        assert!(read_v2(FILE, &scalar(policy)).is_err(), "{policy}");
+        assert!(read(FILE, &scalar(policy)).is_err(), "{policy}");
     }
     let bool_out = r#"<output id="ok" name="ok" typeRef="boolean"/>"#;
     for (out, value) in [
@@ -461,7 +443,7 @@ fn malformed_cells_and_unsupported_policies_fail_before_proof() {
         (CODE, "\"unknown\""),
     ] {
         assert!(
-            read_v2(
+            read(
                 FILE,
                 &table("UNIQUE", FLAG, out, &row("a", &["-"], &[value]))
             )
@@ -492,7 +474,7 @@ fn malformed_cells_and_unsupported_policies_fail_before_proof() {
     ] {
         let bad = LEVELS.replacen(from, to, 1);
         assert_ne!(bad, LEVELS);
-        let err = read_v2(FILE, &bad).unwrap_err();
+        let err = read(FILE, &bad).unwrap_err();
         assert_eq!(err.file, FILE);
         assert!(err.source.as_ref().unwrap().line.is_some());
     }
@@ -502,7 +484,7 @@ fn malformed_cells_and_unsupported_policies_fail_before_proof() {
         &format!("{POINTS}{CODE}"),
         &row("value", &["-"], &["2", "\"go\""]),
     );
-    assert!(read_v2(FILE, &multiple).is_err());
+    assert!(read(FILE, &multiple).is_err());
 }
 
 fn dimensions(columns: usize, outputs: usize, rows: usize) -> String {
@@ -540,13 +522,13 @@ fn row_column_and_code_bounds_are_inclusive() {
         (1, 9, 1),
         (1, 1, 257),
     ] {
-        assert!(read_v2(FILE, &dimensions(n, m, r)).is_err());
+        assert!(read(FILE, &dimensions(n, m, r)).is_err());
     }
-    read_v2(FILE, &dimensions(8, 8, 1))
+    read(FILE, &dimensions(8, 8, 1))
         .unwrap()
         .prove_outputs(&domains(&[1; 8]))
         .unwrap();
-    read_v2(FILE, &dimensions(1, 1, 256))
+    read(FILE, &dimensions(1, 1, 256))
         .unwrap()
         .prove_outputs(&domains(&[1]))
         .unwrap();
@@ -558,19 +540,19 @@ fn row_column_and_code_bounds_are_inclusive() {
         let xml = scalar("UNIQUE")
             .replace("\"go\",\"hold\"", &codes)
             .replace("\"go\"", "\"v0\"");
-        assert_eq!(read_v2(FILE, &xml).is_ok(), (1..=128).contains(&n));
+        assert_eq!(read(FILE, &xml).is_ok(), (1..=128).contains(&n));
     }
 }
 
 #[test]
 fn refuse_excess_proof_cost_before_visiting_any_cells() {
-    let d = read_v2(FILE, &dimensions(3, 1, 1)).unwrap();
+    let d = read(FILE, &dimensions(3, 1, 1)).unwrap();
     d.prove_outputs(&domains(&[128, 128, 1])).unwrap();
     assert_eq!(
         d.prove_outputs(&domains(&[128, 128, 2])).unwrap_err().code,
         "flow.decision.limit"
     );
-    let tuples = read_v2(FILE, &dimensions(2, 8, 10)).unwrap();
+    let tuples = read(FILE, &dimensions(2, 8, 10)).unwrap();
     // Exactly one million tests and literal comparisons.
     tuples.prove_outputs(&domains(&[100, 100])).unwrap();
     assert_eq!(
@@ -580,7 +562,7 @@ fn refuse_excess_proof_cost_before_visiting_any_cells() {
             .code,
         "flow.decision.limit"
     );
-    let sum = read_v2(
+    let sum = read(
         FILE,
         &dimensions(2, 1, 34).replace("ANY", r#"COLLECT" aggregation="SUM"#),
     )
@@ -593,7 +575,7 @@ fn refuse_excess_proof_cost_before_visiting_any_cells() {
 
 #[test]
 fn fields_constrain_integer_and_code_domains_including_wide_canonical_text() {
-    let d = read_v2(FILE, LEVELS).unwrap();
+    let d = read(FILE, LEVELS).unwrap();
     for bad in [
         json!({}),
         json!({"other":{"type":"boolean"}}),
@@ -614,7 +596,7 @@ fn fields_constrain_integer_and_code_domains_including_wide_canonical_text() {
         &["after"],
     );
     let bad_code = dimensions(1, 1, 1).replace(">-<", ">\"v1\"<");
-    let e = read_v2(FILE, &bad_code)
+    let e = read(FILE, &bad_code)
         .unwrap()
         .prove_outputs(&domains(&[1]))
         .unwrap_err();
@@ -635,7 +617,7 @@ fn permutations_change_only_order_sensitive_outcomes() {
         (format!("{left}{right}{other}"), 7, "left"),
         (format!("{right}{left}{other}"), 3, "right"),
     ] {
-        let d = read_v2(FILE, &table("FIRST", &inputs, POINTS, &rows)).unwrap();
+        let d = read(FILE, &table("FIRST", &inputs, POINTS, &rows)).unwrap();
         d.prove_outputs(&domain).unwrap();
         run(
             &d,
@@ -649,7 +631,7 @@ fn permutations_change_only_order_sensitive_outcomes() {
         format!("{left}{right}{other}"),
         format!("{right}{left}{other}"),
     ] {
-        let d = read_v2(FILE, &table("UNIQUE", &inputs, POINTS, &rows)).unwrap();
+        let d = read(FILE, &table("UNIQUE", &inputs, POINTS, &rows)).unwrap();
         d.prove_outputs(&domain).unwrap();
         run(
             &d,
@@ -662,7 +644,7 @@ fn permutations_change_only_order_sensitive_outcomes() {
 
 #[test]
 fn narrow_and_wide_integer_fields_enforce_distinct_wire_encodings() {
-    let d = read_v2(FILE, LEVELS).unwrap();
+    let d = read(FILE, LEVELS).unwrap();
     for (bounds, accepted, refused) in [
         (
             json!({"type":"integer","minimum":0,"maximum":9}),

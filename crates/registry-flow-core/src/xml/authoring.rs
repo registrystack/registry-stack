@@ -11,11 +11,11 @@ fn declaration() -> ProcessFile {
 }
 
 fn parse_process(text: &str, callable: bool) -> Checked<Process> {
-    process_v2(text, &declaration(), callable)
+    process(text, &declaration(), callable)
 }
 
 fn table(text: &str) -> Checked<Decision> {
-    decision::read_v2("decisions/fee_band.dmn", text)
+    decision::read("decisions/fee_band.dmn", text)
 }
 
 fn step(body: &str) -> String {
@@ -31,11 +31,8 @@ fn wait(timer: &str) -> String {
 }
 
 #[test]
-fn editor_default_hit_policy_is_unique_only_in_the_new_profile() {
+fn editor_default_hit_policy_is_unique() {
     let saved = FEE.replace(r#" hitPolicy="UNIQUE""#, "");
-    let err = decision::read("decisions/fee_band.dmn", &saved).unwrap_err();
-    assert_eq!(err.code, "flow.xml.unsupported");
-    assert_eq!(err.object_id, "bands");
     let explicit = table(FEE).unwrap();
     let implicit = table(&saved).unwrap();
     assert_eq!(json!(implicit), json!(explicit));
@@ -46,14 +43,13 @@ fn editor_default_hit_policy_is_unique_only_in_the_new_profile() {
             Index::from([("level".into(), level)])
         };
         assert_eq!(
-            implicit.evaluate(&input).unwrap().id,
-            explicit.evaluate(&input).unwrap().id
+            implicit.evaluate_outputs(&input).unwrap(),
+            explicit.evaluate_outputs(&input).unwrap()
         );
     }
     for policy in ["FIRST", "ANY", "RULE ORDER"] {
         let changed = FEE.replace("UNIQUE", policy);
         assert!(table(&changed).is_ok());
-        assert!(decision::read("decisions/fee_band.dmn", &changed).is_err());
     }
     for policy in ["", "COLLECT", "unique"] {
         assert!(table(&FEE.replace("UNIQUE", policy)).is_err());
@@ -66,7 +62,6 @@ fn a_none_start_needs_a_callable_declaration() {
         r#"<extensionElements><flow:request ref="local.quote"/></extensionElements>"#,
         "",
     );
-    assert!(process(&text, &declaration()).is_err());
     assert!(parse_process(&text, false).is_err());
     assert_eq!(
         json!(parse_process(&text, true).unwrap().steps["start"].kind),
@@ -83,7 +78,6 @@ fn call_activity_is_a_local_reference_with_direct_mappings() {
         <flow:input name="currency" value="coin"/>
         </extensionElements></callActivity>"#,
     );
-    assert!(process(&text, &declaration()).is_err());
     let p = parse_process(&text, false).unwrap();
     let call = &p.steps["fee"];
     assert_eq!(json!(call.kind), "call");
@@ -145,7 +139,6 @@ fn wait_keeps_elapsed_time_and_absolute_instants_distinct_from_deadlines() {
         ),
     ] {
         let text = wait(xml);
-        assert!(process(&text, &declaration()).is_err());
         let p = parse_process(&text, false).unwrap();
         assert_eq!(json!(p.steps["fee"].kind), "wait");
         assert_eq!(json!(p.steps["fee"])["wait"], expected);
@@ -182,7 +175,6 @@ fn a_private_source_qualifies_one_role_without_overwriting_the_producer() {
         </flow:call></extensionElements>
     </serviceTask>"#,
     );
-    assert!(process(&text, &declaration()).is_err());
     let p = parse_process(&text, false).unwrap();
     assert_eq!(p.steps["fee"].sources["file"], "read");
     assert_eq!(json!(p.steps["fee"])["sourceNames"]["file"], "finding");
@@ -202,8 +194,7 @@ fn gateway_direction_comes_from_sequence_flow_endpoints() {
     let saved = permit
         .replace(r#" gatewayDirection="Diverging""#, "")
         .replace(r#" gatewayDirection="Converging""#, "");
-    let explicit = process(permit, &declaration()).unwrap();
-    assert!(process(&saved, &declaration()).is_err());
+    let explicit = parse_process(permit, false).unwrap();
     assert_eq!(
         json!(parse_process(&saved, false).unwrap()),
         json!(explicit)
@@ -235,8 +226,7 @@ fn lanes_documentation_and_annotations_are_inert_and_checked() {
             "</businessRuleTask>",
             "<documentation>Check</documentation></businessRuleTask>",
         );
-    assert!(process(&saved, &declaration()).is_err());
-    let original = process(QUOTE, &declaration()).unwrap();
+    let original = parse_process(QUOTE, false).unwrap();
     assert_eq!(
         json!(parse_process(&saved, false).unwrap()),
         json!(original)

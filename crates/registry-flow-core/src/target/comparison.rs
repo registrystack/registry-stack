@@ -181,11 +181,7 @@ impl Comparison {
     }
 
     fn check(&mut self, plan: &Plan, target: &Target) {
-        let version = if plan.composition.is_some() {
-            ProjectVersion::V1alpha2
-        } else {
-            ProjectVersion::V1alpha1
-        };
+        let version = ProjectVersion::V1alpha2;
         if !target.project_versions.contains(&version) {
             self.mismatch(
                 Requirement::ProjectVersion,

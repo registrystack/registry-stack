@@ -269,13 +269,6 @@ fn recovery(op: &Operation) -> String {
         Some(Settlement::ByKey) => text.push_str(" Settle using the original key."),
         Some(Settlement::AfterCutoff) => text.push_str(" Settle after the cutoff."),
         Some(Settlement::Manual) => text.push_str(" Settlement requires manual review."),
-        None if !matches!(
-            op.activity,
-            Activity::ReadRecord | Activity::CallExternal | Activity::HttpRequest
-        ) =>
-        {
-            text.push_str(" Settlement after a stop is unknown in this legacy export.")
-        }
         _ => {}
     }
     if r.keeps_every_key {
@@ -400,7 +393,7 @@ fn delivery(plan: &Plan, p: &Process, s: &Step, out: &mut Vec<String>) {
         op.recipient,
         mappings(plan, p, s)
     ));
-    if plan.composition.is_some() && crate::recovery::opens_for_applicant(op) {
+    if crate::recovery::opens_for_applicant(op) {
         out.push(format!(
             "{at} opens the document for the person who applied. Flow takes that person from the verified sign-in that started the run, never from a field."
         ));
@@ -806,7 +799,7 @@ fn tables(plan: &Plan) -> Index<Vec<String>> {
                     )
                 }
             });
-            let rows = d.explanation().into_iter().chain(rows).collect();
+            let rows = std::iter::once(d.explanation()).chain(rows).collect();
             (id.clone(), rows)
         })
         .collect()

@@ -196,7 +196,7 @@ fn the_platform_reader_and_json_roundtrip_ordered_sources() {
     let doc = Reader::new("flow.yaml")
         .read(
             &serde_json::to_vec(&source).unwrap(),
-            &Expect::one(&registry_flow_core::PROJECT_V2_FORMAT),
+            &Expect::one(&registry_flow_core::PROJECT_FORMAT),
         )
         .unwrap();
     let request: HttpRequest = doc.decode_at("/httpRequests/visit").unwrap();

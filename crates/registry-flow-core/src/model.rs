@@ -42,20 +42,14 @@ pub(crate) const CALL_SETTINGS: &[&str] = &[
     "granteeKind",
 ];
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct FlowProject {
-    /// Omit for the original scalar capability set.
-    #[serde(skip_serializing_if = "Option::is_none")]
+/// Normalized project data after checking composition and schedules.
+#[derive(Debug, Clone)]
+pub(crate) struct FlowProject {
     pub capability_version: Option<BoundedU32<2, 2>>,
     pub project: ProjectIdentity,
     pub processes: BTreeMap<LocalId, ProcessFile>,
-    #[serde(default)]
     pub decisions: UniqueList<String>,
-    #[serde(default)]
     pub connections: BTreeMap<LocalId, String>,
-    #[serde(default)]
     pub copies: BTreeMap<LocalId, CopyOrigin>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -496,16 +490,12 @@ pub struct Field {
     pub on: UniqueList<LocalId>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(deny_unknown_fields)]
+/// The checked example input and expectations. Events run on its timeline.
+#[derive(Debug, Clone, Serialize)]
 pub struct FlowExample {
     pub process: LocalId,
     pub input: Value,
-    pub responses: Index<Value>,
     pub expect: Expectation,
-    #[serde(default)]
-    pub clock: Vec<ClockAdvance>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

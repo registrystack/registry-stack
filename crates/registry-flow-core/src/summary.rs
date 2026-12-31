@@ -99,8 +99,6 @@ impl crate::schedule::Schedule {
 // independently but take maxima over alternative routes, including expiry.
 #[derive(Clone, Default)]
 struct Exposure {
-    legacy_requests: u64,
-    legacy_attempts: u64,
     questions: u64,
     writes: u64,
     messages: u64,
@@ -114,8 +112,6 @@ impl Exposure {
             PathMerge::Parallel => a.checked_add(b),
             PathMerge::Sequence(count) => a.checked_add(b.checked_mul(count)?),
         };
-        self.legacy_requests = combine(self.legacy_requests, other.legacy_requests)?;
-        self.legacy_attempts = combine(self.legacy_attempts, other.legacy_attempts)?;
         self.questions = combine(self.questions, other.questions)?;
         self.writes = combine(self.writes, other.writes)?;
         self.messages = combine(self.messages, other.messages)?;
@@ -140,12 +136,6 @@ fn exposure(plan: &Plan, p: &Process, cache: &mut Index<Exposure>) -> Exposure {
             current.questions += u64::from(op.activity.human());
             current.writes += u64::from(op.activity.changes_register());
             current.messages += u64::from(op.activity == Activity::SendMessage);
-            // Only legacy plans lack scalar bounds. They contain no
-            // call activities, so only these direct operations count.
-            if plan.composition.is_none() {
-                current.legacy_requests += 1;
-                current.legacy_attempts += u64::from(op.recovery.maximum_attempts.get());
-            }
             *current
                 .recipients
                 .entry(op.recipient.to_string())
@@ -395,9 +385,7 @@ impl Plan {
                         s.reference,
                         s.mapped_fields()
                     ));
-                    if let Some(explanation) = self.decisions[&s.reference].explanation() {
-                        lines.push(explanation);
-                    }
+                    lines.push(self.decisions[&s.reference].explanation());
                 } else if let Some(wait) = &s.wait {
                     let when = match wait {
                         Wait::Delay(seconds) => format!("for {}", elapsed(*seconds)),
@@ -452,9 +440,7 @@ impl Plan {
                         op.purpose,
                         activity(op.activity)
                     ));
-                    if self.composition.is_some() {
-                        lines.extend(delivery(op, body, s).map(|line| format!("At {at}, {line}")));
-                    }
+                    lines.extend(delivery(op, body, s).map(|line| format!("At {at}, {line}")));
                     if let Some(note) = op.unproven_note() {
                         lines.push(format!("At {at}, {note}"));
                     }
@@ -482,7 +468,7 @@ impl Plan {
             .as_ref()
             .and_then(|c| c.bounds.get(&p.id))
             .map(|b| (b.requests, b.attempts))
-            .unwrap_or((exposures.legacy_requests, exposures.legacy_attempts));
+            .expect("checked request bounds");
         if maximum_requests > 0 {
             lines.push(format!("A run can make up to {maximum_requests} external {} and up to {maximum_attempts} delivery {}.",
                 if maximum_requests==1 {"request"} else {"requests"},

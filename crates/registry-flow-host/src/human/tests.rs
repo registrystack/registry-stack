@@ -422,15 +422,14 @@ fn separate_change_settlement_is_not_an_open_supplement() {
     for supported in ["approved", "rejected", "answered"] {
         assert!(serde_json::from_value::<Settlement>(json!(supported)).is_ok());
     }
-    assert!(serde_json::from_value::<Settlement>(json!("changes-requested")).is_err());
+    assert!(serde_json::from_value::<Settlement>(json!("supplement")).is_err());
 }
 
 #[test]
-fn return_settlement_is_explicit_in_the_versioned_selector_only() {
-    use crate::installation::selectors::Typed;
+fn return_settlement_requires_the_exact_spelling() {
     for label in ["approved", "rejected", "answered", "changes-requested"] {
-        let selected: Typed<Settlement> = serde_json::from_value(json!(label)).unwrap();
-        assert_eq!(json!(selected.0), label);
+        let selected: Settlement = serde_json::from_value(json!(label)).unwrap();
+        assert_eq!(json!(selected), label);
     }
     for label in [
         "changed",
@@ -438,12 +437,12 @@ fn return_settlement_is_explicit_in_the_versioned_selector_only() {
         "changes_requested",
         "ChangesRequested",
     ] {
-        assert!(serde_json::from_value::<Typed<Settlement>>(json!(label)).is_err());
+        assert!(serde_json::from_value::<Settlement>(json!(label)).is_err());
     }
     assert!(serde_json::from_value::<HumanOutcome>(json!({
         "settlement":"changes-requested", "code":"changes-requested"
     }))
-    .is_err());
+    .is_ok());
 }
 
 fn returning() -> (Config, Operation) {

@@ -118,14 +118,12 @@ roles:
 
 #[cfg(feature = "schema")]
 #[test]
-fn only_the_v2_installation_schema_selects_an_officer() {
-    use registry_flow_host::installation::{schema, schema_v2};
-    let old: Value = serde_json::from_slice(&schema().unwrap()).unwrap();
-    let new: Value = serde_json::from_slice(&schema_v2().unwrap()).unwrap();
+fn the_installation_schema_selects_an_officer() {
+    let doc: Value =
+        serde_json::from_slice(&registry_flow_host::installation::schema().unwrap()).unwrap();
     let pointer = "/$defs/Grant/properties/reconciliationRole";
-    assert!(old.pointer(pointer).is_none());
     assert_eq!(
-        new.pointer(pointer),
+        doc.pointer(pointer),
         Some(&json!({"$ref":"#/$defs/LocalId"}))
     );
 }

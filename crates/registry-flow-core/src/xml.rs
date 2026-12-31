@@ -24,7 +24,6 @@ pub(crate) const DMN: &str = "https://www.omg.org/spec/DMN/20191111/MODEL/";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Profile {
-    Legacy,
     Entry,
     Procedure,
 }
@@ -177,7 +176,7 @@ pub(crate) fn shape(n: Node<'_, '_>, attrs: &[&str], allowed: &[&str]) -> Checke
 
 impl Profile {
     fn shape(self, n: Node<'_, '_>, attrs: &[&str], allowed: &[&str]) -> Checked<()> {
-        check_shape(n, attrs, allowed, self != Self::Legacy)
+        check_shape(n, attrs, allowed, true)
     }
 }
 
@@ -627,7 +626,7 @@ fn extension(n: Node<'_, '_>, step: &mut Step, profile: Profile) -> Checked<()> 
         return Ok(());
     }
     if step.kind == Kind::Local {
-        return crate::local::parse(ext, step, profile != Profile::Legacy);
+        return crate::local::parse(ext, step);
     }
     if step.kind == Kind::End {
         shape(ext, &[], &["output"])?;
@@ -676,11 +675,7 @@ fn extension(n: Node<'_, '_>, step: &mut Step, profile: Profile) -> Checked<()> 
     }
     for input in children(op) {
         if input.tag_name().name() == "source" {
-            if profile == Profile::Legacy {
-                shape(input, &["role", "step"], &[])?;
-            } else {
-                shape(input, &["role", "step", "source"], &[])?;
-            }
+            shape(input, &["role", "step", "source"], &[])?;
             let role = attr(input, "role")?;
             let producer = attr(input, "step")?;
             if !local(role)
@@ -818,10 +813,6 @@ fn recheck(n: Node<'_, '_>, language: Option<&str>, p: &mut Process) -> Checked<
     Ok(())
 }
 
-pub(crate) fn process(text: &str, decl: &ProcessFile) -> Checked<Process> {
-    read_process(text, decl, Profile::Legacy)
-}
-
 /// A provider error can be about a setting that also makes the call invalid.
 /// Read only the task label for that diagnostic, never an executable step.
 pub(crate) fn service_label(text: &str, reference: &str) -> Option<String> {
@@ -848,7 +839,7 @@ pub(crate) fn service_label(text: &str, reference: &str) -> Option<String> {
     label
 }
 
-pub(crate) fn process_v2(text: &str, decl: &ProcessFile, callable: bool) -> Checked<Process> {
+pub(crate) fn process(text: &str, decl: &ProcessFile, callable: bool) -> Checked<Process> {
     let profile = if callable {
         Profile::Procedure
     } else {
@@ -889,7 +880,7 @@ fn read_process(text: &str, decl: &ProcessFile, profile: Profile) -> Checked<Pro
         "endEvent",
         "sequenceFlow",
     ];
-    if profile != Profile::Legacy {
+    {
         elements.extend([
             "scriptTask",
             "callActivity",
@@ -923,10 +914,9 @@ fn read_process(text: &str, decl: &ProcessFile, profile: Profile) -> Checked<Pro
     let mut gateways = Vec::new();
     // Sequence flows can precede their merge in the XML. Plain drawings
     // keep the original condition language of quoted codes only.
-    let rounds = profile != Profile::Legacy
-        && children(body).any(|n| {
-            n.has_tag_name((BPMN, "exclusiveGateway")) && n.has_attribute((EXT, "maximumRounds"))
-        });
+    let rounds = children(body).any(|n| {
+        n.has_tag_name((BPMN, "exclusiveGateway")) && n.has_attribute((EXT, "maximumRounds"))
+    });
     for n in children(body) {
         let kind = match n.tag_name().name() {
             "documentation" | "laneSet" | "textAnnotation" | "association" => continue,
@@ -993,9 +983,7 @@ fn read_process(text: &str, decl: &ProcessFile, profile: Profile) -> Checked<Pro
                 Kind::Wait
             }
             "boundaryEvent"
-                if profile != Profile::Legacy
-                    && children(n)
-                        .any(|c| c.has_tag_name((BPMN, "conditionalEventDefinition"))) =>
+                if children(n).any(|c| c.has_tag_name((BPMN, "conditionalEventDefinition"))) =>
             {
                 profile.shape(
                     n,
@@ -1050,17 +1038,11 @@ fn read_process(text: &str, decl: &ProcessFile, profile: Profile) -> Checked<Pro
                     &["id", "name", "gatewayDirection", "default"],
                     &["incoming", "outgoing"],
                 )?;
-                if profile != Profile::Legacy {
+                {
                     // Resolve after linking all sequence flows. A modeler may
                     // omit both direction and the redundant incoming/outgoing.
                     gateways.push(n);
                     Kind::Split
-                } else {
-                    match attr(n, "gatewayDirection")? {
-                        "Diverging" => Kind::Split,
-                        "Converging" if !n.has_attribute("default") => Kind::Merge,
-                        _ => return Err(reject(n)),
-                    }
                 }
             }
             name => {

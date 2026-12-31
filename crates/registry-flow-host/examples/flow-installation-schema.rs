@@ -2,11 +2,9 @@
 use std::io::{self, Write};
 
 fn main() -> io::Result<()> {
-    use registry_flow_host::installation::{schema, schema_v2};
-    let bytes = match std::env::args().skip(1).collect::<Vec<_>>().as_slice() {
-        [] => schema()?,
-        [version] if version == "v1alpha2" => schema_v2()?,
-        _ => return Err(io::Error::other("expected no arguments or v1alpha2")),
-    };
+    if std::env::args_os().nth(1).is_some() {
+        return Err(io::Error::other("expected no arguments"));
+    }
+    let bytes = registry_flow_host::installation::schema()?;
     io::stdout().write_all(&bytes)
 }

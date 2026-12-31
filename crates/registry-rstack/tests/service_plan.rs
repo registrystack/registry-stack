@@ -546,7 +546,7 @@ fn write_small_flow(project: &Path) {
     for (file, contents) in [
         (
             "flow.yaml",
-            r#"apiVersion: id.registrystack.org/formats/flow/project/v1alpha1
+            r#"apiVersion: id.registrystack.org/formats/flow/project/v1alpha2
 kind: FlowProject
 project: {id: quotes, version: "1"}
 processes:

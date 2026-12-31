@@ -199,8 +199,6 @@ impl ExampleV2 {
                 process: self.process,
                 input: self.input,
                 expect: self.expect,
-                clock: Vec::new(),
-                responses: Index::new(),
             },
             Timeline {
                 start,
@@ -315,7 +313,7 @@ impl ProjectV2 {
                     || interface.inputs.len() > 128
                     || interface.inputs.iter().any(|(name, f)| {
                         !field_name(name)
-                            || !f.contract_field(true, false)
+                            || !f.contract_field(false)
                             || !f.on.is_empty()
                             || f.basis == Basis::Unclassified
                             || f.constant && f.basis == Basis::Confirmed
@@ -669,7 +667,7 @@ impl Plan {
                 || field.optional
                 || field.constant
                 || !field.on.is_empty()
-                || !field.contract_field(true, true)
+                || !field.contract_field(true)
                 || !field.accepts_type(original)
                 || field.publish && !original.publish
             {

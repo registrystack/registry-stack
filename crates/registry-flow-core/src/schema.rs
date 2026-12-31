@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Generate closed envelopes from the same reader and report types used by
 //! the CLI. Dynamic payloads are checked against the selected contract.
-use crate::{Diagnostic, FlowExample, FlowProject, FlowProvider, Index, Plan, Progress, Review};
+use crate::{Diagnostic, FlowProvider, Index, Plan, Progress, Review};
 use registry_platform_yaml::{Digest, ExternalId, LocalId};
 use schemars::{schema_for, JsonSchema};
 use serde_json::{json, Value};
@@ -28,7 +28,7 @@ struct FlowReport {
     diagnostics: Vec<Diagnostic>,
 }
 
-fn normalize(schema: &mut Value, key: &str, version: &str) {
+fn normalize(schema: &mut Value, key: &str) {
     let Value::Object(m) = schema else { return };
     if m.get("default").is_some_and(Value::is_null) {
         m.remove("default");
@@ -57,10 +57,10 @@ fn normalize(schema: &mut Value, key: &str, version: &str) {
             "minimum".into(),
             if positive {
                 json!(1)
-            } else if version == V2
-                && m.get("format")
-                    .and_then(Value::as_str)
-                    .is_some_and(|f| f.starts_with("uint"))
+            } else if m
+                .get("format")
+                .and_then(Value::as_str)
+                .is_some_and(|f| f.starts_with("uint"))
             {
                 json!(0)
             } else {
@@ -88,27 +88,26 @@ fn normalize(schema: &mut Value, key: &str, version: &str) {
                 | "decisions"
                 | "contracts"
                 | "providerDigests"
-        ) || version == V2
-            && matches!(
-                key,
-                "interfaces"
-                    | "answerRoles"
-                    | "imports"
-                    | "definitions"
-                    | "products"
-                    | "returns"
-                    | "sources"
-                    | "sourceNames"
-                    | "bounds"
-                    | "deadlinesDays"
-                    | "scripts"
-                    | "rechecks"
-                    | "rounds"
-                    | "exits"
-                    | "scriptPins"
-                    | "schedules"
-                    | "schedulePreviews"
-            ) {
+        ) || matches!(
+            key,
+            "interfaces"
+                | "answerRoles"
+                | "imports"
+                | "definitions"
+                | "products"
+                | "returns"
+                | "sources"
+                | "sourceNames"
+                | "bounds"
+                | "deadlinesDays"
+                | "scripts"
+                | "rechecks"
+                | "rounds"
+                | "exits"
+                | "scriptPins"
+                | "schedules"
+                | "schedulePreviews"
+        ) {
             "LocalId"
         } else {
             "ExternalId"
@@ -134,19 +133,18 @@ fn normalize(schema: &mut Value, key: &str, version: &str) {
                 if child == true || child == &json!({}) {
                     *child = json!({"x-registry-passthrough":"The compiled input, operation or output contract checks this projection."});
                 }
-                normalize(child, field, version);
+                normalize(child, field);
             }
         } else if matches!(name.as_str(), "items" | "additionalProperties") {
-            normalize(sub, name, version)
+            normalize(sub, name)
         } else if let Value::Array(values) = sub {
             for v in values {
-                normalize(v, key, version)
+                normalize(v, key)
             }
         }
     }
 }
 
-const V1: &str = "v1alpha1";
 const V2: &str = "v1alpha2";
 
 // A single step name or a path through calls and qualified item/pass sites.
@@ -245,8 +243,8 @@ fn document<T: JsonSchema>(
     let mut generator = schemars::SchemaGenerator::default();
     let _ = generator.subschema_for::<LocalId>();
     let _ = generator.subschema_for::<ExternalId>();
-    if name == "report" && version == V2 {
-        // The serialized plan types omit these members from the original profile.
+    if name == "report" {
+        // Some plan members need more specific schemas than the derive supplies.
         // Use the reader's types for their definitions here as well.
         v["$defs"]["Plan"]["properties"]["composition"] =
             json!(generator.subschema_for::<crate::Composition>());
@@ -315,7 +313,7 @@ fn document<T: JsonSchema>(
             "examples":{"type":"array","items":{"type":"string"}},"template":{"type":"string"},"ends":{"type":"array","items":{"type":"string"}},"next":{"type":"string"}
         }});
     }
-    if version == V2 && matches!(name, "mapping" | "provider" | "report") {
+    if matches!(name, "mapping" | "provider" | "report") {
         v["$defs"]["Activity"]["enum"]
             .as_array_mut()
             .unwrap()
@@ -350,7 +348,7 @@ fn document<T: JsonSchema>(
     for (key, definition) in generator.take_definitions(false) {
         definitions.entry(key).or_insert(definition);
     }
-    normalize(&mut v, "", version);
+    normalize(&mut v, "");
     if name == "report" {
         v["properties"]["status"] = json!({"type":"string","enum":["complete","domain-refusal","usage-error","operational-failure"]});
         // A shared reader error can precede a compiled process. The CLI
@@ -367,7 +365,7 @@ fn document<T: JsonSchema>(
             "objectId":false, "field":false, "file":false, "examples":false,
             "affected":false, "counterexample":false
         }});
-        if version == V2 {
+        {
             // imports::resolve prefixes the local source once per imported
             // package, up to its depth limit. Authored paths stay local.
             let file = &mut v["$defs"]["ProcessFile"]["properties"]["file"];
@@ -402,7 +400,7 @@ fn document<T: JsonSchema>(
                 json!({"$ref":"#/$defs/Digest"});
         }
     }
-    if version == V2 && name == "mapping" {
+    if name == "mapping" {
         v["properties"]
             .as_object_mut()
             .unwrap()
@@ -412,7 +410,7 @@ fn document<T: JsonSchema>(
             .unwrap()
             .retain(|k| k != "capabilityVersion");
     }
-    if version == V2 && matches!(name, "mapping" | "provider" | "report") {
+    if matches!(name, "mapping" | "provider" | "report") {
         for (name, tag) in [("HttpRead", "fixed-read"), ("HttpMapping", "direct")] {
             let shape = &mut v["$defs"][name];
             shape["properties"]["type"] = json!({"type":"string","const":tag});
@@ -462,7 +460,7 @@ fn document<T: JsonSchema>(
             json!(generator.subschema_for::<registry_platform_yaml::BoundedU32<1, 31536000>>());
         recovery["keepsEveryKey"] = json!({"type":"boolean"});
     }
-    if name == "project" && version == V2 {
+    if name == "project" {
         let direct = &mut v["$defs"]["HttpRequest"]["properties"];
         direct["responses"]["propertyNames"] =
             json!({"$ref":"#/$defs/ExternalId","pattern":"^([1-5][0-9]{2}|default)$"});
@@ -479,15 +477,11 @@ fn document<T: JsonSchema>(
         for caller in ["Machine", "Page"] {
             v["$defs"][caller]["properties"]["roles"]["minItems"] = json!(1);
         }
-        let callers = if version == V2 {
-            "CallersV2"
-        } else {
-            "Callers"
-        };
+        let callers = "CallersV2";
         v["$defs"][callers]["minProperties"] = json!(1);
         v["$defs"]["Service"]["properties"]["products"]["minItems"] = json!(1);
     }
-    if version == V2 && matches!(name, "project" | "report") {
+    if matches!(name, "project" | "report") {
         let callable = &mut v["$defs"]["Callable"]["properties"];
         callable["inputs"]["maxProperties"] = json!(128);
         callable["returns"]["minProperties"] = json!(1);
@@ -496,7 +490,7 @@ fn document<T: JsonSchema>(
             v["$defs"]["Return"]["properties"][field]["maxProperties"] = json!(128);
         }
     }
-    if version == V2 && name == "project" {
+    if name == "project" {
         let process = &mut v["$defs"]["ProcessV2"];
         process["allOf"] = json!([{
             "if":{"required":["callers"],"properties":{"callers":{"required":["schedule"]}}},
@@ -505,7 +499,7 @@ fn document<T: JsonSchema>(
         process["if"] = json!({"required":["callable"]});
         process["then"] = json!({"not":{"anyOf":[{"required":["callers"]},{"required":["asService"]},{"required":["runDeadlineDays"]}]}});
     }
-    if version == V2 && name == "example" {
+    if name == "example" {
         occurrence_paths(&mut v, "Expectation");
         v["properties"]["input"]["type"] = json!("object");
         v["$defs"]["Expectation"]["properties"]["output"]["type"] = json!("object");
@@ -525,26 +519,6 @@ fn document<T: JsonSchema>(
 
 pub fn documents() -> Result<Index<Vec<u8>>, serde_json::Error> {
     Ok(Index::from([
-        (
-            "project.schema.json".into(),
-            document::<FlowProject>("project", "FlowProject", V1)?,
-        ),
-        (
-            "mapping.schema.json".into(),
-            document::<crate::export::FlowMapping>("mapping", "FlowMapping", V1)?,
-        ),
-        (
-            "provider.schema.json".into(),
-            document::<FlowProvider>("provider", "FlowProvider", V1)?,
-        ),
-        (
-            "example.schema.json".into(),
-            document::<FlowExample>("example", "FlowExample", V1)?,
-        ),
-        (
-            "report.schema.json".into(),
-            document::<FlowReport>("report", "FlowReport", V1)?,
-        ),
         ("target.schema.json".into(), crate::target::schema()?),
         (
             format!("project.{V2}.schema.json"),

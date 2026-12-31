@@ -2,7 +2,7 @@
 //! Structural installation checks. Only startup may resolve credentials or
 //! open providers. The version and the typed read share one admitted file.
 use super::{
-    selectors, Grant, Installation, PrivateKeyJwtClient, Provider, ENVELOPE, ENVELOPE_V2,
+    selectors, Grant, Installation, PrivateKeyJwtClient, Provider, ENVELOPE,
     MAXIMUM_EXTERNAL_TIMEOUT_MS,
 };
 use crate::delivery::Config as Delivery;
@@ -13,28 +13,15 @@ use registry_platform_httputil::client::{
     valid_resource_uri, validate_requested_scopes, PrivateKeyJwtConfig,
 };
 use registry_platform_posture::{DeclaredPosture, Posture};
-use registry_platform_yaml::{Diagnostic, Reader, Refusal, Report, ScalarHook, ScalarSite};
+use registry_platform_yaml::{Diagnostic, Reader, Report};
 use std::{collections::BTreeMap, path::Path};
 
-pub(crate) type Checked = Result<
-    (
-        cfg::RuntimeEnvelope,
-        cfg::LoadedRuntimeConfig<Installation>,
-        Report,
-    ),
-    (Error, Report),
->;
+pub(crate) type Checked = Result<(cfg::LoadedRuntimeConfig<Installation>, Report), (Error, Report)>;
 
-type Inspection = (
-    cfg::RuntimeEnvelope,
-    cfg::RuntimeFileCheck<Installation>,
-    Error,
-);
+type Inspection = (cfg::RuntimeFileCheck<Installation>, Error);
 
 pub(super) fn inspect(path: &Path, posture: DeclaredPosture, environment: bool) -> Inspection {
-    let file = cfg::RuntimeConfigLoader::new(ENVELOPE, posture)
-        .require_trusted_ownership()
-        .read_file(path);
+    let file = selectors::loader(posture).read_file(path);
     let input = match file {
         Ok(ref bytes) => Ok(bytes.as_slice()),
         Err(error) => Err(error),
@@ -56,64 +43,31 @@ pub(crate) fn read_bytes(
     checked(inspect_input(path, Ok(bytes), posture, environment))
 }
 
-// A scan with a structural error returns no tree. Capture the literal as
-// the reader visits it so another bad field cannot change the version.
-struct DeclaredVersion(cfg::RuntimeEnvelope);
-
-impl ScalarHook for DeclaredVersion {
-    fn value(&mut self, site: &ScalarSite<'_>) -> Result<Option<String>, Refusal> {
-        if site.pointer == "/apiVersion" && site.text == ENVELOPE_V2.api_version {
-            self.0 = ENVELOPE_V2;
-        }
-        Ok(None)
-    }
-}
-
 fn inspect_input(
     path: &Path,
     input: Result<&[u8], cfg::RuntimeConfigError>,
     posture: DeclaredPosture,
     environment: bool,
 ) -> Inspection {
-    let mut version = DeclaredVersion(ENVELOPE);
     let mut raw_providers = serde_json::Value::Null;
     if let Ok(bytes) = &input {
         // The loader reports syntax and envelope errors together below.
-        let scan = Reader::new(path.display().to_string())
-            .with_hook(&mut version)
-            .scan(bytes);
+        let scan = Reader::new(path.display().to_string()).scan(bytes);
         if let Ok(Some(document)) = scan {
             if let Some(providers) = document.to_json_value().get_mut("providers") {
                 raw_providers = providers.take();
             }
         }
     }
-    let envelope = version.0;
-    let extended = envelope == ENVELOPE_V2;
-    let mut check: cfg::RuntimeFileCheck<Installation> = selectors::with_version(extended, || {
-        cfg::RuntimeConfigLoader::new(envelope, posture).check_offline_input(
-            path,
-            input,
-            environment,
-            |_| cfg::DEFAULT_STAND_IN,
-        )
-    });
+    let mut check: cfg::RuntimeFileCheck<Installation> = selectors::loader(posture)
+        .check_offline_input(path, input, environment, |_| cfg::DEFAULT_STAND_IN);
     if let Some(loaded) = &mut check.loaded {
         loaded.config.connections = raw_providers;
-    }
-    for d in &mut check.diagnostics {
-        if d.code == "config.unsupported-api-version" {
-            d.message = "This apiVersion is unsupported for FlowInstallation.".into();
-            d.suggested_action = format!(
-                "Set apiVersion to `{}` or `{}`.",
-                ENVELOPE.api_version, ENVELOPE_V2.api_version
-            );
-        }
     }
     let mut errors = Vec::new();
     let mut reason = Error::Invalid;
     if let Some(loaded) = &check.loaded {
-        errors = structural(&check, &loaded.config, extended);
+        errors = structural(&check, &loaded.config);
         if !errors.is_empty() {
             reason = Error::Incompatible;
         }
@@ -125,24 +79,20 @@ fn inspect_input(
         });
     }
     check.diagnostics.extend(errors);
-    (envelope, check, reason)
+    (check, reason)
 }
 
-fn checked((envelope, check, reason): Inspection) -> Checked {
-    let report = check.report_with(envelope.kind, []);
+fn checked((check, reason): Inspection) -> Checked {
+    let report = check.report_with(ENVELOPE.kind, []);
     match check.loaded {
-        Some(loaded) if !report.has_errors() => Ok((envelope, loaded, report)),
+        Some(loaded) if !report.has_errors() => Ok((loaded, report)),
         _ => Err((reason, report)),
     }
 }
 
-fn structural(
-    check: &cfg::RuntimeFileCheck<Installation>,
-    site: &Installation,
-    extended: bool,
-) -> Vec<Diagnostic> {
+fn structural(check: &cfg::RuntimeFileCheck<Installation>, site: &Installation) -> Vec<Diagnostic> {
     let mut errors = Vec::new();
-    if extended && site.capability_version.is_none() {
+    if site.capability_version.is_none() {
         errors.push(check.error_at(
             ENVELOPE.kind,
             "config.missing-key",
@@ -160,9 +110,6 @@ fn structural(
             "Remove workLimits or declare capabilityVersion: 2 with compatible provider exports.",
         ));
     }
-    // Both installation formats can select capability 2. That capability
-    // installs handlers per operation, including in the original envelope.
-    let uses_variants = extended || site.capability_version.is_some();
     for (id, hook) in &site.hooks {
         if hook.predecessor_field.is_some()
             && (site.capability_version.is_none() || hook.action_id.is_some())
@@ -174,22 +121,7 @@ fn structural(
             ));
         }
     }
-    let unsupported = |path: &str| {
-        check.error_at_key(
-            ENVELOPE.kind,
-            "config.unknown-key",
-            path,
-            "This setting is only available in FlowInstallation v1alpha2.",
-            "Remove the setting or use the v1alpha2 installation format with capabilityVersion: 2.",
-        )
-    };
-    if !extended {
-        for key in check.authored_keys("") {
-            if matches!(key, "allowLocalScripts" | "schedules") {
-                errors.push(unsupported(&format!("/{key}")));
-            }
-        }
-    } else if site.schedules.len() > MAXIMUM_HOOKS {
+    if site.schedules.len() > MAXIMUM_HOOKS {
         errors.push(check.error_at_key(
             ENVELOPE.kind,
             "config.out-of-range",
@@ -210,7 +142,7 @@ fn structural(
                     format!("Set attemptTimeoutMilliseconds to a value from 1 to {MAXIMUM_EXTERNAL_TIMEOUT_MS}."),
                 ));
             }
-            if uses_variants && grant.variants.is_none() {
+            if grant.variants.is_none() {
                 errors.push(check.error_at_key(
                     ENVELOPE.kind,
                     "config.missing-key",
@@ -220,15 +152,6 @@ fn structural(
                 ));
                 // The selected component determines whether a token is required.
                 continue;
-            }
-            if !uses_variants && grant.variants.is_some() {
-                errors.push(check.error_at_key(
-                    ENVELOPE.kind,
-                    "config.invalid-value",
-                    &format!("{path}/variants"),
-                    "Operation variants require capabilityVersion 2.",
-                    "Remove variants or declare capabilityVersion: 2 with compatible provider exports.",
-                ));
             }
             if grant
                 .variants
@@ -243,13 +166,6 @@ fn structural(
                     "Supply one variant for each approved settings tuple, up to 128.",
                 ));
                 continue;
-            }
-            if !extended {
-                for key in check.authored_keys(&path) {
-                    if matches!(key, "maximumConcurrent" | "reconciliationRole") {
-                        errors.push(unsupported(&format!("{path}/{key}")));
-                    }
-                }
             }
             let mut selections = BTreeMap::new();
             for (index, variant) in grant.variants.iter().flatten().enumerate() {
@@ -271,10 +187,6 @@ fn structural(
                         );
                         errors.push(problem);
                     }
-                }
-                let kind = variant.kind();
-                if !extended && !matches!(kind, "register" | "human" | "delivery") {
-                    errors.push(unsupported(&format!("{path}/variants/{index}/{kind}")));
                 }
                 if let Some(human) = &variant.human {
                     for (id, outcome) in &human.outcomes {
@@ -324,20 +236,15 @@ fn structural(
 
 // A provider can serve several operations. Check its URL once against the
 // strictest product requirement. External operations have their own policy.
-fn service_endpoint(
-    provider: &Provider,
-    posture: Posture,
-    uses_variants: bool,
-) -> Result<(), &'static str> {
+fn service_endpoint(provider: &Provider, posture: Posture) -> Result<(), &'static str> {
     // Missing or malformed variant lists already have a structural diagnostic.
     // They cannot tell us whether this operation uses a product client.
-    let grants = provider
-        .operations
-        .values()
-        .filter(|grant| match &grant.variants {
-            Some(variants) => Grant::VARIANT_COUNT.contains(&variants.len()),
-            None => !uses_variants,
-        });
+    let grants = provider.operations.values().filter(|grant| {
+        grant
+            .variants
+            .as_ref()
+            .is_some_and(|variants| Grant::VARIANT_COUNT.contains(&variants.len()))
+    });
     if !provider.operations.is_empty() && grants.clone().all(|g| g.external() || g.direct()) {
         return Ok(());
     }
@@ -538,9 +445,7 @@ fn connections(
             )
         };
         if endpoint.is_some() {
-            if let Err(fix) =
-                service_endpoint(provider, posture.posture, site.capability_version.is_some())
-            {
+            if let Err(fix) = service_endpoint(provider, posture.posture) {
                 report(Error::Denied, insecure(fix));
             }
         }

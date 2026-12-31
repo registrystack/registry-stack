@@ -784,11 +784,9 @@ impl Plan {
     /// or in a flow that it calls. Such a run starts only for a verified person.
     /// A flow that is only called starts no run, so its caller needs the person.
     pub fn needs_person(&self, process: &str) -> bool {
-        self.composition.is_some()
-            && self
-                .processes
-                .get(process)
-                .is_some_and(|p| p.steps[&p.start].kind != Kind::Callable)
+        self.processes
+            .get(process)
+            .is_some_and(|p| p.steps[&p.start].kind != Kind::Callable)
             && self
                 .reachable(process)
                 .iter()

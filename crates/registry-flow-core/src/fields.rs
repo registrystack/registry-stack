@@ -59,7 +59,7 @@ impl Basis {
     }
 }
 
-// Omission uses the legacy domain. Explicit null is an invalid constraint.
+// Omission uses the default domain. Explicit null is an invalid constraint.
 pub(crate) fn integer_option<'de, D: serde::Deserializer<'de>>(
     d: D,
 ) -> Result<Option<i64>, D::Error> {
@@ -134,8 +134,8 @@ impl Field {
             .is_some_and(|row| row.values().any(|f| f.kind == Type::Collection))
     }
 
-    pub(crate) fn contract_field(&self, v2: bool, source: bool) -> bool {
-        if self.is_nested() && v2 {
+    pub(crate) fn contract_field(&self, source: bool) -> bool {
+        if self.is_nested() {
             if source {
                 crate::nested::shape(self, "item").is_ok()
             } else {
@@ -196,7 +196,7 @@ impl Field {
         }
     }
 
-    /// The lower bound in Unicode scalar values, including legacy fields.
+    /// The lower bound in Unicode scalar values, including fields without an explicit minimum.
     pub fn minimum_chars(&self) -> u32 {
         self.minimum_length
             .map_or(u32::from(!self.allow_empty), |n| n.get())

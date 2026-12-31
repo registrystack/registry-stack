@@ -2891,47 +2891,20 @@ formats:
     syntax: yaml
     audience: operator
     stability: experimental
-    additionalVersions:
-      - current:
-          apiVersion: id.registrystack.org/formats/flow/installation/v1alpha2
-          kind: FlowInstallation
-          checkedBy:
-            file: crates/registry-flow-host/src/installation.rs
-            symbol: ENVELOPE_V2
-        target:
-          apiVersion: id.registrystack.org/formats/flow/installation/v1alpha2
-          kind: FlowInstallation
-        schema:
-          path: products/flow/generated/installation/installation.v1alpha2.schema.json
-          id: https://id.registrystack.org/schemas/flow/installation/installation.v1alpha2.schema.json
-          origin: generated
-          generator: cargo run --locked --manifest-path crates/registry-flow/Cargo.toml -p registry-flow-host --features schema --example flow-installation-schema -- v1alpha2 > products/flow/generated/installation/installation.v1alpha2.schema.json
-          driftCheck: crates/registry-flow-host/tests/contracts.rs
-        reader:
-          crate: registry-flow-host
-          file: crates/registry-flow-host/src/bootstrap.rs
-          function: load
-          type: Installation
-        example: products/flow/examples/installation-v2/installation.yaml
-        conformance:
-          requiredText: /providers/directory/provider
-          optionalText: /providers/directory/audience
-          integer: /providers/directory/operations/hours/attemptTimeoutMilliseconds
-          boolean: none
     current:
-      apiVersion: id.registrystack.org/formats/flow/installation/v1alpha1
+      apiVersion: id.registrystack.org/formats/flow/installation/v1alpha2
       kind: FlowInstallation
       checkedBy:
         file: crates/registry-flow-host/src/installation.rs
         symbol: ENVELOPE
     target:
-      apiVersion: id.registrystack.org/formats/flow/installation/v1alpha1
+      apiVersion: id.registrystack.org/formats/flow/installation/v1alpha2
       kind: FlowInstallation
     schema:
-      path: products/flow/generated/installation/installation.v1alpha1.schema.json
-      id: https://id.registrystack.org/schemas/flow/installation/installation.v1alpha1.schema.json
+      path: products/flow/generated/installation/installation.v1alpha2.schema.json
+      id: https://id.registrystack.org/schemas/flow/installation/installation.v1alpha2.schema.json
       origin: generated
-      generator: cargo run --locked --manifest-path crates/registry-flow/Cargo.toml -p registry-flow-host --features schema --example flow-installation-schema > products/flow/generated/installation/installation.v1alpha1.schema.json
+      generator: cargo run --locked --manifest-path crates/registry-flow/Cargo.toml -p registry-flow-host --features schema --example flow-installation-schema > products/flow/generated/installation/installation.v1alpha2.schema.json
       driftCheck: crates/registry-flow-host/tests/contracts.rs
     reader:
       crate: registry-flow-host
@@ -3009,47 +2982,18 @@ formats:
     audience: authored
     stability: experimental
     topLevel: project
-    additionalVersions:
-      - current:
-          apiVersion: id.registrystack.org/formats/flow/project/v1alpha2
-          kind: FlowProject
-          checkedBy:
-            file: crates/registry-flow-core/src/native.rs
-            symbol: PROJECT_V2_FORMAT
-        target:
-          apiVersion: id.registrystack.org/formats/flow/project/v1alpha2
-          kind: FlowProject
-        schema:
-          path: products/flow/generated/authoring/project.v1alpha2.schema.json
-          id: https://id.registrystack.org/schemas/flow/project/project.v1alpha2.schema.json
-          origin: generated
-          generator: cargo run --locked -p registry-flow-core --features schema --example flow-schema -- --output products/flow/generated/authoring
-          driftCheck: crates/registry-flow-core/tests/schema.rs
-        reader:
-          crate: registry-flow-core
-          file: crates/registry-flow-core/src/native.rs
-          function: load_sources
-          type: ProjectV2
-        example: products/flow/examples/waiting-room/flow.yaml
-        conformance:
-          requiredText: /project/id
-          optionalText: none
-          integer: none
-          boolean: none
-          relativePath: /processes/accept/file
-          set: /processes/accept/callers/machine/roles
     current:
-      apiVersion: id.registrystack.org/formats/flow/project/v1alpha1
+      apiVersion: id.registrystack.org/formats/flow/project/v1alpha2
       kind: FlowProject
       checkedBy:
         file: crates/registry-flow-core/src/native.rs
         symbol: PROJECT_FORMAT
     target:
-      apiVersion: id.registrystack.org/formats/flow/project/v1alpha1
+      apiVersion: id.registrystack.org/formats/flow/project/v1alpha2
       kind: FlowProject
     schema:
-      path: products/flow/generated/authoring/project.schema.json
-      id: https://id.registrystack.org/schemas/flow/project/project.v1alpha1.schema.json
+      path: products/flow/generated/authoring/project.v1alpha2.schema.json
+      id: https://id.registrystack.org/schemas/flow/project/project.v1alpha2.schema.json
       origin: generated
       generator: cargo run --locked -p registry-flow-core --features schema --example flow-schema -- --output products/flow/generated/authoring
       driftCheck: crates/registry-flow-core/tests/schema.rs
@@ -3057,7 +3001,7 @@ formats:
       crate: registry-flow-core
       file: crates/registry-flow-core/src/native.rs
       function: load_sources
-      type: FlowProject
+      type: ProjectV2
     check: flow check {project}
     example: products/flow/examples/permit/flow.yaml
     conformance:
@@ -3110,45 +3054,18 @@ formats:
     syntax: json
     audience: authored
     stability: experimental
-    additionalVersions:
-      - current:
-          apiVersion: id.registrystack.org/formats/flow/provider/v1alpha2
-          kind: FlowProvider
-          checkedBy:
-            file: crates/registry-flow-core/src/native.rs
-            symbol: PROVIDER_V2_FORMAT
-        target:
-          apiVersion: id.registrystack.org/formats/flow/provider/v1alpha2
-          kind: FlowProvider
-        schema:
-          path: products/flow/generated/authoring/provider.v1alpha2.schema.json
-          id: https://id.registrystack.org/schemas/flow/provider/provider.v1alpha2.schema.json
-          origin: generated
-          generator: cargo run --locked -p registry-flow-core --features schema --example flow-schema -- --output products/flow/generated/authoring
-          driftCheck: crates/registry-flow-core/tests/schema.rs
-        reader:
-          crate: registry-flow-core
-          file: crates/registry-flow-core/src/native.rs
-          function: load_sources
-          type: FlowProvider
-        example: products/flow/examples/waiting-room/contracts/providers/desk.incoming.json
-        conformance:
-          requiredText: /provider
-          optionalText: none
-          integer: none
-          boolean: none
     current:
-      apiVersion: id.registrystack.org/formats/flow/provider/v1alpha1
+      apiVersion: id.registrystack.org/formats/flow/provider/v1alpha2
       kind: FlowProvider
       checkedBy:
         file: crates/registry-flow-core/src/native.rs
         symbol: PROVIDER_FORMAT
     target:
-      apiVersion: id.registrystack.org/formats/flow/provider/v1alpha1
+      apiVersion: id.registrystack.org/formats/flow/provider/v1alpha2
       kind: FlowProvider
     schema:
-      path: products/flow/generated/authoring/provider.schema.json
-      id: https://id.registrystack.org/schemas/flow/provider/provider.v1alpha1.schema.json
+      path: products/flow/generated/authoring/provider.v1alpha2.schema.json
+      id: https://id.registrystack.org/schemas/flow/provider/provider.v1alpha2.schema.json
       origin: generated
       generator: cargo run --locked -p registry-flow-core --features schema --example flow-schema -- --output products/flow/generated/authoring
       driftCheck: crates/registry-flow-core/tests/schema.rs
@@ -3173,45 +3090,18 @@ formats:
     syntax: json
     audience: authored
     stability: experimental
-    additionalVersions:
-      - current:
-          apiVersion: id.registrystack.org/formats/flow/mapping/v1alpha2
-          kind: FlowMapping
-          checkedBy:
-            file: crates/registry-flow-core/src/native.rs
-            symbol: MAPPING_V2_FORMAT
-        target:
-          apiVersion: id.registrystack.org/formats/flow/mapping/v1alpha2
-          kind: FlowMapping
-        schema:
-          path: products/flow/generated/authoring/mapping.v1alpha2.schema.json
-          id: https://id.registrystack.org/schemas/flow/mapping/mapping.v1alpha2.schema.json
-          origin: generated
-          generator: cargo run --locked -p registry-flow-core --features schema --example flow-schema -- --output products/flow/generated/authoring
-          driftCheck: crates/registry-flow-core/tests/schema.rs
-        reader:
-          crate: registry-flow-core
-          file: crates/registry-flow-core/src/export.rs
-          function: read_mapping
-          type: FlowMapping
-        example: products/flow/mappings/renewal/casework.v1alpha2.json
-        conformance:
-          requiredText: /provider
-          optionalText: none
-          integer: /operations/review/0/contract/recovery/reconciliationIntervalSeconds
-          boolean: none
     current:
-      apiVersion: id.registrystack.org/formats/flow/mapping/v1alpha1
+      apiVersion: id.registrystack.org/formats/flow/mapping/v1alpha2
       kind: FlowMapping
       checkedBy:
         file: crates/registry-flow-core/src/native.rs
         symbol: MAPPING_FORMAT
     target:
-      apiVersion: id.registrystack.org/formats/flow/mapping/v1alpha1
+      apiVersion: id.registrystack.org/formats/flow/mapping/v1alpha2
       kind: FlowMapping
     schema:
-      path: products/flow/generated/authoring/mapping.schema.json
-      id: https://id.registrystack.org/schemas/flow/mapping/mapping.v1alpha1.schema.json
+      path: products/flow/generated/authoring/mapping.v1alpha2.schema.json
+      id: https://id.registrystack.org/schemas/flow/mapping/mapping.v1alpha2.schema.json
       origin: generated
       generator: cargo run --locked -p registry-flow-core --features schema --example flow-schema -- --output products/flow/generated/authoring
       driftCheck: crates/registry-flow-core/tests/schema.rs
@@ -3225,7 +3115,7 @@ formats:
     conformance:
       requiredText: /provider
       optionalText: none
-      integer: /capabilityVersion
+      integer: /operations/ask/0/contract/recovery/reconciliationIntervalSeconds
       boolean: none
     securityMembers: []
     restrictingMembers: []
@@ -3236,45 +3126,18 @@ formats:
     syntax: json
     audience: authored
     stability: experimental
-    additionalVersions:
-      - current:
-          apiVersion: id.registrystack.org/formats/flow/example/v1alpha2
-          kind: FlowExample
-          checkedBy:
-            file: crates/registry-flow-core/src/native.rs
-            symbol: EXAMPLE_V2_FORMAT
-        target:
-          apiVersion: id.registrystack.org/formats/flow/example/v1alpha2
-          kind: FlowExample
-        schema:
-          path: products/flow/generated/authoring/example.v1alpha2.schema.json
-          id: https://id.registrystack.org/schemas/flow/example/example.v1alpha2.schema.json
-          origin: generated
-          generator: cargo run --locked -p registry-flow-core --features schema --example flow-schema -- --output products/flow/generated/authoring
-          driftCheck: crates/registry-flow-core/tests/schema.rs
-        reader:
-          crate: registry-flow-core
-          file: crates/registry-flow-core/src/native.rs
-          function: load_sources
-          type: ExampleV2
-        example: products/flow/examples/waiting-room/examples/clear.json
-        conformance:
-          requiredText: /process
-          optionalText: none
-          integer: /events/0/advanceSeconds
-          boolean: none
     current:
-      apiVersion: id.registrystack.org/formats/flow/example/v1alpha1
+      apiVersion: id.registrystack.org/formats/flow/example/v1alpha2
       kind: FlowExample
       checkedBy:
         file: crates/registry-flow-core/src/native.rs
         symbol: EXAMPLE_FORMAT
     target:
-      apiVersion: id.registrystack.org/formats/flow/example/v1alpha1
+      apiVersion: id.registrystack.org/formats/flow/example/v1alpha2
       kind: FlowExample
     schema:
-      path: products/flow/generated/authoring/example.schema.json
-      id: https://id.registrystack.org/schemas/flow/example/example.v1alpha1.schema.json
+      path: products/flow/generated/authoring/example.v1alpha2.schema.json
+      id: https://id.registrystack.org/schemas/flow/example/example.v1alpha2.schema.json
       origin: generated
       generator: cargo run --locked -p registry-flow-core --features schema --example flow-schema -- --output products/flow/generated/authoring
       driftCheck: crates/registry-flow-core/tests/schema.rs
@@ -3282,7 +3145,7 @@ formats:
       crate: registry-flow-core
       file: crates/registry-flow-core/src/native.rs
       function: load_sources
-      type: FlowExample
+      type: ExampleV2
     check: flow check {project}
     example: products/flow/examples/permit/examples/approved.json
     conformance:
@@ -3338,35 +3201,18 @@ formats:
     syntax: json
     audience: generated
     stability: experimental
-    additionalVersions:
-      - current:
-          apiVersion: id.registrystack.org/formats/flow/report/v1alpha2
-          kind: FlowReport
-          checkedBy:
-            file: crates/registry-flowctl/src/main.rs
-            symbol: ID_V2
-        target:
-          apiVersion: id.registrystack.org/formats/flow/report/v1alpha2
-          kind: FlowReport
-        schema:
-          path: products/flow/generated/authoring/report.v1alpha2.schema.json
-          id: https://id.registrystack.org/schemas/flow/report/report.v1alpha2.schema.json
-          origin: generated
-          generator: cargo run --locked -p registry-flow-core --features schema --example flow-schema -- --output products/flow/generated/authoring
-          driftCheck: crates/registry-flow-core/tests/schema.rs
-        example: products/flow/examples/ctl-report/init-v1alpha2.json
     current:
-      apiVersion: id.registrystack.org/formats/flow/report/v1alpha1
+      apiVersion: id.registrystack.org/formats/flow/report/v1alpha2
       kind: FlowReport
       checkedBy:
         file: crates/registry-flowctl/src/main.rs
         symbol: ID
     target:
-      apiVersion: id.registrystack.org/formats/flow/report/v1alpha1
+      apiVersion: id.registrystack.org/formats/flow/report/v1alpha2
       kind: FlowReport
     schema:
-      path: products/flow/generated/authoring/report.schema.json
-      id: https://id.registrystack.org/schemas/flow/report/report.v1alpha1.schema.json
+      path: products/flow/generated/authoring/report.v1alpha2.schema.json
+      id: https://id.registrystack.org/schemas/flow/report/report.v1alpha2.schema.json
       origin: generated
       generator: cargo run --locked -p registry-flow-core --features schema --example flow-schema -- --output products/flow/generated/authoring
       driftCheck: crates/registry-flow-core/tests/schema.rs

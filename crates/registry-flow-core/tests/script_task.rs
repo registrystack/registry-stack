@@ -220,7 +220,7 @@ fn incompatible_mappings_inline_or_mutable_code_and_injected_claims_are_refused(
     assert!(load_sources(legacy)
         .unwrap_err()
         .iter()
-        .any(|d| d.code == "flow.xml.unsupported" && d.object_id == "credit"));
+        .any(|d| d.code == "config.retired-api-version" && d.file == ROOT));
 
     let mut files = fixture.sources().clone();
     files.insert("scripts/unused.rhai".into(), files[RH].clone());

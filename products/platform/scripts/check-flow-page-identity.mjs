@@ -109,7 +109,7 @@ async function office(t) {
     settings.secretProviders.file = { root }
     await write('runtime.yaml', settings)
     await write('installation.yaml', {
-      apiVersion: 'id.registrystack.org/formats/flow/installation/v1alpha1', kind: 'FlowInstallation',
+      apiVersion: 'id.registrystack.org/formats/flow/installation/v1alpha2', kind: 'FlowInstallation', capabilityVersion: 2,
       secretProviders: settings.secretProviders, providers: {}, hooks: {},
     })
     const answer = await exec(host, ['--posture', 'development', '--installation', file('installation.yaml'),
@@ -495,7 +495,7 @@ test('the completed Flow file keeps every other setting and passes the real host
   Object.assign(runtime.authentication, fragment.authentication)
   assert.deepEqual(completed, runtime)
   await writeFile(file('installation.yaml'), JSON.stringify({
-    apiVersion: 'id.registrystack.org/formats/flow/installation/v1alpha1', kind: 'FlowInstallation',
+    apiVersion: 'id.registrystack.org/formats/flow/installation/v1alpha2', kind: 'FlowInstallation', capabilityVersion: 2,
     secretProviders: runtime.secretProviders, providers: {}, hooks: {},
   }))
   const answer = await exec(host, ['--posture', 'development', '--installation', file('installation.yaml'),

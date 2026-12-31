@@ -17,18 +17,12 @@ pub(crate) struct Variant {
     pub register: Option<crate::register::Config>,
     pub human: Option<crate::human::Config>,
     pub delivery: Option<crate::delivery::Config>,
-    #[cfg_attr(feature = "schema", schemars(skip))]
     pub external: Option<crate::external::Config>,
-    #[cfg_attr(feature = "schema", schemars(skip))]
     pub function: Option<crate::function::Config>,
     #[serde(rename = "directHttp")]
-    #[cfg_attr(feature = "schema", schemars(skip))]
     pub direct_http: Option<crate::external::direct::Config>,
-    #[cfg_attr(feature = "schema", schemars(skip))]
     pub adapter: Option<crate::adapter::Config>,
-    #[cfg_attr(feature = "schema", schemars(skip))]
     pub commands: Option<crate::register::commands::Config>,
-    #[cfg_attr(feature = "schema", schemars(skip))]
     #[serde(default, deserialize_with = "crate::evidence::present")]
     pub evidence: Option<crate::evidence::Config>,
 }
@@ -40,7 +34,7 @@ impl<'de> Deserialize<'de> for Variant {
             return Err(serde::de::Error::custom(
                 registry_platform_yaml::Invalid::expected(
                     "exactly one component for this variant",
-                    "Select one component supported by this installation version, such as register, human or delivery.",
+                    "Select one component, such as register, human or delivery.",
                 ),
             ));
         }
@@ -162,7 +156,7 @@ impl Variant {
     fn accepts(&self, op: &Operation) -> bool {
         use Activity::*;
         // Only installed owners implementing the matching settlement
-        // protocol may create work under the extended contract.
+        // protocol may create work under the contract.
         if self
             .direct_http
             .as_ref()

@@ -238,7 +238,6 @@ fn decision(project: &str, file: &File, profile: &str) -> Option<Declaration> {
 fn uses(
     file: &File,
     process: &str,
-    profile: &str,
     links: &mut BTreeMap<String, Declaration>,
     diagnostics: &mut Vec<Diagnostic>,
     hover: Option<&Cursor>,
@@ -260,7 +259,7 @@ fn uses(
     let map = SourceMap::new(&text);
     let hover = hover.filter(|c| c.file == file.path);
     for task in body.children() {
-        if profile == "v1alpha2" && task.has_tag_name((BPMN, "exclusiveGateway")) {
+        if task.has_tag_name((BPMN, "exclusiveGateway")) {
             if let Some(cursor) = hover.filter(|_| point.is_none()) {
                 *point = round_at(task, process, cursor, &map);
             }
@@ -454,7 +453,7 @@ pub(super) fn query(
             s.value
                 .strip_prefix("id.registrystack.org/formats/flow/project/")
         })
-        .filter(|p| matches!(*p, "v1alpha1" | "v1alpha2"))
+        .filter(|p| *p == "v1alpha2")
     else {
         unavailable(response, UNAVAILABLE);
         return Ok(());
@@ -548,7 +547,6 @@ pub(super) fn query(
                 uses(
                     file,
                     &item.key.value,
-                    profile,
                     &mut links,
                     &mut diagnostics,
                     hover,

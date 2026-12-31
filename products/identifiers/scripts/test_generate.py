@@ -107,18 +107,12 @@ class FlowCatalogTest(unittest.TestCase):
         self.assertCountEqual(
             [path.name for path in paths],
             [
-                "example.schema.json",
                 "example.v1alpha2.schema.json",
-                "mapping.schema.json",
                 "mapping.v1alpha2.schema.json",
-                "project.schema.json",
                 "project.v1alpha2.schema.json",
-                "provider.schema.json",
                 "provider.v1alpha2.schema.json",
-                "report.schema.json",
                 "report.v1alpha2.schema.json",
                 "target.schema.json",
-                "installation.v1alpha1.schema.json",
                 "installation.v1alpha2.schema.json",
                 "runtime.v1alpha1.schema.json",
             ],

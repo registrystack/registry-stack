@@ -67,6 +67,9 @@ fn the_envelope_precedes_body_diagnostics_and_rejected_values_stay_private() {
         ("callerRoles", json!(["a", "a"])),
         ("callerRoles", json!(["secret:env/CANARY"])),
         ("projectVersions", json!([])),
+        ("projectVersions", json!(["v1alpha1"])),
+        ("projectVersions", json!(["v1alpha2", "v1alpha1"])),
+        ("projectVersions", json!(["v1alpha3"])),
         ("projectVersions", json!(["v1alpha2", "v1alpha2"])),
         ("callerRoles", json!(null)),
         (
@@ -129,11 +132,6 @@ fn compare_aliases_identities_digests_grants_hooks_and_tuples_independently() {
     let result = check(&plan, &doc);
     assert_eq!(result.status, Status::Match, "{result:?}");
     for (path, replacement, requirement) in [
-        (
-            "/projectVersions",
-            json!(["v1alpha1"]),
-            Requirement::ProjectVersion,
-        ),
         (
             "/capabilities",
             target::capabilities(None, None, false),

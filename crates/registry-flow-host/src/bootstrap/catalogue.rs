@@ -21,6 +21,12 @@ fn invalid_installation(error: Error, problem: Option<super::Diagnostic>) -> Exp
     let Some(problem) = problem else {
         return failure(error, "/installation");
     };
+    if problem.code == "config.retired-api-version" && problem.path == "/apiVersion" {
+        return ExportError {
+            error,
+            diagnostic: Box::new(problem),
+        };
+    }
     let path = problem.path.as_str();
     let keys = path.split('/').collect::<Vec<_>>();
     let local = |s: &str| registry_platform_yaml::LocalId::new(s).is_ok();
@@ -104,9 +110,24 @@ fn approved_site(
 
 /// Export approved authoring choices before a process exists.
 pub fn catalogue(posture: Option<&str>, installation: &Path, service: &Path) -> Result<Value> {
-    let (site, roles) = approved_site(posture, installation, service).map_err(|e| e.error)?;
-    site.config
-        .catalogue(&roles, |provider| site.public_export(provider))
+    catalogue_with_diagnostic(posture, installation, service, &mut None)
+}
+
+pub fn catalogue_with_diagnostic(
+    posture: Option<&str>,
+    installation: &Path,
+    service: &Path,
+    diagnostic: &mut Option<super::Diagnostic>,
+) -> Result<Value> {
+    let (site, roles) = approved_site(posture, installation, service).map_err(|e| {
+        *diagnostic = Some(*e.diagnostic);
+        e.error
+    })?;
+    site.config.catalogue_with_diagnostic(
+        &roles,
+        |provider| site.public_export(provider),
+        diagnostic,
+    )
 }
 
 /// Write a new snapshot. Only the build and effective installation revision

@@ -80,27 +80,25 @@ impl Plan {
         inputs: &Fields,
     ) -> Checked<Value> {
         let mut mapped = project(step, observed, Some(inputs))?;
-        if self.composition.is_some() {
-            for (name, to) in inputs {
-                if to.kind != crate::Type::Collection {
-                    continue;
-                }
-                let Some(Mapping::From(path)) = step.inputs.get(name) else {
-                    continue;
-                };
-                let Some(from) =
-                    crate::local::source_field(self, process, path).filter(|f| f.is_nested())
-                else {
-                    continue;
-                };
-                if let Some(selected) = crate::nested::project(
-                    from,
-                    observed.get(path),
-                    to,
-                    &format!("{}.{name}", step.id),
-                )? {
-                    mapped.insert(name.clone(), selected.value);
-                }
+        for (name, to) in inputs {
+            if to.kind != crate::Type::Collection {
+                continue;
+            }
+            let Some(Mapping::From(path)) = step.inputs.get(name) else {
+                continue;
+            };
+            let Some(from) =
+                crate::local::source_field(self, process, path).filter(|f| f.is_nested())
+            else {
+                continue;
+            };
+            if let Some(selected) = crate::nested::project(
+                from,
+                observed.get(path),
+                to,
+                &format!("{}.{name}", step.id),
+            )? {
+                mapped.insert(name.clone(), selected.value);
             }
         }
         let values = json!(mapped);
@@ -446,7 +444,7 @@ impl Project {
                 self.sources().get(file).and_then(|bytes| {
                     Reader::new(file)
                         .with_hook(&mut registry_platform_config::AuthoredExpressions)
-                        .read(bytes, &Expect::one(&crate::EXAMPLE_V2_FORMAT))
+                        .read(bytes, &Expect::one(&crate::EXAMPLE_FORMAT))
                         .ok()
                 })
             } else {

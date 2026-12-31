@@ -79,7 +79,6 @@ impl Target {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "lowercase")]
 enum ProjectVersion {
-    V1alpha1,
     V1alpha2,
 }
 

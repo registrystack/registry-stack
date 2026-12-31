@@ -182,7 +182,7 @@ impl Project {
                     if !domains.is_empty() {
                         item["inputDomains"] = json!(domains);
                     }
-                    if self.plan.composition.is_none() || step.decision_inputs.is_empty() {
+                    if step.decision_inputs.is_empty() {
                         item["outputs"] = decision.declared_outputs();
                     } else {
                         let review = decision

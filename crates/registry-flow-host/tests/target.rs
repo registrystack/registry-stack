@@ -447,6 +447,16 @@ fn catalogue_export(posture: Option<&str>) {
         command.env(name, std::str::from_utf8(raw).unwrap());
     }
     fs::write(&site, serde_json::to_vec_pretty(&config).unwrap()).unwrap();
+    let mut retired = config.clone();
+    retired["apiVersion"] = json!("id.registrystack.org/formats/flow/installation/v1alpha1");
+    fs::write(&site, serde_json::to_vec_pretty(&retired).unwrap()).unwrap();
+    let refusal = command.output().unwrap();
+    assert_eq!(refusal.status.code(), Some(1));
+    assert!(refusal.stdout.is_empty());
+    let problem: Value = serde_json::from_slice(&refusal.stderr).unwrap();
+    assert_eq!(problem["diagnostic"]["code"], "config.retired-api-version");
+    assert!(!problem.to_string().contains("CANARY"));
+    fs::write(&site, serde_json::to_vec_pretty(&config).unwrap()).unwrap();
     let ordinary = command.output().unwrap();
     assert!(
         ordinary.status.success(),
@@ -491,6 +501,11 @@ fn catalogue_export(posture: Option<&str>) {
     assert!(!command.output().unwrap().status.success());
     assert_eq!(fs::read(&output).unwrap(), bytes);
     for (pointer, value, code) in [
+        (
+            "/apiVersion",
+            json!("id.registrystack.org/formats/flow/installation/v1alpha1"),
+            "config.retired-api-version",
+        ),
         (
             "/providers/register/endpoint",
             json!("http://CANARY.invalid"),
@@ -648,7 +663,7 @@ fn incomplete_static_information_never_produces_a_match() {
 }
 
 #[test]
-fn renewal_target_uses_a_local_predecessor_in_the_original_installation() {
+fn renewal_target_checks_the_external_predecessor_field() {
     let mut f = renewal();
     f.site["hooks"]["renewal"]["predecessorField"] = json!("prior");
     f.export().unwrap();
@@ -769,4 +784,37 @@ fn preserve_operator_ceiling_in_the_same_target_used_by_the_installer() {
         f.site["providers"]["offices"]["operations"]["review"]["maximumConcurrent"] = json!(n);
         assert!(serde_json::from_value::<Installation>(f.site.clone()).is_err());
     }
+}
+
+#[test]
+fn the_catalogue_names_the_retired_provider_after_verifying_its_pin() {
+    let mut f = address_change();
+    let raw = std::str::from_utf8(address::RECEIVER)
+        .unwrap()
+        .replace("/v1alpha2", "/v1alpha1");
+    let export = |f: &Fixture| {
+        snapshot(
+            &f.config(),
+            &f.roles,
+            &sha256_uri(b"operator"),
+            |provider| {
+                let id = provider.provider.as_str();
+                Ok(if id == "breg.local_office" {
+                    raw.as_bytes().to_vec()
+                } else {
+                    f.exports[id].to_vec()
+                })
+            },
+        )
+        .unwrap_err()
+    };
+    assert_eq!(
+        export(&f).diagnostic.path,
+        "/providers/receiver/expectedDigest"
+    );
+    f.site["providers"]["receiver"]["expectedDigest"] = json!(sha256_uri(raw.as_bytes()));
+    let problem = export(&f).diagnostic;
+    assert_eq!(problem.code, "config.retired-api-version");
+    assert_eq!(problem.path, "/providers/receiver/contractRef");
+    assert!(problem.suggested_action.contains("v1alpha2"));
 }
