@@ -452,10 +452,10 @@ async fn a_page_of_something_in_front_of_a_partner_decides_nothing() {
             let seen = booking.owner.answered(&booking.request, mode, page).await;
             assert_eq!(observed(seen), Open, "write: {name}");
         }
-        let page = received(status, page.clone()).await;
+        let manual_response = received(status, page.clone()).await;
         let seen = manual
             .owner
-            .answered(&manual.request, Mode::Dispatch, page)
+            .answered(&manual.request, Mode::Dispatch, manual_response)
             .await;
         assert_eq!(observed(seen), Open, "manual write: {name}");
         let page = received(status, page).await;

@@ -995,10 +995,13 @@ class RustGateInventoryTest(unittest.TestCase):
         self.assertEqual(0, result.returncode, result.stderr)
         expected = []
         for database, test in (
-            ("endpoint", "changed_endpoint_must_not_strand_a_prior_run"),
-            ("projection", "changed_projection_must_not_strand_a_prior_run"),
-            ("original", "open_runs_require_the_original_installation"),
-            ("repeatable", "activation_rechecks_admission_under_repeatable_read"),
+            ("endpoint", "carry::changed_endpoint_must_not_strand_a_prior_run"),
+            ("projection", "carry::changed_projection_must_not_strand_a_prior_run"),
+            ("original", "carry::open_runs_require_the_original_installation"),
+            ("token", "account::tests::the_earlier_token_is_needed_until_the_move_to_a_client_is_applied"),
+            ("clients", "account::tests::an_earlier_client_is_read_from_its_own_secret_providers"),
+            ("copied", "carry::an_open_run_goes_on_with_an_identical_copy_in_another_folder"),
+            ("repeatable", "carry::activation_rechecks_admission_under_repeatable_read"),
         ):
             expected.append(f"createdb -U postgres {database}")
             if database == "repeatable":
@@ -1008,7 +1011,7 @@ class RustGateInventoryTest(unittest.TestCase):
                 )
             expected.append(
                 f"{database} test --locked --manifest-path crates/registry-flow/Cargo.toml "
-                f"-p registry-flow-host --features schema --lib bootstrap::carry::{test} -- --ignored --exact"
+                f"-p registry-flow-host --features schema --lib bootstrap::{test} -- --ignored --exact"
             )
         host = (
             "test --locked --manifest-path crates/registry-flow/Cargo.toml "

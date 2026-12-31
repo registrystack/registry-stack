@@ -88,7 +88,7 @@ impl Scripted {
 impl Owner for Scripted {
     async fn fits(&self, _: &Invocation, mode: Mode) -> Result<()> {
         if self.unfit.lock().unwrap().contains(&mode) {
-            return Err(Error::Unfit);
+            return Err(Error::Incompatible);
         }
         Ok(())
     }
