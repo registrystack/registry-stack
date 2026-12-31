@@ -8,10 +8,9 @@
   answer can now be sure that a late request creates nothing. The Rust client has
   `settle_reservation` and `settle_grant`. The TypeScript client has
   `settleDocumentReservation` and `settleDocumentGrant`, and refuses both without
-  the original key. Migration 0105 is applied by `documentsctl apply`. One
-  caller can close 100 keys in a minute. Beyond that the answer is 429
-  `idempotency.closing-limit-exceeded` with `Retry-After`, and the key stays
-  open: send the same request again.
+  the original key. One caller can close 100 keys in a minute. Beyond that the
+  answer is 429 `idempotency.closing-limit-exceeded` with `Retry-After`, and the
+  key stays open: send the same request again.
 - A grant can name a recipient of another sign-in issuer with the optional
   `grantee.issuer`. Without it the recipient is at the caller's issuer, as before.
   An answer always gives the issuer. The issuer must be the `issuer` of an entry

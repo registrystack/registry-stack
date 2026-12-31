@@ -21,6 +21,8 @@ enum Answer {
     Prevented,
     /// A complete answer that states neither result.
     Unclear,
+    /// A page of something in front of the register.
+    Page(u16),
     /// The request arrives and the connection then closes without a reply.
     Lost,
 }
@@ -85,6 +87,7 @@ fn reply(answer: Answer) -> Option<(u16, &'static str, Value)> {
         )),
         Answer::Prevented => Some((200, "application/json", json!({"settlement":"prevented"}))),
         Answer::Unclear => Some((200, "application/json", json!({"settlement":"absent"}))),
+        Answer::Page(status) => Some((status, "text/html", json!("Refused"))),
         Answer::Lost => None,
     }
 }
@@ -171,6 +174,7 @@ fn register(client: BaseRegistryClient, codes: &[&str]) -> Register {
     }))
     .unwrap();
     check_contract(&config, &export, "breg.records").unwrap();
+    let token = Arc::new(StaticToken::new("disposable").unwrap());
     Register {
         config,
         process: "intake".into(),
@@ -192,6 +196,7 @@ fn register(client: BaseRegistryClient, codes: &[&str]) -> Register {
         },
         profile: "writer".into(),
         client,
+        token,
         group: None,
         proofs: BTreeMap::new(),
         readers: BTreeMap::new(),
@@ -293,6 +298,8 @@ async fn an_unclear_settlement_is_never_a_refusal() {
         Answer::Unclear,
         Answer::Problem(BRegProblemCode::ServiceUnavailable),
         Answer::Problem(BRegProblemCode::IdempotencyConflict),
+        Answer::Page(401),
+        Answer::Page(403),
     ] {
         let script = [Answer::Problem(BRegProblemCode::ActionRefused), unclear];
         let (observed, ..) = attempt(ALL, Mode::Dispatch, &script).await;
@@ -316,6 +323,7 @@ async fn an_unclear_send_is_neither_settled_nor_a_refusal() {
         (Answer::Problem(IdempotencyConflict), false),
         (Answer::Mismatched(ActionRefused, 503), true),
         (Answer::Mismatched(ActionRefused, 409), true),
+        (Answer::Page(403), true),
     ] {
         let (observed, calls, _) = attempt(ALL, Mode::Dispatch, &[answer]).await;
         if unknown {
@@ -327,7 +335,7 @@ async fn an_unclear_send_is_neither_settled_nor_a_refusal() {
     }
     let denied = [Answer::Problem(ProfileNotAuthorized)];
     let (observed, calls, _) = attempt(ALL, Mode::Dispatch, &denied).await;
-    assert!(matches!(observed, Observation::Denied));
+    assert!(matches!(observed, Observation::Refused));
     assert_eq!(calls.len(), 1);
 }
 

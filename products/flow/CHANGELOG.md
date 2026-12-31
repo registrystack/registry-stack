@@ -14,15 +14,11 @@
   start inputs that lack the value. The digest of a changed list or contract
   changes. Stop writers and run `migrate`, because the serving role may now
   update one more column of its delivery journal.
-- BREAKING: An identical copy of the package or the service file in another
-  folder is the same installation. Before, `apply` refused it while a run was
-  open. The binding revision leaves out `package.root` and `service`, and still
-  covers the package digest, the roles of the service and every other member of
-  the runtime and installation files. Every installation therefore gets another
-  binding revision once, and `serve` refuses until you replace it. `--prior`
-  cannot carry a run over this change. Before you install this version, let open
-  runs end or cancel them, and reconcile unknown deliveries. Then run `plan` and
-  `apply` again. The refusal of `serve` names these steps.
+- An identical copy of the package or the service file in another folder is the
+  same installation, and its open runs go on. The binding revision leaves out
+  `package.root` and `service`. It covers the package digest, the roles of the
+  service and every other member of the runtime and installation files. When
+  `serve` refuses an installation that is not the applied one, it says what to do.
 - A portal can start a flow for a signed-in person, with proof. Flow verifies
   Session's `Txn-Token` against `authentication.callContext` and keeps the
   person's issuer and subject with the run, beside the calling service. The
@@ -33,8 +29,7 @@
   starts one run. Another start with it returns `flow.start.context-used`.
   A flow that needs nobody starts without an applicant when the service may not
   name one. The audit record of the start says so in `personNotKept`.
-- Schema version 14 adds a table for that rule. Stop the worker and run
-  `migrate` before you start this version.
+- Schema version 14 adds a table for that rule.
 - The example runtime file uses the audience `urn:example:flow`. Session accepts
   only an absolute URI as the audience of a product.
 - BREAKING: `flow check` refuses a document or message of format v1alpha2 that
@@ -88,8 +83,6 @@
 - A message whose address or office name is written in the step tells
   Notifications so with `fixedRecipient`. The daily limit of Notifications for one
   address does not count it. An address from a value of the run is counted.
-  Upgrade Notifications before Flow, because an earlier service refuses the
-  member.
 - The host writes one log line when it holds a step for an operator, with the
   run, the step and the reason. It has no address and no value.
 - Without an address, or with one that is none, a message ends with the status
@@ -252,17 +245,14 @@
   leads to that send too, also for a register action. Before, the run waited
   until its recovery time ended, or stopped at the order to check, and nobody
   in the office saw a task. The contract needs `"protection": "business-key"`
-  and more than one attempt, as the v1alpha2 mappings and examples now have.
-  Export an existing contract again and approve its new bytes. See
+  and more than one attempt, as the v1alpha2 mappings and examples have. See
   [what a lost answer does](activities.md#ask-an-office-or-request-a-decision).
 - Flow keeps each request with the account that it signs in with at the owner.
   If that account changes while an answer is missing, the run waits with the
   reason `account-changed` and goes on by itself once the account is back. A
   new token or secret of the same account changes nothing. Let open requests
   finish [before you change an account](https://docs.registrystack.org/dev/operate/flow/#change-the-account-of-flow-at-an-owner).
-  This covers registers, documents, messages and direct HTTP requests. Before
-  this update, finish open requests if the account changes too: their register
-  actions and direct HTTP changes do not name the account that sent them.
+  This covers registers, documents, messages and direct HTTP requests.
 - A document or an access that never left for Document Store is sent under the
   account that Flow uses now. If a policy gives the document to another custodian
   than the installation names, Flow stores nothing and the run can be cancelled.

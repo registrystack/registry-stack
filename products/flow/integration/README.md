@@ -256,7 +256,7 @@ python3 -u products/flow/integration/reuse.py \
   --evidence "$EVIDENCE/checks"
 ```
 
-The runner records twelve executable digests before testing, compares
+The runner records thirteen executable digests before testing, compares
 them before and after each command, and checks them at exit. Keep this
 directory separate from Cargo output if builds are running in parallel.
 Each `flow build` inside a check packages a configuration. It does not
@@ -278,6 +278,7 @@ operator and owner assertions for each scenario before reporting coverage.
 | `notification-recovery` | Lose the send reply and the first status read. Check the original message by its saved ID after the send deadline. The recipient gets one message. |
 | `grant-restart` | Restart after the custodian lowers the maximum grant duration. Recover the original grant without issuing a new one or extending access. |
 | `message-limit` | Fill the daily limit of one address. The next letter waits, its status names the limit and the time, and it leaves by itself, once. A letter from another template leaves at once. |
+| `authoring` | The unit tests of this folder. One of them, `test_session_start.py`, signs people in at the installed Session: one signed context starts one case, the person whom Session named opens the stored letter and another person gets a 404. |
 | `authoring`, `catalogue`, `local-controls`, `local-origins` | Native export comparisons, renamed operations, independent local tasks, limits and omitted grants. A narrower catalogue must agree with the refusal to install an ungranted step. |
 | `permits`, `timed`, `enquiry`, `renewal`, `independent` | Distinct approved packages run on the same executables. Compare the queue, visible fields, signer result and register revisions. |
 | `owner-deadline`, `expiry`, `delayed-wake`, `overdue` | Compare the owner's decision one second before expiry, at the exact deadline and one second later. Verify that only an owner expiry takes the timeout route and that recovery preserves a timely decision. |
