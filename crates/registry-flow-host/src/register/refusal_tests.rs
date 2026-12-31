@@ -349,7 +349,10 @@ async fn a_refusal_without_a_path_stops_the_run() {
         (&["committed", "refused"][..], MutationConflict),
     ] {
         let (observed, calls, _) = attempt(codes, Mode::Dispatch, &[Answer::Problem(code)]).await;
-        assert!(matches!(observed, Observation::Invalid));
+        let Observation::Rejected { code: reason } = observed else {
+            panic!("the register has declined")
+        };
+        assert_eq!(reason.as_deref(), Some(code.code()));
         assert_eq!(calls.len(), 1, "nothing settles a refusal without a path");
     }
     let refused = [Answer::Problem(PreconditionFailed)];

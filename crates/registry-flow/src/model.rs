@@ -28,6 +28,12 @@ pub enum Error {
     Missing,
     #[error("flow.request.conflict")]
     Conflict,
+    /// Something has happened to the run since the caller read its status.
+    #[error("flow.run.changed")]
+    Changed,
+    /// The run has reached an end of its flow, so a stop comes too late.
+    #[error("flow.run.end-reached")]
+    EndReached,
     #[error("call-context.invalid")]
     CallContextInvalid,
     #[error("flow.start.person-required")]
@@ -418,6 +424,48 @@ pub struct Status {
     /// recovery window.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub action_from: Option<DateTime<Utc>>,
+    /// Only in the answer to a command for a v1alpha2 run: requests that have
+    /// left and may have arrived, also after the caller read the status. A
+    /// `cancel` or `withdraw` asks each owner to close them. A repeated command
+    /// returns the count from when it was accepted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub may_have_arrived: Option<OpenRequests>,
+    /// Only in the answer to a `cancel` or `withdraw` with `evenIfChanged` that
+    /// would have been refused without it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub changed_since: Option<ChangedSince>,
+}
+
+/// What has happened to the run after the revision that the caller had read.
+/// Without read-all it has only the state, which the status shows too.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct ChangedSince {
+    /// Requests that got their last answer, or that Flow or a person ended.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settled: Option<u32>,
+    /// The steps of these requests.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub steps: Vec<String>,
+    /// The kinds of the commands that were accepted in the meantime.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub commands: Vec<String>,
+    /// The state of the run when the command came.
+    pub state: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+/// Requests that no owner has answered for good.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct OpenRequests {
+    pub requests: u32,
+    /// The steps that sent them. Only for a caller with read-all.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub steps: Vec<String>,
 }
 
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -615,6 +663,8 @@ pub enum ReportedDisposition {
 pub struct Command {
     pub command_id: Uuid,
     pub action: Action,
+    /// The revision of the status that the caller has read. A later one that
+    /// only a check has added does not refuse the command.
     pub expected_revision: i64,
     pub reason_code: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -623,4 +673,9 @@ pub struct Command {
     /// again that may already have arrived. The owner is asked first.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub send_again: bool,
+    /// Only with `cancel` or `withdraw`: stop also if something has happened to
+    /// the run since the expected revision. The answer says in `changedSince` what.
+    /// Without it such a stop is refused with `flow.run.changed`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub even_if_changed: bool,
 }

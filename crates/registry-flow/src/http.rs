@@ -867,9 +867,12 @@ impl Error {
             | Error::PersonActingFor
             | Error::PersonExternal => StatusCode::FORBIDDEN,
             Error::Missing => StatusCode::NOT_FOUND,
-            Error::Conflict | Error::ContextUsed | Error::NothingToAsk | Error::NothingToSend => {
-                StatusCode::CONFLICT
-            }
+            Error::Conflict
+            | Error::Changed
+            | Error::EndReached
+            | Error::ContextUsed
+            | Error::NothingToAsk
+            | Error::NothingToSend => StatusCode::CONFLICT,
             Error::Incompatible | Error::Unavailable | Error::NoToken => {
                 StatusCode::SERVICE_UNAVAILABLE
             }
@@ -930,9 +933,13 @@ impl IntoResponse for StartRefusal {
             "Send one JSON object with only the input fields that this flow declares."
         } else if field.is_some() {
             "Send the input field that fieldPath names with a value that this flow accepts."
-        } else if self == Error::NothingToAsk {
+        } else if error == Error::Changed {
+            "The run has changed since you read its status. Read the status again, then decide. To stop a run that goes on changing, send evenIfChanged with cancel or withdraw."
+        } else if error == Error::EndReached {
+            "The run has reached its end, so nothing can stop it any more. Read the status for its outcome."
+        } else if error == Error::NothingToAsk {
             "No owner can be asked about this run. Follow nextAction of its occurrences: cancel, or close-unverified after a cancel."
-        } else if self == Error::NothingToSend {
+        } else if error == Error::NothingToSend {
             "The run was cancelled or its deadline has passed, so Flow sends nothing more. Reconcile without sendAgain to ask the owner."
         } else if status == StatusCode::SERVICE_UNAVAILABLE {
             "Retry with the same request identity."

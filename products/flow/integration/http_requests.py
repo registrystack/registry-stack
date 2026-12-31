@@ -350,12 +350,12 @@ def held(host, admission, *, lost=False, settled=False, reason="invalid-evidence
 
 
 def officer_command(host, admission, *, close=False):
-    # A worker tick can advance the revision while the negative role probes run.
-    # Only a definitive stale rejection for the same held write permits a fresh command.
+    # The recovery time can end while the negative role probes run, and the same
+    # held write then has another reason. Nothing else may refuse the command.
     path = admission["statusLink"] + "/commands"
     headers = {"Authorization": "Bearer " + host.env["RECONCILER"]}
     blocked = held(host, admission, lost=True, settled=True)
-    for _ in range(10):
+    for _ in range(2):
         command = unverified_command(blocked) if close else dict(
             action="reconcile", commandId=str(uuid.uuid4()), reasonCode="incident",
             expectedRevision=blocked["revision"])
@@ -369,9 +369,10 @@ def officer_command(host, admission, *, close=False):
             return command, result
         if not close and result["code"] == "flow.reconcile.nothing-to-ask":
             return command, result
-        assert result["code"] == "flow.request.conflict"
+        assert result["code"] == "flow.run.changed"
         fresh = held(host, admission, lost=True, settled=True)
         assert fresh["revision"] > blocked["revision"]
+        assert (blocked["reason"], fresh["reason"]) == ("unknown", "recovery-expired")
         # The next action can change when the cutoff passes. The reservation cannot.
         assert held_write(fresh) == held_write(blocked)
         print("Stale officer revision", blocked["revision"], "now", fresh["revision"], flush=True)

@@ -260,6 +260,7 @@ async fn calendar_ledger() {
             reason_code: "requested".into(),
             report: None,
             send_again: false,
+            even_if_changed: false,
         },
     )
     .await
@@ -385,6 +386,7 @@ async fn calendar_ledger() {
         reason_code: "requested".into(),
         report: None,
         send_again: false,
+        even_if_changed: false,
     };
     flow.command(&actor, stopped, &cancel).await.unwrap();
     for invocation in 1..=2 {

@@ -31,7 +31,7 @@ impl Migration {
     }
 }
 
-const SCHEMA_VERSIONS: &[i64] = &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 14];
+const SCHEMA_VERSIONS: &[i64] = &[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 14, 16];
 const ENGINE_SCHEMA: &str = "registry_flow_engine";
 
 #[derive(Clone)]
@@ -536,6 +536,10 @@ impl Database {
         }
         if !schema.applied.contains(&14) {
             tx.batch_execute(include_str!("../migrations/014.sql"))
+                .await?;
+        }
+        if !schema.applied.contains(&16) {
+            tx.batch_execute(include_str!("../migrations/016.sql"))
                 .await?;
         }
         self.ledger(&*tx).await?;

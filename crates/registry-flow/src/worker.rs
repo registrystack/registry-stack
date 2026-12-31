@@ -181,6 +181,38 @@ fn fence(row: &Row, ticket: Ticket) -> Option<Turn> {
         .map(Turn::Done)
 }
 
+/// Raise the revision for a check that tells a person nothing new, so that a
+/// command with an earlier revision still counts. Every send of something that
+/// can have an effect is new for everybody who decides about open requests, but
+/// not for a stop, which then asks the owner to close the request.
+///
+/// Every other place that raises the revision ends this range without knowing
+/// it, because `quiet_to` stays behind. A place that is forgotten here refuses
+/// a command too often, and never accepts one that it should refuse.
+pub(crate) async fn quiet(tx: &Transaction<'_>, run: Uuid, sent: bool) -> Result<()> {
+    tx.execute(
+        "UPDATE flow_runs SET revision=revision+1,quiet_to=revision+1,
+        quiet_from=CASE WHEN $2 THEN revision+1
+            WHEN quiet_to=revision THEN quiet_from ELSE revision END,
+        quiet_for_stop=CASE WHEN quiet_to=revision THEN quiet_for_stop ELSE revision END
+        WHERE run_id=$1",
+        &[&run, &sent],
+    )
+    .await?;
+    Ok(())
+}
+
+/// Raise the revision for something that a person has to see before a command:
+/// an answer, a hold that appears or goes, another step, or a stop.
+async fn news(tx: &Transaction<'_>, run: Uuid) -> Result<()> {
+    tx.execute(
+        "UPDATE flow_runs SET revision=revision+1 WHERE run_id=$1 AND ended_at IS NULL",
+        &[&run],
+    )
+    .await?;
+    Ok(())
+}
+
 async fn block(
     tx: deadpool_postgres::Transaction<'_>,
     ticket: Ticket,

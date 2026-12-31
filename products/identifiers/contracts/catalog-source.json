@@ -1320,6 +1320,38 @@
       }
     },
     {
+      "uri": "https://id.registrystack.org/problems/flow/flow.run.changed",
+      "kind": "problem",
+      "owner": "flow",
+      "status": "active",
+      "compatibilityLine": "v1",
+      "title": "Conflict",
+      "description": "The run has changed since you read its status. Read the status again, then decide. To stop a run that goes on changing, send evenIfChanged with cancel or withdraw.",
+      "sourcePath": "crates/registry-flow/src/model.rs",
+      "problem": {
+        "code": "flow.run.changed",
+        "httpStatuses": [
+          409
+        ]
+      }
+    },
+    {
+      "uri": "https://id.registrystack.org/problems/flow/flow.run.end-reached",
+      "kind": "problem",
+      "owner": "flow",
+      "status": "active",
+      "compatibilityLine": "v1",
+      "title": "Conflict",
+      "description": "The run has reached its end, so nothing can stop it any more. Read the status for its outcome.",
+      "sourcePath": "crates/registry-flow/src/model.rs",
+      "problem": {
+        "code": "flow.run.end-reached",
+        "httpStatuses": [
+          409
+        ]
+      }
+    },
+    {
       "uri": "https://id.registrystack.org/problems/flow/flow.run.not-visible",
       "kind": "problem",
       "owner": "flow",

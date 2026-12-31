@@ -19,7 +19,7 @@ pub(super) fn accepted(seconds: i64) -> Option<Observation> {
     }))
 }
 
-fn answered() -> Option<Observation> {
+pub(super) fn answered() -> Option<Observation> {
     Some(Observation::Confirmed {
         output: json!({"status":"known"}),
         evidence: json!({"kept":true}),

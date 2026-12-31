@@ -293,7 +293,19 @@ flow-host --posture development --installation "$current/installation.yaml" \
   command prefix above with `command "$RUN_ID"` in place of `status "$RUN_ID"`.
   Supply JSON on standard input with a fresh `commandId` UUID, the observed
   `expectedRevision`, `action` and a `reasonCode` such as `requested`.
-  After a lost reply, use the same identity, content and ID. Check status
+  A check of an owner without news does not refuse the command.
+  `409 flow.run.changed` means that something has happened since: read the
+  status again, then decide. In v1alpha2, `mayHaveArrived` in the answer counts
+  the requests that have left and are still open, also those that left after
+  you read the status. With `read-all` it names their steps. The status itself
+  never has this field.
+- If a v1alpha2 run changes faster than you can decide, add
+  `"evenIfChanged": true` to the `cancel` or `withdraw`. It then counts whatever
+  has happened since `expectedRevision`, and `changedSince` in the answer says
+  what, in full only with `read-all`. `409 flow.run.end-reached` means that the
+  run has reached its end, so the stop comes too late.
+- After a lost reply, use the same identity, content and ID. The answer, with
+  its counts, is the one from when the command was accepted. Check status
   again for the terminal receipt.
 - In v1alpha2, `suppressed` means no dispatch. An `abandoned` read may have
   disclosed inputs. A read ending `not-checked` supplies no finding.
@@ -351,8 +363,8 @@ EOF
 The officer can report `unknown`, `committed` or `not-committed`. All three
 record an `unverified` disposition and initiate a stop. The report supplies
 no owner receipt or business result. After an uncertain command reply,
-repeat the identical command as the same caller. On a definite revision
-conflict, read status again and verify the same unresolved occurrence
+repeat the identical command as the same caller. On `409 flow.run.changed`,
+read status again and verify the same unresolved occurrence
 before issuing a new command. Wait for other outstanding work to settle.
 The HTTP exercise ends with state `cancelled` and outcome `closed-unverified`.
 

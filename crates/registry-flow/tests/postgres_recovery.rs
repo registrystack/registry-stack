@@ -295,6 +295,7 @@ fn command(action: Action, s: &Status) -> Command {
         reason_code: "requested".into(),
         report: None,
         send_again: false,
+        even_if_changed: false,
     }
 }
 
@@ -585,7 +586,7 @@ async fn durable_admission_wait_recovery_and_finalization() {
         let withdraw = command(Action::Withdraw, &pending);
         match flow.command(&user, withdrawn.run, &withdraw).await {
             Ok(response) => break (withdraw, response),
-            Err(Error::Conflict) if requested.elapsed() < Duration::from_secs(30) => continue,
+            Err(Error::Changed) if requested.elapsed() < Duration::from_secs(30) => continue,
             Err(e) => panic!("withdrawal failed {e}"),
         }
     };
@@ -696,7 +697,7 @@ async fn durable_admission_wait_recovery_and_finalization() {
     assert!(matches!(
         flow.command(&user, overdue.run, &command(Action::Reconcile, &pending))
             .await,
-        Err(Error::Conflict)
+        Err(Error::Changed)
     ));
     flow.command(
         &user,

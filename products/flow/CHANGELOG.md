@@ -340,6 +340,22 @@
   `close-unverified` ends a step whose owner cannot settle it. `nextAction` of
   the run can now be `operator-cancel` or `operator-close-unverified`, and
   `actionFrom` says from when the command is accepted.
+- A command of a person no longer fails because Flow asked an owner again after
+  the status was read. An answer, a hold, another step, another command and the
+  deadline still refuse it, now with `409 flow.run.changed`. Before, this was
+  `flow.request.conflict`. A request that left in the meantime refuses
+  `reconcile` and `close-unverified`, and does not refuse a stop. The answer
+  to a command then has `mayHaveArrived` with the number of open requests, and
+  with their steps for a caller with `read-all`.
+- `cancel` and `withdraw` of a v1alpha2 run accept `"evenIfChanged": true`. They
+  then count whatever has happened since `expectedRevision`, also while a list of
+  many items gets its answers. `changedSince` in the answer says what has
+  happened, in full only for a caller with `read-all`.
+- A stop that comes after the run has reached its end is refused with
+  `flow.run.end-reached`. Before, this was `flow.request.conflict`.
+- The audit entry of every command has `expectedRevision`, the revision of the
+  status that the person had read, and the number of requests that may have
+  arrived.
 - `reconcile` gives a read its attempts and its time again, and asks once more
   after an answer that Flow could not accept. If it can ask nobody, it is refused
   with `flow.reconcile.nothing-to-ask`. Before, it was accepted and changed

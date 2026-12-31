@@ -314,7 +314,8 @@ def exercise(args):
             "WHERE run_id=%s AND kind='review'", (second.admission["run"],)).fetchall() == [("reserved", 1, True)]
         print("Casework accepted a distinct task. Flow stopped before recording acceptance.", flush=True)
         with hosted.serving(host.command, host.env, host.origin):
-            reply = withdraw(host, second.admission)
+            # The worker is back and records the acceptance at any moment.
+            reply = withdraw(host, second.admission, changing=True)
             assert reply["reason"] == "withdrawal-pending" and reply["receipt"] is None
             check_run(host, owners, second, stopped=True)
             check_records(ledger, db, first, second)

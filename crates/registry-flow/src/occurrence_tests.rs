@@ -306,6 +306,7 @@ async fn waiting_child_is_private_and_due_time_survives_redelivery() {
         reason_code: "requested".into(),
         report: None,
         send_again: false,
+        even_if_changed: false,
     };
     assert!(
         flow.command(&caller, run, &command).await.is_ok(),
@@ -643,6 +644,7 @@ async fn order(
             reason_code: "requested".into(),
             report: None,
             send_again,
+            even_if_changed: false,
         },
     )
     .await
@@ -820,6 +822,7 @@ mod lookup;
 mod not_dispatched;
 mod person;
 mod recheck;
+mod revision;
 mod scripted;
 mod status;
 mod storing;

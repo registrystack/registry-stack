@@ -158,6 +158,8 @@ class FlowCatalogTest(unittest.TestCase):
             "flow.reconcile.nothing-to-ask": 409,
             "flow.reconcile.nothing-to-send": 409,
             "flow.request.conflict": 409,
+            "flow.run.changed": 409,
+            "flow.run.end-reached": 409,
             "call-context.invalid": 400,
             "flow.start.person-required": 403,
             "flow.start.person-not-allowed": 403,

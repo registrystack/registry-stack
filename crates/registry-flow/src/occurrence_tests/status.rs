@@ -235,6 +235,7 @@ async fn lookup_and_command_replay_do_not_disclose_internal_occurrence_addresses
         reason_code: "requested".into(),
         report: None,
         send_again: false,
+        even_if_changed: false,
     };
     let original = json!(flow.command(&caller, run, &cancel).await.unwrap());
     // Simulate an earlier v2 command receipt carrying the old internal step.
