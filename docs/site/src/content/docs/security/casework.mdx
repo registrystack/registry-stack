@@ -70,7 +70,7 @@ reason. Check delivery separately even if the command succeeds.
 - **Independent work on one filing** uses a fresh opaque UUID for each request.
   Casework authenticates the producer and binds that ID in the submission digest.
   The original key is required for recovery.
-  IDs cannot replace earlier work, advance a round or serve as evidence in a legacy answer policy (`CASEWORK-SEC-67`).
+  Each task keeps its own result. Office corrections use a separate contract (`CASEWORK-SEC-67`).
   {/* Evidence: crates/registry-casework/tests/support/work_id_http.rs, separate_work_ids_keep_the_same_filing_and_policy_while_legacy_work_remains_open. */}
 - **Closing by creation key** requires the trusted producer, current source and policy grants, the original key and the submission digest.
   Casework serialises closes with creation and checks the retained admission before closing an open review.
@@ -90,6 +90,13 @@ reason. Check delivery separately even if the command succeeds.
   Set `from.untimed` explicitly for an untimed source.
   Map only the question and result fields the reviewer needs.
   The older policy-keyed form requires timed evidence and all required fields.
+  For a decision with a work ID, supply a `ReviewAnswerSubmission` with `display` and an `answers` map of independent work references.
+  A decision without a work ID requires answers without one.
+  For one producer, record and policy, a newer revision displaces earlier answers.
+  On the same revision, a fresh question replaces the proof for its procedure and step as soon as Casework admits it.
+  Replaying a request or erasing its replacement cannot restore an earlier proof.
+  Pause submissions until all replicas have migration 0218 and the matching runtime. Ask again for independent proof admitted before this upgrade.
+  {/* Evidence: crates/registry-casework/tests/support/required_work.rs, a_fresh_question_displaces_only_its_step_even_after_erasure, upgrading_keeps_prior_work_readable_without_assuming_its_admission_order. */}
   The submission digest covers the display and the protected references. Reviewers see only the declared display.
   Casework checks each distinct answer against the producer, initiator, subject revision, first filing time and displayed values on admission and before each approval.
   Keep the answers available through the decision. A superseded or unavailable answer blocks approval (`CASEWORK-SEC-62`, `CASEWORK-SEC-65`).
