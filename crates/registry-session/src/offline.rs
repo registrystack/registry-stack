@@ -376,6 +376,16 @@ pub(crate) fn receipt_findings(
     receipt: &serde_json::Value,
 ) -> Vec<Diagnostic> {
     let mut findings = Vec::new();
+    if (!config.person_roles.is_empty() || receipt.get("personRoles").is_some())
+        && receipt["personRoles"] != serde_json::json!(config.person_roles)
+    {
+        findings.push(receipt_diagnostic(
+            "platform.session-check.role-binding-differs",
+            "/personRoles",
+            "The role permissions in Session differ from the identity receipt.",
+            "Use the personRoles map generated with the identity files.",
+        ));
+    }
     let runtime_person = config
         .person_audience
         .as_ref()
@@ -483,7 +493,32 @@ pub(crate) fn receipt_findings(
                  deployment grants its client.",
             ));
         }
-        let products = &receipt["sessionApps"][client_id]["products"];
+        let app = &receipt["sessionApps"][client_id];
+        for (role, binding) in &config.person_roles {
+            let audience = binding.audience.as_str();
+            let at_flow = config.modules.iter().any(|m| {
+                m.page_calls.is_some()
+                    && m.admits(sign_in.id.as_str())
+                    && config.module_audience(m) == Some(audience)
+            });
+            let assigned = app["roles"]
+                .as_array()
+                .is_some_and(|names| names.iter().any(|name| name == role.as_str()));
+            if (at_flow || assigned)
+                && derived.iter().any(|a| a == audience)
+                && !sign_in.scopes.as_slice().contains(&binding.scope)
+            {
+                let kind = sign_in.id.as_str();
+                let scope = binding.scope.as_str();
+                findings.push(receipt_diagnostic(
+                    "rstack.service.role-scope-not-requested",
+                    &format!("{pointer}/scopes"),
+                    &format!("The sign-in {kind} does not request {scope}, so nobody there can hold {role}."),
+                    &format!("Add it under signIns.{kind}.scopes."),
+                ));
+            }
+        }
+        let products = &app["products"];
         let Some(products) = products
             .as_array()
             .and_then(|values| strings_of(values))
@@ -506,6 +541,13 @@ pub(crate) fn receipt_findings(
             else {
                 continue;
             };
+            if module.page_calls.is_some()
+                && !config
+                    .module_audience(module)
+                    .is_some_and(|audience| derived.iter().any(|item| item == audience))
+            {
+                continue;
+            }
             let receipt_product = product.receipt_product_name();
             if !products.contains(&receipt_product) {
                 let target = if receipt_product == product.as_str() {
@@ -569,6 +611,40 @@ mod tests {
     #[test]
     fn a_matching_receipt_passes() {
         assert_eq!(codes(&receipt()), Vec::<String>::new());
+    }
+
+    #[test]
+    fn an_open_flow_needs_no_product_grant_on_a_sign_in_client() {
+        let config = crate::config::tests::load(&crate::config::tests::flow_pages()).unwrap();
+        assert!(receipt_findings(&config, &receipt()).is_empty());
+    }
+
+    #[test]
+    fn the_receipt_and_sign_ins_agree_on_the_permission_for_each_person_role() {
+        let pages = crate::config::tests::officer_pages();
+        let config = crate::config::tests::load(&pages).unwrap();
+        let mut stated = receipt();
+        stated["personRoles"] = json!(config.person_roles);
+        for id in ["citizen-app", "staff-app"] {
+            let app = &mut stated["sessionApps"][id];
+            app["products"].as_array_mut().unwrap().push(json!("flow"));
+            app["audiences"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!("urn:example:flow"));
+        }
+        assert!(receipt_findings(&config, &stated).is_empty());
+        let missing =
+            crate::config::tests::load(&pages.replace("flow:role:officer, ", "")).unwrap();
+        let findings = receipt_findings(&missing, &stated);
+        assert!(findings
+            .iter()
+            .any(|d| d.code == "rstack.service.role-scope-not-requested"
+                && d.suggested_action == "Add it under signIns.staff.scopes."));
+        stated["personRoles"]["officer"]["scope"] = json!("records:read");
+        assert!(receipt_findings(&config, &stated)
+            .iter()
+            .any(|d| d.code == "platform.session-check.role-binding-differs"));
     }
 
     #[test]

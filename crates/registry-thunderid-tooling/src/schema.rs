@@ -125,6 +125,7 @@ pub fn schema_documents() -> Result<BTreeMap<&'static str, String>, serde_json::
         ("/properties/clients", "ExternalId"),
         ("/properties/users", "ExternalId"),
         ("/properties/sessionApps", "ExternalId"),
+        ("/properties/personRoles", "LocalId"),
         ("/properties/sessionExchangeClients", "ExternalId"),
         ("/$defs/ReceiptInputs/properties/facts", "LocalId"),
         ("/$defs/ReceiptInputs/properties/publicJwks", "ExternalId"),

@@ -9,6 +9,8 @@ use registry_platform_config::public_function_access::{
     booking_availability_scope, check_breg_profiles,
 };
 use registry_platform_config::service_roles::{ServiceRoles, FORMAT};
+use registry_platform_config::session_functions::ResourceUri;
+use registry_platform_config::session_scopes::{PersonRole, ScopeToken};
 use registry_platform_yaml::{Expect, ExternalId, LocalId, Reader, UniqueList};
 use serde::Deserialize;
 
@@ -35,9 +37,8 @@ struct FunctionDeclaration {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Callers {
-    #[allow(dead_code)] // Page callers need no hosted machine credentials.
-    page: Option<serde::de::IgnoredAny>,
-    machine: Option<Machine>,
+    page: Option<NamedCallers>,
+    machine: Option<NamedCallers>,
     public: Option<Public>,
     // Session alone verifies webhook deliveries, so they need no hosted
     // machine credentials. The service compiler checks the declaration.
@@ -46,7 +47,7 @@ struct Callers {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Machine {
+struct NamedCallers {
     roles: Option<UniqueList<LocalId>>,
 }
 
@@ -75,6 +76,8 @@ struct InventoryEntry {
 #[derive(Default)]
 pub(super) struct FunctionBindings {
     pub(super) has_functions: bool,
+    pub(super) page_roles: BTreeMap<LocalId, String>,
+    pub(super) page_client: Option<String>,
     /// The service declares a function that is not public: Session signs a
     /// call context for every product such a function reaches.
     pub(super) has_signed_functions: bool,
@@ -193,6 +196,7 @@ impl FunctionBindings {
         self.caller
             .iter()
             .chain(self.roles.keys())
+            .chain(self.page_client.iter())
             .map(String::as_str)
     }
 
@@ -371,6 +375,21 @@ pub(super) fn bind(
         document,
         found: Vec::new(),
     };
+    for (id, function) in &declarations {
+        if let Some(roles) = function
+            .callers
+            .as_ref()
+            .and_then(|callers| callers.page.as_ref())
+            .and_then(|page| page.roles.as_ref())
+        {
+            for (index, role) in roles.iter().enumerate() {
+                bindings
+                    .page_roles
+                    .entry(role.clone())
+                    .or_insert_with(|| format!("/functions/{id}/callers/page/roles/{index}"));
+            }
+        }
+    }
     let mut inventory = if service.root().pointer("/products").is_some()
         && declarations
             .values()
@@ -638,6 +657,139 @@ pub(super) fn bind(
         return Err(refused(document, findings.found));
     }
     Ok(bindings)
+}
+
+/// A role may already have a permission that proves it. Only permissions
+/// minted for page callers are additional grants on a user's issuer role.
+pub(super) struct PersonRoles {
+    pub(super) bindings: BTreeMap<LocalId, PersonRole>,
+    issued: BTreeSet<LocalId>,
+}
+
+impl PersonRoles {
+    pub(super) fn issued(&self) -> impl Iterator<Item = (&LocalId, &PersonRole)> {
+        self.issued.iter().map(|name| (name, &self.bindings[name]))
+    }
+}
+
+/// Prefer the Flow permission, then an exclusive permission on an audience
+/// the sign-in reaches. A shared product profile never proves a role.
+pub(super) fn person_roles(
+    source: Source<'_>,
+    roles: &ServiceRoles,
+    facts: &MergedFacts,
+    deployment: &IdentityDeployment,
+    projection: &Projection,
+    page_roles: &BTreeMap<LocalId, String>,
+    mut bindings: BTreeMap<LocalId, PersonRole>,
+) -> Result<PersonRoles, ToolingError> {
+    let mut issued = bindings.keys().cloned().collect::<BTreeSet<_>>();
+    let mut owners = BTreeMap::<_, BTreeSet<_>>::new();
+    for (name, role) in roles
+        .iter()
+        .filter(|(_, role)| role.actor_kind == ActorKind::Human)
+    {
+        for (reference, profiles) in &role.access_profiles {
+            let Some(product) = facts.products.get(reference) else {
+                continue;
+            };
+            for id in profiles {
+                let Some(profile) = product.access_profiles.get(id) else {
+                    continue;
+                };
+                if profile.exchange.is_some() {
+                    continue;
+                }
+                for scope in &profile.scopes {
+                    if !PersonRole::standard_scope(scope) {
+                        owners
+                            .entry((product.audience.as_str(), scope.as_str()))
+                            .or_default()
+                            .insert(name.as_str());
+                    }
+                }
+            }
+        }
+    }
+    for (name, at) in page_roles {
+        if bindings.contains_key(name) {
+            continue;
+        }
+        let refuse = |code: &str, message: &str, action: &str| {
+            let service = match Reader::new(source.label)
+                .with_hook(&mut registry_platform_config::AuthoredExpressions)
+                .read(source.bytes, &Expect::one(&FORMAT))
+            {
+                Ok(doc) => doc,
+                Err(report) => return service_refusal(report),
+            };
+            service_refusal(service.report_with([service.diagnostic_at_value(
+                Severity::Error,
+                code,
+                at,
+                message,
+                action,
+            )]))
+        };
+        if !roles
+            .get(name.as_str())
+            .is_some_and(|r| r.actor_kind == ActorKind::Human)
+        {
+            return Err(refuse(
+                "rstack.service.function-role-without-scope",
+                &format!("A page caller needs a human role named {name}."),
+                "Name a human role declared in service.yaml.",
+            ));
+        }
+        let mut reachable = BTreeSet::new();
+        for app in &deployment.session_apps {
+            if !app.roles.iter().any(|id| id == name.as_str()) {
+                continue;
+            }
+            for product in app.products.iter().filter_map(|id| facts.products.get(id)) {
+                if projection.reaches(&app.id, &product.audience) {
+                    reachable.insert(product.audience.as_str());
+                }
+            }
+        }
+        let existing = owners.iter().find_map(|(&(audience, scope), names)| {
+            (names.len() == 1 && names.contains(name.as_str()) && reachable.contains(audience))
+                .then_some((audience, scope))
+        });
+        let generated = format!("flow:role:{name}");
+        let (audience, scope) = if let Some(existing) = existing {
+            existing
+        } else {
+            if reachable.is_empty() {
+                return Err(refuse("rstack.service.function-role-without-scope",
+                    &format!("No native sign-in reaches an audience for the role {name}."),
+                    "Assign the role to a Session application that reaches a product on this sign-in."));
+            }
+            let Some(audience) = reachable.into_iter().find(|audience| {
+                !facts
+                    .products
+                    .values()
+                    .filter(|p| p.audience == *audience)
+                    .flat_map(|p| p.access_profiles.values())
+                    .any(|profile| profile.scopes.contains(&generated))
+            }) else {
+                return Err(refuse("identity.deployment.role-scope-shared",
+                    &format!("The permission {generated} is already used by a product on every available audience."),
+                    "Use a different role name or a separate audience."));
+            };
+            issued.insert(name.clone());
+            (audience, generated.as_str())
+        };
+        let (Ok(audience), Ok(scope)) = (ResourceUri::new(audience), ScopeToken::new(scope)) else {
+            return Err(refuse(
+                "rstack.service.function-role-without-scope",
+                &format!("The audience or permission for {name} cannot be used by Session."),
+                "Use a valid resource URI and a role name that fits a scope.",
+            ));
+        };
+        bindings.insert(name.clone(), PersonRole { audience, scope });
+    }
+    Ok(PersonRoles { bindings, issued })
 }
 
 fn is_service_role(roles: &ServiceRoles, role: &LocalId) -> bool {

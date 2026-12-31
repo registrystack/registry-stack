@@ -5357,7 +5357,7 @@ run("response", {
         let two = functions_fixture_text().replace(
             "pages:\n",
             "    status:\n      prefix: /api/functions/status\n      callers:\n        \
-             page:\n          signIns: [citizen]\npages:\n",
+             page:\n          roles: []\n          signIns: [citizen]\npages:\n",
         );
         let generated = files(&crate::config::tests::load(&two).expect("loads"));
         let routes = sequence(fragment_of(&generated, "routes.yaml"));
@@ -5443,8 +5443,7 @@ run("response", {
             "pages:\n",
             "    status:\n      prefix: /api/functions/status\n      asCaller:\n        \
              - {product: permits, module: registry}\n        \
-             - {product: licences, module: registry}\n      callers:\n        page:\n          \
-             signIns: [citizen]\npages:\n",
+             - {product: licences, module: registry}\n      callers:\n        page:\n          roles: []\n          signIns: [citizen]\npages:\n",
         );
         let names: Vec<String> = internal_routes(&text)
             .into_iter()

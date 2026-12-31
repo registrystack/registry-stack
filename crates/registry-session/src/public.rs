@@ -46,7 +46,7 @@ pub(crate) struct App<G> {
     /// One bucket for sign-in starts.
     pub global_sign_in: Arc<TokenBucketLimiter>,
     /// Keyed by the person a session names.
-    pub per_person: TokenBucketLimiter,
+    pub per_person: Arc<TokenBucketLimiter>,
 }
 
 impl<G> App<G> {

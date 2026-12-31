@@ -136,7 +136,7 @@ fn authorization_location<G>(
         .append_pair("nonce", &secrets.nonce)
         .append_pair("code_challenge", &challenge)
         .append_pair("code_challenge_method", "S256");
-    if sign_in.identity_provider.is_none() {
+    if sign_in.identity_provider.is_none() && !audience.is_empty() {
         query.append_pair("resource", audience);
     }
     drop(query);
@@ -193,10 +193,12 @@ pub(crate) async fn start<G: Grants + Redeemer>(
         .into_iter()
         .map(str::to_owned)
         .collect();
-    let (Some(first), Some(secrets)) = (audiences.first().cloned(), HopSecrets::new()) else {
+    // A page open to every signed-in person may need only an ID token.
+    let first = audiences.first().map_or("", String::as_str);
+    let Some(secrets) = HopSecrets::new() else {
         return problem(ProblemKind::Internal, StatusCode::INTERNAL_SERVER_ERROR);
     };
-    let Some(location) = authorization_location(&app, &kind, &first, &secrets) else {
+    let Some(location) = authorization_location(&app, &kind, first, &secrets) else {
         return problem(ProblemKind::Internal, StatusCode::INTERNAL_SERVER_ERROR);
     };
     let pending = PendingSignIn::new(
@@ -493,7 +495,12 @@ async fn complete<G: Grants + Redeemer>(
     let Some(code) = parameter(&pairs, "code").filter(|code| !code.is_empty()) else {
         return abandon(app, pending, Vec::new(), Failure::Refused).await;
     };
-    let Some(audience) = pending.audience().map(str::to_owned) else {
+    let identity_only = pending.audiences.is_empty() && pending.hop == 0;
+    let Some(audience) = pending
+        .audience()
+        .or_else(|| identity_only.then_some(""))
+        .map(str::to_owned)
+    else {
         return abandon(app, pending, Vec::new(), Failure::Refused).await;
     };
 
@@ -507,7 +514,7 @@ async fn complete<G: Grants + Redeemer>(
         resource: &audience,
         nonce: &pending.nonce,
     };
-    if sign_in.identity_provider.is_some() {
+    if sign_in.identity_provider.is_some() || identity_only {
         let identity = match app.grants.redeem_identity(&redemption).await {
             Ok(identity) => identity,
             Err(error) => return abandon(app, pending, Vec::new(), grant_failure(error)).await,
@@ -686,7 +693,7 @@ async fn open_session<G: Grants + Redeemer>(
     let now = app.store.now();
     let absolute_deadline = now + absolute;
     let external = sign_in.identity_provider.is_some();
-    let deadline = if external {
+    let deadline = if external && !pending.audiences.is_empty() {
         let Some(expiry) = pending.grants.iter().map(|grant| grant.expires_at).min() else {
             return abandon(app, pending, Vec::new(), Failure::Refused).await;
         };
@@ -826,6 +833,18 @@ pub(crate) mod tests {
     }
 
     impl Redeemer for Issuer {
+        async fn redeem_identity(
+            &self,
+            redemption: &Redemption<'_>,
+        ) -> Result<crate::grants::ExternalIdentity, GrantError> {
+            assert!(redemption.resource.is_empty());
+            Ok(crate::grants::ExternalIdentity {
+                id_token: zeroize::Zeroizing::new("identity".into()),
+                subject: "person-1".into(),
+                claims: Map::new(),
+            })
+        }
+
         async fn redeem(&self, _redemption: &Redemption<'_>) -> Result<Redeemed, GrantError> {
             let count = self.redemptions.fetch_add(1, Ordering::SeqCst);
             if let Some(store) = self.store_fails_next.lock().expect("store").take() {
@@ -922,10 +941,16 @@ pub(crate) mod tests {
 
     /// The production runtime file served over a double issuer.
     pub(crate) fn production(crowd_the_store: bool, has_call_context_signer: bool) -> Fixture {
-        let config = Arc::new(
-            crate::config::tests::load(&crate::config::tests::document())
-                .expect("the production document loads"),
-        );
+        serving(
+            &crate::config::tests::document(),
+            crowd_the_store,
+            has_call_context_signer,
+        )
+    }
+
+    fn serving(text: &str, crowd_the_store: bool, has_call_context_signer: bool) -> Fixture {
+        let config =
+            Arc::new(crate::config::tests::load(text).expect("the production document loads"));
         let (ended, revoker) = crate::revoker::channel(16);
         let store = Arc::new(
             Store::new(
@@ -974,7 +999,7 @@ pub(crate) mod tests {
             grants: issuer.clone(),
             journal: journal.clone(),
             global_sign_in: Arc::new(limiter(6000, 600)),
-            per_person: limiter(6000, 600),
+            per_person: Arc::new(limiter(6000, 600)),
         });
         Fixture {
             router: router(app, has_call_context_signer),
@@ -1034,6 +1059,47 @@ pub(crate) mod tests {
 
     fn callback_path(state: &str) -> String {
         format!("/session/callback?code=c&state={state}&iss=https%3A%2F%2Fid.example")
+    }
+
+    #[tokio::test]
+    async fn an_open_flow_can_be_the_only_module_of_a_signed_in_page() {
+        let pages = crate::config::tests::flow_pages();
+        let other_modules = pages
+            .split_once("modules:\n")
+            .unwrap()
+            .1
+            .split_once("  - id: flow\n")
+            .unwrap()
+            .0;
+        let only_flow = pages
+            .replace(other_modules, "")
+            .replace("personAudience: https://api.example/person\n", "")
+            .replace("scopes: [registry:read]", "scopes: []")
+            .replace("scopes: [registry:read, casework:work]", "scopes: []");
+        for (text, issuer) in [
+            (only_flow.clone(), "id.example"),
+            (
+                crate::config::tests::external_sign_in(
+                    &only_flow,
+                    "citizen",
+                    "https://outside.example",
+                ),
+                "outside.example",
+            ),
+        ] {
+            let router = serving(&text, false, true).router;
+            let started = send(&router, get("/session/sign-in?return=%2Fapply%2F", None)).await;
+            assert_eq!(started.status(), StatusCode::FOUND);
+            assert!(!started.headers()[header::LOCATION]
+                .to_str()
+                .unwrap()
+                .contains("resource="));
+            let flow = cookie_named(&started, crate::config::FLOW_COOKIE);
+            let path = callback_path(&state_of(&started)).replace("id.example", issuer);
+            let done = send(&router, get(&path, Some(&pair(&flow)))).await;
+            assert_eq!(done.status(), StatusCode::OK);
+            cookie_named(&done, crate::config::SESSION_COOKIE);
+        }
     }
 
     /// Every attribute of the cookies a production service sets, end to end:

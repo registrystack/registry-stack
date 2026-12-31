@@ -45,6 +45,9 @@
           "page": {
             "signIns": [
               "clerk"
+            ],
+            "roles": [
+              "clerk"
             ]
           },
           "machine": [
@@ -82,7 +85,8 @@
             "signIns": [
               "clerk",
               "staff"
-            ]
+            ],
+            "roles": []
           }
         },
         "asCaller": []

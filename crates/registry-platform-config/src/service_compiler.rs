@@ -652,7 +652,7 @@ struct ManifestReference {
     public_service: LocalId,
 }
 
-#[derive(Deserialize)]
+#[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema), schemars(extend("minProperties" = 1)))]
 struct ProductReferences {
@@ -2655,6 +2655,34 @@ fn names_every_review_pair(settings: &Document) -> bool {
     [REVIEW_AUTHORITIES, CONTEXT_PROVIDERS]
         .into_iter()
         .any(|pointer| settings.span_of(pointer).is_some())
+}
+
+/// Resolve the Session file with the same workspace boundary as a service plan.
+#[cfg(any(feature = "service-authoring", test))]
+pub fn declared_session(doc: &Document) -> Result<Option<PathBuf>, Report> {
+    if doc.root().pointer("/session").is_none() {
+        return Ok(None);
+    }
+    let file = Path::new(doc.file());
+    let root = file.parent().ok_or_else(|| unreadable(file))?;
+    let path: PathBuf = doc.decode_at("/session")?;
+    resolve(doc, root, root, &path, "/session", false).map(Some)
+}
+
+/// Identity generation needs only the Flow projects. A deployment can
+/// carry facts for other products without copying their project directories.
+#[cfg(any(feature = "service-authoring", test))]
+pub(crate) fn flow_projects(doc: &Document) -> Result<Vec<Product>, Report> {
+    if doc.root().pointer("/products/flow").is_none() {
+        return Ok(Vec::new());
+    }
+    let file = Path::new(doc.file());
+    let root = file.parent().ok_or_else(|| unreadable(file))?;
+    let references = ProductReferences {
+        flow: Some(doc.decode_at("/products/flow")?),
+        ..Default::default()
+    };
+    products(references, doc, root, root)
 }
 
 fn products(

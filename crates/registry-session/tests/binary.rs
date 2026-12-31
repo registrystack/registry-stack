@@ -689,7 +689,7 @@ fn functions_standalone_runtime() -> String {
             "pages:\n",
             "functions:\n  serviceId: permits\n  declarationDigest: sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd\n  entries:\n    renew:\n      prefix: /api/functions/renew\n      \
              asCaller: [{product: permits, module: breg}]\n      \
-             callers: {page: {signIns: [citizen]}}\npages:\n",
+             callers: {page: {roles: [], signIns: [citizen]}}\npages:\n",
         )
         + support::CALL_CONTEXT_BLOCK
 }
@@ -2932,8 +2932,8 @@ async fn envoy_puts_the_checks_call_id_on_every_answer_to_a_function_call() {
             "functions:\n  serviceId: permits\n  machineAudience: urn:registry:service:permits:functions\n  declarationDigest:",
         )
         .replace(
-            "callers: {page: {signIns: [citizen]}}",
-            "callers: {page: {signIns: [citizen]}, machine: [{clientId: permits-functions-caller}]}",
+            "callers: {page: {roles: [], signIns: [citizen]}}",
+            "callers: {page: {roles: [], signIns: [citizen]}, machine: [{clientId: permits-functions-caller}]}",
         );
     assert!(
         runtime.contains("machineAudience:")
@@ -5450,7 +5450,7 @@ async fn call_context_public_jwks_prints_only_verified_public_set_without_unrela
     let loopback = std::net::Ipv4Addr::LOCALHOST;
     let runtime_text = call_context_runtime_text(
         &format!(
-            "{}passCheckListener: {loopback}:8124\nfunctions:\n  serviceId: permits\n  declarationDigest: sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd\n  serviceIdentities:\n    - role: lookup\n      clientId: permits-functions-lookup\n      signingKeyRef: secret:file/service-key\n  entries:\n    renew:\n      prefix: /api/functions/renew\n      asCaller: [{{product: permits, module: registry}}]\n      asService:\n        role: lookup\n        products: [{{product: permits, module: registry}}]\n      callers:\n        page:\n          signIns: [citizen]\n{}",
+            "{}passCheckListener: {loopback}:8124\nfunctions:\n  serviceId: permits\n  declarationDigest: sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd\n  serviceIdentities:\n    - role: lookup\n      clientId: permits-functions-lookup\n      signingKeyRef: secret:file/service-key\n  entries:\n    renew:\n      prefix: /api/functions/renew\n      asCaller: [{{product: permits, module: registry}}]\n      asService:\n        role: lookup\n        products: [{{product: permits, module: registry}}]\n      callers:\n        page:\n          roles: []\n          signIns: [citizen]\n{}",
             GATEWAY_FIXTURE
                 .replace(
                     "checkPort: 8121\n",

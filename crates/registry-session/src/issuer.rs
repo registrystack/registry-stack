@@ -64,6 +64,7 @@ pub struct HttpIssuer {
     /// Source reads require access tokens for a single, exact audience.
     source_audiences: HashSet<String>,
     pub(crate) machine: Option<crate::check::machine_door::MachineVerifier>,
+    pub(crate) people: crate::check::PersonVerifier,
     /// Where refresh tokens the service will not keep go, so no refusal waits
     /// on the issuer to revoke them.
     ended: Option<EndedSessions>,
@@ -246,6 +247,7 @@ impl HttpIssuer {
             id: issuer.to_owned(),
             kinds,
             peer_policy,
+            people: crate::check::PersonVerifier::new(jwks.clone(), peer_policy),
             machine: crate::check::machine_door::MachineVerifier::new(config, jwks, peer_policy),
             source_audiences: config
                 .source_reads()
@@ -558,7 +560,7 @@ impl Redeemer for HttpIssuer {
         redemption: &Redemption<'_>,
     ) -> Result<ExternalIdentity, GrantError> {
         let kind = self.kinds.get(redemption.kind).ok_or(GrantError::Refused)?;
-        if kind.exchanges.is_empty() {
+        if kind.exchanges.is_empty() && !redemption.resource.is_empty() {
             return Err(GrantError::Refused);
         }
         let redirect = Url::parse(redemption.redirect_uri).map_err(|_| GrantError::Refused)?;

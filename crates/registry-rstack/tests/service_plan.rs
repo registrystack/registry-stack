@@ -668,7 +668,7 @@ fn check_and_plan_run_the_owners_check_of_every_named_project_once() {
             format!("RSTACK_BREGCTL_BIN --format json check {root}/second"),
             format!("RSTACK_BREGCTL_BIN --format json explain actions {root}/first"),
             format!("RSTACK_BREGCTL_BIN --format json explain actions {root}/second"),
-            format!("RSTACK_FLOW_BIN --format json check {root}/steps"),
+            format!("RSTACK_FLOW_BIN --format json check --service {root}/portal/service.yaml {root}/steps"),
         ]
     );
 }
@@ -2547,29 +2547,42 @@ fn check_finds_an_outdated_review_connection_and_leaves_local_limits_to_the_plan
         }
     }
 
-    // A deployment can give this provider the identities it needs. Only the
-    // local runner cannot.
+    // An unpaired provider cannot supply task context to either command.
     let original = fixture.read_json("casework/explanation.json");
-    let mut hosted = original.clone();
-    let provider = &mut hosted["contextProviders"][0];
+    let mut unpaired = original.clone();
+    let provider = &mut unpaired["contextProviders"][0];
     provider["capabilities"] = json!(["human-display", "service-status", "task-grant-context"]);
     provider["serviceProfiles"]["task-grant-context"] = json!("review-task-reader");
-    fixture.write_casework(hosted.clone());
-    let output = fixture.run_service(&["check", "--deny-warnings"]);
-    assert!(output.status.success(), "{output:?}");
+    fixture.write_casework(unpaired);
+    for command in ["check", "plan"] {
+        assert_refusal(
+            fixture.run_service(&[command]),
+            "rstack.service.review-provider-capability",
+            "/products/casework/path",
+        );
+    }
+
+    // A verified pair can serve a deployment. Automatic local wiring has
+    // only one status reader.
+    let paired = task_context_fixture();
+    for command in ["check", "plan"] {
+        let output = paired.run_service(&[command, "--deny-warnings"]);
+        assert!(output.status.success(), "{output:?}");
+    }
     assert_refusal(
-        fixture.run_service(&["plan"]),
+        paired.run_service(&["plan", "--dev-config", "dev.yaml"]),
         "rstack.service.review-provider-capability",
         "/products/casework/path",
     );
 
     // The same provider with an outdated pin is refused by both.
+    let mut hosted = paired.read_json("casework/explanation.json");
     hosted["reviewPolicies"][0]["context"]["contract"]["schemaDigest"] =
         json!(format!("sha256:{}", "0".repeat(64)));
-    fixture.write_json("casework/explanation.json", &hosted);
+    paired.write_json("casework/explanation.json", &hosted);
     for command in ["check", "plan"] {
         let refusal = assert_refusal(
-            fixture.run_service(&[command]),
+            paired.run_service(&[command]),
             "rstack.service.review-contract",
             "/products/casework/path",
         );

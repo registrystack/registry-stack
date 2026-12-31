@@ -141,6 +141,23 @@
       ],
       "type": "object"
     },
+    "PersonRole": {
+      "additionalProperties": false,
+      "description": "The resource and permission that prove one human role.",
+      "properties": {
+        "audience": {
+          "$ref": "#/$defs/ResourceUri"
+        },
+        "scope": {
+          "$ref": "#/$defs/ScopeToken"
+        }
+      },
+      "required": [
+        "audience",
+        "scope"
+      ],
+      "type": "object"
+    },
     "ReceiptInputs": {
       "additionalProperties": false,
       "properties": {
@@ -192,6 +209,18 @@
         "publicJwks"
       ],
       "type": "object"
+    },
+    "ResourceUri": {
+      "maxLength": 512,
+      "minLength": 1,
+      "pattern": "^[A-Za-z][A-Za-z0-9+.-]*:(?!//[^/?#]*@)(?:[A-Za-z0-9._~:/?\\[\\]@!$&'()*+,;=-]|%[0-9A-Fa-f]{2})*$",
+      "type": "string"
+    },
+    "ScopeToken": {
+      "maxLength": 512,
+      "minLength": 1,
+      "pattern": "^[!#-\\[\\]-~]+$",
+      "type": "string"
     },
     "SecretReference": {
       "description": "An exact secret reference: secret:file/name, resolved under secretProviders.file.root, or secret:env/NAME, resolved only when secretProviders.environment is declared.",
@@ -459,6 +488,18 @@
           "type": "null"
         }
       ]
+    },
+    "personRoles": {
+      "additionalProperties": false,
+      "patternProperties": {
+        "^[a-z][a-z0-9_-]{0,63}$": {
+          "$ref": "#/$defs/PersonRole"
+        }
+      },
+      "propertyNames": {
+        "$ref": "#/$defs/LocalId"
+      },
+      "type": "object"
     },
     "requiredEnvironment": {
       "items": {

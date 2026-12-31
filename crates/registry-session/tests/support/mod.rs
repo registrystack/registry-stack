@@ -31,6 +31,7 @@ use tokio::sync::watch;
 
 pub const PERSON_AUDIENCE: &str = "https://api.example/person";
 pub const CASEWORK_AUDIENCE: &str = "https://casework.example/api";
+pub const FLOW_AUDIENCE: &str = "https://flow.example/api";
 pub const DOCUMENTS_AUDIENCE: &str = "https://documents.example/api";
 pub const CITIZEN_CLIENT: &str = "citizen-app";
 pub const STAFF_CLIENT: &str = "staff-app";
@@ -189,6 +190,10 @@ pub enum Fault {
     DevelopmentAccessToken,
     /// The access token names another audience than the `resource` asked for.
     WrongAccessAudience,
+    OtherPersonClient,
+    OtherPersonType,
+    OtherPersonSigner,
+    RenewalUnavailable,
     /// The access token includes the requested resource and another audience.
     MultipleAccessAudiences,
     /// The access token is opaque: it has no readable audience.
@@ -240,6 +245,7 @@ struct Shared {
     service_calls: AtomicU64,
     service_lifetime: AtomicU64,
     service_scopes: Mutex<Vec<Option<String>>>,
+    person_scopes: Mutex<HashMap<(String, String), String>>,
     service_reissues: Mutex<Option<HashMap<String, String>>>,
     revoke_calls: AtomicU64,
     /// The lifetime in seconds of the next access tokens.
@@ -300,6 +306,7 @@ impl FakeIssuer {
             service_calls: AtomicU64::new(0),
             service_lifetime: AtomicU64::new(600),
             service_scopes: Mutex::default(),
+            person_scopes: Mutex::default(),
             service_reissues: Mutex::new(None),
             revoke_calls: AtomicU64::new(0),
             access_lifetime: AtomicU64::new(600),
@@ -407,6 +414,14 @@ impl FakeIssuer {
 
     pub fn service_scopes(&self) -> Vec<Option<String>> {
         self.shared.service_scopes.lock().expect("lock").clone()
+    }
+
+    pub fn set_person_scope(&self, subject: &str, audience: &str, scope: &str) {
+        self.shared
+            .person_scopes
+            .lock()
+            .expect("lock")
+            .insert((subject.to_owned(), audience.to_owned()), scope.to_owned());
     }
 
     pub fn set_service_lifetime(&self, lifetime: u64) {
@@ -613,7 +628,14 @@ async fn authorize(State(shared): State<Arc<Shared>>, RawQuery(query): RawQuery)
 }
 
 fn access_token(shared: &Shared, client: &str, subject: &str, resource: &str) -> String {
-    access_token_with_scope(shared, client, subject, resource, None)
+    let scope = shared
+        .person_scopes
+        .lock()
+        .expect("lock")
+        .get(&(subject.to_owned(), resource.to_owned()))
+        .cloned()
+        .map(Value::String);
+    access_token_with_scope(shared, client, subject, resource, scope)
 }
 
 fn access_token_with_scope(
@@ -661,9 +683,29 @@ fn access_token_with_scope(
     if let Some(scope) = scope {
         claims["scope"] = scope;
     }
+    let mut typ = "at+jwt";
+    let mut key = &shared.key;
+    let other;
+    if subject != client {
+        if claims.get("scope").is_some() {
+            // Profile attributes are independent of granted permissions.
+            claims["roles"] = json!(["officer"]);
+            claims["registry_role"] = json!("officer");
+        }
+        match fault {
+            Some(Fault::OtherPersonClient) => claims["client_id"] = json!("another-client"),
+            Some(Fault::OtherPersonType) => typ = "JWT",
+            Some(Fault::OtherPersonSigner) => {
+                other =
+                    PrivateJwk::parse(fixtures::ED25519_ROTATED_PRIVATE_JWK).expect("other key");
+                key = &other;
+            }
+            _ => {}
+        }
+    }
     registry_platform_testing::sign_ed25519_compact_jwt_with_key(
-        &shared.key,
-        "at+jwt",
+        key,
+        typ,
         "registry-platform-testing-ed25519-1",
         claims,
     )
@@ -972,6 +1014,12 @@ async fn token(State(shared): State<Arc<Shared>>, headers: HeaderMap, body: Byte
         }
         Some("refresh_token") => {
             shared.refresh_calls.fetch_add(1, Ordering::AcqRel);
+            if *shared.fault.lock().expect("lock") == Some(Fault::RenewalUnavailable) {
+                return json_response(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    &json!({"error": "temporarily_unavailable"}),
+                );
+            }
             let answer = {
                 let mut inner = shared.inner.lock().expect("lock");
                 let presented = form.get("refresh_token").cloned().unwrap_or_default();
@@ -1051,7 +1099,10 @@ fn service_token(shared: &Shared, form: &HashMap<String, String>) -> Response {
     if client != SERVICE_CLIENT
         || get("client_assertion_type") != "urn:ietf:params:oauth:client-assertion-type:jwt-bearer"
         || form.contains_key("client_secret")
-        || !matches!(audience, PERSON_AUDIENCE | CASEWORK_AUDIENCE)
+        || !matches!(
+            audience,
+            PERSON_AUDIENCE | CASEWORK_AUDIENCE | FLOW_AUDIENCE
+        )
         || jsonwebtoken::decode::<Value>(get("client_assertion"), &key, &validation).is_err()
     {
         return oauth_error("invalid_client");
@@ -1536,8 +1587,7 @@ fn with_function(text: &str, check: std::net::SocketAddr, pass: std::net::Socket
             "pages:\n",
             "functions:\n  serviceId: permits\n  declarationDigest: sha256:dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd\n  entries:\n    renew:\n      prefix: /api/functions/renew\n      \
              asCaller: [{product: permits, module: breg}, {product: casework, module: casework}]\n      \
-             callers:\n        page:\n          \
-             signIns: [citizen, staff]\npages:\n",
+             callers:\n        page:\n          roles: []\n          signIns: [citizen, staff]\npages:\n",
         )
     )
 }
@@ -1586,7 +1636,7 @@ fn with_machine(text: &str, address: std::net::SocketAddr) -> String {
             "functions:\n  serviceId: permits\n  machineAudience: urn:registry:service:permits:functions\n",
         )
         .replace("          signIns: [citizen, staff]\n", "          signIns: [citizen, staff]\n        machine:\n          - {clientId: scheduler-client, role: scheduler}\n")
-        .replace("pages:\n", "    preview:\n      prefix: /api/functions/preview\n      callers:\n        machine:\n          - {clientId: permits-functions-caller}\n    page-only:\n      prefix: /api/functions/page-only\n      callers: {page: {signIns: [citizen]}}\npages:\n")
+        .replace("pages:\n", "    preview:\n      prefix: /api/functions/preview\n      callers:\n        machine:\n          - {clientId: permits-functions-caller}\n    page-only:\n      prefix: /api/functions/page-only\n      callers: {page: {roles: [], signIns: [citizen]}}\npages:\n")
 }
 
 fn with_webhooks(text: &str, address: std::net::SocketAddr) -> String {
@@ -1613,7 +1663,7 @@ fn with_webhooks(text: &str, address: std::net::SocketAddr) -> String {
     )
     .replace(
         "pages:\n",
-        "    receive:\n      prefix: /api/functions/receive\n      callers:\n        webhook: {scheme: standard-webhooks, secretRef: secret:file/webhook-receive, delivery: inline}\n      timeoutSeconds: 120\n    notify:\n      prefix: /api/functions/notify\n      callers:\n        page: {signIns: [citizen]}\n        webhook: {scheme: path-token, secretRef: secret:file/webhook-notify, delivery: inline}\npages:\n",
+        "    receive:\n      prefix: /api/functions/receive\n      callers:\n        webhook: {scheme: standard-webhooks, secretRef: secret:file/webhook-receive, delivery: inline}\n      timeoutSeconds: 120\n    notify:\n      prefix: /api/functions/notify\n      callers:\n        page: {roles: [], signIns: [citizen]}\n        webhook: {scheme: path-token, secretRef: secret:file/webhook-notify, delivery: inline}\npages:\n",
     )
 }
 

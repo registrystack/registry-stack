@@ -26,6 +26,7 @@
   `rstack service check` and `registry-session check` refuse Flow under
   `asCaller`, because Flow takes no token of a person. For the same reason
   Session requires `signIns: []` on a Flow module.
+- BREAKING: A page function that names roles admits only a person who holds one of them. Every page entry needs `roles`, and `[]` admits everyone on the listed sign-ins.
 - A function learns which party a person chose to act for. On a page call,
   `ctx.chosenParty()` gives the register and ID of the party of that call, or
   `null` when the person acts in their own name. A function that does not call it

@@ -195,6 +195,38 @@ const TWO_REGISTERS: &str = "products:
 ";
 
 #[test]
+fn flow_checks_the_service_once_and_reports_each_caller_role_finding() {
+    let mut service = Service::new(TWO_REGISTERS);
+    let diagnostics = json!([
+        {"severity":"error","code":"callers.role-unknown","path":"/processes/order/callers/page/roles/0","message":"service.yaml has no role oficer.","suggestedAction":"Add it there or correct the name."},
+        {"severity":"error","code":"callers.role-kind","path":"/processes/order/callers/page/roles/1","message":"The role robot has the wrong kind.","suggestedAction":"Use a human role under page and a service role under machine."}
+    ]);
+    service.answer(
+        "steps",
+        "check",
+        Ok(report(
+            "flow",
+            "check",
+            1,
+            "domain-refusal",
+            json!({"diagnostics":diagnostics}),
+        )),
+    );
+    let findings = service.findings();
+    assert_eq!(
+        findings.iter().map(|d| d.code.as_str()).collect::<Vec<_>>(),
+        ["callers.role-unknown", "callers.role-kind"]
+    );
+    assert!(findings[0].message.contains("oficer"));
+    assert!(findings[1].message.contains("robot"));
+    let calls = service.calls.lock().unwrap();
+    let calls: Vec<_> = calls.iter().filter(|(name, _)| name == "flow").collect();
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].1[1], "--service");
+    assert_eq!(Path::new(&calls[0].1[2]), service.plan.file);
+}
+
+#[test]
 fn every_refused_project_is_reported_without_the_owners_findings() {
     let mut service = Service::new(TWO_REGISTERS);
     service.answer("births", "check", refused("breg"));
