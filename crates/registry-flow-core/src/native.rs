@@ -723,7 +723,7 @@ fn step_problem(
     match text(files, file) {
         Ok(source) => xml::locate(finding, source),
         // An imported procedure keeps its source in its package.
-        Err(_) => finding,
+        Err(_kept_in_its_package) => finding,
     }
 }
 

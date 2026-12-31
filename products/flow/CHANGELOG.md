@@ -47,6 +47,9 @@
 - The planned `flow` component installs `flow`, `flow-host` and `flow-runtime`
   together. Check the release manifest before using `rstack install flow`.
   The checker and both hosts now report the same build identity.
+- In a `v1alpha2` provider contract, an input with `basis: proposed` no longer
+  needs an origin to take an answer from outside. A later request can use the
+  reply of an earlier one. `flow check` names the files that must accept it.
 - A call that certainly never left the host uses up no attempt. The next try
   follows after a pause. Before, such a call counted, so an operation with one
   attempt was never made. In format v1alpha2, an answer to a message or
