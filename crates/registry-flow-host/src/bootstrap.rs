@@ -1551,9 +1551,9 @@ async fn bind_all(
     {
         None
     } else if matches!(cli.command, Operation::Serve { .. }) {
-        Some(runtime.database(false).await?)
+        Some(runtime.database_with_diagnostic(false, diagnostic).await?)
     } else {
-        Some(runtime.provider_database().await?)
+        Some(runtime.provider_database(diagnostic).await?)
     };
     let mut owners = BTreeMap::new();
     let proposed = proposes(&cli.command);
@@ -1640,7 +1640,7 @@ async fn bind_all(
         previous.push(prior.plan);
     }
     if !earlier_tokens.is_empty() {
-        let ledger = runtime.database(false).await?;
+        let ledger = runtime.database_with_diagnostic(false, diagnostic).await?;
         let active = ledger.active_binding_revision().await?;
         // The earlier credential is needed until the approval, and not
         // afterwards: `apply` of the active version has compared the accounts

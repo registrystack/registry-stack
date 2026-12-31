@@ -9,7 +9,8 @@ use registry_platform_config::{
 };
 use registry_platform_yaml::LocalId;
 
-const CLIENT: &str = "flow-pages";
+pub(super) const CLIENT: &str = "flow-pages";
+pub(super) const PUBLIC_CONTEXT: &str = "secrets/flow/session-call-context.jwks.json";
 pub(super) const PERMISSIONS: [&str; 3] = ["flow:start", "flow:read-own", "flow:read-result"];
 
 fn invalid(message: &'static str) -> ToolingError {
@@ -163,9 +164,10 @@ impl Pages {
             .ok_or_else(|| invalid("Pass the Session runtime that declares the Flow module."))?
             .to_json_value();
         let (index, flow) = module(&runtime)?;
-        if !runtime["callContext"]["signingKeyRef"]
-            .as_str()
-            .is_some_and(|key| key.starts_with("secret:file/"))
+        if runtime.get("callContext").is_some()
+            && !runtime["callContext"]["signingKeyRef"]
+                .as_str()
+                .is_some_and(|key| key.starts_with("secret:file/"))
         {
             return Err(ToolingError::IdentityRefused {
                 code: "identity.deployment.flow-call-context",
@@ -266,13 +268,15 @@ pub(super) fn write_settings(
     pages: Option<&Pages>,
     receipt: &Value,
     roles: &BTreeMap<LocalId, PersonRole>,
+    context: Option<&(registry_platform_config::SecretReference, Vec<u8>)>,
     files: &mut BTreeMap<String, Vec<u8>>,
-) -> Result<(), ToolingError> {
+) -> Result<Vec<String>, ToolingError> {
+    let mut checks = Vec::new();
     let Some(document) = projection.session_document.as_ref() else {
-        return Ok(());
+        return Ok(checks);
     };
     if pages.is_none() && roles.is_empty() && projection.exchanges.is_empty() {
-        return Ok(());
+        return Ok(checks);
     }
     let mut runtime = document.to_json_value();
     if roles.is_empty() {
@@ -337,6 +341,9 @@ pub(super) fn write_settings(
         }
     }
     if let Some(pages) = pages {
+        let (reference, public) = context.ok_or(ToolingError::FunctionKeyHostRequired)?;
+        runtime["callContext"]["signingKeyRef"] = json!(reference);
+        files.insert(PUBLIC_CONTEXT.to_owned(), public.clone());
         let signing_key = &receipt["clients"][CLIENT]["signingKeyRef"];
         if !signing_key.is_string() {
             return Err(ToolingError::FunctionKeyHostRequired);
@@ -361,10 +368,20 @@ pub(super) fn write_settings(
             "authentication":{"callContext":context},
             "clients":{(CLIENT):{"pageCalls":true,"scopes":scopes}}
         });
+        if let Some(input) = &projection.flow_runtime {
+            let copy = flow_runtime::complete(
+                input.clone(),
+                &access,
+                &receipt["issuer"],
+                &pages.audience,
+                &mut checks,
+            )?;
+            files.insert("flow-runtime.yaml".to_owned(), yaml(&copy)?);
+        }
         files.insert("flow-page-calls.yaml".to_owned(), yaml(&access)?);
     }
     files.insert("session.yaml".to_owned(), yaml(&runtime)?);
-    Ok(())
+    Ok(checks)
 }
 
 fn yaml(document: &Value) -> Result<Vec<u8>, ToolingError> {

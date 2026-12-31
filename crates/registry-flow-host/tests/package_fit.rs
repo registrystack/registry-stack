@@ -314,6 +314,246 @@ fn one_check_finds_a_key_source_and_the_missing_work_limits() {
 }
 
 #[test]
+fn a_mistake_in_the_service_file_is_named_with_its_place() {
+    let deployment = Deployment::nested();
+    let service = deployment.root.join("service.yaml");
+    let good = fs::read_to_string(&service).unwrap();
+    for (roles, code, path, action) in [
+        (
+            format!(
+                "{good}  officer: {{actorKind: human, claims: [registry_actor_kind], accessProfiles: {{flow: [inspect]}}}}\n"
+            ),
+            "rstack.service.invalid-roles",
+            "/roles/officer/claims",
+            "List holder claim names",
+        ),
+        (
+            good.replace("flow: [inspect]", "flow: []"),
+            "rstack.service.invalid-roles",
+            "/roles/counter/accessProfiles",
+            "Use local identifiers",
+        ),
+    ] {
+        fs::write(&service, roles).unwrap();
+        let found = deployment.refused();
+        assert_finding(&found, code, path, action);
+        assert_eq!(found["source"]["file"], service.to_str().unwrap());
+        assert!(found["source"]["line"].is_number(), "{found}");
+    }
+    deployment.close();
+}
+
+#[test]
+fn a_service_file_that_cannot_be_used_is_named_at_its_setting() {
+    let deployment = Deployment::nested();
+    deployment.write();
+    fs::remove_file(deployment.root.join("service.yaml")).unwrap();
+    let found = deployment.checked(&[], 1);
+    assert_eq!(found.len(), 1, "{found:?}");
+    let startup = deployment.with_runtime(&["capabilities"]);
+    let refusal: Value = serde_json::from_slice(&startup.stderr).unwrap();
+    for (finding, action) in [
+        (&found[0], "Name the service definition"),
+        (&refusal["diagnostic"], "Check that the file exists"),
+    ] {
+        assert_finding(finding, "flow.runtime.service-invalid", "/service", action);
+    }
+    assert_eq!(refusal["diagnostic"]["source"]["file"], "runtime.yaml");
+    deployment.close();
+}
+
+/// A command that starts with these files must refuse. Its words, and that the
+/// marked secret and its beginning appear in none of them.
+fn refused_secret(deployment: &Deployment, command: &str) -> Value {
+    let output = deployment.with_runtime(&[command]);
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert!(output.stdout.is_empty());
+    let text = String::from_utf8(output.stderr).unwrap();
+    assert!(!text.contains(&MARKED[..4]), "{text}");
+    let refusal: Value = serde_json::from_str(&text).unwrap();
+    let found = refusal["diagnostic"].clone();
+    assert_eq!(found["source"]["file"], "runtime.yaml", "{refusal}");
+    found
+}
+
+const MARKED: &str = "Zq7vMarkedSecret";
+
+#[test]
+fn a_secret_that_cannot_be_used_is_named_at_its_setting_without_its_value() {
+    let mut deployment = Deployment::nested();
+    deployment.write();
+    let audit = "/audit/hashKeyRef";
+    let keys = "/authentication/jwksSource/documentRef";
+    let database = "/database/runtimeUrlRef";
+    let private_key = json!({"keys": [{"kty": "EC", "crv": "P-256", "kid": "one",
+        "x": "AQAB", "y": "AQAB", "d": MARKED}]});
+    let long = format!("{MARKED}{MARKED}{MARKED}");
+    let random = "openssl rand -hex 32";
+    for (name, bytes, command, path, action) in [
+        ("audit", MARKED.into(), "capabilities", audit, random),
+        ("audit", format!("{long}\0"), "capabilities", audit, random),
+        ("audit", String::new(), "capabilities", audit, random),
+        (
+            "jwks.json",
+            long.clone(),
+            "capabilities",
+            keys,
+            "public keys",
+        ),
+        (
+            "jwks.json",
+            private_key.to_string(),
+            "capabilities",
+            keys,
+            "public keys",
+        ),
+        (
+            "database",
+            format!("postgres://flow:{MARKED}@database.example/registry"),
+            "migrate",
+            database,
+            "postgres://USER:PASSWORD@HOST:PORT/DATABASE",
+        ),
+        ("database", long.clone(), "migrate", database, "postgres://"),
+    ] {
+        let file = deployment.root.join(name);
+        let good = fs::read(&file).ok();
+        write_private(&file, bytes.as_bytes());
+        let found = refused_secret(&deployment, command);
+        assert_finding(&found, "flow.runtime.secret-unusable", path, action);
+        assert!(!found.to_string().contains("database.example"), "{found}");
+        match good {
+            Some(good) => write_private(&file, &good),
+            None => fs::remove_file(&file).unwrap(),
+        }
+    }
+    // The file of a secret is missing.
+    let found = refused_secret(&deployment, "migrate");
+    assert_finding(
+        &found,
+        "flow.runtime.secret-unusable",
+        database,
+        "Create the secret",
+    );
+
+    write_private(&deployment.root.join("session.json"), long.as_bytes());
+    deployment.runtime["authentication"]["callContext"] = json!({
+        "trustDomain": "https://permits.example",
+        "jwksSource": {"type": "static", "documentRef": "secret:file/session.json"}});
+    deployment.write();
+    let found = refused_secret(&deployment, "capabilities");
+    assert_finding(
+        &found,
+        "flow.runtime.secret-unusable",
+        "/authentication/callContext/jwksSource/documentRef",
+        "public keys of Session",
+    );
+    deployment.close();
+}
+
+const UNUSABLE: &str = "flow.runtime.database-unusable";
+
+#[test]
+fn a_database_that_does_not_answer_is_named_without_its_address() {
+    let deployment = Deployment::nested();
+    deployment.write();
+    // Nobody listens on this port once the listener is gone.
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let address = format!("postgres://{MARKED}:{MARKED}@127.0.0.1:{port}/{MARKED}");
+    write_private(&deployment.root.join("database"), address.as_bytes());
+    for (command, path) in [
+        ("migrate", "/database/migrationUrlRef"),
+        ("plan", "/database/runtimeUrlRef"),
+    ] {
+        let found = refused_secret(&deployment, command);
+        assert_finding(&found, UNUSABLE, path, "Check that the server runs");
+        assert!(!found.to_string().contains(&port.to_string()), "{found}");
+    }
+    deployment.close();
+}
+
+#[test]
+#[ignore = "fresh loopback FLOW_TEST_DATABASE_URL that demands a password"]
+fn a_database_that_refuses_the_start_is_named_with_the_reason() {
+    let mut deployment = Deployment::nested();
+    deployment.write();
+    let good = url::Url::parse(&std::env::var("FLOW_TEST_DATABASE_URL").unwrap()).unwrap();
+    let mut wrong_password = good.clone();
+    wrong_password.set_password(Some(MARKED)).unwrap();
+    let mut unknown_login = good.clone();
+    unknown_login.set_username(MARKED).unwrap();
+    let mut no_database = good.clone();
+    no_database.set_path(&format!("/{MARKED}"));
+    let refused = |deployment: &Deployment, address: &url::Url, action: &str| {
+        write_private(
+            &deployment.root.join("database"),
+            address.as_str().as_bytes(),
+        );
+        let found = refused_secret(deployment, "plan");
+        assert_finding(&found, UNUSABLE, "/database/runtimeUrlRef", action);
+        let secret = good.password().unwrap();
+        assert!(!found.to_string().contains(secret));
+    };
+    refused(&deployment, &wrong_password, "Check the user");
+    refused(&deployment, &unknown_login, "Check the user");
+    refused(&deployment, &no_database, "Create the database");
+    refused(&deployment, &good, "Run migrate");
+    // This server offers no TLS.
+    deployment.runtime["database"]["transport"] = json!("verified-tls");
+    deployment.write();
+    refused(&deployment, &good, "The server must offer TLS");
+    // After the migration the same start finds its tables.
+    deployment.runtime["database"]["transport"] = json!("loopback-plaintext");
+    deployment.write();
+    for command in ["migrate", "plan"] {
+        let output = deployment.with_runtime(&[command]);
+        assert_eq!(output.status.code(), Some(0), "{output:?}");
+    }
+    deployment.close();
+}
+
+#[test]
+fn a_client_whose_role_may_not_call_is_named_by_the_check_and_the_start() {
+    let deployment = Deployment::nested();
+    let service = deployment.root.join("service.yaml");
+    let good = fs::read_to_string(&service).unwrap();
+    let role = "  counter: {actorKind: service, accessProfiles: {flow: [inspect]}}\n";
+    for (written, message, action) in [
+        ("", "has no role counter", "add the role there"),
+        (
+            "  counter: {actorKind: human, accessProfiles: {flow: [inspect]}}\n",
+            "is not for programs",
+            "actorKind: service",
+        ),
+        (
+            "  counter: {actorKind: service, accessProfiles: {partner: [notify]}}\n",
+            "no access profile for Flow",
+            "accessProfiles",
+        ),
+    ] {
+        assert!(good.contains(role));
+        fs::write(&service, good.replace(role, written)).unwrap();
+        let found = deployment.refused();
+        assert_finding(
+            &found,
+            "flow.runtime.client-role",
+            "/clients/counter/role",
+            action,
+        );
+        assert!(
+            found["message"].as_str().unwrap().contains(message),
+            "{found}"
+        );
+        assert!(found["source"]["line"].is_number(), "{found}");
+    }
+    deployment.close();
+}
+
+#[test]
 fn work_limits_below_the_package_name_what_is_too_low() {
     let mut deployment = Deployment::nested();
     deployment.installation["workLimits"]["rows"] = json!(584);

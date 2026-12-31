@@ -24,7 +24,8 @@ use std::{
 use zeroize::Zeroizing;
 
 mod rules;
-pub use rules::check;
+use rules::Problem;
+pub use rules::{check, check_roles};
 
 pub const ENVELOPE: cfg::RuntimeEnvelope = cfg::RuntimeEnvelope {
     api_version: "id.registrystack.org/formats/flow/runtime/v1alpha1",
@@ -201,6 +202,8 @@ impl Providers {
 }
 
 pub struct Runtime {
+    /// The runtime file, to name it in a refusal.
+    file: PathBuf,
     loaded: cfg::LoadedRuntimeConfig<RuntimeConfig>,
     installation_posture: Option<cfg::PostureReport>,
     pub plan: Arc<InstalledPlan>,
@@ -260,18 +263,11 @@ impl Runtime {
         if providers.revision.is_empty() {
             return Err(Error::Invalid);
         }
-        let resolver = c
-            .secret_providers
-            .resolver(loaded.development.as_ref())
-            .map_err(invalid)?;
-        let raw = resolver
-            .resolve_reference(&c.audit.hash_key_ref)
-            .map_err(invalid)?;
-        let hasher = AuditProfile::production_from_secret_bytes(Zeroizing::new(
-            raw.expose_secret().to_vec(),
-        ))
-        .map_err(invalid)?
-        .key_hasher();
+        let Keys {
+            hasher,
+            callers,
+            context,
+        } = read_keys(&loaded).map_err(|problem| refuse(path, problem, diagnostic))?;
         let mut machines = BTreeMap::new();
         for (client, grant) in &c.clients {
             machines.insert(
@@ -292,13 +288,7 @@ impl Runtime {
                 },
             );
         }
-        let cfg::JwksSource::Static { document_ref } = &c.authentication.oidc.jwks_source else {
-            return Err(Error::Incompatible);
-        };
-        let public = resolver
-            .resolve_public_document(document_ref)
-            .map_err(invalid)?;
-        let jwks = parse_static_jwks(public.expose_secret()).map_err(invalid)?;
+        let (public, jwks) = callers;
         let fetcher = Arc::new(JwksFetcher::new_static(jwks, JwksFetcherConfig::defaults()));
         let policy = TokenVerifierConfig::access_token_profile(
             c.authentication.oidc.issuer.as_str(),
@@ -310,18 +300,11 @@ impl Runtime {
         .with_max_token_lifetime(Some(Duration::from_secs(3600)));
         let verifier = TokenVerifier::new(policy, fetcher);
         let mut trusted_keys = vec![model::digest(&decode(public.expose_secret())?)?];
-        let call_context = match &c.authentication.call_context {
-            Some(config) => {
-                let keys = resolver
-                    .resolve_public_document_reference(config.document_ref())
-                    .map_err(invalid)?;
+        let call_context = match context {
+            Some((keys, verifier)) => {
                 trusted_keys.push(model::digest(&decode(keys.expose_secret())?)?);
                 Some(CallContext {
-                    verifier: CallContextVerifier::from_jwks_bytes(
-                        config.trust_domain.as_str(),
-                        keys.expose_secret(),
-                    )
-                    .map_err(invalid)?,
+                    verifier,
                     audience: c.authentication.oidc.audience.clone(),
                 })
             }
@@ -362,6 +345,7 @@ impl Runtime {
             &machines,
         )?;
         Ok(Self {
+            file: path.to_owned(),
             loaded,
             installation_posture: None,
             plan: Arc::new(plan),
@@ -440,7 +424,22 @@ impl Runtime {
     }
 
     pub async fn database(&self, migration: bool) -> Result<Database> {
-        let database = Database::load_connection(&self.loaded, migration).await?;
+        self.database_with_diagnostic(migration, &mut None).await
+    }
+
+    /// As [`Self::database`]. `diagnostic` keeps which setting does not lead to
+    /// a database, for the operator only.
+    pub async fn database_with_diagnostic(
+        &self,
+        migration: bool,
+        diagnostic: &mut Option<Diagnostic>,
+    ) -> Result<Database> {
+        let database =
+            Database::load_connection(&self.file, &self.loaded, migration, diagnostic).await?;
+        database
+            .first_connection(migration)
+            .await
+            .map_err(|found| refuse(&self.file, Problem::database(migration, found), diagnostic))?;
         if !migration {
             database.verify_migrations(self.owner.migrations()).await?;
         }
@@ -449,8 +448,8 @@ impl Runtime {
 
     /// Bind adapters before migration without reopening the runtime file or
     /// passing them the migration credential. Sessions check the ledger on use.
-    pub async fn provider_database(&self) -> Result<Database> {
-        Database::load_connection(&self.loaded, false).await
+    pub async fn provider_database(&self, diagnostic: &mut Option<Diagnostic>) -> Result<Database> {
+        Database::load_connection(&self.file, &self.loaded, false, diagnostic).await
     }
 
     pub fn migrations(&self) -> &'static [Migration] {
@@ -835,6 +834,127 @@ pub fn inspect(
         .check_offline(path, environment, |_| cfg::DEFAULT_STAND_IN)
 }
 
+/// Keep why the runtime file at `path` was refused, for the operator only.
+fn refuse(path: &Path, problem: Problem, diagnostic: &mut Option<Diagnostic>) -> Error {
+    let (error, problem) = problem.refusal();
+    *diagnostic = Some(startup_diagnostic(path, problem));
+    error
+}
+
+/// The runtime file names a service file or a package that cannot be used.
+fn unusable(code: &str, pointer: &str, message: impl Into<String>, action: &str) -> Diagnostic {
+    let mut problem = Diagnostic::error(code, pointer, message, action);
+    problem.artifact = Some(ENVELOPE.kind.to_owned());
+    problem
+}
+
+const SERVICE_INVALID: &str = "flow.runtime.service-invalid";
+
+/// The keys that a start needs, each with the document that it came from.
+struct Keys {
+    hasher: AuditKeyHasher,
+    callers: (cfg::ProtectedSecret, jsonwebtoken::jwk::JwkSet),
+    context: Option<(cfg::ProtectedSecret, CallContextVerifier)>,
+}
+
+fn read_keys(
+    loaded: &cfg::LoadedRuntimeConfig<RuntimeConfig>,
+) -> std::result::Result<Keys, Problem> {
+    const AUDIT_KEY: &str =
+        "Store at least 32 characters of random text, for example the output of openssl rand -hex 32.";
+    let c = &loaded.config;
+    let resolver = c
+        .secret_providers
+        .resolver(loaded.development.as_ref())
+        .map_err(|error| Problem::secret("secretProviders", &error))?;
+    let field = "audit.hashKeyRef";
+    let raw = resolver
+        .resolve_reference(&c.audit.hash_key_ref)
+        .map_err(|error| match error {
+            // The platform's words for this case also speak of binary keys,
+            // and this key is text.
+            cfg::SecretError::InvalidValue => Problem::content(
+                field,
+                &cfg::describe_secret_reason(field, &error),
+                AUDIT_KEY,
+            ),
+            error => Problem::secret(field, &error),
+        })?;
+    let hasher =
+        AuditProfile::production_from_secret_bytes(Zeroizing::new(raw.expose_secret().to_vec()))
+            .map_err(|_too_short| Problem::content(field, "the audit key is too short", AUDIT_KEY))?
+            .key_hasher();
+
+    let field = "authentication.jwksSource.documentRef";
+    let cfg::JwksSource::Static { document_ref } = &c.authentication.oidc.jwks_source else {
+        return Err(Problem::content(
+            field,
+            "authentication.jwksSource must be static",
+            "Write type: static, and name the key set with documentRef.",
+        ));
+    };
+    let public = resolver
+        .resolve_public_document(document_ref)
+        .map_err(|error| Problem::secret(field, &error))?;
+    let jwks = parse_static_jwks(public.expose_secret()).map_err(|error| {
+        Problem::content(
+            field,
+            &error.to_string(),
+            "Store the public keys of the issuer as a JSON Web Key Set.",
+        )
+    })?;
+
+    let context = match &c.authentication.call_context {
+        Some(config) => {
+            let field = "authentication.callContext.jwksSource.documentRef";
+            let keys = resolver
+                .resolve_public_document_reference(config.document_ref())
+                .map_err(|error| Problem::secret(field, &error))?;
+            let verifier = CallContextVerifier::from_jwks_bytes(
+                config.trust_domain.as_str(),
+                keys.expose_secret(),
+            )
+            .map_err(|error| {
+                Problem::content(
+                    field,
+                    &error.to_string(),
+                    "Store the public keys of Session's call context as a JSON Web Key Set.",
+                )
+            })?;
+            Some((keys, verifier))
+        }
+        None => None,
+    };
+    Ok(Keys {
+        hasher,
+        callers: (public, jwks),
+        context,
+    })
+}
+
+/// Read the roles of the service file. A mistake in that file keeps its place
+/// there. If the file cannot be read, the problem has no source yet, because it
+/// belongs to `service` in the runtime file.
+pub fn read_service(
+    path: &Path,
+) -> std::result::Result<cfg::service_roles::ServiceRoles, Box<Diagnostic>> {
+    use cfg::service_roles::ReadRolesError;
+    cfg::service_roles::read_service_roles(path).map_err(|error| {
+        let mistake = match &error {
+            ReadRolesError::Invalid(report) => cfg::deciding_diagnostic(report.diagnostics()),
+            ReadRolesError::Io(_) => None,
+        };
+        Box::new(mistake.cloned().unwrap_or_else(|| {
+            unusable(
+                SERVICE_INVALID,
+                "/service",
+                "service names a file that cannot be read",
+                "Name the service definition, and check it with rstack service check.",
+            )
+        }))
+    })
+}
+
 /// Where the package and the service file lie. An installation stays the same
 /// when an identical copy lies elsewhere: `package.expectedDigest` pins the
 /// content of the package, and [`Deployment`] records the roles of the service.
@@ -866,29 +986,57 @@ fn load_config(
         .into_iter()
         .next()
     {
-        let (error, problem) = problem.refusal();
+        return Err(refuse(path, problem, diagnostic));
+    }
+    cfg::require_trusted_runtime_path(&c.service, posture.posture).map_err(|error| {
+        let found = error.deciding_diagnostic();
+        let problem = unusable(
+            SERVICE_INVALID,
+            "/service",
+            format!(
+                "service names a file that Flow does not use: {}",
+                found.message
+            ),
+            &found.suggested_action,
+        );
         *diagnostic = Some(startup_diagnostic(path, problem));
-        return Err(error);
-    }
-    cfg::require_trusted_runtime_path(&c.service, posture.posture).map_err(invalid)?;
+        Error::Invalid
+    })?;
     if posture.posture == Posture::Production {
-        cfg::require_trusted_runtime_path(&c.package.root, posture.posture).map_err(invalid)?;
+        cfg::require_trusted_runtime_path(&c.package.root, posture.posture).map_err(|error| {
+            let found = error.deciding_diagnostic();
+            let problem = unusable(
+                "flow.runtime.package-unusable",
+                "/package/root",
+                format!(
+                    "package.root names a directory that Flow does not use: {}",
+                    found.message
+                ),
+                &found.suggested_action,
+            );
+            *diagnostic = Some(startup_diagnostic(path, problem));
+            Error::Invalid
+        })?;
         if let Some(file) = &c.secret_providers.file {
-            cfg::validate_secret_root(&file.root).map_err(invalid)?;
+            cfg::validate_secret_root(&file.root).map_err(|error| {
+                let mut problem = error.diagnostic();
+                problem.artifact = Some(ENVELOPE.kind.to_owned());
+                *diagnostic = Some(startup_diagnostic(path, problem));
+                Error::Invalid
+            })?;
         }
     }
-    let roles = cfg::service_roles::read_service_roles(&c.service).map_err(invalid)?;
-    for role in c.clients.values().filter_map(|grant| grant.role.as_ref()) {
-        let assignment = cfg::service_roles::assign_roles(&roles, &[role.to_string()])
-            .map_err(|_unverified_client_role| Error::Denied)?;
-        if assignment.actor_kind != cfg::identity_facts::ActorKind::Service
-            || assignment
-                .profiles
-                .get("flow")
-                .is_none_or(|profiles| profiles.is_empty())
-        {
-            return Err(Error::Denied);
-        }
+    let roles = read_service(&c.service).map_err(|problem| {
+        let file = if problem.source.is_some() {
+            c.service.as_path()
+        } else {
+            path
+        };
+        *diagnostic = Some(startup_diagnostic(file, *problem));
+        Error::Invalid
+    })?;
+    if let Some(problem) = rules::role_problem(c, &roles) {
+        return Err(refuse(path, problem, diagnostic));
     }
     Ok((loaded, roles))
 }
@@ -898,64 +1046,111 @@ impl Database {
     /// secret-provider and database transport rules apply to both pools.
     pub async fn from_runtime(path: &Path, posture: Option<&str>, migration: bool) -> Result<Self> {
         let (loaded, _) = load_config(path, posture, &mut None)?;
-        Self::load_connection(&loaded, migration).await
+        Self::load_connection(path, &loaded, migration, &mut None).await
     }
 
     async fn load_connection(
+        path: &Path,
         loaded: &cfg::LoadedRuntimeConfig<RuntimeConfig>,
         migration: bool,
+        diagnostic: &mut Option<Diagnostic>,
     ) -> Result<Self> {
         let c = &loaded.config;
-        let witness = loaded.development.as_ref();
-        let resolver = c.secret_providers.resolver(witness).map_err(invalid)?;
-        let transport = c.database.declared_transport(witness).map_err(invalid)?;
-        let runtime = resolver
-            .resolve(&c.database.runtime_url_ref)
+        let transport = c
+            .database
+            .declared_transport(loaded.development.as_ref())
             .map_err(invalid)?;
-        let runtime_url = std::str::from_utf8(runtime.expose_secret()).map_err(invalid)?;
         let verified = transport == cfg::DatabaseTransport::VerifiedTls;
-        let runtime_endpoint = Self::transport_endpoint(runtime_url, verified)?;
-        let runtime_config =
-            registry_platform_postgres::parse_database_url(runtime_endpoint.as_str(), verified)
-                .map_err(invalid)?;
-        let role = runtime_config.get_user().ok_or(Error::Invalid)?;
-        // Never resolve the owner credential on the serving path. Both URLs
-        // must agree on the destination before either driver makes a call.
-        let owner;
-        let url = if migration {
-            owner = resolver
-                .resolve(&c.database.migration_url_ref)
-                .map_err(invalid)?;
-            let url = std::str::from_utf8(owner.expose_secret()).map_err(invalid)?;
-            let endpoint = Self::transport_endpoint(url, verified)?;
-            if runtime_endpoint.host() != endpoint.host()
-                || runtime_endpoint.port().unwrap_or(5432) != endpoint.port().unwrap_or(5432)
-                || runtime_endpoint.path() != endpoint.path()
-            {
-                return Err(Error::Incompatible);
-            }
-            url
-        } else {
-            runtime_url
-        };
+        let Destination { url, role, ca } = read_destination(loaded, migration, verified)
+            .map_err(|problem| refuse(path, problem, diagnostic))?;
+        let url = std::str::from_utf8(url.expose_secret()).map_err(invalid)?;
         let db = match transport {
             cfg::DatabaseTransport::LoopbackPlaintext if c.database.ca_bundle_ref.is_none() => {
                 Database::local(url).await
             }
             cfg::DatabaseTransport::VerifiedTls => {
-                let ca = c
-                    .database
-                    .ca_bundle_ref
-                    .as_ref()
-                    .map(|r| resolver.resolve_public_document(r))
-                    .transpose()
-                    .map_err(invalid)?;
                 Database::verified(url, ca.as_ref().map(|v| v.expose_secret())).await
             }
             _ => Err(Error::Incompatible),
         }?;
         Ok(db
-            .with_posture(loaded.posture.posture(), role, migration)?
+            .with_posture(loaded.posture.posture(), &role, migration)?
             .with_retention(c.retention.clone()))
     }
+}
+
+/// Where the runtime file leads this program.
+struct Destination {
+    url: cfg::ProtectedSecret,
+    /// The login of the service, also when a migration uses another one.
+    role: String,
+    ca: Option<cfg::ProtectedSecret>,
+}
+
+fn read_destination(
+    loaded: &cfg::LoadedRuntimeConfig<RuntimeConfig>,
+    migration: bool,
+    verified: bool,
+) -> std::result::Result<Destination, Problem> {
+    let settings = &loaded.config.database;
+    let resolver = loaded
+        .config
+        .secret_providers
+        .resolver(loaded.development.as_ref())
+        .map_err(|error| Problem::secret("secretProviders", &error))?;
+    let read = |field: &str, reference: &str| -> std::result::Result<_, Problem> {
+        let secret = resolver
+            .resolve(reference)
+            .map_err(|error| Problem::secret(field, &error))?;
+        let address = std::str::from_utf8(secret.expose_secret())
+            .ok()
+            .and_then(|url| Database::transport_endpoint(url, verified).ok())
+            .and_then(|endpoint| {
+                let config =
+                    registry_platform_postgres::parse_database_url(endpoint.as_str(), verified);
+                Some((endpoint, config.ok()?.get_user()?.to_owned()))
+            });
+        // The parser's own words can repeat a part of the address.
+        let Some((endpoint, login)) = address else {
+            return Err(Problem::content(
+                field,
+                &format!("the address that {field} names is not one that Flow can use"),
+                if verified {
+                    "Store it as postgres://USER:PASSWORD@HOST:PORT/DATABASE, without an option except sslmode=require or sslmode=verify-full. Write a special character of the password as its percent code."
+                } else {
+                    "Store it as postgres://USER:PASSWORD@HOST:PORT/DATABASE with the host 127.0.0.1 or [::1], without an option except sslmode=disable. Write a special character of the password as its percent code."
+                },
+            ));
+        };
+        Ok((secret, endpoint, login))
+    };
+    let (runtime, service, role) = read("database.runtimeUrlRef", &settings.runtime_url_ref)?;
+    // Never resolve the owner credential on the serving path. Both URLs
+    // must agree on the destination before either driver makes a call.
+    let url = if migration {
+        let (owner, endpoint, _) = read("database.migrationUrlRef", &settings.migration_url_ref)?;
+        if service.host() != endpoint.host()
+            || service.port().unwrap_or(5432) != endpoint.port().unwrap_or(5432)
+            || service.path() != endpoint.path()
+        {
+            return Err(Problem::other_database());
+        }
+        owner
+    } else {
+        runtime
+    };
+    let ca = match settings.ca_bundle_ref.as_ref().filter(|_| verified) {
+        Some(reference) => {
+            let field = "database.caBundleRef";
+            let ca = resolver
+                .resolve_public_document(reference)
+                .map_err(|error| Problem::secret(field, &error))?;
+            registry_platform_postgres::pem_root_store(ca.expose_secret()).map_err(|error| {
+                Problem::content(field, error.message(), error.suggested_action())
+            })?;
+            Some(ca)
+        }
+        None => None,
+    };
+    Ok(Destination { url, role, ca })
 }

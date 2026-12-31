@@ -2,12 +2,12 @@
 // All commands use a disposable office, offline checks and the public test keys.
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
-import { copyFile, cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { chmod, copyFile, cp, mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import test from 'node:test'
-import { promisify } from 'node:util'
+import { isDeepStrictEqual, promisify } from 'node:util'
 
 const { parse, parseAllDocuments } = createRequire(new URL('../../../clients/typescript/package.json', import.meta.url))('yaml')
 const exec = promisify(execFile)
@@ -41,6 +41,7 @@ async function office(t) {
   await cp(files('../../flow/examples/blank/'), file('requests'), { recursive: true })
   const project = await yaml(file('requests/flow.yaml'))
   const runtime = await yaml(files('../examples/session/runtime.yaml'))
+  runtime.secretProviders.file.root = root
   runtime.callContext = { signingKeyRef: 'secret:file/context.jwk' }
   runtime.modules.push({ id: 'flow', product: 'flow', prefix: '/api/flow/', audience })
   runtime.pages = [{ prefix: '/staff/', signIn: 'staff' }]
@@ -68,7 +69,7 @@ async function office(t) {
     product: 'breg', issuer, audience: runtime.personAudience, allowedClients: ['staff-pages'],
     claims: { registry_actor_kind: 'string' }, accessProfiles: [{ id: 'read', scopes: ['records:read'] }],
   }
-  const generate = async (out, facts = [register], previous) => {
+  const generate = async (out, facts = [register], previous, flowRuntime, flags = []) => {
     await write('requests/flow.yaml', project)
     await write('deployment.yaml', deployment)
     await write('service.yaml', service)
@@ -76,16 +77,20 @@ async function office(t) {
     const args = ['--install-root', file('install'), '--bin-dir', file('bin'), 'identity', 'generate', 'thunderid',
       '--deployment', file('deployment.yaml'), '--session-runtime-config', file('session.yaml'), '--output', file(out)]
     if (previous) args.push('--reuse-keys-from', file(previous))
+    if (flowRuntime) {
+      await write('flow-input.yaml', flowRuntime)
+      args.push('--flow-runtime-config', file('flow-input.yaml'))
+    }
     for (const product of facts) {
       const name = product.product + '.yaml'
       await write(name, product)
       args.push('--facts', file(name))
     }
-    await exec(rstack, args, { env })
+    const { stdout, stderr } = await exec(rstack, [...args, ...flags], { env })
     const read = name => yaml(file(out + '/' + name))
     const receipt = await read('identity-receipt.json')
     const resources = parseAllDocuments(await readFile(file(out + '/resources/resources.yaml'), 'utf8')).map(doc => doc.toJS())
-    return { receipt, resources, read }
+    return { receipt, resources, read, stdout, stderr }
   }
   const check = async (out, clients = {}) => {
     const checked = await exec(session, ['--runtime-config', file(out + '/session.yaml'), 'check', '--identity-receipt',
@@ -334,4 +339,294 @@ test('reuse refuses a local key that no longer agrees with the receipt', async t
   receipt.inputs.publicJwks['outside-exchange'] = receipt.inputs.publicJwks['flow-pages']
   await writeFile(file('before/identity-receipt.json'), JSON.stringify(receipt))
   await assert.rejects(generate('after', [], 'before'), /previous Session key differs/)
+})
+
+const publicContext = 'secrets/flow/session-call-context.jwks.json'
+const sessionKey = async (file, out) => {
+  const settings = await yaml(file(out + '/session.yaml'))
+  const reference = settings.callContext?.signingKeyRef
+  assert.ok(reference?.startsWith('secret:file/'), 'Session must name a file key')
+  const name = reference.slice('secret:file/'.length)
+  const root = file(out + '/secrets/session')
+  const key = join(root, name)
+  assert.equal((await stat(key)).mode & 0o777, 0o600)
+  const published = await yaml(file(out + '/' + publicContext))
+  assert.ok(published.keys.length === 1 && !('d' in published.keys[0]) && !('priv' in published.keys[0]))
+  settings.secretProviders.file.root = root
+  const mounted = file(out + '-mounted.yaml')
+  await writeFile(mounted, JSON.stringify(settings))
+  const { stdout } = await exec(session, ['--runtime-config', mounted, 'call-context', 'public-jwks'], { env })
+  assert.ok(isDeepStrictEqual(JSON.parse(stdout), published), 'Flow must trust the public half of the Session key')
+  return key
+}
+
+test('a new office gets a dedicated call context key and Flow gets only its public half', async t => {
+  const { runtime, generate, file, check } = await pageOffice(t)
+  delete runtime.callContext
+  const { stdout, stderr, read } = await generate('first', [])
+  const key = await sessionKey(file, 'first')
+  const settings = await read('session.yaml')
+  assert.notEqual(settings.callContext.signingKeyRef, settings.modules[0].pageCalls.signingKeyRef)
+  assert.ok(!(stdout + stderr).includes(JSON.parse(await readFile(key, 'utf8')).d), 'private key in the report')
+  await check('first')
+  await generate('again', [], 'first')
+  assert.ok((await readFile(key)).equals(await readFile(await sessionKey(file, 'again'))), 'private key changed')
+})
+
+test('the office keeps its existing Session key and a conflicting previous key stops generation', async t => {
+  const { file, generate } = await pageOffice(t)
+  const make = name => exec(session, ['call-context', 'generate-key', '--output', file(name)], { env })
+  await make('context.jwk')
+  const original = await readFile(file('context.jwk'))
+  await generate('first', [])
+  assert.ok(original.equals(await readFile(await sessionKey(file, 'first'))), 'existing key was not reused')
+  assert.ok(original.equals(await readFile(file('context.jwk'))), 'input was changed')
+  await make('other.jwk')
+  await copyFile(file('other.jwk'), file('context.jwk'))
+  await assert.rejects(generate('different', [], 'first'), /call-context.*differ/i)
+  await assert.rejects(stat(file('different')), { code: 'ENOENT' })
+})
+
+test('inaccessible and invalid keys are never replaced with a fresh key', async t => {
+  const { file, generate } = await pageOffice(t)
+  const key = file('context.jwk')
+  await symlink('absent', key)
+  await assert.rejects(generate('broken', []), /call-context/i)
+  await rm(key)
+  await writeFile(key, 'invalid-key-test-marker', { mode: 0o600 })
+  const refused = error => /call-context/i.test(error.stderr) && !error.stderr.includes('invalid-key-test-marker')
+  await assert.rejects(generate('malformed', []), refused)
+  await chmod(key, 0o000)
+  await assert.rejects(generate('unreadable', []), refused)
+  await chmod(key, 0o600)
+  assert.ok((await readFile(key, 'utf8')) === 'invalid-key-test-marker')
+})
+
+test('a missing key or changed public copy in a previous office bundle stops reuse', async t => {
+  const { file, generate } = await pageOffice(t)
+  await generate('first', [])
+  const key = await sessionKey(file, 'first')
+  const publicFile = file('first/' + publicContext)
+  const original = await readFile(publicFile)
+  await writeFile(publicFile, '{"keys":[]}')
+  await assert.rejects(generate('mismatch', [], 'first'), /call-context/i)
+  await writeFile(publicFile, original)
+  await rm(key)
+  await assert.rejects(generate('lost', [], 'first'), /call-context/i)
+})
+
+test('Session refuses a call context key with mismatched halves or another signing use', async t => {
+  const { file, runtime, generate } = await pageOffice(t)
+  for (const name of ['context.jwk', 'other.jwk']) {
+    await exec(session, ['call-context', 'generate-key', '--output', file(name)], { env })
+  }
+  const key = await yaml(file('context.jwk'))
+  const other = await yaml(file('other.jwk'))
+  await writeFile(file('context.jwk'), JSON.stringify({ ...key, d: other.d }))
+  await assert.rejects(generate('mixed', []), /call-context/i)
+  await writeFile(file('context.jwk'), JSON.stringify(key))
+  delete runtime.signIns.staff.clientSecretRef
+  runtime.signIns.staff.clientSigningKeyRef = runtime.callContext.signingKeyRef
+  await assert.rejects(generate('shared', []), /dedicated call-context/i)
+})
+
+test('the completed Flow file keeps every other setting and passes the real host check', async t => {
+  const { file, service, project, generate } = await pageOffice(t)
+  service.roles['flow-operator'] = machine('inspect')
+  await writeFile(file('requests/flow.yaml'), JSON.stringify(project))
+  const pkg = file('office-package')
+  const built = await exec(flow, ['--format', 'json', 'build', file('requests'), '--output', pkg], { env })
+  const runtime = await yaml(files('../../flow/examples/runtime/runtime.yaml'))
+  runtime.package = { root: pkg, expectedDigest: JSON.parse(built.stdout).digest }
+  runtime.service = file('service.yaml')
+  runtime.auditFile = file('journal')
+  Object.assign(runtime.authentication, { issuer, audience })
+  runtime.clients = { operator: { role: 'flow-operator', scopes: { 'flow:inspect': 'read-all' } } }
+  runtime.secretProviders.file = { root: file('out/secrets/flow') }
+  const { read } = await generate('out', [], undefined, runtime)
+  assert.deepEqual(await yaml(file('flow-input.yaml')), runtime)
+  const fragment = await read('flow-page-calls.yaml')
+  const completed = await read('flow-runtime.yaml')
+  Object.assign(runtime.clients, fragment.clients)
+  Object.assign(runtime.authentication, fragment.authentication)
+  assert.deepEqual(completed, runtime)
+  await writeFile(file('installation.yaml'), JSON.stringify({
+    apiVersion: 'id.registrystack.org/formats/flow/installation/v1alpha1', kind: 'FlowInstallation',
+    secretProviders: runtime.secretProviders, providers: {}, hooks: {},
+  }))
+  const answer = await exec(host, ['--posture', 'development', '--installation', file('installation.yaml'),
+    '--runtime', file('out/flow-runtime.yaml'), 'check', '--format', 'json'], { env })
+  assert.equal(JSON.parse(answer.stdout).ok, true)
+  const again = await generate('again', [], 'out', completed)
+  assert.deepEqual(await again.read('flow-runtime.yaml'), completed)
+  assert.doesNotMatch(again.stdout, /Check that authentication\./)
+
+  completed.authentication.issuer = '${OFFICE_ISSUER:?Set the Flow issuer}'
+  completed.authentication.audience = 'urn:${OFFICE_TOWN}:flow'
+  const variable = await generate('variable', [], 'out', completed)
+  assert.deepEqual(await variable.read('flow-runtime.yaml'), completed)
+  assert.deepEqual(variable.stdout.split('\n').filter(line => line.startsWith('Check that authentication.')), [
+    'Check that authentication.issuer in Flow is ' + issuer + '.',
+    'Check that authentication.audience in Flow is ' + audience + '.',
+  ])
+  const flowEnv = { ...env, OFFICE_ISSUER: issuer, OFFICE_TOWN: 'example' }
+  const checked = await exec(host, ['--posture', 'development', '--installation', file('installation.yaml'),
+    '--runtime', file('variable/flow-runtime.yaml'), 'check', '--environment', '--format', 'json'], { env: flowEnv })
+  assert.equal(JSON.parse(checked.stdout).ok, true)
+})
+
+test('a different client or verifier stops before publication and names both public values', async t => {
+  const { file, generate } = await pageOffice(t)
+  const runtime = await yaml(files('../../flow/examples/runtime/runtime.yaml'))
+  runtime.authentication.issuer = issuer
+  runtime.clients['flow-pages'] = { pageCalls: false }
+  await assert.rejects(generate('wrong', [], undefined, runtime), /pageCalls.*false.*true/)
+  await assert.rejects(stat(file('wrong')), { code: 'ENOENT' })
+  delete runtime.clients['flow-pages']
+  runtime.authentication.callContext = { trustDomain: 'https://other.example' }
+  await assert.rejects(generate('other', [], undefined, runtime), /trustDomain.*other\.example.*app\.example/)
+  runtime.authentication.callContext.trustDomain = 'https://user:private-marker@other.example'
+  await assert.rejects(generate('unsafe', [], undefined, runtime),
+    error => /trustDomain/.test(error.stderr) && !error.stderr.includes('private-marker'))
+})
+
+test('the runtime argument is optional and expressions stay in the completed copy', async t => {
+  const { file, generate } = await pageOffice(t)
+  await generate('old', [])
+  await assert.rejects(stat(file('old/flow-runtime.yaml')), { code: 'ENOENT' })
+  const runtime = await yaml(files('../../flow/examples/runtime/runtime.yaml'))
+  runtime.authentication.issuer = issuer
+  const { read } = await generate('copy', [], undefined, runtime)
+  assert.deepEqual((await read('flow-runtime.yaml')).package, runtime.package)
+})
+
+for (const [field, expected] of [['issuer', issuer], ['audience', audience]]) {
+  test('only an environment expression for the Flow ' + field + ' needs a reminder', async t => {
+    const { generate } = await pageOffice(t)
+    const runtime = await yaml(files('../../flow/examples/runtime/runtime.yaml'))
+    Object.assign(runtime.authentication, { issuer, audience })
+    const expression = '${OFFICE_VALUE:-private-marker}'
+    runtime.authentication[field] = expression
+    const { read, stdout, stderr } = await generate('copy', [], undefined, runtime)
+    assert.equal((await read('flow-runtime.yaml')).authentication[field], expression)
+    assert.deepEqual(stdout.split('\n').filter(line => line.startsWith('Check that authentication.')), [
+      'Check that authentication.' + field + ' in Flow is ' + expected + '.',
+    ])
+    assert.doesNotMatch(stdout + stderr, /private-marker|OFFICE_VALUE|\[hidden\]/)
+    runtime.authentication.callContext = { trustDomain: expression }
+    await assert.rejects(generate('wrong', [], undefined, runtime),
+      error => /trustDomain/.test(error.stderr) && !error.stderr.includes('private-marker'))
+  })
+}
+
+test('a Flow reminder never includes a query from the expected audience', async t => {
+  const { runtime, generate } = await pageOffice(t)
+  runtime.modules.find(m => m.product === 'flow').audience = 'https://flow.example/jobs?private-marker'
+  const input = await yaml(files('../../flow/examples/runtime/runtime.yaml'))
+  Object.assign(input.authentication, { issuer, audience: '${OFFICE_AUDIENCE}' })
+  const { stdout, stderr } = await generate('copy', [], undefined, input)
+  assert.match(stdout, /^Check that authentication\.audience in Flow matches Session\.$/m)
+  assert.doesNotMatch(stdout + stderr, /private-marker|OFFICE_AUDIENCE|\[hidden\]/)
+})
+
+test('the Flow setup starts by naming the output directory with or without a runtime copy', async t => {
+  const { file, generate } = await pageOffice(t)
+  const runtime = await yaml(files('../../flow/examples/runtime/runtime.yaml'))
+  runtime.authentication.issuer = issuer
+  for (const [out, input] of [['first folder', undefined], ['second folder', runtime]]) {
+    const { stdout } = await generate(out, [], undefined, input)
+    assert.equal(stdout.split('\n')[0], 'The files are in ' + file(out) + '.')
+    assert.ok(stdout.includes('Use session.yaml'))
+  }
+})
+
+test('the Flow issuer, audience and actor must agree before the bundle is written', async t => {
+  const { file, generate } = await pageOffice(t)
+  const runtime = await yaml(files('../../flow/examples/runtime/runtime.yaml'))
+  const check = async (out, auth, expected) => {
+    await assert.rejects(generate(out, [], undefined, {
+      ...runtime, authentication: { ...runtime.authentication, issuer, ...auth },
+    }), expected)
+    await assert.rejects(stat(file(out)), { code: 'ENOENT' })
+  }
+  await check('issuer', { issuer: 'https://other.example' }, /issuer.*other\.example.*id\.example/)
+  await check('audience', { audience: 'urn:other' }, /audience.*urn:other.*urn:example:flow/)
+  await check('actor', { clientActorKinds: { 'flow-pages': 'human' } }, /actorKind.*human.*service/)
+  await check('wrong-key', { callContext: {
+    trustDomain: 'https://app.example', jwksSource: { type: 'static', documentRef: 'secret:file/old.json' },
+  } }, /documentRef.*old\.json.*session-call-context\.jwks\.json/)
+  await check('wrong-role', { actorKind: 'human' }, /actorKind.*human.*service/)
+})
+
+test('the generator refuses an incompatible file or an extra grant without printing its contents', async t => {
+  const { file, generate } = await pageOffice(t)
+  const runtime = await yaml(files('../../flow/examples/runtime/runtime.yaml'))
+  runtime.authentication.issuer = issuer
+  runtime.clients['flow-pages'] = { role: 'flow-operator' }
+  await assert.rejects(generate('role', [], undefined, runtime), /role.*flow-operator.*no such entry/)
+  runtime.clients['flow-pages'] = { scopes: { 'flow:start': 'read-all' } }
+  await assert.rejects(generate('grant', [], undefined, runtime), /flow:start.*read-all.*start/)
+  const hidden = error => !error.stderr.includes('private-marker') && /Flow runtime/.test(error.stderr)
+  runtime.clients['flow-pages'] = { 'private-marker': 'private-marker' }
+  await assert.rejects(generate('extra', [], undefined, runtime), hidden)
+  runtime.kind = 'private-marker'
+  await assert.rejects(generate('bad', [], undefined, runtime), hidden)
+  await assert.rejects(stat(file('bad')), { code: 'ENOENT' })
+})
+
+test('the first page client needs no empty clients block', async t => {
+  const { generate } = await pageOffice(t)
+  const runtime = await yaml(files('../../flow/examples/runtime/runtime.yaml'))
+  runtime.authentication.issuer = issuer
+  delete runtime.clients
+  const { read } = await generate('first-client', [], undefined, runtime)
+  assert.deepEqual((await read('flow-runtime.yaml')).clients, (await read('flow-page-calls.yaml')).clients)
+})
+
+test('a missing key on the generating machine is announced with the way to keep the server key', async t => {
+  const { generate } = await pageOffice(t)
+  const { stdout } = await generate('first', [])
+  assert.match(stdout, /^New signing key made for Session\. If Session already has one, run again with --reuse-keys-from <previous-directory>\.$/m)
+  for (const id of ['flow-pages', 'outside-exchange']) {
+    assert.ok(stdout.includes('New signing key made for ' + id + '.'))
+  }
+  assert.match(stdout, /flow-page-calls\.yaml/)
+  assert.doesNotMatch(stdout, /flow-runtime\.yaml|Wrote |Resource servers|STAFF_SECRET|FIRST_PASSWORD|\.jwk\b|secret:/)
+  const next = await generate('kept', [], 'first')
+  assert.match(next.stdout, /^Signing key kept\.$/m)
+  for (const id of ['flow-pages', 'outside-exchange']) {
+    assert.ok(next.stdout.includes('Signing key kept for ' + id + '.'))
+  }
+  assert.doesNotMatch(next.stdout, /New signing key|--reuse-keys-from/)
+})
+
+test('an existing Session key and new client keys are reported separately beside the remaining steps', async t => {
+  const { file, generate } = await pageOffice(t)
+  await exec(session, ['call-context', 'generate-key', '--output', file('context.jwk')], { env })
+  const runtime = await yaml(files('../../flow/examples/runtime/runtime.yaml'))
+  runtime.authentication.issuer = issuer
+  const { stdout } = await generate('complete', [], undefined, runtime)
+  assert.match(stdout, /^Signing key kept\.$/m)
+  assert.match(stdout, /New signing key made for flow-pages\./)
+  assert.match(stdout, /--reuse-keys-from <previous-directory>/)
+  for (const word of ['ThunderID', 'identity-receipt.json', 'session.yaml', 'secrets/session',
+    'flow-runtime.yaml', 'secrets/flow/session-call-context.jwks.json', 'check']) {
+    assert.ok(stdout.includes(word), 'missing step for ' + word)
+  }
+  assert.doesNotMatch(stdout, /flow-page-calls\.yaml|New signing key made for Session|context\.jwk\b|secret:/)
+  assert.ok(stdout.trim().split('\n').every(line => line.length <= 120))
+})
+
+test('a requested rotation is distinct from a new office and the JSON report stays machine-readable', async t => {
+  const { generate } = await pageOffice(t)
+  const { stdout } = await generate('first', [], undefined, undefined, ['--format', 'json'])
+  const report = JSON.parse(stdout)
+  assert.equal(report.ok, true)
+  assert.ok(report.files.includes('flow-page-calls.yaml'))
+  assert.ok(report.exchangeGrants.length > 0)
+  assert.doesNotMatch(stdout, /signing_keys|New signing key|--reuse-keys-from|STAFF_SECRET|FIRST_PASSWORD/)
+  const next = await generate('second', [], 'first', undefined, ['--rotate-function-key', 'flow-pages'])
+  assert.match(next.stdout, /^Signing key rotated for flow-pages\.$/m)
+  assert.match(next.stdout, /^Signing key kept for outside-exchange\.$/m)
+  assert.doesNotMatch(next.stdout, /New signing key|--reuse-keys-from/)
 })

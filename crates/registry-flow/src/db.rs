@@ -3,7 +3,7 @@
 mod posture;
 pub(crate) mod upgrade;
 use crate::{ownership, Error, InstalledPlan, Package, Plan, Result};
-use deadpool_postgres::{Client, Manager, ManagerConfig, Pool, RecyclingMethod};
+use deadpool_postgres::{Client, Manager, ManagerConfig, Pool, PoolError, RecyclingMethod};
 use duroxide_pg::{MigrationPolicy, PostgresProvider, ProviderConfig};
 use registry_platform_activation as activation;
 use registry_platform_dispatch::postgres::{enqueue, JobKey, JobTable};
@@ -18,6 +18,54 @@ use zeroize::Zeroizing;
 pub struct Migration {
     pub id: &'static str,
     pub sql: &'static str,
+}
+
+/// Why a start got no use of its database.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Refusal {
+    Unreachable,
+    Login,
+    NoDatabase,
+    Certificate,
+    NoTables,
+}
+
+impl Refusal {
+    /// Only the kind of the error counts. The driver's text can name the host,
+    /// the login or the database, so it goes nowhere.
+    fn of(error: &PoolError, verified: bool) -> Self {
+        let PoolError::Backend(error) = error else {
+            return Self::Unreachable;
+        };
+        if let Some(code) = error.code() {
+            return match *code {
+                SqlState::INVALID_PASSWORD
+                | SqlState::INVALID_AUTHORIZATION_SPECIFICATION
+                | SqlState::INSUFFICIENT_PRIVILEGE => Self::Login,
+                SqlState::INVALID_CATALOG_NAME => Self::NoDatabase,
+                _ => Self::Unreachable,
+            };
+        }
+        if error.is_closed() {
+            return Self::Unreachable;
+        }
+        let mut io = None;
+        let mut source = std::error::Error::source(error);
+        while let Some(cause) = source {
+            if cause.is::<rustls::Error>() {
+                return Self::Certificate;
+            }
+            io = cause.downcast_ref::<std::io::Error>().or(io);
+            source = cause.source();
+        }
+        // The TLS library reports a refused certificate as invalid data. A
+        // server without TLS gives an error that has no cause.
+        match io {
+            Some(fault) if fault.kind() != std::io::ErrorKind::InvalidData => Self::Unreachable,
+            _ if verified => Self::Certificate,
+            _ => Self::Unreachable,
+        }
+    }
 }
 
 impl Migration {
@@ -325,6 +373,27 @@ impl Database {
                 let _ = DISCONNECTED.try_with(|seen| seen.set(true));
                 Error::Unavailable
             })
+    }
+
+    /// The first connection of a start. A migration makes the tables, so only
+    /// the other commands need them already.
+    pub(crate) async fn first_connection(
+        &self,
+        migration: bool,
+    ) -> std::result::Result<(), Refusal> {
+        let client = self
+            .pool
+            .get()
+            .await
+            .map_err(|error| Refusal::of(&error, self.verified))?;
+        if migration {
+            return Ok(());
+        }
+        // Any other state of the tables is for the check of the migrations.
+        match activation::schema_state(&**client, &layout(), SCHEMA_VERSIONS).await {
+            Ok(state) if state.applied.is_empty() => Err(Refusal::NoTables),
+            _ => Ok(()),
+        }
     }
 
     /// Before any write and before the schema check: a run of a retired

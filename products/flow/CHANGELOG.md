@@ -22,6 +22,16 @@
 - After a cancel Flow asks an office to close the task of its officer until it
   answers, also weeks after the task began. Before, a short absence of the
   office at that moment left the officer with a task for a cancelled case.
+- `flow-host` and `flow-runtime` say what is wrong in the service file: the file,
+  the role and what to write. If they cannot use the file at all, they name
+  `service` in the runtime file. Before, they printed only `flow.request.invalid`.
+  `flow-host check` names the role too.
+- When a secret, a key set, the database address or its certificate cannot be used,
+  the start names the setting and says what to store, and repeats no value. It
+  also names a client whose role may not call Flow, and in production a package or
+  secret folder that others can write. `flow-host check` finds the wrong role too.
+  It also says why it cannot use the database: no connection, a refused login, no
+  such database, a certificate that does not fit, or no tables yet.
 - A review of a filed record needs an entry in `contract.origins` for each input it shows.
 - When a write may have arrived, Flow keeps looking for its receipt after the
   send window ends, even with an explicit `recovery`. It asks with the original

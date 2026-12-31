@@ -82,6 +82,13 @@ run_case revoked_later bootstrap::carry::key_change::an_open_run_is_held_when_th
 run_case dropped_key bootstrap::carry::key_change::an_open_run_is_held_when_the_next_installation_drops_the_later_key
 run_case restored_key bootstrap::carry::key_change::a_restored_ledger_trusts_no_key_that_it_has_not_activated
 
+# The host says why it cannot use its database, and names no part of the address.
+docker exec "$container" createdb -U postgres refused_start
+FLOW_TEST_DATABASE_URL="postgresql://postgres:$password@$endpoint/refused_start" \
+	cargo test --locked --manifest-path crates/registry-flow/Cargo.toml \
+	-p registry-flow-host --test package_fit a_database_that_refuses_the_start_is_named_with_the_reason -- --ignored --exact |
+	awk '{print} /^test result: ok\. 1 passed;/ {passed=1} END {exit !passed}'
+
 # Production uses two ordinary logins. A superuser fixture would hide missing
 # grants and would not exercise the refusal to serve with migration authority.
 owner_password="$(openssl rand -hex 24)"

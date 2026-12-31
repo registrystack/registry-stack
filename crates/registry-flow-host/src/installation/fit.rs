@@ -8,10 +8,7 @@ use registry_flow::{
     runtime::{self, startup_diagnostic, RuntimeConfig},
 };
 use registry_flow_core::{FlowProvider, Kind, Plan, Work};
-use registry_platform_config::{
-    self as cfg,
-    service_roles::{read_service_roles, ReadRolesError, ServiceRoles},
-};
+use registry_platform_config::{self as cfg, service_roles::ServiceRoles};
 use registry_platform_posture::DeclaredPosture;
 use registry_platform_yaml::{Diagnostic, Severity};
 use std::path::Path;
@@ -340,6 +337,7 @@ pub fn check_files(
                     Ok((plan, roles)) => {
                         compared = true;
                         in_installation.extend(refusal(&site, &installed.config, &plan, &roles));
+                        in_runtime.extend(runtime::check_roles(&file, &roles));
                     }
                     Err(problem) => in_runtime.push(*problem),
                 }
@@ -373,18 +371,17 @@ fn open_package(
             "Name the directory that flow build wrote, and write the approved digest of that package.",
         )
     })?;
-    let roles = read_service_roles(config.service()).map_err(|error| {
-        let message = match error {
-            ReadRolesError::Io(_) => "service names a file that cannot be read",
-            ReadRolesError::Invalid(_) => "service names a file whose roles are not valid",
-        };
-        file.error_at(
+    let roles = runtime::read_service(config.service()).map_err(|problem| {
+        if problem.source.is_some() {
+            return problem;
+        }
+        Box::new(file.error_at(
             runtime::ENVELOPE.kind,
-            "flow.runtime.service-invalid",
-            "/service",
-            message,
-            "Name the service definition, and check it with rstack service check.",
-        )
+            &problem.code,
+            &problem.path,
+            problem.message,
+            problem.suggested_action,
+        ))
     })?;
     Ok((project.plan, roles))
 }
