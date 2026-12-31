@@ -46,8 +46,9 @@ pub enum Error {
     PersonExternal,
     #[error("flow.start.context-used")]
     ContextUsed,
+    /// The reasons that hold the steps, as this caller may see them.
     #[error("flow.reconcile.nothing-to-ask")]
-    NothingToAsk,
+    NothingToAsk(Vec<NotAsked>),
     #[error("flow.reconcile.nothing-to-send")]
     NothingToSend,
     #[error("flow.deployment.incompatible")]
@@ -442,6 +443,35 @@ pub struct Status {
     /// would have been refused without it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub changed_since: Option<ChangedSince>,
+    /// Only in the answer to a `reconcile` of a v1alpha2 run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reconciled: Option<Reconciled>,
+}
+
+/// What a `reconcile` does for the open steps of a run.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct Reconciled {
+    /// Requests whose owner is asked, or whose next try is already planned.
+    pub asked: u32,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub not_asked: Vec<NotAsked>,
+    /// What the person may have to do after this.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
+/// Held steps for which a `reconcile` does nothing.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct NotAsked {
+    /// Why they are held, in the word of the status.
+    pub reason: String,
+    /// Only for a caller with read-all.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub steps: Vec<String>,
 }
 
 /// What has happened to the run after the revision that the caller had read.

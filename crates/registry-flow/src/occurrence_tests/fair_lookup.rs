@@ -392,7 +392,8 @@ async fn reconcile_checks_every_held_question_once_then_waits_for_the_last_answe
     let next = partial.check_expected_at.unwrap();
     assert!((20..=30).contains(&(next - Utc::now()).num_seconds()));
     let normal = owner.checks.lock().unwrap().clone();
-    command(&flow, &caller, run, Action::Reconcile).await;
+    let healthy = order(&flow, &caller, run, Action::Reconcile, false).await;
+    assert_eq!(healthy.err(), Some(Error::NothingToAsk(vec![])));
     assert_eq!(wait("waiting").await.check_expected_at, Some(next));
     assert_eq!(
         *owner.checks.lock().unwrap(),
@@ -517,7 +518,9 @@ async fn stored_completion_can_unblock_a_successor_once_without_a_second_lookup(
             command(&flow, &caller, run, Action::Cancel).await;
         }
         let checks = owner.checks.lock().unwrap()["question"];
-        command(&flow, &caller, run, Action::Reconcile).await;
+        // The answer is there, so no owner is asked. The next turn uses it.
+        let answer = order(&flow, &caller, run, Action::Reconcile, false).await;
+        assert_eq!(answer.err(), Some(Error::NothingToAsk(vec![])));
         let next = recorded(&flow, run, 4, false).await;
         assert_eq!(json!(next), json!(recorded(&flow, run, 4, false).await));
         match case {

@@ -294,7 +294,8 @@ checks the exact release again.
 Schema version 10 migrates intact returns. If `unavailableReviewReturns`
 lists a run or a correction stops with `return-proof-unavailable`, ask
 Casework to verify the original return and remaining eligibility. A missing
-proof cannot be recreated from an admission receipt. Reconciliation cannot
+proof cannot be recreated from an admission receipt. While the time for the
+correction runs, `reconcile` asks Casework for the proof once more. It cannot
 renew eligibility or turn the correction into a first filing.
 
 Every run that waits for a person can be brought to an end. A run that an upgrade
@@ -318,18 +319,21 @@ line with the run, the step and the reason. It never has an address or a value.
 | `token-unavailable`, `owner-incompatible` | A check that a `reconcile` asked for got no token, or the owner does not fit the installation. | Repair the sign-in or the owner and reconcile. |
 | `unknown`, `recovery-expired`, `attempt-budget` | It is not known whether the message left. | Reconcile. Flow asks the owner with the first key. If the owner does not know it, decide whether to [send it again](#send-a-request-again). To give the message up, cancel: Flow closes the key, or learns that the message was taken. |
 | `owner-refused:CODE` | The owner read the request and said that it does not do it. `CODE` is its public reason. | Nothing goes again. Cancel: the owner confirms that the key does nothing. |
-| `invalid-evidence`, `evidence-mismatch`, `acceptance-mismatch`, `binding-invalid` | The owner answered, and Flow could not accept the answer. | Reconcile once its cause is gone. Flow asks again and never sends because of it. Or cancel. |
-| `untrusted-key` | An answer is signed with a key that the operator has not activated. | Check the key with the owner, activate it, and reconcile. |
-| `attempt-budget`, `recovery-expired`, `authority-denied` on a read | The source gave no answer in time. | Reconcile. A read changes nothing, so it gets its attempts and its time again. |
+| `invalid-evidence`, `evidence-mismatch`, `acceptance-mismatch` | The owner answered, and Flow could not accept the answer. | Reconcile once its cause is gone. Flow asks again and never sends because of it. Or cancel. |
+| `untrusted-key` | An answer is signed with a key that the operator has not activated. | If the owner signed with it, activate the key and reconcile. If you revoked it on purpose, cancel. |
+| `attempt-budget`, `recovery-expired`, `authority-denied` on a read | The source gave no answer in time. | Reconcile when the source is back. A read changes nothing, so each `reconcile` gives it its attempts and its time once more, until the deadline of the run. The audit entry `read-again` has who asked and how many attempts were used. |
 | `evidence-conflict` | Two answers of the owner contradict each other. | Compare them with the owner's records, and use `close-unverified`. |
-| `execution-mismatch`, `input-mismatch`, `request-mismatch`, `unverified-result` | The saved run does not fit together. | Cancel. A request that may have left then needs `close-unverified`. |
+| `execution-mismatch`, `input-mismatch`, `request-mismatch`, `binding-invalid`, `unverified-result` | The saved run does not fit together. | Cancel. A request that may have left then needs `close-unverified`. |
 
 After a cancel Flow asks each owner to close the open keys, and keeps asking
 while the owner is away, for `evidenceSeconds` and at least one day after the
 first request. If the owner cannot settle a key, a person ends the
 step with [`close-unverified`](../../products/flow/README.md#close-an-unverified-write)
-after the recovery window. A `reconcile` that can ask nobody is refused with
-`flow.reconcile.nothing-to-ask`.
+after the recovery window. A `reconcile` that would do nothing is refused with
+`flow.reconcile.nothing-to-ask`. It changes nothing, and `notAsked` has the reasons. If
+it does something, the answer has `reconciled`, with the number of requests in
+`asked` and the reasons of the other steps in `notAsked`. The names of the steps
+are only for a caller with `read-all`.
 
 ### Send a request again
 

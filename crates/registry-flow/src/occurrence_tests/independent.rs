@@ -36,11 +36,10 @@ impl Owner for Office {
         !self.denied.load(Ordering::SeqCst)
     }
 
-    async fn prepare(&self, _: &Invocation) -> Result<Option<Value>> {
-        Ok(self
-            .prepared
-            .as_ref()
-            .map(|count| json!({"condition":count.fetch_add(1, Ordering::SeqCst)})))
+    /// Like the connection to Casework, keep the policy with the first try.
+    async fn prepare(&self, request: &Invocation) -> Result<Option<Value>> {
+        assert!(request.protected.get("prepared").is_none());
+        Ok(Some(json!({"policy":"approved"})))
     }
 
     async fn observe(
@@ -54,6 +53,9 @@ impl Owner for Office {
             calls.push((request.operation_key.clone(), mode, accepted.is_some()));
             calls.len() == 1
         };
+        if mode == Mode::Dispatch {
+            assert_eq!(request.protected["prepared"], json!({"policy":"approved"}));
+        }
         let work = &request.protected["workId"];
         if let Some(a) = accepted {
             assert_eq!(a.binding["id"], *work);
@@ -232,18 +234,101 @@ async fn expired_frozen_return_stops_before_handoff_and_remains_cancellable() {
         let status = flow.status(&caller, run).await.unwrap();
         assert_eq!(status.state, "blocked");
         assert_eq!(status.reason.as_deref(), Some("return-proof-unavailable"));
-        assert_eq!(status.next_action.as_deref(), Some("contact-casework"));
+        let mut calls = calls;
+        let mut at = 3;
+        if case == "expired" {
+            assert_eq!(status.next_action.as_deref(), Some("contact-casework"));
+            let refused = order(&flow, &caller, run, Action::Reconcile, false).await;
+            assert!(matches!(refused, Err(Error::NothingToAsk(_))));
+        } else {
+            // Each order asks the office once more, also after the approved
+            // number of tries. Without a proof the step stays as it is.
+            for _ in 0..3 {
+                let status = flow.status(&caller, run).await.unwrap();
+                assert_eq!(status.next_action.as_deref(), Some("operator-reconcile"));
+                order(&flow, &caller, run, Action::Reconcile, false)
+                    .await
+                    .unwrap();
+                calls.push((Mode::Dispatch, false));
+                while owner.modes().len() < calls.len() {
+                    at += 1;
+                    assert!(at < 30);
+                    step(&flow, run, at, false).await;
+                }
+                at += 1;
+                assert!(matches!(step(&flow, run, at, false).await, Turn::Wait(_)));
+                let status = flow.status(&caller, run).await.unwrap();
+                assert_eq!(status.state, "blocked");
+                assert_eq!(status.reason.as_deref(), Some("return-proof-unavailable"));
+                // Nothing of it ever left, however often the office was asked.
+                let row = db
+                    .query_one(
+                        "SELECT first_handed_at IS NULL,attempts FROM flow_effects WHERE run_id=$1",
+                        &[&run],
+                    )
+                    .await
+                    .unwrap();
+                assert_eq!((row.get::<_, bool>(0), row.get::<_, i16>(1)), (true, 0));
+            }
+        }
         command(&flow, &caller, run, Action::Cancel).await;
-        assert!(matches!(step(&flow, run, 4, false).await, Turn::Finalize));
+        assert!(matches!(
+            step(&flow, run, at + 1, false).await,
+            Turn::Finalize
+        ));
         assert_eq!(owner.modes(), calls);
         let row=db.query_one(
             "SELECT first_handed_at IS NULL,attempts,disposition FROM flow_effects WHERE run_id=$1",
             &[&run],
         ).await.unwrap();
         assert!(row.get::<_, bool>(0));
-        assert_eq!(row.get::<_, i16>(1), i16::from(case == "during-check"));
+        assert_eq!(row.get::<_, i16>(1), 0);
         assert_eq!(row.get::<_, &str>(2), "suppressed");
     }
+}
+
+/// A missing proof says only that this try did not leave.
+#[tokio::test]
+async fn a_missing_return_proof_never_hides_an_earlier_request() {
+    let owner = Arc::new(Office::default());
+    let (flow, caller, run, _dir) = office_run(owner.clone()).await;
+    let db = flow.db.protected_session().await.unwrap();
+    let mut request: Value = db
+        .query_one("SELECT request FROM flow_effects WHERE run_id=$1", &[&run])
+        .await
+        .unwrap()
+        .get(0);
+    request["protected"]["returnPredecessor"] =
+        json!({"availableUntil":Utc::now()+Duration::hours(1)});
+    request["protected"]["prepared"] = json!({"policy":"approved"});
+    // The first try may have reached the office, and the next one is due.
+    db.execute(
+        "UPDATE flow_effects SET request=$2,request_digest=$3,first_handed_at=now(),
+         attempts=1,phase='retryable',next_check=now() WHERE run_id=$1",
+        &[&run, &request, &digest(&request).unwrap()],
+    )
+    .await
+    .unwrap();
+    step(&flow, run, 2, false).await;
+    assert_eq!(owner.modes(), [(Mode::Dispatch, false)]);
+    step(&flow, run, 3, false).await;
+    let status = flow.status(&caller, run).await.unwrap();
+    assert_eq!(status.reason.as_deref(), Some("unknown"));
+    let row = db
+        .query_one(
+            "SELECT first_handed_at IS NOT NULL,attempts FROM flow_effects WHERE run_id=$1",
+            &[&run],
+        )
+        .await
+        .unwrap();
+    assert_eq!((row.get::<_, bool>(0), row.get::<_, i16>(1)), (true, 1));
+    // The office is asked about the first request, and nothing is sent again.
+    command(&flow, &caller, run, Action::Reconcile).await;
+    step(&flow, run, 4, false).await;
+    assert_eq!(
+        owner.modes()[..2],
+        [(Mode::Dispatch, false), (Mode::Lookup, false)]
+    );
 }
 
 #[tokio::test]
@@ -1454,7 +1539,10 @@ async fn notification_history(cases: &[&str]) {
             );
         } else {
             assert!(matches!(next, Turn::Wait(_)));
-            command(&flow, &caller, run, Action::Reconcile).await;
+            let answer = order(&flow, &caller, run, Action::Reconcile, false).await;
+            assert!(
+                matches!(&answer, Err(Error::NothingToAsk(left)) if left[0].reason == "evidence-conflict")
+            );
             assert!(matches!(step(&flow, run, 8, false).await, Turn::Wait(_)));
             assert_eq!(
                 flow.status(&caller, run).await.unwrap().reason.as_deref(),

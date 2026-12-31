@@ -708,9 +708,17 @@ const RECIPIENT_ISSUER_UNKNOWN: &str = "recipient-issuer-unknown";
 fn unsent_hold(reason: &str) -> bool {
     matches!(
         reason,
-        "invalid-evidence" | "binding-invalid" | "condition-refused" | "duplicate-business-key"
+        "invalid-evidence"
+            | "binding-invalid"
+            | "condition-refused"
+            | "duplicate-business-key"
+            | RETURN_UNPROVEN
     )
 }
+
+/// The office did not prove that it returned the filing for a correction. It
+/// can be asked again until the time for the correction is over.
+pub(crate) const RETURN_UNPROVEN: &str = "return-proof-unavailable";
 
 /// The owner answered, and Flow could not accept the answer. A person can have
 /// the owner asked again, but no send ever follows from such an answer.
@@ -742,7 +750,7 @@ pub(crate) const HOLDS: [&str; 22] = [
     "owner-unavailable",
     RECIPIENT_ISSUER_UNKNOWN,
     "recovery-expired",
-    "return-proof-unavailable",
+    RETURN_UNPROVEN,
     "token-unavailable",
     "unknown",
     UNTRUSTED_KEY,
@@ -785,27 +793,76 @@ pub(crate) fn closes(op: &registry_flow_core::Operation) -> bool {
         || op.activity == registry_flow_core::Activity::RenderDocument
 }
 
-/// What a person does about a held step. `manual` says that its owner can
-/// neither be asked nor close the key.
-pub(crate) fn way_out(reason: &str, handed: bool, read: bool, manual: bool) -> OccurrenceAction {
-    use OccurrenceAction::{Cancel, CloseUnverified, Reconcile};
-    if reason == "evidence-conflict" || reason == SETTLING || handed && manual && !read {
-        CloseUnverified
-    } else if access_hold(reason)
-        || read && reason == UNTRUSTED_KEY
-        || !handed && unsent_hold(reason)
-        || handed
-            && !read
-            && (evidence_hold(reason)
-                || matches!(
-                    reason,
-                    "unknown" | "recovery-expired" | "attempt-budget" | "condition-refused"
-                ))
-    {
-        Reconcile
-    } else {
-        Cancel
+/// A held step, as far as it decides what a person can do about it. The status
+/// and the command follow the same rule.
+pub(crate) struct Held<'a> {
+    pub operation: &'a registry_flow_core::Operation,
+    pub read: bool,
+    /// A request may have left.
+    pub handed: bool,
+    /// Every approved try is used up.
+    pub spent: bool,
+    pub stopping: bool,
+    /// The deadline of the run has passed.
+    pub overdue: bool,
+    /// The time for a correction still runs, or the step corrects nothing.
+    pub correctable: bool,
+}
+
+impl Held<'_> {
+    /// Whether the owner can neither be asked nor close the key.
+    fn manual(&self) -> bool {
+        self.operation.recovery.settlement == Some(registry_flow_core::Settlement::Manual)
+            || self.stopping && !closes(self.operation)
     }
+
+    /// Whether a reconcile has the step done or its owner asked.
+    pub(crate) fn rechecks(&self, reason: &str) -> bool {
+        if matches!(reason, "evidence-conflict" | INACTIVE_DELIVERY)
+            || reason == RETURN_UNPROVEN && !self.correctable
+        {
+            return false;
+        }
+        let plain = plain_read(self.operation);
+        if self.stopping {
+            return self.handed && !self.read && closes(self.operation);
+        }
+        if self.handed && !plain {
+            return !self.manual()
+                && (access_hold(reason) || evidence_hold(reason) || unanswered(reason));
+        }
+        // Whatever leaves now needs time, and a first request also a try.
+        !self.overdue
+            && (self.handed || !self.spent)
+            && (access_hold(reason)
+                || plain && reason == UNTRUSTED_KEY
+                || if self.handed {
+                    evidence_hold(reason) || unanswered(reason)
+                } else {
+                    unsent_hold(reason) || reason == "recovery-expired"
+                })
+    }
+
+    /// What a person does about the step.
+    pub(crate) fn way_out(&self, reason: &str) -> OccurrenceAction {
+        if matches!(reason, "evidence-conflict" | SETTLING)
+            || self.handed && self.manual() && !self.read
+        {
+            OccurrenceAction::CloseUnverified
+        } else if self.rechecks(reason) {
+            OccurrenceAction::Reconcile
+        } else {
+            OccurrenceAction::Cancel
+        }
+    }
+}
+
+/// Nobody knows yet what became of a request that may have left.
+fn unanswered(reason: &str) -> bool {
+    matches!(
+        reason,
+        "unknown" | "recovery-expired" | "attempt-budget" | "condition-refused"
+    )
 }
 
 /// The owner said clearly that it does not do this. Its public code, if it gave
@@ -994,26 +1051,13 @@ fn restorable(e: &Row, reason: &str) -> bool {
             && unsent_hold(reason)
 }
 
-fn clear_rechecked_holds(
-    state: &mut Execution,
-    e: &Row,
-    operation: &registry_flow_core::Operation,
-) -> bool {
+fn clear_access_hold(state: &mut Execution, e: &Row) -> bool {
     let key: &str = e.get("step");
     let Some(reasons) = state.holds.get_mut(key) else {
         return false;
     };
     let before = reasons.len();
-    // An authorized recheck renews a plain read's attempts and time. Its
-    // old budget or rejected answer must not fence the replacement read.
-    // Keep uncertainty and any unrelated holds until the owner answers.
-    let read = e.get::<_, &str>("kind") == "read" && plain_read(operation);
-    reasons.retain(|reason| {
-        let renewed = read
-            && (matches!(reason.as_str(), "attempt-budget" | "recovery-expired")
-                || evidence_hold(reason));
-        !(renewed || restorable(e, reason))
-    });
+    reasons.retain(|reason| !restorable(e, reason));
     let changed = before != reasons.len();
     if reasons.is_empty() {
         state.holds.remove(key);
@@ -1051,24 +1095,26 @@ pub(crate) async fn mark_rechecks(
     let mut state = load(tx, run).await?;
     let mut keys = Vec::new();
     let mut asked = 0;
-    let mut left = BTreeSet::new();
-    // Conflicting evidence needs a report, even for an already settled
-    // step. Those steps are deliberately excluded from the owner queries.
-    if state
-        .holds
-        .values()
-        .any(|reasons| reasons.contains("evidence-conflict"))
-    {
-        left.insert("evidence-conflict".to_owned());
-    }
+    let mut left = BTreeMap::new();
+    let mut read_again = Vec::new();
+    let mut last_try = false;
     let mut sending = false;
-    let rows = tx.query(
-        "SELECT *, recovery_until<=clock_timestamp() AS expired FROM flow_effects e
-         WHERE run_id=$1 AND occurrence_id IS NOT NULL AND disposition IS NULL
-           AND NOT EXISTS (SELECT 1 FROM flow_effect_conflicts c WHERE c.run_id=$1 AND c.step=e.step)",
-        &[&run],
-    ).await?;
+    let rows = tx
+        .query(
+            "SELECT * FROM (SELECT *, recovery_until<=clock_timestamp() AS expired,
+                clock_timestamp() AS observed, request #>> '{protected,step}' AS authored,
+                EXISTS (SELECT 1 FROM flow_effect_conflicts c
+                    WHERE c.run_id=e.run_id AND c.step=e.step) AS contradicted
+             FROM flow_effects e WHERE run_id=$1 AND occurrence_id IS NOT NULL) e
+             WHERE disposition IS NULL OR contradicted AND disposition<>'unverified'",
+            &[&run],
+        )
+        .await?;
     for e in rows {
+        if e.get("contradicted") {
+            leave(&mut left, &state, &e, Some("evidence-conflict"));
+            continue;
+        }
         if marked(&e) {
             asked += 1;
             continue;
@@ -1077,7 +1123,7 @@ pub(crate) async fn mark_rechecks(
         let key = &request.step;
         let op = request.selected(plan).ok_or(Error::Incompatible)?;
         let closing = stopping && closable(&e, &state, op);
-        let reason = e.get::<_, Option<&str>>("reason").filter(|r| !awaits(r));
+        let mut reason = e.get::<_, Option<&str>>("reason").filter(|r| !awaits(r));
         let expired = e.get::<_, bool>("expired");
         let handed = e
             .get::<_, Option<DateTime<Utc>>>("first_handed_at")
@@ -1125,73 +1171,63 @@ pub(crate) async fn mark_rechecks(
                 continue;
             }
         }
-        // A request that nobody ever got has only run out of time.
-        let reason = if !handed && reason == Some("recovery-expired") {
-            if let Some(reasons) = state.holds.get_mut(key) {
-                reasons.remove("recovery-expired");
-            }
-            Some("not-sent")
+        let spent = i64::from(e.get::<_, i16>("attempts"));
+        let observed: DateTime<Utc> = e.get("observed");
+        let held = Held {
+            operation: op,
+            read: e.get::<_, &str>("kind") == "read",
+            handed,
+            spent: spent >= i64::from(op.recovery.maximum_attempts.get()),
+            stopping,
+            overdue: observed.timestamp_millis() >= state.deadline,
+            correctable: !returns::expired(&request, observed),
+        };
+        let holds = state.holds.get(key).into_iter().flatten();
+        if !holds
+            .map(String::as_str)
+            .chain(reason)
+            // Only its time or its worker is gone.
+            .chain(
+                (reason.is_none() && !state.holds.contains_key(key)).then_some("recovery-expired"),
+            )
+            .all(|reason| held.rechecks(reason))
+        {
+            leave(&mut left, &state, &e, reason);
+            continue;
+        }
+        if reason == Some("recovery-expired") && !handed {
+            // A request that nobody ever got has only run out of time.
+            replace_hold(&mut state, key, "recovery-expired");
+            reason = Some("not-sent");
         } else if reason == Some("invalid-evidence")
+            && handed
             && op.activity == registry_flow_core::Activity::RenderDocument
         {
             // Making the document again is safe whatever the last answer was.
-            if let Some(reasons) = state.holds.get_mut(key) {
-                reasons.remove("invalid-evidence");
-            }
-            Some("unknown")
-        } else {
-            reason
-        };
-        let recoverable = |r: &str| {
-            closing
-                || access_hold(r)
-                || !handed && unsent_hold(r)
-                || r == UNTRUSTED_KEY && plain_read(op)
-                || handed
-                    && matches!(
-                        r,
-                        "unknown" | "recovery-expired" | "attempt-budget" | "condition-refused"
-                    )
-                || handed && evidence_hold(r)
-                || r == "acceptance-mismatch"
-                    && op.activity == registry_flow_core::Activity::SendMessage
-                    && request.call["evidence"] == "delivered"
-                    && e.get::<_, &str>("kind") == "notification"
-                    && e.get::<_, Option<Value>>("acceptance").is_none()
-        };
-        if state
-            .holds
-            .get(key)
-            .is_some_and(|h| h.iter().any(|r| !recoverable(r)))
-            || reason.is_some_and(|r| !recoverable(r))
-        {
-            left.extend(state.holds.get(key).into_iter().flatten().cloned());
-            left.extend(reason.map(str::to_owned));
-            continue;
+            replace_hold(&mut state, key, "invalid-evidence");
+            reason = Some("unknown");
         }
-        // Unsent work and plain reads need remaining dispatch authority.
-        // A manual write that may have left has no owner observation.
-        if closing {
-            // The stop closes the key, whatever is left of the approved tries.
-        } else if !handed || plain_read(op) {
-            let spent = i64::from(e.get::<_, i16>("attempts"));
+        // A stop closes the key, whatever is left of the approved tries.
+        if !closing && (!handed || plain_read(op)) {
             // A read changes nothing outside Flow. A person who asks again
             // gives it the approved attempts and time again, whatever held it.
             let renewed = handed
                 && (expired
-                    || spent >= i64::from(op.recovery.maximum_attempts.get())
-                    || reason.is_some_and(|r| r == UNTRUSTED_KEY || evidence_hold(r)));
-            let kept =
-                renewed || reason.is_some_and(|r| refused(r) || absence(r) || unsent_hold(r));
-            if stopping
-                || expired && !kept
-                || spent >= i64::from(op.recovery.maximum_attempts.get()) && !renewed
+                    || held.spent
+                    || reason.is_some_and(|r| !access_hold(r) && r != "unknown"));
+            if renewed
+                && e.get::<_, Option<DateTime<Utc>>>("leased_until")
+                    .is_some_and(|until| until > observed)
             {
-                left.extend(state.holds.get(key).into_iter().flatten().cloned());
-                left.extend(reason.map(str::to_owned));
+                last_try = true;
+                asked += 1;
                 continue;
             }
             if renewed {
+                // From here it waits like any read between two tries.
+                reason = Some("unknown");
+                state.holds.insert(key.clone(), BTreeSet::new());
+                read_again.push((key.clone(), spent));
                 tx.execute(
                     "UPDATE flow_effects SET attempts=0,phase='retryable'
                     WHERE run_id=$1 AND step=$2",
@@ -1199,10 +1235,9 @@ pub(crate) async fn mark_rechecks(
                 )
                 .await?;
             }
-            // Nobody has the request: the last check got no answer, or the
-            // owner refused the first try. The operator who asks again gives
-            // the call its reviewed recovery time again.
-            if kept && expired {
+            // Nobody has the request, or it is a read. The operator who asks
+            // again gives the call its reviewed recovery time again.
+            if renewed || expired {
                 let binding = plan
                     .package()
                     .bindings
@@ -1221,12 +1256,6 @@ pub(crate) async fn mark_rechecks(
                 )
                 .await?;
             }
-        } else if op.recovery.settlement == Some(registry_flow_core::Settlement::Manual)
-            || stopping && e.get::<_, &str>("kind") == "read"
-        {
-            left.extend(state.holds.get(key).into_iter().flatten().cloned());
-            left.extend(reason.map(str::to_owned));
-            continue;
         }
         if let Some(reason) = reason.or((handed && reserved && !lease).then_some("unknown")) {
             state
@@ -1257,15 +1286,51 @@ pub(crate) async fn mark_rechecks(
         .await?;
     }
     asked += keys.len() as u32;
-    Ok(Rechecks { state, asked, left })
+    Ok(Rechecks {
+        state,
+        asked,
+        left,
+        read_again,
+        last_try,
+    })
+}
+
+/// Take this reason from the step. Another one follows.
+fn replace_hold(state: &mut Execution, key: &str, reason: &str) {
+    if let Some(reasons) = state.holds.get_mut(key) {
+        reasons.remove(reason);
+    }
+}
+
+/// Note a held step that a reconcile leaves as it is, with the reason that the
+/// status shows for it.
+fn leave(
+    left: &mut BTreeMap<String, BTreeSet<String>>,
+    state: &Execution,
+    e: &Row,
+    reason: Option<&str>,
+) {
+    let held = state.holds.get(e.get::<_, &str>("step"));
+    let held = held.into_iter().flatten().map(String::as_str);
+    if let Some(reason) = shown(held.chain(reason)) {
+        let steps = left.entry(reason.to_owned()).or_default();
+        steps.extend(e.get::<_, Option<String>>("authored"));
+    }
 }
 
 pub(crate) struct Rechecks {
     pub state: Execution,
     /// Requests whose owner is asked, or whose next try is already planned.
     pub asked: u32,
-    /// Why the owner of the other held steps is not asked.
-    pub left: BTreeSet<String>,
+    /// Why the owner of the other held steps is not asked, and the steps of the
+    /// author.
+    pub left: BTreeMap<String, BTreeSet<String>>,
+    /// Reads that get their approved tries and time again, with the tries that
+    /// they had used.
+    pub read_again: Vec<(String, i64)>,
+    /// The last approved try of a read is still on its way, so this order gives
+    /// it no more tries.
+    pub last_try: bool,
 }
 
 fn plain_read(op: &registry_flow_core::Operation) -> bool {
@@ -1307,7 +1372,7 @@ async fn ready_again(
     let count = tx
         .query_one(
             "SELECT count(*) FROM flow_effects WHERE run_id=$1 AND step=ANY($2)
-          AND phase='retryable' AND attempts>0
+          AND phase='retryable'
           AND first_handed_at IS NOT NULL AND disposition IS NULL",
             &[&run, &state.holds.keys().collect::<Vec<_>>()],
         )
@@ -1676,7 +1741,7 @@ impl Flow {
                 Err(Error::Missing) => {
                     tx.batch_execute("ROLLBACK TO SAVEPOINT occurrence_intents")
                         .await?;
-                    return block(tx, ticket, "return-proof-unavailable").await;
+                    return block(tx, ticket, RETURN_UNPROVEN).await;
                 }
                 Err(Error::Conflict) => {
                     tx.batch_execute("ROLLBACK TO SAVEPOINT occurrence_intents")
@@ -2134,9 +2199,7 @@ impl Flow {
         // Access alone cannot settle the original uncertainty. Evaluate a
         // dispatch against a local copy and keep the durable fence in place
         // throughout any owner call, even if this worker disappears.
-        let restored = recheck
-            && mode == Mode::Dispatch
-            && clear_rechecked_holds(&mut state, &current, operation);
+        let restored = recheck && mode == Mode::Dispatch && clear_access_hold(&mut state, &current);
         if mode == Mode::Dispatch
             && !can_dispatch(
                 &current,
@@ -2168,7 +2231,7 @@ impl Flow {
         let handed = mode == Mode::Dispatch;
         if handed && returns::expired(&request, observed) {
             let reason = if never_handed {
-                "return-proof-unavailable"
+                RETURN_UNPROVEN
             } else {
                 "unknown"
             };
@@ -2541,7 +2604,7 @@ impl Flow {
             {
                 return acknowledge(tx, ticket, &row).await;
             }
-            let mut changed = same_check && clear_rechecked_holds(&mut state, &e, operation);
+            let mut changed = same_check && clear_access_hold(&mut state, &e);
             if let Some(reasons) = state.holds.get_mut(key) {
                 if reasons.contains("acceptance-mismatch")
                     && matches!(
@@ -2766,15 +2829,16 @@ impl Flow {
                     // This reply accounts only for this attempt. Older sends
                     // that the owner may have taken still require an
                     // authorized original-key observation.
-                    if !(a.first
-                        || refused && nothing_taken(&load(&tx, run).await?, key, a.attempts - 1))
-                    {
+                    if !(a.first || nothing_taken(&load(&tx, run).await?, key, a.attempts - 1)) {
                         return hold(tx, ticket, key, "unknown").await;
                     }
                 }
                 let route = registry_flow_core::recovery::refusal(operation)
                     .filter(|_| refused && !stopping);
-                if a.first && route.is_none() {
+                // The office was only asked for its proof, and it has no
+                // earlier request either.
+                let unproven = unavailable && !refused;
+                if (a.first || unproven) && route.is_none() {
                     tx.execute(
                         "UPDATE flow_effects SET first_handed_at=NULL,phase=CASE WHEN $3 THEN 'unsent' ELSE phase END WHERE run_id=$1 AND step=$2",
                         &[&run, key, &unavailable],
@@ -2809,7 +2873,7 @@ impl Flow {
                             "not-sent"
                         }
                     } else {
-                        "return-proof-unavailable"
+                        RETURN_UNPROVEN
                     };
                     return hold(tx, ticket, key, reason).await;
                 } else {

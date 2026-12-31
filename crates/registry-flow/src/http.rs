@@ -600,6 +600,25 @@ fn write_not_serving(view: &mut Exposition, waiting: &[NotServing]) -> Result<()
     Ok(())
 }
 
+#[tokio::test]
+async fn a_refused_reconcile_names_the_reasons_and_the_steps() {
+    let left = NotAsked {
+        reason: "attempt-budget".into(),
+        steps: vec!["read".into()],
+    };
+    let response = Error::NothingToAsk(vec![left]).into_response();
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+    let body = axum::body::to_bytes(response.into_body(), 4096)
+        .await
+        .unwrap();
+    let body: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(body["code"], "flow.reconcile.nothing-to-ask");
+    assert_eq!(
+        body["notAsked"],
+        json!([{"reason":"attempt-budget","steps":["read"]}])
+    );
+}
+
 #[test]
 fn a_connection_that_cannot_be_used_is_counted_and_named_only_to_operators() {
     let waiting = [NotServing {
@@ -947,7 +966,7 @@ impl Error {
             | Error::Changed
             | Error::EndReached
             | Error::ContextUsed
-            | Error::NothingToAsk
+            | Error::NothingToAsk(_)
             | Error::NothingToSend => StatusCode::CONFLICT,
             Error::Incompatible
             | Error::HistoryUnsupported
@@ -1014,8 +1033,8 @@ impl IntoResponse for StartRefusal {
             "The run has changed since you read its status. Read the status again, then decide. To stop a run that goes on changing, send evenIfChanged with cancel or withdraw."
         } else if error == Error::EndReached {
             "The run has reached its end, so nothing can stop it any more. Read the status for its outcome."
-        } else if error == Error::NothingToAsk {
-            "No owner can be asked about this run. Follow nextAction of its occurrences: cancel, or close-unverified after a cancel."
+        } else if matches!(error, Error::NothingToAsk(_)) {
+            "A reconcile would do nothing for this run, so nothing has changed. notAsked names the reason of each step that is held. Follow nextAction of the status. A run whose deadline has passed ends by itself."
         } else if error == Error::NothingToSend {
             "The run was cancelled or its deadline has passed, so Flow sends nothing more. Reconcile without sendAgain to ask the owner."
         } else if status == StatusCode::SERVICE_UNAVAILABLE {
@@ -1027,6 +1046,9 @@ impl IntoResponse for StartRefusal {
         .with_extra("traceId", json!(trace.trace_id.as_str()));
         if let Some(field) = field.filter(|field| !field.is_empty()) {
             problem = problem.with_extra("fieldPath", json!(field));
+        }
+        if let Error::NothingToAsk(steps) = &error {
+            problem = problem.with_extra("notAsked", json!(steps));
         }
         let mut response = problem.into_response();
         trace.apply(response.headers_mut());

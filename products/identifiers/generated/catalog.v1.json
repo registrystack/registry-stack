@@ -203,7 +203,7 @@
       "compatibilityLine": "v1",
       "owner": "flow",
       "title": "Conflict",
-      "description": "No owner can be asked about this run. Follow nextAction of its occurrences: cancel, or close-unverified after a cancel.",
+      "description": "A reconcile would do nothing for this run, so nothing has changed. notAsked names the reason of each step that is held. Follow nextAction of the status. A run whose deadline has passed ends by itself.",
       "source": {
         "path": "crates/registry-flow/src/model.rs",
         "sha256": "67bf5a08dfb79337a174903749562f009f62c7751ef656e7106a892a7deb52a4"
@@ -8198,7 +8198,7 @@
       },
       "artifact": {
         "path": "products/flow/generated/runtime/runtime.v1alpha1.schema.json",
-        "sha256": "4c4244d239d448d72acae58cec792b420321edd973929369c415e43f1a798fdc",
+        "sha256": "ecb4848ef2c2bff27f171b3710a38fcc512259c391490a839c87afeecae63410",
         "mediaType": "application/schema+json"
       }
     },

@@ -1,7 +1,14 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Each test owns a disposable loopback ledger.
 use super::*;
+use jsonwebtoken::Algorithm;
 use registry_platform_httputil::{client::BearerToken, PeerPolicy};
+use registry_platform_oidc::{
+    parse_static_jwks, JwksFetcher, JwksFetcherConfig, TokenVerifier, TokenVerifierConfig,
+};
+use registry_platform_testing::{
+    access_token_test_key, jwks_from_private_jwk, sign_compact_jwt_with_key,
+};
 use uuid::Uuid;
 
 fn reference() -> Reference {
@@ -19,6 +26,72 @@ async fn fixture() -> (Flow, Principal, tempfile::TempDir) {
         recovery::project(false),
     )
     .await
+}
+
+const ISSUER: &str = "https://issuer.example/flow";
+
+/// The routes of this flow, served to one client with these scopes.
+pub(super) struct Counter {
+    pub(super) root: String,
+    key: registry_platform_crypto::PrivateJwk,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for Counter {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+impl Counter {
+    pub(super) async fn serve(flow: &Flow, scopes: &[(&str, Permission)]) -> Self {
+        let key = access_token_test_key(Algorithm::ES256);
+        let jwks =
+            parse_static_jwks(&serde_json::to_vec(&jwks_from_private_jwk(&key)).unwrap()).unwrap();
+        let verifier = TokenVerifier::new(
+            TokenVerifierConfig::access_token_profile(
+                ISSUER,
+                vec!["registry-flow".into()],
+                vec![Algorithm::ES256],
+                vec!["at+jwt".into()],
+            )
+            .with_allowed_clients(vec!["counter".into()]),
+            Arc::new(JwksFetcher::new_static(jwks, JwksFetcherConfig::defaults())),
+        );
+        let machine = Machine {
+            role: "intake".into(),
+            scopes: scopes
+                .iter()
+                .map(|(scope, permission)| ((*scope).into(), *permission))
+                .collect(),
+            may_name_person: false,
+        };
+        let api = Arc::new(Api {
+            flow: flow.clone(),
+            verifier,
+            call_context: None,
+            declared: registry_platform_oidc::DeclaredKinds::None,
+            machines: BTreeMap::from([("counter".into(), machine)]),
+            hooks: BTreeMap::new(),
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let root = format!("http://{}", listener.local_addr().unwrap());
+        let task = tokio::spawn(async move { axum::serve(listener, api.router()).await.unwrap() });
+        Self { root, key, task }
+    }
+
+    pub(super) fn token(&self, scope: &str) -> String {
+        let now = Utc::now().timestamp();
+        sign_compact_jwt_with_key(
+            &self.key,
+            "at+jwt",
+            self.key.kid.as_deref().unwrap(),
+            json!({
+                "iss":ISSUER, "aud":"registry-flow","client_id":"counter","sub":"counter",
+                "scope":scope, "iat":now,"exp":now+120,"registry_actor_kind":"service","jti":Uuid::new_v4()
+            }),
+        )
+    }
 }
 
 async fn admit(flow: &Flow, caller: &Principal, n: usize) -> Uuid {
@@ -149,61 +222,15 @@ async fn legacy_lookup_includes_metadata_in_the_byte_limit() {
 
 #[tokio::test]
 async fn lookup_pages_use_the_last_visible_pair() {
-    use jsonwebtoken::Algorithm;
-    use registry_platform_oidc::{
-        parse_static_jwks, JwksFetcher, JwksFetcherConfig, TokenVerifier, TokenVerifierConfig,
-    };
-    use registry_platform_testing::{
-        access_token_test_key, jwks_from_private_jwk, sign_compact_jwt_with_key,
-    };
     let (flow, mut caller, _dir) = fixture().await;
-    let issuer = "https://issuer.example/flow";
-    let key = access_token_test_key(Algorithm::ES256);
-    let token = |scope: &str| {
-        let now = Utc::now().timestamp();
-        sign_compact_jwt_with_key(
-            &key,
-            "at+jwt",
-            key.kid.as_deref().unwrap(),
-            json!({
-                "iss":issuer, "aud":"registry-flow","client_id":"counter","sub":"counter",
-                "scope":scope, "iat":now,"exp":now+120,"registry_actor_kind":"service","jti":Uuid::new_v4()
-            }),
-        )
-    };
-    let jwks =
-        parse_static_jwks(&serde_json::to_vec(&jwks_from_private_jwk(&key)).unwrap()).unwrap();
-    let verifier = TokenVerifier::new(
-        TokenVerifierConfig::access_token_profile(
-            issuer,
-            vec!["registry-flow".into()],
-            vec![Algorithm::ES256],
-            vec!["at+jwt".into()],
-        )
-        .with_allowed_clients(vec!["counter".into()]),
-        Arc::new(JwksFetcher::new_static(jwks, JwksFetcherConfig::defaults())),
-    );
-    let machine = Machine {
-        role: "intake".into(),
-        scopes: BTreeMap::from([
-            ("read".into(), Permission::ReadOwn),
-            ("all".into(), Permission::ReadAll),
-            ("result".into(), Permission::ReadResult),
-            ("start".into(), Permission::Start),
-        ]),
-        may_name_person: false,
-    };
-    let api = Arc::new(Api {
-        flow: flow.clone(),
-        verifier,
-        call_context: None,
-        declared: registry_platform_oidc::DeclaredKinds::None,
-        machines: BTreeMap::from([("counter".into(), machine)]),
-        hooks: BTreeMap::new(),
-    });
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let root = format!("http://{}", listener.local_addr().unwrap());
-    let task = tokio::spawn(async move { axum::serve(listener, api.router()).await.unwrap() });
+    let scopes = [
+        ("read", Permission::ReadOwn),
+        ("all", Permission::ReadAll),
+        ("result", Permission::ReadResult),
+        ("start", Permission::Start),
+    ];
+    let desk = Counter::serve(&flow, &scopes).await;
+    let (root, token) = (desk.root.clone(), |scope: &str| desk.token(scope));
     let http = registry_platform_httputil::reqwest_client_builder()
         .no_proxy()
         .build()
@@ -220,7 +247,7 @@ async fn lookup_pages_use_the_last_visible_pair() {
 
     let other = caller.clone();
     let hidden = admit(&flow, &caller, 0).await;
-    caller.subject = model::identity(b"flow-machine-v1", &[issuer, "counter"]);
+    caller.subject = model::identity(b"flow-machine-v1", &[ISSUER, "counter"]);
     assert!(client
         .lookup(&reader, &reference())
         .await
@@ -427,7 +454,6 @@ async fn lookup_pages_use_the_last_visible_pair() {
             assert_eq!(response, Err(Error::PageRequired));
         }
     }
-    task.abort();
 }
 
 #[tokio::test]

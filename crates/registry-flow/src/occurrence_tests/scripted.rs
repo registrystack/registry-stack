@@ -122,6 +122,12 @@ impl Owner for Scripted {
         true
     }
 
+    // A host is installed only with an officer for each step that its owner
+    // cannot settle, and with none for the others.
+    fn reconciliation_role(&self, request: &Invocation) -> Option<&str> {
+        (request.destination == "district").then_some("operator")
+    }
+
     async fn prepare(&self, request: &Invocation) -> Result<Option<Value>> {
         assert!(request.protected.get("prepared").is_none());
         *self.preparations.lock().unwrap() += 1;

@@ -1,17 +1,18 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Every held step has a way out. Each test requires its own empty disposable
 //! ledger.
-use super::delivery::{called, filed, limited, office, prevented, stopped};
+use super::delivery::{called, expire, filed, limited, office, prevented, stopped};
 use super::external::{admit_booking, booking_fixture};
+use super::lookup;
 use super::scripted::{disposition, work, Scripted};
 use super::*;
 use crate::{
-    worker::execution::HOLDS, OccurrenceAction, OccurrenceStatus, OfficerReport,
+    worker::execution::HOLDS, NotAsked, OccurrenceAction, OccurrenceStatus, OfficerReport,
     ReportedDisposition,
 };
 use uuid::Uuid;
 
-fn operator() -> Principal {
+pub(super) fn operator() -> Principal {
     Principal {
         subject: "synthetic-supervisor".into(),
         role: "operator".into(),
@@ -23,7 +24,7 @@ fn operator() -> Principal {
     }
 }
 
-/// Hold the only step for this reason, as an earlier turn would have left it.
+/// Hold each step for this reason, as an earlier turn would have left it.
 async fn held(flow: &Flow, run: Uuid, reason: &str) {
     let db = flow.db.protected_session().await.unwrap();
     let row = db
@@ -31,12 +32,14 @@ async fn held(flow: &Flow, run: Uuid, reason: &str) {
         .await
         .unwrap();
     let mut state: registry_flow_core::Execution = serde_json::from_value(row.get(0)).unwrap();
-    let step: String = db
-        .query_one("SELECT step FROM flow_effects WHERE run_id=$1", &[&run])
+    let steps = db
+        .query("SELECT step FROM flow_effects WHERE run_id=$1", &[&run])
         .await
-        .unwrap()
-        .get(0);
-    state.holds = [(step, [reason.to_owned()].into())].into();
+        .unwrap();
+    state.holds = steps
+        .iter()
+        .map(|step| (step.get(0), [reason.to_owned()].into()))
+        .collect();
     let stored = json!(state);
     db.execute(
         "UPDATE flow_execution SET state=$2,state_digest=$3 WHERE run_id=$1",
@@ -195,7 +198,11 @@ async fn follow(flow: &Flow, run: Uuid, case: &str) {
             Some(OccurrenceAction::CloseUnverified) => {
                 if view.action_from.is_some_and(|from| from > Utc::now()) {
                     let early = close_unverified(flow, run).await;
-                    assert!(matches!(early, Err(Error::Conflict)), "{case}: {seen:?}");
+                    assert!(
+                        matches!(early, Err(Error::Conflict)),
+                        "{case}: {seen:?} {:?}",
+                        early.err()
+                    );
                     late(flow, run).await;
                 }
                 let closed = close_unverified(flow, run).await;
@@ -207,6 +214,11 @@ async fn follow(flow: &Flow, run: Uuid, case: &str) {
         // An access that ended has its own word, and a cancel helps as well.
         let access = status.next_action.as_deref() == Some("operator-review-access");
         if status.state == "blocked" && !access {
+            let word = match status.reason.as_deref() {
+                // Only the office that uses Casework knows more.
+                Some("return-proof-unavailable") if word == "operator-cancel" => "contact-casework",
+                _ => word,
+            };
             assert_eq!(status.next_action.as_deref(), Some(word), "{case}");
         }
         if matches!(work(flow, run, &mut at).await, Turn::Done(_)) {
@@ -299,6 +311,7 @@ async fn a_damaged_run_can_be_ended_and_is_erased() {
         assert_eq!(status.next_action.as_deref(), Some("operator-cancel"));
         let (_, view) = only(&flow, run).await;
         assert!(matches!(view.next_action, Some(OccurrenceAction::Cancel)));
+        refused(&flow, run, Some("execution-mismatch")).await;
         follow(&flow, run, &format!("damaged {left}")).await;
         let end = if left { "unverified" } else { "suppressed" };
         assert_eq!(disposition(&flow, run).await, end);
@@ -334,7 +347,7 @@ async fn two_answers_that_contradict_each_other_can_be_ended_and_are_erased() {
         // Neither a turn nor a reconcile chooses one of the answers.
         assert!(!matches!(work(&flow, run, &mut 30).await, Turn::Done(_)));
         let answer = order(&flow, &caller, run, Action::Reconcile, false).await;
-        assert!(matches!(answer, Err(Error::NothingToAsk)), "{stop}");
+        assert!(matches!(answer, Err(Error::NothingToAsk(_))), "{stop}");
         follow(&flow, run, &format!("contradicted {stop}")).await;
         assert_eq!(disposition(&flow, run).await, "unverified");
         let kept = flow.db.protected_session().await.unwrap();
@@ -537,9 +550,32 @@ async fn a_check_that_asks_nobody_says_so() {
     let (flow, caller, run, _dir) = limited(owner.clone(), false, 1).await;
     called(&flow, run, &mut 1, &owner, 1).await;
     held(&flow, run, "evidence-conflict").await;
-    let answer = order(&flow, &caller, run, Action::Reconcile, false).await;
-    assert!(matches!(answer, Err(Error::NothingToAsk)));
+    // Whoever may see the steps of a run also learns which one waits.
+    for (who, steps) in [(caller, vec![]), (operator(), vec!["question".to_owned()])] {
+        let answer = order(&flow, &who, run, Action::Reconcile, false).await;
+        let reason = "evidence-conflict".into();
+        assert_eq!(
+            answer.err(),
+            Some(Error::NothingToAsk(vec![NotAsked { reason, steps }]))
+        );
+    }
     assert_eq!(owner.modes(), [Mode::Dispatch]);
+}
+
+#[tokio::test]
+async fn a_write_with_spent_tries_is_only_asked_about() {
+    let owner = Scripted::new([Some(Observation::Unknown), Some(Observation::NoReceipt)]);
+    let (flow, caller, run, _dir) = limited(owner.clone(), false, 1).await;
+    let mut at = 1;
+    called(&flow, run, &mut at, &owner, 1).await;
+    held(&flow, run, "attempt-budget").await;
+    let answer = order(&flow, &caller, run, Action::Reconcile, false).await;
+    let done = answer.unwrap().reconciled.unwrap();
+    assert_eq!(done.asked, 1);
+    assert!(done.not_asked.is_empty());
+    assert!(!matches!(work(&flow, run, &mut at).await, Turn::Done(_)));
+    assert_eq!(owner.modes(), [Mode::Dispatch, Mode::Lookup]);
+    assert!(rounds(&flow, run).await.is_empty());
 }
 
 /// The run asks a register one question, and both approved tries are used up.
@@ -630,6 +666,336 @@ async fn read_again(expired: bool) {
     called(&flow, run, &mut at, &owner, 4).await;
     assert_eq!(owner.modes(), [Mode::Dispatch; 4]);
     assert_eq!(disposition(&flow, run).await, "committed");
+}
+
+/// The tries that a read had used each time a person had it tried again.
+async fn rounds(flow: &Flow, run: Uuid) -> Vec<i64> {
+    let db = flow.db.protected_session().await.unwrap();
+    db.query(
+        "SELECT (s.detail->>'attempts')::bigint FROM flow_audit_intents s
+         WHERE s.run_id=$1 AND s.action='read-again' AND EXISTS (
+            SELECT 1 FROM flow_audit_intents c WHERE c.run_id=s.run_id
+            AND c.action='reconcile' AND c.actor_key=s.actor_key)",
+        &[&run],
+    )
+    .await
+    .unwrap()
+    .iter()
+    .map(|row| row.get(0))
+    .collect()
+}
+
+#[tokio::test]
+async fn each_order_gives_a_spent_read_one_more_round() {
+    let (owner, flow, caller, run, mut at, _dir) = asked([
+        Some(Observation::Unknown),
+        Some(Observation::Unknown),
+        Some(Observation::Unknown),
+        Some(Observation::Unknown),
+        answered(),
+    ])
+    .await;
+    for calls in [2, 4] {
+        stopped(&flow, &caller, run, &mut at, "attempt-budget").await;
+        // Without an order the source is not asked.
+        assert!(!matches!(work(&flow, run, &mut at).await, Turn::Done(_)));
+        assert_eq!(owner.modes().len(), calls);
+        let status = flow.status(&caller, run).await.unwrap();
+        assert_eq!(status.next_action.as_deref(), Some("operator-reconcile"));
+        let (_, view) = only(&flow, run).await;
+        assert!(matches!(
+            view.next_action,
+            Some(OccurrenceAction::Reconcile)
+        ));
+        let answer = order(&flow, &caller, run, Action::Reconcile, false).await;
+        assert_eq!(answer.unwrap().reconciled.unwrap().asked, 1);
+    }
+    called(&flow, run, &mut at, &owner, 5).await;
+    assert_eq!(owner.modes(), [Mode::Dispatch; 5]);
+    assert_eq!(disposition(&flow, run).await, "committed");
+    assert_eq!(rounds(&flow, run).await, [2, 2]);
+}
+
+#[tokio::test]
+async fn two_orders_at_once_give_one_round() {
+    let answers = [(); 4].map(|()| Some(Observation::Unknown));
+    let (owner, flow, caller, run, mut at, _dir) = asked(answers).await;
+    stopped(&flow, &caller, run, &mut at, "attempt-budget").await;
+    let expected_revision = flow.status(&caller, run).await.unwrap().revision;
+    let [first, second] = [(); 2].map(|()| Command {
+        action: Action::Reconcile,
+        command_id: Uuid::new_v4(),
+        expected_revision,
+        reason_code: "requested".into(),
+        report: None,
+        send_again: false,
+        even_if_changed: false,
+    });
+    let (first, second) = tokio::join!(
+        flow.command(&caller, run, &first),
+        flow.command(&caller, run, &second)
+    );
+    let refused: Vec<_> = [first, second]
+        .into_iter()
+        .filter_map(Result::err)
+        .collect();
+    assert_eq!(refused, [Error::Changed]);
+    // One more order before the next turn adds nothing either.
+    let answer = order(&flow, &caller, run, Action::Reconcile, false).await;
+    assert_eq!(answer.unwrap().reconciled.unwrap().asked, 1);
+    stopped(&flow, &caller, run, &mut at, "attempt-budget").await;
+    assert_eq!(owner.modes(), [Mode::Dispatch; 4]);
+    assert_eq!(rounds(&flow, run).await, [2]);
+}
+
+/// An order to check that does nothing is refused with the reason of the run,
+/// and leaves everything as it was.
+async fn refused(flow: &Flow, run: Uuid, reason: Option<&str>) {
+    let before = saved(flow, run).await;
+    let answer = order(flow, &operator(), run, Action::Reconcile, false).await;
+    let Err(Error::NothingToAsk(left)) = answer else {
+        panic!("{reason:?}: {:?}", answer.map(|s| (s.state, s.reconciled)));
+    };
+    let named: Vec<_> = left.iter().map(|one| one.reason.as_str()).collect();
+    assert_eq!(named, reason.into_iter().collect::<Vec<_>>());
+    assert_eq!(saved(flow, run).await, before, "{reason:?}");
+}
+
+#[tokio::test]
+async fn an_order_to_check_a_run_that_only_waits_is_refused_and_changes_nothing() {
+    let owner = Arc::new(Controlled {
+        review: true,
+        ..Controlled::default()
+    });
+    let (flow, caller, run, _dir) = customer_run(owner).await;
+    let mut at = 2;
+    while !matches!(step(&flow, run, at, false).await, Turn::Wait(_)) {
+        at += 1;
+        assert!(at < 10);
+    }
+    let read = flow.status(&caller, run).await.unwrap();
+    assert_eq!(read.state, "waiting");
+    refused(&flow, run, None).await;
+    // Somebody else read the status before that order. Nothing was new.
+    let cancel = Command {
+        action: Action::Cancel,
+        command_id: Uuid::new_v4(),
+        expected_revision: read.revision,
+        reason_code: "requested".into(),
+        report: None,
+        send_again: false,
+        even_if_changed: false,
+    };
+    flow.command(&caller, run, &cancel).await.unwrap();
+}
+
+#[tokio::test]
+async fn an_order_to_check_a_damaged_run_is_refused_with_its_reason() {
+    let owner = Scripted::new([]);
+    let (flow, caller, _dir) = office(owner.clone(), false, 1).await;
+    for (number, reason) in [
+        "execution-mismatch",
+        "input-mismatch",
+        "request-mismatch",
+        "binding-invalid",
+        "unverified-result",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let run = filed(&flow, &caller, false, number).await;
+        let db = flow.db.protected_session().await.unwrap();
+        db.execute(
+            "UPDATE flow_runs SET state='blocked',reason=$2,revision=revision+1,
+             check_expected_at=NULL,wait_revision=NULL WHERE run_id=$1",
+            &[&run, &reason],
+        )
+        .await
+        .unwrap();
+        let status = flow.status(&operator(), run).await.unwrap();
+        assert_eq!(status.next_action.as_deref(), Some("operator-cancel"));
+        refused(&flow, run, Some(reason)).await;
+    }
+}
+
+/// The status and the command must not differ about when a check helps.
+async fn status_and_order_agree(kind: &str) {
+    let mut differ = Vec::new();
+    let owner = Scripted::new([]);
+    let (flow, caller, _dir) = match kind {
+        "partner" => booking_fixture(owner.clone(), true).await,
+        "question" => customer_fixture(owner.clone(), false, recovery::project(false)).await,
+        _ => office(owner.clone(), kind == "letter", 1).await,
+    };
+    let db = flow.db.protected_session().await.unwrap();
+    let cases = [true, false]
+        .into_iter()
+        .flat_map(|sent| HOLDS.map(|reason| (sent, reason)));
+    for (number, (sent, reason)) in cases.enumerate() {
+        owner.then([Some(Observation::Unknown)]);
+        let run = match kind {
+            "partner" => admit_booking(&flow, &caller, &format!("case-{number}")).await,
+            "question" => {
+                let input = json!({"finding":"blocked"});
+                flow.admit(&caller, "accept", &format!("case-{number}"), input, None)
+                    .await
+                    .unwrap()
+                    .run
+            }
+            _ => filed(&flow, &caller, kind == "letter", number).await,
+        };
+        called(&flow, run, &mut 1, &owner, 1).await;
+        held(&flow, run, reason).await;
+        if !sent {
+            // The request of this step never left.
+            db.execute(
+                "UPDATE flow_effects SET first_handed_at=NULL,attempts=0,phase='unsent'
+                 WHERE run_id=$1",
+                &[&run],
+            )
+            .await
+            .unwrap();
+        }
+        let (_, view) = only(&flow, run).await;
+        let offered = matches!(view.next_action, Some(OccurrenceAction::Reconcile));
+        let before = saved(&flow, run).await;
+        let answer = order(&flow, &operator(), run, Action::Reconcile, false).await;
+        let agrees = match &answer {
+            Ok(status) => offered && status.reconciled.as_ref().is_some_and(|d| d.asked == 1),
+            Err(Error::NothingToAsk(left)) => {
+                !offered && !left.is_empty() && saved(&flow, run).await == before
+            }
+            Err(_) => false,
+        };
+        if !agrees {
+            let answer = answer.map(|status| status.reconciled);
+            let next = view.next_action;
+            differ.push(format!("{kind} sent={sent} {reason}: {next:?} {answer:?}"));
+        }
+    }
+    assert!(differ.is_empty(), "{}", differ.join("\n"));
+}
+
+#[tokio::test]
+async fn the_status_of_a_held_message_offers_a_check_exactly_when_it_helps() {
+    status_and_order_agree("message").await;
+}
+
+#[tokio::test]
+async fn the_status_of_a_held_letter_offers_a_check_exactly_when_it_helps() {
+    status_and_order_agree("letter").await;
+}
+
+#[tokio::test]
+async fn the_status_of_a_held_partner_offers_a_check_exactly_when_it_helps() {
+    status_and_order_agree("partner").await;
+}
+
+#[tokio::test]
+async fn the_status_of_a_held_question_offers_a_check_exactly_when_it_helps() {
+    status_and_order_agree("question").await;
+}
+
+#[tokio::test]
+async fn a_read_whose_time_ends_right_after_the_order_is_still_asked() {
+    let (owner, flow, caller, run, mut at, _dir) = asked([
+        Some(Observation::Unknown),
+        Some(Observation::Unknown),
+        answered(),
+    ])
+    .await;
+    stopped(&flow, &caller, run, &mut at, "attempt-budget").await;
+    let db = flow.db.protected_session().await.unwrap();
+    db.execute(
+        "UPDATE flow_effects SET recovery_until=clock_timestamp()+interval '1 second'
+         WHERE run_id=$1",
+        &[&run],
+    )
+    .await
+    .unwrap();
+    command(&flow, &caller, run, Action::Reconcile).await;
+    // No worker was free before the earlier time had ended.
+    tokio::time::sleep(std::time::Duration::from_millis(1200)).await;
+    called(&flow, run, &mut at, &owner, 3).await;
+    assert_eq!(disposition(&flow, run).await, "committed");
+}
+
+#[tokio::test]
+async fn a_read_gets_no_round_after_the_deadline_of_the_run() {
+    let answers = [(); 2].map(|()| Some(Observation::Unknown));
+    let (owner, flow, caller, run, mut at, _dir) = asked(answers).await;
+    stopped(&flow, &caller, run, &mut at, "attempt-budget").await;
+    expire(&flow, run).await;
+    let answer = order(&flow, &caller, run, Action::Reconcile, false).await;
+    assert!(matches!(
+        answer,
+        Err(Error::NothingToAsk(left)) if left[0].reason == "attempt-budget"
+    ));
+    // The refusal sends the person to the status, so that names something else.
+    let status = flow.status(&operator(), run).await.unwrap();
+    assert_ne!(status.next_action.as_deref(), Some("operator-reconcile"));
+    let (_, view) = only(&flow, run).await;
+    assert!(!matches!(
+        view.next_action,
+        Some(OccurrenceAction::Reconcile)
+    ));
+    assert!(matches!(work(&flow, run, &mut at).await, Turn::Done(_)));
+    assert_eq!(owner.modes(), [Mode::Dispatch; 2]);
+    assert!(rounds(&flow, run).await.is_empty());
+}
+
+#[tokio::test]
+async fn two_spent_reads_both_go_again() {
+    let owner = Scripted::new([Some(Observation::Unknown), answered(), answered()]);
+    let files = fair_lookup::parallel(false, &["a", "b"]);
+    let (flow, caller, _dir) = customer_fixture(owner.clone(), false, files).await;
+    let run = flow
+        .admit(&caller, "accept", "two", json!({"finding":"blocked"}), None)
+        .await
+        .unwrap()
+        .run;
+    let mut at = 1;
+    called(&flow, run, &mut at, &owner, 1).await;
+    // Two workers had used up the tries of both reads.
+    held(&flow, run, "attempt-budget").await;
+    let db = flow.db.protected_session().await.unwrap();
+    let spent = db
+        .execute(
+            "UPDATE flow_effects SET attempts=2,
+             first_handed_at=coalesce(first_handed_at,clock_timestamp()) WHERE run_id=$1",
+            &[&run],
+        )
+        .await
+        .unwrap();
+    assert_eq!(spent, 2);
+    // Both requests left, so both name the route that they were sent with.
+    for row in db
+        .query(
+            "SELECT step,request FROM flow_effects WHERE run_id=$1",
+            &[&run],
+        )
+        .await
+        .unwrap()
+    {
+        let mut request: Value = row.get("request");
+        request["protected"]["route"] = json!(owner.routes()[0]);
+        db.execute(
+            "UPDATE flow_effects SET request=$3,request_digest=$4 WHERE run_id=$1 AND step=$2",
+            &[
+                &run,
+                &row.get::<_, &str>("step"),
+                &request,
+                &digest(&request).unwrap(),
+            ],
+        )
+        .await
+        .unwrap();
+    }
+    let answer = order(&flow, &caller, run, Action::Reconcile, false).await;
+    assert_eq!(answer.unwrap().reconciled.unwrap().asked, 2);
+    called(&flow, run, &mut at, &owner, 3).await;
+    assert_eq!(owner.modes(), [Mode::Dispatch; 3]);
+    assert_eq!(rounds(&flow, run).await, [2, 2]);
 }
 
 #[tokio::test]
@@ -725,4 +1091,65 @@ async fn two_lost_questions_do_not_stop_each_other() {
             .unwrap();
         assert_eq!(row.get::<_, i16>(0), 2);
     }
+}
+
+/// What a person reads over HTTP about an order that does something, and about
+/// one that would do nothing.
+#[tokio::test]
+async fn an_order_to_check_answers_over_http_what_it_does() {
+    let answers = [(); 3].map(|()| Some(Observation::Unknown));
+    let (_owner, flow, caller, run, mut at, _dir) = asked(answers).await;
+    stopped(&flow, &caller, run, &mut at, "attempt-budget").await;
+    let scopes = [
+        ("all", Permission::ReadAll),
+        ("check", Permission::Reconcile),
+    ];
+    let desk = lookup::Counter::serve(&flow, &scopes).await;
+    let http = registry_platform_httputil::reqwest_client_builder()
+        .no_proxy()
+        .build()
+        .unwrap();
+    let send = async || {
+        let revision = flow.status(&caller, run).await.unwrap().revision;
+        let answer = http
+            .post(format!("{}/v1/runs/{run}/commands", desk.root))
+            .bearer_auth(desk.token("all check"))
+            .json(&json!({"action":"reconcile","commandId":Uuid::new_v4(),
+                "expectedRevision":revision,"reasonCode":"receiver-recovered"}))
+            .send()
+            .await
+            .unwrap();
+        let status = answer.status().as_u16();
+        (status, answer.json::<Value>().await.unwrap())
+    };
+    let (status, done) = send().await;
+    assert_eq!(status, 200, "{done}");
+    assert_eq!(done["reconciled"], json!({"asked":1}));
+
+    // The last approved try leaves, and nobody knows its answer yet.
+    let db = flow.db.protected_session().await.unwrap();
+    db.execute(
+        "UPDATE flow_effects SET attempts=2,phase='reserved',reason=NULL,
+         leased_until=clock_timestamp()+interval '1 minute' WHERE run_id=$1",
+        &[&run],
+    )
+    .await
+    .unwrap();
+    let (status, done) = send().await;
+    assert_eq!(status, 200, "{done}");
+    assert_eq!(done["reconciled"]["asked"], 1);
+    let note = done["reconciled"]["note"].as_str().unwrap();
+    assert!(note.contains("send reconcile once more"), "{note}");
+    assert_eq!(rounds(&flow, run).await, [2]);
+
+    held(&flow, run, "evidence-conflict").await;
+    let before = saved(&flow, run).await;
+    let (status, problem) = send().await;
+    assert_eq!(status, 409, "{problem}");
+    assert_eq!(problem["code"], "flow.reconcile.nothing-to-ask");
+    assert_eq!(
+        problem["notAsked"],
+        json!([{"reason":"evidence-conflict","steps":["question"]}])
+    );
+    assert_eq!(saved(&flow, run).await, before);
 }

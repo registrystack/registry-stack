@@ -139,7 +139,7 @@ fn openapi() -> serde_json::Result<Value> {
     items["Capabilities"] = json!({"type":"object","required":["project","version","packageDigest","bindingRevision","operations","eventTriggers","engineVersion","interpreterVersion"],
        "properties":{"project":{"type":"string"},"version":{"type":"string"},"packageDigest":{"type":"string"},"bindingRevision":{"type":"string"},"engineVersion":{"type":"string"},"interpreterVersion":{"type":"string"},"operations":{"type":"array","items":{"type":"string"}},"eventTriggers":{"type":"array","items":{"type":"string"}}}});
     items["Problem"] = json!({"type":"object","required":["type","title","status","code","detail","traceId"],
-        "properties":{"type":{"type":"string","format":"uri"},"title":{"type":"string"},"status":{"type":"integer"},"code":{"type":"string"},"detail":{"type":"string"},"traceId":{"type":"string"},"fieldPath":{"type":"string"}}});
+        "properties":{"type":{"type":"string","format":"uri"},"title":{"type":"string"},"status":{"type":"integer"},"code":{"type":"string"},"detail":{"type":"string"},"traceId":{"type":"string"},"fieldPath":{"type":"string"},"notAsked":{"type":"array","items":{"$ref":"#/components/schemas/NotAsked"}}}});
     for (path, id, body, result, status) in [
         (START, "startRun", Some("StartInput"), "Admission", "202"),
         (
