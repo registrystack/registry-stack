@@ -261,6 +261,36 @@ fn a_local_decision_does_not_shadow_a_connection_alias() {
 }
 
 #[test]
+fn flow_round_hover_requires_a_v1alpha2_merge_and_both_attributes() {
+    let gateway = r#"<exclusiveGateway id="again" flow:maximumRounds="3" flow:exhausted="limit"/>"#;
+    let text = BPMN.replace("</process>", &format!("{gateway}</process>"));
+    let hover = |text: &str, profile: &str, needle: &str| {
+        let mut snapshot = capture(text);
+        snapshot.files[0] = File::source(PROJECT.into(), &FLOW.replace("v1alpha1", profile), 4);
+        run(&snapshot, PROCESS, text, needle, Operation::Hover)
+    };
+    for needle in ["again", "3\" flow:exhausted", "limit"] {
+        let result = hover(&text, "v1alpha2", needle);
+        assert_eq!(result.coverage.status, Status::Partial);
+        let fact = &result.facts[0];
+        assert_eq!(fact["kind"], "flow-round");
+        assert_eq!(fact["process"], "decision");
+        assert_eq!(fact["step"], "again");
+        assert_eq!(fact["maximumRounds"], 3);
+        assert_eq!(fact["exhausted"], "limit");
+    }
+    assert!(hover(&text, "v1alpha1", "again").facts.is_empty());
+    for invalid in [
+        text.replace("flow:exhausted", "exhausted"),
+        text.replace("flow:maximumRounds", "maximumRounds"),
+        text.replace("exclusiveGateway", "parallelGateway"),
+        text.replace("maximumRounds=\"3\"", "maximumRounds=\"1\""),
+    ] {
+        assert!(hover(&invalid, "v1alpha2", "again").facts.is_empty());
+    }
+}
+
+#[test]
 fn a_mapping_has_a_point_for_the_owner_but_makes_no_eligibility_claim() {
     let result = run(
         &capture(BPMN),

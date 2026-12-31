@@ -119,6 +119,34 @@ fn flow_discovery_matches_the_queries_implemented_for_a_project() {
 }
 
 #[test]
+fn flow_round_hover_reports_the_drawn_exit_in_an_editing_snapshot() {
+    let root = tempfile::tempdir().unwrap();
+    let manifest = include_str!("../../../products/flow/examples/district-hours/flow.yaml");
+    let process = r#"<definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL" xmlns:f="urn:registry:flow:1">
+<process id="opening">
+<exclusiveGateway id="again" f:maximumRounds="4" f:exhausted="refer"/>
+<sequenceFlow id="ask" sourceRef="again" targetRef="lookup"/>
+<sequenceFlow id="refer" sourceRef="again" targetRef="follow_up"/>
+</process></definitions>"#;
+    let file = "processes/opening.bpmn";
+    let result = run(
+        root.path(),
+        &["--authoring-snapshot"],
+        &json!({
+            "request": {"protocol":PROTOCOL,"scope":"local","operation":"hover",
+                "position":{"file":file,"line":2,"character":22,"version":7}},
+            "snapshot": {"selection":"flow.yaml","basis":"editing","files":[
+                source("flow.yaml", manifest), source(file, process),
+            ]},
+        }),
+        true,
+    );
+    assert_eq!(result["coverage"]["status"], "partial", "{result}");
+    assert_eq!(result["facts"][0]["maximumRounds"], 4);
+    assert_eq!(result["facts"][0]["exhausted"], "refer");
+}
+
+#[test]
 fn unsupported_access_cannot_be_a_complete_empty_result() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../products/casework/examples/standalone-decision");

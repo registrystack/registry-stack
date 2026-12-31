@@ -238,10 +238,11 @@ fn decision(project: &str, file: &File, profile: &str) -> Option<Declaration> {
 fn uses(
     file: &File,
     process: &str,
+    profile: &str,
     links: &mut BTreeMap<String, Declaration>,
     diagnostics: &mut Vec<Diagnostic>,
     hover: Option<&Cursor>,
-    input: &mut Option<serde_json::Value>,
+    point: &mut Option<serde_json::Value>,
 ) -> Option<()> {
     let text = file.text().ok()?;
     let doc = xml(&text)?;
@@ -257,7 +258,14 @@ fn uses(
         return None;
     }
     let map = SourceMap::new(&text);
+    let hover = hover.filter(|c| c.file == file.path);
     for task in body.children() {
+        if profile == "v1alpha2" && task.has_tag_name((BPMN, "exclusiveGateway")) {
+            if let Some(cursor) = hover.filter(|_| point.is_none()) {
+                *point = round_at(task, process, cursor, &map);
+            }
+            continue;
+        }
         let (element, kind) =
             if task.has_tag_name((BPMN, "serviceTask")) || task.has_tag_name((BPMN, "userTask")) {
                 ("call", "operation")
@@ -287,14 +295,45 @@ fn uses(
             .filter(|l| l.definition.target.kind == kind)
         {
             target.add_reference(&file.path, range);
-            if let Some(cursor) = hover.filter(|c| c.file == file.path && input.is_none()) {
-                *input = input_at(extension, process, cursor, &map);
+            if let Some(cursor) = hover.filter(|_| point.is_none()) {
+                *point = input_at(extension, process, cursor, &map);
             }
         } else {
             diagnostics.push(diagnostic(&file.path, range));
         }
     }
     Some(())
+}
+
+// Show the declared limit and exit. Flow checks the paths into and out of the merge.
+fn round_at(
+    gateway: roxmltree::Node<'_, '_>,
+    process: &str,
+    cursor: &Cursor,
+    map: &SourceMap<'_>,
+) -> Option<serde_json::Value> {
+    let id = gateway.attribute_node("id")?;
+    let maximum = gateway.attribute_node((EXT, "maximumRounds"))?;
+    let exit = gateway.attribute_node((EXT, "exhausted"))?;
+    for name in [process, id.value(), exit.value()] {
+        LocalId::new(name).ok()?;
+    }
+    let rounds = maximum.value().parse::<u32>().ok()?;
+    if !maximum.value().bytes().all(|b| b.is_ascii_digit()) || !(2..=10_000).contains(&rounds) {
+        return None;
+    }
+    let at = Position::new(cursor.line, cursor.character);
+    for attr in [&id, &maximum, &exit] {
+        let span = attr.range_value();
+        let range = map.range(span.start, span.end);
+        if range.start <= at && at < range.end {
+            return Some(
+                json!({"kind":"flow-round","process":process,"step":id.value(),
+                "maximumRounds":rounds,"exhausted":exit.value(),"file":cursor.file,"range":range}),
+            );
+        }
+    }
+    None
 }
 
 // Give a host the precise point at which to ask Flow. Never infer a
@@ -490,7 +529,7 @@ pub(super) fn query(
         .get("processes")
         .and_then(YamlValue::as_mapping)
         .unwrap_or_default();
-    let mut input = None;
+    let mut point = None;
     let hover = request
         .position
         .as_ref()
@@ -509,10 +548,11 @@ pub(super) fn query(
                 uses(
                     file,
                     &item.key.value,
+                    profile,
                     &mut links,
                     &mut diagnostics,
                     hover,
-                    &mut input,
+                    &mut point,
                 )
             })
             .is_none()
@@ -528,10 +568,14 @@ pub(super) fn query(
     response.coverage.reasons.push(
         "Flow declaration links only. Check mappings and operation settings with Flow.".into(),
     );
-    if let Some(point) = input {
+    if let Some(point) = point {
+        if point["kind"] == "flow-input" {
+            response.coverage.relationships.push("flow-input".into());
+            response.coverage.reasons.push(ELIGIBILITY.into());
+        } else {
+            response.coverage.relationships.push("flow-round".into());
+        }
         response.facts.push(point);
-        response.coverage.relationships.push("flow-input".into());
-        response.coverage.reasons.push(ELIGIBILITY.into());
         return Ok(());
     }
     if request.operation == Operation::Diagnostics {
