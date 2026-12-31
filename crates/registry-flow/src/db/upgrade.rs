@@ -4,11 +4,11 @@
 
 use super::{audit, intent, matches_activation, NEEDS_DEPLOYMENT};
 use crate::{
-    admission, engine, model::digest, Acceptance, Action, Advance, Error, Invocation, Plan, Result,
-    INTERPRETER_VERSION,
+    admission, engine, model::digest, Acceptance, Action, Error, Invocation, Plan, Result,
+    RETIRED_INTERPRETER,
 };
 use serde_json::{json, Value};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use std::sync::Arc;
 use tokio_postgres::{GenericClient, Row, Transaction};
 use uuid::Uuid;
@@ -40,21 +40,23 @@ pub(super) struct Assessment {
     pub blocked: Vec<BlockedRun>,
 }
 
-/// One run of a retired history form refuses the whole ledger, open or ended.
-/// The caller has written nothing yet, so its data stays as it is.
+/// Refuse before any changes. An ended run needs no interpreter to disclose
+/// its recorded result or erase its payload.
 pub(super) async fn refuse_retired(client: &impl GenericClient) -> Result<()> {
     let ledger = "SELECT to_regclass('registry_flow.flow_runs') IS NOT NULL";
-    if client.query_one(ledger, &[]).await?.get(0)
-        && client
-            .query_one(
-                "SELECT EXISTS(SELECT 1 FROM registry_flow.flow_runs
-                 WHERE interpreter_version=ANY($1))",
-                &[&engine::RETIRED],
-            )
-            .await?
-            .get(0)
-    {
+    if !client.query_one(ledger, &[]).await?.get::<_, bool>(0) {
+        return Ok(());
+    }
+    let history = client.query_one(
+        "SELECT EXISTS(SELECT 1 FROM registry_flow.flow_runs WHERE interpreter_version=ANY($1)),
+                EXISTS(SELECT 1 FROM registry_flow.flow_runs WHERE interpreter_version=$2 AND ended_at IS NULL)",
+        &[&engine::RETIRED, &RETIRED_INTERPRETER],
+    ).await?;
+    if history.get(0) {
         return Err(Error::HistoryUnsupported);
+    }
+    if history.get(1) {
+        return Err(Error::OpenHistoryUnsupported);
     }
     Ok(())
 }
@@ -104,60 +106,13 @@ fn can_cancel(row: &Row) -> bool {
         && !row.get::<_, bool>("effects")
 }
 
-// A v1 operation must still decode under the original deployment. Planning
-// only reads the protected ledger and checked plan. No owner calls occur.
-fn verify_v1(row: &Row, plan: Option<&dyn Plan>, effects: &[Row]) -> Result<()> {
-    let mut replies = BTreeMap::new();
-    let mut pending = None;
-    for effect in effects {
-        let request: Value = effect.get("request");
-        if digest(&request)? != effect.get::<_, &str>("request_digest") {
-            return Err(Error::Incompatible);
-        }
-        let call: Invocation = serde_json::from_value(request)?;
-        if call.run != row.get::<_, Uuid>("run_id")
-            || call.step != effect.get::<_, &str>("step")
-            || call.operation_key != effect.get::<_, &str>("operation_key")
-            || call.binding_revision != effect.get::<_, &str>("binding_revision")
-        {
-            return Err(Error::Incompatible);
-        }
-        if let Some(value) = effect.get::<_, Option<Value>>("acceptance") {
-            let _: Acceptance = serde_json::from_value(value)?;
-        }
-        match effect.get::<_, &str>("phase") {
-            "confirmed" => {
-                let output = effect
-                    .get::<_, Option<Value>>("output")
-                    .filter(Value::is_object)
-                    .ok_or(Error::Incompatible)?;
-                replies.insert(call.step, output);
-            }
-            "closed" => {}
-            _ if pending.replace(call).is_some() => return Err(Error::Incompatible),
-            _ => {}
-        }
-    }
-    if let Some(plan) = plan.filter(|_| !row.get::<_, bool>("stopping")) {
-        let next = plan.advance(row.get("trigger_id"), &row.get("input"), &replies)?;
-        if let Some(saved) = pending {
-            let Advance::Call(next) = next else {
-                return Err(Error::Incompatible);
-            };
-            if saved.step != next.step
-                || saved.operation != next.operation
-                || saved.call != next.call
-            {
-                return Err(Error::Incompatible);
-            }
-        }
-    }
-    Ok(())
-}
-
 // Validate the private envelope and stable occurrence/effect bindings without
 // moving the cursor, opening an owner connection, or re-running a decision.
-async fn verify_v2(client: &impl GenericClient, row: &Row, plan: Option<&dyn Plan>) -> Result<()> {
+async fn verify_execution(
+    client: &impl GenericClient,
+    row: &Row,
+    plan: Option<&dyn Plan>,
+) -> Result<()> {
     let run: Uuid = row.get("run_id");
     let stored = client
         .query_opt(
@@ -180,8 +135,8 @@ async fn verify_v2(client: &impl GenericClient, row: &Row, plan: Option<&dyn Pla
                 .get::<_, chrono::DateTime<chrono::Utc>>("deadline")
                 .timestamp_millis()
         || plan.is_some_and(|p| {
-            p.execution()
-                .is_none_or(|c| !c.processes.contains_key(trigger) || c.callable(trigger).is_some())
+            let c = p.execution();
+            !c.processes.contains_key(trigger) || c.callable(trigger).is_some()
         })
     {
         return Err(Error::Incompatible);
@@ -287,7 +242,6 @@ async fn verify_v2(client: &impl GenericClient, row: &Row, plan: Option<&dyn Pla
             if let Some(plan) = plan {
                 let expected = plan
                     .execution()
-                    .ok_or_else(fail)?
                     .invocation(&intent.process, &intent.call)
                     .map_err(crate::installed::incompatible_projection)?;
                 if expected != request.call {
@@ -384,24 +338,7 @@ async fn problem(
     {
         return Ok(Some("input-mismatch"));
     }
-    if version == INTERPRETER_VERSION {
-        let effects = if row.get::<_, bool>("effects") {
-            client
-                .query(
-                    "SELECT e.request,e.request_digest,e.operation_key,e.step,e.acceptance,
-                e.phase,e.output,p.binding_revision FROM flow_effects e
-                JOIN flow_runs r USING(run_id) JOIN flow_packages p USING(activation_id)
-                WHERE e.run_id=$1",
-                    &[&row.get::<_, Uuid>("run_id")],
-                )
-                .await?
-        } else {
-            Vec::new()
-        };
-        if verify_v1(row, plan, &effects).is_err() {
-            return Ok(Some("stored-work-mismatch"));
-        }
-    } else if let Err(error) = verify_v2(client, row, plan).await {
+    if let Err(error) = verify_execution(client, row, plan).await {
         if error == Error::Unavailable {
             return Err(error);
         }

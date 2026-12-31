@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 use crate::{
-    fields::{local, validate},
-    local::execute as run_local,
-    problem, Call, Checked, Diagnostic, Fields, FlowExample, Index, Kind, Mapping, Plan, Project,
-    Step,
+    fields::validate, problem, Call, Checked, Diagnostic, Fields, FlowExample, Index, Kind,
+    Mapping, Plan, Project, Step,
 };
 use registry_platform_yaml::{escape_pointer_segment as pointer_key, Expect, Reader};
 use serde::Serialize;
@@ -126,7 +124,7 @@ impl Plan {
         validate(&p.input, input, &p.start)
     }
 
-    /// Format the business part of the call just returned by advance. This is
+    /// Format the business part of a checked call. This is
     /// not an admission function. Never accept a call from an external client.
     /// Keep actor, evidence, deadline and destination in the protected binding.
     pub fn invocation(&self, process: &str, call: &Call) -> Checked<Value> {
@@ -150,7 +148,7 @@ impl Plan {
     }
 
     /// Strictly read the original admitted projection before identity hashing.
-    /// Calling advance with a deserialized Value alone cannot detect duplicates.
+    /// Starting from a deserialized Value alone cannot detect duplicates.
     pub fn parse_input(&self, process: &str, bytes: &[u8]) -> Checked<Value> {
         use registry_platform_canonical_json::{parse_json_strict_within, ParseLimits};
         let p = self.processes.get(process).ok_or_else(|| invalid(""))?;
@@ -172,9 +170,6 @@ impl Plan {
         Ok(input)
     }
 
-    /// Deterministically replay protected inputs and verified observations to
-    /// the first outstanding activity or named end. Missing evidence is a wait.
-    /// No local clock, retry, credential lookup or dispatch occurs here.
     /// The declared field that keeps `input` from starting `process`, as a
     /// pointer of field names. A field inside a list is named without its row.
     /// The pointer is empty when no declared field is at fault, for example
@@ -201,152 +196,6 @@ impl Plan {
                 .unwrap_or_default(),
         )
     }
-
-    pub fn advance(
-        &self,
-        process: &str,
-        input: &Value,
-        responses: &Index<Value>,
-    ) -> Checked<Progress> {
-        let p = self.processes.get(process).ok_or_else(|| invalid(""))?;
-        validate(&p.input, input, &p.start)?;
-        let mut result = Progress {
-            exercised: Default::default(),
-            next: None,
-            end: None,
-            output: json!({}),
-            route: Vec::new(),
-            calls: Vec::new(),
-            disclosures: Index::new(),
-            rule: Index::new(),
-            matched_rules: Index::new(),
-            values: Index::new(),
-            clock: Vec::new(),
-        };
-        let mut current = p.start.as_str();
-        let mut observed = Index::new();
-        let mut used = 0;
-        for _ in 0..p.steps.len() {
-            let step = &p.steps[current];
-            result.route.push(step.id.clone());
-            let mut selected = None;
-            let fields =
-                match step.kind {
-                    Kind::Request | Kind::Event => Some(input),
-                    Kind::Local | Kind::Decide => {
-                        let values = if step.kind == Kind::Local {
-                            run_local(self, p, step, &observed, &mut result)?
-                        } else {
-                            let decision = &self.decisions[&step.reference];
-                            let inputs = project(step, &observed, None)?;
-                            decision.apply(&inputs, current, &mut result, None)?
-                        };
-                        for (name, value) in values {
-                            let key = format!("{current}.{name}");
-                            if !matches!(step.local, Some(crate::local::Local::Script(_))) {
-                                result.values.insert(key.clone(), value.clone());
-                            }
-                            observed.insert(key, value);
-                        }
-                        None
-                    }
-                    Kind::Service | Kind::User => {
-                        let operation = self.operation(step).ok_or_else(|| invalid(current))?;
-                        let values =
-                            self.operation_values(p, step, &observed, &operation.inputs)?;
-                        let initiator = step
-                            .initiator
-                            .as_ref()
-                            .map(|k| {
-                                observed
-                                    .get(k)
-                                    .and_then(Value::as_str)
-                                    .map(str::to_owned)
-                                    .ok_or_else(|| invalid(current))
-                            })
-                            .transpose()?;
-                        let call = Call {
-                            step: step.id.clone(),
-                            operation: step.reference.clone(),
-                            values,
-                            policy: step.settings.get("policy").cloned(),
-                            initiator,
-                            deadline_seconds: p.timers.get(current).map(|t| t.seconds),
-                        };
-                        result.disclosures.insert(step.id.clone(),json!({
-                        "operation":step.reference,"recipient":operation.recipient,
-                        "purpose":operation.purpose,"settings":step.settings,
-                        "fields":call.values.as_object().unwrap().keys().collect::<Vec<_>>(),
-                        "verifiedInitiator":call.initiator.is_some()
-                    }));
-                        result.calls.push(call.clone());
-                        let Some(response) = responses.get(current) else {
-                            result.next = Some(call);
-                            break;
-                        };
-                        used += 1;
-                        if response == &json!({"status":"expired"}) {
-                            let timer = p.timers.get(current).ok_or_else(|| invalid(current))?;
-                            current = &timer.id;
-                            continue;
-                        }
-                        validate(&operation.outputs, response, current)?;
-                        for (returned, sent) in &operation.correlates {
-                            if response
-                                .get(returned)
-                                .is_some_and(|v| Some(v) != call.values.get(sent))
-                            {
-                                return Err(invalid(current));
-                            }
-                        }
-                        Some(response)
-                    }
-                    Kind::Split => {
-                        selected = step
-                            .outgoing
-                            .iter()
-                            .find(|edge| {
-                                p.routes[*edge]
-                                    .condition
-                                    .as_ref()
-                                    .is_some_and(|c| c.holds(|field| observed.get(field)))
-                            })
-                            .or(step.default.as_ref());
-                        if selected.is_none() {
-                            return Err(invalid(current));
-                        }
-                        None
-                    }
-                    Kind::Merge | Kind::Timer => None,
-                    Kind::Fork
-                    | Kind::Join
-                    | Kind::Callable
-                    | Kind::Call
-                    | Kind::Wait
-                    | Kind::Recheck => return Err(invalid(current)),
-                    Kind::End => {
-                        result.output = json!(project(step, &observed, None)?);
-                        result.end = Some(step.id.clone());
-                        result.cover(p, step, None, &observed);
-                        break;
-                    }
-                };
-            if let Some(obj) = fields.and_then(Value::as_object) {
-                for (field, v) in obj {
-                    observed.insert(format!("{current}.{field}"), v.clone());
-                }
-            }
-            let edge = selected
-                .or_else(|| step.outgoing.first())
-                .ok_or_else(|| invalid(current))?;
-            result.cover(p, step, Some(edge), &observed);
-            current = &p.routes[edge].target;
-        }
-        if responses.len() != used || result.next.is_none() && result.end.is_none() {
-            return Err(invalid(&p.id));
-        }
-        Ok(result)
-    }
 }
 
 #[derive(Debug, Default, Serialize)]
@@ -359,175 +208,71 @@ pub struct TestReport {
     pub diagnostics: Vec<Diagnostic>,
 }
 
-fn difference(
-    field: &str,
-    expected: Option<&Value>,
-    actual: Option<&Value>,
-    show_codes: bool,
-    ordered: Option<(String, String)>,
-) -> Diagnostic {
-    if let Some((pointer, message)) = ordered {
-        let mut d = problem(
+fn difference(field: &str, (pointer, message): (String, String)) -> Diagnostic {
+    let mut d = problem(
             "example.mismatch",
             field,
             &message,
             "Run flow test --trace and compare the selected route, rules and field mappings before changing the expectation.",
         );
-        d.finding.path = pointer;
-        return d;
-    }
-    let message = match (expected, actual) {
-        (Some(Value::String(a)), Some(Value::String(b))) if show_codes && local(a) && local(b) => {
-            format!("Expected {a}, received {b}")
-        }
-        (None, None) if field == "route" => {
-            "The simulated route differs from the expected route.".into()
-        }
-        (None, _) => "Unexpected field or call".into(),
-        (_, None) => "Expected field or call is absent".into(),
-        _ => "The observed value differs from the expectation.".into(),
-    };
-    problem("example.mismatch",field,&message,"Compare the simulated route, rule and mapped values before approving an expectation change.")
+    d.finding.path = pointer;
+    d
 }
 fn compare_map(
     prefix: &str,
     expected: &Value,
     actual: &Value,
-    codes: &BTreeSet<String>,
     errors: &mut Vec<Diagnostic>,
-    pointer: Option<&str>,
+    pointer: &str,
 ) {
     let (Some(a), Some(b)) = (expected.as_object(), actual.as_object()) else {
         errors.push(difference(
             prefix,
-            Some(expected),
-            Some(actual),
-            false,
-            pointer.map(|p| (p.into(), format!("Expected an object for {prefix}."))),
+            (pointer.into(), format!("Expected an object for {prefix}.")),
         ));
         return;
     };
     for key in a.keys().chain(b.keys()).collect::<BTreeSet<_>>() {
         if a.get(key) != b.get(key) {
             let name = format!("{prefix}.{key}");
+            let reason = match (a.contains_key(key), b.contains_key(key)) {
+                (true, false) => "is missing",
+                (false, true) => "was not expected",
+                _ => "differs from the expectation",
+            };
             errors.push(difference(
                 &name,
-                a.get(key),
-                b.get(key),
-                codes.contains(&name),
-                pointer.map(|p| {
-                    let reason = match (a.contains_key(key), b.contains_key(key)) {
-                        (true, false) => "is missing",
-                        (false, true) => "was not expected",
-                        _ => "differs from the expectation",
-                    };
-                    (
-                        format!("{p}/{}", pointer_key(key)),
-                        format!("At {prefix}, the field {key} {reason}."),
-                    )
-                }),
+                (
+                    format!("{pointer}/{}", pointer_key(key)),
+                    format!("At {prefix}, the field {key} {reason}."),
+                ),
             ));
-            if pointer.is_some() {
-                break;
-            }
+            break;
         }
     }
 }
 
 impl FlowExample {
-    fn simulate(&self, plan: &Plan) -> Checked<Progress> {
-        let mut p = plan.advance(&self.process, &self.input, &self.responses)?;
-        let process = &plan.processes[self.process.as_str()];
-        // Only project explicitly asserted simulated observations. The live
-        // replay API never copies arbitrary receipts into its value report.
-        for key in self.expect.values.keys() {
-            if let Some(value) = key
-                .split_once('.')
-                .and_then(|(id, field)| self.responses.get(id)?.get(field))
-            {
-                p.values.insert(key.clone(), value.clone());
-            }
-        }
-        let mut previous = 0;
-        let mut seconds = 0u32;
-        if self.clock.len() > 64 {
-            return Err(invalid(&self.process));
-        }
-        for tick in &self.clock {
-            let index = p
-                .calls
-                .iter()
-                .position(|c| c.step == tick.step.as_str())
-                .ok_or_else(|| invalid(&tick.step))?;
-            let step = &process.steps[tick.step.as_str()];
-            let op = plan.operation(step).ok_or_else(|| invalid(&tick.step))?;
-            if index < previous
-                || tick.state == crate::Pending::Queued
-                    && (op.activity != crate::Activity::SendMessage
-                        || op.settings.get("evidence").map(String::as_str) != Some("delivered"))
-            {
-                return Err(invalid(&tick.step));
-            }
-            seconds = seconds
-                .checked_add(tick.advance_seconds.get())
-                .ok_or_else(|| invalid(&tick.step))?;
-            if seconds > 31_536_000 {
-                return Err(invalid(&tick.step));
-            }
-            // Advancing the example clock alone must leave this call pending.
-            // Only the supplied, typed owner observation may move it forward.
-            if index != previous || p.clock.is_empty() {
-                let recorded = p.calls[..index]
-                    .iter()
-                    .filter_map(|call| {
-                        self.responses
-                            .get(&call.step)
-                            .map(|r| (call.step.clone(), r.clone()))
-                    })
-                    .collect();
-                let waiting = plan.advance(&self.process, &self.input, &recorded)?;
-                if waiting.next.as_ref().map(|c| c.step.as_str()) != Some(tick.step.as_str()) {
-                    return Err(invalid(&tick.step));
-                }
-            }
-            previous = index;
-            p.clock.push(tick.clone());
-        }
-        Ok(p)
-    }
-
-    fn compare(
-        &self,
-        p: &Progress,
-        plan: &Plan,
-        ordered: bool,
-        asserted: &Index<Value>,
-    ) -> Vec<Diagnostic> {
+    fn compare(&self, p: &Progress, asserted: &Index<Value>) -> Vec<Diagnostic> {
         let mut errors = Vec::new();
         let expect = &self.expect;
-        let process = &plan.processes[self.process.as_str()];
         if let Some(next) = &p.next {
             errors.push(invalid(&next.step));
         }
         if p.end.as_deref() != Some(expect.end.as_str()) {
             errors.push(difference(
                 "end",
-                Some(&json!(expect.end)),
-                p.end.as_ref().map(|end| json!(end)).as_ref(),
-                true,
-                ordered.then(|| {
-                    (
-                        "/expect/end".into(),
-                        format!(
-                            "The simulation ended at {}.",
-                            p.end.as_deref().unwrap_or("a pending step")
-                        ),
-                    )
-                }),
+                (
+                    "/expect/end".into(),
+                    format!(
+                        "The simulation ended at {}.",
+                        p.end.as_deref().unwrap_or("a pending step")
+                    ),
+                ),
             ))
         }
         if let Some(expected) = expect.route.as_ref().filter(|route| *route != &p.route) {
-            let first = ordered.then(|| {
+            let first = {
                 let i = expected
                     .iter()
                     .zip(&p.route)
@@ -542,49 +287,36 @@ impl FlowExample {
                     format!("The simulation ended before step {n} of the expected route.")
                 };
                 (format!("/expect/route/{i}"), message)
-            });
-            errors.push(difference("route", None, None, false, first))
+            };
+            errors.push(difference("route", first))
         }
         for (k, v) in &expect.rule {
             if p.rule.get(k) != Some(v) {
                 errors.push(difference(
                     &format!("{k}.rule"),
-                    Some(&json!(v)),
-                    p.rule.get(k).map(|v| json!(v)).as_ref(),
-                    true,
-                    ordered.then(|| {
-                        (
-                            format!("/expect/rule/{}", pointer_key(k)),
-                            p.rule.get(k).map_or_else(
-                                || "No rule matched at the expected step.".into(),
-                                |rule| format!("At {k}, the simulation matched rule {rule}."),
-                            ),
-                        )
-                    }),
+                    (
+                        format!("/expect/rule/{}", pointer_key(k)),
+                        p.rule.get(k).map_or_else(
+                            || "No rule matched at the expected step.".into(),
+                            |rule| format!("At {k}, the simulation matched rule {rule}."),
+                        ),
+                    ),
                 ))
             }
         }
         for (k, v) in &expect.values {
             let observed = p.values.get(k).or_else(|| asserted.get(k));
             if observed != Some(v) {
-                let derived = k
-                    .split_once('.')
-                    .is_some_and(|(id, _)| p.rule.contains_key(id));
                 errors.push(difference(
                     k,
-                    Some(v),
-                    observed,
-                    derived,
-                    ordered.then(|| {
-                        (
-                            format!("/expect/values/{}", pointer_key(k)),
-                            if observed.is_some() {
-                                format!("The observed field {k} differs from the expectation.")
-                            } else {
-                                "The expected field was not observed on this route.".into()
-                            },
-                        )
-                    }),
+                    (
+                        format!("/expect/values/{}", pointer_key(k)),
+                        if observed.is_some() {
+                            format!("The observed field {k} differs from the expectation.")
+                        } else {
+                            "The expected field was not observed on this route.".into()
+                        },
+                    ),
                 ))
             }
         }
@@ -596,24 +328,17 @@ impl FlowExample {
             {
                 let a = disclosures.get(id).map(|d| json!(d));
                 let b = p.disclosures.get(id);
-                let pointer = ordered.then(|| format!("/expect/disclosures/{}", pointer_key(id)));
+                let pointer = format!("/expect/disclosures/{}", pointer_key(id));
                 match (a.as_ref(), b) {
-                    (Some(expected), Some(actual)) => compare_map(
-                        id,
-                        expected,
-                        actual,
-                        &BTreeSet::new(),
-                        &mut errors,
-                        pointer.as_deref(),
-                    ),
+                    (Some(expected), Some(actual)) => {
+                        compare_map(id, expected, actual, &mut errors, &pointer)
+                    }
                     _ => errors.push(difference(
                         &format!("{id}.disclosure"),
-                        a.as_ref(),
-                        b,
-                        false,
-                        pointer.map(|p| {
-                            (p, "The disclosed steps differ from the expectation.".into())
-                        }),
+                        (
+                            pointer,
+                            "The disclosed steps differ from the expectation.".into(),
+                        ),
                     )),
                 }
             }
@@ -622,123 +347,66 @@ impl FlowExample {
             expect.end.as_str(),
             &expect.output,
             &p.output,
-            &BTreeSet::new(),
             &mut errors,
-            ordered.then_some("/expect/output"),
+            "/expect/output",
         );
         let prior_errors = errors.len();
         for i in 0..expect.calls.len().max(p.calls.len()) {
             // Once the calls diverge, comparing subsequent positions may
             // compare unrelated requests and obscure the first difference.
-            if ordered && errors.len() > prior_errors {
+            if errors.len() > prior_errors {
                 break;
             }
             let (Some(a), Some(b)) = (expect.calls.get(i), p.calls.get(i)) else {
                 errors.push(difference(
                     &format!("calls.{i}"),
-                    expect.calls.get(i).map(|_| &Value::Null),
-                    p.calls.get(i).map(|_| &Value::Null),
-                    false,
-                    ordered.then(|| {
-                        (
-                            format!("/expect/calls/{i}"),
-                            p.calls.get(i).map_or_else(
-                                || format!("Expected call {} did not occur.", i + 1),
-                                |c| {
-                                    format!(
-                                        "Unexpected call {} to {} at {}.",
-                                        i + 1,
-                                        c.operation,
-                                        c.step
-                                    )
-                                },
-                            ),
-                        )
-                    }),
+                    (
+                        format!("/expect/calls/{i}"),
+                        p.calls.get(i).map_or_else(
+                            || format!("Expected call {} did not occur.", i + 1),
+                            |c| {
+                                format!(
+                                    "Unexpected call {} to {} at {}.",
+                                    i + 1,
+                                    c.operation,
+                                    c.step
+                                )
+                            },
+                        ),
+                    ),
                 ));
                 continue;
             };
             let at = &b.step;
-            if ordered {
-                if let Some((field, _)) = [
-                    ("step", a.step != b.step),
-                    ("operation", a.operation != b.operation),
-                    ("policy", a.policy != b.policy),
-                    ("initiator", a.initiator != b.initiator),
-                    ("deadlineSeconds", a.deadline_seconds != b.deadline_seconds),
-                ]
-                .into_iter()
-                .find(|(_, differs)| *differs)
-                {
-                    errors.push(difference(
-                        &format!("{at}.call"),
-                        None,
-                        None,
-                        false,
-                        Some((
-                            format!("/expect/calls/{i}/{field}"),
-                            format!(
-                                "Call {} to {} at {at} differs in {field}.",
-                                i + 1,
-                                b.operation
-                            ),
-                        )),
-                    ));
-                    break;
-                }
-            }
-            if a.step != b.step {
-                errors.push(difference(
-                    &format!("calls.{i}.step"),
-                    Some(&json!(a.step)),
-                    Some(&json!(b.step)),
-                    true,
-                    None,
-                ));
-                // Comparing inputs across different steps would report
-                // unrelated fields as missing or unexpected.
-                continue;
-            }
-            for (name, differs) in [
+            if let Some((field, _)) = [
+                ("step", a.step != b.step),
                 ("operation", a.operation != b.operation),
                 ("policy", a.policy != b.policy),
                 ("initiator", a.initiator != b.initiator),
                 ("deadlineSeconds", a.deadline_seconds != b.deadline_seconds),
-            ] {
-                if differs {
-                    errors.push(problem(
-                        "example.mismatch",
-                        &format!("{at}.{name}"),
-                        "The simulated call differs from the expected call.",
-                        "Check this field against the provider and the process mapping.",
-                    ));
-                }
+            ]
+            .into_iter()
+            .find(|(_, differs)| *differs)
+            {
+                errors.push(difference(
+                    &format!("{at}.call"),
+                    (
+                        format!("/expect/calls/{i}/{field}"),
+                        format!(
+                            "Call {} to {} at {at} differs in {field}.",
+                            i + 1,
+                            b.operation
+                        ),
+                    ),
+                ));
+                break;
             }
-            if a.operation != b.operation {
-                continue;
-            }
-            let codes = process
-                .steps
-                .get(at)
-                .into_iter()
-                .flat_map(|s| &s.inputs)
-                .filter(|(_, mapping)| {
-                    mapping
-                        .source()
-                        .and_then(|s| s.split_once('.'))
-                        .is_some_and(|(id, _)| p.rule.contains_key(id))
-                })
-                .map(|(name, _)| format!("{at}.{name}"))
-                .collect();
             compare_map(
                 at,
                 &a.values,
                 &b.values,
-                &codes,
                 &mut errors,
-                ordered
-                    .then(|| format!("/expect/calls/{i}/values"))
-                    .as_deref(),
+                &format!("/expect/calls/{i}/values"),
             );
         }
         errors
@@ -752,23 +420,21 @@ impl Project {
         let mut result = TestReport::default();
         for (file, example) in &self.examples {
             let mut asserted = Index::new();
-            let simulated = match self.timelines.get(file) {
-                Some(t) => example.ordered(
-                    &self.plan,
-                    t,
-                    result.trace.entry(file.clone()).or_default(),
-                    &mut asserted,
-                ),
-                None => example.simulate(&self.plan),
-            };
+            let simulated = self
+                .timelines
+                .get(file)
+                .ok_or_else(|| invalid(file))
+                .and_then(|t| {
+                    example.ordered(
+                        &self.plan,
+                        t,
+                        result.trace.entry(file.clone()).or_default(),
+                        &mut asserted,
+                    )
+                });
             let findings = match simulated {
                 Ok(progress) => {
-                    let findings = example.compare(
-                        &progress,
-                        &self.plan,
-                        self.timelines.contains_key(file),
-                        &asserted,
-                    );
+                    let findings = example.compare(&progress, &asserted);
                     result.examples.insert(file.clone(), progress);
                     findings
                 }
@@ -776,7 +442,7 @@ impl Project {
             };
             // Only a failed ordered example needs source locations. Resolve
             // them from the original in-memory source using the shared reader.
-            let document = if !findings.is_empty() && self.timelines.contains_key(file) {
+            let document = if !findings.is_empty() {
                 self.sources().get(file).and_then(|bytes| {
                     Reader::new(file)
                         .with_hook(&mut registry_platform_config::AuthoredExpressions)

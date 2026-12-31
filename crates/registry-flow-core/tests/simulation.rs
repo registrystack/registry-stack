@@ -466,3 +466,17 @@ fn nested_returns_use_the_childs_observed_end() {
     assert!(coverage.untested.is_empty());
     assert_eq!(coverage.exercised.len(), 9);
 }
+
+#[test]
+fn no_example_runs_without_its_checked_timeline() {
+    let mut project = starter("blank");
+    let file = "examples/unverified.json";
+    let example = project.examples.values().next().unwrap().clone();
+    project.examples.insert(file.into(), example);
+    let result = project.test();
+    assert!(!result.examples.contains_key(file));
+    assert_eq!(result.diagnostics.len(), 1);
+    let d = &result.diagnostics[0];
+    assert_eq!(d.file, file);
+    assert_eq!(d.code, "flow.execution.unexpected");
+}

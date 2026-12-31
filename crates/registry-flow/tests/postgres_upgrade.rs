@@ -149,7 +149,7 @@ async fn approval_race(db: &Database, candidate: &Runtime, digest: &str, extra: 
     );
     conn.execute(
         "UPDATE flow_runs SET interpreter_version=$1 WHERE run_id=$2",
-        &[&INTERPRETER_VERSION_V2, &extra],
+        &[&INTERPRETER_VERSION, &extra],
     )
     .await
     .unwrap();
@@ -409,13 +409,8 @@ impl Plan for Versioned {
     ) -> Result<()> {
         self.0.validate_admission(trigger, role, input)
     }
-    fn advance(
-        &self,
-        trigger: &str,
-        input: &serde_json::Value,
-        replies: &std::collections::BTreeMap<String, serde_json::Value>,
-    ) -> Result<Advance> {
-        self.0.advance(trigger, input, replies)
+    fn execution(&self) -> &registry_flow_core::Plan {
+        self.0.execution()
     }
 }
 
@@ -471,7 +466,7 @@ async fn selected_interpreter(root: &Path, db: &Database, user: &Principal) {
         Flow::open(
             db.clone(),
             "quote-demo",
-            if version == INTERPRETER_VERSION_V2 {
+            if version == INTERPRETER_VERSION {
                 plan.clone()
             } else {
                 Arc::new(Versioned(plan.clone(), version))
@@ -483,7 +478,7 @@ async fn selected_interpreter(root: &Path, db: &Database, user: &Principal) {
         )
     };
     assert!(matches!(open("2.0.1").await, Err(Error::Incompatible)));
-    let flow = open(INTERPRETER_VERSION_V2).await.unwrap();
+    let flow = open(INTERPRETER_VERSION).await.unwrap();
     let run = flow
         .admit(user, "quote", "fresh-current", json!({"level":3}), None)
         .await
@@ -516,7 +511,7 @@ async fn selected_interpreter(root: &Path, db: &Database, user: &Principal) {
         .await
         .unwrap()
         .get::<_, String>(0),
-        INTERPRETER_VERSION_V2
+        INTERPRETER_VERSION
     );
     }
     engine.stop().await.unwrap();

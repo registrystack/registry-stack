@@ -3,7 +3,7 @@
 use crate::{
     db::{audit, intent, watch_disconnect},
     worker::execution::checked_request,
-    Error, Flow, Result, ENGINE_VERSION, INTERPRETER_VERSION, INTERPRETER_VERSION_V2,
+    Error, Flow, Result, ENGINE_VERSION, INTERPRETER_VERSION,
 };
 use duroxide::{
     runtime::{
@@ -77,10 +77,7 @@ const LATE: &str = "COALESCE(wait_revision=revision
 
 // Keep registration, activation and the worker on the same exact pairs.
 // The definition interpreter evolves separately from Duroxide replay.
-const SUPPORTED: &[(&str, &str)] = &[
-    (ENGINE_VERSION, INTERPRETER_VERSION),
-    (ENGINE_VERSION, INTERPRETER_VERSION_V2),
-];
+const SUPPORTED: &[(&str, &str)] = &[(ENGINE_VERSION, INTERPRETER_VERSION)];
 
 /// Interpreter versions of earlier history forms. Their ledgers are refused.
 pub(crate) const RETIRED: &[&str] = &["2.0.0"];
@@ -101,7 +98,7 @@ fn registry() -> OrchestrationRegistry {
     }
     let registry = builder.build();
     // Duroxide defaults to Latest for an unversioned start. Flow has never
-    // issued one. Resolve such a message to no registration, never to v2.
+    // issued one. Resolve such a message to no registration, never to the active interpreter.
     registry.set_version_policy(
         PROCESS,
         VersionPolicy::Exact("0.0.0".parse().expect("static semver")),
@@ -129,7 +126,7 @@ impl Ticket {
 #[derive(Clone, Copy, Serialize, Deserialize)]
 pub(crate) enum Turn {
     Continue,
-    /// Milliseconds from now. Only the first interpreter records this form.
+    /// Milliseconds from now, converted to an absolute end at commit.
     Wait(u64),
     /// The end of the wait in milliseconds of the Unix time of this host.
     Until(i64),
@@ -152,10 +149,7 @@ async fn orchestrate(
     let version = ctx.orchestration_version();
     let first = ticket.invocation;
     loop {
-        if version != INTERPRETER_VERSION
-            && ticket.invocation - first >= HISTORY_TURNS
-            && activity == ACTIVITY
-        {
+        if ticket.invocation - first >= HISTORY_TURNS && activity == ACTIVITY {
             ctx.schedule_activity_typed::<_, ()>(TRIM, &ticket).await?;
             // An unversioned successor would resolve to no registration.
             return ctx
@@ -443,7 +437,7 @@ async fn report_late(flow: &Flow, margin_ms: i64) -> Result<()> {
                 FROM flow_runs WHERE ended_at IS NULL AND NOT interrupted
                   AND started_at IS NOT NULL AND interpreter_version=$2 AND {LATE}"
             ),
-            &[&margin_ms, &INTERPRETER_VERSION_V2],
+            &[&margin_ms, &INTERPRETER_VERSION],
         )
         .await?;
     let runs: i64 = row.get(0);
@@ -617,7 +611,7 @@ impl Engine {
                     .await
                     .map_err(provider_unavailable)?;
             }
-            if version == Some(INTERPRETER_VERSION_V2) {
+            if version == Some(INTERPRETER_VERSION) {
                 self.flow.db.erase_replaced(&self.client, ticket).await?;
             }
         } else if !obsolete {
@@ -671,9 +665,8 @@ impl Engine {
     }
 
     /// Invoked on startup and once per recovery interval. Only the engine
-    /// fires process timers. Work without an execution is fenced, never
-    /// advanced, and so is overdue work of the first interpreter. The second
-    /// interpreter gets a new execution as long as that can help.
+    /// fires process timers. Replace a stopped or stalled execution only
+    /// when the ledger and the owner bindings make that safe.
     pub async fn sweep(&self) -> Result<Sweep> {
         // All steps together are too large for the stack of a caller.
         Box::pin(self.sweep_once()).await
@@ -733,14 +726,11 @@ impl Engine {
             .client()
             .await?
             .query(
-                &format!(
-                    "SELECT run_id,generation,revision,interpreter_version,{LATE},
+                "SELECT run_id,generation,revision,interpreter_version,
                     extract(epoch FROM clock_timestamp()-COALESCE(check_expected_at,
                       CASE WHEN state<>'blocked' THEN COALESCE(checked_at,started_at) END))::bigint
-                    FROM flow_runs WHERE ended_at IS NULL AND NOT interrupted
-                      AND started_at IS NOT NULL"
-                ),
-                &[&self.margin_ms],
+                    FROM flow_runs WHERE ended_at IS NULL AND NOT interrupted AND started_at IS NOT NULL",
+                &[],
             )
             .await?;
         take_up(&mut runs, turn);
@@ -751,21 +741,19 @@ impl Engine {
                 generation: row.get(1),
                 invocation: 1,
             };
-            let second = row.get::<_, &str>(3) == INTERPRETER_VERSION_V2;
-            let overdue = if second {
-                stalled.contains(&ticket.run)
-            } else {
-                row.get(4)
-            };
+            if row.get::<_, &str>(3) != INTERPRETER_VERSION {
+                continue;
+            }
+            let overdue = stalled.contains(&ticket.run);
             let repair = report
-                .step(self.repair(ticket, row.get(2), second, overdue))
+                .step(self.repair(ticket, row.get(2), overdue))
                 .await?;
             match repair {
                 Some(Repair::Replaced(_)) => report.replaced += 1,
                 Some(Repair::Interrupted) => report.interrupted += 1,
-                Some(Repair::None) | None if second && overdue => {
+                Some(Repair::None) | None if overdue => {
                     report.stalled += 1;
-                    report.stalled_seconds = report.stalled_seconds.max(row.get(5));
+                    report.stalled_seconds = report.stalled_seconds.max(row.get(4));
                 }
                 Some(Repair::None) | None => {}
             }
@@ -927,7 +915,7 @@ impl Engine {
         Ok(known.len())
     }
 
-    /// The runs of the second interpreter that stand still although the
+    /// The runs that stand still although the
     /// engine had time to take them up. A start, an outage or a full queue
     /// can leave many overdue runs behind, which soon go on by themselves.
     fn stalled(&self, runs: &[tokio_postgres::Row]) -> HashSet<Uuid> {
@@ -936,8 +924,8 @@ impl Engine {
         let earlier = std::mem::take(&mut *known);
         let mut stalled = HashSet::new();
         for row in runs {
-            if row.get::<_, &str>(3) != INTERPRETER_VERSION_V2
-                || row.get::<_, Option<i64>>(5).is_none_or(|age| age < limit)
+            if row.get::<_, &str>(3) != INTERPRETER_VERSION
+                || row.get::<_, Option<i64>>(4).is_none_or(|age| age < limit)
             {
                 continue;
             }
@@ -954,15 +942,8 @@ impl Engine {
         stalled
     }
 
-    /// `overdue` blocks a run of the first interpreter. A run of the second
-    /// one keeps waiting when it is stalled and no new execution can help.
-    async fn repair(
-        &self,
-        ticket: Ticket,
-        revision: i64,
-        second: bool,
-        overdue: bool,
-    ) -> Result<Repair> {
+    /// Keep a stalled run waiting when a new execution cannot help.
+    async fn repair(&self, ticket: Ticket, revision: i64, overdue: bool) -> Result<Repair> {
         let running = match self.running(&ticket.instance()).await {
             Ok(running) => running,
             Err(_state_unconfirmed) if overdue => true,
@@ -973,14 +954,10 @@ impl Engine {
         }
         let mut client = self.flow.db.client().await?;
         let tx = client.transaction().await?;
-        let replaced = if second {
-            replace(&self.flow, &tx, ticket, revision).await?
-        } else {
-            None
-        };
+        let replaced = replace(&self.flow, &tx, ticket, revision).await?;
         let repair = match replaced {
             Some(repair) => repair,
-            None if second && running => Repair::None,
+            None if running => Repair::None,
             None if interrupt(&tx, ticket, revision, overdue).await? => Repair::Interrupted,
             None => Repair::None,
         };
@@ -1021,13 +998,14 @@ mod tests {
     fn exact_registry_does_not_select_latest() {
         let registry = registry();
         assert!(registry.resolve_version(PROCESS).is_none());
-        for v in ["1.0.0", "2.1.0"] {
-            assert!(supported(ENGINE_VERSION, v));
-            assert!(registry
-                .resolve_handler_exact(PROCESS, &v.parse().unwrap())
-                .is_some());
-        }
-        for v in ["", "latest", "1.0", "1.0.1", "2.0.0-rc.1", "3.0.0"] {
+        assert!(supported(ENGINE_VERSION, INTERPRETER_VERSION));
+        assert!(registry
+            .resolve_handler_exact(PROCESS, &INTERPRETER_VERSION.parse().unwrap())
+            .is_some());
+        assert!(registry
+            .resolve_handler_exact(PROCESS, &crate::RETIRED_INTERPRETER.parse().unwrap())
+            .is_none());
+        for v in ["", "latest", "1.0.0", "1.0", "1.0.1", "2.0.0-rc.1", "3.0.0"] {
             assert!(!supported(ENGINE_VERSION, v));
         }
         assert!(!supported("duroxide-0.2.1/pg-0.2.1", "2.1.0"));

@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-//! The v2 business projection uses the same opaque Duroxide activity and
-//! receipt boundary as v1. A dispatch lease belongs to one effect alone.
+//! One opaque activity receipt per turn and a dispatch lease per effect.
 use super::*;
 pub(crate) mod proposal;
 pub(crate) mod returns;
@@ -141,7 +140,7 @@ async fn freeze(
     intent: &Intent,
 ) -> Result<()> {
     let run: Uuid = row.get("run_id");
-    let compiled = plan.execution().ok_or(Error::Incompatible)?;
+    let compiled = plan.execution();
     let package = plan.package();
     let binding = package
         .bindings
@@ -1621,7 +1620,7 @@ async fn conflict(tx: &Transaction<'_>, run: Uuid, key: &str, value: &Value) -> 
 }
 
 impl Flow {
-    pub(super) async fn tick_v2(
+    pub(super) async fn tick_execution(
         &self,
         tx: deadpool_postgres::Transaction<'_>,
         ticket: Ticket,
@@ -1631,7 +1630,7 @@ impl Flow {
     ) -> Result<Turn> {
         let run = ticket.run;
         let now: DateTime<Utc> = row.get("observed");
-        let compiled = plan.execution().ok_or(Error::Incompatible)?;
+        let compiled = plan.execution();
         let Ok(mut state) = load(&tx, run).await else {
             return damaged(tx, ticket, row, "execution-mismatch").await;
         };
@@ -1986,7 +1985,9 @@ impl Flow {
             if !rechecking || marked(effect) {
                 let request = checked_request(effect, run)?;
                 if let Some(_place) = self.connections.try_enter(&request.operation)? {
-                    return self.lease_v2(tx, ticket, plan, effect, mode, now).await;
+                    return self
+                        .lease_execution(tx, ticket, plan, effect, mode, now)
+                        .await;
                 }
             }
             scheduled.insert(key);
@@ -2048,7 +2049,7 @@ impl Flow {
         commit(tx, ticket, turn).await
     }
 
-    async fn lease_v2(
+    async fn lease_execution(
         &self,
         tx: deadpool_postgres::Transaction<'_>,
         ticket: Ticket,
@@ -2340,13 +2341,7 @@ impl Flow {
             && !can_dispatch(
                 &current,
                 &state,
-                ready_again(
-                    &tx,
-                    run,
-                    &state,
-                    plan.execution().ok_or(Error::Incompatible)?,
-                )
-                .await?,
+                ready_again(&tx, run, &state, plan.execution()).await?,
             )
         {
             // Access may have been restored, but a different hold still
@@ -2374,7 +2369,7 @@ impl Flow {
             return hold(tx, ticket, &key, reason).await;
         }
         if first && handed && proposal::selected(operation) {
-            let checked = plan.execution().ok_or(Error::Incompatible)?;
+            let checked = plan.execution();
             // Read only the original activation's stable, operator-pinned source.
             let mut source = None;
             for process in checked.processes.values() {
@@ -2500,10 +2495,9 @@ impl Flow {
             revision: epoch + 1,
             attempts: attempts + i16::from(handed),
             first: never_handed,
-            storage: false,
             recovery_until: deadline,
         };
-        self.record_v2(
+        self.record_execution(
             ticket,
             attempt,
             observation,
@@ -2514,7 +2508,7 @@ impl Flow {
         .await
     }
 
-    async fn record_v2(
+    async fn record_execution(
         &self,
         ticket: Ticket,
         a: Attempt,
@@ -2553,7 +2547,7 @@ impl Flow {
             return Err(Error::Conflict);
         }
         if repeats(&a.request) {
-            let compiled = plan.execution().ok_or(Error::Incompatible)?;
+            let compiled = plan.execution();
             let state = load(&tx, run).await?;
             // A look that was overtaken decides nothing. The next one asks again.
             let Some(recheck) = state.recheck(compiled, key).filter(|_| {

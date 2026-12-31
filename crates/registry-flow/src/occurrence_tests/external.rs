@@ -710,7 +710,7 @@ async fn restored_first_dispatch_settles_only_its_own_recheck_after_takeover() {
                 },
                 finalize,
                 5000,
-                INTERPRETER_VERSION_V2,
+                INTERPRETER_VERSION,
             )
         };
         let settled = || async {

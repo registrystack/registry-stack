@@ -463,9 +463,7 @@ async fn a_lease_that_comes_back_never_permits_a_second_send() {
                     generation,
                     invocation,
                 };
-                let turn = flow
-                    .tick(ticket, false, 120_000, INTERPRETER_VERSION_V2)
-                    .await;
+                let turn = flow.tick(ticket, false, 120_000, INTERPRETER_VERSION).await;
                 match turn.unwrap() {
                     Turn::Continue => {}
                     turn => return turn,

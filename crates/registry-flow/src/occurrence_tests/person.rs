@@ -31,7 +31,7 @@ impl Plan for Needing {
     fn interpreter_version(&self) -> &'static str {
         self.0.interpreter_version()
     }
-    fn execution(&self) -> Option<&registry_flow_core::Plan> {
+    fn execution(&self) -> &registry_flow_core::Plan {
         self.0.execution()
     }
     fn needs_person(&self, _: &str) -> bool {
@@ -48,9 +48,6 @@ impl Plan for Needing {
     }
     fn validate_admission(&self, t: &str, r: &str, i: &Value) -> Result<()> {
         self.0.validate_admission(t, r, i)
-    }
-    fn advance(&self, t: &str, i: &Value, replies: &BTreeMap<String, Value>) -> Result<Advance> {
-        self.0.advance(t, i, replies)
     }
 }
 

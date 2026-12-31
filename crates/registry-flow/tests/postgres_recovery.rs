@@ -362,7 +362,7 @@ async fn durable_admission_wait_recovery_and_finalization() {
         .unwrap()
         .key_hasher();
     let left = Arc::new(support::permit("1", "event_permits", "permit_issue", "register").unwrap());
-    assert_eq!(left.interpreter_version(), INTERPRETER_VERSION_V2);
+    assert_eq!(left.interpreter_version(), INTERPRETER_VERSION);
     let right = Arc::new(
         support::permit("1", "competing_project", "competing_trigger", "other_alias").unwrap(),
     );

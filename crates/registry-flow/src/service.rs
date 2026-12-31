@@ -310,9 +310,8 @@ impl Flow {
         {
             return Err(Error::Conflict);
         }
-        if let (Some(admission::Producer::Hook { event }), Some(compiled)) =
-            (&producer, current.execution())
-        {
+        if let Some(admission::Producer::Hook { event }) = &producer {
+            let compiled = current.execution();
             if event.event_type == "proposal.submitted" {
                 use crate::worker::execution::proposal::{self, Correlation};
                 let process = &compiled.processes[trigger];
@@ -422,9 +421,7 @@ impl Flow {
             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,coalesce($14::timestamptz,clock_timestamp()))",
             &[&run,&scoped,&request,&receipt,&self.active,&trigger,&actor,&reference,input,&ENGINE_VERSION,
               &current.interpreter_version(),&input_digest,&producer,&admitted_at]).await?;
-        if let Some(compiled) = current.execution() {
-            worker::execution::admit(tx, run, compiled, trigger, input).await?;
-        }
+        worker::execution::admit(tx, run, current.execution(), trigger, input).await?;
         intent(tx, run, "start:1").await?;
         let mut detail = json!({"version":p.version,"role":role});
         if let Some(person) = person {
@@ -471,7 +468,7 @@ impl Flow {
             .ok_or(Error::Missing)?;
         self.visible(caller, &actor, &row)?;
         let mut result = self.guided(&row, visible_status(&row, caller))?;
-        if inspect && row.get::<_, &str>("interpreter_version") == INTERPRETER_VERSION_V2 {
+        if inspect && row.get::<_, &str>("interpreter_version") == INTERPRETER_VERSION {
             result.occurrences = Some(self.occurrences(&row, caller)?);
         }
         Ok(result)
@@ -480,7 +477,7 @@ impl Flow {
     fn occurrences(&self, row: &Row, caller: &Principal) -> Result<OccurrenceSummary> {
         let run: Uuid = row.get("run_id");
         let installed = self.plans.get(&row.get::<_, Uuid>("activation_id"));
-        let plan = installed.and_then(|p| p.execution());
+        let plan = installed.map(|p| p.execution());
         let package = installed.map(|p| p.package());
         let effects: Vec<EffectView> = serde_json::from_value(row.get("effects"))?;
         let mut summary = OccurrenceSummary::default();
@@ -545,7 +542,7 @@ impl Flow {
     fn guided(&self, row: &Row, mut result: Status) -> Result<Status> {
         let office = result.next_action.as_deref() == Some(ASK_OFFICE);
         if !office && result.next_action.as_deref() != Some("operator-reconcile")
-            || row.get::<_, &str>("interpreter_version") != INTERPRETER_VERSION_V2
+            || row.get::<_, &str>("interpreter_version") != INTERPRETER_VERSION
             || row.get::<_, bool>("interrupted")
         {
             return Ok(result);
@@ -553,7 +550,7 @@ impl Flow {
         let plan = self
             .plans
             .get(&row.get::<_, Uuid>("activation_id"))
-            .and_then(|p| p.execution());
+            .map(|p| p.execution());
         let effects: Vec<EffectView> = serde_json::from_value(row.get("effects"))?;
         let mut from = None;
         let mut cancel = result
@@ -818,283 +815,209 @@ impl Flow {
             b"flow-command-v1",
             &[&actor, &command.command_id.to_string()],
         );
-        let mut late: Option<late::LateEvidence> = None;
-        loop {
-            let mut client = self.db.client().await?;
-            let tx = client.transaction().await?;
-            let select = format!("{} WHERE r.run_id=$1 FOR UPDATE OF r", select(false));
-            let row = tx
-                .query_opt(&select, &[&run])
-                .await?
-                .ok_or(Error::Missing)?;
-            self.visible(caller, &actor, &row)?;
-            if let Some(repeat) = tx
-                .query_opt(
-                    "SELECT request_digest,result FROM flow_commands
+        let mut client = self.db.client().await?;
+        let tx = client.transaction().await?;
+        let select = format!("{} WHERE r.run_id=$1 FOR UPDATE OF r", select(false));
+        let row = tx
+            .query_opt(&select, &[&run])
+            .await?
+            .ok_or(Error::Missing)?;
+        self.visible(caller, &actor, &row)?;
+        if let Some(repeat) = tx
+            .query_opt(
+                "SELECT request_digest,result FROM flow_commands
             WHERE run_id=$1 AND command_key=$2",
-                    &[&run, &key],
-                )
-                .await?
-            {
-                if repeat.get::<_, String>(0) != hash {
-                    return Err(Error::Conflict);
-                }
-                let mut saved: Status = serde_json::from_value(repeat.get(1))?;
-                // Earlier v2 command receipts could include an internal
-                // occurrence address. Reapply today's disclosure boundary.
-                saved.occurrences = None;
-                if row.get::<_, &str>("interpreter_version") != INTERPRETER_VERSION {
-                    saved.last_confirmed_step = None;
-                }
-                return Ok(disclose(saved, caller));
-            }
-            let before = self.guided(&row, status(&row))?;
-            let mut reconciled = None;
-            let mut changed = None;
-            let mut generation: i64 = row.get("generation");
-            let action = match command.action {
-                Action::Withdraw => "withdraw",
-                Action::Cancel => "cancel",
-                Action::Reconcile => "reconcile",
-                Action::CloseUnverified => "close-unverified",
-            };
-            if let Some(report) = &command.report {
-                if before.receipt.is_none() && !current(&row, command) {
-                    return Err(Error::Changed);
-                }
-                if before.receipt.is_some()
-                    || row.get::<_, bool>("upgrade_hold")
-                    || row.get::<_, &str>("interpreter_version") != INTERPRETER_VERSION_V2
-                {
-                    return Err(Error::Conflict);
-                }
-                self.record_exception(&tx, &row, caller, report).await?;
-            }
-            if command.send_again && before.receipt.is_some() {
+                &[&run, &key],
+            )
+            .await?
+        {
+            if repeat.get::<_, String>(0) != hash {
                 return Err(Error::Conflict);
             }
-            if before.state == "cancelled"
-                && before.reason.as_deref() == Some("delivery-unknown")
-                && command.action == Action::Reconcile
+            let mut saved: Status = serde_json::from_value(repeat.get(1))?;
+            // Earlier command receipts could include an internal
+            // occurrence address. Reapply today's disclosure boundary.
+            saved.occurrences = None;
+            if row.get::<_, &str>("interpreter_version") != RETIRED_INTERPRETER {
+                saved.last_confirmed_step = None;
+            }
+            return Ok(disclose(saved, caller));
+        }
+        let before = self.guided(&row, status(&row))?;
+        let mut reconciled = None;
+        let mut changed = None;
+        let mut generation: i64 = row.get("generation");
+        let action = match command.action {
+            Action::Withdraw => "withdraw",
+            Action::Cancel => "cancel",
+            Action::Reconcile => "reconcile",
+            Action::CloseUnverified => "close-unverified",
+        };
+        if let Some(report) = &command.report {
+            if before.receipt.is_none() && !current(&row, command) {
+                return Err(Error::Changed);
+            }
+            if before.receipt.is_some()
+                || row.get::<_, bool>("upgrade_hold")
+                || row.get::<_, &str>("interpreter_version") != INTERPRETER_VERSION
             {
-                // No check goes on in an ended run, so only this very revision
-                // counts, also when the evidence comes.
-                if before.revision != command.expected_revision {
+                return Err(Error::Conflict);
+            }
+            self.record_exception(&tx, &row, caller, report).await?;
+        }
+        if command.send_again && before.receipt.is_some() {
+            return Err(Error::Conflict);
+        }
+        if before.receipt.is_none() {
+            let supported = row.get::<_, &str>("interpreter_version") == INTERPRETER_VERSION;
+            if !current(&row, command) {
+                // Nobody has read a revision that the run did not have.
+                let read = (1..=before.revision).contains(&command.expected_revision);
+                if !(command.even_if_changed && supported && read) {
                     return Err(Error::Changed);
                 }
-                if let Some(found) = late.take() {
-                    found.attach(&tx, &actor).await?;
-                } else {
-                    let lookup = late::Lookup::read(self, &tx, run, &actor).await?;
-                    tx.commit().await?;
-                    drop(client);
-                    late = Some(lookup.observe(self).await?);
-                    // Check idempotency and the observed revision again under
-                    // the same lock before attaching any new evidence.
-                    continue;
-                }
-            } else if before.receipt.is_none() {
-                let v2 = row.get::<_, &str>("interpreter_version") == INTERPRETER_VERSION_V2;
-                if !current(&row, command) {
-                    // Nobody has read a revision that the run did not have.
-                    let read = (1..=before.revision).contains(&command.expected_revision);
-                    if !(command.even_if_changed && v2 && read) {
-                        return Err(Error::Changed);
-                    }
-                    changed =
-                        Some(changed_since(&tx, run, command.expected_revision, &before).await?);
-                }
-                let held = row.get::<_, bool>("upgrade_hold");
-                if held {
-                    db::upgrade::exit(&tx, run, command.action, self.active, &actor, &self.plans)
-                        .await?;
-                }
-                let interrupted = row.get::<_, bool>("interrupted");
-                let interrupted_v2 = v2 && interrupted;
-                // A wake cannot reach an interrupted orchestration. Fence it
-                // and enqueue the replacement start in this same transaction.
-                let start = interrupted
-                    && (command.action == Action::Reconcile
-                        || !held && (!v2 || command.action == Action::Cancel));
-                if start {
-                    generation += 1;
-                }
-                match command.action {
-                    // The damaged run has already ended with its last step.
-                    Action::CloseUnverified if ended(&tx, run).await? => {}
-                    Action::CloseUnverified => {
-                        tx.execute("UPDATE flow_runs SET stopping=coalesce(stopping,'cancel'),
+                changed = Some(changed_since(&tx, run, command.expected_revision, &before).await?);
+            }
+            let held = row.get::<_, bool>("upgrade_hold");
+            if held {
+                db::upgrade::exit(&tx, run, command.action, self.active, &actor, &self.plans)
+                    .await?;
+            }
+            let interrupted = row.get::<_, bool>("interrupted");
+            // A wake cannot reach an interrupted orchestration. Fence it
+            // and enqueue the replacement start in this same transaction.
+            let start = interrupted
+                && (command.action == Action::Reconcile
+                    || !held && command.action == Action::Cancel);
+            if start {
+                generation += 1;
+            }
+            match command.action {
+                // The damaged run has already ended with its last step.
+                Action::CloseUnverified if ended(&tx, run).await? => {}
+                Action::CloseUnverified => {
+                    tx.execute("UPDATE flow_runs SET stopping=coalesce(stopping,'cancel'),
                             revision=revision+1, state=CASE WHEN interrupted THEN 'blocked' ELSE 'waiting' END,
                             reason='withdrawal-pending' WHERE run_id=$1",&[&run]).await?;
+                }
+                Action::Cancel if held => {}
+                Action::Reconcile => {
+                    if !supported {
+                        return Err(Error::Conflict);
                     }
-                    Action::Cancel if held => {}
-                    Action::Reconcile => {
-                        if !v2 && before.reason.as_deref() == Some(INACTIVE_DELIVERY) {
-                            return Err(Error::Conflict);
+                    if command.send_again && past_sending(&row) {
+                        return Err(Error::NothingToSend);
+                    }
+                    // An upgrade hold has just passed the full ledger check
+                    // under this lock. Its old reason can describe damage
+                    // already repaired. A step can have binding-invalid too.
+                    if let Some(reason) = before.reason.clone().filter(|r| {
+                        !held
+                            && before.state == "blocked"
+                            && r != "binding-invalid"
+                            && worker::execution::damage(r)
+                    }) {
+                        let steps = Vec::new();
+                        return Err(Error::NothingToAsk(vec![NotAsked { reason, steps }]));
+                    }
+                    let plan = self
+                        .plans
+                        .get(&row.get::<_, Uuid>("activation_id"))
+                        .ok_or(Error::Incompatible)?;
+                    let checks = worker::execution::mark_rechecks(
+                        &tx,
+                        run,
+                        plan.as_ref(),
+                        row.get::<_, Option<&str>>("stopping").is_some(),
+                        interrupted,
+                        command.send_again.then_some(actor.as_str()),
+                    )
+                    .await?;
+                    let mut not_asked: Vec<_> = checks
+                        .left
+                        .into_iter()
+                        .map(|(reason, steps)| NotAsked {
+                            reason,
+                            steps: steps.into_iter().collect(),
+                        })
+                        .collect();
+                    // A run that found its business key taken tries
+                    // again as a whole. A run that lost its execution
+                    // often goes on without its pause. Every other
+                    // command that asks nobody would change nothing.
+                    let whole = before.state == "blocked" && not_asked.is_empty();
+                    let again = match before.reason.as_deref() {
+                        Some("duplicate-business-key") => whole,
+                        reason => reason == Some(RESTARTED_OFTEN),
+                    };
+                    if checks.asked == 0 && !start && !again {
+                        if let (true, Some(reason)) = (whole, before.reason) {
+                            let steps = Vec::new();
+                            not_asked.push(NotAsked { reason, steps });
                         }
-                        if command.send_again && !v2 {
-                            return Err(Error::Conflict);
-                        }
-                        if command.send_again && past_sending(&row) {
-                            return Err(Error::NothingToSend);
-                        }
-                        if v2 {
-                            // The saved state does not fit together, so no turn
-                            // of this run reaches an owner. A held step can
-                            // have the reason binding-invalid too.
-                            if let Some(reason) = before.reason.clone().filter(|r| {
-                                before.state == "blocked"
-                                    && r != "binding-invalid"
-                                    && worker::execution::damage(r)
-                            }) {
-                                let steps = Vec::new();
-                                return Err(Error::NothingToAsk(vec![NotAsked { reason, steps }]));
-                            }
-                            let plan = self
-                                .plans
-                                .get(&row.get::<_, Uuid>("activation_id"))
-                                .ok_or(Error::Incompatible)?;
-                            let checks = worker::execution::mark_rechecks(
-                                &tx,
-                                run,
-                                plan.as_ref(),
-                                row.get::<_, Option<&str>>("stopping").is_some(),
-                                interrupted_v2,
-                                command.send_again.then_some(actor.as_str()),
-                            )
-                            .await?;
-                            let mut not_asked: Vec<_> = checks
-                                .left
-                                .into_iter()
-                                .map(|(reason, steps)| NotAsked {
-                                    reason,
-                                    steps: steps.into_iter().collect(),
-                                })
-                                .collect();
-                            // A run that found its business key taken tries
-                            // again as a whole. A run that lost its execution
-                            // often goes on without its pause. Every other
-                            // command that asks nobody would change nothing.
-                            let whole = before.state == "blocked" && not_asked.is_empty();
-                            let again = match before.reason.as_deref() {
-                                Some("duplicate-business-key") => whole,
-                                reason => reason == Some(RESTARTED_OFTEN),
-                            };
-                            if checks.asked == 0 && !start && !again {
-                                if let (true, Some(reason)) = (whole, before.reason) {
-                                    let steps = Vec::new();
-                                    not_asked.push(NotAsked { reason, steps });
-                                }
-                                return Err(Error::NothingToAsk(shown_to(not_asked, caller)));
-                            }
-                            for (key, attempts) in checks.read_again {
-                                let detail = json!({"key":key,"attempts":attempts});
-                                audit(&tx, run, "read-again", &actor, detail).await?;
-                            }
-                            reconciled = Some(Reconciled {
-                                asked: checks.asked,
-                                not_asked,
-                                note: checks.last_try.then(|| LAST_TRY.to_owned()),
-                            });
-                        }
-                        // A v2 command already marked its entire eligible set,
-                        // including when every check coalesced with a live lease.
-                        // Reserve the legacy signal for unmaterialized commands.
-                        let reason = if v2 { "rechecking" } else { "reconciling" };
-                        tx.execute(
+                        return Err(Error::NothingToAsk(shown_to(not_asked, caller)));
+                    }
+                    for (key, attempts) in checks.read_again {
+                        let detail = json!({"key":key,"attempts":attempts});
+                        audit(&tx, run, "read-again", &actor, detail).await?;
+                    }
+                    reconciled = Some(Reconciled {
+                        asked: checks.asked,
+                        not_asked,
+                        note: checks.last_try.then(|| LAST_TRY.to_owned()),
+                    });
+                    // Mark the whole eligible set once, even when every
+                    // check coalesced with a live lease.
+                    tx.execute(
                             "UPDATE flow_runs SET generation=$2,interrupted=false,
                         started_at=CASE WHEN $3 THEN NULL ELSE started_at END,revision=revision+1,
-                        check_expected_at=NULL,wait_revision=NULL,state='running',reason=$4
+                        check_expected_at=NULL,wait_revision=NULL,state='running',reason='rechecking'
                         WHERE run_id=$1",
-                            &[&run, &generation, &start, &reason],
+                            &[&run, &generation, &start],
                         )
                         .await?;
-                    }
-                    Action::Cancel | Action::Withdraw => {
-                        // The checked end and its output may already have been
-                        // committed by the preceding activity. A stop cannot
-                        // relabel that result between advance and finalize.
-                        if v2
-                            && tx
-                                .query_opt(
-                                    "SELECT 1 FROM flow_execution WHERE run_id=$1
+                }
+                Action::Cancel | Action::Withdraw => {
+                    // The checked end and its output may already have been
+                    // committed by the preceding activity. A stop cannot
+                    // relabel that result between advance and finalize.
+                    if tx
+                        .query_opt(
+                            "SELECT 1 FROM flow_execution WHERE run_id=$1
                                      AND state #>> '{progress,end}' IS NOT NULL",
-                                    &[&run],
-                                )
-                                .await?
-                                .is_some()
-                        {
-                            return Err(Error::EndReached);
-                        }
-                        let legacy =
-                            row.get::<_, &str>("interpreter_version") == INTERPRETER_VERSION;
-                        if legacy
-                            && command.action == Action::Cancel
-                            && before.state != "blocked"
-                            && !row.get::<_, bool>("closed")
-                        {
-                            return Err(Error::Conflict);
-                        }
-                        // Withdrawal cannot undo an issued decision. An operator
-                        // can stop remaining work after a confirmed write, but
-                        // cannot abandon a write whose result is still unknown.
-                        let irrevocable = tx
-                            .query_opt(
-                                "SELECT 1 FROM flow_effects WHERE run_id=$1
-                        AND kind='exclusive' AND phase <> 'unsent'
-                        AND NOT ($2 AND phase='confirmed') LIMIT 1",
-                                &[&run, &(command.action == Action::Cancel)],
-                            )
-                            .await?
-                            .is_some();
-                        if legacy && irrevocable {
-                            if start {
-                                // Only reconciliation may restart a possible
-                                // issuance if no stop can safely be recorded.
-                                return Err(Error::Conflict);
-                            }
-                            // A potentially committed issue wins against withdrawal.
-                            // Invalidate a candidate replay still checking authority
-                            // and query the original receipt again on this wake.
-                            if tx
-                                .execute(
-                                    "UPDATE flow_effects SET phase='unknown'
-                            WHERE run_id=$1 AND kind='exclusive' AND phase='retryable'",
-                                    &[&run],
-                                )
-                                .await?
-                                != 0
-                            {
-                                tx.execute("UPDATE flow_runs SET revision=revision+1,
-                                wait_revision=CASE WHEN wait_revision=revision THEN revision+1 ELSE wait_revision END
-                                WHERE run_id=$1", &[&run]).await?;
-                            }
-                        } else if interrupted_v2 && !start {
-                            // A withdrawn, interrupted generation cannot consume
-                            // a wake. Keep the existing block visible until an
-                            // operator cancels or reconciles.
-                            tx.execute(
-                                "UPDATE flow_runs SET stopping=$2,revision=revision+1,
+                            &[&run],
+                        )
+                        .await?
+                        .is_some()
+                    {
+                        return Err(Error::EndReached);
+                    }
+                    if interrupted && !start {
+                        // A withdrawn, interrupted generation cannot consume
+                        // a wake. Keep the existing block visible until an
+                        // operator cancels or reconciles.
+                        tx.execute(
+                            "UPDATE flow_runs SET stopping=$2,revision=revision+1,
                                  state=CASE WHEN $3 THEN 'blocked' ELSE 'waiting' END,
                                  reason=CASE WHEN $3 THEN reason ELSE 'withdrawal-pending' END
                                  WHERE run_id=$1",
-                                &[&run, &action, &interrupted_v2],
-                            )
-                            .await?;
-                        } else {
-                            let pending: Option<String> = row.get("stopping");
-                            // Only an authorised operator may escalate a stalled
-                            // withdrawal to a cancellation. A subsequent withdrawal
-                            // cannot undo that choice.
-                            let escalate = pending.as_deref() == Some("withdraw")
-                                && command.action == Action::Cancel;
-                            if start || pending.is_none() || escalate {
-                                let stop = if escalate {
-                                    action
-                                } else {
-                                    pending.as_deref().unwrap_or(action)
-                                };
-                                tx.execute(
+                            &[&run, &action, &interrupted],
+                        )
+                        .await?;
+                    } else {
+                        let pending: Option<String> = row.get("stopping");
+                        // Only an authorised operator may escalate a stalled
+                        // withdrawal to a cancellation. A subsequent withdrawal
+                        // cannot undo that choice.
+                        let escalate = pending.as_deref() == Some("withdraw")
+                            && command.action == Action::Cancel;
+                        if start || pending.is_none() || escalate {
+                            let stop = if escalate {
+                                action
+                            } else {
+                                pending.as_deref().unwrap_or(action)
+                            };
+                            tx.execute(
                                 "UPDATE flow_runs SET stopping=$2,revision=revision+1,
                             generation=$3,interrupted=false,
                             started_at=CASE WHEN $4 THEN NULL ELSE started_at END,
@@ -1104,71 +1027,70 @@ impl Flow {
                                 &[&run, &stop, &generation, &start],
                                 )
                                 .await?;
-                            }
                         }
                     }
                 }
-                if start || (!held && !interrupted_v2 && !ended(&tx, run).await?) {
-                    let part = if start {
-                        format!("start:{generation}")
-                    } else {
-                        format!("wake:{generation}:{}", Uuid::new_v4())
-                    };
-                    intent(&tx, run, &part).await?;
-                    // A person does not wait for the pause of a replacement.
-                    // After a reconcile the earlier ones count no more.
-                    tx.execute(
-                        "UPDATE flow_outbox SET
+            }
+            if start || (!held && !interrupted && !ended(&tx, run).await?) {
+                let part = if start {
+                    format!("start:{generation}")
+                } else {
+                    format!("wake:{generation}:{}", Uuid::new_v4())
+                };
+                intent(&tx, run, &part).await?;
+                // A person does not wait for the pause of a replacement.
+                // After a reconcile the earlier ones count no more.
+                tx.execute(
+                    "UPDATE flow_outbox SET
                           next_attempt_at=CASE WHEN state='pending'
                             THEN least(next_attempt_at,clock_timestamp()) END,
                           attempt=CASE WHEN $3 THEN 1 ELSE attempt END
                         WHERE run_id=$1 AND intent='start:'||$2::bigint",
-                        &[&run, &generation, &(command.action == Action::Reconcile)],
-                    )
-                    .await?;
-                }
+                    &[&run, &generation, &(command.action == Action::Reconcile)],
+                )
+                .await?;
             }
-            let row = tx.query_one(&select, &[&run]).await?;
-            let mut result = self.guided(&row, status(&row))?;
-            result.may_have_arrived = open_requests(&tx, run).await?;
-            result.changed_since = changed;
-            result.reconciled = reconciled;
-            let mut detail = json!({"reasonCode":command.reason_code,
-                "expectedRevision":command.expected_revision});
-            if let Some(open) = &result.may_have_arrived {
-                detail["mayHaveArrived"] = json!(open.requests);
-            }
-            if command.even_if_changed {
-                detail["evenIfChanged"] = json!(true);
-                detail["foundRevision"] = json!(before.revision);
-            }
-            if let Some(report) = &command.report {
-                detail["report"] = json!(report);
-            } else if let Some(done) = &result.reconciled {
-                let reasons: Vec<_> = done.not_asked.iter().map(|n| &n.reason).collect();
-                detail["asked"] = json!(done.asked);
-                detail["notAsked"] = json!(reasons);
-                if command.send_again {
-                    detail["sendAgain"] = json!(true);
-                }
-            }
-            tx.execute(
-                "INSERT INTO flow_commands VALUES ($1,$2,$3,$4,$5,$6,$7)",
-                &[
-                    &run,
-                    &key,
-                    &hash,
-                    &actor,
-                    &action,
-                    &command.reason_code,
-                    &serde_json::to_value(&result)?,
-                ],
-            )
-            .await?;
-            audit(&tx, run, action, &actor, detail).await?;
-            tx.commit().await?;
-            return Ok(disclose(result, caller));
         }
+        let row = tx.query_one(&select, &[&run]).await?;
+        let mut result = self.guided(&row, status(&row))?;
+        result.may_have_arrived = open_requests(&tx, run).await?;
+        result.changed_since = changed;
+        result.reconciled = reconciled;
+        let mut detail = json!({"reasonCode":command.reason_code,
+                "expectedRevision":command.expected_revision});
+        if let Some(open) = &result.may_have_arrived {
+            detail["mayHaveArrived"] = json!(open.requests);
+        }
+        if command.even_if_changed {
+            detail["evenIfChanged"] = json!(true);
+            detail["foundRevision"] = json!(before.revision);
+        }
+        if let Some(report) = &command.report {
+            detail["report"] = json!(report);
+        } else if let Some(done) = &result.reconciled {
+            let reasons: Vec<_> = done.not_asked.iter().map(|n| &n.reason).collect();
+            detail["asked"] = json!(done.asked);
+            detail["notAsked"] = json!(reasons);
+            if command.send_again {
+                detail["sendAgain"] = json!(true);
+            }
+        }
+        tx.execute(
+            "INSERT INTO flow_commands VALUES ($1,$2,$3,$4,$5,$6,$7)",
+            &[
+                &run,
+                &key,
+                &hash,
+                &actor,
+                &action,
+                &command.reason_code,
+                &serde_json::to_value(&result)?,
+            ],
+        )
+        .await?;
+        audit(&tx, run, action, &actor, detail).await?;
+        tx.commit().await?;
+        Ok(disclose(result, caller))
     }
 }
 
@@ -1527,15 +1449,13 @@ fn select(inspect: bool) -> String {
     CASE WHEN r.reason='rechecking' THEN 'reconciling' ELSE r.reason END AS reason,
     r.outcome,r.last_step,r.admitted_at,
     r.checked_at,r.check_expected_at,r.due_at,r.terminal_receipt,r.source_key,r.generation,r.interrupted,
-    r.quiet_from,r.quiet_for_stop,r.quiet_to,r.stopping,p.version,p.closed,r.output,r.interpreter_version,
+    r.quiet_from,r.quiet_for_stop,r.quiet_to,r.stopping,p.version,r.output,r.interpreter_version,
     ({}) AS upgrade_hold,{RESTARTS} AS restarts,
     coalesce((SELECT x.deadline<=clock_timestamp() FROM flow_execution x
         WHERE x.run_id=r.run_id),false) AS overdue,
     (SELECT max(confirmed_at) FROM flow_effects e WHERE e.run_id=r.run_id) AS last_confirmed_at,
-    (SELECT CASE WHEN r.interpreter_version='{INTERPRETER_VERSION_V2}'
-            THEN CASE WHEN bool_and(kind IN ('review','answer')) THEN 'review'
+    (SELECT CASE WHEN bool_and(kind IN ('review','answer')) THEN 'review'
                  WHEN count(*)>0 THEN 'owner' END
-            WHEN bool_or(kind IN ('review','answer')) THEN 'review' ELSE min(kind) END
         FROM flow_effects e WHERE e.run_id=r.run_id AND phase NOT IN ('confirmed','closed')
             -- A repeated read runs beside the step that the run waits for.
             AND coalesce(e.request #>> '{{protected,occurrence,scope,-1,kind}}','')<>'recheck') AS pending
@@ -1619,7 +1539,7 @@ fn disclose(mut result: Status, caller: &Principal) -> Status {
 
 fn status(row: &Row) -> Status {
     let state: String = row.get("state");
-    let timer = row.get::<_, &str>("interpreter_version") == INTERPRETER_VERSION_V2
+    let timer = row.get::<_, &str>("interpreter_version") == INTERPRETER_VERSION
         && row.get::<_, Option<&str>>("pending").is_none()
         && row.get::<_, Option<&str>>("stopping").is_none();
     // A blocked or ended run names its own reason.
@@ -1666,7 +1586,7 @@ fn status(row: &Row) -> Status {
         },
         stopping: row.get("stopping"),
         outcome: row.get("outcome"),
-        last_confirmed_step: if row.get::<_, &str>("interpreter_version") == INTERPRETER_VERSION {
+        last_confirmed_step: if row.get::<_, &str>("interpreter_version") == RETIRED_INTERPRETER {
             row.get("last_step")
         } else {
             None

@@ -355,3 +355,101 @@ async fn a_ledger_of_an_earlier_interpreter_is_refused_unchanged() {
         );
     }
 }
+
+#[tokio::test]
+async fn an_open_run_of_the_retired_format_requires_the_build_that_started_it() {
+    let office = Office::install();
+    let (service, _log) = office.serve().await;
+    let run: Admission = office
+        .filing("retired-open")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    office.waiting(&run.status_link).await;
+    drop(service);
+    let db = connect(&office.database).await;
+    db.batch_execute("UPDATE registry_flow.flow_runs SET interpreter_version='1.0.0'")
+        .await
+        .unwrap();
+    let before = contents(&db).await;
+    for command in ["plan", "serve"] {
+        let out = office.command().arg(command).output().unwrap();
+        assert!(!out.status.success());
+        let message = [out.stdout, out.stderr].concat();
+        let said = String::from_utf8_lossy(&message);
+        assert!(
+            said.contains("flow.deployment.history-unsupported")
+                && said.contains("Finish or cancel")
+                && said.contains("build that started"),
+            "{said}"
+        );
+        assert!(before == contents(&db).await, "command changed the ledger");
+    }
+}
+
+#[tokio::test]
+async fn an_ended_run_of_the_retired_format_is_readable_until_payload_erasure() {
+    let office = Office::install();
+    let (service, _log) = office.serve().await;
+    let run: Admission = office
+        .filing("retired-ended")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    office.waiting(&run.status_link).await;
+    drop(service);
+    let db = connect(&office.database).await;
+    // The earlier worker kept the step name on the run and no occurrence state.
+    db.batch_execute("DELETE FROM registry_flow.flow_execution;
+       UPDATE registry_flow.flow_runs SET interpreter_version='1.0.0',state='cancelled',reason='delivery-unknown',
+       outcome='cancelled',output='{\"band\":\"higher\"}',last_step='fee',
+       terminal_receipt=gen_random_uuid(),ended_at=now(),due_at=NULL,
+       check_expected_at=NULL,wait_revision=NULL").await.unwrap();
+    office.run(&["plan"]);
+    let (_service, _log) = office.serve().await;
+    let status: Status = office
+        .client
+        .get(format!("{}{}", office.port.origin(), run.status_link))
+        .bearer_auth(access(&office.key, "read"))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(status.state, "cancelled");
+    assert_eq!(status.outcome.as_deref(), Some("cancelled"));
+    assert_eq!(status.last_confirmed_step.as_deref(), Some("fee"));
+    assert!(status.receipt.is_some());
+    db.batch_execute(
+        "UPDATE registry_flow.flow_runs SET ended_at=now()-interval '2 hours',
+        checked_at=now()-interval '2 hours'",
+    )
+    .await
+    .unwrap();
+    let began = Instant::now();
+    loop {
+        if db
+            .query_one(
+                "SELECT payload_erased_at IS NOT NULL AND output IS NULL AND input='{}'
+           FROM registry_flow.flow_runs",
+                &[],
+            )
+            .await
+            .unwrap()
+            .get::<_, bool>(0)
+        {
+            break;
+        }
+        assert!(began.elapsed() < Duration::from_secs(30));
+        sleep(Duration::from_millis(100)).await;
+    }
+}

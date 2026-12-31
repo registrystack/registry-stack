@@ -211,7 +211,7 @@ async fn retain_uncertainty_until_the_owner_accounts_for_delivery() {
         ],
     };
     let plan: Arc<dyn Plan> = install("1");
-    assert_eq!(plan.interpreter_version(), INTERPRETER_VERSION_V2);
+    assert_eq!(plan.interpreter_version(), INTERPRETER_VERSION);
     let package = plan.package();
     let original = db
         .activate(

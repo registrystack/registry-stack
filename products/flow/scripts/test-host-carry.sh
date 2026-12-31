@@ -562,6 +562,8 @@ done
 for test_path in \
 	a_ledger_of_an_earlier_interpreter_is_refused_unchanged \
 	a_waiting_sweep_delays_neither_a_request_nor_the_stop \
+	an_ended_run_of_the_retired_format_is_readable_until_payload_erasure \
+	an_open_run_of_the_retired_format_requires_the_build_that_started_it \
 	the_worker_goes_on_by_itself_after_the_database_was_away; do
 	database="outage_${test_path:0:12}"
 	docker exec "$container" createdb -U postgres "$database"
