@@ -592,6 +592,9 @@ pub struct OccurrenceStatus {
         schemars(with = "Option<registry_platform_yaml::LocalId>")
     )]
     pub step: Option<String>,
+    /// Active merge rounds, outermost first, for example "round 2 of 3".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub round: Option<String>,
     pub state: OccurrenceState,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub disposition: Option<OccurrenceDisposition>,

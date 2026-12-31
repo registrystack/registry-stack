@@ -351,6 +351,7 @@ fn the_status_of_the_largest_run_fits_in_one_reply() {
     let id = Uuid::max().to_string();
     let entry = OccurrenceStatus {
         step: Some("a".repeat(64)),
+        round: Some(["round 2 of 2"; 12].join(" / ")),
         state: OccurrenceState::Confirmed,
         disposition: Some(OccurrenceDisposition::Committed),
         next_action: None,

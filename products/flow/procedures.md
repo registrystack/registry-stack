@@ -124,7 +124,9 @@ answered routes still leaves the office without an answer for this visit.
 ## Inspect external work
 
 Use the status link from the admission receipt to inspect one run. For a
-v2 run, a caller with `read-all` also receives `occurrences`. The
+v2 run, a caller with `read-all` also receives `occurrences`. A step inside
+a bounded return shows its `round` in `details`, for example `round 2 of 3`.
+Each round keeps its own key. The applicant sees one case for the run. The
 `byState` counts include every reserved request once, even after retries.
 The `byDisposition` counts cover requests with a recorded disposition.
 An empty map means no matching work. A mixed wait reports `owner` at

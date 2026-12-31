@@ -827,6 +827,13 @@
               }
             ]
           },
+          "round": {
+            "description": "Active merge rounds, outermost first, for example \"round 2 of 3\".",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "sendAgain": {
             "anyOf": [
               {

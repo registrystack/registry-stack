@@ -515,6 +515,7 @@ impl Flow {
             );
             let entry = OccurrenceStatus {
                 step,
+                round: checked.and_then(|_| effect.round(plan?, row.get("trigger_id"))),
                 state: effect.state,
                 disposition: effect.disposition,
                 action_from: effect.action_from(next_action, operation),
@@ -1250,6 +1251,8 @@ struct EffectView {
     disposition: Option<OccurrenceDisposition>,
     procedure: Option<String>,
     local: Option<String>,
+    #[serde(default)]
+    round_path: Value,
     operation: Option<String>,
     human: bool,
     read_only: bool,
@@ -1272,6 +1275,17 @@ struct EffectView {
 }
 
 impl EffectView {
+    fn round(&self, plan: &registry_flow_core::Plan, root: &str) -> Option<String> {
+        let path: Vec<registry_flow_core::Frame> =
+            serde_json::from_value(self.round_path.clone()).ok()?;
+        plan.round_label(
+            root,
+            self.procedure.as_deref()?,
+            self.local.as_deref()?,
+            &path,
+        )
+    }
+
     /// The step of the installed definition that this effect belongs to.
     fn checked<'a>(
         &self,
@@ -1448,7 +1462,19 @@ fn select(inspect: bool) -> String {
     // project input, item path, evidence, operation key or owner acceptance.
     // The ids of a stored document and of a given access are shown, because
     // both outlive the run.
-    let effects = "(SELECT coalesce(jsonb_agg(jsonb_build_object(
+    let (trigger, rounds) = if inspect {
+        (
+            "r.trigger_id,",
+            r#"'round_path',jsonb_path_query_array(e.request,
+            '$.protected.occurrence.scope[*] ? (@.kind == "call" || @.kind == "pass" || @.kind == "recheck")'),"#,
+        )
+    } else {
+        ("", "")
+    };
+    let effects = [
+        "(SELECT coalesce(jsonb_agg(jsonb_build_object(",
+        rounds,
+        "
             'key',e.step,'state',e.phase,'disposition',e.disposition,
             'procedure',e.request #>> '{protected,procedure}',
             'local',e.request #>> '{protected,step}','operation',e.request ->> 'operation',
@@ -1484,14 +1510,16 @@ fn select(inspect: bool) -> String {
             'first',e.first_handed_at,'attempts',e.attempts,
             'resend',(SELECT x.state #> ARRAY['resends',e.step] FROM flow_execution x
                 WHERE x.run_id=e.run_id))), '[]'::jsonb)
-            FROM flow_effects e WHERE e.run_id=r.run_id AND e.occurrence_id IS NOT NULL)";
+            FROM flow_effects e WHERE e.run_id=r.run_id AND e.occurrence_id IS NOT NULL)",
+    ]
+    .concat();
     let effects = if inspect {
-        effects.to_owned()
+        effects
     } else {
         // Only a stopped run needs them, to name the command that helps.
         format!("CASE WHEN r.state='blocked' THEN {effects} END")
     };
-    format!("SELECT r.run_id,r.activation_id,r.revision,r.state,
+    format!("SELECT r.run_id,r.activation_id,{trigger}r.revision,r.state,
     CASE WHEN r.reason='rechecking' THEN 'reconciling' ELSE r.reason END AS reason,
     r.outcome,r.last_step,r.admitted_at,
     r.checked_at,r.check_expected_at,r.due_at,r.terminal_receipt,r.source_key,r.generation,r.interrupted,
