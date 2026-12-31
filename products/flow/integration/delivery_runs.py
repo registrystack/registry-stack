@@ -2,6 +2,7 @@
 """Build standalone delivery projects and exercise them through the installed host."""
 import argparse
 from contextlib import contextmanager, ExitStack
+import copy
 from datetime import datetime, timedelta
 from pathlib import Path
 import json
@@ -9,6 +10,7 @@ import os
 import secrets
 import shutil
 import socket
+import subprocess
 import tempfile
 from xml.sax.saxutils import quoteattr
 
@@ -598,12 +600,34 @@ def hosted_setup(args, service, root, env, journey, existing, stack):
     hosted.run(command + ["capabilities"], {**env, "INTAKE_EXPORT": env["INTAKE_EXPORT"] + " "},
                denied=True)
     host.cli("migrate")
+    if args.case == "letter":
+        check_package_preflight(command, env, root / "installation.yaml", config)
     plan = host.cli("plan")
     if "CONTACTS" in env:
         hosted.run(command + ["plan"], {**env, "CONTACTS": env["CONTACTS"] + " "}, denied=True)
     host.cli("apply", "--approved-plan", plan["planDigest"], "--operator", "supervisor")
     print("Activated", journey.process, report["digest"], plan["planDigest"], flush=True)
     return host, loss
+
+
+def check_package_preflight(command, env, path, config):
+    """A plan names the served template package and the one in the installation."""
+    changed = copy.deepcopy(config)
+    [(alias, name, delivery)] = [
+        (alias, name, variant["delivery"])
+        for alias, provider in changed["providers"].items()
+        for name, grant in provider["operations"].items()
+        for variant in grant.get("variants", [])
+        if variant.get("delivery", {}).get("type") == "render"]
+    served, delivery["packageDigest"] = delivery["packageDigest"], "sha256:" + "0" * 64
+    write(path, changed)
+    attempt = subprocess.run(command + ["plan"], env=env, capture_output=True, timeout=30, check=False)
+    write(path, config)
+    assert attempt.returncode == 1 and not attempt.stdout
+    diagnostic = json.loads(attempt.stderr)["diagnostic"]
+    assert diagnostic["code"] == "flow.document.other-package"
+    assert diagnostic["path"] == f"/providers/{alias}/operations/{name}"
+    assert served in diagnostic["message"] and delivery["packageDigest"] in diagnostic["message"]
 
 
 def exercise(args):

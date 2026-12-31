@@ -979,6 +979,87 @@ fn package_excludes_development_companions() {
 }
 
 #[test]
+fn source_and_its_package_report_one_digest_that_covers_every_packaged_file() {
+    let dir = tempdir();
+    let source = dir.join("source");
+    assert!(run(&["init", source.to_str().unwrap()]).status.success());
+    let checked = |bundle: &Path| {
+        let out = run(&[
+            "check",
+            "--bundle",
+            bundle.to_str().unwrap(),
+            "--format",
+            "json",
+        ]);
+        let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert!(out.status.success(), "{report}");
+        report["bundle"]["bundleHash"].as_str().unwrap().to_owned()
+    };
+    let packaged = |name: &str| {
+        let output = dir.join(name);
+        assert!(run(&[
+            "package",
+            "--bundle",
+            source.to_str().unwrap(),
+            "--output",
+            output.to_str().unwrap(),
+        ])
+        .status
+        .success());
+        output
+    };
+    let before = checked(&source);
+    assert_eq!(before, checked(&packaged("first")));
+
+    // A development companion never reaches the package or its digest.
+    let mut companion = std::fs::read(source.join("dev.yaml")).unwrap();
+    companion.extend_from_slice(b"# local note\n");
+    std::fs::write(source.join("dev.yaml"), companion).unwrap();
+    assert_eq!(checked(&source), before);
+
+    let template = source.join("templates/letter.typ");
+    let mut text = std::fs::read(&template).unwrap();
+    text.extend_from_slice(b"\n// corrected\n");
+    std::fs::write(&template, text).unwrap();
+    let after = checked(&source);
+    assert_ne!(after, before);
+    assert_eq!(after, checked(&packaged("second")));
+
+    let compiled = run(&[
+        "compile",
+        "--bundle",
+        source.to_str().unwrap(),
+        "--type",
+        "letter",
+        "--data",
+        source.join("fixtures/data.json").to_str().unwrap(),
+        "--issued-at",
+        "2026-01-01T00:00:00Z",
+        "--output",
+        dir.join("letter.pdf").to_str().unwrap(),
+        "--format",
+        "json",
+    ]);
+    let summary: serde_json::Value = serde_json::from_slice(&compiled.stdout).unwrap();
+    assert_eq!(summary["packageDigest"], format!("sha256:{after}"));
+}
+
+#[test]
+fn check_refuses_source_that_no_package_can_hold() {
+    let dir = tempdir();
+    assert!(run(&["init", dir.to_str().unwrap()]).status.success());
+    std::fs::write(dir.join("old\tnote.txt"), "note").unwrap();
+    let out = run(&["check", "--bundle", dir.to_str().unwrap()]);
+    assert_eq!(out.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("document-generation.bundle.refused-entry")
+            && stderr.contains("has a control character in its name"),
+        "{stderr}"
+    );
+}
+
+#[test]
 fn package_command_writes_repeatable_verified_envelopes_and_revision() {
     let dir = tempdir();
     run(&["init", dir.to_str().unwrap()]);

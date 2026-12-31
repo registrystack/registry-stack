@@ -8368,6 +8368,7 @@ name = "registry-rstack-service"
 version = "0.63.0"
 dependencies = [
  "registry-platform-config",
+ "serde_json",
 ]
 
 [[package]]

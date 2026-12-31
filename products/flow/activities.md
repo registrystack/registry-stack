@@ -265,7 +265,9 @@ applies to the original worker.
 
 For `render-document` select `documentType`, `version` and `locale`. A
 contract of format v1alpha1 also names `template`, which must equal
-`documentType`. Pin the package digest. Authorize the renderer only for the
+`documentType`. Pin the package digest that `registry-document-generation package`
+prints. The host compares it with the served package before it plans or
+starts, and names both digests if they differ. Authorize the renderer only for the
 mapped template fields and the confirmed `issuedAt` instant. A render
 cannot turn a proposed date into a confirmed fact.
 

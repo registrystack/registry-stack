@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- BREAKING: `check` and `compile` report one digest for a source bundle and the
+  package built from it.
+  For source, `bundleHash`, and `packageDigest` in `compile --format json`,
+  cover every file of the bundle.
+  This affects anyone who recorded the hash of a source bundle. Read it again
+  with `registry-document-generation check --bundle BUNDLE --format json`. For
+  source it is the digest of a package built without `--revision`. A package
+  built with `--revision` has its own digest, which `package` prints. Digests
+  of existing packages stay the same.
+
+  Commands that read source now also refuse a bundle that `package` refuses,
+  such as one with two file names that differ only in letter case, or with a
+  file above 64 MiB. Move such files out of the bundle, then run
+  `registry-document-generation check --bundle BUNDLE`.
 - `registry-document-generation generate templates BUNDLE --output FILE` writes
   the version, locales and data schema of each document type. Another tool can
   compare them with what it sends. The members match the export of
