@@ -6,6 +6,11 @@ use std::fs;
 use std::path::Path;
 use std::process::{Command, Output};
 
+#[path = "fixtures/executable.rs"]
+mod executable;
+#[path = "fixtures/owner_tools.rs"]
+mod owner_tools;
+
 const API_VERSION: &str = "id.registrystack.org/formats/rstack/access-report/v1alpha1";
 const KIND: &str = "RStackAccessReport";
 
@@ -66,13 +71,14 @@ fn fixture() -> tempfile::TempDir {
     fixture
 }
 
+fn service(root: &Path, args: &[&str]) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_rstack"));
+    command.current_dir(root).arg("service").args(args);
+    command
+}
+
 fn run(root: &Path, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_rstack"))
-        .current_dir(root)
-        .args(["service"])
-        .args(args)
-        .output()
-        .unwrap()
+    service(root, args).output().unwrap()
 }
 
 fn stdout(output: Output) -> String {
@@ -933,7 +939,7 @@ fn access_report_shows_service_access_profiles_and_diffs_profile_only_changes() 
         )
     );
 
-    // Two projects of the same product kind each receive the role's profiles for that kind.
+    // With two registers, the report must keep the profiles of each project separate.
     fs::create_dir_all(root.join("licences-register")).unwrap();
     fs::write(
         root.join("licences-register/registry.yaml"),
@@ -945,6 +951,11 @@ fn access_report_shows_service_access_profiles_and_diffs_profile_only_changes() 
             "      permits: {path: register}\n",
             "      permits: {path: register}\n      licences: {path: licences-register}\n",
         )
+        .replace("accessProfiles: {breg:", "accessProfiles: {permits:")
+        .replace(
+            "permits: [read], evidence: [run]",
+            "permits: [read], licences: [read], evidence: [run]",
+        )
         .replace("products: [permits]", "products: [licences, permits]");
     fs::write(root.join("service.yaml"), &two_breg).unwrap();
     let two_breg_json: Value =
@@ -955,9 +966,16 @@ fn access_report_shows_service_access_profiles_and_diffs_profile_only_changes() 
     );
     fs::write(root.join("two-breg.json"), two_breg_json.to_string()).unwrap();
 
-    let two_breg_widened = two_breg.replace(
-        "accessProfiles: {breg: [read], evidence: [run]}",
-        "accessProfiles: {breg: [read, write], evidence: [run]}",
+    let licences_only = two_breg.replace("licences: [read]", "licences: [read, write]");
+    fs::write(root.join("service.yaml"), &licences_only).unwrap();
+    assert_eq!(
+        stdout(report(root, &["--against", "two-breg.json"])),
+        "widened: renewal adds service access profile write for licences\n"
+    );
+
+    let two_breg_widened = licences_only.replace(
+        "permits: [read], licences:",
+        "permits: [read, write], licences:",
     );
     fs::write(root.join("service.yaml"), two_breg_widened).unwrap();
     assert_eq!(
@@ -1211,8 +1229,20 @@ fn a_kept_report_is_optional_until_written_and_fails_closed_when_stale() {
     let fixture = fixture();
     let root = fixture.path();
     let kept = root.join("access-report.txt");
-    let check = ["check", "service.yaml", "--format", "json"];
-    stdout(run(root, &check));
+    // The product manifests in this report fixture are synthetic.
+    let tools = owner_tools::OwnerTools::write(&root.join("owner-tools"));
+    owner_tools::write_register(&root.join("register"), "permits", &["read"]);
+    let check = || {
+        let mut command = service(root, &["check", "service.yaml", "--format", "json"]);
+        tools.select(&mut command);
+        command.output().unwrap()
+    };
+    stdout(check());
+    let calls = tools.calls();
+    for tool in ["RSTACK_BREGCTL_BIN", "RSTACK_EVIDENCECTL_BIN"] {
+        let prefix = format!("{tool} --format json check ");
+        assert!(calls.iter().any(|call| call.starts_with(&prefix)), "{calls:?}");
+    }
     stdout(report(root, &["--check"]));
     assert!(!kept.exists());
 
@@ -1221,12 +1251,9 @@ fn a_kept_report_is_optional_until_written_and_fails_closed_when_stale() {
         fs::read_to_string(&kept).unwrap(),
         include_str!("access-report.golden.txt")
     );
-    stdout(run(root, &check));
+    stdout(check());
     fs::write(root.join("service.yaml"), changed_service()).unwrap();
-    for result in [
-        run(root, &check),
-        report(root, &["--check", "--format", "json"]),
-    ] {
+    for result in [check(), report(root, &["--check", "--format", "json"])] {
         assert_eq!(result.status.code(), Some(1), "{result:?}");
         assert!(result.stderr.is_empty(), "{result:?}");
         let refusal: Value = serde_json::from_slice(&result.stdout).unwrap();
@@ -1248,10 +1275,10 @@ fn a_kept_report_is_optional_until_written_and_fails_closed_when_stale() {
         include_str!("access-report.golden.txt")
     );
     stdout(report(root, &["--write"]));
-    stdout(run(root, &check));
+    stdout(check());
 
     fs::write(&kept, "synthetic-untrusted-text-should-stay-private").unwrap();
-    let result = run(root, &check);
+    let result = check();
     assert_eq!(result.status.code(), Some(1), "{result:?}");
     let refusal = String::from_utf8(result.stdout).unwrap();
     assert!(
