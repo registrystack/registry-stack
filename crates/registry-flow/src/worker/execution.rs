@@ -29,6 +29,16 @@ fn prevention_is_for_the_attempted_key_only() {
     ));
 }
 
+#[test]
+fn a_repeated_call_alone_does_not_change_the_receipt_rules() {
+    let repeat = json!({"kind":"pass","site":"visit","pass":2});
+    let call = json!({"kind":"call","site":"visit","target":"inspection","digest":"fixture"});
+    let merge = json!({"kind":"pass","site":"again","pass":1});
+    assert!(!in_round(&json!([repeat, call])));
+    assert!(in_round(&json!([merge, repeat, call])));
+    assert!(in_round(&json!([merge, call])));
+}
+
 fn timestamp(ms: i64) -> Result<DateTime<Utc>> {
     DateTime::from_timestamp_millis(ms).ok_or(Error::Invalid)
 }
@@ -337,13 +347,19 @@ fn closing(state: &Execution, key: &str) -> bool {
     state.stopping || state.leaving(key).is_some()
 }
 
-/// This read is repeated while another step waits.
-fn in_pass(request: &Invocation) -> bool {
-    request.protected["occurrence"]["scope"]
-        .as_array()
-        .is_some_and(|scope| scope.iter().any(|frame| frame["kind"] == "pass"))
+/// A repeat decorates the call at the same site. A merge has its own site.
+fn in_round(path: &Value) -> bool {
+    path.as_array().is_some_and(|scope| {
+        scope.iter().enumerate().any(|(i, frame)| {
+            frame["kind"] == "pass"
+                && !scope
+                    .get(i + 1)
+                    .is_some_and(|next| next["kind"] == "call" && next["site"] == frame["site"])
+        })
+    })
 }
 
+/// This read is repeated while another step waits.
 fn repeats(request: &Invocation) -> bool {
     request.protected["occurrence"]["scope"]
         .as_array()
@@ -2527,6 +2543,7 @@ impl Flow {
         if e.get::<_, Option<&str>>("reason") == Some("evidence-conflict") {
             return acknowledge(tx, ticket, &row).await;
         }
+        let scope = &a.request.protected["occurrence"]["scope"];
         if let Some(disposition) = e.get::<_, Option<&str>>("disposition") {
             // A decision made after the owner closed this round cannot
             // contradict its expiry. An earlier decision still can.
@@ -2536,7 +2553,7 @@ impl Flow {
                     if saved_acceptance.as_ref().and_then(|task| task.due_at).is_some_and(|due| *at >= due))
                 && e.get::<_, Option<Value>>("output")
                     .is_some_and(|v| v["status"] == "expired")
-                && in_pass(&a.request)
+                && in_round(scope)
             {
                 return acknowledge(tx, ticket, &row).await;
             }
@@ -2617,7 +2634,7 @@ impl Flow {
             } if operation.activity == registry_flow_core::Activity::RunRegistryAction
                 && matches!(output["status"].as_str(), Some("refused" | "conflict"))
                 && !prevented(evidence, &a.request.operation_key)
-                && in_pass(&a.request) =>
+                && in_round(scope) =>
             {
                 Observation::Unknown
             }
