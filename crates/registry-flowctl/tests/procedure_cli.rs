@@ -154,7 +154,7 @@ fn inspect_previews_each_calendar_from_the_given_instant_without_changing_the_pl
         .unwrap();
     let manifest = project.join("flow.yaml");
     let mut yaml = std::fs::read_to_string(&manifest).unwrap();
-    yaml.push_str("  visits:\n    file: processes/visits.bpmn\n    schedule: {id: site_visits, weekdays: [sunday], at: '02:30', timezone: America/New_York, lateStartMinutes: 0}\n    asService: {role: licence-reader, products: [register]}\n");
+    yaml.push_str("  visits:\n    file: processes/visits.bpmn\n    callers: {schedule: {id: site_visits, weekdays: [sunday], at: '02:30', timezone: America/New_York, lateStartMinutes: 0}}\n    asService: {role: licence-reader, products: [register]}\n");
     std::fs::write(manifest, yaml).unwrap();
     let batch = std::fs::read_to_string(project.join("processes/weekly_check.bpmn")).unwrap();
     std::fs::write(

@@ -436,8 +436,17 @@ impl Plan for InstalledPlan {
         Ok(())
     }
 
+    fn page(&self, trigger: &str) -> Option<&core::Page> {
+        let process = self.checked.processes.get(trigger)?;
+        process.definition.callers.as_ref()?.page.as_ref()
+    }
+
     fn validate_admission(&self, trigger: &str, role: &str, input: &Value) -> Result<()> {
         self.authorize(trigger, role)?;
+        self.validate_input(trigger, input)
+    }
+
+    fn validate_input(&self, trigger: &str, input: &Value) -> Result<()> {
         if let Some(plan) = self.execution() {
             return plan
                 .begin("admission", trigger, input, 0)

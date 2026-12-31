@@ -509,7 +509,8 @@ impl Draft {
         self.outputs = t.fields.iter().map(|(k, f)| Port::new(k, f)).collect();
         let callers = place.process.and_then(|p| p.definition.callers.as_ref());
         self.machine_roles = callers
-            .map(|c| c.machine.roles.to_vec())
+            .and_then(|c| c.machine.as_ref())
+            .map(|m| m.roles.to_vec())
             .unwrap_or_default();
         let process = place.process.map_or("processes", |p| &p.id);
         let at = format!("{process}.callers");
@@ -573,13 +574,14 @@ impl Draft {
             self.edit(
                 "flow.yaml",
                 &at,
-                "Use only approved machine roles in callers.machine.roles for this request.",
+                "Name who may start this request. Use callers.page for people and callers.machine for systems, with their roles.",
             );
             if callers.is_none()
                 || old.is_none_or(|s| s.kind != Kind::Request || s.reference != self.reference)
             {
-                self.questions
-                    .push("Which approved machine role may start this request?".into());
+                self.questions.push(
+                    "Who may start this request? Name roles under callers.page, callers.machine or both.".into(),
+                );
             }
             if old.is_some_and(|s| s.kind == Kind::Event) {
                 self.edit(file,"definitions and startEvent","Remove the former message and messageEventDefinition and retire the event binding.");

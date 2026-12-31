@@ -30,6 +30,20 @@ fn label(value: &Value) -> &str {
     value.as_str().filter(|s| !s.is_empty()).unwrap_or("—")
 }
 
+/// Who or what can start each flow, and whether anybody compared the roles.
+pub(super) fn starts(out: &mut impl Write, body: &Value) -> io::Result<()> {
+    for (_, sentence) in items(&body["starts"]) {
+        writeln!(out, "{}", label(sentence))?;
+    }
+    if body["rolesCompared"] == false {
+        writeln!(
+            out,
+            "The role names were not compared with service.yaml. Add --service FILE to compare them."
+        )?;
+    }
+    Ok(())
+}
+
 /// A step may wait on a condition that names some of the codes only. This is
 /// often meant, so it is said and never refused.
 pub(super) fn open_codes(out: &mut impl Write, plan: &Value) -> io::Result<()> {
@@ -272,11 +286,7 @@ pub(super) fn inspect(out: &mut impl Write, body: &Value) -> io::Result<()> {
         if let Some(role) = plan["definition"]["asService"]["role"].as_str() {
             writeln!(out, "  Runs as {role}")?;
         }
-        if let Some(roles) = plan["definition"]["callers"]["machine"]["roles"].as_array() {
-            for role in roles {
-                writeln!(out, "  Accepts requests from {}", label(role))?;
-            }
-        }
+        writeln!(out, "  {}", label(&body["starts"][process]))?;
         for (step, detail) in items(&plan["steps"]) {
             let item = &body["objects"][format!("{process}.{step}")];
             writeln!(

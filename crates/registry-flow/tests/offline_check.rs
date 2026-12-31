@@ -357,6 +357,66 @@ fn runtime_check_refuses_what_startup_refuses() {
     );
     assert_eq!(codes(&mounted), []);
 
+    // The client of Session proves a person on every call, and may use nothing
+    // that a page does not need.
+    let page = naming
+        .replace("mayNamePerson: true", "pageCalls: true")
+        .replace(
+            r#""quote:result": read-result"#,
+            r#""quote:result": read-all"#,
+        );
+    assert!(page.contains("read-all\n  supervisor"));
+    assert_eq!(
+        codes(&page),
+        [
+            (
+                "/clients/counter/role".to_owned(),
+                "flow.runtime.page-role".to_owned()
+            ),
+            (
+                "/clients/counter/pageCalls".to_owned(),
+                "flow.runtime.page-without-call-context".to_owned()
+            ),
+            (
+                "/clients/counter/scopes".to_owned(),
+                "flow.runtime.page-permission".to_owned()
+            )
+        ]
+    );
+
+    // flow-page-calls.yaml, as the identity generation writes it.
+    let generated = r#"authentication:
+  callContext:
+    jwksSource:
+      documentRef: secret:file/session-call-context.jwks.json
+      type: static
+    trustDomain: https://permits.example
+clients:
+  flow-pages:
+    pageCalls: true
+    scopes:
+      flow:read-own: read-own
+      flow:read-result: read-result
+      flow:start: start
+"#;
+    let (context, client) = generated.split_once("clients:\n").unwrap();
+    let joined = filled
+        .replace("authentication:\n", context)
+        .replace("\nclients:\n", &format!("\nclients:\n{client}"))
+        .replace(
+            "  environment: {}",
+            &format!("  environment: {{}}\n  file: {{root: {}}}", root.display()),
+        );
+    assert_eq!(codes(&joined), []);
+    // Only a page client goes without a role.
+    assert_eq!(
+        codes(&filled.replace("    role: counter-intake\n", "")),
+        [(
+            "/clients/counter".to_owned(),
+            "flow.runtime.no-role".to_owned()
+        )]
+    );
+
     let clients = filled.find("clients:\n").unwrap();
     let audit = filled.find("audit:\n").unwrap();
     let with_clients =

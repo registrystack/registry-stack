@@ -18,9 +18,9 @@ use std::collections::HashMap;
 use uuid::Uuid;
 
 const ISSUER: &str = "https://issuer.example/services";
-const PEOPLE: &str = "https://issuer.example/people";
-const SESSION: &str = "https://permits.example";
-const AUDIENCE: &str = "urn:example:flow";
+pub(super) const PEOPLE: &str = "https://issuer.example/people";
+pub(super) const SESSION: &str = "https://permits.example";
+pub(super) const AUDIENCE: &str = "urn:example:flow";
 
 /// The installed plan, with a step that needs the person who applied.
 struct Needing(Arc<dyn Plan>);
@@ -43,6 +43,12 @@ impl Plan for Needing {
     fn authorize(&self, t: &str, r: &str) -> Result<()> {
         self.0.authorize(t, r)
     }
+    fn page(&self, t: &str) -> Option<&registry_flow_core::Page> {
+        self.0.page(t)
+    }
+    fn validate_input(&self, t: &str, i: &Value) -> Result<()> {
+        self.0.validate_input(t, i)
+    }
     fn validate_admission(&self, t: &str, r: &str, i: &Value) -> Result<()> {
         self.0.validate_admission(t, r, i)
     }
@@ -51,24 +57,41 @@ impl Plan for Needing {
     }
 }
 
-struct Portal {
-    flow: Flow,
-    root: String,
+pub(super) struct Portal {
+    pub(super) flow: Flow,
+    pub(super) root: String,
     services: PrivateJwk,
     session: PrivateJwk,
-    http: reqwest::Client,
+    pub(super) http: reqwest::Client,
     server: tokio::task::JoinHandle<()>,
     _dir: tempfile::TempDir,
 }
 
 impl Portal {
     async fn open(needs_person: bool) -> Self {
-        let (mut flow, _, dir) = customer_fixture(
-            Arc::new(Controlled::default()),
-            false,
-            recovery::project(false),
-        )
-        .await;
+        Self::with(needs_person, recovery::project(false)).await
+    }
+
+    /// The same flow, started by these callers.
+    pub(super) async fn page(callers: &str) -> Self {
+        Self::page_for(callers, false).await
+    }
+
+    pub(super) async fn page_for(callers: &str, needs_person: bool) -> Self {
+        let mut files = recovery::project(false);
+        let text = String::from_utf8(files.remove("flow.yaml").unwrap()).unwrap();
+        let machine = "{machine: {roles: [intake]}}";
+        assert!(text.contains(machine));
+        files.insert(
+            "flow.yaml".into(),
+            text.replace(machine, callers).into_bytes(),
+        );
+        Self::with(needs_person, files).await
+    }
+
+    async fn with(needs_person: bool, files: registry_flow_core::Index<Vec<u8>>) -> Self {
+        let (mut flow, _, dir) =
+            customer_fixture(Arc::new(Controlled::default()), false, files).await;
         if needs_person {
             let plan: Arc<dyn Plan> = Arc::new(Needing(flow.plans[&flow.active].clone()));
             flow.plans = Arc::new(HashMap::from([(flow.active, plan)]));
@@ -80,9 +103,21 @@ impl Portal {
             role: "intake".into(),
             scopes: BTreeMap::from([
                 ("start".into(), Permission::Start),
+                ("own".into(), Permission::ReadOwn),
                 ("all".into(), Permission::ReadAll),
             ]),
             may_name_person,
+            page_calls: false,
+        };
+        let page = Machine {
+            role: "session".into(),
+            scopes: BTreeMap::from([
+                ("start".into(), Permission::Start),
+                ("own".into(), Permission::ReadOwn),
+                ("result".into(), Permission::ReadResult),
+            ]),
+            may_name_person: false,
+            page_calls: true,
         };
         let api = Arc::new(Api {
             flow: flow.clone(),
@@ -93,7 +128,11 @@ impl Portal {
                     vec![Algorithm::ES256],
                     vec!["at+jwt".into()],
                 )
-                .with_allowed_clients(vec!["portal".into(), "office".into()]),
+                .with_allowed_clients(vec![
+                    "portal".into(),
+                    "office".into(),
+                    "session".into(),
+                ]),
                 Arc::new(JwksFetcher::new_static(
                     parse_static_jwks(&jwks(&services)).unwrap(),
                     JwksFetcherConfig::defaults(),
@@ -107,6 +146,7 @@ impl Portal {
             machines: BTreeMap::from([
                 ("portal".into(), machine(true)),
                 ("office".into(), machine(false)),
+                ("session".into(), page),
             ]),
             hooks: BTreeMap::new(),
         });
@@ -129,18 +169,18 @@ impl Portal {
     }
 
     /// The service's own token, as Session obtains it for one call.
-    fn bearer(&self, client: &str) -> String {
+    pub(super) fn bearer(&self, client: &str) -> String {
         let now = Utc::now().timestamp();
         sign_compact_jwt_with_key(
             &self.services,
             "at+jwt",
             self.services.kid.as_deref().unwrap(),
-            json!({"iss":ISSUER,"aud":AUDIENCE,"client_id":client,"sub":client,"scope":"start all",
+            json!({"iss":ISSUER,"aud":AUDIENCE,"client_id":client,"sub":client,"scope":"start all own result",
                 "iat":now,"exp":now+120,"registry_actor_kind":"service","jti":Uuid::new_v4()}),
         )
     }
 
-    fn sign(&self, claims: &Value) -> String {
+    pub(super) fn sign(&self, claims: &Value) -> String {
         sign_compact_jwt_with_key(
             &self.session,
             "txntoken+jwt",
@@ -184,7 +224,7 @@ impl Portal {
         assert_eq!(self.runs().await, before, "{key} left a run");
     }
 
-    async fn runs(&self) -> i64 {
+    pub(super) async fn runs(&self) -> i64 {
         let db = self.flow.db.protected_session().await.unwrap();
         db.query_one("SELECT count(*) FROM flow_runs", &[])
             .await
@@ -192,7 +232,7 @@ impl Portal {
             .get(0)
     }
 
-    async fn admitted(&self, admission: &Value) -> Value {
+    pub(super) async fn admitted(&self, admission: &Value) -> Value {
         let run: Uuid = serde_json::from_value(admission["run"].clone()).unwrap();
         let db = self.flow.db.protected_session().await.unwrap();
         db.query_one(
@@ -204,7 +244,7 @@ impl Portal {
         .get(0)
     }
 
-    async fn producer(&self, admission: &Value) -> Value {
+    pub(super) async fn producer(&self, admission: &Value) -> Value {
         let run: Uuid = serde_json::from_value(admission["run"].clone()).unwrap();
         let db = self.flow.db.protected_session().await.unwrap();
         db.query_one("SELECT producer FROM flow_runs WHERE run_id=$1", &[&run])
@@ -221,7 +261,7 @@ impl Drop for Portal {
 }
 
 /// What Session signs for a page function that runs as the service.
-fn claims(person: &str, bearer: &str) -> Value {
+pub(super) fn claims(person: &str, bearer: &str) -> Value {
     let now = Utc::now().timestamp();
     json!({
         "txn":"call-1","jti":Uuid::new_v4(),"sub":person,"aud":SESSION,"iat":now,"exp":now+60,

@@ -8,7 +8,7 @@ use crate::{
 };
 use registry_platform_config::{
     identity_facts::{ActorKind, IdentityFacts},
-    service_roles::{assign_roles, connection_profiles, derive_roles, RoleAuthority, ServiceRoles},
+    service_roles::{derive_roles, RoleAuthority, ServiceRoles},
 };
 use registry_platform_yaml::{LocalId, UniqueList};
 use std::collections::{BTreeSet, VecDeque};
@@ -487,7 +487,8 @@ impl Plan {
         self.processes
             .get(process)
             .and_then(|p| p.definition.callers.as_ref())
-            .is_some_and(|c| c.machine.roles.iter().any(|id| id.as_str() == role))
+            .and_then(|c| c.machine.as_ref())
+            .is_some_and(|m| m.roles.iter().any(|id| id.as_str() == role))
     }
 
     /// Resolve an exact installed selection. Neither aliases nor settings
@@ -541,67 +542,17 @@ impl Plan {
         Ok(authority)
     }
 
-    /// Check the roles from the installation using the same platform resolver
-    /// as machine functions. This is separate from checking a standalone draft.
-    pub fn check_roles(&self, roles: &ServiceRoles) -> Checked<()> {
-        let connections = self
-            .contracts
-            .iter()
-            .filter_map(|(alias, contract)| {
-                Some((
-                    alias.as_str(),
-                    crate::provider_role_product(&contract.provider)?,
-                ))
-            })
-            .collect();
-        for p in self.processes.values() {
-            let role = |id: &LocalId| {
-                let assignment = assign_roles(roles, &[id.to_string()])
-                    .map_err(|_private_role_assignment| missing(&p.id))?;
-                if assignment.actor_kind != ActorKind::Service {
-                    return Err(missing(&p.id));
-                }
-                Ok(assignment)
-            };
-            if let Some(callers) = &p.definition.callers {
-                for id in &callers.machine.roles {
-                    role(id)?;
-                }
-            }
-            if let Some(s) = &p.definition.as_service {
-                let assigned = role(&s.role)?;
-                for product in &s.products {
-                    connection_profiles(roles, &assigned, &connections, product.as_str())
-                        .ok_or_else(|| missing(&p.id))?;
-                }
-            }
-        }
-        Ok(())
-    }
-
     fn trigger(&self, p: &Process) -> Checked<Fields> {
         let start = &p.steps[&p.start];
-        let scheduled = start.kind == Kind::Request && start.reference == "scheduled";
-        if scheduled != self.schedule(&p.id).is_some() {
-            return Err(problem(
-                "schedule.pair",
-                &p.start,
-                "The schedule declaration and the BPMN start do not match.",
-                "Pair the service's schedule in flow.yaml with a single empty flow:scheduled extension on its start event.",
-            ));
-        }
-        if scheduled {
+        // The loader has already matched the callers with this start.
+        if start.reference == "scheduled" {
             return Ok(crate::schedule::input_fields());
         }
         let (alias, key) = start
             .reference
             .split_once('.')
             .ok_or_else(|| missing(&p.start))?;
-        let roles = p.definition.callers.as_ref().map(|c| &c.machine.roles);
         let event = start.kind == Kind::Event;
-        if event && roles.is_some() || !event && roles.is_none_or(|r| r.is_empty()) {
-            return Err(missing(&p.start));
-        }
         if !event && alias == "local" {
             return self
                 .local

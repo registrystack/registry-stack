@@ -1511,3 +1511,294 @@ fn legacy_import_cannot_bypass_the_version_check_with_null_settlement_fields() {
         );
     }
 }
+
+/// The quote starter with this text in place of its callers line.
+fn quote_with(callers: &str) -> Result<Project, registry_flow_core::Errors> {
+    let mut files = starter("quote").sources().clone();
+    replace(
+        &mut files,
+        "flow.yaml",
+        "    callers: {machine: {roles: [counter-intake]}}\n",
+        callers,
+    );
+    load_sources(files)
+}
+
+/// The code, the place and the words of the only finding.
+fn refusal(result: Result<Project, registry_flow_core::Errors>) -> (String, String, String) {
+    let errors = result.expect_err("a refused start");
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    let d = &errors[0];
+    let source = d.source.as_ref().unwrap();
+    assert_eq!(source.file, "flow.yaml");
+    assert!(source.line.is_some(), "{d:?}");
+    (
+        d.code.clone(),
+        d.path.clone(),
+        format!("{} {}", d.message, d.suggested_action),
+    )
+}
+
+#[test]
+fn a_flow_without_callers_says_nobody_may_start_it() {
+    for callers in ["", "    callers: {}\n"] {
+        let (code, path, text) = refusal(quote_with(callers));
+        assert_eq!(code, "flow.callers.missing");
+        assert_eq!(path, "/processes/quote");
+        assert_eq!(
+            text,
+            "Nobody may start this flow. Add callers with page, machine or schedule, or start the diagram with an event."
+        );
+    }
+}
+
+#[test]
+fn an_empty_list_of_roles_is_refused_and_never_means_everybody() {
+    for (callers, path) in [
+        ("{page: {roles: []}}", "/processes/quote/callers/page/roles"),
+        (
+            "{machine: {roles: []}}",
+            "/processes/quote/callers/machine/roles",
+        ),
+        (
+            "{page: {}, machine: {roles: []}}",
+            "/processes/quote/callers/machine/roles",
+        ),
+    ] {
+        let (code, at, text) = refusal(quote_with(&format!("    callers: {callers}\n")));
+        assert_eq!(
+            (code.as_str(), at.as_str()),
+            ("flow.callers.roles-empty", path)
+        );
+        assert!(
+            text.starts_with("The list of roles is empty. Name a role"),
+            "{text}"
+        );
+        // Nobody signs in for a system, so a page is no advice for it.
+        assert_eq!(text.contains("page: {}"), path.contains("page"), "{text}");
+    }
+    // A key without a value is a slip, and it must not open the flow.
+    for callers in [
+        "    callers:\n      page:\n",
+        "    callers:\n      page:\n        roles:\n",
+        "    callers:\n      page:\n      machine: {roles: [counter-intake]}\n",
+    ] {
+        assert_eq!(refusal(quote_with(callers)).0, "config.null-value");
+    }
+}
+
+#[test]
+fn an_event_in_the_diagram_is_the_only_start_of_its_flow() {
+    for callers in [
+        "{page: {}}",
+        "{page: {roles: [officer]}}",
+        "{machine: {roles: [address-notifier]}}",
+    ] {
+        let mut files = starter("notify").sources().clone();
+        replace(
+            &mut files,
+            "flow.yaml",
+            "    asService:",
+            &format!("    callers: {callers}\n    asService:"),
+        );
+        let (code, path, text) = refusal(load_sources(files));
+        assert_eq!(code, "flow.callers.not-alone");
+        assert_eq!(path, "/processes/notify/callers");
+        assert_eq!(
+            text,
+            "A schedule cannot stand with another caller, and a flow that an event starts has none. Use a second flow."
+        );
+    }
+    // The diagram names the event, so flow.yaml has no word for it.
+    let error = refusal(quote_with("    callers: {event: register.changed}\n"));
+    assert_eq!(error.0, "config.unknown-key");
+}
+
+#[test]
+fn a_role_must_exist_in_the_service_and_fit_its_caller() {
+    use registry_platform_config::service_roles::decode_service_roles;
+    let roles = decode_service_roles(
+        "service.yaml",
+        br#"apiVersion: id.registrystack.org/formats/rstack/service/v1alpha1
+kind: RStackService
+roles:
+  officer: {actorKind: human, accessProfiles: {casework: [officer]}}
+  helper: {actorKind: agent, accessProfiles: {casework: [officer]}}
+  tax-office: {actorKind: service, accessProfiles: {flow: [intake]}}
+"#,
+    )
+    .unwrap();
+    let checked = |callers: &str| {
+        quote_with(&format!("    callers: {callers}\n"))
+            .unwrap()
+            .plan
+            .check_roles(&roles)
+    };
+    for callers in [
+        "{page: {}}",
+        "{page: {roles: [officer]}}",
+        "{machine: {roles: [tax-office]}}",
+        "{page: {roles: [officer]}, machine: {roles: [tax-office]}}",
+    ] {
+        checked(callers).unwrap_or_else(|e| panic!("{callers} {e:?}"));
+    }
+    for (callers, code, path, text) in [
+        (
+            "{page: {roles: [officer, oficer]}}",
+            "flow.callers.role-unknown",
+            "/processes/quote/callers/page/roles/1",
+            "service.yaml has no role oficer. Add it there or correct the name.",
+        ),
+        (
+            "{machine: {roles: [taxes]}}",
+            "flow.callers.role-unknown",
+            "/processes/quote/callers/machine/roles/0",
+            "service.yaml has no role taxes. Add it there or correct the name.",
+        ),
+        (
+            "{page: {roles: [tax-office]}}",
+            "flow.callers.role-kind",
+            "/processes/quote/callers/page/roles/0",
+            "The role tax-office has the wrong kind. Use a human role under page and a service role under machine.",
+        ),
+        (
+            "{page: {roles: [helper]}}",
+            "flow.callers.role-kind",
+            "/processes/quote/callers/page/roles/0",
+            "The role helper has the wrong kind. Use a human role under page and a service role under machine.",
+        ),
+        (
+            "{page: {}, machine: {roles: [officer]}}",
+            "flow.callers.role-kind",
+            "/processes/quote/callers/machine/roles/0",
+            "The role officer has the wrong kind. Use a human role under page and a service role under machine.",
+        ),
+    ] {
+        let d = checked(callers).expect_err(callers);
+        assert_eq!((d.code.as_str(), d.path.as_str()), (code, path));
+        assert_eq!(format!("{} {}", d.message, d.suggested_action), text);
+        assert_eq!(d.file, "flow.yaml");
+    }
+}
+
+#[test]
+fn a_page_role_never_admits_a_system() {
+    let plan = quote_with("    callers: {page: {roles: [counter-intake]}}\n")
+        .unwrap()
+        .plan;
+    assert!(!plan.admits_machine_role("quote", "counter-intake"));
+    assert!(plan
+        .validate_admission("quote", "counter-intake", &json!({"level":0}))
+        .is_err());
+    let open = quote_with("    callers: {page: {}}\n").unwrap().plan;
+    assert!(!open.admits_machine_role("quote", "counter-intake"));
+}
+
+#[test]
+fn one_sentence_names_everything_that_can_start_a_flow() {
+    let sentence = |callers: &str| {
+        quote_with(&format!("    callers: {callers}\n"))
+            .unwrap()
+            .plan
+            .start_sentence("quote")
+    };
+    for (callers, text) in [
+        (
+            "{page: {}}",
+            r#""quote" can be started by anybody who signs in."#,
+        ),
+        (
+            "{page: {roles: [resident]}}",
+            r#""quote" can be started by people with the role resident."#,
+        ),
+        (
+            "{page: {roles: [officer, clerk]}, machine: {roles: [tax-office]}}",
+            r#""quote" can be started by people with one of the roles officer, clerk and by systems with the role tax-office."#,
+        ),
+        (
+            "{machine: {roles: [tax-office, customs]}}",
+            r#""quote" can be started by systems with one of the roles tax-office, customs."#,
+        ),
+    ] {
+        assert_eq!(sentence(callers), text);
+    }
+    let permit = starter("permit").plan;
+    assert_eq!(
+        permit.start_sentence("permit_issue"),
+        r#""permit_issue" can be started by the event application_submitted of breg.events."#
+    );
+    // The name on the canvas is what the author and the operator know.
+    let mut files = starter("quote").sources().clone();
+    replace(
+        &mut files,
+        "processes/quote.bpmn",
+        "<process id=\"quote\"",
+        "<process id=\"quote\" name=\"Quote a fee\"",
+    );
+    let named = load_sources(files).unwrap().plan;
+    assert_eq!(
+        named.start_sentence("quote"),
+        r#""Quote a fee" can be started by systems with the role counter-intake."#
+    );
+    // The approver reads the same sentence in the summary and in the review.
+    let sentence = named.start_sentence("quote");
+    assert_eq!(
+        named.owner_summary(None).services["quote"].statements[0],
+        sentence
+    );
+}
+
+#[test]
+fn opening_a_flow_to_more_people_is_a_risk_in_the_review() {
+    let review = |before: &str, after: &str| {
+        let project = |callers: &str| quote_with(&format!("    callers: {callers}\n")).unwrap();
+        registry_flow_core::owner_review::proposal(&project(after), Some(&project(before)))
+            .unwrap()
+            .text()
+    };
+    let officer = "{page: {roles: [officer]}}";
+    let wider = review(officer, "{page: {}}");
+    assert!(wider.contains("changes who can start it"), "{wider}");
+    assert!(wider.contains("people with the role officer"), "{wider}");
+    assert!(wider.contains("anybody who signs in"), "{wider}");
+    assert!(!review(officer, officer).contains("changes who can start it"));
+    // Another order admits the same people.
+    let both = "{page: {roles: [officer, clerk]}}";
+    let turned = review(both, "{page: {roles: [clerk, officer]}}");
+    assert!(!turned.contains("changes who can start it"), "{turned}");
+    // Fewer people is a change and no risk.
+    let project = |callers: &str| quote_with(&format!("    callers: {callers}\n")).unwrap();
+    let narrower =
+        registry_flow_core::owner_review::proposal(&project(officer), Some(&project(both)))
+            .unwrap();
+    let who = |list: &[String]| list.iter().any(|s| s.contains("who can start it"));
+    assert!(who(&narrower.changes) && !who(&narrower.widenings));
+}
+
+#[test]
+fn the_starts_example_shows_a_page_a_system_a_date_and_an_event() {
+    let project = starter("starts");
+    let report = project.test();
+    assert!(report.diagnostics.is_empty(), "{:?}", report.diagnostics);
+    assert_eq!(report.examples.len(), 4);
+    for (process, start) in [
+        (
+            "suggest",
+            r#""Suggest an item" can be started by anybody who signs in."#,
+        ),
+        (
+            "record",
+            r#""Record an item" can be started by people with the role officer and by systems with the role partner-library."#,
+        ),
+        (
+            "count",
+            r#""Count the items" can be started by the schedule monday, Monday at 08:00 in Asia/Tokyo."#,
+        ),
+        (
+            "moved",
+            r#""Note a moved item" can be started by the event item_moved of breg.items."#,
+        ),
+    ] {
+        assert_eq!(project.plan.start_sentence(process), start);
+    }
+}

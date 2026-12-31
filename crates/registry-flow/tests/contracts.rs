@@ -100,6 +100,51 @@ fn contracts_match_the_served_routes_and_shared_blocks() {
 }
 
 #[test]
+fn a_page_finds_its_own_routes_in_the_document() {
+    let docs = registry_flow::schema::documents().unwrap();
+    let api: serde_json::Value =
+        serde_json::from_slice(&docs["registry-flow.openapi.json"]).unwrap();
+    let schemas = &api["components"]["schemas"];
+    let list = &api["paths"]["/v1/runs"]["get"];
+    let param = |op: &serde_json::Value, name: &str| {
+        let params = op["parameters"].as_array().unwrap();
+        params.iter().find(|p| p["name"] == name).unwrap().clone()
+    };
+    assert_eq!(param(list, "Txn-Token")["required"], true);
+    assert_eq!(param(list, "cursor")["in"], "query");
+    assert_eq!(schemas["OwnRuns"]["properties"]["items"]["maxItems"], 64);
+    let status = &api["paths"]["/v1/runs/{run}"]["get"];
+    assert_eq!(param(status, "Txn-Token")["required"], false);
+    // What a page may show. Everything about the work inside stays out.
+    let mut shown: Vec<_> = schemas["OwnRun"]["properties"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    shown.sort_unstable();
+    assert_eq!(
+        shown,
+        [
+            "admittedAt",
+            "flow",
+            "outcome",
+            "output",
+            "run",
+            "state",
+            "statusLink",
+            "stopping",
+            "version"
+        ]
+    );
+    let start = &api["paths"]["/v1/flows/{flow}/runs"]["post"];
+    assert!(start["responses"]["403"]["description"]
+        .as_str()
+        .unwrap()
+        .contains("flow.start.role-required"));
+}
+
+#[test]
 fn start_declares_the_idempotency_key_bounds_and_refusal() {
     let docs = registry_flow::schema::documents().unwrap();
     let api: serde_json::Value =
@@ -170,7 +215,13 @@ fn operator_occurrence_details_are_optional_and_bounded_on_the_status_route() {
     assert_eq!(
         api["paths"]["/v1/runs/{run}"]["get"]["responses"]["200"]["content"]["application/json"]
             ["schema"]["$ref"],
-        "#/components/schemas/Status"
+        "#/components/schemas/RunResponse"
+    );
+    // A program gets the whole status, and a person on a page a short one.
+    assert_eq!(
+        types["RunResponse"]["oneOf"],
+        serde_json::json!([{"$ref":"#/components/schemas/Status"},
+            {"$ref":"#/components/schemas/OwnRun"}])
     );
 }
 

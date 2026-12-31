@@ -38,7 +38,7 @@ class CalendarSources(unittest.TestCase):
         self.assertNotEqual(package, other_package)
         self.assertEqual((pin, raw), (other_pin, other_raw))
         for path, site, local in ((first, calendar.TOKYO, "09:00:59"), (second, calendar.NEW_YORK, "09:01:00")):
-            schedule = read(path / "flow.yaml")["processes"]["weekly"]["schedule"]
+            schedule = read(path / "flow.yaml")["processes"]["weekly"]["callers"]["schedule"]
             zone = ZoneInfo(schedule["timezone"])
             due = datetime.fromisoformat(site.scheduled).astimezone(zone)
             observed = datetime.fromisoformat(site.observed).astimezone(zone)
@@ -60,9 +60,9 @@ class CalendarSources(unittest.TestCase):
     def test_machine_access_cannot_be_added_to_a_calendar_entry(self):
         checked, _ = self.build(calendar.NEW_YORK)
         source = read(checked / "flow.yaml")
-        source["processes"]["weekly"]["callers"] = source["processes"]["manual"]["callers"]
+        source["processes"]["weekly"]["callers"] |= source["processes"]["manual"]["callers"]
         write(checked / "flow.yaml", source)
-        flow(self.flow, "check", checked, error="flow.schedule.entry")
+        flow(self.flow, "check", checked, error="flow.callers.not-alone")
 
     def test_a_changed_procedure_fails_the_import_pin(self):
         checked, _ = self.build(calendar.TOKYO)

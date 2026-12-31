@@ -870,6 +870,7 @@ impl VerifiedCallContext {
                     sign_in,
                     sign_in_external: claims.rctx.sign_in_external,
                     product_issuer: claims.rctx.product_issuer,
+                    person_roles: claims.rctx.person_roles,
                 })
             }
             CallContextCallerKind::Service => {
@@ -969,18 +970,7 @@ impl VerifiedCallContext {
                     (None, Some(party)) => {
                         CallContextAudit::direct_page(hasher, &self.call_id, person, party)
                     }
-                    (None, None) => match self.direct_page_calls {
-                        DirectPageCalls::WithParty => {
-                            Err(CallContextAuditError::InvalidField("actingFor"))
-                        }
-                        DirectPageCalls::WithOrWithoutParty => {
-                            CallContextAudit::direct_page_without_party(
-                                hasher,
-                                &self.call_id,
-                                person,
-                            )
-                        }
-                    },
+                    (None, None) => CallContextAudit::direct_person(hasher, &self.call_id, person),
                 }
             }
             VerifiedCallContextSubject::Service(service) => {
@@ -1097,6 +1087,9 @@ pub struct VerifiedPersonSubject {
     /// `None` when the signer did not say. Never take `sign_in_issuer`
     /// instead: another person can have the same subject there.
     pub product_issuer: Option<String>,
+    /// Sorted, distinct role names signed for this audience. A missing proof
+    /// is different from a signed empty list.
+    pub person_roles: Option<Vec<String>>,
 }
 
 impl fmt::Debug for VerifiedPersonSubject {

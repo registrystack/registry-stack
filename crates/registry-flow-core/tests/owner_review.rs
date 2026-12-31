@@ -343,7 +343,7 @@ fn machine_request_local_decision_and_callable_do_not_become_owner_actions() {
     contains(
         &local,
         &[
-            "machine",
+            "systems",
             "counter-intake",
             "local",
             "fee_band",

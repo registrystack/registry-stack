@@ -1,0 +1,30 @@
+{
+  "apiVersion": "id.registrystack.org/formats/flow/example/v1alpha2",
+  "kind": "FlowExample",
+  "process": "count",
+  "input": {
+    "scheduledAt": "2027-01-03T23:00:00Z",
+    "localDate": "2027-01-04"
+  },
+  "events": [
+    {
+      "step": "read",
+      "response": {
+        "status": "counted"
+      }
+    }
+  ],
+  "expect": {
+    "calls": [
+      {
+        "step": "read",
+        "operation": "items.count",
+        "values": {
+          "day": "2027-01-04"
+        }
+      }
+    ],
+    "end": "done",
+    "output": {}
+  }
+}

@@ -1788,6 +1788,51 @@ async fn ml_dsa_65_txn_token_is_refused_by_access_token_verifier() {
 }
 
 #[tokio::test]
+async fn direct_page_roles_are_bound_to_the_bearer_and_stay_out_of_the_journal() {
+    let signer = CallContextSigner::from_private_jwk(TRUST_DOMAIN, generate_es256_key("ctx-k1"))
+        .expect("signer");
+    let verifier = build_verifier_from_signers(&[&signer]);
+    let input = signing_input(
+        PRODUCT_AUDIENCE,
+        CallContextCall::DirectPage {
+            person: person_caller(),
+            person_roles: BTreeSet::from(["officer".to_owned(), "clerk".to_owned()]),
+        },
+    );
+    let mut details = CallContextDetails {
+        context_id: Some("one-call".to_owned()),
+        sign_in_external: Some(false),
+        product_issuer: Some(SIGN_IN_ISSUER.to_owned()),
+    };
+    let signed = signer
+        .sign_detailed_at(&input, &details, SYNTHETIC_BEARER, IAT, EXP)
+        .await
+        .unwrap();
+    let verified = verifier
+        .verify_token_at(signed.as_str(), PRODUCT_AUDIENCE, SYNTHETIC_BEARER, NOW)
+        .unwrap();
+    assert_eq!(
+        verified.person().unwrap().person_roles.as_ref().unwrap(),
+        &["clerk", "officer"]
+    );
+    assert!(verified.function.is_none() && verified.acting_for.is_none());
+    assert!(verifier
+        .verify_token_at(signed.as_str(), PRODUCT_AUDIENCE, "different", NOW)
+        .is_err());
+    let record = serde_json::to_value(verified.to_audit(None).unwrap()).unwrap();
+    assert_eq!(
+        record,
+        json!({"callId": SYNTHETIC_TXN, "callerKind": "person", "via": "page", "signIn": "citizen"})
+    );
+    assert!(!format!("{verified:?}").contains("officer"));
+    details.sign_in_external = Some(true);
+    assert!(signer
+        .sign_detailed_at(&input, &details, SYNTHETIC_BEARER, IAT, EXP)
+        .await
+        .is_err());
+}
+
+#[tokio::test]
 async fn details_are_signed_beside_the_input_and_only_when_given() {
     let signer = CallContextSigner::from_private_jwk(TRUST_DOMAIN, generate_es256_key("ctx-k1"))
         .expect("signer");

@@ -4,8 +4,8 @@
 use crate::{
     http::*,
     runtime::{RuntimeConfig, ENVELOPE},
-    Admission, Command, LookupPage, Reference, Status, LOOKUP_REMEDY, MAX_JSON_BYTES,
-    MAX_LOOKUP_CURSOR,
+    Admission, Command, LookupPage, OwnRun, OwnRuns, Reference, Status, LOOKUP_REMEDY,
+    MAX_JSON_BYTES, MAX_LOOKUP_CURSOR,
 };
 use registry_platform_hooks::HookEnvelope;
 use registry_platform_yaml::{ExternalId, LocalId};
@@ -85,6 +85,8 @@ fn openapi() -> serde_json::Result<Value> {
     add::<Reference>(&mut schemas, "Reference")?;
     add::<LookupPage>(&mut schemas, "LookupPage")?;
     add::<Status>(&mut schemas, "Status")?;
+    add::<OwnRun>(&mut schemas, "OwnRun")?;
+    add::<OwnRuns>(&mut schemas, "OwnRuns")?;
     add::<ScheduleQuery>(&mut schemas, "ScheduleQuery")?;
     add::<crate::schedule::History>(&mut schemas, "ScheduleHistory")?;
     schemas["ScheduleHistory"]["properties"]["slots"]["maxItems"] = json!(crate::schedule::PAGE);
@@ -136,6 +138,11 @@ fn openapi() -> serde_json::Result<Value> {
         "items":{"$ref":"#/components/schemas/Status"}});
     items["LookupResponse"] = json!({"oneOf":[{"$ref":"#/components/schemas/LookupResult"},
         {"$ref":"#/components/schemas/LookupPage"}]});
+    items["OwnRuns"]["properties"]["items"]["maxItems"] = json!(crate::schedule::PAGE);
+    items["OwnRuns"]["properties"]["nextCursor"] = json!({"type":"string","minLength":1,
+        "maxLength":MAX_LOOKUP_CURSOR,"description":"Opaque continuation for this person. Present while there are older cases."});
+    items["RunResponse"] = json!({"oneOf":[{"$ref":"#/components/schemas/Status"},
+        {"$ref":"#/components/schemas/OwnRun"}]});
     items["Capabilities"] = json!({"type":"object","required":["project","version","packageDigest","bindingRevision","operations","eventTriggers","engineVersion","interpreterVersion"],
        "properties":{"project":{"type":"string"},"version":{"type":"string"},"packageDigest":{"type":"string"},"bindingRevision":{"type":"string"},"engineVersion":{"type":"string"},"interpreterVersion":{"type":"string"},"operations":{"type":"array","items":{"type":"string"}},"eventTriggers":{"type":"array","items":{"type":"string"}}}});
     items["Problem"] = json!({"type":"object","required":["type","title","status","code","detail","traceId"],
@@ -157,7 +164,8 @@ fn openapi() -> serde_json::Result<Value> {
             "LookupResponse",
             "200",
         ),
-        (STATUS, "getRun", None, "Status", "200"),
+        (OWN, "listOwnRuns", None, "OwnRuns", "200"),
+        (STATUS, "getRun", None, "RunResponse", "200"),
         (
             SCHEDULE_HISTORY,
             "scheduleHistory",
@@ -180,9 +188,24 @@ fn openapi() -> serde_json::Result<Value> {
         }
         if path == START {
             params.push(json!({"name":"Txn-Token","in":"header","required":false,"schema":{"type":"string"},
-                "description":"Session's signed context for this exact call. It adds the signed-in person and grants no authority."}));
+                "description":"Session's signed context for this exact call. For a client with pageCalls it is required and proves the person who calls and their roles. For another client it adds the signed-in person and grants no authority."}));
             params.push(json!({"name":"Idempotency-Key","in":"header","required":true,
                 "schema":{"type":"string","minLength":1,"maxLength":registry_platform_httpsec::MAXIMUM_IDEMPOTENCY_KEY_BYTES,"pattern":"^[!-~]+$"}}));
+        }
+        if matches!(path, STATUS | OWN) {
+            params.push(json!({"name":"Txn-Token","in":"header","required":path == OWN,"schema":{"type":"string"},
+                "description":"Session's signed context for this exact call. A client with pageCalls needs it to prove the person who calls."}));
+        }
+        if path == OWN {
+            params.push(json!({"name":"cursor","in":"query","required":false,
+                "schema":{"type":"string","minLength":1,"maxLength":MAX_LOOKUP_CURSOR},
+                "description":"nextCursor of the page before."}));
+            op["description"] = json!(format!(
+                "Only for a client with pageCalls. Returns the cases that the proven person started from a page, newest first, up to {} on a page and without output.",
+                crate::schedule::PAGE));
+        }
+        if path == STATUS {
+            op["description"] = json!("A client with pageCalls gets an OwnRun, and only for a case of the proven person. Every other client gets a Status.");
         }
         if matches!(path, EVENT | HOOK) {
             op["security"] = json!([{"signature":[]}]);
@@ -209,7 +232,7 @@ fn openapi() -> serde_json::Result<Value> {
         for code in ["400", "401", "403", "404", "409", "422", "503"] {
             op["responses"][code] = json!({"description":"Request refused","content":{"application/problem+json":{"schema":{"$ref":"#/components/schemas/Problem"}}}});
         }
-        if matches!(path, LOOKUP | STATUS) {
+        if matches!(path, LOOKUP | STATUS | OWN) {
             for response in op["responses"]
                 .as_object_mut()
                 .expect("responses")
@@ -229,7 +252,7 @@ fn openapi() -> serde_json::Result<Value> {
             ));
         }
         if path == START {
-            op["responses"]["202"]["description"] = json!("Durable admission. A run keeps a person only when a verified Txn-Token names one and mayNamePerson allows it for the calling service. Otherwise the run has no applicant, and the audit record of the start says why a named person was not kept.");
+            op["responses"]["202"]["description"] = json!("Durable admission. A run keeps a person only when a verified Txn-Token names one and mayNamePerson or pageCalls allows it for the calling client. Otherwise the run has no applicant, and the audit record of the start says why a named person was not kept.");
             op["responses"]["400"]["description"] = json!(format!(
                 "A missing, repeated or invalid Idempotency-Key returns {}. Malformed JSON returns {}. A Txn-Token that does not verify for this call returns {}.",
                 crate::Error::IdempotencyKeyInvalid,
@@ -237,15 +260,17 @@ fn openapi() -> serde_json::Result<Value> {
                 crate::Error::CallContextInvalid,
             ));
             op["responses"]["403"]["description"] = json!(format!(
-                "Missing authority returns {}. A flow that gives something to the person who applied returns {} when the call names nobody, {} when this service may not name a person, {} when the context names a party the person acts for and {} when they signed in at an outside provider.",
+                "Missing authority returns {}, also for a page call to a flow that no page may start. A flow with roles for its page returns {} to a person who holds none of them. A flow that gives something to the person who applied returns {} when the call names nobody, {} when this service may not name a person, {} when the context names a party the person acts for and {} when they signed in at an outside provider. A page call returns {} for every flow when its context names a party.",
                 crate::Error::Denied,
+                crate::Error::RoleRequired,
                 crate::Error::PersonRequired,
                 crate::Error::PersonNotAllowed,
                 crate::Error::PersonActingFor,
                 crate::Error::PersonExternal,
+                crate::Error::PersonActingFor,
             ));
             op["responses"]["409"]["description"] = json!(format!(
-                "Other content or another person under the same Idempotency-Key returns {}. A Txn-Token that already started another run returns {}. Repeating a start with its own Idempotency-Key returns the same run, also with the same Txn-Token.",
+                "Other content or another person under the same Idempotency-Key returns {}. On a page the key belongs to the person, so two people with one key get two runs. A Txn-Token that already started another run returns {}. Repeating a start with its own Idempotency-Key returns the same run, also with the same Txn-Token.",
                 crate::Error::Conflict,
                 crate::Error::ContextUsed,
             ));

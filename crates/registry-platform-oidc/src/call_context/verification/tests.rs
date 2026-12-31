@@ -143,6 +143,7 @@ fn base_claims(sub: &str, caller_kind: CallContextCallerKind, via: CallVia) -> C
             sign_in_issuer: None,
             sign_in_external: None,
             product_issuer: None,
+            person_roles: None,
             caller_role: None,
         },
     }

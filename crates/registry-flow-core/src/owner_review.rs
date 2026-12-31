@@ -507,23 +507,19 @@ fn trigger(plan: &Plan, p: &Process) -> String {
         .unwrap_or_else(|| s.reference.clone())
 }
 
-fn start(plan: &Plan, p: &Process, section: &ProcessSummary) -> String {
-    let s = &p.steps[&p.start];
+fn start(plan: &Plan, p: &Process) -> String {
     let source = trigger(plan, p);
-    let how = match s.kind {
-        Kind::Callable => {
-            "Only another process can call this procedure. The caller supplies its authority".into()
-        }
-        Kind::Event => format!(
-            "A signed event from {source} starts the service. Any human filing happens upstream"
-        ),
+    let detail = match p.steps[&p.start].kind {
+        Kind::Callable => "The calling flow supplies its authority".into(),
+        Kind::Event => format!("The signed event is {source}. Any human filing happens upstream"),
         _ if plan.schedule(&p.id).is_some() => source,
-        _ => format!(
-            "An authenticated machine with one of these roles can start {source} — {}. A person needs an authorized service to submit a request",
-            list(&section.roles)
-        ),
+        _ => format!("The request is {source}"),
     };
-    format!("{how}. Starting fields — {}.", fields(&p.input))
+    format!(
+        "{} {detail}. Starting fields — {}.",
+        plan.start_sentence(&p.id),
+        fields(&p.input)
+    )
 }
 
 fn authority(plan: &Plan, p: &Process) -> String {
@@ -603,7 +599,7 @@ fn waiting(s: &Step) -> String {
 }
 
 fn describe(plan: &Plan, p: &Process, section: &mut ProcessSummary) {
-    let mut out = vec![start(plan, p, section)];
+    let mut out = vec![start(plan, p)];
     if p.definition.as_service.is_some() {
         out.push(authority(plan, p));
     }
@@ -1220,21 +1216,16 @@ impl Changes {
         if let Some(p) = earlier {
             let b = &q.steps[&q.start];
             let a = &p.steps[&p.start];
-            let roles = |p: &Process| {
-                p.definition
-                    .callers
-                    .iter()
-                    .flat_map(|c| c.machine.roles.iter().map(ToString::to_string))
-                    .collect::<BTreeSet<_>>()
-            };
-            let (x, y) = (roles(p), roles(q));
-            if x != y {
+            let (before, after) = (&p.definition.callers, &q.definition.callers);
+            let wider = after.as_ref().is_some_and(|c| c.widens(before.as_ref()));
+            let narrower = before.as_ref().is_some_and(|c| c.widens(after.as_ref()));
+            if wider || narrower {
                 self.note(
-                    !y.is_subset(&x),
+                    wider,
                     format!(
-                        "{id} changes who can start it. Machine roles were {}. Now {}.",
-                        list(&x),
-                        list(&y)
+                        "{id} changes who can start it. Previously {} Now {}",
+                        old.start_sentence(id),
+                        new.start_sentence(id)
                     ),
                 );
             }

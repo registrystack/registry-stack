@@ -275,21 +275,40 @@ impl CallContextClaims {
         forbid_present(&self.tctx.webhook, "tctx.webhook")?;
 
         if is_function {
+            forbid_present(&self.rctx.person_roles, "rctx.personRoles")?;
             require_optional_non_blank_text(self.tctx.service_role.as_deref(), "tctx.serviceRole")?;
-            if let Some(acting_for) = self.tctx.acting_for.as_ref() {
-                acting_for.validate_structure()?;
-            }
-            Ok(())
         } else {
             forbid_present(&self.tctx.service_role, "tctx.serviceRole")?;
-            match (self.tctx.acting_for.as_ref(), direct) {
-                (Some(acting_for), _) => acting_for.validate_structure(),
-                (None, DirectPageCalls::WithOrWithoutParty) => Ok(()),
-                (None, DirectPageCalls::WithParty) => Err(
-                    CallContextValidationError::MissingRequiredClaim("tctx.actingFor"),
-                ),
+            if let Some(roles) = &self.rctx.person_roles {
+                self.jti
+                    .as_ref()
+                    .ok_or(CallContextValidationError::MissingRequiredClaim("jti"))?;
+                let external = self.rctx.sign_in_external.ok_or(
+                    CallContextValidationError::MissingRequiredClaim("rctx.signInExternal"),
+                )?;
+                self.rctx.product_issuer.as_ref().ok_or(
+                    CallContextValidationError::MissingRequiredClaim("rctx.productIssuer"),
+                )?;
+                if (external && !roles.is_empty())
+                    || !roles.is_sorted_by(|left, right| left < right)
+                    || roles
+                        .iter()
+                        .any(|role| !is_non_blank_text(role) || role.contains(char::is_whitespace))
+                {
+                    return Err(CallContextValidationError::InvalidClaimValue(
+                        "rctx.personRoles",
+                    ));
+                }
+            } else if self.tctx.acting_for.is_none() {
+                return Err(CallContextValidationError::MissingRequiredClaim(
+                    "tctx.actingFor",
+                ));
             }
         }
+        if let Some(acting_for) = &self.tctx.acting_for {
+            acting_for.validate_structure()?;
+        }
+        Ok(())
     }
 
     fn validate_service_call(&self, is_function: bool) -> Result<(), CallContextValidationError> {
@@ -303,6 +322,7 @@ impl CallContextClaims {
         forbid_present(&self.rctx.sign_in_issuer, "rctx.signInIssuer")?;
         forbid_present(&self.rctx.sign_in_external, "rctx.signInExternal")?;
         forbid_present(&self.rctx.product_issuer, "rctx.productIssuer")?;
+        forbid_present(&self.rctx.person_roles, "rctx.personRoles")?;
         // Every function call can swap `asService` (with `tctx.serviceRole`) or
         // `asCaller` (without it); pure structural validation cannot observe
         // bearer selection and therefore validates `tctx.serviceRole` when present.

@@ -1,0 +1,14 @@
+{
+  "apiVersion": "id.registrystack.org/formats/flow/example/v1alpha2",
+  "kind": "FlowExample",
+  "process": "suggest",
+  "input": {
+    "title": "Folding ladder"
+  },
+  "events": [],
+  "expect": {
+    "calls": [],
+    "end": "done",
+    "output": {}
+  }
+}

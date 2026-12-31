@@ -91,6 +91,29 @@ Its case has no applicant, and nothing can add one later. The audit trail says w
 
 {/* Evidence: crates/registry-flow/src/admission.rs Applicant, VerifiedPerson; crates/registry-flow/src/http.rs Api::applicant; crates/registry-flow/src/service.rs admit_projected; crates/registry-flow/src/occurrence_tests/person.rs; crates/registry-platform-oidc/src/call_context/verification.rs CallContextVerifier */}
 
+## What a person on a page can do
+
+Session calls Flow with one service token for everybody, so this token never decides what a person may do.
+Each call must also carry Session's `Txn-Token` for the person who clicked.
+It names the person and the roles that they hold at Flow.
+Flow refuses a call of this client without that proof, also when it only reads.
+
+- **Start.** The flow must have `callers.page`. If it names roles, the person must hold one of them.
+  A role in the input or in another token counts for nothing.
+- **Read.** A person sees only the cases that they started from a page.
+  A case of somebody else and a case that never existed get the same answer.
+- **Everything else** is refused, such as a command, a search by reference or the metrics.
+
+Someone who signs in at a separate provider holds no roles. They can start a flow that is open to everybody who signs in.
+One proof starts one case.
+The operator marks the client of Session with `pageCalls`. Whoever holds its credential and Session's signing key can act as any person, so protect both.
+
+Flow stores a keyed reference to the issuer and subject as the owner of the case.
+It stays after the content was erased, until the history of the case is erased, so that people can still find their case.
+Nobody can compute it from a name without the key. The audit trail names no roles of the person.
+
+{/* Evidence: crates/registry-flow/src/http.rs authenticate PagePerson PAGE_ROLE; crates/registry-flow/src/admission.rs prove; crates/registry-flow/src/service.rs admits visible; crates/registry-flow/src/service/lookup.rs own_runs Cursor; crates/registry-flow/migrations/017.sql source_key; crates/registry-flow/src/occurrence_tests/page.rs a_person_reads_only_their_own_cases every_other_route_refuses_a_page a_proof_of_another_call_names_nobody_on_any_route */}
+
 ## What to review before running Flow
 
 An installed host can change Records. Use synthetic filings and local test services for development.
@@ -108,6 +131,8 @@ Use the [permit simulation](../../start/flow/) to try both decisions offline.
 
 - As the **registry owner**, check both the fields the register releases to Flow and the smaller set the officer sees.
   Confirm who can decide and which changes the register permits after approval.
+- As the **person who approves the package**, read who can start each flow. `flow review` says it in one sentence.
+  `page` without roles means everybody who signs in. A flow that more people or systems can start appears under the risks.
 - As the **developer**, [check the process](../../configure/flow/) against the exported contracts.
   Compare the calls for approval and refusal.
   Keep credentials and service addresses out of the portable package, which includes the project sources and compiled plan.
@@ -124,6 +149,8 @@ Use the [permit simulation](../../start/flow/) to try both decisions offline.
   Searching by reference requires `read-own` or `read-all` on every page.
   A cursor grants no access.
   Flow tells clients to avoid caching run status and lookup responses.
+
+{/* Evidence: crates/registry-flow-core/src/callers.rs start_sentence widens and crates/registry-flow-core/src/owner_review.rs changes who can start it */}
 
 {/* Evidence: crates/registry-flow/src/service/lookup.rs lookup_visible ReadOwn ReadAll, crates/registry-flow/src/http.rs no-store */}
 

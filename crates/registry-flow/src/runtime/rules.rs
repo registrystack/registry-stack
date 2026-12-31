@@ -3,7 +3,7 @@
 //! check both apply. A rule here needs no secret, package or service file.
 
 use super::RuntimeConfig;
-use crate::Error;
+use crate::{Error, Permission};
 use registry_platform_config::{
     ConfigBlockError, ConfigBlockErrorKind, DatabaseTransport, DeclaredActorKind,
     DevelopmentWitness, JwksSource, RuntimeFileCheck, TlsTermination,
@@ -284,6 +284,47 @@ pub(super) fn problems(
                 "flow.runtime.person-without-call-context",
                 "a client can name a person only in a verified call context",
                 "Add authentication.callContext with Session's origin and public keys, or remove mayNamePerson.",
+            ));
+        }
+        if grant.page_calls && config.authentication.call_context.is_none() {
+            found.push(Problem::new(
+                Error::Invalid,
+                format!("/clients/{}/pageCalls", key(client.as_str())),
+                "flow.runtime.page-without-call-context",
+                "a page call proves its person only in a verified call context",
+                "Add authentication.callContext with Session's origin and public keys, or remove pageCalls.",
+            ));
+        }
+        let page = [
+            Permission::Start,
+            Permission::ReadOwn,
+            Permission::ReadResult,
+        ];
+        if grant.page_calls && !grant.scopes.values().all(|p| page.contains(p)) {
+            found.push(Problem::new(
+                Error::Denied,
+                format!("/clients/{}/scopes", key(client.as_str())),
+                "flow.runtime.page-permission",
+                "a client with pageCalls has a permission that no page may use",
+                "Leave only start, read-own and read-result. Give other permissions to a client of their own.",
+            ));
+        }
+        if grant.page_calls && grant.role.is_some() {
+            found.push(Problem::new(
+                Error::Denied,
+                format!("/clients/{}/role", key(client.as_str())),
+                "flow.runtime.page-role",
+                "This role has no effect",
+                "Remove it. For a client with pageCalls only the roles of the person count.",
+            ));
+        }
+        if !grant.page_calls && grant.role.is_none() {
+            found.push(Problem::new(
+                Error::Denied,
+                format!("/clients/{}", key(client.as_str())),
+                "flow.runtime.no-role",
+                "a client has no role",
+                "Name a role of the service file, or write pageCalls: true for the client of Session.",
             ));
         }
         if grant.scopes.is_empty() {

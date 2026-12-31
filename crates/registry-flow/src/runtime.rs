@@ -127,11 +127,20 @@ impl AuthenticationConfig {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct ClientAccess {
-    role: LocalId,
+    /// The role of this service in the service file. Required, except with
+    /// `pageCalls`, where only the roles of the person count.
+    #[serde(default)]
+    #[cfg_attr(feature = "schema", schemars(with = "LocalId"))]
+    role: Option<LocalId>,
     scopes: BTreeMap<ExternalId, Permission>,
     /// Let this service start a flow for the signed-in person in a verified call context.
     #[serde(default)]
     may_name_person: bool,
+    /// Session starts flows and reads cases for the people on its pages. Every
+    /// call must carry the signed context of one person, who sees only their
+    /// own cases. Use it only for the client of Session.
+    #[serde(default)]
+    page_calls: bool,
 }
 
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -209,8 +218,9 @@ fn invalid<T>(_: T) -> Error {
     Error::Invalid
 }
 
-/// A flow that needs the person who applied is installed only where a service
-/// may both start it and name that person. Any other start would be refused.
+/// A flow that needs the person who applied is installed only where a page can
+/// start it, or a service may both start it and name that person. Any other
+/// start would be refused.
 fn check_person<'a>(
     plan: &dyn Plan,
     triggers: impl Iterator<Item = &'a str>,
@@ -218,9 +228,12 @@ fn check_person<'a>(
 ) -> Result<()> {
     for trigger in triggers.filter(|trigger| plan.needs_person(trigger)) {
         if !machines.values().any(|machine| {
-            machine.may_name_person
-                && machine.scopes.values().any(|p| *p == Permission::Start)
-                && plan.authorize(trigger, &machine.role).is_ok()
+            let names = if machine.page_calls {
+                plan.page(trigger).is_some()
+            } else {
+                machine.may_name_person && plan.authorize(trigger, &machine.role).is_ok()
+            };
+            names && machine.scopes.values().any(|p| *p == Permission::Start)
         }) {
             return Err(Error::PersonNotAllowed);
         }
@@ -264,13 +277,18 @@ impl Runtime {
             machines.insert(
                 client.to_string(),
                 Machine {
-                    role: grant.role.to_string(),
+                    // The file check refuses every other client without a role.
+                    role: grant
+                        .role
+                        .as_ref()
+                        .map_or_else(|| crate::http::PAGE_ROLE.to_owned(), ToString::to_string),
                     scopes: grant
                         .scopes
                         .iter()
                         .map(|(scope, permission)| (scope.to_string(), *permission))
                         .collect(),
                     may_name_person: grant.may_name_person,
+                    page_calls: grant.page_calls,
                 },
             );
         }
@@ -590,6 +608,21 @@ impl Runtime {
                 "remedy": "Flow refuses their tokens unless each one carries registry_actor_kind: service. If the issuer cannot add this claim, declare the client in authentication.clientActorKinds."
             });
         }
+        let page_starts = self.machines.values().any(|machine| {
+            machine.page_calls && machine.scopes.values().any(|p| *p == Permission::Start)
+        });
+        // Only a warning, because Session may be connected later.
+        let warnings: Vec<_> = checked
+            .processes
+            .keys()
+            .filter(|flow| !page_starts && self.plan.page(flow.as_str()).is_some())
+            .map(|flow| {
+                format!("Nobody can start \"{flow}\" from a page yet. Add the client of flow-page-calls.yaml to the runtime file.")
+            })
+            .collect();
+        if !warnings.is_empty() {
+            value["warnings"] = json!(warnings);
+        }
         value["admissionKeyRetention"] = json!("indefinite");
         value["exclusiveScope"] = json!("one-ledger");
         value["exclusiveTargets"] = json!(self.plan.exclusive_targets());
@@ -845,8 +878,8 @@ fn load_config(
         }
     }
     let roles = cfg::service_roles::read_service_roles(&c.service).map_err(invalid)?;
-    for grant in c.clients.values() {
-        let assignment = cfg::service_roles::assign_roles(&roles, &[grant.role.to_string()])
+    for role in c.clients.values().filter_map(|grant| grant.role.as_ref()) {
+        let assignment = cfg::service_roles::assign_roles(&roles, &[role.to_string()])
             .map_err(|_unverified_client_role| Error::Denied)?;
         if assignment.actor_kind != cfg::identity_facts::ActorKind::Service
             || assignment

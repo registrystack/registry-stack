@@ -1,0 +1,22 @@
+# yaml-language-server: $schema=https://id.registrystack.org/schemas/flow/project/project.v1alpha2.schema.json
+apiVersion: id.registrystack.org/formats/flow/project/v1alpha2
+kind: FlowProject
+project: {id: starts, version: "1"}
+connections: {items: breg.items}
+processes:
+  # Everybody who signs in uses the page.
+  suggest:
+    file: processes/suggest.bpmn
+    callers: {page: {}}
+  # Colleagues use the page, and one other system calls.
+  record:
+    file: processes/record.bpmn
+    callers: {page: {roles: [officer]}, machine: {roles: [partner-library]}}
+  # A date.
+  count:
+    file: processes/count.bpmn
+    callers: {schedule: {id: monday, weekdays: [monday], at: "08:00", timezone: Asia/Tokyo, lateStartMinutes: 60}}
+    asService: {role: stock-reader, products: [items]}
+  # An event. The diagram names it, so there are no callers here.
+  moved:
+    file: processes/moved.bpmn

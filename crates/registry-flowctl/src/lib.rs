@@ -73,6 +73,9 @@ pub enum Action {
         /// Compare document and message steps with an owner's template export. Repeat for each owner.
         #[arg(long, value_name = "FILE")]
         template_contracts: Vec<PathBuf>,
+        /// Compare the roles in flow.yaml with the roles of this service.yaml.
+        #[arg(long, value_name = "FILE")]
+        service: Option<PathBuf>,
     },
     /// Inspect checked operations, eligible inputs, recipients, consumers and schedules.
     Inspect {

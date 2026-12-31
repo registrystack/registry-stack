@@ -2,8 +2,8 @@
 //! Reference history is a live list. Each request gets a fresh read snapshot.
 use super::{disclose, select, status};
 use crate::{
-    schedule::PAGE, Error, Flow, LookupPage, Permission, Principal, Reference, Result, Status,
-    MAX_JSON_BYTES, MAX_LOOKUP_CURSOR,
+    schedule::PAGE, Error, Flow, LookupPage, OwnRun, OwnRuns, Permission, Principal, Reference,
+    Result, Status, MAX_JSON_BYTES, MAX_LOOKUP_CURSOR,
 };
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use chrono::{DateTime, Utc};
@@ -34,7 +34,118 @@ pub(crate) fn lookup_sql(all: bool) -> String {
     )
 }
 
+/// Values already disclosed on the last item are carried in an opaque token.
+/// The tag binds them to this ledger, this list and its reader.
+struct Cursor<'a> {
+    flow: &'a Flow,
+    class: &'static str,
+    scope: String,
+}
+
+impl Cursor<'_> {
+    fn encode(&self, at: DateTime<Utc>, run: Uuid) -> Result<String> {
+        let time = at.timestamp_micros();
+        let tag = self
+            .flow
+            .pseudonym(self.class, &format!("{}/{time}/{run}", self.scope))?;
+        Ok(URL_SAFE_NO_PAD.encode(serde_json::to_vec(&(time, run, tag))?))
+    }
+
+    fn decode(&self, token: &str) -> Result<(DateTime<Utc>, Uuid)> {
+        if token.len() > MAX_LOOKUP_CURSOR {
+            return Err(Error::Invalid);
+        }
+        let bytes = URL_SAFE_NO_PAD
+            .decode(token)
+            .map_err(|_invalid_cursor| Error::Invalid)?;
+        let (time, run, _tag): (i64, Uuid, String) = serde_json::from_slice(&bytes)?;
+        let at = DateTime::from_timestamp_micros(time).ok_or(Error::Invalid)?;
+        if !registry_platform_crypto::constant_time_eq(
+            token.as_bytes(),
+            self.encode(at, run)?.as_bytes(),
+        ) {
+            return Err(Error::Invalid);
+        }
+        Ok((at, run))
+    }
+}
+
 impl Flow {
+    /// One case that this caller started, with its result.
+    pub(crate) async fn own_run(&self, caller: &Principal, run: Uuid) -> Result<OwnRun> {
+        // The status decides whether the caller may see the case at all.
+        let status = self.status(caller, run).await?;
+        let row = self
+            .db
+            .client()
+            .await?
+            .query_opt("SELECT trigger_id FROM flow_runs WHERE run_id=$1", &[&run])
+            .await?
+            .ok_or(Error::Missing)?;
+        Ok(OwnRun::new(row.get("trigger_id"), status))
+    }
+
+    /// The cases that this caller started, newest first and without results.
+    pub(crate) async fn own_runs(
+        &self,
+        caller: &Principal,
+        cursor: Option<&str>,
+    ) -> Result<OwnRuns> {
+        let actor = self.pseudonym("principal", &caller.subject)?;
+        self.before("list", &actor).await?;
+        caller.require(Permission::ReadOwn)?;
+        let continuation = Cursor {
+            flow: self,
+            class: "own-cursor-v1",
+            scope: actor.clone(),
+        };
+        let (before, run) = match cursor {
+            Some(token) => {
+                let (at, run) = continuation.decode(token)?;
+                (Some(at), run)
+            }
+            None => (None, Uuid::nil()),
+        };
+        let limit = PAGE + 1;
+        let mut rows = self
+            .db
+            .client()
+            .await?
+            .query(
+                &format!(
+                    "SELECT r.run_id,r.trigger_id,p.version,r.state,r.stopping,r.outcome,r.admitted_at
+                       FROM flow_runs r JOIN flow_packages p USING (activation_id)
+                      WHERE r.source_key=$1
+                        AND (r.admitted_at,r.run_id) < (coalesce($2::timestamptz,'infinity'),$3)
+                      ORDER BY r.admitted_at DESC,r.run_id DESC LIMIT {limit}"
+                ),
+                &[&actor, &before, &run],
+            )
+            .await?;
+        let more = rows.len() > PAGE;
+        rows.truncate(PAGE);
+        let items: Vec<_> = rows
+            .iter()
+            .map(|row| OwnRun {
+                run: row.get("run_id"),
+                flow: row.get("trigger_id"),
+                version: row.get("version"),
+                state: row.get("state"),
+                stopping: row.get("stopping"),
+                outcome: row.get("outcome"),
+                output: None,
+                admitted_at: row.get("admitted_at"),
+                status_link: format!("/v1/runs/{}", row.get::<_, Uuid>("run_id")),
+            })
+            .collect();
+        let next_cursor = items
+            .last()
+            .filter(|_| more)
+            .map(|last| continuation.encode(last.admitted_at, last.run))
+            .transpose()?;
+        Ok(OwnRuns { items, next_cursor })
+    }
+
     /// Complete legacy response, including results only with separate permission.
     pub async fn lookup(&self, caller: &Principal, reference: &Reference) -> Result<Vec<Status>> {
         Ok(self
@@ -67,34 +178,17 @@ impl Flow {
             caller.require(Permission::ReadOwn)?;
         }
         let reference = self.reference_key(reference)?;
-        // Only values already disclosed on the last item are carried in the
-        // opaque token. Bind them to this ledger scope and current visibility.
-        let encode = |at: DateTime<Utc>, run: Uuid| -> Result<String> {
-            let time = at.timestamp_micros();
-            let tag = self.pseudonym(
-                "lookup-cursor-v1",
-                &format!("{actor}/{all}/{reference}/{time}/{run}"),
-            )?;
-            Ok(URL_SAFE_NO_PAD.encode(serde_json::to_vec(&(time, run, tag))?))
+        let continuation = Cursor {
+            flow: self,
+            class: "lookup-cursor-v1",
+            scope: format!("{actor}/{all}/{reference}"),
         };
-        let (after, run) = if let Some(token) = cursor {
-            if token.len() > MAX_LOOKUP_CURSOR {
-                return Err(Error::Invalid);
+        let (after, run) = match cursor {
+            Some(token) => {
+                let (at, run) = continuation.decode(token)?;
+                (Some(at), run)
             }
-            let bytes = URL_SAFE_NO_PAD
-                .decode(token)
-                .map_err(|_invalid_cursor| Error::Invalid)?;
-            let (time, run, _tag): (i64, Uuid, String) = serde_json::from_slice(&bytes)?;
-            let at = DateTime::from_timestamp_micros(time).ok_or(Error::Invalid)?;
-            if !registry_platform_crypto::constant_time_eq(
-                token.as_bytes(),
-                encode(at, run)?.as_bytes(),
-            ) {
-                return Err(Error::Invalid);
-            }
-            (Some(at), run)
-        } else {
-            (None, Uuid::nil())
+            None => (None, Uuid::nil()),
         };
         let mut client = self.db.client().await?;
         let tx = client
@@ -163,7 +257,7 @@ impl Flow {
         loop {
             if has_next {
                 let last = page.items.last().ok_or(Error::Unavailable)?;
-                page.next_cursor = Some(encode(last.admitted_at, last.run)?);
+                page.next_cursor = Some(continuation.encode(last.admitted_at, last.run)?);
             }
             if serde_json::to_vec(&page)?.len() <= MAX_JSON_BYTES {
                 return Ok(page);

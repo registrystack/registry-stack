@@ -204,6 +204,10 @@ pub struct RequesterContext {
     /// identity provider signed them in.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub product_issuer: Option<String>,
+    /// Roles proved for a direct page call. An empty list means no roles.
+    /// Calls without a role proof omit this member.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub person_roles: Option<Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub caller_role: Option<String>,
 }

@@ -210,6 +210,7 @@ fn failed_attempt(error: Error) -> Observation {
         | Error::PersonNotAllowed
         | Error::PersonActingFor
         | Error::PersonExternal
+        | Error::RoleRequired
         | Error::ContextUsed
         | Error::NothingToAsk(_)
         | Error::NothingToSend

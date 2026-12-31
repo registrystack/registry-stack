@@ -65,6 +65,7 @@ impl Counter {
                 .map(|(scope, permission)| ((*scope).into(), *permission))
                 .collect(),
             may_name_person: false,
+            page_calls: false,
         };
         let api = Arc::new(Api {
             flow: flow.clone(),

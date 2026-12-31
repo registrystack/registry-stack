@@ -185,16 +185,16 @@ Pin both image digests from the same release. If you use `caBundleRef`, give eac
    `listener.tlsTermination` to `operator-controlled-upstream`.
    If you bind to `0.0.0.0` in a container, set `networkExposure: container-private` under `listener` and restrict access to the proxy.
    The listener serves plain HTTP behind that proxy. Do not publish its port directly.
-4. Keep the clocks of the Flow host and of the services it calls synchronised to within 60 seconds.
+5. Keep the clocks of the Flow host and of the services it calls synchronised to within 60 seconds.
    If a reply comes from a clock further ahead, Flow asks again and its log names the clock.
    A clock that runs behind shortens the validity of each reply by the same time, so a reply with a short validity can arrive expired.
-5. To stop trusting an Evidence signing key, add its ID to `revokedKeyIds` in the installation file.
+6. To stop trusting an Evidence signing key, add its ID to `revokedKeyIds` in the installation file.
    Check the ID first, because a run held for a refused answer can only be cancelled.
    Removing the key from the key set only affects new runs, because an earlier run keeps the key set it started with.
    Keep the ID listed as long as runs from an installation with that key are open.
    If you listed a key by mistake, activate an installation without it. New runs trust the key again at once.
    Earlier runs refuse it until every run from the installation that listed it has ended and you no longer pass that installation with `--prior-installation`.
-6. Before an Evidence issuer changes its signing key, activate an installation whose key set contains the new key.
+7. Before an Evidence issuer changes its signing key, activate an installation whose key set contains the new key.
    Only then let the issuer sign with it. Open runs also trust the new key from that activation on.
    Keep it in the key set of each later installation while such runs are open. Runs that started without it do not trust it otherwise.
    The new key needs a new ID. Flow refuses the activation if one ID stands for two different keys.
@@ -242,17 +242,66 @@ Do this if a flow gives something to the person who applied, such as access to a
 | --- | --- |
 | `400 call-context.invalid` | Compare Session's origin, keys and audience with the runtime file. Check both clocks. |
 | `403 flow.start.person-required` | The call names nobody. Start the flow from a page function of a signed-in person. |
-| `403 flow.start.person-not-allowed` | Set `mayNamePerson` for this service if you trust it to name the applicant. |
+| `403 flow.start.person-not-allowed` | Set `mayNamePerson` for this service if you trust it to name the applicant. A call straight from a page needs the [client of Session](#let-people-start-a-flow-from-a-page). |
 | `403 flow.start.person-acting-for` | The context names a party. The person must start without a chosen party. |
 | `403 flow.start.person-external` | The person signed in at a separate provider. [Flow cannot serve them yet](../../security/flow/#how-flow-knows-who-applied). |
 | `409 flow.start.context-used` | This context already started another case. The portal must make a new call through Session. To repeat the first start, send it again with the same Idempotency-Key. The answer names the same case, also with the same context. |
 
-Only a flow that needs the person returns the four `403` answers.
+For a portal, only a flow that needs the person returns the four `403` answers.
 Any other flow starts, and its case has no applicant. Nothing can add one later.
 The `admitted` audit record then gives the reason in `personNotKept`: `service-may-not-name`, `acting-for` or `external-sign-in`.
-`plan` and `serve` refuse such a flow when none of the services that may start it has `mayNamePerson`.
+`plan` and `serve` refuse such a flow when no page can start it and none of the services that may start it has `mayNamePerson`.
 
 {/* Evidence: crates/registry-flow/src/runtime.rs AuthenticationConfig, ClientAccess, check_person; crates/registry-flow/src/runtime/rules.rs problems; crates/registry-flow/src/http.rs start_detail; crates/registry-flow/src/admission.rs passed_over; crates/registry-flow/tests/offline_check.rs runtime_check_refuses_what_startup_refuses */}
+
+### Let people start a flow from a page
+
+Do this if a flow has [`callers.page`](../../reference/flow-configuration/#choose-who-may-start-a-flow).
+Session then calls Flow for the person on the page, with a proof of who they are and which roles they hold.
+
+1. Generate the settings with [`rstack identity generate thunderid`](../../configure/session/).
+   It writes `flow-page-calls.yaml` with the client of Session and its call context.
+2. Add the entries of that file to `clients` and `authentication` in Flow's runtime file. Keep its other settings.
+   For a service at `https://permits.example.test`, the entries are:
+
+   ```yaml
+   authentication:
+     callContext:
+       trustDomain: https://permits.example.test
+       jwksSource:
+         type: static
+         documentRef: secret:file/session-call-context.jwks.json
+   clients:
+     flow-pages:
+       pageCalls: true
+       scopes:
+         flow:start: start
+         flow:read-own: read-own
+         flow:read-result: read-result
+   ```
+
+   The client has no `role`, because only the roles of the person count. It allows only these three permissions.
+3. Export Session's public key set as
+   [Configure call context signing](../../configure/session/#configure-call-context-signing) describes.
+   Mount it as `session-call-context.jwks.json` under `secretProviders.file.root`.
+4. Run the offline check, then plan and apply.
+   The plan warns under `warnings` about each flow with `callers.page` that no page can start yet.
+
+A person sees only the cases that they started from a page.
+They still find an old case after its content was erased, until its history is erased too.
+Two people who send the same `Idempotency-Key` get two cases.
+
+| Answer to a page | What to do |
+| --- | --- |
+| `400 call-context.invalid` | Compare Session's origin, keys and audience with the runtime file. Check both clocks. |
+| `403 flow.access.denied` | Check that the flow exists and has `callers.page`, and that the client has the permission. Flow answers the same in each case. |
+| `403 flow.start.role-required` | The person holds none of the roles in `callers.page.roles`. Give them one, or name another role in `flow.yaml`. |
+| `403 flow.start.person-acting-for` | The person must call without a chosen party. |
+| `403 flow.start.person-external` | This flow gives something to the person, and they signed in at a separate provider. |
+| `404 flow.run.not-visible` | The case does not exist or belongs to somebody else. |
+| `409 flow.start.context-used` | The proof already started another case. The page must make a new call through Session. |
+
+{/* Evidence: crates/registry-flow/src/runtime.rs page_calls check_person; crates/registry-flow/src/runtime/rules.rs page-permission page-without-call-context; crates/registry-flow/src/http.rs authenticate OWN; crates/registry-flow/src/service.rs admits; crates/registry-flow/src/service/lookup.rs own_runs; crates/registry-flow/src/occurrence_tests/page.rs two_people_with_one_key_get_two_cases an_own_case_stays_listed_after_its_content_is_erased */}
 
 ### Start the first worker
 

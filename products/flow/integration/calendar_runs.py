@@ -61,7 +61,7 @@ def author(root, source, args, site):
     supplier = shutil.copytree(FIXTURE / "procedure", root / "procedure")
     entries = shutil.copytree(FIXTURE / "entries", root / "entries")
     manifest = read(entries / "flow.yaml")
-    manifest["processes"]["weekly"]["schedule"]["timezone"] = site.zone
+    manifest["processes"]["weekly"]["callers"]["schedule"]["timezone"] = site.zone
     write(entries / "flow.yaml", manifest)
     request = Path("contracts/requests/request.schema.json")
     (entries / request).parent.mkdir(parents=True)

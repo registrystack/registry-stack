@@ -40,6 +40,9 @@ pub enum Error {
     PersonRequired,
     #[error("flow.start.person-not-allowed")]
     PersonNotAllowed,
+    /// The flow names roles for its page, and the person holds none of them.
+    #[error("flow.start.role-required")]
+    RoleRequired,
     #[error("flow.start.person-acting-for")]
     PersonActingFor,
     #[error("flow.start.person-external")]
@@ -68,10 +71,11 @@ pub type Result<T> = std::result::Result<T, Error>;
 // durable activity results. An unconfirmed audit write blocks the action.
 impl Error {
     /// Refusals that only a start gives, because of the call context.
-    pub(crate) const START: [Self; 6] = [
+    pub(crate) const START: [Self; 7] = [
         Self::CallContextInvalid,
         Self::PersonRequired,
         Self::PersonNotAllowed,
+        Self::RoleRequired,
         Self::PersonActingFor,
         Self::PersonExternal,
         Self::ContextUsed,
@@ -343,6 +347,14 @@ pub trait Plan: Send + Sync {
     }
     fn authorize(&self, trigger: &str, role: &str) -> Result<()>;
     fn validate_admission(&self, trigger: &str, role: &str, input: &Value) -> Result<()>;
+    /// The people who may start this flow from a page, if it has one.
+    fn page(&self, _trigger: &str) -> Option<&registry_flow_core::Page> {
+        None
+    }
+    /// The input alone, for a caller that was admitted by `page`.
+    fn validate_input(&self, _trigger: &str, _input: &Value) -> Result<()> {
+        Err(Error::Incompatible)
+    }
     /// The declared field that `validate_admission` refuses, as a pointer of
     /// field names without values. Empty when no declared field is at fault.
     fn refused_input_field(&self, _trigger: &str, _input: &Value) -> Option<String> {
@@ -472,6 +484,54 @@ pub struct NotAsked {
     /// Only for a caller with read-all.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub steps: Vec<String>,
+}
+
+/// One case, as its own person sees it on a page.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Clone, Debug, Serialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct OwnRun {
+    pub run: Uuid,
+    /// The flow that the person started, by its name in the path of the start.
+    pub flow: String,
+    pub version: String,
+    pub state: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stopping: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub outcome: Option<String>,
+    /// The result of the case. A list leaves it out.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub output: Option<Value>,
+    pub admitted_at: DateTime<Utc>,
+    pub status_link: String,
+}
+
+impl OwnRun {
+    pub(crate) fn new(flow: String, status: Status) -> Self {
+        Self {
+            run: status.run,
+            flow,
+            version: status.version,
+            state: status.state,
+            stopping: status.stopping,
+            outcome: status.outcome,
+            output: status.output,
+            admitted_at: status.admitted_at,
+            status_link: status.status_link,
+        }
+    }
+}
+
+/// The cases of one person, newest first.
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Clone, Debug, Serialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct OwnRuns {
+    pub items: Vec<OwnRun>,
+    /// Present while there are older cases.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next_cursor: Option<String>,
 }
 
 /// What has happened to the run after the revision that the caller had read.

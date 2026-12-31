@@ -188,9 +188,42 @@ The 14-day wait starts on that route.
 
 {/* Evidence: products/flow/examples/classify/processes/service.bpmn maxItems and crates/registry-flow-core/tests/local_replay.rs enforce_both_declared_and_observed_list_limits and crates/registry-flow-core/tests/script_task.rs checked_calculation_is_local_bounded_and_survives_a_wait and products/flow/examples/waiting-room/processes/accept.bpmn objection_period and products/flow/examples/waiting-room/flow.yaml acceptedFinding */}
 
+## Choose who may start a flow
+
+In `flow.yaml`, `callers` names the people, systems or date that may start a process.
+
+| Who starts it | `callers` of the process | Start event in the diagram |
+| --- | --- | --- |
+| Everybody who signs in | `{page: {}}` | `flow:request` |
+| People with one of the roles | `{page: {roles: [officer]}}` | `flow:request` |
+| Other systems with one of the roles | `{machine: {roles: [partner-library]}}` | `flow:request` |
+| A date, in `v1alpha2` | `{schedule: {id, weekdays, at, timezone, lateStartMinutes}}` | An empty `flow:scheduled` |
+| An event of a product | Leave `callers` out | `flow:event` |
+
+`page` and `machine` can stand together. A `schedule` stands alone.
+A procedure with `callable` starts only from other flows and has no `callers`.
+For `page`, the operator [connects Session to Flow](../../operate/flow/#let-people-start-a-flow-from-a-page) once.
+The [starts example](https://github.com/registrystack/registry-stack/tree/main/products/flow/examples/starts) has one flow for each kind.
+
+`flow check` names everything that can start each flow in one sentence.
+With `--service service.yaml` it also compares the role names with that file.
+Use a human role under `page` and a service role under `machine`.
+
+| Answer of `flow check` | What to do |
+| --- | --- |
+| `flow.callers.missing` | Nobody may start the flow. Add `callers`, or start the diagram with an event. |
+| `flow.callers.roles-empty` | Name a role. For everybody who signs in, write `page: {}`. |
+| `flow.callers.role-unknown` | Add the role to `service.yaml` or correct its name. |
+| `flow.callers.role-kind` | Move the role to the caller of its kind. |
+| `flow.callers.not-alone` | Give the schedule or the event a flow of its own. |
+| `flow.callers.start-mismatch` | Change `callers` or the start event, so that both name the same kind of start. |
+| `flow.callers.callable` | Remove `callers` or `callable`. |
+
+{/* Evidence: crates/registry-flow-core/src/callers.rs check start_sentence role_findings and products/flow/examples/starts/flow.yaml callers and crates/registry-flowctl/src/guidance/service.rs rolesCompared */}
+
 ### Start and repeat work in `v1alpha2`
 
-For a weekly check, use a `schedule` with weekdays, local time, time zone and a late start limit.
+For a weekly check, use `callers.schedule` with weekdays, local time, time zone and a late start limit.
 The [calendar example](https://github.com/registrystack/registry-stack/tree/main/crates/registry-flow-core/tests/fixtures/calendar-start) lets an application with the `clerk` role start the same procedure on request.
 
 To call a procedure for each site, use `flow:items` on a multi-instance `callActivity`.
