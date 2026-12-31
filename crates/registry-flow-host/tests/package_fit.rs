@@ -419,6 +419,60 @@ fn the_providers_must_be_those_of_the_package() {
     deployment.close();
 }
 
+/// An update also opens the installation that open runs started with. The
+/// refusal names the connection and the file of that earlier installation.
+#[test]
+fn an_update_names_the_provider_that_the_earlier_installation_lacks() {
+    let permit = format!("{EXAMPLES}/permit/contracts/providers");
+    let deployment = Deployment::notify();
+    deployment.write();
+    let mut missing = deployment.installation.clone();
+    missing["providers"]
+        .as_object_mut()
+        .unwrap()
+        .remove("source");
+    let mut other = deployment.installation.clone();
+    other["providers"]["receiver"] = contract(
+        &deployment.root,
+        &format!("{permit}/casework.municipal.json"),
+    );
+    let earlier = deployment.root.join("earlier.yaml");
+    for (installation, code, path, named) in [
+        (
+            missing,
+            "missing-provider",
+            "/providers",
+            "source (breg.residents)",
+        ),
+        (
+            other,
+            "other-provider",
+            "/providers/receiver/provider",
+            "partner.local_office",
+        ),
+    ] {
+        fs::write(&earlier, installation.to_string()).unwrap();
+        let output = deployment
+            .host()
+            .arg("--prior-installation")
+            .arg(&earlier)
+            .arg("--runtime")
+            .arg(deployment.root.join("runtime.yaml"))
+            .args(["plan", "--prior"])
+            .arg(deployment.root.join("runtime.yaml"))
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(1), "{output:?}");
+        let refusal: Value = serde_json::from_slice(&output.stderr).unwrap();
+        let found = &refusal["diagnostic"];
+        assert_finding(found, &format!("flow.installation.{code}"), path, "");
+        let text = found.to_string();
+        assert!(text.contains(named), "{refusal}");
+        assert_eq!(found["source"]["file"], "earlier.yaml", "{refusal}");
+    }
+    deployment.close();
+}
+
 #[test]
 fn the_hooks_must_be_those_of_the_package() {
     let mut deployment = Deployment::notify();

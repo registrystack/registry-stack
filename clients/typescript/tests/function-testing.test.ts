@@ -24,6 +24,11 @@ test('a function test context acts in the person\'s own name unless the test nam
   assert.deepEqual(fakeContext('renew', { chosenParty: () => party }).chosenParty(), party)
 })
 
+test('a function test context refuses a chosen party where a real call does', () => {
+  const caller = { kind: 'service', via: 'machine', role: null, clientId: 'batch' } as const
+  assert.throws(() => fakeContext('renew', { caller }).chosenParty(), { name: 'FunctionProblem', code: 'function.party-unknown' })
+})
+
 test('function test contexts default to no connections and accept test endpoints', () => {
   assert.deepEqual(fakeContext('renew').connections, {})
   const mainframe = { host: 'fixture.example', port: 3270 }

@@ -1,4 +1,4 @@
-import { type FunctionContext, type FunctionName, type GenericFunctionContext } from './index.ts'
+import { FunctionProblem, type ChosenParty, type FunctionContext, type FunctionName, type GenericFunctionContext } from './index.ts'
 import { deriveFunctionKey, functionCallerKey } from './key.ts'
 import { memoryStore, storeCollection, type HostStore, type StoreCollection } from './store.ts'
 
@@ -56,8 +56,12 @@ export function fakeContext<N extends FunctionName>(name: N, overrides?: Overrid
   const callerKey = functionCallerKey(caller)
   const deadline = given.deadline ?? new Date(Date.now() + 10_000)
   const ignoredLog = () => {}
+  const chosenParty = (): ChosenParty | null => {
+    if (caller.kind === 'person') return null
+    throw new FunctionProblem(500, 'function.party-unknown', "Only a signed-in person's page call has a chosen party.")
+  }
   return Object.freeze({
-    caller, chosenParty: () => null, secrets: {}, connections: {}, signal: new AbortController().signal, deadline,
+    caller, chosenParty, secrets: {}, connections: {}, signal: new AbortController().signal, deadline,
     timeLeft: () => Math.max(0, deadline.getTime() - Date.now()),
     idempotencyKey: (label: string, ...parts: Array<string | number>) => deriveFunctionKey(serviceId, name, callerKey, callKey, label, ...parts),
     afterResponse: (work: Promise<unknown>) => { void work.catch(error => given.log?.error(String(error))) },
