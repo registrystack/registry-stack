@@ -166,11 +166,21 @@ impl Portal {
 
     async fn refused(&self, key: &str, bearer: &str, contexts: &[&str], code: &str) {
         let before = self.runs().await;
-        let (status, problem) = self.start(key, bearer, contexts).await;
-        assert!(status.is_client_error(), "{key} {status} {problem}");
-        assert_eq!(problem["code"], code, "{key}");
-        // The answer says why, and never who.
-        assert!(!problem.to_string().contains("person-"), "{problem}");
+        let (status, mut problem) = self.start(key, bearer, contexts).await;
+        assert!(status.is_client_error(), "{key} {status}");
+        // The public code and its URI can contain "person-". Check both in full
+        // before looking for a subject or issuer anywhere else in the answer.
+        let problem_type = format!("https://id.registrystack.org/problems/flow/{code}");
+        assert!(problem["code"] == code, "{key} wrong refusal code");
+        assert!(problem["type"] == problem_type, "{key} wrong refusal type");
+        let fields = problem.as_object_mut().unwrap();
+        fields.remove("code");
+        fields.remove("type");
+        let rest = problem.to_string();
+        assert!(
+            !rest.contains("person-") && !rest.contains(PEOPLE),
+            "{key} disclosed the person"
+        );
         assert_eq!(self.runs().await, before, "{key} left a run");
     }
 

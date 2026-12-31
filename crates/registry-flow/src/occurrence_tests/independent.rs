@@ -1539,15 +1539,22 @@ async fn notification_history(cases: &[&str]) {
             );
         } else {
             assert!(matches!(next, Turn::Wait(_)));
+            // The held run keeps its revision and the conflicting evidence.
+            let before = flow.status(&caller, run).await.unwrap();
             let answer = order(&flow, &caller, run, Action::Reconcile, false).await;
             assert!(
                 matches!(&answer, Err(Error::NothingToAsk(left)) if left[0].reason == "evidence-conflict")
             );
-            assert!(matches!(step(&flow, run, 8, false).await, Turn::Wait(_)));
             assert_eq!(
-                flow.status(&caller, run).await.unwrap().reason.as_deref(),
-                Some("evidence-conflict")
+                flow.status(&caller, run).await.unwrap().revision,
+                before.revision
             );
+            assert!(matches!(step(&flow, run, 8, false).await, Turn::Wait(_)));
+            let status = flow.status(&caller, run).await.unwrap();
+            assert_eq!(status.state, "blocked");
+            assert_eq!(status.reason.as_deref(), Some("evidence-conflict"));
+            assert!(status.outcome.is_none());
+            assert!(status.receipt.is_none());
         }
         let record = db
             .query_one(

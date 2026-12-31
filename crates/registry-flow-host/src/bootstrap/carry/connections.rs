@@ -95,6 +95,7 @@ const PARTNER: &str = "https://10.20.30.5";
 #[tokio::test]
 async fn an_earlier_request_keeps_its_digest_under_changed_connection_rules() {
     let office = booking();
+    office.write("token", "synthetic");
     let old = booking_rules(PARTNER);
     let (before, runtime) = installed(&office, old.clone());
     let saved = request(&before, &runtime, application()).await;

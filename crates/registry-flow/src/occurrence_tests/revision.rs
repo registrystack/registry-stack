@@ -344,6 +344,14 @@ async fn an_answer_after_the_status_refuses_every_order_also_after_quiet_checks(
     let before = seen(&flow, run).await;
     due(&flow, run).await;
     // Flow asks once more as soon as the office has the question.
+    assert!(matches!(step(&flow, run, at, false).await, Turn::Continue));
+    at += 1;
+    assert_eq!(owner.modes(), [Mode::Dispatch, Mode::Lookup]);
+    assert!(matches!(
+        only(&flow, run).await.1.state,
+        OccurrenceState::Accepted
+    ));
+    assert!(seen(&flow, run).await > before);
     called(&flow, run, &mut at, &owner, 3).await;
     while !matches!(step(&flow, run, at, false).await, Turn::Wait(_)) {
         at += 1;
@@ -359,14 +367,11 @@ async fn an_answer_after_the_status_refuses_every_order_also_after_quiet_checks(
         }
     }
     let read = seen(&flow, run).await;
-    let db = flow.db.protected_session().await.unwrap();
-    db.execute(
-        "UPDATE flow_effects SET next_check=clock_timestamp() WHERE run_id=$1",
-        &[&run],
-    )
-    .await
-    .unwrap();
+    due(&flow, run).await;
     called(&flow, run, &mut at, &owner, 6).await;
+    let modes = owner.modes();
+    assert_eq!(modes[0], Mode::Dispatch);
+    assert_eq!(modes[1..], [Mode::Lookup; 5]);
     assert_eq!(disposition(&flow, run).await, "committed");
     let refused = flow
         .command(&caller, run, &after(read, Action::Cancel))
@@ -606,6 +611,8 @@ async fn stopped_while_answers_come(action: Action) {
         // The office has already given its next answers.
         let mut stop = after(read, action);
         stop.even_if_changed = true;
+        assert_eq!(owner.count(Mode::Dispatch), ASKED);
+        assert!(owner.count(Mode::Lookup) < ASKED + ANSWERED);
         let answer = flow.command(&who, run, &stop).await.unwrap();
         assert_eq!(answer.stopping.as_deref(), Some(name));
         let changed = answer.changed_since.unwrap();

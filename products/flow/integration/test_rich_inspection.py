@@ -134,14 +134,31 @@ class InspectionTests(unittest.TestCase):
             self.assertEqual(review["native"]["inputs"]["report"], "report")
             changed = read(mapping)
             selection = changed["operations"]["review"][0]
+
+            def refused(code, path, message):
+                write(mapping, changed)
+                output = root / "unbound.json"
+                invalid = subprocess.run([BINARIES / "flow", "export", mapping, "--owner-report", native,
+                                          "--output", output, "--format", "json"],
+                                         capture_output=True, timeout=60, check=False)
+                self.assertEqual(invalid.returncode, 1)
+                self.assertFalse(output.exists())
+                result = json.loads(invalid.stdout)
+                self.assertFalse(result["ok"])
+                problem, = result["diagnostics"]
+                self.assertEqual(problem["severity"], "error")
+                self.assertEqual(problem["code"], code)
+                self.assertEqual(problem["path"], path)
+                self.assertEqual(problem["message"], message)
+
             del selection["inputs"]["report"]
+            refused("flow.export.incompatible", "/operations/review/0/inputs",
+                    "The review shows the field report, which the selection leaves out.")
+
+            # A second contract input cannot stand in for the missing selection.
             selection["contract"]["inputs"]["report"] = dict(type="reference", basis="confirmed")
-            write(mapping, changed)
-            invalid = subprocess.run([BINARIES / "flow", "export", mapping, "--owner-report", native,
-                                      "--output", root / "unbound.json", "--format", "json"],
-                                     capture_output=True, timeout=60, check=False)
-            self.assertEqual(invalid.returncode, 1)
-            self.assertEqual(json.loads(invalid.stdout)["diagnostics"][0]["code"], "flow.export.incompatible")
+            refused("flow.review.case", "/operations/review/0/contract/initiator",
+                    "The step names who filed the record, but not exactly one input for that record.")
 
     @unittest.skipUnless(all((BINARIES / name).is_file() for name in ("bregctl", "caseworkctl", "flow")),
                          "requires native owner and Flow commands")

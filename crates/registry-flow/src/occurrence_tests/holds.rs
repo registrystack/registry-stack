@@ -257,6 +257,17 @@ async fn every_hold(kind: &str) {
         let case = format!("{kind} {reason}");
         called(&flow, run, &mut 1, &owner, 1).await;
         held(&flow, run, reason).await;
+        if reason == "return-proof-unavailable" {
+            let action = only(&flow, run).await.1.next_action;
+            if kind == "partner" {
+                assert!(
+                    matches!(action, Some(OccurrenceAction::CloseUnverified)),
+                    "{case}"
+                );
+            } else {
+                assert!(matches!(action, Some(OccurrenceAction::Cancel)), "{case}");
+            }
+        }
         if kind == "partner" && number == 0 {
             let mut other = operator();
             other.role = "other".into();

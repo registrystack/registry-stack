@@ -39,10 +39,11 @@ class RenewalOrigins(unittest.TestCase):
         path = self.work / (product + ".json")
         write(path, mapping)
         output = self.work / "provider.json"
-        flow(BIN, "export", path, "--owner-report", self.root / (product + "-report.json"),
-             "--output", output, error=error)
+        report = flow(BIN, "export", path, "--owner-report", self.root / (product + "-report.json"),
+                      "--output", output, error=error)
         if error:
             self.assertFalse(output.exists())
+            return report
         else:
             output.replace(self.project / "contracts/providers" / (product + ".licensing.json"))
 
@@ -91,9 +92,14 @@ class RenewalOrigins(unittest.TestCase):
         self.refused("review.newExpiry")
 
     def test_missing_display_origin_is_refused_at_export(self):
-        mapping = read(MAPPINGS / "casework.json")
-        del mapping["operations"]["review"][0]["contract"]["origins"]["newExpiry"]
-        self.export("casework", mapping, error="flow.export.incompatible")
+        for file in ("casework.json", "casework.v1alpha2.json"):
+            for field in ("newExpiry", "currentExpiry"):
+                with self.subTest(mapping=file, field=field):
+                    mapping = read(MAPPINGS / file)
+                    del mapping["operations"]["review"][0]["contract"]["origins"][field]
+                    report = self.export("casework", mapping, error="flow.export.incompatible")
+                    diagnostic, = report["diagnostics"]
+                    self.assertEqual(diagnostic["path"], f"/operations/review/0/inputs/{field}")
 
     def test_missing_action_origin_is_refused_at_export(self):
         mapping = read(MAPPINGS / "breg.json")

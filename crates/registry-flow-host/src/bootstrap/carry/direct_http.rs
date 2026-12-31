@@ -319,8 +319,11 @@ fn a_saved_acceptance_dated_slightly_ahead_stays_valid_until_its_exact_expiry() 
         .build()
         .unwrap();
     let office = booking();
+    // Prepare with the original credential, then poll without it.
+    office.write("token", "synthetic");
     let (host, installed) = installed(&office, booking_rules("https://10.20.30.5"));
     let request = runtime.block_on(request(&host, &installed, application()));
+    fs::remove_file(office.path("token")).unwrap();
     let poll = |ahead: i64, seconds: i64| {
         let created = Utc::now() + TimeDelta::milliseconds(ahead);
         let accepted = saved(&request, created, seconds);
