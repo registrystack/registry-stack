@@ -743,6 +743,19 @@ impl Step {
 }
 
 impl Operation {
+    /// Only a filed record can come back corrected. In a case of the run itself
+    /// the author draws where a returned request goes.
+    pub fn formal_return(&self) -> bool {
+        self.activity == Activity::RequestDecision
+            && self.initiator.is_some()
+            && self.outputs.get("status").is_some_and(|field| {
+                field
+                    .codes
+                    .iter()
+                    .any(|c| c.as_str() == "changes-requested")
+            })
+    }
+
     /// A read that changes nothing at its owner and answers at once.
     pub fn plain_read(&self) -> bool {
         self.recovery.method == Method::Read

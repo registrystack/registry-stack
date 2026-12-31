@@ -214,9 +214,10 @@ cancellation with a fixed text and not the condition that ended it.
 
 ### Return a filing for correction
 
-`changes-requested` ends the case. If the same run should ask again,
-[draw the return to a merge](#ask-again-in-the-same-run). The next question
-opens a new case. A corrected filing can also start a separate run.
+Keep a decision that can formally return a filing outside
+[rounds](#ask-again-in-the-same-run), including in called procedures.
+End the run on `changes-requested`. When the person files the correction,
+a new run starts. Questions without a formal return can repeat in a round.
 
 An open supplement keeps its assignment and deadline. A formal return
 settles the review as `changes-requested` under an explicit Casework policy.

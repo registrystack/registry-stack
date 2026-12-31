@@ -907,6 +907,8 @@ impl Plan {
     ) -> Checked<()> {
         let mut pending = std::mem::take(&mut self.processes);
         let mut dated = BTreeSet::new();
+        // One example per procedure suffices to explain why it cannot repeat.
+        let mut formal_returns = Index::<String>::new();
         while !pending.is_empty() {
             let resolvable = pending
                 .iter()
@@ -959,6 +961,28 @@ impl Plan {
             })?;
             let mut products = BTreeSet::new();
             for s in p.steps.values() {
+                let question = match s.kind {
+                    Kind::Call => formal_returns.get(&s.reference).cloned(),
+                    Kind::User
+                        if self
+                            .operation(s)
+                            .is_some_and(crate::Operation::formal_return) =>
+                    {
+                        Some(format!("{key}/{}", s.id))
+                    }
+                    _ => None,
+                };
+                if let Some(question) = question {
+                    if p.rounds.values().any(|r| r.members.contains(&s.id)) {
+                        return Err(problem(
+                            "round.formal-return",
+                            &s.id,
+                            &format!("Decision \"{question}\" can return a filing for correction and must stay outside the round."),
+                            "End the run on changes-requested so the person can file again in a new run.",
+                        ).at(&file));
+                    }
+                    formal_returns.insert(key.clone(), question);
+                }
                 match s.kind {
                     Kind::User | Kind::Service => {
                         products.insert(s.reference.split_once('.').unwrap().0.to_owned());
