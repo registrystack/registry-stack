@@ -7,9 +7,9 @@
 //! two owners state about each other. It never repeats an owner's findings.
 
 use crate::service_authoring::{
-    owner_report, review_policies_elsewhere, ReviewToolFailure, ReviewToolOutput,
+    check_reviews, owner_report, review_policies_elsewhere, ReviewToolFailure, ReviewToolOutput,
 };
-use crate::service_compiler::{shell_word, DevelopmentFlows, Product};
+use crate::service_compiler::{role_key, shell_word, DevelopmentFlows, Product};
 use crate::service_roles::RoleDocument;
 use registry_platform_yaml::{
     escape_pointer_segment, Diagnostic, Document, LocalId, Report, Severity,
@@ -112,12 +112,22 @@ pub struct ProjectChecks {
     pub profiles_not_stated: BTreeSet<String>,
 }
 
+/// Whether the caller inspected the review connections of the service itself,
+/// as planning does. Their contracts are then not generated a second time.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ReviewInspection {
+    Needed,
+    Done,
+}
+
 /// Run the offline check of every project the service names, then compare the
-/// access profiles of its roles, the contracts of its Flow projects and the
-/// values they send to templates with what the owning projects declare.
+/// access profiles of its roles, its review connections, the contracts of its
+/// Flow projects and the values they send to templates with what the owning
+/// projects declare.
 pub fn check_projects(
     service: &Document,
     products: &[Product],
+    reviews: ReviewInspection,
     run: &(impl Fn(&str, &[&OsStr]) -> ToolResult + Sync),
 ) -> Result<ProjectChecks, Report> {
     let roles = service
@@ -143,8 +153,8 @@ pub fn check_projects(
     let referenced = |product: &Product| {
         roles.as_ref().is_some_and(|document| {
             document.roles.values().any(|role| {
-                role.access_profiles.contains_key(product.id.as_str())
-                    || role.access_profiles.contains_key(product.product)
+                role.access_profiles
+                    .contains_key(role_key(product, products))
             })
         })
     };
@@ -206,7 +216,13 @@ pub fn check_projects(
         .zip(&checks)
         .all(|(product, check)| check.is_ok() || !matches!(product.product, "breg" | "casework"))
     {
-        findings.extend(review_policies_elsewhere(service, products, run)?);
+        let policies = review_policies_elsewhere(service, products, run)?;
+        // The other findings name a project that could not be explained.
+        let explained = policies.iter().all(Diagnostic::is_advisory);
+        findings.extend(policies);
+        if explained && reviews == ReviewInspection::Needed {
+            findings.extend(check_reviews(service, products, run)?);
+        }
     }
     templates::compare(service, products, &checks, &contracts, run, &mut findings)?;
     for (flow, contracts) in contracts {
@@ -573,8 +589,7 @@ struct NotificationsReport {
     access_profiles: Vec<Named>,
 }
 
-/// Compare the roles with the profiles the projects declare. A role names a
-/// project by its ID, or a product. One project of the product is enough then.
+/// Compare the roles with the profiles the projects declare.
 fn compare_profiles(
     service: &Document,
     products: &[Product],
@@ -584,20 +599,15 @@ fn compare_profiles(
     findings: &mut Vec<Diagnostic>,
 ) -> BTreeSet<String> {
     let named = |key: &str| {
-        let by_id = products
+        products
             .iter()
             .zip(checks)
-            .filter(|(product, _)| product.id.as_str() == key)
-            .collect::<Vec<_>>();
-        if by_id.is_empty() {
-            products
-                .iter()
-                .zip(checks)
-                .filter(|(product, _)| product.product == key)
-                .collect()
-        } else {
-            by_id
-        }
+            .filter(|(product, _)| match product.product {
+                // The deployment states Flow profiles under either name.
+                "flow" => key == "flow" || product.id.as_str() == key,
+                _ => role_key(product, products) == key,
+            })
+            .collect::<Vec<_>>()
     };
     let facts = |product: &Product| {
         projects
@@ -606,6 +616,9 @@ fn compare_profiles(
             .map(|(_, facts)| facts)
     };
     let compared = roles.validate_references(&BTreeSet::new(), |key, profile| {
+        if roles.product_of_only_project(key).is_some() {
+            return None;
+        }
         let candidates = named(key);
         // A profile is missing only when every project it could belong to
         // was read. The other cases are reported below or by the project.
@@ -641,7 +654,10 @@ fn compare_profiles(
             }
             // Without an inventory the development or deployment file names
             // the projects.
-            if candidates.is_empty() && !products.is_empty() {
+            if candidates.is_empty()
+                && !products.is_empty()
+                && roles.product_of_only_project(key).is_none()
+            {
                 findings.push(service.diagnostic_at_key(
                     Severity::Warning,
                     PROFILES_NOT_COMPARED,

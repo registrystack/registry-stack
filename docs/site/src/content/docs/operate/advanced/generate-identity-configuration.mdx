@@ -542,6 +542,8 @@ When you add a second instance, give each instance a name under `audiences`.
 The product name then works only if you explicitly assign it to one instance.
 For example, you can keep existing `breg` references by mapping `breg` to the original
 register's audience and naming the second register `land`.
+If `service.yaml` lists both registers under `products`, call the original project `breg` there too.
+A role that says `breg` is refused when none of several BReg projects has that ID.
 
 Use those names in `roles.<role>.accessProfiles` in `service.yaml` and in the deployment's
 `browserApps[].product`, `sessionApps[].products`, and `sessionExchangeClients[].products`.

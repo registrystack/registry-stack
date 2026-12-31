@@ -385,7 +385,7 @@ pub(super) fn resolve(
                 let entry = products.iter().find(|entry| {
                     entry.product.name() == kind && entry.id.as_ref().is_none_or(|id| Some(id) == reference.project.as_ref())
                 }).ok_or_else(|| refusal(document, "/preview", "A function's service identity names a product absent from the development plan."))?;
-                let profiles = role.access_profiles.get(entry.key()).or_else(|| role.access_profiles.get(kind))
+                let profiles = role.access_profiles.get(reference.role_key())
                     .ok_or_else(|| refusal(document, "/preview", "A function's service identity is missing the addressed project's role profile."))?;
                 selected
                     .access_profiles

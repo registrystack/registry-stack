@@ -742,13 +742,22 @@ fn a_function_list_is_refused_with_the_same_ids_as_a_map() {
     );
 }
 
-/// A product reference as the compiler resolves it.
+/// The only product of its kind, as the compiler resolves a reference to it.
 fn product(name: &str, kind: ProductKind, project: bool, member: &str) -> ProductRef {
     ProductRef {
         name: id(name),
         kind,
         project: project.then(|| id(name)),
         member: member.to_owned(),
+        role_key: id(kind.as_str()),
+    }
+}
+
+/// One of several projects of a kind. A role names it by its ID as well.
+fn one_of_several(name: &str, kind: ProductKind, member: &str) -> ProductRef {
+    ProductRef {
+        role_key: id(name),
+        ..product(name, kind, true, member)
     }
 }
 
@@ -1762,6 +1771,7 @@ fn a_product_reference_names_the_client_member_that_reaches_it() {
             kind: ProductKind::Evidence,
             project: Some(id("permit-flow")),
             member: "evidence".to_owned(),
+            role_key: id("evidence"),
         }]
     );
 }
@@ -1954,25 +1964,45 @@ fn a_product_kind_is_refused_where_the_service_names_its_projects() {
 }
 
 #[test]
-fn a_project_id_can_use_the_breg_kind_spelling() {
-    // Functions name BReg projects by ID. With two Evidence projects, breg
-    // can name one of them while permits still resolves to BReg.
-    let service = FUNCTION_SERVICE.replace(
-        "  casework: {path: casework}\n",
-        "  casework: {path: casework}\n  evidence:\n    projects:\n      breg: {path: evidence}\n      checks: {path: evidence}\n",
-    );
-    let plan = function_plan_with(
-        &service,
-        "functions:\n  review-inbox:\n    asCaller: [breg, permits]\n",
-    )
-    .expect("each project ID names one product");
-    assert_eq!(
-        compiled(&plan, "review-inbox").as_caller,
-        [
-            product("breg", ProductKind::Evidence, true, "breg"),
-            product("permits", ProductKind::Breg, true, "permits"),
-        ]
-    );
+fn a_project_id_cannot_be_the_name_of_another_product() {
+    // Roles name the one register `breg`, so an Evidence project of that
+    // name would share its key.
+    for (kind, name, path) in [
+        ("evidence", "breg", "evidence"),
+        ("evidence", "flow", "evidence"),
+        ("breg", "breg-mcp", "registry"),
+        ("flow", "breg", "flow"),
+        ("flow", "discovery", "flow"),
+    ] {
+        let projects = format!("{kind}:\n    projects:\n      {name}: {{path: {path}}}\n");
+        let service = if kind == "breg" {
+            FUNCTION_SERVICE.replace(
+                "breg:\n    projects:\n      permits: {path: registry}\n",
+                &projects,
+            )
+        } else {
+            FUNCTION_SERVICE.replace(
+                "  casework: {path: casework}\n",
+                &format!("  casework: {{path: casework}}\n  {projects}"),
+            )
+        };
+        let diagnostic = refusal(
+            function_plan_with(&service, "")
+                .err()
+                .expect("the name of another product"),
+        );
+        assert_eq!(diagnostic.code, "rstack.service.product-id", "{name}");
+        assert_eq!(
+            diagnostic.path,
+            format!("/products/{kind}/projects/{name}/path")
+        );
+        assert!(diagnostic.message.contains(name), "{diagnostic:?}");
+    }
+    // A project can have the name of its own product.
+    let service = FUNCTION_SERVICE
+        .replace("permits: {path: registry}", "breg: {path: registry}")
+        .replace("publicService: permits", "publicService: breg");
+    assert!(function_plan_with(&service, "").is_ok());
 }
 
 #[test]
@@ -3925,19 +3955,17 @@ functions:
     let inbox = compiled(&plan, "inbox");
     assert_eq!(
         inbox.as_caller,
-        [product(
+        [one_of_several(
             "north-office",
             ProductKind::Casework,
-            true,
             "northOffice"
         )]
     );
     assert_eq!(
         inbox.as_service.as_ref().unwrap().products,
-        [product(
+        [one_of_several(
             "south-office",
             ProductKind::Casework,
-            true,
             "southOffice"
         )]
     );
@@ -3996,9 +4024,103 @@ fn a_role_never_reaches_several_casework_projects_through_the_product_name() {
         .err()
         .expect("the role does not say which office it means");
         let diagnostic = refusal(report);
-        assert_eq!(diagnostic.code, "rstack.service.role-casework-project");
+        assert_eq!(diagnostic.code, "rstack.service.role-project");
         assert_eq!(diagnostic.path, "/roles/clerk/accessProfiles/casework");
         assert!(diagnostic.source.unwrap().line.is_some());
+    }
+}
+
+/// A service with two registers and two Evidence projects.
+fn two_of_each(service: &str) -> Result<ServicePlan, Report> {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path().canonicalize().unwrap();
+    for (project, manifest) in [
+        ("births", "registry.yaml"),
+        ("land", "registry.yaml"),
+        ("age", "evidence.yaml"),
+        ("title", "evidence.yaml"),
+    ] {
+        fs::create_dir(root.join(project)).unwrap();
+        fs::write(root.join(project).join(manifest), "").unwrap();
+    }
+    fs::write(root.join("manifest.yaml"), "").unwrap();
+    fs::create_dir_all(root.join("functions/inbox")).unwrap();
+    fs::write(root.join("functions/inbox/index.ts"), "").unwrap();
+    fs::write(
+        root.join("service.yaml"),
+        format!(
+            "{SERVICE_HEADER}service: {{manifest: manifest.yaml, publicService: permits}}
+products:
+  breg: {{projects: {{births: {{path: births}}, land: {{path: land}}}}}}
+  evidence: {{projects: {{age: {{path: age}}, title: {{path: title}}}}}}
+{service}"
+        ),
+    )
+    .unwrap();
+    plan(&root.join("service.yaml"), Options::default())
+}
+
+#[test]
+fn a_function_gets_only_the_profiles_its_role_has_for_that_project() {
+    let service = "roles:
+  sender: {actorKind: service, accessProfiles: {births: [reader], land: [writer], age: [run]}}
+functions:
+  inbox:
+    asService: {role: sender, products: [births, age]}
+    callers: {machine: {roles: [sender]}}
+";
+    let plan = two_of_each(service).unwrap();
+    assert_eq!(
+        compiled(&plan, "inbox")
+            .as_service
+            .as_ref()
+            .unwrap()
+            .products,
+        [
+            one_of_several("births", ProductKind::Breg, "births"),
+            one_of_several("age", ProductKind::Evidence, "age"),
+        ]
+    );
+    let report: Value = serde_json::from_str(
+        &access_report::AccessReport::from(&plan)
+            .into_json(None)
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        report["functions"][0]["asService"]["accessProfiles"],
+        json!({"births": ["reader"], "age": ["run"]}),
+        "{report}"
+    );
+    let refused = two_of_each(&service.replace("products: [births, age]", "products: [title]"));
+    assert_eq!(
+        codes_and_paths(&refused.err().unwrap()),
+        found(&[(
+            "rstack.service.function-role-no-access-profile",
+            "/functions/inbox/asService/products/0"
+        )])
+    );
+}
+
+#[test]
+fn a_role_never_reaches_several_projects_through_the_product_name() {
+    for (kind, profiles) in [
+        ("breg", "breg: [reader]"),
+        ("breg", "breg: [reader], births: [reader]"),
+        ("evidence", "births: [reader], evidence: [run]"),
+    ] {
+        let diagnostic = refusal(
+            two_of_each(&format!(
+                "roles: {{clerk: {{actorKind: human, accessProfiles: {{{profiles}}}}}}}\n"
+            ))
+            .err()
+            .expect("the role does not say which project it means"),
+        );
+        assert_eq!(diagnostic.code, "rstack.service.role-project");
+        assert_eq!(
+            diagnostic.path,
+            format!("/roles/clerk/accessProfiles/{kind}")
+        );
     }
 }
 

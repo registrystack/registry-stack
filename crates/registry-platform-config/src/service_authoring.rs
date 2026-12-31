@@ -216,12 +216,91 @@ pub fn inspect_review(
     products: &[Product],
     run: impl Fn(&str, &[&OsStr]) -> Result<ReviewToolOutput, ReviewToolFailure>,
 ) -> Result<Vec<ReviewWiring>, Report> {
+    let ReviewConnections { wirings, casework } = connect_reviews(service, products, &run)
+        .map_err(|failure| match failure {
+            Unconnected::Refused(report) => report,
+            Unconnected::NotRead {
+                product, failure, ..
+            } => inspection_error(service, product, failure),
+        })?;
+    for (casework, cases) in &casework {
+        let pairs = wirings
+            .iter()
+            .filter(|pair| pair.casework_project == casework.id)
+            .collect::<Vec<_>>();
+        if !pairs.is_empty() {
+            inspect_local_pairs(service, &run, casework, cases, &pairs)?;
+        }
+    }
+    Ok(wirings)
+}
+
+/// Find a review connection that no deployment of these projects can use. The
+/// limits of a local run are not part of it. A project that cannot be read is
+/// a warning, because the owning tool already accepted it.
+pub(crate) fn check_reviews(
+    service: &Document,
+    products: &[Product],
+    run: &impl Fn(&str, &[&OsStr]) -> Result<ReviewToolOutput, ReviewToolFailure>,
+) -> Result<Vec<Diagnostic>, Report> {
+    match connect_reviews(service, products, run) {
+        Ok(_) => Ok(Vec::new()),
+        Err(Unconnected::Refused(report)) => Ok(report.into_diagnostics()),
+        Err(Unconnected::NotRead {
+            product,
+            command,
+            failure,
+        }) => policies_not_compared(service, product, command, failure).map(|found| vec![found]),
+    }
+}
+
+/// Every review connection of a service, with what its Casework projects say.
+struct ReviewConnections<'a> {
+    wirings: Vec<ReviewWiring>,
+    casework: Vec<(&'a Product, CaseworkExplanation)>,
+}
+
+/// Why the review connections of a service are not known.
+enum Unconnected<'a> {
+    Refused(Report),
+    NotRead {
+        product: &'a Product,
+        command: &'static str,
+        failure: ReviewToolFailure,
+    },
+}
+
+impl From<Report> for Unconnected<'_> {
+    fn from(report: Report) -> Self {
+        Self::Refused(report)
+    }
+}
+
+const EXPLAIN_ACTIONS: &str = "bregctl explain actions";
+const EXPLAIN_CASEWORK: &str = "caseworkctl explain";
+const GENERATE_SCHEMAS: &str = "bregctl generate schemas";
+
+/// Connect each reviewed Action to the policy and context provider that the
+/// service's Casework projects declare for it, and compare their exact pins.
+fn connect_reviews<'a>(
+    service: &Document,
+    products: &'a [Product],
+    run: &impl Fn(&str, &[&OsStr]) -> Result<ReviewToolOutput, ReviewToolFailure>,
+) -> Result<ReviewConnections<'a>, Unconnected<'a>> {
+    let not_read = |product, command, failure| Unconnected::NotRead {
+        product,
+        command,
+        failure,
+    };
     let offices = products
         .iter()
         .filter(|product| product.product == "casework")
         .collect::<Vec<_>>();
     if offices.is_empty() {
-        return Ok(Vec::new());
+        return Ok(ReviewConnections {
+            wirings: Vec::new(),
+            casework: Vec::new(),
+        });
     }
     let mut wirings = Vec::new();
     let mut casework_facts = Vec::new();
@@ -229,8 +308,8 @@ pub fn inspect_review(
         if !has_review_authority(service, breg)? {
             continue;
         }
-        let breg_facts = breg_explanation(&run, breg)
-            .map_err(|failure| inspection_error(service, breg, failure))?;
+        let breg_facts = breg_explanation(run, breg)
+            .map_err(|failure| not_read(breg, EXPLAIN_ACTIONS, failure))?;
         let facts = &breg_facts.explanation;
         let actions = required_reviews(facts).collect::<Vec<_>>();
         if actions.is_empty() {
@@ -238,8 +317,8 @@ pub fn inspect_review(
         }
         if casework_facts.is_empty() {
             for &office in &offices {
-                let cases = casework_explanation(&run, office)
-                    .map_err(|failure| inspection_error(service, office, failure))?;
+                let cases = casework_explanation(run, office)
+                    .map_err(|failure| not_read(office, EXPLAIN_CASEWORK, failure))?;
                 casework_facts.push((office, cases));
             }
         }
@@ -275,7 +354,8 @@ pub fn inspect_review(
                         selection.id, first.id, second.id,
                     ),
                     "Give the policy a different ID in one of the Casework projects, or pin the version and digest of the intended policy in the BReg Action.",
-                ));
+                )
+                .into());
             }
             if selected.is_none() {
                 let casework = first_declaring;
@@ -283,7 +363,8 @@ pub fn inspect_review(
                     service, "rstack.service.review-unresolved", casework.source_pointer(),
                     "The BReg review selection has no matching Casework approval policy and current-source provider for its source namespace.",
                     "Align the BReg Action's policy selection and source with the Casework policy and its context provider.",
-                ));
+                )
+                .into());
             }
             selections.push(selected);
         }
@@ -301,36 +382,7 @@ pub fn inspect_review(
             };
             // Native pairing requires the BReg tool build to match Casework's.
             if breg_facts.version != cases.version {
-                return Err(inspection_error(service, breg, ReviewToolFailure::Failed));
-            }
-            let task_context = provider
-                .capabilities
-                .iter()
-                .any(|capability| capability == "task-grant-context");
-            // An automatic pair would replace the provider's binding with
-            // the run's single status reader. Never use it for task context.
-            if task_context && purpose == ReviewUse::Automatic {
-                return Err(problem(
-                    service, "rstack.service.review-provider-capability", casework.source_pointer(),
-                    "Automatic local review wiring supplies one status-reader identity and cannot configure task-grant-context.",
-                    "Configure the task reader and task authority outside automatic wiring, or use a provider limited to human-display and service-status.",
-                ));
-            }
-            if provider.capabilities.iter().any(|capability| {
-                !matches!(
-                    capability.as_str(),
-                    "human-display" | "service-status" | "task-grant-context"
-                )
-            }) || provider.service_profiles.contains_key("task-grant-context") != task_context
-                || (task_context
-                    && (provider.description.is_none()
-                        || !provider.has_task_readers(proposal, authority, policy)))
-            {
-                return Err(problem(
-                    service, "rstack.service.review-provider-capability", casework.source_pointer(),
-                    "The selected provider has an unsupported capability or lacks a verified task-context pair.",
-                    "For task-grant-context, pair the provider and select distinct service profiles with get-review-status for the review authority and get-task-grant-context for this Action. Check that the task reader's readableContextFields cover every source field used by the policy's task subjects.",
-                ));
+                return Err(not_read(breg, EXPLAIN_ACTIONS, ReviewToolFailure::Failed));
             }
             // One runtime binding serves every Action of an authority, so all
             // of their policies must be in the project that binding addresses.
@@ -351,28 +403,20 @@ pub fn inspect_review(
                         casework.id,
                     ),
                     "Give the other reviewed Actions a different review authority in the BReg project.",
-                ));
-            }
-            if cases.context_providers.iter().any(|other| {
-                other.id != provider.id && other.deployment_ref == provider.deployment_ref
-            }) {
-                return Err(problem(
-                    service, "rstack.service.review-deployment-ref-shared", casework.source_pointer(),
-                    "The Casework context provider selected for the local pair shares its deploymentRef with another provider. Both providers would use the same runtime binding.",
-                    "Give providers that share this runtime binding distinct deploymentRef values in the Casework project.",
-                ));
+                )
+                .into());
             }
             let context_id = proposal.review_context.as_ref().map(|context| &context.id);
             if context_id.is_some() && contracts.is_none() {
                 contracts = Some(
-                    breg_contracts(&run, breg, &breg_facts.revision, &cases.version)
-                        .map_err(|failure| inspection_error(service, breg, failure))?,
+                    breg_contracts(run, breg, &breg_facts.revision, &cases.version)
+                        .map_err(|failure| not_read(breg, GENERATE_SCHEMAS, failure))?,
                 );
             }
             let native = match (&contracts, context_id) {
                 (Some(contracts), Some(context_id)) => contracts
                     .verified_contract(action, source, context_id)
-                    .map_err(|failure| inspection_error(service, breg, failure))?,
+                    .map_err(|failure| not_read(breg, GENERATE_SCHEMAS, failure))?,
                 _ => None,
             };
             if !native.is_some_and(|native| native.matches(contract))
@@ -385,7 +429,8 @@ pub fn inspect_review(
                     service, "rstack.service.review-contract", casework.source_pointer(),
                     "The Casework policies for this provider must all pin the exact native BReg Action export.",
                     "If the Action changed, run caseworkctl provider refresh for this provider with the BReg project and review what it shows. Otherwise pair the Casework provider against this BReg package and Action, and use the export's exact contract ID, revision, and schema digest in each policy.",
-                ));
+                )
+                .into());
             }
             if policy.stages.iter().any(|stage| stage.exclude_initiator)
                 && !proposal.permissions.iter().any(|permission| {
@@ -400,7 +445,8 @@ pub fn inspect_review(
                     service, "rstack.service.review-human-submit-required", breg.source_pointer(),
                     "A stage of the selected Casework policy excludes the initiator, but the BReg Action has no Proposal Submit permission that can admit a human.",
                     "Select a policy without initiator exclusion or configure the intended human Submit permission for the BReg Action.",
-                ));
+                )
+                .into());
             }
             let pair = ReviewWiring {
                 breg_project: breg.id.clone(),
@@ -429,16 +475,10 @@ pub fn inspect_review(
             wirings.push(pair);
         }
     }
-    for (casework, cases) in &casework_facts {
-        let pairs = wirings
-            .iter()
-            .filter(|pair| pair.casework_project == casework.id)
-            .collect::<Vec<_>>();
-        if !pairs.is_empty() {
-            inspect_review_package(service, &run, casework, cases, &pairs)?;
-        }
-    }
-    Ok(wirings)
+    Ok(ReviewConnections {
+        wirings,
+        casework: casework_facts,
+    })
 }
 
 /// The Actions whose proposals an office reviews: the Action, its review
@@ -490,7 +530,12 @@ pub fn review_policies_elsewhere(
                 required_reviews(&report.explanation)
                     .map(|(action, _, _, policy, _)| (breg, action.clone(), policy.id.clone())),
             ),
-            Err(failure) => findings.push(policies_not_compared(service, breg, failure)?),
+            Err(failure) => findings.push(policies_not_compared(
+                service,
+                breg,
+                EXPLAIN_ACTIONS,
+                failure,
+            )?),
         }
     }
     if reviews.is_empty() && findings.is_empty() {
@@ -508,7 +553,12 @@ pub fn review_policies_elsewhere(
             ),
             Err(failure) => {
                 every_office_read = false;
-                findings.push(policies_not_compared(service, office, failure)?);
+                findings.push(policies_not_compared(
+                    service,
+                    office,
+                    EXPLAIN_CASEWORK,
+                    failure,
+                )?);
             }
         }
     }
@@ -534,13 +584,10 @@ pub fn review_policies_elsewhere(
 fn policies_not_compared(
     service: &Document,
     product: &Product,
+    command: &str,
     failure: ReviewToolFailure,
 ) -> Result<Diagnostic, Report> {
     let id = product.id.as_str();
-    let command = match product.product {
-        "breg" => "bregctl explain actions",
-        _ => "caseworkctl explain",
-    };
     let (reason, action) = match failure {
         ReviewToolFailure::Interrupted => return Err(inspection_error(service, product, failure)),
         ReviewToolFailure::TimedOut => (
@@ -548,7 +595,7 @@ fn policies_not_compared(
             format!("Run {command} on the project to see how long it takes, then run this command again."),
         ),
         _ => (
-            format!("project {id} could not be explained"),
+            format!("{command} gave no usable answer for project {id}"),
             "Check that bregctl and caseworkctl are from the same release as rstack, then run the command again.".to_owned(),
         ),
     };
@@ -561,9 +608,10 @@ fn policies_not_compared(
     ))
 }
 
-/// Check that native pairing can write the descriptions of these pairs into
-/// one Casework project, and that the result can be packaged.
-fn inspect_review_package(
+/// Check that a local run can serve these pairs, that native pairing can write
+/// their descriptions into one Casework project, and that the result can be
+/// packaged.
+fn inspect_local_pairs(
     service: &Document,
     run: &impl Fn(&str, &[&OsStr]) -> Result<ReviewToolOutput, ReviewToolFailure>,
     casework: &Product,
@@ -584,6 +632,30 @@ fn inspect_review_package(
                 .any(|pair| pair.context_provider == provider.id)
         });
     for provider in &paired {
+        // The local runner supplies one status-reader identity. Human
+        // display uses the caller's own source credential.
+        if provider
+            .capabilities
+            .iter()
+            .any(|capability| !matches!(capability.as_str(), "human-display" | "service-status"))
+        {
+            return Err(problem(
+                service, "rstack.service.review-provider-capability", casework.source_pointer(),
+                "Automatic local review wiring supports only human-display and service-status and supplies one status-reader identity.",
+                "Use a provider limited to those capabilities for the local pair, or configure the provider and its separate credentials outside automatic wiring.",
+            ));
+        }
+        if cases
+            .context_providers
+            .iter()
+            .any(|other| other.id != provider.id && other.deployment_ref == provider.deployment_ref)
+        {
+            return Err(problem(
+                service, "rstack.service.review-deployment-ref-shared", casework.source_pointer(),
+                "The Casework context provider selected for the local pair shares its deploymentRef with another provider. Both providers would use the same runtime binding.",
+                "Give providers that share this runtime binding distinct deploymentRef values in the Casework project.",
+            ));
+        }
         if LocalId::new(provider.deployment_ref.as_str()).is_err() {
             return Err(problem(
                 service, "rstack.service.review-deployment-ref-invalid", casework.source_pointer(),

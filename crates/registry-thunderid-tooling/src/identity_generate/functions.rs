@@ -498,23 +498,20 @@ pub(super) fn bind(
             }
             for (index, product) in identity.products.iter().enumerate() {
                 let at = format!("{pointer}/asService/products/{index}");
+                // One Casework or Evidence project is named by its product,
+                // also when Casework has a path and no project ID.
                 let matching: Vec<_> = inventory
-                    .keys()
-                    .filter(|kind| match kind.as_str() {
-                        "breg" => {
-                            projects(kind).is_some_and(|projects| projects.contains_key(product))
-                        }
-                        "casework" | "evidence" => {
-                            projects(kind).map_or(kind.as_str() == product.as_str(), |projects| {
-                                if projects.len() > 1 {
-                                    projects.contains_key(product)
-                                } else {
-                                    kind.as_str() == product.as_str() && !projects.is_empty()
-                                }
-                            })
-                        }
-                        _ => kind.as_str() == product.as_str(),
-                    })
+                    .iter()
+                    .filter(
+                        |(kind, entry)| match (kind.as_str(), entry.projects.len()) {
+                            ("breg", _) | ("casework" | "evidence", 2..) => {
+                                entry.projects.contains_key(product)
+                            }
+                            ("evidence", 0) => false,
+                            _ => kind.as_str() == product.as_str(),
+                        },
+                    )
+                    .map(|(kind, _)| kind)
                     .collect();
                 let [kind] = matching.as_slice() else {
                     service_error(

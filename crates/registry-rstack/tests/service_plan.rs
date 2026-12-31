@@ -2451,12 +2451,85 @@ fn rejects_a_wrong_policy_pin_or_source_for_a_declared_policy() {
         let review = &mut report["explanation"]["actions"][0]["execution"]["proposal"]["review"];
         *review.pointer_mut(field).unwrap() = value;
         fs::write(&breg, serde_json::to_vec(&report).unwrap()).unwrap();
-        assert_refusal(
-            fixture.run(&[]),
-            "rstack.service.review-unresolved",
+        for command in ["check", "plan"] {
+            assert_refusal(
+                fixture.run_service(&[command]),
+                "rstack.service.review-unresolved",
+                "/products/casework/path",
+            );
+        }
+    }
+}
+
+#[test]
+fn check_finds_an_outdated_review_connection_and_leaves_local_limits_to_the_plan() {
+    let fixture = strict_review_fixture();
+    let calls = fixture.root().join("bregctl-calls");
+    for command in ["check", "plan"] {
+        fs::write(&calls, "").unwrap();
+        let output = fixture.run_service(&[command, "--deny-warnings"]);
+        assert!(output.status.success(), "{output:?}");
+        let calls = fs::read_to_string(&calls).unwrap();
+        for inspection in ["check", "explain", "generate"] {
+            assert_eq!(
+                calls.lines().filter(|call| *call == inspection).count(),
+                1,
+                "{command}: {calls}"
+            );
+        }
+    }
+
+    // A deployment can give this provider the identities it needs. Only the
+    // local runner cannot.
+    let original = fixture.read_json("casework/explanation.json");
+    let mut hosted = original.clone();
+    let provider = &mut hosted["contextProviders"][0];
+    provider["capabilities"] = json!(["human-display", "service-status", "task-grant-context"]);
+    provider["serviceProfiles"]["task-grant-context"] = json!("review-task-reader");
+    fixture.write_casework(hosted.clone());
+    let output = fixture.run_service(&["check", "--deny-warnings"]);
+    assert!(output.status.success(), "{output:?}");
+    assert_refusal(
+        fixture.run_service(&["plan"]),
+        "rstack.service.review-provider-capability",
+        "/products/casework/path",
+    );
+
+    // The same provider with an outdated pin is refused by both.
+    hosted["reviewPolicies"][0]["context"]["contract"]["schemaDigest"] =
+        json!(format!("sha256:{}", "0".repeat(64)));
+    fixture.write_json("casework/explanation.json", &hosted);
+    for command in ["check", "plan"] {
+        let refusal = assert_refusal(
+            fixture.run_service(&[command]),
+            "rstack.service.review-contract",
             "/products/casework/path",
         );
+        assert_eq!(refusal["diagnostics"].as_array().unwrap().len(), 1);
     }
+
+    // A register whose schemas cannot be read is not compared.
+    fixture.write_casework(original);
+    let mut generation = fixture.read_json("registry/generation.json");
+    generation.as_object_mut().unwrap().remove("version");
+    fixture.write_json("registry/generation.json", &generation);
+    let output = fixture.run_service(&["check"]);
+    assert!(output.status.success(), "{output:?}");
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(
+        codes_and_paths(&report),
+        [(
+            "rstack.service.review-policies-not-compared",
+            "/products/breg/projects/workshop/path"
+        )],
+        "{report}"
+    );
+    assert!(report["diagnostics"][0]["message"]
+        .as_str()
+        .unwrap()
+        .contains("bregctl generate schemas"));
+    let output = fixture.run_service(&["check", "--deny-warnings"]);
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
 }
 
 #[test]
