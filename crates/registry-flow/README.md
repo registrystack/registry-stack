@@ -41,7 +41,7 @@ Inspect the plan's ledger identity, project version, package digest, deployment 
 
 The operator plan lists each exclusive action, its owner and its business key. A ledger reserves each provider action and destination action for one process. The activation transaction retires its predecessor and preserves its original admission scope across trigger and connection renames. The ledger cannot arbitrate another database. Enable a second deployment only where the target owner also enforces exclusive issuance and durable business uniqueness across all callers.
 
-For each earlier deployment needed by a run in `inventory.open`, repeat `--prior /absolute/path/to/previous-runtime.yaml` on `plan`, `apply` and `serve`. This list includes cancelled runs with reason `delivery-unknown`. They still need the original binding to look up a late receipt. Keep each prior until its open runs finish and its unknown deliveries are reconciled. Keep the approved artifacts, runtime files, service roles and installation inputs available. Check `priorBindingRevisions` before approving. The digest covers these revisions.
+For each earlier deployment needed by a run in `inventory.open`, repeat `--prior /absolute/path/to/previous-runtime.yaml` on `plan`, `apply` and `serve`. Keep each prior until its open runs finish. Keep the approved artifacts, runtime files, service roles and installation inputs available. Check `priorBindingRevisions` before approving. The digest covers these revisions.
 
 The installed host rebuilds prior plans against the proposed installation and checks current grants. A changed destination or event projection can prevent an exact match. If `inventory.incompatible` lists runs or a prior cannot load, keep the current version active. Use the original verified inputs where still authorized, or pause admissions, finish open runs and reconcile unknown deliveries on the active version. Then plan again and obtain a fresh approval. Apply waits for in-flight admissions and holds new admissions while it checks every required deployment again. If a late admission blocks activation, inspect a fresh plan before retrying.
 
@@ -53,7 +53,7 @@ Embedded hosts pass the same verified plans to `Database::activate_with_priors` 
 
 The standalone host accepts processes with zero external operations. A product host supplies maintained owner clients, authenticated installation facts, event sources and pinned bindings through `registry_flow::runtime::Providers` and calls `registry_flow::cli::run_with_provider`. A host which initializes adapters from `Runtime::service_roles` and `InstalledPlan::checked` can call `registry_flow::cli::run_loaded` with that same runtime.
 
-For a signed record or proposal delivery, `HookField::Revision` selects the resource's actual version from `recordRevision` or `proposalRevision`. A proposal must match the installed action, exact proposal reference and data revision. The worker retains the verified source and subject in the private ledger. An authenticated document start uses the original token issuer and subject and opaque recipient and contact references. Only the authorized contact resolver turns those references into an address. Neither receipt lookup nor a retry may select a new recipient.
+For a signed record or proposal delivery, `HookField::Revision` selects the resource's actual version from `recordRevision` or `proposalRevision`. A proposal must match the installed action, exact proposal reference and data revision. The worker retains the verified source and subject in the private ledger. A document grant names the verified initiator or a recipient in the operator’s directory. Neither receipt lookup nor a retry may select a new recipient.
 
 For the signed BReg `application_submitted` version 1 contract, the protected producer also carries `VerifiedEvent::predecessor`. Explicit null in `data.values["replaces-revision"]` means `FirstSubmission`. A positive integer below the signed record revision means `Revision`. Missing proof, legacy receipts and other contracts yield `Absent`. A host requiring the predecessor must refuse to proceed on `Absent` and check consistency with any available owner read. This evidence grants no authority and adds no field to the process input.
 
@@ -146,12 +146,9 @@ reverse issuance or abandon an uncertain write.
 An operator can cancel a blocked withdrawal using the latest revision and a new command UUID.
 An interrupted run fences the old worker generation for either stop command.
 For a notification, the send deadline alone cannot establish what happened.
-After one last authorised lookup at the recovery limit, a still-uncertain
-delivery retains the reason `delivery-unknown` and its original operation
-identity. Use `reconcile` on that cancelled run with fresh operator authority.
-An authenticated receipt can change the reason to `delivery-accounted`.
-The original cancellation receipt remains and no new send occurs.
-This exception applies only to notifications.
+Keep the run open while the result is uncertain. Check the original request
+with Notifications. If the owner cannot confirm it after the recovery window,
+use `close-unverified` only when the status offers that action.
 
 ### List runs for a reference
 
@@ -189,9 +186,11 @@ disappear. If visibility changes, start again with an empty page object.
 
 ### Delivery after document access ended
 
-A verified delivery can arrive after the document grant has expired or been revoked. With `read-all`, the CLI and HTTP status show `delivered-access-inactive` and `operator-review-access`. The message reached its destination. The receipt gives no evidence that anyone opened the document. The run stays blocked until it is cancelled or, in format v1alpha2, its deadline ends it. Check the original grant with the document owner and arrange any remedy through a separate authorised decision. Reconciliation cannot restore access or resend the notice. An authorised cancellation preserves the delivery fact. A receipt found after cancellation leaves the cancellation in place.
+The installed host sends to an address independently of the document grant.
+A late delivery report can complete that step even after revocation.
+Check access with the Document Store. A receipt cannot restore access or prove that anyone opened the document.
 
-The adapter returns `Observation::DeliveredAccessInactive` only after checking terminal delivery for the original notification and inactive access for its exact grant. Keep the non-empty receipt in protected evidence. A failed access check alone still reports a denial.
+If an owner supplies `Observation::DeliveredAccessInactive` with evidence of terminal delivery and inactive access for the exact grant, the runtime blocks the run. With `read-all`, the CLI and HTTP status show `delivered-access-inactive` and `operator-review-access`. Reconciliation cannot resend the notice. Check the original grant with the document owner. An authorised cancellation preserves the delivery fact.
 
 ## Prepare a production database
 
@@ -243,7 +242,11 @@ Upgrade Notifications before Flow. A Notifications that does not know
 for `refused` if the author drew one. After the upgrade of Notifications,
 `reconcile` sends a held message.
 
-A ledger with a v2 run of interpreter `2.0.0`, open or ended, cannot be
+If a run of interpreter `1.0.0` is open, finish or cancel it on the build that
+started it before upgrading. Ended runs remain readable until retention
+erases them.
+
+A ledger with a run of interpreter `2.0.0`, open or ended, cannot be
 upgraded. Every command that opens it for the new version reports
 `flow.deployment.history-unsupported` and changes nothing. Finish its open
 runs on the original version and start the new one with a new database.
@@ -298,7 +301,7 @@ The operator plan includes the four retention periods and the policy for admissi
 
 Run `migrate`, `plan` and `apply` before serving an installation upgraded from schema version 3. Records without a previously approved retention policy remain intact. A new policy never applies retroactively.
 
-The recovery sweep removes terminal payloads, references and provider history in bounded batches. The periods start at the later of termination and the last recorded check. A notification with reason `delivery-unknown` remains recoverable until owner reconciliation. The sweep never forces deletion of a running execution. The ledger keeps opaque deduplication keys, the digest of the start request and receipts indefinitely. The digests of the input and of each owner request go with the content. An expired output is no longer available. Replaying its admission returns the original receipt.
+The recovery sweep removes terminal payloads, references and provider history in bounded batches. The periods start at the later of termination and the last recorded check. The sweep never forces deletion of a running execution. The ledger keeps opaque deduplication keys, the digest of the start request and receipts indefinitely. The digests of the input and of each owner request go with the content. An expired output is no longer available. Replaying its admission returns the original receipt.
 
 For a formal correction, review `reviewReturns` in the operator plan. The
 original filing's approved `historySeconds` limits how long an unclaimed
@@ -446,7 +449,7 @@ cargo test --locked --manifest-path crates/registry-flow/Cargo.toml --features p
 | Admission | A signed source or scoped machine identity supplies an exact typed input. Repeated keys cannot bind different content. | Signed event, HTTP refusal and duplicate admission tests |
 | Person who applied | Only Session's signature establishes the person, and only for a service that the operator allows to name one. The person grants no permission and never replaces the caller. A flow that needs the person refuses a start without proof before it stores anything. Audit and logs carry a keyed reference. | `occurrence_tests::person` checks the audience, times, token binding, repeats, refused services, contexts that prove no applicant, a second use of one context, and erasure |
 | Person on a page | The client of Session proves the person on every call and is never the caller itself. Only the proven roles admit a start. A person reads only their own cases. The routes for operators and programs refuse this client. | `occurrence_tests::page` checks roles, ownership, the shared key, the list and its cursor, proofs of other calls, a second use and the refused routes |
-| Activation | The ledger, package digest, roles and bindings are pinned. Plan, activation after the admission fence and startup require exact deployment bytes for open runs and cancelled runs awaiting delivery reconciliation. The installed host checks current grants for each prior. | Host carry, PostgreSQL recovery and late receipt tests |
+| Activation | The ledger, package digest, roles and bindings are pinned. Plan, activation after the admission fence and startup require exact deployment bytes for open runs. The installed host checks current grants for each prior. | Host carry and PostgreSQL recovery tests |
 | Dispatch | The runtime records the exact protected preparation and operation identity under the same lock as withdrawal before any remote mutation. | Reservation race and response loss tests |
 | Human decisions | Only the owner proves completion or expiry. An office answer conveys no approval authority. A case without a filed record names nobody who asked. | Bound acceptance and strict deadline tests, the host's `human::tests::run_case` |
 | Reviewed changes | A deadline ends the wait only after a read that started at or after it answers that the change is still open. An unreachable register never counts as no answer. | `occurrence_tests::deadline` |
@@ -455,4 +458,4 @@ cargo test --locked --manifest-path crates/registry-flow/Cargo.toml --features p
 | Disclosure | Callers require a separate result permission. Provider history and audit logs exclude business payloads and credentials. | Restricted HTTP status, audit and history inspection |
 | Reference lookup | Each request requires run visibility. Scope the query before paging. Summaries omit results and occurrence details. Mark status and lookup responses `no-store`. | `occurrence_tests::lookup` covers denial, byte and row limits, both index plans and typed page traversal. `tests/contracts.rs` checks the wire contract. |
 | Recovery | Recovery keeps the original identities, retry limits and cutoffs. A failed execution cannot authorize more dispatches. A new execution continues from the ledger alone: it looks up or closes a request that may have left, and a write that only a person can settle gets none. Each explicit recheck settles once or remains leased. | Provider poison, overdue wait, snapshot, `occurrence_tests::{fair_lookup,independent,external,planned_stop,replaced_execution,database_faults}` and `notification` tests |
-| Cancellation | A confirmed register write stands. An unknown write requires reconciliation. Only an authorised operator may retire an unresolved notification after a final lookup at the recovery limit. | Interrupted stop, late acceptance and hosted issuance with revoked access |
+| Cancellation | A confirmed register write stands. An unknown write requires reconciliation. A stop cannot erase a delivery that the owner confirmed. | Interrupted stop, late receipts and `notification` tests |

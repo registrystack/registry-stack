@@ -11,9 +11,8 @@ flow --version
 flow help --format json
 ```
 
-Keep the supplied source version. The blank project uses `v1alpha1`.
-A `v1alpha2` project uses ordered events for examples and can import callable procedures.
-The CLI reports both source versions through `FlowReport` `v1alpha2`.
+Use `v1alpha2` for the project, provider exports, mappings, examples and installation.
+The CLI writes `FlowReport` in the same version.
 If `inspect` lacks `--at` or `--scaffold`, ask for the matching authoring build before continuing.
 
 ## Start with one request
@@ -30,7 +29,7 @@ Everybody who signs in can start a live request.
 To let somebody else start it, [change `callers`](#say-who-may-start-the-flow).
 
 Check that one example from `draft/examples` ran and passed.
-Its input and simulated responses are both `{}`.
+Its `input` is `{}` and its list of `events` is empty.
 It expects no calls, the route `start` then `received`, the end `received` and output `{}`.
 To try a failure, change only `expect.end` to `other`, repeat `flow test draft`, then restore `received` and retest.
 
@@ -84,8 +83,6 @@ Put each original export in `draft/contracts/providers/<provider>.json`.
 Declare the aliases together under `connections` in `draft/flow.yaml`.
 Each entry maps a local alias to the export's `provider` value.
 When the service has several BReg, Casework or Evidence projects, use the ID of the project in `service.yaml` as the alias. A role names its access profiles under the same ID.
-For a `v1alpha1` export declaring `capabilityVersion: 2`, add that same top-level field to the `v1alpha1` manifest.
-A `v1alpha2` project already includes those capabilities and uses `v1alpha2` providers.
 Keep the operator snapshot outside the project. Give the project its own ID.
 When the operator has assigned a process ID, use it for the manifest key, BPMN process ID and example `process` together.
 
@@ -131,7 +128,7 @@ after every edit, especially when two inputs must refer to the same filing.
 
 ## Update an earlier v1alpha2 draft
 
-Keep v1alpha1 files as they are. For v1alpha2, update the source declarations and
+Update the source declarations and
 re-export the provider before approving its new digest. The checker refuses the
 old spellings. Keep the same values and units.
 
@@ -165,10 +162,9 @@ spelling. The decision and rule IDs still use `id`. Keep the DMN source unchange
 
 ## Write success and refusal examples
 
-Create one JSON file per case in `examples/`. For a `v1alpha1` example use the starter's envelope.
-Supply `input` and synthetic `responses` keyed by **task ID** for the selected route.
+Create one JSON file per case in `examples/`. Use the starter's envelope.
+Supply `input` and an ordered list of synthetic `events`. Each reply names its `step` and `response`.
 Use the exact outcome codes and only fields available for that outcome.
-For `v1alpha2`, use ordered `events` instead. A response names its `step` and `response`.
 An `advanceSeconds` event moves time. Only the owner response can establish expiry.
 Use `flow test intake --trace --format json` to see qualified step paths.
 For repeated work, distinguish each arm, item and pass. For example,
@@ -272,11 +268,8 @@ flow-host --posture development --installation "$PWD/products/flow/examples/inst
 ```
 
 Both examples should pass without a runtime, database or credentials. Use an
-absolute path in a trusted directory with no symbolic links. The installation's
-`apiVersion` selects the format. For example, if the second file reports a
-missing `capabilityVersion`, add `capabilityVersion: 2` alongside `kind` in
-your working copy and repeat the check. A v1alpha1 installation can also declare
-capability 2 while keeping its original field names.
+absolute path in a trusted directory with no symbolic links. The first example binds a register read.
+The second binds a fixed HTTP lookup.
 
 By default the check validates substitution syntax and defers checks that
 need the substituted values. Use `check --environment` in the intended

@@ -64,7 +64,7 @@ The read confirms what the applicant requested. It cannot make that date the reg
 ### Read a Proposal or several Records
 
 A procedure can use several reads.
-The [Proposal enquiry](https://github.com/registrystack/registry-stack/blob/main/products/flow/examples/proposal-enquiry/processes/enquire.bpmn) uses `v1alpha1` with `capabilityVersion: 2`.
+The [Proposal enquiry](https://github.com/registrystack/registry-stack/blob/main/products/flow/examples/proposal-enquiry/processes/enquire.bpmn) starts with a signed event.
 It passes the Proposal ID, revision and submission version to `register.detail`.
 It then reads the retained submission and the exact licence revision the filing concerns.
 
@@ -73,7 +73,7 @@ To check a collection, the `visits` task selects the `linked` projection with th
 This projection reads at most three inspections.
 Check the provider's limit before relying on a list.
 
-{/* Evidence: products/flow/examples/proposal-enquiry/flow.yaml capabilityVersion and products/flow/examples/proposal-enquiry/processes/enquire.bpmn visits and products/flow/examples/proposal-enquiry/contracts/providers/breg.licensing.json read-record */}
+{/* Evidence: products/flow/examples/proposal-enquiry/flow.yaml proposal_enquiry and products/flow/examples/proposal-enquiry/processes/enquire.bpmn visits and products/flow/examples/proposal-enquiry/contracts/providers/breg.licensing.json read-record */}
 
 ### Ask for a finding
 
@@ -158,18 +158,14 @@ If a required reference disappears after a merge, move the consuming task onto t
 
 {/* Evidence: crates/registry-flow-core/src/check.rs available intersect branches and products/flow/examples/renewal/processes/service.bpmn and crates/registry-flowctl/tests/guided.rs inquiry_uses_edge_scope_without_affecting_the_package */}
 
-## Select a project format
+## Write an example
 
-Match the project, provider and example formats.
-Use `apiVersion` in `flow.yaml` to identify the source format.
-The version of the CLI report can differ.
+Use `v1alpha2` for the project, mappings, provider exports, examples and installation.
+Give each example an ordered list of `events`. A reply names its `step` and `response`.
+Use `advanceSeconds` to move the clock while waiting for an answer.
+Keep `expect.calls` in the order the requests leave, even when replies arrive in another order.
 
-| Project format | Provider and example files |
-| --- | --- |
-| `v1alpha1` | Use `v1alpha1` exports and simulated `responses` keyed by step. If the export declares `capabilityVersion: 2`, set it at the top of the project too. |
-| `v1alpha2` | Use `v1alpha2` exports. The project already includes those capabilities. Supply an ordered `events` list, with a step and response or an `advanceSeconds` value per entry. |
-
-{/* Evidence: products/flow/authoring.md capabilityVersion and products/flow/examples/renewal/examples/success.json and products/flow/examples/waiting-room/examples/clear.json advanceSeconds and crates/registry-flow-core/tests/procedures.rs return_shape_and_example_forms_are_closed */}
+{/* Evidence: products/flow/authoring.md expect.calls and products/flow/examples/renewal/examples/success.json and products/flow/examples/waiting-room/examples/clear.json advanceSeconds */}
 
 ## Choose a local task or procedure
 
@@ -182,7 +178,7 @@ The version of the CLI report can differ.
 | `callActivity` | Select the procedure with `calledElement` and supply its declared inputs. | Branch on `outcome` before using fields specific to a return. |
 
 Compare the list limits in [classify](https://github.com/registrystack/registry-stack/tree/main/products/flow/examples/classify) with the actual rows in its examples.
-For `v1alpha2`, try the [local script](https://github.com/registrystack/registry-stack/tree/main/crates/registry-flow-core/tests/script_task) or the [waiting room](https://github.com/registrystack/registry-stack/tree/main/products/flow/examples/waiting-room).
+Try the [local script](https://github.com/registrystack/registry-stack/tree/main/crates/registry-flow-core/tests/script_task) or the [waiting room](https://github.com/registrystack/registry-stack/tree/main/products/flow/examples/waiting-room).
 In the waiting room, only `pass` returns `assess.acceptedFinding`.
 The 14-day wait starts on that route.
 
@@ -242,11 +238,6 @@ Compare `revisit.json`, which eventually reaches `done`, with `exhausted.json`, 
 [Check the operation against the installation](https://github.com/registrystack/registry-stack/blob/main/products/flow/activities.md#review-a-selection) before relying on a simulation.
 The operator must enable the operation and the [service owner controls access](../../security/flow/).
 
-Use `v1alpha2` for `await-proposal`, `proposal-operation`, Evidence operations, `call-external` and `http-request`.
-Adding `capabilityVersion: 2` to a `v1alpha1` project does not enable them.
-
-{/* Evidence: crates/registry-flow-core/src/native.rs per_item and products/flow/activities.md Review a selection */}
-
 ### Proposals, evidence and credentials
 
 The [address change](https://github.com/registrystack/registry-stack/tree/main/products/flow/integration/proposal_address) and [credential exercise](https://github.com/registrystack/registry-stack/tree/main/products/flow/integration/evidence_journey) include the owner settings for these calls.
@@ -271,9 +262,11 @@ The task takes no direct inputs.
 | --- | --- | --- |
 | `call-external` | Select a named operation. [District hours](https://github.com/registrystack/registry-stack/tree/main/products/flow/examples/district-hours) takes a district and period. | Only `found` supplies `open`. An `absent` listing differs from an exhausted read (`not-checked`). |
 | `http-request` | Define the request in `httpRequests`. The [directory search](https://github.com/registrystack/registry-stack/tree/main/products/flow/integration/http_requests/search) maps an item and limits the response to 256 bytes. | `listed` supplies a proposed note. `not-checked` supplies no note. |
-| `notify-a-system` | Map `eventRef` and `record` from the signed start. The [two receivers](https://github.com/registrystack/registry-stack/tree/main/products/flow/examples/notify-pair) take separate calls. | Each receiver must return `acknowledged` with the original event reference in `ack`. |
 
-{/* Evidence: products/flow/examples/district-hours/contracts/providers/partner.hours.json afterBudget and products/flow/integration/http_requests/search/flow.yaml maximumResponseBytes and crates/registry-flow-core/tests/external_direct.rs bounded_fields_and_key_protection_are_checked_per_outcome and products/flow/activities.md eventRef */}
+To notify another system, use `http-request` with `effect: write`.
+Review the [submission example](https://github.com/registrystack/registry-stack/tree/main/products/flow/integration/http_requests/submit) with the operator before enabling the request.
+
+{/* Evidence: products/flow/examples/district-hours/contracts/providers/partner.hours.json afterBudget and products/flow/integration/http_requests/search/flow.yaml maximumResponseBytes and products/flow/integration/http_requests/submit/flow.yaml effect */}
 
 ### Documents and messages
 
@@ -290,9 +283,9 @@ Follow the applicant's document and version through the grant and notice.
 Flow holds a rendered PDF until the last step that stores it has its answer, at the latest until the run ends.
 Set `expiryHours` from 1 to 8760 for a grant, within the custody policy.
 A cancel does not [take an access back](../../operate/flow/#take-an-access-back).
-A document notice requires reporting SMS and `evidence="delivered"`.
-Match the recipient selector to the grant and the grant duration to `access.expiryHours`.
-Keep it within the message retention period, with a maximum of 720 hours.
+A message and a grant have separate recipients.
+In the issuance example, `to` names the applicant in the operator's address list.
+Check that address separately. A phone number cannot prove who has access.
 
 ### Say where a recipient signs in
 
@@ -304,25 +297,17 @@ For another selector, use the values for that person in the operator's list.
 | `recipientIssuer` | The issuer of the person's access token | `iss` in the verified access token for the Document Store | On every row used for document access in `v1alpha2` |
 | `recipientSignInIssuer` | The provider where the person signed in | `rctx.signInIssuer` in the verified Session call context | When the Document Store verifies call contexts, even if the two issuers are the same |
 
-| Who names the recipient | Where to add `recipientSignInIssuer` |
-| --- | --- |
-| A list of people (`entriesRef`) | In each row that has a `recipient`, for grants and for document notices |
-| A reader of `publication.readers` in the installation | Beside `recipient` and `contact` |
-| The service that starts the certificate procedure | In the start input, beside `recipient` |
-
-For people of your own issuer, name that issuer. Do not enter your own issuer for everybody: take the subject
-and the issuer of each person from the same sign-in. The value is an absolute URL. `plan` and startup refuse
-any other value in a list or in the installation. The service that starts the certificate procedure answers
-for the recipient and for the issuer: Flow passes both on as they are.
+For a list of people (`entriesRef`), add `recipientSignInIssuer` to each recipient's row.
+Use an absolute URL. Take the subject and issuer from the same sign-in.
 
 When `recipientSignInIssuer` is missing, Flow leaves the sign-in provider out. A store that verifies call contexts gives no access, and
-the run shows [`recipient-sign-in-issuer-missing`](../../operate/flow/). A list or an installation without the
+the run shows [`recipient-sign-in-issuer-missing`](../../operate/flow/). A list without the
 value stays valid for a store without `authentication.callContext`. `plan` therefore only notes the places
 without it, under `recipientsWithoutSignInIssuer`.
 
-{/* Evidence: crates/registry-flow-host/src/delivery/tests.rs a_row_says_where_the_recipient_signs_in a_plan_names_the_rows_that_do_not_say_where_a_person_signs_in, crates/registry-flow-host/src/installation.rs ReaderBinding, crates/registry-flow/src/admission.rs DocumentStart, crates/registry-flow-delivery/tests/support/signed_in.rs two_people_with_one_subject_open_only_their_own_letter */}
+{/* Evidence: crates/registry-flow-host/src/delivery/tests.rs a_row_says_where_the_recipient_signs_in a_plan_names_the_rows_that_do_not_say_where_a_person_signs_in, crates/registry-flow-delivery/tests/support/signed_in.rs two_people_with_one_subject_open_only_their_own_letter */}
 
-{/* Evidence: products/flow/examples/issuance/processes/service.bpmn expiryHours and products/flow/examples/issuance/examples/delivered.json mediaType and products/flow/activities.md payloadRetentionDays and crates/registry-flow-host/src/delivery/install.rs grant_hours_use_the_document_store_year_and_canonical_decimal document_notice_expiry_must_fit_the_longest_notifications_payload_retention and crates/registry-flow-delivery/src/notices.rs Transport::SmsReports */}
+{/* Evidence: products/flow/examples/issuance/processes/service.bpmn expiryHours and products/flow/examples/issuance/examples/delivered.json mediaType and products/flow/activities.md maximumGrantExpiryHours and crates/registry-flow-delivery/src/notices.rs Transport::SmsReports */}
 
 ## Configuration files and checks
 

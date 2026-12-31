@@ -6,6 +6,8 @@
   to ask again in one run. The merge sets the limit and names the last exit.
   Owner review counts the possible questions, registry writes and messages.
 
+- BREAKING. Use `v1alpha2` for Flow projects, mappings, providers, examples, reports and installations. Remove `capabilityVersion`, export and pin the contracts again, write example replies as ordered `events` and use `http-request` for system notifications.
+
 - BREAKING for typed instants with more than nine fractional digits. Supply
   UTC times through nanoseconds. Flow can collect them in the rows of a
   result from `flow:items` or `flow:each`.

@@ -49,8 +49,7 @@ checks the installation, rejects a changed export and a wrong plan digest,
 migrates, activates, serves on loopback, runs the exercise and shuts down.
 The licensing journeys regenerate BReg and Casework contracts from
 native owner explanations. The directory check regenerates both register
-exports independently. The older permit and certificate controls and
-some other adapters use reviewed fixture contracts. The permit exercise
+exports independently. The permit exercise and some other adapters use reviewed fixture contracts. The permit exercise
 requires the pinned untimed example and both exact provider files.
 Track provider provenance separately from live execution. A successful
 fixture run by itself cannot establish native authoring support.
@@ -58,9 +57,7 @@ To require an additional package pin pass `--expected-digest sha256:...`.
 Use `--flow-bin-dir DIR` for separate Flow binaries.
 
 ```sh
-python3 hosted.py move
 python3 hosted.py submission
-python3 hosted.py move --replay
 python3 hosted.py submission --replay
 python3 hosted.py permits
 python3 hosted.py renewal
@@ -75,19 +72,13 @@ durable admission. The tests verify BReg delivery settlement separately
 from the Flow run. Replay tests also submit the original signed bytes
 to `/v1/triggers/{trigger}/events` to compare JSON admission receipts.
 The two routes share one admission and the same signature checks.
-For a record event, the test reads only the event ID, pseudonymous subject
-reference and revision from the disposable BReg outbox in a read-only TLS
-transaction. It looks up that exact reference as a Flow operator. For a
-proposal it uses the proposal link. Both paths compare HTTP and CLI receipts.
-The move exercise loses the recipient response after commit and checks one
-row and the exact acknowledgement through the recipient API.
+The submission exercise uses the proposal link to compare HTTP and CLI receipts.
 
 The replay variant captures real signed deliveries instead. It refuses a
 modified body, resends the original and redelivered bytes, and checks one
 admission receipt. After completion, it resends the original event once
 more. Both the admission receipt and the separate terminal receipt must
-stay the same. The move exercise then checks that the recipient still has
-exactly one row.
+stay the same.
 
 The untimed permit exercise uses distinct submission, inspection, review and
 issue credentials. It checks both fee bands, missing and unlisted levels,
@@ -100,8 +91,9 @@ The offices exercise uses one register read and one Casework connection.
 It asks Public Places once and Fire twice with identical Fire policies,
 deadlines and answers. It checks the venue and date disclosure, the officer's
 combined display and the exact selected request, result and submission
-references. The worker must commit one permit for 240 people and stop before
-issuance for 500 when the approved capacity is 240.
+references. The worker must commit one permit for 240 people and end at
+`exceeds_limit` without reserving or issuing a permit for 500 when the
+approved capacity is 240.
 With `--review-recovery`, every Casework creation reply is lost. Each
 lookup must recover its own acceptance using the original key and digest.
 
@@ -111,34 +103,10 @@ are direct owner probes. Neither product is a connection in this Flow package.
 
 ## Certificates
 
-Run `python3 hosted.py documents` to drive the certificate package through
-the machine start endpoint, Casework, Document Generation, Documents and Notifications.
-It requires the checked example and provider exports. Only the authenticated
-intake identity and an exact application, recipient and contact tuple may
-start work with an owner. The intake also names where the recipient signs in,
-as `recipientSignInIssuer`, and answers for both. The Documents instance
-verifies call contexts, so it gives no access without that name. The test
-uses the same synthetic phone for two people to check that it cannot
-substitute for identity.
-
-The standard development Documents instance disables content checks.
-This exercise runs a separate Documents instance using its package and
-issuer with freshly provisioned database roles. A local HTTP test verifier
-checks the PDF digest, type and extracted text. It approves the expected
-synthetic certificate and rejects a marked test certificate. The Documents
-worker records both verdicts. This is a test of delivery and verification
-handling, with no claim about production scanning.
-
-The checks require the exact 48-hour grant, authorised download, denial
-for another reader, revocation and exact text in the local SMS gateway.
-The refusal must leave the store unchanged. Rejection by the verifier must
-create neither a grant nor a message.
-
-Run `python3 hosted.py documents --review-recovery` to drop each successful
-Casework creation reply. Delivery, refusal and verifier rejection must each
-finish with one original task. The test compares the result, the bodyless
-lookup using the original key and digest, and the saved Flow receipt with
-the original Casework acceptance. Use the standard run above as the control.
+For a signed filing that produces two PDFs and an SMS, follow
+[the issuance exercise](issuance.md). Check access for each person
+separately. A shared phone number must grant neither reader access to
+the other document. A rejected PDF must produce no grant or message.
 
 ## Permit recovery
 
@@ -152,7 +120,8 @@ that the ordinary status credential is refused.
 The test observes the protected retry phase using a read-only TLS query
 on the disposable Flow database. It races withdrawal there, then checks
 the real receipt, original operation key, recorded decision and the single
-issued permit. It requires a fresh receipt lookup without another issuance.
+issued permit. The run ends `cancelled` with reason `withdrawn` and records
+the committed issuance. It requires a fresh receipt lookup without another issuance.
 
 ## Permit templates
 
@@ -164,7 +133,7 @@ exercises the templates in isolation. It does not issue or deliver a permit.
 ## Timed permits
 
 Run `python3 hosted.py permits --timed` to exercise the same six outcomes
-with the separate 720-hour package. It requires the Casework expiry
+with the 720-hour package built from the `permit-timed` starter. It requires the Casework expiry
 capability, the correct provider export and an authenticated acceptance
 with exactly that interval. An early attempt to settle must stay pending.
 After the decision, repeating settlement must preserve the result, subject,
@@ -205,11 +174,12 @@ and finish at the process end `withdrawn` without issuing a permit. This
 path uses the existing register read and producer grant. It does not submit
 a Flow operator command.
 
-Use the reviewed permit exports and process together. A withdrawal must be
-the next revision of the same submitted application, with unchanged facts
-and matching signed predecessor evidence. A gap or a mismatch needs
-investigation. The `--recovery` exercise also retries a stale register
-withdrawal while a committed permit receipt is in flight.
+The hosted exercise adds repeated revision checks to the permit example
+and timed starter. On a change, Flow reads the same application again.
+Only the current status `withdrawn` takes the withdrawal route. Any other
+change, including resubmission, ends at `application_changed`. BReg
+controls the withdrawal action. Flow does not check that the new revision
+immediately follows the submission.
 
 Add `--delayed-wake` to the expiry command to check the other outcome.
 The officer releases the original task while Flow is stopped. A relief
@@ -227,10 +197,10 @@ the one request from before the outage. A blocked run cannot pass.
 ## Blank authoring catalogue
 
 Use `python3 catalogue.py --flow-bin-dir DIR` to obtain the filtered
-`flow-host catalogue` JSON for the five local permit resources. The
+`flow-host catalogue` JSON for the five local licensing resources. The
 fixture binds the `request` hook, service profiles and reviewed export
 digests independently of any process. It checks the exact fields, five
-changed exports and a missing issuer profile before emitting the host's
+changed exports and a missing `licensing_write` profile before emitting the host's
 original stdout. It does not create a workflow, connect to remote services,
 start the host or authorise activation. Keep installation files separate
 from the editor.
@@ -289,8 +259,8 @@ operator and owner assertions for each scenario before reporting coverage.
 | `renewal-findings`, `renewal-visits`, `inspection`, `inspection-report`, `public-reasons` | Distinct request identities and deadlines, signer agreement, selected display, typed files and minimal public text. |
 | `renewal-files`, `signed-files`, `office-exchange-files`, `file-retention` | Original versions and signatures after restart, amendments, follow-up, expiry, custody and object removal. |
 | `creation`, `inventory`, `inventory-recovery`, `register-modes`, `approval-conditions` | Conditional writes and transfer, absence before repeat, lost replies, rejected mode and signed approval conditions. |
-| `move-pair`, `notices`, `letter`, `archive`, `grant`, `mail`, `sms`, `combined`, `combined-loss` | [Independent recipients and products](delivery.md), exact versions, reporting states and recovery using the original receipt. |
-| `issuance`, `issuance-loss`, `issuance-archive`, `certificate-loss`, `render-reuse` | [Combined issuance](issuance.md) and signed report storage, legacy recovery and reuse of a single PDF across two stores. |
+| `letter`, `archive`, `grant`, `mail`, `sms`, `combined`, `combined-loss` | [Independent recipients and products](delivery.md), exact versions, reporting states and recovery using the original receipt. |
+| `issuance`, `issuance-loss`, `issuance-archive`, `certificate-loss`, `render-reuse` | [Combined issuance](issuance.md) and signed report storage, recovery after a lost reply and reuse of a single PDF across two stores. |
 
 Use the [activity guide](../activities.md) to review every selected
 setting. Preserve the negative variants alongside the positive paths.
@@ -308,7 +278,8 @@ test tools above. Keep the clock settings out of a real installation.
 
 ## Rehearse an upgrade
 
-Use a separate directory containing the previous executable. Run
+Use a separate directory containing the previous executable. The previous
+host must read the same installation format as this build. Run
 `python3 products/flow/integration/upgrade.py --previous-host "$PREVIOUS/flow-host" --bin-dir "$BIN"`
 with `FLOW_PG_BIN` configured. The rehearsal starts a timed permit under
 the previous host and stops it before migration. It checks refusal without

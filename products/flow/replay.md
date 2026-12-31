@@ -11,7 +11,7 @@ state. Use invented inputs and a private output directory.
 
 Review `inventory.open`, `inventory.incompatible` and `inventory.blocked`
 alongside the package and binding digests. A missing prior for an unresolved
-operation, withdrawal or late delivery lookup prevents activation. Supply
+operation or withdrawal prevents activation. Supply
 the original authorized runtime with `--prior` or settle the work on the
 existing deployment. The runtime cannot borrow a grant from an older role.
 
@@ -37,12 +37,12 @@ new work. Do not resubmit an affected filing to trigger a second decision.
 
 ## Expect a refusal for an earlier interpreter
 
-A new interpreter version means that the form of the history changed. The
-current v2 interpreter is `2.1.0`. It refuses a ledger with a run of `2.0.0`,
-open or ended, before the first write. `migrate`, `plan`, `apply` and `serve`
-report `flow.deployment.history-unsupported`. For a previous writer with that
-version, run the v1 comparison below and leave out the steps for
-`flow_v2_source` and `flow_v2_upgrade`. Finish such work on the previous
+Finish or cancel open runs of interpreter `1.0.0` on the build that started
+them before upgrading. Ended runs stay readable until retention erases them.
+
+Interpreter `2.1.0` refuses a ledger with a run of `2.0.0`, open or ended,
+before the first write. `migrate`, `plan`, `apply` and `serve` report
+`flow.deployment.history-unsupported`. Finish such work on the previous
 version and start the current one with a new database. The test
 `a_ledger_of_an_earlier_interpreter_is_refused_unchanged` covers the refusal.
 
@@ -68,7 +68,7 @@ previous="$(git rev-parse --verify "${PREVIOUS_WRITER:?previous source revision 
 current="$(git rev-parse --verify HEAD)"
 run="$(mktemp -d)"
 export FLOW_TEST_REPLAY_DIR="$run/captures"
-export FLOW_TEST_V1_CHECKPOINT="$run/original.json"
+export FLOW_TEST_REPLAY_CHECKPOINT="$run/original.json"
 export FLOW_TEST_V2_CHECKPOINT="$run/previous-captures/v2/expected.json"
 mkdir "$run/previous" "$FLOW_TEST_REPLAY_DIR" "$run/previous-captures"
 for db in flow_source flow_reference flow_upgrade flow_v2_source flow_v2_upgrade flow_current
@@ -77,6 +77,7 @@ do
 done
 git archive --format=tar "$previous" | tar -C "$run/previous" -xf -
 cp crates/registry-flow/tests/postgres_replay.rs "$run/previous/crates/registry-flow/tests/"
+cp crates/registry-flow/tests/support/message.rs "$run/previous/crates/registry-flow/tests/support/"
 replay_test() {
     cargo test --locked --manifest-path crates/registry-flow/Cargo.toml \
         -p registry-flow --features postgres-test "$@"
@@ -84,7 +85,7 @@ replay_test() {
 (
     cd "$run/previous"
     sha256sum crates/registry-flow/Cargo.lock crates/registry-flow/tests/postgres_replay.rs \
-        crates/registry-flow/tests/support/replay_capture.rs
+        crates/registry-flow/tests/support/message.rs crates/registry-flow/tests/support/replay_capture.rs
     export FLOW_TEST_DATABASE_URL="$FLOW_TEST_SERVER_URL/flow_source"
     replay_test --test postgres_replay -- --ignored --exact previous_supported_writer
     export FLOW_TEST_DATABASE_URL="$FLOW_TEST_SERVER_URL/flow_v2_source"
@@ -94,13 +95,13 @@ replay_test() {
 )
 pg_dump -Fc -f "$run/source.dump" flow_source
 pg_dump -Fc -f "$run/v2.dump" flow_v2_source
-sha256sum "$run/source.dump" "$FLOW_TEST_V1_CHECKPOINT" "$run/v2.dump" "$FLOW_TEST_V2_CHECKPOINT"
+sha256sum "$run/source.dump" "$FLOW_TEST_REPLAY_CHECKPOINT" "$run/v2.dump" "$FLOW_TEST_V2_CHECKPOINT"
 ```
 
-Only the v1 test driver is copied. The writer uses the old production sources
+Copy only the replay test and its message fixture. The writer uses the old production sources
 and locked engine and PostgreSQL provider versions. Retain the source
 revision, lockfile, driver and binary digests with the dump and checkpoint.
-The v1 writer creates an uninterrupted control, a blocked notification reply
+The message test creates an uninterrupted control, a blocked notification reply
 with a 24-hour appointment, and an admitted, unstarted run. It verifies
 that PostgreSQL redelivers the same activity after the lost acknowledgement
 and the receiver sees a single dispatch. Ten idle sweeps leave history
@@ -115,7 +116,7 @@ schema. The comparison reads its results in one read-only transaction.
 Only the new reader migrates `flow_upgrade` and `flow_v2_upgrade` and checks
 that they meet the current serving requirements.
 
-The two v1 tests resume the wait by lookup, handle duplicate wakes, start the
+The two message tests resume the wait by lookup, handle duplicate wakes, start the
 queued ticket and assert that the original receipts, operation identities,
 bindings and versions survive.
 
@@ -129,10 +130,10 @@ do
     pg_restore --single-transaction --exit-on-error --no-owner --no-acl \
         -d "$db" "$run/source.dump"
 done
-export FLOW_TEST_V1_REFERENCE_URL="$FLOW_TEST_SERVER_URL/flow_reference"
+export FLOW_TEST_REPLAY_REFERENCE_URL="$FLOW_TEST_SERVER_URL/flow_reference"
 (
     cd "$run/previous"
-    export FLOW_TEST_DATABASE_URL="$FLOW_TEST_V1_REFERENCE_URL"
+    export FLOW_TEST_DATABASE_URL="$FLOW_TEST_REPLAY_REFERENCE_URL"
     replay_test --test postgres_replay -- --exact versioned_starts_wait_replay_and_cached_redelivery
 )
 export FLOW_TEST_DATABASE_URL="$FLOW_TEST_SERVER_URL/flow_upgrade"
@@ -168,7 +169,7 @@ uses the previous writer's expected file directly.
 export FLOW_TEST_DATABASE_URL="$FLOW_TEST_SERVER_URL/flow_current"
 export FLOW_TEST_WRITER_REVISION="$current"
 replay_test --lib -- --ignored --exact engine::replay_capture::current_writer
-for version in v1 v2
+for version in delivery v2
 do
     folder="$FLOW_TEST_REPLAY_DIR/$version"
     python3 products/flow/integration/execution_replay.py \
