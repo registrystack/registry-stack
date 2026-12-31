@@ -134,6 +134,7 @@ impl Lookup {
             | Observation::Pending
             | Observation::NoReceipt
             | Observation::Busy { .. }
+            | Observation::OtherAccount
             | Observation::Refused => None,
             Observation::Denied => return Err(Error::Denied),
             _ => return Err(Error::Incompatible),

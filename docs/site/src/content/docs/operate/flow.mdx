@@ -366,6 +366,24 @@ If a run is `blocked`, its `reason` says why. A person may be waiting, so decide
 
 {/* Evidence: crates/registry-flow/src/service.rs mark_rechecks, crates/registry-flow/src/worker/execution.rs mark_rechecks, crates/registry-flow/src/occurrence_tests/fair_lookup.rs reconcile_checks_every_held_question_once_then_waits_for_the_last_answer, crates/registry-flow/src/occurrence_tests/external.rs late_booking_proof_clears_only_the_matching_expiry_and_never_resends, crates/registry-flow/src/occurrence_tests/delivery.rs a_refused_first_try_can_be_sent_after_its_cause_was_corrected a_later_refusal_leaves_the_first_try_open_and_cancelling_closes_the_key, crates/registry-flow/src/occurrence_tests/storing.rs an_unknown_sign_in_issuer_is_named_and_can_be_corrected, crates/registry-flow-host/src/human/dispatch.rs may_send_again, crates/registry-casework/src/review/work.rs check_fresh */}
 
+### Change the account of Flow at an owner
+
+An owner answers an account only about its own requests.
+Before you give Flow another account at a product or partner, pause new submissions and let the open requests to that owner finish.
+The same applies to a new token issuer, because issuer and subject together name the account.
+A new token, secret or certificate of the same account can be put in at any time.
+
+If the account changed while an answer was missing, the run waits with the reason `account-changed`.
+Flow sends nothing and asks the owner nothing, because its answer to the new account would say nothing about the earlier request.
+Put the earlier account back, and the run goes on by itself.
+If the run is blocked with this reason, its recovery time has ended. Put the earlier account back and reconcile.
+Cancelling does not end such a run while the other account is in use, because nobody can say yet whether the change was saved.
+A request that never left is sent under the account that Flow uses now.
+
+Some partners use tokens that do not name an account. Flow cannot notice a change there, so finish the open requests first.
+
+{/* Evidence: crates/registry-flow-host/src/caller.rs Caller changed, crates/registry-flow/src/worker/execution.rs OTHER_ACCOUNT prepare_again, crates/registry-flow/src/occurrence_tests/delivery.rs a_lost_answer_waits_for_the_account_that_sent_the_message a_stopped_message_waits_for_the_account_that_sent_it a_message_whose_time_ends_under_another_account_says_so, products/flow/integration/account_runs.py exercise */}
+
 If you have only the filing reference, [list the matching runs](https://github.com/registrystack/registry-stack/blob/main/crates/registry-flow/README.md#list-runs-for-a-reference).
 If Flow reports `flow.lookup.page-required`, add `"page": {}` to the lookup request.
 Use each page's `nextCursor` to continue and open the relevant `statusLink` for the result.

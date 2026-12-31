@@ -251,6 +251,7 @@ tests = [
 file = "crates/registry-flow-host/src/external/tests/network.rs"
 reason = "Gap: no CI job provides the authorized private FLOW_TEST_EXTERNAL_IP listener and its disposable FLOW_TEST_EXTERNAL_TLS trust bundle."
 tests = [
+    "a_lost_booking_is_looked_up_only_with_the_account_that_sent_it",
     "acceptance_requires_authorized_durable_bounded_proof_and_original_receipt",
     "an_answer_that_does_not_repeat_the_key_decides_nothing",
     "an_empty_404_never_says_that_a_key_is_unknown",

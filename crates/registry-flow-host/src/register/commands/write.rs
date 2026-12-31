@@ -355,6 +355,8 @@ pub(super) struct Reservation {
     actor: ContentDigest,
     pub(super) command: String,
     pub(super) prior: Option<State>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    caller: Option<ContentDigest>,
 }
 
 impl Commands {
@@ -380,9 +382,11 @@ impl Commands {
         &self,
         request: &Invocation,
         held: Option<&Handle>,
-        actor: &ContentDigest,
+        auth: &Authority,
         checked: &Reviewed,
     ) -> Result<Value> {
+        let actor = auth.actor.as_ref().ok_or(Error::Incompatible)?;
+        let caller = auth.caller.as_ref().ok_or(Error::Incompatible)?;
         require(
             checked.key.as_str() == request.operation_key
                 && held.is_some() == checked.prior.is_some(),
@@ -399,6 +403,24 @@ impl Commands {
             actor: actor.clone(),
             command: checked.bytes.clone(),
             prior: checked.prior,
+            caller: Some(caller.clone()),
+        })?)
+    }
+
+    /// The reservation of a first command with these bytes.
+    #[cfg(test)]
+    pub(super) fn reserved(
+        &self,
+        request: &Invocation,
+        bytes: &str,
+        caller: &ContentDigest,
+    ) -> Result<Value> {
+        Ok(serde_json::to_value(Reservation {
+            scope: self.scope(request, None, caller, None, bytes)?,
+            actor: caller.clone(),
+            command: bytes.to_owned(),
+            prior: None,
+            caller: Some(caller.clone()),
         })?)
     }
 
@@ -417,6 +439,23 @@ impl Commands {
                 && saved.scope == self.scope(request, held, actor, saved.prior, &saved.command)?,
         )?;
         Ok(saved)
+    }
+
+    /// Whether this is the reserved command, but of another account. The
+    /// party and the owner rule of that account cannot be read with this one.
+    pub(super) fn other_account(
+        &self,
+        request: &Invocation,
+        held: Option<&Handle>,
+        caller: &Caller,
+    ) -> Result<bool> {
+        if !caller.changed(request) {
+            return Ok(false);
+        }
+        let saved: Reservation = serde_json::from_value(request.protected["prepared"].clone())?;
+        let scope = self.scope(request, held, &saved.actor, saved.prior, &saved.command)?;
+        require(saved.scope == scope)?;
+        Ok(true)
     }
 
     pub(super) async fn dispatch(

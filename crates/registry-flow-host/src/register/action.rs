@@ -11,6 +11,9 @@ use registry_breg_client::{
     TransportKind,
 };
 
+#[cfg(test)]
+mod tests;
+
 fn refused(mode: Mode, status: Option<u16>, code: Option<BRegProblemCode>) -> bool {
     mode == Mode::Dispatch
         && status == Some(412)
@@ -91,6 +94,8 @@ struct Preparation {
     scope: ContentDigest,
     // Preserve the canonical byte sequence through JSONB storage.
     command: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    caller: Option<ContentDigest>,
 }
 
 impl Target {
@@ -163,8 +168,12 @@ impl Action {
         )
     }
 
-    pub(super) async fn grant(&self, host: &Register) -> Result<BRegActionBinding> {
-        let metadata = host.metadata(&host.client, &host.profile).await?;
+    pub(super) async fn grant(
+        &self,
+        host: &Register,
+        client: &BaseRegistryClient,
+    ) -> Result<BRegActionBinding> {
+        let metadata = host.metadata(client, &host.profile).await?;
         let binding = metadata
             .select_action(self.name.as_str(), &host.profile)
             .map_err(crate::no_register_grant)?;
@@ -331,6 +340,7 @@ impl Action {
     async fn conditions(
         &self,
         host: &Register,
+        client: &BaseRegistryClient,
         action: &BRegActionBinding,
         command: &Command,
     ) -> Result<BRegActionInvocationRequest> {
@@ -344,7 +354,7 @@ impl Action {
             let request = BRegActionTargetConditionsRequest::new(action, refs)
                 .map_err(crate::invalid_action)?;
             conditions = Some(
-                host.client
+                client
                     .action_target_conditions(action, &request)
                     .await
                     .map_err(breg_error)?
@@ -401,12 +411,15 @@ impl Action {
     pub(super) async fn prepare(&self, host: &Register, request: &Invocation) -> Result<Value> {
         require(request.protected.get("prepared").is_none())?;
         let command = self.command(host, request)?;
-        let action = self.grant(host).await?;
+        let caller = Caller::current(&host.token).await?;
+        // The register signs in only accounts that it can name.
+        let id = caller.id().cloned().ok_or(Error::Denied)?;
+        let client = host.client.with_bearer_token(caller.token);
+        let action = self.grant(host, &client).await?;
         BRegActionInvocationRequest::validate_inputs(&action, &command.inputs)
             .map_err(crate::invalid_action)?;
-        let invocation = self.conditions(host, &action, &command).await?;
-        let frozen = host
-            .client
+        let invocation = self.conditions(host, &client, &action, &command).await?;
+        let frozen = client
             .prepare_action(&action, &invocation, &command.key)
             .map_err(breg_error)?;
         let bytes =
@@ -414,6 +427,7 @@ impl Action {
         Ok(serde_json::to_value(Preparation {
             scope: self.scope(host, request, &command, bytes)?,
             command: bytes.to_owned(),
+            caller: Some(id),
         })?)
     }
 
@@ -461,9 +475,19 @@ impl Action {
         let command = self.command(host, request)?;
         let prepared: Preparation = serde_json::from_value(request.protected["prepared"].clone())?;
         require(prepared.scope == self.scope(host, request, &command, &prepared.command)?)?;
+        let caller = match Caller::current(&host.token).await {
+            Err(Error::Unavailable) if mode == Mode::Dispatch => {
+                return Ok(Observation::NotDispatched)
+            }
+            caller => caller?,
+        };
+        if caller.changed(request) {
+            return Ok(Observation::OtherAccount);
+        }
+        let client = host.client.with_bearer_token(caller.token);
         let frozen = BRegPreparedAction::from_slice(prepared.command.as_bytes())
             .map_err(|_invalid_prepared_action| Error::Invalid)?;
-        let binding = match self.grant(host).await {
+        let binding = match self.grant(host, &client).await {
             // The contract could not be read, so the action was never invoked.
             // What follows the invocation proves nothing of the kind.
             Err(Error::Unavailable) if mode == Mode::Dispatch => {
@@ -473,12 +497,10 @@ impl Action {
         };
         let response = match mode {
             Mode::Dispatch => {
-                let invocation = host
-                    .client
+                let invocation = client
                     .recover_action(&binding, &frozen, &command.inputs, &command.key)
                     .map_err(|_unverified_action_replay| Error::Invalid)?;
-                let sent = host
-                    .client
+                let sent = client
                     .invoke_action(&binding, &invocation, &command.key)
                     .await;
                 match sent.as_ref().err().and_then(|e| mapped(&host.export, e)) {
@@ -486,8 +508,7 @@ impl Action {
                     // The refusal alone is insufficient. An earlier send may
                     // have committed and a late one still could. Prevent any
                     // commit on this key, or surface the commit, or hold.
-                    Some(refusal) => match host
-                        .client
+                    Some(refusal) => match client
                         .settle_action_receipt(&binding, &frozen, &command.inputs, &command.key)
                         .await
                     {
@@ -517,12 +538,11 @@ impl Action {
                 }
             }
             Mode::Lookup => {
-                host.client
+                client
                     .observe_action_receipt(&binding, &frozen, &command.inputs, &command.key)
                     .await
             }
-            Mode::Close => match host
-                .client
+            Mode::Close => match client
                 .settle_action_receipt(&binding, &frozen, &command.inputs, &command.key)
                 .await
             {

@@ -11,6 +11,7 @@ pub(super) struct Scripted {
     answers: Mutex<VecDeque<Option<Observation>>>,
     calls: Mutex<Vec<Mode>>,
     prepared: Option<Value>,
+    preparations: Mutex<usize>,
     absent: Mutex<BTreeMap<String, usize>>,
     pub(super) left: tokio::sync::Notify,
     /// Make the next check wait for `go`, after it said so on `checking`.
@@ -32,6 +33,7 @@ impl Scripted {
             answers: Mutex::new(answers.into_iter().collect()),
             calls: Mutex::new(Vec::new()),
             prepared,
+            preparations: Mutex::default(),
             absent: Mutex::default(),
             left: tokio::sync::Notify::new(),
             pause: Mutex::default(),
@@ -49,6 +51,11 @@ impl Scripted {
     /// The next checks for this step get no answer.
     pub(super) fn absent(&self, step: &str, checks: usize) {
         self.absent.lock().unwrap().insert(step.into(), checks);
+    }
+
+    /// How often the request was prepared.
+    pub(super) fn preparations(&self) -> usize {
+        *self.preparations.lock().unwrap()
     }
 
     pub(super) fn modes(&self) -> Vec<Mode> {
@@ -80,6 +87,7 @@ impl Owner for Scripted {
 
     async fn prepare(&self, request: &Invocation) -> Result<Option<Value>> {
         assert!(request.protected.get("prepared").is_none());
+        *self.preparations.lock().unwrap() += 1;
         Ok(self.prepared.clone())
     }
 
