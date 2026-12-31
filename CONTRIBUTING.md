@@ -64,8 +64,8 @@ beyond that. `RUST_TEST_JOBS` in `.github/scripts/ci_changes.py` holds the
 grouping of the Rust test jobs. Such a job runs only the packages the change
 selects, reports each shard apart, and runs the shards that follow a failed one.
 
-The workflow tests hold immediate fanout at 54 slots, below the 60 concurrent
-jobs the plan allows. Flow has its own job for the worker and the services
+The workflow tests hold immediate fanout at 48 slots, below the 60 concurrent
+jobs the plan allows. Flow has two jobs for the worker and the services
 that issue delivery receipts. The longest jobs decide when a run finishes, so they
 start as soon as change classification does. Shorter and later-stage jobs wait
 for the existing Rust policy check, which leaves the first runners to the

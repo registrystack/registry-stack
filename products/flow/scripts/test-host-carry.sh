@@ -1,17 +1,27 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Exercise the starter packages with the real checker, service writer and host.
-target_dir="$(cargo metadata --locked --no-deps --format-version 1 | jq -r '.target_directory')"
-cargo build --locked -p registry-flowctl --bin flow
-# The identity generator uses bregctl to keep the signing keys.
-cargo build --locked -p registry-bregctl --bin bregctl -p registry-session --bin registry-session
-cargo build --locked --manifest-path crates/registry-flow/Cargo.toml \
-	-p registry-flow-host --bin flow-host --target-dir "$target_dir"
-RSTACK_FLOW_BIN="$target_dir/debug/flow" RSTACK_FLOW_HOST_BIN="$target_dir/debug/flow-host" \
-	RSTACK_BREGCTL_BIN="$target_dir/debug/bregctl" RSTACK_SESSION_BIN="$target_dir/debug/registry-session" \
-	cargo test --locked -p registry-rstack --test flow_starters -- --ignored --nocapture |
-	awk '{print} /^test result: ok\. 1 passed;/ {passed=1} END {exit !passed}'
+# CI runs the two parts in two jobs side by side: `carry` ends with the delivery
+# tests and `ledger` runs the rest. Without an argument one run does both.
+part="${1:-both}"
+if [[ ! "$part" =~ ^(both|carry|ledger)$ ]]; then
+	printf 'usage: %s [carry|ledger]\n' "$0" >&2
+	exit 2
+fi
+
+if [[ "$part" != ledger ]]; then
+	# Exercise the starter packages with the real checker, service writer and host.
+	target_dir="$(cargo metadata --locked --no-deps --format-version 1 | jq -r '.target_directory')"
+	cargo build --locked -p registry-flowctl --bin flow
+	# The identity generator uses bregctl to keep the signing keys.
+	cargo build --locked -p registry-bregctl --bin bregctl -p registry-session --bin registry-session
+	cargo build --locked --manifest-path crates/registry-flow/Cargo.toml \
+		-p registry-flow-host --bin flow-host --target-dir "$target_dir"
+	RSTACK_FLOW_BIN="$target_dir/debug/flow" RSTACK_FLOW_HOST_BIN="$target_dir/debug/flow-host" \
+		RSTACK_BREGCTL_BIN="$target_dir/debug/bregctl" RSTACK_SESSION_BIN="$target_dir/debug/registry-session" \
+		cargo test --locked -p registry-rstack --test flow_starters -- --ignored --nocapture |
+		awk '{print} /^test result: ok\. 1 passed;/ {passed=1} END {exit !passed}'
+fi
 
 # Each installed-host test needs an empty ledger and exclusive use of it.
 image='docker.io/library/postgres:17.11@sha256:67f41722b7a8cbdb868a44a4995c846eddfdc2973bccb291ce937dce88ad5675'
@@ -19,6 +29,8 @@ password="$(openssl rand -hex 24)"
 container="$(POSTGRES_PASSWORD="$password" docker run --detach --rm \
 	--env POSTGRES_PASSWORD --publish 127.0.0.1::5432 "$image" -c max_connections=300)"
 trap 'docker stop "$container" >/dev/null' EXIT
+partner="$(mktemp -d)"
+trap 'docker stop "$container" >/dev/null; rm -rf -- "$partner"' EXIT
 endpoint="$(docker port "$container" 5432/tcp)"
 [[ "$endpoint" =~ ^127\.0\.0\.1:[0-9]+$ ]]
 
@@ -45,70 +57,69 @@ run_case() {
 		awk '{print} /^test result: ok\. 1 passed;/ {passed=1} END {exit !passed}'
 }
 
-run_case endpoint bootstrap::carry::changed_endpoint_must_not_strand_a_prior_run
-run_case projection bootstrap::carry::changed_projection_must_not_strand_a_prior_run
-run_case original bootstrap::carry::open_runs_require_the_original_installation
-run_case token bootstrap::account::tests::the_earlier_token_is_needed_until_the_move_to_a_client_is_applied
-run_case clients bootstrap::account::tests::an_earlier_client_is_read_from_its_own_secret_providers
-run_case copied bootstrap::carry::an_open_run_goes_on_with_an_identical_copy_in_another_folder
-run_case repeatable bootstrap::carry::activation_rechecks_admission_under_repeatable_read
+if [[ "$part" != ledger ]]; then
+	run_case endpoint bootstrap::carry::changed_endpoint_must_not_strand_a_prior_run
+	run_case projection bootstrap::carry::changed_projection_must_not_strand_a_prior_run
+	run_case original bootstrap::carry::open_runs_require_the_original_installation
+	run_case token bootstrap::account::tests::the_earlier_token_is_needed_until_the_move_to_a_client_is_applied
+	run_case clients bootstrap::account::tests::an_earlier_client_is_read_from_its_own_secret_providers
+	run_case copied bootstrap::carry::an_open_run_goes_on_with_an_identical_copy_in_another_folder
+	run_case repeatable bootstrap::carry::activation_rechecks_admission_under_repeatable_read
 
-# The gateway of Docker's bridge is a private address of this host. A partner
-# with a disposable certificate listens there, as a run calls it.
-partner="$(mktemp -d)"
-trap 'docker stop "$container" >/dev/null; rm -rf -- "$partner"' EXIT
-address="$(docker network inspect bridge --format '{{(index .IPAM.Config 0).Gateway}}')"
-openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -noenc -days 1 \
-	-subj /CN=flow-test-ca -keyout "$partner/ca.key" -out "$partner/ca.pem"
-openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:P-256 -noenc \
-	-subj /CN=flow-test-partner -keyout "$partner/server.key" -out "$partner/server.csr"
-printf 'basicConstraints=critical,CA:FALSE\nsubjectAltName=IP:%s\n' "$address" >"$partner/extensions"
-openssl x509 -req -in "$partner/server.csr" -CA "$partner/ca.pem" -CAkey "$partner/ca.key" \
-	-CAcreateserial -days 1 -extfile "$partner/extensions" -out "$partner/server.pem"
-partner_tests=(
-	bootstrap::carry::connections::a_carried_call_that_never_connects_in_time_counts_as_not_sent
-	bootstrap::carry::connections::a_carried_read_uses_the_active_answer_size_and_time_limit
-	bootstrap::carry::connections::a_carried_write_trusts_only_the_active_certificates
-	bootstrap::carry::connections::carried_and_new_requests_share_the_active_request_limit
-	bootstrap::carry::direct_http::an_acceptance_from_a_partner_slightly_ahead_is_kept_and_polled
-	bootstrap::carry::direct_http::an_acceptance_from_a_partner_too_far_ahead_is_unclear_until_a_lookup_confirms_it
-	bootstrap::carry::size_limits::a_read_answer_over_the_limit_is_unclear_unless_the_package_set_the_limit
-	external::tests::network::a_call_that_waits_for_its_credential_until_the_limit_was_not_sent
-	external::tests::network::a_credential_that_exceeds_the_approved_request_size_is_not_sent
-	external::tests::network::a_partner_that_hangs_up_during_the_tls_start_is_asked_again
-	external::tests::network::an_oversized_answer_to_a_write_or_its_lookup_leaves_the_outcome_unknown
-	external::tests::network::untrusted_certificate_never_releases_credentials
-)
-export FLOW_TEST_EXTERNAL_IP="$address" FLOW_TEST_EXTERNAL_TLS="$partner"
-for test_path in "${partner_tests[@]}"; do
-	cargo test --locked --manifest-path crates/registry-flow/Cargo.toml \
-		-p registry-flow-host --features schema --lib "$test_path" -- --ignored --exact |
+	# The gateway of Docker's bridge is a private address of this host. A partner
+	# with a disposable certificate listens there, as a run calls it.
+	address="$(docker network inspect bridge --format '{{(index .IPAM.Config 0).Gateway}}')"
+	openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -noenc -days 1 \
+		-subj /CN=flow-test-ca -keyout "$partner/ca.key" -out "$partner/ca.pem"
+	openssl req -new -newkey ec -pkeyopt ec_paramgen_curve:P-256 -noenc \
+		-subj /CN=flow-test-partner -keyout "$partner/server.key" -out "$partner/server.csr"
+	printf 'basicConstraints=critical,CA:FALSE\nsubjectAltName=IP:%s\n' "$address" >"$partner/extensions"
+	openssl x509 -req -in "$partner/server.csr" -CA "$partner/ca.pem" -CAkey "$partner/ca.key" \
+		-CAcreateserial -days 1 -extfile "$partner/extensions" -out "$partner/server.pem"
+	partner_tests=(
+		bootstrap::carry::connections::a_carried_call_that_never_connects_in_time_counts_as_not_sent
+		bootstrap::carry::connections::a_carried_read_uses_the_active_answer_size_and_time_limit
+		bootstrap::carry::connections::a_carried_write_trusts_only_the_active_certificates
+		bootstrap::carry::connections::carried_and_new_requests_share_the_active_request_limit
+		bootstrap::carry::direct_http::an_acceptance_from_a_partner_slightly_ahead_is_kept_and_polled
+		bootstrap::carry::direct_http::an_acceptance_from_a_partner_too_far_ahead_is_unclear_until_a_lookup_confirms_it
+		bootstrap::carry::size_limits::a_read_answer_over_the_limit_is_unclear_unless_the_package_set_the_limit
+		external::tests::network::a_call_that_waits_for_its_credential_until_the_limit_was_not_sent
+		external::tests::network::a_credential_that_exceeds_the_approved_request_size_is_not_sent
+		external::tests::network::a_partner_that_hangs_up_during_the_tls_start_is_asked_again
+		external::tests::network::an_oversized_answer_to_a_write_or_its_lookup_leaves_the_outcome_unknown
+		external::tests::network::untrusted_certificate_never_releases_credentials
+	)
+	export FLOW_TEST_EXTERNAL_IP="$address" FLOW_TEST_EXTERNAL_TLS="$partner"
+	for test_path in "${partner_tests[@]}"; do
+		cargo test --locked --manifest-path crates/registry-flow/Cargo.toml \
+			-p registry-flow-host --features schema --lib "$test_path" -- --ignored --exact |
+			awk '{print} /^test result: ok\. 1 passed;/ {passed=1} END {exit !passed}'
+	done
+	run_case size_limits bootstrap::carry::size_limits::a_sent_write_goes_on_once_a_lowered_size_limit_is_raised_again
+	run_case manual_write bootstrap::carry::size_limits::a_manual_write_with_an_answer_over_the_limit_waits_for_a_person
+	run_case approved_limit bootstrap::carry::size_limits::a_request_over_the_approved_limit_is_never_handed_over_and_can_be_cancelled
+	run_case evidence_round bootstrap::carry::key_change::an_evidence_round_uses_the_filing_read_before_the_merge
+	run_case later_key bootstrap::carry::key_change::an_open_run_ends_with_an_answer_signed_by_the_later_key
+	run_case revoked_key bootstrap::carry::key_change::an_open_run_is_held_when_the_later_key_is_revoked
+	run_case revoked_later bootstrap::carry::key_change::an_open_run_is_held_when_the_next_installation_revokes_the_later_key
+	run_case dropped_key bootstrap::carry::key_change::an_open_run_is_held_when_the_next_installation_drops_the_later_key
+	run_case restored_key bootstrap::carry::key_change::a_restored_ledger_trusts_no_key_that_it_has_not_activated
+
+	# The host says why it cannot use its database, and names no part of the address.
+	docker exec "$container" createdb -U postgres refused_start
+	FLOW_TEST_DATABASE_URL="postgresql://postgres:$password@$endpoint/refused_start" \
+		cargo test --locked --manifest-path crates/registry-flow/Cargo.toml \
+		-p registry-flow-host --test package_fit a_database_that_refuses_the_start_is_named_with_the_reason -- --ignored --exact |
 		awk '{print} /^test result: ok\. 1 passed;/ {passed=1} END {exit !passed}'
-done
-run_case size_limits bootstrap::carry::size_limits::a_sent_write_goes_on_once_a_lowered_size_limit_is_raised_again
-run_case manual_write bootstrap::carry::size_limits::a_manual_write_with_an_answer_over_the_limit_waits_for_a_person
-run_case approved_limit bootstrap::carry::size_limits::a_request_over_the_approved_limit_is_never_handed_over_and_can_be_cancelled
-run_case evidence_round bootstrap::carry::key_change::an_evidence_round_uses_the_filing_read_before_the_merge
-run_case later_key bootstrap::carry::key_change::an_open_run_ends_with_an_answer_signed_by_the_later_key
-run_case revoked_key bootstrap::carry::key_change::an_open_run_is_held_when_the_later_key_is_revoked
-run_case revoked_later bootstrap::carry::key_change::an_open_run_is_held_when_the_next_installation_revokes_the_later_key
-run_case dropped_key bootstrap::carry::key_change::an_open_run_is_held_when_the_next_installation_drops_the_later_key
-run_case restored_key bootstrap::carry::key_change::a_restored_ledger_trusts_no_key_that_it_has_not_activated
 
-# The host says why it cannot use its database, and names no part of the address.
-docker exec "$container" createdb -U postgres refused_start
-FLOW_TEST_DATABASE_URL="postgresql://postgres:$password@$endpoint/refused_start" \
-	cargo test --locked --manifest-path crates/registry-flow/Cargo.toml \
-	-p registry-flow-host --test package_fit a_database_that_refuses_the_start_is_named_with_the_reason -- --ignored --exact |
-	awk '{print} /^test result: ok\. 1 passed;/ {passed=1} END {exit !passed}'
-
-# Production uses two ordinary logins. A superuser fixture would hide missing
-# grants and would not exercise the refusal to serve with migration authority.
-owner_password="$(openssl rand -hex 24)"
-worker_password="$(openssl rand -hex 24)"
-FLOW_OWNER="$owner_password" FLOW_WORKER="$worker_password" \
-	docker exec -i --env FLOW_OWNER --env FLOW_WORKER "$container" \
-	psql -X -U postgres -v ON_ERROR_STOP=1 <<'SQL'
+	# Production uses two ordinary logins. A superuser fixture would hide missing
+	# grants and would not exercise the refusal to serve with migration authority.
+	owner_password="$(openssl rand -hex 24)"
+	worker_password="$(openssl rand -hex 24)"
+	FLOW_OWNER="$owner_password" FLOW_WORKER="$worker_password" \
+		docker exec -i --env FLOW_OWNER --env FLOW_WORKER "$container" \
+		psql -X -U postgres -v ON_ERROR_STOP=1 <<'SQL'
 \getenv owner_password FLOW_OWNER
 \getenv worker_password FLOW_WORKER
 CREATE ROLE flow_owner LOGIN PASSWORD :'owner_password';
@@ -122,49 +133,51 @@ GRANT CONNECT ON DATABASE installed, posture, calendar, production, restored TO 
 GRANT CREATE ON DATABASE installed, posture, calendar, production, restored TO flow_owner;
 SQL
 
-FLOW_TEST_MIGRATION_URL="postgresql://flow_owner:$owner_password@$endpoint/installed" \
-	FLOW_TEST_DATABASE_URL="postgresql://flow_worker:$worker_password@$endpoint/installed" \
-	cargo test --locked --manifest-path crates/registry-flow/Cargo.toml \
-	-p registry-flow-host --features schema --lib bootstrap::carry::installed_activation_uses_separate_authority_and_keeps_its_posture -- --ignored --exact |
-	awk '{print} /^test result: ok\. 1 passed;/ {passed=1} END {exit !passed}'
-FLOW_TEST_MIGRATION_URL="postgresql://flow_owner:$owner_password@$endpoint/posture" \
-	FLOW_TEST_DATABASE_URL="postgresql://flow_worker:$worker_password@$endpoint/posture" \
-	cargo test --locked --manifest-path crates/registry-flow/Cargo.toml \
-	--features postgres-test --test postgres_posture migration_pins_production_before_activation_and_limits_both_drivers -- --ignored --exact |
-	awk '{print} /^test result: ok\. 1 passed;/ {passed=1} END {exit !passed}'
-FLOW_TEST_MIGRATION_URL="postgresql://flow_owner:$owner_password@$endpoint/calendar" \
-	FLOW_TEST_DATABASE_URL="postgresql://flow_worker:$worker_password@$endpoint/calendar" \
-	cargo test --locked --manifest-path crates/registry-flow/Cargo.toml \
-	--features postgres-test --lib schedule::postgres::the_production_worker_settles_a_due_date -- --ignored --exact |
-	awk '{print} /^test result: ok\. 1 passed;/ {passed=1} END {exit !passed}'
-# Use the server's own dump and restore tools even on runners with older clients.
-FLOW_TEST_PG_CONTAINER="$container" \
-	FLOW_TEST_RESTORE_URL="postgresql://flow_worker:$worker_password@$endpoint/restored" \
-	FLOW_TEST_MIGRATION_URL="postgresql://flow_owner:$owner_password@$endpoint/production" \
-	FLOW_TEST_DATABASE_URL="postgresql://flow_worker:$worker_password@$endpoint/production" \
-	cargo test --locked --manifest-path crates/registry-flow/Cargo.toml \
-	--features postgres-test --test http_runtime production_quote_serves_and_recovers_without_migration_authority -- --ignored --exact |
-	awk '{print} /^test result: ok\. 1 passed;/ {passed=1} END {exit !passed}'
+	FLOW_TEST_MIGRATION_URL="postgresql://flow_owner:$owner_password@$endpoint/installed" \
+		FLOW_TEST_DATABASE_URL="postgresql://flow_worker:$worker_password@$endpoint/installed" \
+		cargo test --locked --manifest-path crates/registry-flow/Cargo.toml \
+		-p registry-flow-host --features schema --lib bootstrap::carry::installed_activation_uses_separate_authority_and_keeps_its_posture -- --ignored --exact |
+		awk '{print} /^test result: ok\. 1 passed;/ {passed=1} END {exit !passed}'
+	FLOW_TEST_MIGRATION_URL="postgresql://flow_owner:$owner_password@$endpoint/posture" \
+		FLOW_TEST_DATABASE_URL="postgresql://flow_worker:$worker_password@$endpoint/posture" \
+		cargo test --locked --manifest-path crates/registry-flow/Cargo.toml \
+		--features postgres-test --test postgres_posture migration_pins_production_before_activation_and_limits_both_drivers -- --ignored --exact |
+		awk '{print} /^test result: ok\. 1 passed;/ {passed=1} END {exit !passed}'
+	FLOW_TEST_MIGRATION_URL="postgresql://flow_owner:$owner_password@$endpoint/calendar" \
+		FLOW_TEST_DATABASE_URL="postgresql://flow_worker:$worker_password@$endpoint/calendar" \
+		cargo test --locked --manifest-path crates/registry-flow/Cargo.toml \
+		--features postgres-test --lib schedule::postgres::the_production_worker_settles_a_due_date -- --ignored --exact |
+		awk '{print} /^test result: ok\. 1 passed;/ {passed=1} END {exit !passed}'
+	# Use the server's own dump and restore tools even on runners with older clients.
+	FLOW_TEST_PG_CONTAINER="$container" \
+		FLOW_TEST_RESTORE_URL="postgresql://flow_worker:$worker_password@$endpoint/restored" \
+		FLOW_TEST_MIGRATION_URL="postgresql://flow_owner:$owner_password@$endpoint/production" \
+		FLOW_TEST_DATABASE_URL="postgresql://flow_worker:$worker_password@$endpoint/production" \
+		cargo test --locked --manifest-path crates/registry-flow/Cargo.toml \
+		--features postgres-test --test http_runtime production_quote_serves_and_recovers_without_migration_authority -- --ignored --exact |
+		awk '{print} /^test result: ok\. 1 passed;/ {passed=1} END {exit !passed}'
 
-# The runtime tests restart the worker and expect an empty run history.
-docker exec "$container" createdb -U postgres http_runtime
-FLOW_TEST_DATABASE_URL="postgresql://postgres:$password@$endpoint/http_runtime" \
-	cargo test --locked --manifest-path crates/registry-flow/Cargo.toml \
-	--features postgres-test --test http_runtime
-docker exec "$container" createdb -U postgres notification
-FLOW_TEST_DATABASE_URL="postgresql://postgres:$password@$endpoint/notification" \
-	cargo test --locked --manifest-path crates/registry-flow/Cargo.toml \
-	--features postgres-test --test notification
-docker exec "$container" createdb -U postgres postgres_recovery
-FLOW_TEST_DATABASE_URL="postgresql://postgres:$password@$endpoint/postgres_recovery" \
-	cargo test --locked --manifest-path crates/registry-flow/Cargo.toml \
-	--features postgres-test --test postgres_recovery
+	# The runtime tests restart the worker and expect an empty run history.
+	docker exec "$container" createdb -U postgres http_runtime
+	FLOW_TEST_DATABASE_URL="postgresql://postgres:$password@$endpoint/http_runtime" \
+		cargo test --locked --manifest-path crates/registry-flow/Cargo.toml \
+		--features postgres-test --test http_runtime
+	docker exec "$container" createdb -U postgres notification
+	FLOW_TEST_DATABASE_URL="postgresql://postgres:$password@$endpoint/notification" \
+		cargo test --locked --manifest-path crates/registry-flow/Cargo.toml \
+		--features postgres-test --test notification
+	docker exec "$container" createdb -U postgres postgres_recovery
+	FLOW_TEST_DATABASE_URL="postgresql://postgres:$password@$endpoint/postgres_recovery" \
+		cargo test --locked --manifest-path crates/registry-flow/Cargo.toml \
+		--features postgres-test --test postgres_recovery
 
-# Each delivery test creates its own schema, including the backing owner stores.
-docker exec "$container" createdb -U postgres delivery
-FLOW_DELIVERY_TEST_DATABASE_URL="postgresql://postgres:$password@$endpoint/delivery" \
-	cargo test --locked -p registry-flow-delivery --features postgres-test \
-	--test owner_delivery --test postgres_handoff
+	# Each delivery test creates its own schema, including the backing owner stores.
+	docker exec "$container" createdb -U postgres delivery
+	FLOW_DELIVERY_TEST_DATABASE_URL="postgresql://postgres:$password@$endpoint/delivery" \
+		cargo test --locked -p registry-flow-delivery --features postgres-test \
+		--test owner_delivery --test postgres_handoff
+fi
+if [[ "$part" == carry ]]; then exit; fi
 
 # A damaged ledger or unfinished operation in one case must never be visible
 # to another. Each exact filter must run one test, even after a rename.
