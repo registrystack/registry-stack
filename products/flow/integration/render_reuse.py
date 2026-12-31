@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Check shared render custody and single-attempt certificate recovery on loopback."""
+"""Check shared render custody and certificate recovery without a repeated mutation on loopback."""
 import argparse
 from collections import Counter
 from contextlib import ExitStack
@@ -48,6 +48,24 @@ def mutations(events, *, stored, issued=0):
     print("Owner calls after reply loss", dict(counts), flush=True)
 
 
+def check_attempts(rows):
+    """Compare each step with its audited sends and its receipts at Document Store."""
+    print("Attempts, audited sends, store requests and receipts",
+          {step: (attempts, sent, asked, received) for step, attempts, _, sent, asked, received in rows}, flush=True)
+    assert sorted(step for step, *_ in rows) == [
+        "allow", "compose", "keep", "notify", "preserve", "represent", "summarize"]
+    for step, attempts, phase, sent, asked, received in rows:
+        assert phase == "confirmed" and sent == attempts, step
+        if step in ("keep", "preserve"):
+            # The reservation and the upload each lost their reply. A lookup settles
+            # the reservation before the next attempt sends the upload. The restart can
+            # use up one attempt between the two. The contract allows three.
+            assert attempts in (2, 3), (step, attempts)
+            assert (asked, received) == (2, 2), (step, asked, received)
+        else:
+            assert attempts == 1, (step, attempts)
+
+
 def check_journal(host, run, *, resumed=False):
     """Read only this disposable run. A terminal receipt must not retain PDF bytes."""
     with NamedTemporaryFile(mode="w") as ca:
@@ -67,13 +85,15 @@ def check_journal(host, run, *, resumed=False):
                 "WHERE run_id=%s AND (request::text || coalesce(output::text,'') || "
                 "coalesce(evidence::text,'')) ~ %s", (run, "(%PDF-|JVBERi0)")).fetchone() == (0,)
             if resumed:
-                # Each stored version has its own upload authorization.
-                assert db.execute(
-                    "SELECT count(*) FROM registry_flow.flow_audit_intents "
-                    "WHERE run_id=%s AND action='owner-upload'", (run,)).fetchone() == (2,)
-                assert db.execute(
-                    "SELECT max(attempts), bool_and(phase='confirmed') "
-                    "FROM registry_flow.flow_effects WHERE run_id=%s", (run,)).fetchone() == (1, True)
+                check_attempts(db.execute(
+                    "SELECT e.request #>> '{call,step}', e.attempts, e.phase, "
+                    "(SELECT count(*) FROM registry_flow.flow_audit_intents i WHERE i.run_id=e.run_id "
+                    "AND i.action='owner-attempt' AND i.detail->>'key'=e.step), "
+                    "s.asked, s.received FROM registry_flow.flow_effects e CROSS JOIN LATERAL ("
+                    "SELECT count(*) AS asked, count(nullif(a.receipt, 'null'::jsonb)) AS received "
+                    "FROM registry_flow.flow_delivery_children c "
+                    "JOIN registry_flow.flow_delivery_attempts a ON a.operation_key=c.child_key "
+                    "WHERE c.parent_key=e.operation_key) s WHERE e.run_id=%s", (run,)).fetchall())
 
 
 def exercise(args):

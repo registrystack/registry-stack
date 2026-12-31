@@ -38,6 +38,8 @@ CASES = {"none": [(True, False)], "optional": [(None, True), (None, False)],
          "required": [(False, True)]}
 OUTCOMES = {"approved": "renew", "rejected": "decline"}
 TERMINALS = {"approved": "done", "rejected": "review_rejected"}
+# The optional policy releases the text of a rejection and keeps that of an approval protected.
+PUBLISHED = {"none": (), "optional": ("rejected",), "required": ("approved", "rejected")}
 TOOLS = ("flow", "flow-host", "rstack", "breg", "bregctl", "casework", "caseworkctl")
 
 
@@ -83,7 +85,7 @@ def definitions(root, origin, bin_dir, mode):
 
 
 def sources(root, mode):
-    """Keep optional reasons in the protected result. Only required reasons are published."""
+    """Publish a reason only on the outcomes named for the policy. A missing one stays out."""
     author = root / "author"
     source = PRODUCTS / "flow/examples/decision"
     project = author / "examples/decision"
@@ -95,21 +97,23 @@ def sources(root, mode):
         mapping = read(path)
         [rule] = mapping["operations"]["review"]
         field = dict(type="string", basis="confirmed", maximumLength=128, maximumUtf8Bytes=512,
-                     nonblankWithoutControls=True, on=list(OUTCOMES), publish=mode == "required")
+                     nonblankWithoutControls=True, on=list(OUTCOMES), publish=bool(PUBLISHED[mode]))
         if mode == "optional":
             field["optional"] = True
         rule["contract"]["outputs"]["publicReason"] = field
         write(path, mapping)
-    if mode == "required":
-        publish(project, TERMINALS.values())
+    publish(project, [TERMINALS[status] for status in PUBLISHED[mode]])
     if mode != "none":
-        for name, visible in [("success", "The filing qualifies"), ("declined", "The filing does not qualify")]:
+        for name, status, visible in [("success", "approved", "The filing qualifies"),
+                                      ("declined", "rejected", "The filing does not qualify")]:
             path = project / "examples" / (name + ".json")
             example = read(path)
             if mode == "optional":
+                # This copy expects an empty result, also where the reason is published.
+                assert example["expect"]["output"] == {}
                 write(path.with_name(name + "-no-reason.json"), example)
             response(example, "review")["publicReason"] = visible
-            if mode == "required":
+            if status in PUBLISHED[mode]:
                 example["expect"]["output"] = dict(reason=visible)
             write(path, example)
     return project
@@ -204,12 +208,12 @@ def protected_projection(root, host, run, result, private):
 
 
 def refuse_unsafe_output(root, project, flow):
-    """Even an approved publication grant cannot force an optional field to exist."""
+    """Without the publication grant no outcome can release the reason."""
     bad = root / "unsafe"
     shutil.copytree(project, bad)
     mapping = read(root / "author/mappings/decision/casework.json")
     [review] = mapping["operations"]["review"]
-    review["contract"]["outputs"]["publicReason"]["publish"] = True
+    review["contract"]["outputs"]["publicReason"]["publish"] = False
     path = root / "unsafe.json"
     write(path, mapping)
     provider = bad / "contracts/providers/casework.licensing.json"
@@ -218,7 +222,7 @@ def refuse_unsafe_output(root, project, flow):
                      "--output", provider)
     for target in TERMINALS.values():
         graph = "processes/service.bpmn"
-        shutil.copyfile(project / graph, bad / graph)
+        shutil.copyfile(PRODUCTS / "flow/examples/decision" / graph, bad / graph)
         publish(bad, [target])
         result = subprocess.run([flow, "check", bad, "--format", "json"], capture_output=True,
                                 timeout=60, check=False)
@@ -226,7 +230,7 @@ def refuse_unsafe_output(root, project, flow):
         diagnostics = json.loads(result.stdout)["diagnostics"]
         assert any(d["code"] == "flow.mapping.invalid" and d["field"] == target + ".reason"
                    for d in diagnostics)
-        print("Refused mandatory terminal mapping of optional text", target, flush=True)
+        print("Refused terminal mapping of unpublished text", target, flush=True)
 
 
 def rejected_attempt(task, subject, private, public, mode):
@@ -282,8 +286,8 @@ def drive(root, owners, host, policy, mode, private, public):
         reader = {"Authorization": "Bearer " + host.env["RESULT_READER"]}
         _, view, headers = exchange(host.origin, final["statusLink"], reader)
         output = check_recipient(final, view, headers, private, public)
-        check_release(result, output, text if supply else None, private, publish=mode == "required",
-                      status=settled)
+        check_release(result, output, text if supply else None, private,
+                      publish=settled in PUBLISHED[mode], status=settled)
         protected_projection(root, host, final["run"], result, private)
         row = register.inspect_licence(owners, record)
         assert row["domainData"]["status"] == "filed" and int(row["revisionId"]) == 2
