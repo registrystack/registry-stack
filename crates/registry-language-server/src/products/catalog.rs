@@ -24,6 +24,7 @@ const BREG_DECLARATIONS: &[N] = &[
     N::keyed("actions/*/inputs/*/id", "BReg action input"),
     N::keyed("actions/*/plan/effects/*/id", "BReg action effect"),
     N::keyed("actions/*/plan/writes/*/id", "BReg action effect"),
+    N::keyed("actions/*/plan/refusals/*/code", "BReg action refusal"),
     N::global("accessProfiles/$key", "BReg access profile"),
     N::global("vocabularies/$key", "BReg vocabulary"),
     N::global("evidenceProviders/$key", "BReg Evidence provider"),
@@ -506,6 +507,7 @@ const CASEWORK_DECLARATIONS: &[N] = &[
         "Casework context provider deployment",
     ),
     N::global("reviewPolicies/$key", "Casework review policy"),
+    N::keyed("reviewPolicies/*/version", "Casework review policy version"),
     N::keyed("reviewPolicies/*/stages/*/id", "Casework review stage"),
     N::keyed("reviewPolicies/*/outcomes/$key", "Casework review outcome"),
     N {
@@ -737,6 +739,9 @@ const NOTIFICATIONS_DOCUMENTS: &[DocumentRules] = &[
             N::global("providers/$key", "Notifications provider"),
             N::global("senderProfiles/$key", "Notifications sender profile"),
             N::global("templates/*/id", "Notifications template"),
+            // An access profile names the template family. Its declarations
+            // and metadata files still distinguish each shipped version.
+            N::scoped("templates/*/version", "Notifications template version", 0, "id"),
             N::global("accessProfiles/*/id", "Notifications access profile"),
         ],
         references: &[

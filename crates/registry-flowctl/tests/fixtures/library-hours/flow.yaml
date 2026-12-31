@@ -1,0 +1,9 @@
+apiVersion: id.registrystack.org/formats/flow/project/v1alpha2
+kind: FlowProject
+project: {id: library, version: "1"}
+processes:
+  hours:
+    file: processes/hours.bpmn
+    callers: {machine: {roles: [enquiry]}}
+    asService: {role: visitor, products: [library]}
+connections: {library: library.directory}

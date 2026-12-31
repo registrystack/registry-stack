@@ -1,11 +1,12 @@
 # Registry Stack language server
 
 `registry-language-server` adds Registry Stack project semantics to YAML and JSON documents through the
-Language Server Protocol. Registry Studio is the supported client and uses this server for navigation.
-Registry Stack provides no VS Code, Zed or other desktop editor integration for this server, and no
-guide for connecting one; the default stdio mode described under Run is the protocol the server
-speaks, not a supported desktop setup. Schema validation in a desktop editor through a stock YAML
-language server is separate and unchanged (`evidencectl tooling editor`). It provides go to definition, find references, workspace symbols, document
+Language Server Protocol. The same binary offers a versioned, read-only JSON query for local tools.
+Clients opt in by checking the installed executable and its capabilities. Registry Stack provides
+no desktop editor integration for this server. Schema validation through a stock YAML language
+server remains separate (`evidencectl tooling editor`).
+
+The server provides go to definition, find references, workspace symbols, document
 symbols, completion and hover on the names one document writes and another spells back, and errors
 for missing, duplicate, or ambiguous references. It deliberately leaves syntax, schemas, mapping-key
 completion, and formatting to the editor's existing language servers. Product
@@ -59,7 +60,7 @@ File completion enumerates bounded contained siblings with the same extension. T
 indexes Rhai and generated code without executing it. Missing assets are reported at their path
 references. Derivation signature diagnostics use the shared pure authoring check.
 
-A value slot that holds no scalar has no semantic completion yet. Hover on a reference names its
+Hover on a reference names its
 resolved declaration and project-relative file. Symbolic links, multiply linked files, paths outside
 the project, `secrets/`, and dot-prefixed tooling state are excluded.
 
@@ -168,3 +169,158 @@ an empty pointer (for example a native BReg part) carries no `range`.
 
 The caller authorizes each request before sending it; this process analyzes only the supplied
 bytes and retains nothing between requests.
+
+## Offline native queries
+
+Build from the repository root with the pinned Rust toolchain. The native build needs
+a C/C++ toolchain, CMake, Go, Perl and libclang. The BReg runtime and
+operator tooling features stay off in the standalone build. Node is unnecessary.
+
+```sh
+cargo build --locked -p registry-language-server
+server="$PWD/target/debug/registry-language-server"
+"$server" --authoring-capabilities
+"$server" --authoring-schemas
+```
+
+Discovery lists the protocol, build, operations, language support and each bundled
+format's entry filename and owner schema URI. The second command returns those
+schemas indexed by URI, ready for an offline editor. Match schema directives against
+those URIs locally. Never download a schema or enable a project plugin from a directive.
+The `schema` question gives local help for supported property keys and scalar values.
+The versioned contract includes operations a particular build may lack. Use only
+the operations listed by discovery and enabled for the current selection.
+
+### Ask about saved files
+
+A host chooses the trusted binary, sets its working directory to the authorized root
+and supplies a relative project entry. Give an agent only the JSON request surface.
+The agent cannot choose that root, the executable, a command or additional source bytes.
+A standalone BReg project uses the default `registry.yaml` entry.
+
+```sh
+cd crates/registry-language-server/tests/fixtures/authoring/licences
+"$server" --authoring-query <<'JSON'
+{"protocol":"registry-authoring/v1","scope":"local","operation":"schema","requiredCapabilities":["schema"],"position":{"file":"registry.yaml","version":0,"line":52,"character":17}}
+JSON
+```
+
+This asks about the `minimumLength` key in a synthetic public search profile.
+The answer includes the property description and the schema's lower bound of one.
+The profile declares four. A schema constraint alone cannot authorize a caller.
+For the next question supply the returned `revision` as `expectedRevision`.
+
+Select `service.yaml` to resolve names across its bound projects. A `symbols`
+query without a position includes the service declarations and the native
+symbols of its indexed projects. For a typed Function reference, pass the
+generated `target` to a `definition` query on that same service revision.
+For a register, the target's `key` names the bound instance. Its destination
+is the registry's `project.id`, which can have a different name. An Action
+uses its own key within that instance.
+
+To check both tools together, run this optional offline example from the
+repository root with Node 24, Python 3.11 or later, the matching server and
+the TypeScript client's locked dependencies already installed.
+
+```sh
+npm --prefix clients/typescript run build
+python3 -B crates/registry-language-server/tests/authoring_corpus/renewal.py "$server"
+```
+
+The host copies selected Medical renewal files and a typed JavaScript
+helper to a temporary folder. It prepares declarations from those bytes,
+asks the local Node provider about the saved register and Action in each
+language and follows each returned target through the native disk query.
+It checks the destination tokens and withholds results after a helper or
+caller binding changes. No Function runs.
+
+Select the registry to navigate its modules. For module impact,
+`moduleDependency` facts give one shortest declared `impactPath` per
+dependent module. Cycles do not repeat a module. Coverage stays partial
+because the paths describe declarations. Check for `truncated` before using
+a bounded result. Selecting `module.yaml` alone offers only local schema help.
+Flow symbols, diagnostics and links describe
+declarations. Check eligibility separately with Flow.
+
+### Supply a trusted capture
+
+Only an authorized host may supply `--authoring-snapshot`. Send one
+`{"request": …, "snapshot": {"selection": …, "basis": …, "files": […]}}`
+document over stdin. No request can mix the two modes. The complete snapshot is the
+only readable inventory. It may include admitted sibling projects, with paths
+relative to the same root. A missing name never triggers a disk read.
+
+* A `source` has a normalized relative `path`, `role`, integer `version`,
+  `contentBase64` with the exact UTF-8 bytes in padded standard Base64 and
+  `sha256` with the 64 lowercase hex digits of their SHA-256.
+* An `asset` or `absent` entry carries only its path and role. These record a
+  permitted name or a known removal. No contents are available.
+* Select `saved`, `editing` or `review` according to the bytes supplied. Review
+  means the host supplied the staged candidate. It conveys no checker verdict.
+  Do not send credentials, operator secrets, live rows, private keys or
+  files beyond the user's selection.
+
+The source revision covers the selected entry and the sorted paths, roles and
+exact source digests. Equal source inventories have equal revisions across
+transports. Scope, basis and document versions are checked separately. A disk
+cursor uses version zero. A capture cursor uses its source's version. Both count
+zero-based UTF-16 line positions with exclusive range ends. Count a leading BOM
+as one code unit, an astral character as two and each CRLF or LF as one line
+break. Use line-relative columns in editors that normalize separators.
+
+On a change of selection, access, cursor, version or dependency, discard pending answers and
+refresh the question. Recheck the active authorization before using a result.
+
+### Prepare a Function or review a change
+
+Only a trusted host can use the optional actions listed under `hostActions`.
+Each accepts a single JSON object on standard input with `protocol` set to
+`registry-authoring/v1`. Use the same admitted snapshot format and limits
+as for source questions. Keep these commands separate from cursor requests.
+
+- For a Function load or refresh, send `snapshot` to `--authoring-prepare`.
+  Include the service declaration, the register sources and their checked
+  modules and Rhai plan sources. The `revision` covers the whole capture.
+  The sorted `dependencies` list names only the service and source files
+  consumed to prepare its declared registers. A register can still supply
+  types after a Function loses access. Use the Function's `products` and
+  `serviceProducts` to determine which client members to expose.
+  Pass the checked bindings and generated OpenAPI to the
+  matching [TypeScript client](../../clients/typescript/README.md). Drop
+  the result when an input changes. No application code runs.
+- For a reviewed change, send `before` (saved) and `after` (review) to
+  `--authoring-review`. Both must select the same register or service.
+  Verify both returned revisions. This compares compiled record profiles
+  or declared Function access, including consent review. The `possible`
+  entries point to changed query contracts through their profile and record
+  type, or to Functions through a changed role, product or profile. These
+  paths describe declarations only. The comparison cannot determine runtime
+  use, cover every product policy or authorize a save.
+  If coverage is partial, show the gap. A missing comparison is unknown.
+
+### Interpret results
+
+The [v1 schema](schemas/authoring-v1.schema.json) defines the stdin and stdout
+documents. The byte limits are 64 KiB for a disk question, 32 MiB for a capture,
+1 MiB per source, 16 MiB of source across 1,024 entries and 4 MiB per answer.
+Product checks can impose smaller limits. The process bounds a query to five
+seconds and at most 2,000 result items. The binary emits no raw parser errors or
+source snippets. It does not run a project, grant access, check a real caller,
+write edits or contact an external model.
+
+Check the `protocol` before decoding a result. Use `requiredCapabilities` to
+require features. Incompatible versions and invalid payloads exit with status 1
+and a value-free `error.code` and `error.recovery`. The host should select a
+compatible build and keep ordinary editing available. A change of protocol
+meaning requires a new major. A client must understand the status and all
+features it uses before offering an answer.
+
+Use `enabled` for this selection and `coverage.relationships` for the kinds of
+evidence searched. Only `complete` can mean a complete empty result within that
+scope. A `partial` answer can include useful findings and always reports limits.
+An `ambiguous` answer requires a more precise selection. A `stale` answer calls
+for fresh inputs. An `unavailable` answer cannot support a conclusion. An empty
+revision means no source capture was available. A location identifies its provider
+and relationship. Completion edits supply the replacement range and insertion
+text. Diagnostics include the origin and recovery. Treat project identifiers as
+data and keep policy decisions with their owners.

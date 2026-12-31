@@ -1,0 +1,67 @@
+{
+  "apiVersion": "id.registrystack.org/formats/flow/provider/v1alpha2",
+  "kind": "FlowProvider",
+  "provider": "library.directory",
+  "version": "3",
+  "requests": {
+    "enquire": {
+      "version": "1",
+      "fields": {
+        "postcode": {"type": "string", "maximumLength": 8, "basis": "confirmed"}
+      }
+    }
+  },
+  "operations": {
+    "area": [{
+      "activity": "call-external",
+      "settings": {"version": "1"},
+      "recipient": "directory",
+      "purpose": "find-area",
+      "inputs": {"postcode": {"type": "string", "maximumLength": 8, "basis": "confirmed"}},
+      "origins": {"postcode": {"group": "address", "start": true, "field": "postcode"}},
+      "outputs": {
+        "status": {"type": "code", "codes": ["found"], "basis": "confirmed"},
+        "areaCode": {"type": "string", "maximumLength": 8, "basis": "confirmed"}
+      },
+      "http": {
+        "type": "fixed-read",
+        "method": "GET",
+        "path": "/area/{postcode}",
+        "responses": {"200": {"status": "found", "fields": {
+          "areaCode": {"type": "string", "pointer": "/area"}
+        }}}
+      },
+      "recovery": {
+        "method": "read", "protection": "none", "maximumAttempts": 2,
+        "retryDelaySeconds": 1, "windowSeconds": 60, "evidenceSeconds": 3600
+      }
+    }],
+    "hours": [{
+      "activity": "call-external",
+      "settings": {"version": "2"},
+      "recipient": "library",
+      "purpose": "opening-hours",
+      "inputs": {"areaCode": {"type": "string", "maximumLength": 8, "basis": "confirmed"}},
+      "origins": {"areaCode": {
+        "provider": "library.directory", "operation": "area", "settings": {"version": "1"},
+        "group": "district", "field": "areaCode"
+      }},
+      "outputs": {
+        "status": {"type": "code", "codes": ["listed"], "basis": "confirmed"},
+        "hours": {"type": "string", "maximumLength": 32, "basis": "confirmed"}
+      },
+      "http": {
+        "type": "fixed-read",
+        "method": "GET",
+        "path": "/hours/{areaCode}",
+        "responses": {"200": {"status": "listed", "fields": {
+          "hours": {"type": "string", "pointer": "/hours"}
+        }}}
+      },
+      "recovery": {
+        "method": "read", "protection": "none", "maximumAttempts": 2,
+        "retryDelaySeconds": 1, "windowSeconds": 60, "evidenceSeconds": 3600
+      }
+    }]
+  }
+}

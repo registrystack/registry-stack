@@ -1,0 +1,560 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! Follow declared service access through the same offline query used by an editor.
+#[path = "support/authoring.rs"]
+mod authoring;
+
+use base64::{engine::general_purpose::STANDARD, Engine};
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use std::io::Write;
+use std::process::Stdio;
+
+const SERVICE: &str = "apiVersion: id.registrystack.org/formats/rstack/service/v1alpha1
+kind: RStackService
+service: {manifest: manifest.yaml, publicService: search-licences}
+products:
+  breg:
+    projects:
+      licences: {path: ../licences}
+      archive: {path: ../archive}
+roles:
+  public-searcher:
+    actorKind: service
+    accessProfiles: {breg: [public-search]}
+functions:
+  search-licences:
+    callers: {public: {}}
+    asService: {role: public-searcher, products: [licences]}
+";
+
+const REGISTER: &str = "apiVersion: id.registrystack.org/formats/breg/project/v1
+kind: BRegProject
+project:
+  id: directory
+  canonicalBaseIri: https://directory.example
+  version: 0.1.0
+  defaultLanguage: en
+package: {sourceRevision: directory-1}
+datasets:
+  directory: {label: Directory}
+recordTypes:
+  licence:
+    label: Licence
+    route: licences
+    primaryDataset: directory
+    mutationMode: mutable
+    fields:
+      - {id: licence-number, type: string, maximumLength: 80, required: true, classification: public}
+      - {id: holder-name, type: string, maximumLength: 80, required: true, classification: public}
+      - {id: status, type: string, maximumLength: 80, required: true, classification: public}
+accessProfiles:
+  public-search:
+    label: Public search
+    default: true
+    actorKind: service
+    principalClaim: registry_principal
+    requiredScopes: ['registry:directory:read']
+    requiredPurposes: [search]
+    permissions:
+      records:
+        - recordType: licence
+          operations: [list]
+          readableFields: [licence-number, holder-name]
+          filterableFields: [licence-number]
+          requiredFilters: [{fields: [licence-number], minimumLength: 4}]
+          rowBoundaries: [{field: status, operator: equals, value: active}]
+";
+
+fn query(selection: &str, files: &[(&str, &str)], operation: &str, selector: Value) -> Value {
+    let files = files.iter().map(|(path, source)| json!({
+        "path": path, "role": "source", "version": 1,
+        "sha256": Sha256::digest(source.as_bytes()).iter().map(|byte| format!("{byte:02x}")).collect::<String>(),
+        "contentBase64": STANDARD.encode(source.as_bytes())
+    })).collect::<Vec<_>>();
+    let mut request =
+        json!({"protocol":"registry-authoring/v1", "scope":"local", "operation":operation});
+    request
+        .as_object_mut()
+        .unwrap()
+        .extend(selector.as_object().unwrap().clone());
+    let input = json!({"request":request,"snapshot":{"selection":selection,"basis":"editing","files":files}});
+    let mut process = authoring::isolated_server()
+        .arg("--authoring-snapshot")
+        .stderr(Stdio::piped())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    process
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(input.to_string().as_bytes())
+        .unwrap();
+    let output = process.wait_with_output().unwrap();
+    assert!(output.stderr.is_empty(), "unexpected service query stderr");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    serde_json::from_slice(&output.stdout).unwrap()
+}
+
+fn position(source: &str, needle: &str) -> Value {
+    let (line, row) = source
+        .lines()
+        .enumerate()
+        .find(|(_, row)| row.contains(needle))
+        .unwrap();
+    let character = row.split_once(needle).unwrap().0.encode_utf16().count() + 1;
+    json!({"position":{"file":"app/service.yaml","line":line,"character":character,"version":1}})
+}
+
+fn service_query(service: &str, operation: &str, selector: Value) -> Value {
+    query(
+        "app/service.yaml",
+        &[
+            ("app/service.yaml", service),
+            ("licences/registry.yaml", REGISTER),
+            ("archive/registry.yaml", REGISTER),
+            ("app/functions/search-licences/index.ts", "  \n"),
+        ],
+        operation,
+        selector,
+    )
+}
+
+#[test]
+fn access_distinguishes_returning_filtering_and_required_search_criteria() {
+    let result = service_query(SERVICE, "access", position(SERVICE, "search-licences:"));
+    let facts = result["facts"].as_array().unwrap();
+    assert_eq!(facts.len(), 1, "{result}");
+    let fact = &facts[0];
+    assert_eq!(fact["kind"], "accessDeclaration");
+    assert_eq!(fact["checked"], false);
+    assert_eq!(fact["function"], "search-licences");
+    assert_eq!(fact["handler"], "empty");
+    assert_eq!(fact["callers"], json!(["public"]));
+    assert_eq!(fact["role"], "public-searcher");
+    assert_eq!(fact["profile"], "public-search");
+    assert_eq!(fact["instance"], "licences");
+    assert_eq!(fact["recordType"], "licence");
+    assert_eq!(
+        fact["readableFields"],
+        json!(["licence-number", "holder-name"])
+    );
+    assert_eq!(fact["filterableFields"], json!(["licence-number"]));
+    assert_eq!(
+        fact["requiredFilters"],
+        json!([{"fields":["licence-number"],"minimumLength":4}])
+    );
+    assert_eq!(fact["rowBoundaries"][0]["value"], "active");
+    assert!(!result.to_string().contains("archive/registry.yaml"));
+    assert!(!result.to_string().contains("registry_principal"));
+}
+
+#[test]
+fn service_role_and_profile_references_navigate_to_their_exact_declarations() {
+    let service = SERVICE.replace('\n', "\r\n");
+    let role = service_query(
+        &service,
+        "definition",
+        position(&service, "public-searcher,"),
+    );
+    let target = &role["locations"][0];
+    assert_eq!(target["file"], "app/service.yaml", "{role}");
+    assert_eq!(
+        target["range"],
+        json!({"start":{"line":9,"character":2},"end":{"line":9,"character":17}})
+    );
+    let profile = service_query(&service, "definition", position(&service, "public-search]"));
+    assert_eq!(
+        profile["locations"][0]["file"], "licences/registry.yaml",
+        "{profile}"
+    );
+    assert_eq!(profile["locations"][0]["target"]["key"], "public-search");
+}
+
+#[test]
+fn profile_uses_include_service_and_native_sites_from_every_selector() {
+    let register = format!(
+        "{REGISTER}manifestProjection:
+  accessProfile: public-search
+  classificationCeiling: public
+  catalog:
+    baseUrl: https://directory.example
+    title: Directory
+    publisher: {{id: directory, name: Directory}}
+  authorities: []
+  publicServices: []
+  datasets: []
+  dataServices: []
+"
+    );
+    let files = [
+        ("app/service.yaml", SERVICE),
+        ("licences/registry.yaml", register.as_str()),
+    ];
+    let from_role = position(SERVICE, "public-search]");
+    let mut from_registry = position(&register, "public-search:");
+    from_registry["position"]["file"] = json!("licences/registry.yaml");
+    let request = |selector| query("app/service.yaml", &files, "references", selector);
+    let by_role = request(from_role);
+    let by_target = request(json!({"target":by_role["target"]}));
+    let by_position = request(from_registry);
+    let locations = &by_role["locations"];
+    assert_eq!(locations.as_array().unwrap().len(), 2, "{by_role}");
+    assert_eq!(locations, &by_target["locations"]);
+    assert_eq!(locations, &by_position["locations"]);
+    assert_eq!(locations[0]["file"], "licences/registry.yaml");
+    assert_eq!(locations[1]["file"], "app/service.yaml");
+}
+
+#[test]
+fn action_references_report_unanalysed_function_code() {
+    macro_rules! renewal {
+        ($path:literal) => {
+            (
+                $path,
+                include_str!(concat!(
+                    "../../../products/platform/examples/service-previews/medical-renewal/",
+                    $path
+                )),
+            )
+        };
+    }
+    let files = [
+        renewal!("service.yaml"),
+        renewal!("project/registry.yaml"),
+        renewal!("project/plans/issue.rhai"),
+        renewal!("project/plans/renew.rhai"),
+        renewal!("functions/renew/index.ts"),
+    ];
+    let selector = json!({"target":{"product":"breg","project":"project/registry.yaml",
+        "instance":"licences","service":"service.yaml","kind":"action","key":"renew"}});
+    let result = query("service.yaml", &files, "references", selector);
+    assert_eq!(result["coverage"]["status"], "partial", "{result}");
+    assert!(result["coverage"]["reasons"]
+        .as_array()
+        .unwrap()
+        .contains(&json!("code-not-analysed")));
+    let uses = result["locations"].as_array().unwrap();
+    assert!(!uses.is_empty());
+    assert!(uses.iter().all(|l| l["file"] == "project/registry.yaml"));
+}
+
+#[test]
+fn standalone_field_evidence_has_no_service_or_handler() {
+    let selector = json!({"target":{"product":"breg","project":"registry.yaml","instance":null,
+        "service":null,"module":null,"container":"licence","kind":"field","key":"holder-name"}});
+    let standalone = query(
+        "registry.yaml",
+        &[("registry.yaml", REGISTER)],
+        "access",
+        selector,
+    );
+    let fact = &standalone["facts"][0];
+    assert_eq!(fact["profile"], "public-search", "{standalone}");
+    assert_eq!(fact["role"], Value::Null);
+    assert_eq!(fact["handler"], Value::Null);
+}
+
+#[test]
+fn one_profile_reference_with_two_eligible_bindings_is_ambiguous() {
+    let service = SERVICE.replace("products: [licences]", "products: [licences, archive]");
+    let answer = service_query(&service, "definition", position(&service, "public-search]"));
+    assert_eq!(answer["coverage"]["status"], "ambiguous", "{answer}");
+    assert_eq!(answer["locations"], json!([]));
+}
+
+#[test]
+fn declaration_impact_marks_gaps_and_never_echoes_unreviewed_values() {
+    let source = REGISTER.replace("value: active", "value: withheld-value");
+    let selector = position(SERVICE, "search-licences:");
+    let result = query(
+        "app/service.yaml",
+        &[
+            ("app/service.yaml", SERVICE),
+            ("licences/registry.yaml", &source),
+            (
+                "app/functions/search-licences/index.ts",
+                "throw new Error('private body');",
+            ),
+        ],
+        "impact",
+        selector,
+    );
+    assert_eq!(result["coverage"]["status"], "partial", "{result}");
+    assert_eq!(result["facts"][0]["handler"], "unanalysed");
+    assert!(!result.to_string().contains("withheld-value"));
+    assert!(!result.to_string().contains("private body"));
+    assert!(result["facts"][0].get("direction").is_none());
+}
+
+#[test]
+fn missing_entry_is_distinct_from_empty_and_missing_project_never_substitutes_a_peer() {
+    let selected = position(SERVICE, "search-licences:");
+    let result = query(
+        "app/service.yaml",
+        &[
+            ("app/service.yaml", SERVICE),
+            ("licences/registry.yaml", REGISTER),
+        ],
+        "access",
+        selected.clone(),
+    );
+    assert_eq!(result["facts"][0]["handler"], "unavailable", "{result}");
+    assert_eq!(result["coverage"]["status"], "partial");
+    let missing = query(
+        "app/service.yaml",
+        &[
+            ("app/service.yaml", SERVICE),
+            ("archive/registry.yaml", REGISTER),
+        ],
+        "access",
+        selected,
+    );
+    assert_eq!(missing["facts"], json!([]));
+    assert_ne!(missing["coverage"]["status"], "complete");
+    assert!(!missing.to_string().contains("archive/registry.yaml"));
+}
+
+#[test]
+fn module_fields_carry_their_owner_and_an_unexecuted_boundary_test() {
+    let (project, records) = REGISTER.split_once("recordTypes:").unwrap();
+    let (records, profiles) = records.split_once("accessProfiles:").unwrap();
+    let project =
+        format!("{project}modules:\n  core: {{version: 0.1.0}}\naccessProfiles:{profiles}");
+    let module = format!("apiVersion: id.registrystack.org/formats/breg/module/v1\nkind: BRegModule\nid: core\nversion: 0.1.0\nrecordTypes:{records}");
+    let input = |module: &str| {
+        query(
+            "app/service.yaml",
+            &[
+                ("app/service.yaml", SERVICE),
+                ("licences/registry.yaml", &project),
+                ("licences/modules/core/module.yaml", module),
+                ("app/functions/search-licences/index.ts", ""),
+            ],
+            "impact",
+            position(SERVICE, "search-licences:"),
+        )
+    };
+    let result = input(&module);
+    let locations = result["locations"].as_array().unwrap();
+    assert!(
+        locations.iter().any(|l| l["target"]["module"] == "core"
+            && l["target"]["key"] == "holder-name"
+            && l["file"] == "licences/modules/core/module.yaml"),
+        "{result}"
+    );
+    let fact = &result["facts"][0];
+    assert_eq!(
+        fact["suggestedTests"][0],
+        json!({"fields":["licence-number"],"lengths":[3,4,5],"executed":false})
+    );
+    let stale = input(&module.replace("version: 0.1.0", "version: 0.2.0"));
+    assert_eq!(stale["facts"], json!([]));
+    assert_ne!(stale["coverage"]["status"], "complete");
+}
+
+#[test]
+fn only_related_grants_contribute_field_impact() {
+    let other = REGISTER
+        .split_once("  public-search:")
+        .unwrap()
+        .1
+        .replace("default: true", "default: false")
+        .replace("[licence-number, holder-name]", "[licence-number]");
+    let register = format!("{REGISTER}  unrelated:{other}");
+    let selector = json!({"target":{"product":"breg","project":"licences/registry.yaml","instance":"licences",
+        "service":"app/service.yaml","module":null,"container":"licence","kind":"field","key":"holder-name"}});
+    let service = SERVICE.replace("[public-search]", "[public-search, unrelated]");
+    let result = query(
+        "app/service.yaml",
+        &[
+            ("app/service.yaml", &service),
+            ("licences/registry.yaml", &register),
+            ("app/functions/search-licences/index.ts", ""),
+        ],
+        "impact",
+        selector,
+    );
+    let facts = result["facts"].as_array().unwrap();
+    assert_eq!(facts.len(), 1, "{result}");
+    let path: Vec<_> = facts[0]["impactPath"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|id| id["kind"].as_str().unwrap())
+        .collect();
+    assert_eq!(path, ["field", "access-profile", "role", "function"]);
+    assert!(
+        !result["locations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|l| l["target"]["key"] == "unrelated"),
+        "{result}"
+    );
+}
+
+#[test]
+fn profile_navigation_cannot_enumerate_a_missing_project() {
+    let service = SERVICE.replace("products: [licences]", "products: [licences, archive]");
+    let result = query(
+        "app/service.yaml",
+        &[
+            ("app/service.yaml", &service),
+            ("licences/registry.yaml", REGISTER),
+        ],
+        "definition",
+        position(&service, "public-search]"),
+    );
+    assert_ne!(result["coverage"]["status"], "ambiguous");
+    assert!(!result["locations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|l| l["file"] == "archive/registry.yaml"));
+    assert!(!result.to_string().contains("archive/registry.yaml"));
+}
+
+#[test]
+fn a_signed_in_person_is_the_only_caller_in_a_caller_identity_route() {
+    let service = SERVICE
+        .replace("actorKind: service", "actorKind: human")
+        .replace(
+            "callers: {public: {}}",
+            "callers: {page: {roles: [public-searcher]}, machine: {}}",
+        )
+        .replace(
+            "asService: {role: public-searcher, products: [licences]}",
+            "asCaller: [licences]",
+        );
+    let register = REGISTER.replace("actorKind: service", "actorKind: human");
+    let result = query(
+        "app/service.yaml",
+        &[
+            ("app/service.yaml", &service),
+            ("licences/registry.yaml", &register),
+            ("app/functions/search-licences/index.ts", ""),
+        ],
+        "access",
+        position(&service, "search-licences:"),
+    );
+    let fact = &result["facts"][0];
+    assert_eq!(fact["identity"], "asCaller", "{result}");
+    assert_eq!(fact["callers"], json!(["page"]));
+    assert_eq!(fact["conditions"]["actorKind"], "human");
+    assert_eq!(fact["conditions"]["requiresScopes"], true);
+    assert_eq!(fact["conditions"]["requiresPurpose"], true);
+    assert!(!result.to_string().contains("registry:directory:read"));
+    let mismatch = service_query(&service, "access", position(&service, "search-licences:"));
+    assert_ne!(mismatch["coverage"]["status"], "complete");
+    assert_eq!(mismatch["facts"], json!([]));
+}
+
+#[test]
+fn a_function_impact_query_starts_at_the_selected_function() {
+    let result = service_query(SERVICE, "impact", position(SERVICE, "search-licences:"));
+    let fact = &result["facts"][0];
+    assert_eq!(fact["impactPath"][0], result["target"]);
+    assert_eq!(fact["impactPath"][1]["kind"], "role");
+    assert_eq!(fact["impactPath"][2]["kind"], "access-profile");
+    assert_eq!(fact["publicBrowse"], false);
+    let caller = result["locations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|l| l["relationship"] == "caller")
+        .unwrap();
+    assert_eq!(caller["file"], "app/service.yaml");
+    assert_eq!(
+        caller["range"],
+        json!({"start":{"line":14,"character":14},"end":{"line":14,"character":20}})
+    );
+}
+
+#[test]
+fn adding_a_filterable_field_alone_does_not_satisfy_the_required_search() {
+    let candidate = REGISTER.replace(
+        "filterableFields: [licence-number]",
+        "filterableFields: [licence-number, holder-name]",
+    );
+    let search = |register: &str| {
+        query(
+            "app/service.yaml",
+            &[
+                ("app/service.yaml", SERVICE),
+                ("licences/registry.yaml", register),
+                ("app/functions/search-licences/index.ts", ""),
+            ],
+            "access",
+            position(SERVICE, "search-licences:"),
+        )
+    };
+    let before = search(REGISTER);
+    let after = search(&candidate);
+    let original = &before["facts"][0];
+    let change = &after["facts"][0];
+    assert_eq!(change["readableFields"], original["readableFields"]);
+    assert_eq!(
+        change["filterableFields"],
+        json!(["licence-number", "holder-name"])
+    );
+    assert_eq!(change["requiredFilters"], original["requiredFilters"]);
+    assert_eq!(
+        change["requiredFilters"][0]["fields"],
+        json!(["licence-number"])
+    );
+    assert_eq!(change["suggestedTests"][0]["lengths"], json!([3, 4, 5]));
+    assert_eq!(change["suggestedTests"][0]["executed"], false);
+    assert!(change.get("direction").is_none());
+    assert_eq!(search(REGISTER), before);
+}
+
+#[test]
+fn service_declaration_references_exclude_the_declaration_and_other_instances() {
+    let binding = service_query(SERVICE, "definition", position(SERVICE, "licences]"));
+    assert_eq!(binding["target"]["key"], "licences", "{binding}");
+    assert_eq!(
+        binding["locations"][0]["range"]["start"],
+        json!({"line":6,"character":6})
+    );
+    let role = service_query(SERVICE, "references", position(SERVICE, "public-searcher:"));
+    assert_eq!(role["locations"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        role["locations"][0]["range"]["start"],
+        json!({"line":15,"character":22})
+    );
+}
+
+#[test]
+fn a_truncated_standalone_answer_is_always_partial() {
+    let mut source = REGISTER.to_owned();
+    let profile = REGISTER
+        .split_once("  public-search:")
+        .unwrap()
+        .1
+        .replace("default: true", "default: false");
+    for i in 0..65 {
+        source.push_str(&format!("  other-{i}:{profile}"));
+    }
+    let result = query(
+        "registry.yaml",
+        &[("registry.yaml", &source)],
+        "access",
+        json!({"target":{"product":"breg","project":"registry.yaml",
+            "container":"licence","kind":"field","key":"holder-name"}}),
+    );
+    assert_eq!(result["coverage"]["status"], "partial");
+    assert!(result["coverage"]["reasons"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|reason| reason == "result-limit"));
+    let facts = result["facts"].as_array().unwrap();
+    assert!(!facts.is_empty() && facts.len() <= 64);
+}

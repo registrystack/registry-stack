@@ -397,6 +397,8 @@ os.execv({sys.executable!r}, [{sys.executable!r}, *args])
                 "flow-host",
                 "flow-runtime",
             ]
+            if parsed >= (0, 63, 0):
+                fips_binaries.append("registry-language-server")
             if missing_fips_binary is not None:
                 fips_binaries.remove(missing_fips_binary)
             environment["FAKE_OTOOL_FIPS_BINARIES"] = ",".join(fips_binaries)
@@ -508,6 +510,65 @@ os.execv({sys.executable!r}, [{sys.executable!r}, *args])
             MODULE.rosters("0.46.1")["core"],
         )
 
+    def test_language_server_includes_the_compiler_runtime(self) -> None:
+        result, output, _ = self.build("language-server", version="0.63.0")
+        self.assertEqual(0, result.returncode, result.stderr)
+        name = "registry-language-server-v0.63.0-macos-arm64"
+        with tarfile.open(output / "platform" / f"{name}.tar.gz", "r:gz") as package:
+            self.assertCountEqual(
+                [name, "THIRD_PARTY_NOTICES", "libaws_lc_fips_0_14_2_crypto.dylib"],
+                package.getnames(),
+            )
+
+    def test_language_server_requires_the_compiler_runtime(self) -> None:
+        result, output, _ = self.build(
+            "language-server",
+            version="0.63.0",
+            missing_fips_binary="registry-language-server",
+        )
+        self.assertNotEqual(0, result.returncode)
+        self.assertIn("macOS consumer has no AWS-LC FIPS dylib", result.stderr)
+        self.assertFalse(output.exists())
+
+    def test_documented_bundle_check_keeps_earlier_failures(self) -> None:
+        guide = (ROOT / "release/VERIFY.md").read_text(encoding="utf-8")
+        section = guide.split("## Verify macOS native bundles", 1)[1]
+        check = section.split("```", 2)[1].partition("\n")[2]
+
+        def verify(tag: str, binary: str, with_library: bool) -> subprocess.CompletedProcess[str]:
+            # The valid rstack archive sorts after the archive under test.
+            directory = self.root / f"{binary}-{tag}"
+            directory.mkdir(exist_ok=True)
+            for name in (binary, "rstack"):
+                stem = f"{name}-{tag}-macos-arm64"
+                with tarfile.open(directory / f"{stem}.tar.gz", "w:gz") as bundle:
+                    for member in (stem, "THIRD_PARTY_NOTICES"):
+                        bundle.addfile(tarfile.TarInfo(member))
+                    if name == binary and with_library:
+                        bundle.addfile(tarfile.TarInfo("libaws_lc_fips_0_14_2_crypto.dylib"))
+            return subprocess.run(
+                ["bash", "-c", check],
+                cwd=directory,
+                env={**os.environ, "tag": tag, "LC_ALL": "C"},
+                check=False,
+                capture_output=True,
+                text=True,
+            )
+
+        for tag, binary, required in (
+            ("v0.62.0", "registry-language-server", False),
+            ("v0.63.0", "registry-language-server", True),
+            ("v0.64.0", "flow", False),
+            ("v0.64.0", "flow-host", True),
+            ("v0.64.0", "flow-runtime", True),
+        ):
+            with self.subTest(tag=tag, binary=binary):
+                result = verify(tag, binary, required)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                rejected = verify(tag, binary, not required)
+                self.assertNotEqual(rejected.returncode, 0)
+                self.assertIn(f"{binary}-{tag}-macos-arm64.tar.gz", rejected.stderr)
+
     def test_language_server_group_builds_only_the_standalone_artifact(self):
         result, output, calls = self.build("language-server", version="0.46.1")
         self.assertEqual(0, result.returncode, result.stderr)
@@ -595,7 +656,7 @@ os.execv({sys.executable!r}, [{sys.executable!r}, *args])
         flow = tomllib.loads((ROOT / "crates/registry-flow/Cargo.toml").read_text())
         self.assertEqual(flow.get("profile", {}).get("release"), platform)
 
-    def test_flow_nightly_relocates_checker_and_both_fips_bundles(self):
+    def test_flow_and_language_server_use_libraries_from_separate_workspaces(self):
         tag = f"v0.64.0-nightly.20261229.{SOURCE_SHA}"
         result, output, calls = self.build("core", version="0.64.0", nightly_tag=tag)
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -603,16 +664,20 @@ os.execv({sys.executable!r}, [{sys.executable!r}, *args])
             [path.name for path in (output / "platform").iterdir()],
             MODULE.rosters("0.64.0", tag)["core"],
         )
-        for binary in ("flow", "flow-runtime", "flow-host"):
+        for binary in ("flow", "flow-runtime", "flow-host", "registry-language-server"):
             call, = [args for args in calls if binary in args]
             self.assertIn("--locked", call)
-            self.assertEqual("--manifest-path" in call, binary != "flow")
+            flow_workspace = binary in ("flow-runtime", "flow-host")
+            self.assertEqual("--manifest-path" in call, flow_workspace)
             asset = f"{binary}-{tag}-macos-arm64"
             with tarfile.open(output / "platform" / (asset + ".tar.gz")) as archive:
                 libraries = [] if binary == "flow" else ["libaws_lc_fips_0_14_2_crypto.dylib"]
                 self.assertEqual(archive.getnames(), [asset, *libraries, "THIRD_PARTY_NOTICES"])
                 for library in libraries:
-                    self.assertEqual(archive.extractfile(library).read(), b"flow")
+                    self.assertEqual(
+                        archive.extractfile(library).read(),
+                        b"flow" if flow_workspace else b"root",
+                    )
 
     def test_v0_44_core_bundles_and_launches_every_additional_native_binary(self):
         result, output, calls = self.build("core", version="0.44.0")

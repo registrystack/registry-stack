@@ -1,0 +1,18 @@
+{
+  "apiVersion": "id.registrystack.org/formats/flow/example/v1alpha2",
+  "kind": "FlowExample",
+  "process": "hours",
+  "input": {"postcode": "X42"},
+  "events": [
+    {"step": "lookup", "response": {"status": "found", "areaCode": "north"}},
+    {"step": "request", "response": {"status": "listed", "hours": "09:00-17:00"}}
+  ],
+  "expect": {
+    "calls": [
+      {"step": "lookup", "operation": "library.area", "values": {"postcode": "X42"}},
+      {"step": "request", "operation": "library.hours", "values": {"areaCode": "north"}}
+    ],
+    "end": "listed",
+    "output": {}
+  }
+}

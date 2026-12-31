@@ -1,0 +1,26 @@
+<definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL"
+    xmlns:f="urn:registry:flow:1" targetNamespace="urn:example:library">
+  <process id="hours" isExecutable="true">
+    <startEvent id="start">
+      <extensionElements><f:request ref="library.enquire"/></extensionElements>
+    </startEvent>
+    <serviceTask id="lookup">
+      <extensionElements>
+        <f:call ref="library.area" version="1">
+          <f:input name="postcode" from="start.postcode"/>
+        </f:call>
+      </extensionElements>
+    </serviceTask>
+    <serviceTask id="request">
+      <extensionElements>
+        <f:call ref="library.hours" version="2">
+          <f:input name="areaCode" from="lookup.areaCode"/>
+        </f:call>
+      </extensionElements>
+    </serviceTask>
+    <endEvent id="listed"/>
+    <sequenceFlow id="entered" sourceRef="start" targetRef="lookup"/>
+    <sequenceFlow id="found" sourceRef="lookup" targetRef="request"/>
+    <sequenceFlow id="checked" sourceRef="request" targetRef="listed"/>
+  </process>
+</definitions>

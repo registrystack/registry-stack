@@ -86,6 +86,12 @@ fn returned_outcomes(script: &str, entrypoint: &str) -> Vec<Expr> {
     };
     ast.clear_statements();
     ast.retain_functions(|_, _, name, arity| name == entrypoint && arity == 1);
+    check_returns(direct_returns(&ast), refusals, effects)
+}
+
+/// Both compile diagnostics and editor references follow only these outcomes.
+/// The caller retains just the unoptimized entry function in the AST.
+pub(crate) fn direct_returns(ast: &rhai::AST) -> Vec<Expr> {
     let mut returned = Vec::new();
     let mut final_statement = None;
     ast.walk(&mut |path| {
@@ -107,10 +113,35 @@ fn returned_outcomes(script: &str, entrypoint: &str) -> Vec<Expr> {
     returned
 }
 
-/// The effects `outcome` writes literally, when it is a list of effects.
-fn returned_effects(outcome: &Expr) -> Vec<Expr> {
-    if map_keys(outcome).is_none_or(|keys| keys != ["effects"]) {
-        return Vec::new();
+pub(crate) fn check_returns(
+    returned: Vec<Expr>,
+    refusals: &BTreeSet<&str>,
+    effects: &BTreeSet<&str>,
+) -> Vec<LiteralFault> {
+    let mut faults = Vec::new();
+    for outcome in returned {
+        let Some(keys) = map_keys(&outcome) else {
+            continue;
+        };
+        if keys == ["refusal"] {
+            if let Some(refusal) = member(&outcome, "refusal") {
+                if let Some(code) = member(&refusal, "code") {
+                    if literal_string(&code).is_some_and(|code| !refusals.contains(code.as_str())) {
+                        faults.push(LiteralFault {code:"breg.action.plan-literal-refusal-undeclared", message:"Direct returned refusal.code is undeclared; correct the literal or declare it in plan.refusals.", position:code.position()});
+                    }
+                }
+            }
+        } else if keys == ["effects"] {
+            if let Some(array) = member(&outcome, "effects").and_then(|array| array_items(&array)) {
+                for effect in array {
+                    if let Some(id) = member(&effect, "id") {
+                        if literal_string(&id).is_some_and(|id| !effects.contains(id.as_str())) {
+                            faults.push(LiteralFault {code:"breg.action.plan-literal-effect-undeclared", message:"Direct returned effects[].id is undeclared; correct the literal or declare the slot in plan.writes.", position:id.position()});
+                        }
+                    }
+                }
+            }
+        }
     }
     member(outcome, "effects")
         .and_then(|effects| array_items(&effects))
@@ -137,7 +168,11 @@ pub(crate) fn unavailable_calls(script: &str) -> Vec<UnavailableCall> {
     let Ok(ast) = engine.compile(script) else {
         return Vec::new();
     };
-    let available = function_names(&engine);
+    unavailable_in(&ast, &engine)
+}
+
+pub(crate) fn unavailable_in(ast: &rhai::AST, engine: &Engine) -> Vec<UnavailableCall> {
+    let available = function_names(engine);
     let defined = ast
         .iter_functions()
         .map(|function| function.name.to_owned())
@@ -189,7 +224,7 @@ pub(crate) fn literal_function_pointer(path: &[ASTNode<'_>]) -> Option<(String, 
     }
 }
 
-fn function_names(engine: &Engine) -> BTreeSet<String> {
+pub(crate) fn function_names(engine: &Engine) -> BTreeSet<String> {
     engine
         .collect_fn_metadata(None, |info| Some(info.metadata.name.to_string()), true)
         .into_iter()

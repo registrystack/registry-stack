@@ -1,0 +1,57 @@
+apiVersion: id.registrystack.org/formats/breg/project/v1
+kind: BRegProject
+project:
+  id: quay-directory
+  canonicalBaseIri: https://quay.example.test
+  defaultLanguage: en
+  version: 1.0.0
+  label: Quay directory
+package:
+  sourceRevision: quay-1
+
+datasets:
+  permits:
+    label: Berth permits
+    description: Synthetic permits for a fictional harbour.
+
+recordTypes:
+  licence:
+    label: Licence
+    route: licences
+    primaryDataset: permits
+    mutationMode: mutable
+    description: A permit to occupy a berth.
+    fields:
+      - id: licence-number
+        type: string
+        maximumLength: 16
+        required: true
+        classification: public
+      - id: holder-name
+        type: string
+        maximumLength: 80
+        required: true
+        classification: public
+      - id: status
+        type: string
+        maximumLength: 20
+        required: true
+        classification: internal
+accessProfiles:
+  public-search:
+    actorKind: service
+    principalClaim: sub
+    requiredScopes: [registry:quay:read]
+    permissions:
+      records:
+        - recordType: licence
+          operations: [list]
+          readableFields: [licence-number, holder-name]
+          filterableFields: [licence-number]
+          requiredFilters:
+            - fields: [licence-number]
+              minimumLength: 4
+          rowBoundaries:
+            - field: status
+              operator: equals
+              value: active

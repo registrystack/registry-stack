@@ -41,3 +41,16 @@ test('the package builds and exports the holder binding source', async () => {
   const { createHolderActionHandler } = await import('../holder-function.ts')
   assert.equal(typeof createHolderActionHandler, 'function')
 })
+
+test('Function authoring exports the worker separately from Node generation', () => {
+  const read = (path: string) => JSON.parse(readFileSync(new URL(path, import.meta.url), 'utf8'))
+  const manifest = read('../package.json')
+  for (const entry of ['function-authoring', 'generate-function-declarations']) {
+    assert.deepEqual(manifest.exports['./' + entry], {
+      types: './dist/' + entry + '.d.ts', default: './dist/' + entry + '.js',
+    })
+  }
+  const build = read('../tsconfig.generator.json')
+  assert.ok(build.include.includes('function-provider.ts'))
+  assert.ok(build.compilerOptions.declaration)
+})

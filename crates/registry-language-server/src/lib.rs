@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Cross-file navigation for Registry Stack project YAML.
 
+pub mod authoring;
 mod evidence;
 mod products;
 mod refs;

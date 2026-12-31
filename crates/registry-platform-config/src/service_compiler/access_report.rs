@@ -20,7 +20,7 @@ use std::fmt;
 use std::fs::File;
 use std::hash::Hash;
 use std::io::{self, Read, Write as _};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 pub const REPORT_VERSION: u32 = 1;
 pub const BUNDLE_FILE: &str = "access-report.json";
@@ -167,16 +167,97 @@ impl From<&ServicePlan> for AccessReport {
     }
 }
 
-impl AccessReport {
-    /// Compile historical declarations without resolving paths in the current
-    /// working tree. Product and role names are validated against that declaration.
-    pub fn from_declaration(source: &str, bytes: &[u8]) -> Result<Self, Report> {
+/// Native entries and resolved function references from a declaration alone.
+/// These paths carry no authority. Resolve them only in an admitted inventory.
+pub struct Declaration {
+    pub projects: Vec<DeclaredProject>,
+    pub roles: BTreeMap<String, BTreeMap<String, Vec<String>>>,
+    pub functions: Vec<DeclaredFunction>,
+}
+
+pub struct DeclaredProject {
+    pub instance: LocalId,
+    pub product: &'static str,
+    /// The compiler-selected TypeScript member for a declared register.
+    pub member: Option<String>,
+    /// Native entry, relative to the declaration, without a filesystem check.
+    pub entry: PathBuf,
+    pub pointer: String,
+}
+
+/// The subset needed for navigation. No secret names, hosts, connection
+/// details or webhook credentials are part of this projection.
+pub struct DeclaredFunction {
+    pub id: LocalId,
+    pub entry: PathBuf,
+    pub as_caller: Vec<ProductRef>,
+    pub as_service: Option<super::CompiledServiceIdentity>,
+    pub page: Option<super::PageCallers>,
+    pub machine: Option<super::MachineCallers>,
+    pub public: bool,
+    pub public_browse: bool,
+    pub webhook: bool,
+}
+
+impl Declaration {
+    pub fn read(source: &str, bytes: &[u8]) -> Result<Self, Report> {
+        let resolved = ResolvedDeclaration::read(source, bytes)?;
+        Ok(Self {
+            projects: resolved
+                .products
+                .into_iter()
+                .map(|p| DeclaredProject {
+                    instance: p.id,
+                    product: p.product,
+                    member: p.member,
+                    entry: p.project,
+                    pointer: p.source,
+                })
+                .collect(),
+            roles: resolved
+                .roles
+                .into_iter()
+                .map(|(id, role)| (id, role.access_profiles))
+                .collect(),
+            functions: resolved
+                .functions
+                .into_iter()
+                .map(|f| DeclaredFunction {
+                    id: f.id,
+                    entry: f.entry,
+                    as_caller: f.as_caller,
+                    as_service: f.as_service,
+                    page: f.callers.page,
+                    machine: f.callers.machine,
+                    public: f.callers.public,
+                    public_browse: f.callers.public_browse,
+                    webhook: f.callers.webhook.is_some(),
+                })
+                .collect(),
+        })
+    }
+}
+
+struct ResolvedDeclaration {
+    document: Document,
+    products: Vec<super::Product>,
+    roles: ServiceRoles,
+    functions: Vec<CompiledFunction>,
+    connections: BTreeMap<LocalId, CompiledConnection>,
+}
+
+impl ResolvedDeclaration {
+    fn read(source: &str, bytes: &[u8]) -> Result<Self, Report> {
         let (decoded, roles) = decode_service(source, bytes)?;
         let document = &decoded.document;
         let declaration = decoded.value;
         let products = declaration
             .products
-            .map(|products| compile_products(products, document, |path, _, _| Ok(path.into())))
+            .map(|products| {
+                compile_products(products, document, |path, _, manifest| {
+                    Ok(path.join(manifest))
+                })
+            })
             .transpose()?
             .unwrap_or_default();
         let connections = resolve_connections(document, declaration.connections, None)?;
@@ -189,12 +270,27 @@ impl AccessReport {
             &connections,
             declaration.store.as_ref(),
         )?;
-        let digest = deployment_digest(bytes, document, &declaration_digest(bytes))?;
+        Ok(Self {
+            document: decoded.document,
+            products,
+            roles,
+            functions,
+            connections,
+        })
+    }
+}
+
+impl AccessReport {
+    /// Compile historical declarations without resolving paths in the current
+    /// working tree. Product and role names are validated against that declaration.
+    pub fn from_declaration(source: &str, bytes: &[u8]) -> Result<Self, Report> {
+        let resolved = ResolvedDeclaration::read(source, bytes)?;
+        let digest = deployment_digest(bytes, &resolved.document, &declaration_digest(bytes))?;
         Ok(Self::from_functions(
             &digest,
-            &functions,
-            &connections,
-            &roles,
+            &resolved.functions,
+            &resolved.connections,
+            &resolved.roles,
         ))
     }
 
@@ -424,6 +520,26 @@ impl AccessReport {
         ))
     }
 
+    /// Project only this comparison's structured subjects and directions.
+    /// The v1 human detail can include names of secrets and connections.
+    pub fn access_evidence(&self, prior: &Self, limit: usize) -> AccessEvidence {
+        let limit = limit.min(256);
+        let changes = self.changes_from(prior);
+        AccessEvidence {
+            baseline: prior.declaration_digest.clone(),
+            candidate: self.declaration_digest.clone(),
+            truncated: changes.len() > limit,
+            changes: changes
+                .into_iter()
+                .take(limit)
+                .map(|change| AccessFinding {
+                    subject: change.subject,
+                    direction: change.direction,
+                })
+                .collect(),
+        }
+    }
+
     pub fn changes_from(&self, prior: &Self) -> Vec<Change> {
         let earlier: BTreeMap<_, _> = prior
             .functions
@@ -440,8 +556,16 @@ impl AccessReport {
         for id in ids {
             match (earlier.get(id), current.get(id)) {
                 (Some(earlier), Some(current)) => current.compare(earlier, &mut changes),
-                (Some(_), None) => changes.push(Change::narrowed(format!("function {id} removed"))),
-                (None, Some(_)) => changes.push(Change::widened(format!("function {id} added"))),
+                (Some(_), None) => changes.push(Change::narrowed(
+                    id,
+                    ChangeMember::Function,
+                    format!("function {id} removed"),
+                )),
+                (None, Some(_)) => changes.push(Change::widened(
+                    id,
+                    ChangeMember::Function,
+                    format!("function {id} added"),
+                )),
                 (None, None) => unreachable!("ID came from a report"),
             }
         }
@@ -637,6 +761,7 @@ impl FunctionAccess {
         );
         compare_flag(
             &self.id,
+            ChangeMember::PublicCallers,
             "public callers",
             earlier.callers.public,
             self.callers.public,
@@ -644,6 +769,7 @@ impl FunctionAccess {
         );
         compare_flag(
             &self.id,
+            ChangeMember::PublicBrowse,
             "public browse lists",
             earlier.callers.public_browse,
             self.callers.public_browse,
@@ -651,6 +777,7 @@ impl FunctionAccess {
         );
         compare_flag(
             &self.id,
+            ChangeMember::WebhookCallers,
             "webhook callers",
             earlier.callers.webhook,
             self.callers.webhook,
@@ -659,6 +786,9 @@ impl FunctionAccess {
 
         compare_set(
             &self.id,
+            |product| ChangeMember::CallerProduct {
+                product: product.clone(),
+            },
             "person product",
             &earlier.as_caller,
             &self.as_caller,
@@ -672,6 +802,7 @@ impl FunctionAccess {
         };
         compare_set(
             &self.id,
+            |role| ChangeMember::ServiceRole { role: role.clone() },
             "service role",
             &roles(&earlier.as_service),
             &roles(&self.as_service),
@@ -687,6 +818,9 @@ impl FunctionAccess {
             .map_or(&[][..], |authority| &authority.products);
         compare_set(
             &self.id,
+            |product| ChangeMember::ServiceProduct {
+                product: product.clone(),
+            },
             "service product",
             old_products,
             new_products,
@@ -695,41 +829,69 @@ impl FunctionAccess {
         let old_profiles = service_profiles(earlier.as_service.as_ref());
         let new_profiles = service_profiles(self.as_service.as_ref());
         for (product, profile) in new_profiles.difference(&old_profiles) {
-            changes.push(Change::widened(format!(
-                "{} adds service access profile {profile} for {product}",
-                self.id
-            )));
+            changes.push(Change::widened(
+                &self.id,
+                ChangeMember::ServiceProfile {
+                    product: (*product).clone(),
+                    profile: (*profile).clone(),
+                },
+                format!(
+                    "{} adds service access profile {profile} for {product}",
+                    self.id
+                ),
+            ));
         }
         for (product, profile) in old_profiles.difference(&new_profiles) {
-            changes.push(Change::narrowed(format!(
-                "{} removes service access profile {profile} for {product}",
-                self.id
-            )));
+            changes.push(Change::narrowed(
+                &self.id,
+                ChangeMember::ServiceProfile {
+                    product: (*product).clone(),
+                    profile: (*profile).clone(),
+                },
+                format!(
+                    "{} removes service access profile {profile} for {product}",
+                    self.id
+                ),
+            ));
         }
         compare_flag(
             &self.id,
+            ChangeMember::PersonStartedServiceCalls,
             "person-started service calls",
             earlier.person_can_start_service_call,
             self.person_can_start_service_call,
             changes,
         );
-        compare_set(&self.id, "secret", &earlier.secrets, &self.secrets, changes);
+        compare_set(
+            &self.id,
+            |_| ChangeMember::Secret,
+            "secret",
+            &earlier.secrets,
+            &self.secrets,
+            changes,
+        );
         let old_connections: Vec<_> = earlier.connections.iter().map(connection_name).collect();
         let connections: Vec<_> = self.connections.iter().map(connection_name).collect();
         compare_set(
             &self.id,
+            |_| ChangeMember::Connection,
             "connection",
             &old_connections,
             &connections,
             changes,
         );
-        let mut compare_limit = |name: &str, old: u32, current: u32| {
+        let mut compare_limit = |name: &'static str, old: u32, current: u32| {
             if old != current {
+                let member = ChangeMember::Limit {
+                    name,
+                    before: old,
+                    after: current,
+                };
                 let detail = format!("{} changes {name} from {old} to {current}", self.id);
                 changes.push(if old < current {
-                    Change::widened(detail)
+                    Change::widened(&self.id, member, detail)
                 } else {
-                    Change::narrowed(detail)
+                    Change::narrowed(&self.id, member, detail)
                 });
             }
         };
@@ -744,13 +906,16 @@ impl FunctionAccess {
         compare_limit("concurrency.perCaller", old.per_caller, current.per_caller);
         compare_limit("concurrency.total", old.total, current.total);
         match (&old.stream, &current.stream) {
-            (None, Some(_)) => {
-                changes.push(Change::widened(format!("{} adds limits.stream", self.id)))
-            }
-            (Some(_), None) => changes.push(Change::narrowed(format!(
-                "{} removes limits.stream",
-                self.id
-            ))),
+            (None, Some(_)) => changes.push(Change::widened(
+                &self.id,
+                ChangeMember::Stream,
+                format!("{} adds limits.stream", self.id),
+            )),
+            (Some(_), None) => changes.push(Change::narrowed(
+                &self.id,
+                ChangeMember::Stream,
+                format!("{} removes limits.stream", self.id),
+            )),
             (Some(before), Some(after)) => {
                 compare_limit(
                     "stream.idleSeconds",
@@ -764,6 +929,7 @@ impl FunctionAccess {
                 );
                 compare_flag(
                     &self.id,
+                    ChangeMember::StreamProductCalls,
                     "product calls for the whole stream",
                     before.product_calls,
                     after.product_calls,
@@ -890,28 +1056,112 @@ fn connection_name(connection: &ManifestConnection) -> String {
 pub struct Change {
     direction: Direction,
     detail: String,
+    // Preserve the v1 saved report verbatim. A baseline may carry arbitrary
+    // prose, so only fresh comparisons can supply a structured subject.
+    #[serde(skip)]
+    #[cfg_attr(feature = "schema", schemars(skip))]
+    subject: Option<ChangeSubject>,
 }
 
-#[derive(Debug, Deserialize, Eq, PartialEq, Serialize)]
+/// Bounded owner evidence for a trusted comparison, separate from the saved report.
+#[derive(Debug, Serialize)]
+pub struct AccessEvidence {
+    pub baseline: Digest,
+    pub candidate: Digest,
+    pub changes: Vec<AccessFinding>,
+    pub truncated: bool,
+}
+
+#[derive(Debug, Serialize)]
+pub struct AccessFinding {
+    pub subject: Option<ChangeSubject>,
+    pub direction: Direction,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+pub struct ChangeSubject {
+    pub function: LocalId,
+    pub member: ChangeMember,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize)]
+#[serde(tag = "kind", rename_all = "kebab-case")]
+pub enum ChangeMember {
+    Function,
+    PageCallers,
+    MachineCallers,
+    PublicCallers,
+    WebhookCallers,
+    PublicBrowse,
+    AnySignedInPerson,
+    DefaultMachine,
+    PageRole {
+        role: LocalId,
+    },
+    MachineRole {
+        role: LocalId,
+    },
+    CallerProduct {
+        product: LocalId,
+    },
+    ServiceProduct {
+        product: LocalId,
+    },
+    ServiceRole {
+        role: LocalId,
+    },
+    ServiceProfile {
+        product: LocalId,
+        profile: LocalId,
+    },
+    PersonStartedServiceCalls,
+    Secret,
+    Connection,
+    Limit {
+        name: &'static str,
+        before: u32,
+        after: u32,
+    },
+    Stream,
+    StreamProductCalls,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "lowercase")]
-enum Direction {
+pub enum Direction {
     Widened,
     Narrowed,
 }
 
 impl Change {
-    fn widened(detail: String) -> Self {
+    pub fn subject(&self) -> Option<&ChangeSubject> {
+        self.subject.as_ref()
+    }
+
+    pub fn direction(&self) -> Direction {
+        self.direction
+    }
+
+    fn widened(id: &LocalId, member: ChangeMember, detail: String) -> Self {
         Self {
             direction: Direction::Widened,
             detail,
+            subject: Some(ChangeSubject {
+                function: id.clone(),
+                member,
+            }),
         }
     }
 
-    fn narrowed(detail: String) -> Self {
+    fn narrowed(id: &LocalId, member: ChangeMember, detail: String) -> Self {
         Self {
             direction: Direction::Narrowed,
             detail,
+            subject: Some(ChangeSubject {
+                function: id.clone(),
+                member,
+            }),
         }
     }
 }
@@ -928,6 +1178,7 @@ impl fmt::Display for Change {
 
 fn compare_set<T: fmt::Display + Ord>(
     id: &LocalId,
+    member: impl Fn(&T) -> ChangeMember,
     name: &str,
     earlier: &[T],
     current: &[T],
@@ -936,19 +1187,34 @@ fn compare_set<T: fmt::Display + Ord>(
     let earlier: BTreeSet<_> = earlier.iter().collect();
     let current: BTreeSet<_> = current.iter().collect();
     for added in current.difference(&earlier) {
-        changes.push(Change::widened(format!("{id} adds {name} {added}")));
+        changes.push(Change::widened(
+            id,
+            member(added),
+            format!("{id} adds {name} {added}"),
+        ));
     }
     for removed in earlier.difference(&current) {
-        changes.push(Change::narrowed(format!("{id} removes {name} {removed}")));
+        changes.push(Change::narrowed(
+            id,
+            member(removed),
+            format!("{id} removes {name} {removed}"),
+        ));
     }
 }
 
-fn compare_flag(id: &LocalId, name: &str, earlier: bool, current: bool, changes: &mut Vec<Change>) {
+fn compare_flag(
+    id: &LocalId,
+    member: ChangeMember,
+    name: &str,
+    earlier: bool,
+    current: bool,
+    changes: &mut Vec<Change>,
+) {
     if earlier != current {
         changes.push(if current {
-            Change::widened(format!("{id} admits {name}"))
+            Change::widened(id, member, format!("{id} admits {name}"))
         } else {
-            Change::narrowed(format!("{id} no longer admits {name}"))
+            Change::narrowed(id, member, format!("{id} no longer admits {name}"))
         });
     }
 }
@@ -964,6 +1230,11 @@ fn compare_callers(
         (None, Some(_)) | (Some(_), None) => {
             compare_flag(
                 id,
+                if kind == "page" {
+                    ChangeMember::PageCallers
+                } else {
+                    ChangeMember::MachineCallers
+                },
                 &format!("{kind} callers"),
                 earlier.is_some(),
                 current.is_some(),
@@ -974,6 +1245,7 @@ fn compare_callers(
             if kind == "page" && (earlier.roles.is_empty() || current.roles.is_empty()) {
                 compare_flag(
                     id,
+                    ChangeMember::AnySignedInPerson,
                     "any signed-in person",
                     earlier.roles.is_empty(),
                     current.roles.is_empty(),
@@ -983,6 +1255,7 @@ fn compare_callers(
                 if kind == "machine" {
                     compare_flag(
                         id,
+                        ChangeMember::DefaultMachine,
                         "the default service caller client",
                         earlier.roles.is_empty(),
                         current.roles.is_empty(),
@@ -991,6 +1264,13 @@ fn compare_callers(
                 }
                 compare_set(
                     id,
+                    |role| {
+                        if kind == "page" {
+                            ChangeMember::PageRole { role: role.clone() }
+                        } else {
+                            ChangeMember::MachineRole { role: role.clone() }
+                        }
+                    },
                     &format!("{kind} role"),
                     &earlier.roles,
                     &current.roles,
