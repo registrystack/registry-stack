@@ -5156,7 +5156,7 @@ class RegistryReleaseTest(TestCase):
         self.assertEqual(0, offline_result.returncode, offline_result.stderr)
 
     def validate_prepared_docset_products(
-        self, products: dict, **frozen: dict
+        self, products: dict, *, artifacts: dict | None = None, **frozen: dict
     ) -> subprocess.CompletedProcess[str]:
         """Validate the prepared v0.9.0 docset fixture with extra product entries.
 
@@ -5172,6 +5172,10 @@ class RegistryReleaseTest(TestCase):
             data["docsets"][0]["products"].update(frozen.get("v0.8.0", {}))
             data["docsets"][1]["products"].update(products)
             docsets.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
+            if artifacts is not None:
+                (root / "docset-release-artifacts.yaml").write_text(
+                    yaml.safe_dump(artifacts), encoding="utf-8"
+                )
             return run_tool(
                 "validate-docsets",
                 "--manifest-dir",
@@ -5262,6 +5266,42 @@ class RegistryReleaseTest(TestCase):
             "in docset-release-artifacts.yaml",
             result.stderr,
         )
+
+    def test_validate_docsets_reads_the_artifact_name_of_the_release(self) -> None:
+        for first, succeeds in (("v0.9.0", True), ("v0.10.0", False), ("next", False)):
+            with self.subTest(first=first):
+                result = self.validate_prepared_docset_products(
+                    {
+                        "registry-example": {
+                            "version": "v0.9.0",
+                            "ref": "f30a541df539c2e16de09733c5944c744a60493c",
+                        }
+                    },
+                    artifacts={
+                        "applies_from": "v0.9.0",
+                        "products": {
+                            "registry-stack": "registry-manifest",
+                            "registry-example": "earlier-example",
+                        },
+                        "renamed": {first: {"registry-example": "registry-manifest"}},
+                    },
+                )
+
+                self.assertEqual(0 if succeeds else 1, result.returncode, result.stderr)
+        self.assertIn("docset-release-artifacts.yaml", result.stderr)
+
+    def test_docset_artifact_names_follow_the_release_roster(self) -> None:
+        release_roster = load_release_roster()
+        module = load_registry_release()
+        artifacts = yaml.safe_load(
+            (ROOT / "docs/site/src/data/docset-release-artifacts.yaml").read_text(encoding="utf-8")
+        )
+        for version in ((0, 43, 0), (0, 62, 0), (0, 63, 0), (1, 0, 0)):
+            with self.subTest(version=version):
+                self.assertEqual(
+                    release_roster.release_name(version, "breg-mcp"),
+                    module.docset_product_artifacts(artifacts, version)["registry-breg-services"],
+                )
 
     def test_validate_docsets_leaves_docsets_before_applies_from_as_published(
         self,

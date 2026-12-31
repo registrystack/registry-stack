@@ -27,9 +27,15 @@ export async function loadReleaseArtifacts(siteRoot) {
   return YAML.parse(await readFile(resolve(siteRoot, 'src/data', RELEASE_ARTIFACTS_FILE), 'utf8'));
 }
 
-/** The manifest artifact that ships a docset product; throws when none is declared. */
+/** The manifest artifact that ships a docset product in that release; throws when none is declared. */
 export function releaseArtifactFor(productId, docsetId, releaseArtifacts) {
-  const artifact = releaseArtifacts?.products?.[productId];
+  let artifact = releaseArtifacts?.products?.[productId];
+  const version = releaseTagVersion(docsetId);
+  for (const [tag, names] of Object.entries(releaseArtifacts?.renamed ?? {})) {
+    const first = releaseTagVersion(tag);
+    if (!first) throw new Error(`${RELEASE_ARTIFACTS_FILE} renamed must map release tags to products`);
+    if (version && compareVersions(version, first) >= 0) artifact = names[productId] ?? artifact;
+  }
   if (typeof artifact !== 'string' || !artifact) {
     throw new Error(`docset ${docsetId} product ${productId} names no release artifact in ${RELEASE_ARTIFACTS_FILE}`);
   }

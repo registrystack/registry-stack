@@ -1414,6 +1414,30 @@ def docset_tag_version(docset_id: Any) -> tuple[int, int, int] | None:
     return release_version_tuple(docset_id[1:])
 
 
+def docset_product_artifacts(
+    release_artifacts: Any, version: tuple[int, int, int]
+) -> dict[str, Any] | None:
+    """The artifact that ships each docset product in one release.
+
+    ``None`` when the file does not declare its maps.
+    """
+
+    if not isinstance(release_artifacts, dict):
+        return None
+    products = release_artifacts.get("products")
+    renamed = release_artifacts.get("renamed", {})
+    if not isinstance(products, dict) or not isinstance(renamed, dict):
+        return None
+    artifacts = dict(products)
+    for tag, names in renamed.items():
+        first = docset_tag_version(tag)
+        if first is None or not isinstance(names, dict):
+            return None
+        if version >= first:
+            artifacts.update(names)
+    return artifacts
+
+
 def versioned_docsets_newest_first(
     docsets: list[Any],
 ) -> list[tuple[tuple[int, int, int], dict]]:
@@ -1557,18 +1581,14 @@ def validate_docsets(
                     f"archive-lock.yaml {docset_id}.{field} must be 64 lowercase hex characters"
                 )
 
-    product_artifacts = (
-        release_artifacts.get("products") if isinstance(release_artifacts, dict) else None
-    )
     applies_from = docset_tag_version(
         release_artifacts.get("applies_from") if isinstance(release_artifacts, dict) else None
     )
-    if not isinstance(product_artifacts, dict) or applies_from is None:
+    if docset_product_artifacts(release_artifacts, (0, 0, 0)) is None or applies_from is None:
         errors.append(
             f"{DOCSET_RELEASE_ARTIFACTS_NAME} must declare a release tag "
-            "applies_from and a products map"
+            "applies_from and a products map, and key renamed by release tag"
         )
-        product_artifacts = {}
 
     manifests_by_tag: dict[str, dict] = {}
     for manifest in manifests:
@@ -1625,6 +1645,9 @@ def validate_docsets(
         # From applies_from on, a product the manifest does not ship carries
         # the unreleased label at the docset's ref. Earlier docsets are frozen
         # as published.
+        product_artifacts = docset_product_artifacts(
+            release_artifacts, release_version_tuple(docset_id[1:])
+        ) or {}
         held_to_shipped_products = (
             applies_from is not None
             and (docset_tag_version(docset_id) or (-1, -1, -1)) >= applies_from
@@ -2899,16 +2922,16 @@ def selected_docsets(
     release_artifacts = required_yaml(
         repo / "docs/site/src/data" / DOCSET_RELEASE_ARTIFACTS_NAME
     )
-    product_artifacts = (
-        release_artifacts.get("products") if isinstance(release_artifacts, dict) else None
+    product_artifacts = docset_product_artifacts(
+        release_artifacts, release_version_tuple(version)
     )
     applies_from = docset_tag_version(
         release_artifacts.get("applies_from") if isinstance(release_artifacts, dict) else None
     )
-    if not isinstance(product_artifacts, dict) or applies_from is None:
+    if product_artifacts is None or applies_from is None:
         raise ReleasePlanError(
             f"{DOCSET_RELEASE_ARTIFACTS_NAME} must declare a release tag "
-            "applies_from and a products map"
+            "applies_from and a products map, and key renamed by release tag"
         )
     held_to_shipped_products = release_version_tuple(version) >= applies_from
     shipped = record["data"]["artifacts"]

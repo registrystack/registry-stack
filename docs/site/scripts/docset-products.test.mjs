@@ -189,6 +189,23 @@ test('a shipped product label comes from its manifest artifact version', () => {
   );
 });
 
+test('the citizen services take the artifact name their release ships', () => {
+  const label = (version, artifact) => releaseProductVersion('registry-breg-services', `v${version}`,
+    { artifacts: { [artifact]: version } }, releaseArtifacts);
+
+  assert.equal(label('0.62.0', 'breg-mcp'), 'v0.62.0');
+  assert.equal(label('0.63.0', 'registry-mcp'), 'v0.63.0');
+  assert.equal(label('1.0.0', 'registry-mcp'), 'v1.0.0');
+  assert.equal(label('0.62.0', 'registry-mcp'), UNRELEASED_PRODUCT_VERSION);
+  assert.equal(label('0.63.0', 'breg-mcp'), UNRELEASED_PRODUCT_VERSION);
+});
+
+test('an unreadable rename release stops the label check', () => {
+  const artifacts = { products: { example: 'old' }, renamed: { next: { example: 'new' } } };
+  assert.throws(() => releaseProductVersion('example', 'v9.0.0', { artifacts: {} }, artifacts),
+    /renamed must map release tags to products/);
+});
+
 test('the release label check leaves docsets before applies_from as published', () => {
   const ref = 'a'.repeat(40);
   const manifests = new Map([['v0.42.0', {
