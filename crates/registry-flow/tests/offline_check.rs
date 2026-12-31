@@ -298,6 +298,40 @@ fn runtime_check_refuses_what_startup_refuses() {
             "{to}"
         );
     }
+    // A service names a person only through a context that can be verified.
+    let naming = filled.replace(
+        "    role: counter-intake\n",
+        "    role: counter-intake\n    mayNamePerson: true\n",
+    );
+    let verified = |keys: &str| {
+        naming.replace(
+            "authentication:\n",
+            &format!(
+                "authentication:\n  callContext:\n    trustDomain: https://permits.example\n    \
+                 jwksSource: {{type: static, documentRef: {keys}}}\n"
+            ),
+        )
+    };
+    assert_eq!(
+        codes(&naming),
+        [(
+            "/clients/counter/mayNamePerson".to_owned(),
+            "flow.runtime.person-without-call-context".to_owned()
+        )]
+    );
+    assert_eq!(
+        codes(&verified("secret:file/session-jwks")),
+        [(
+            "/authentication/callContext/jwksSource/documentRef".to_owned(),
+            "flow.runtime.secret-provider-disabled".to_owned()
+        )]
+    );
+    let mounted = verified("secret:file/session-jwks").replace(
+        "  environment: {}",
+        &format!("  environment: {{}}\n  file: {{root: {}}}", root.display()),
+    );
+    assert_eq!(codes(&mounted), []);
+
     let clients = filled.find("clients:\n").unwrap();
     let audit = filled.find("audit:\n").unwrap();
     let with_clients =

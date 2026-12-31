@@ -28,6 +28,18 @@ pub enum Error {
     Missing,
     #[error("flow.request.conflict")]
     Conflict,
+    #[error("call-context.invalid")]
+    CallContextInvalid,
+    #[error("flow.start.person-required")]
+    PersonRequired,
+    #[error("flow.start.person-not-allowed")]
+    PersonNotAllowed,
+    #[error("flow.start.person-acting-for")]
+    PersonActingFor,
+    #[error("flow.start.person-external")]
+    PersonExternal,
+    #[error("flow.start.context-used")]
+    ContextUsed,
     #[error("flow.deployment.incompatible")]
     Incompatible,
     #[error("flow.deployment.history-unsupported")]
@@ -41,13 +53,15 @@ pub type Result<T> = std::result::Result<T, Error>;
 // Keep database, file and audit details out of both HTTP problems and
 // durable activity results. An unconfirmed audit write blocks the action.
 impl Error {
-    /// What a command says besides the code, where the code alone leaves an
-    /// operator without a next step.
-    pub fn remedy(&self) -> Option<&'static str> {
-        (*self == Self::HistoryUnsupported).then_some(
-            "The database holds runs of an earlier Flow version that this one cannot continue. Nothing was changed. Start the earlier version again and finish or cancel its open runs. Then start this version with a new database, and keep the old one for its records.",
-        )
-    }
+    /// Refusals that only a start gives, because of the call context.
+    pub(crate) const START: [Self; 6] = [
+        Self::CallContextInvalid,
+        Self::PersonRequired,
+        Self::PersonNotAllowed,
+        Self::PersonActingFor,
+        Self::PersonExternal,
+        Self::ContextUsed,
+    ];
 
     pub(crate) fn io_unavailable(_may_include_private_path: std::io::Error) -> Self {
         Self::Unavailable
@@ -283,6 +297,11 @@ pub trait Plan: Send + Sync {
     }
     /// Only a checked document storage call may complete a prior reservation.
     fn stores_document(&self, _trigger: &str, _step: &str) -> bool {
+        false
+    }
+    /// A step of this flow needs the person who applied, so its start must
+    /// prove one.
+    fn needs_person(&self, _trigger: &str) -> bool {
         false
     }
     /// Only legacy plans interpret the document request fields as protected start evidence.

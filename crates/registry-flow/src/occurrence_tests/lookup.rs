@@ -191,10 +191,12 @@ async fn lookup_pages_use_the_last_visible_pair() {
             ("result".into(), Permission::ReadResult),
             ("start".into(), Permission::Start),
         ]),
+        may_name_person: false,
     };
     let api = Arc::new(Api {
         flow: flow.clone(),
         verifier,
+        call_context: None,
         machines: BTreeMap::from([("counter".into(), machine)]),
         hooks: BTreeMap::new(),
     });

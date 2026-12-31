@@ -16,7 +16,10 @@ use registry_platform_hooks::{
 use registry_platform_httpsec as http;
 use registry_platform_httputil::probe::{HEALTH_BODY, HEALTH_PATH, READY_BODY, READY_PATH};
 use registry_platform_metrics::{Exposition, MetricKind, CONTENT_TYPE};
-use registry_platform_oidc::{caller_kind, ActorKind, ClaimNames, DeclaredKinds, TokenVerifier};
+use registry_platform_oidc::{
+    call_context::CallContextVerifier, caller_kind, ActorKind, ClaimNames, DeclaredKinds,
+    TokenVerifier,
+};
 use registry_platform_posture::Posture;
 use serde_json::{json, Value};
 use std::{
@@ -28,11 +31,29 @@ use std::{
 pub struct Machine {
     pub role: String,
     pub scopes: BTreeMap<String, Permission>,
+    /// The operator trusts this service to start a flow for a signed-in person.
+    pub may_name_person: bool,
+}
+
+/// Session's signed call context, for the one audience of this runtime.
+pub struct CallContext {
+    pub verifier: CallContextVerifier,
+    pub audience: String,
+}
+
+/// A verified service, with the exact token that a call context must name.
+struct Authenticated<'a> {
+    principal: Principal,
+    caller: VerifiedCaller,
+    machine: &'a Machine,
+    bearer: &'a str,
 }
 
 pub struct Api {
     pub flow: Flow,
     pub verifier: TokenVerifier,
+    /// Without it a call context is ignored and no start names a person.
+    pub call_context: Option<CallContext>,
     pub machines: BTreeMap<String, Machine>,
     pub hooks: BTreeMap<String, HookSource>,
 }
@@ -272,10 +293,27 @@ pub fn verify_event(source: &HookSource, headers: &HeaderMap, body: &[u8]) -> Re
 
 impl Api {
     async fn caller(&self, headers: &HeaderMap) -> Result<Principal> {
-        Ok(self.authenticate(headers).await?.0)
+        Ok(self.authenticate(headers).await?.principal)
     }
 
-    async fn authenticate(&self, headers: &HeaderMap) -> Result<(Principal, VerifiedCaller)> {
+    /// What the context of this one call proves about a person. A context that
+    /// is present and wrong refuses the call, whoever the service is.
+    fn applicant(
+        &self,
+        headers: &HeaderMap,
+        found: &Authenticated<'_>,
+    ) -> Result<admission::Applicant> {
+        let context = match &self.call_context {
+            Some(expected) => expected
+                .verifier
+                .verify_optional_header(headers, &expected.audience, found.bearer)
+                .map_err(|_private_verification_detail| Error::CallContextInvalid)?,
+            None => None,
+        };
+        admission::Applicant::judge(found.machine.may_name_person, context.as_ref())
+    }
+
+    async fn authenticate<'a>(&'a self, headers: &'a HeaderMap) -> Result<Authenticated<'a>> {
         let value = http::single_header(headers, "authorization")
             .map_err(|_ambiguous_authorization| Error::Unauthenticated)?
             .ok_or(Error::Unauthenticated)?;
@@ -326,17 +364,19 @@ impl Api {
         } else {
             model::identity(b"flow-machine-subject-v1", &[issuer, id, subject])
         };
-        Ok((
-            Principal {
+        Ok(Authenticated {
+            principal: Principal {
                 subject: actor,
                 role: machine.role.clone(),
                 permissions,
             },
-            VerifiedCaller {
+            caller: VerifiedCaller {
                 issuer: issuer.to_owned(),
                 subject: subject.to_owned(),
             },
-        ))
+            machine,
+            bearer,
+        })
     }
 
     pub fn router(self: Arc<Self>) -> Router {
@@ -511,7 +551,8 @@ async fn start(
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<(StatusCode, Json<Admission>)> {
-    let (caller, verified) = api.authenticate(&headers).await?;
+    let found = api.authenticate(&headers).await?;
+    let applicant = api.applicant(&headers, &found)?;
     let key = http::extract_idempotency_key(&headers)
         .map_err(|_invalid_idempotency_header| Error::IdempotencyKeyInvalid)?;
     if api.hooks.contains_key(&trigger) {
@@ -520,12 +561,12 @@ async fn start(
     let result = api
         .flow
         .admit_projected(
-            &caller,
+            &found.principal,
             &trigger,
             key,
             decode(&body)?,
             None,
-            Some(admission::Producer::Machine { caller: verified }),
+            admission::Evidence::machine(found.caller, applicant),
         )
         .await?;
     Ok((StatusCode::ACCEPTED, Json(result)))
@@ -564,9 +605,7 @@ async fn event(
             &e.id,
             e.input,
             Some(&e.reference),
-            Some(admission::Producer::Hook {
-                event: Box::new(e.producer),
-            }),
+            admission::Evidence::hook(e.producer),
         )
         .await?;
     Ok((StatusCode::ACCEPTED, Json(result)))
@@ -793,19 +832,55 @@ async fn metrics(State(api): State<Arc<Api>>, headers: HeaderMap) -> Result<impl
     Ok(([(header::CONTENT_TYPE, CONTENT_TYPE)], view.finish()))
 }
 
-impl IntoResponse for Error {
-    fn into_response(self) -> Response {
-        let status = match self {
-            Error::Malformed | Error::IdempotencyKeyInvalid => StatusCode::BAD_REQUEST,
+impl Error {
+    pub(crate) fn status(&self) -> StatusCode {
+        match self {
+            Error::Malformed | Error::IdempotencyKeyInvalid | Error::CallContextInvalid => {
+                StatusCode::BAD_REQUEST
+            }
             Error::Invalid | Error::PageRequired => StatusCode::UNPROCESSABLE_ENTITY,
             Error::Unauthenticated => StatusCode::UNAUTHORIZED,
-            Error::Denied => StatusCode::FORBIDDEN,
+            Error::Denied
+            | Error::PersonRequired
+            | Error::PersonNotAllowed
+            | Error::PersonActingFor
+            | Error::PersonExternal => StatusCode::FORBIDDEN,
             Error::Missing => StatusCode::NOT_FOUND,
-            Error::Conflict => StatusCode::CONFLICT,
-            Error::Incompatible | Error::HistoryUnsupported | Error::Unavailable => {
-                StatusCode::SERVICE_UNAVAILABLE
+            Error::Conflict | Error::ContextUsed => StatusCode::CONFLICT,
+            Error::Incompatible | Error::Unavailable => StatusCode::SERVICE_UNAVAILABLE,
+        }
+    }
+
+    /// Why a start was refused, in words that a portal can act on. Never a
+    /// value from the request.
+    fn start_detail(&self) -> Option<&'static str> {
+        Some(match self {
+            Error::CallContextInvalid => {
+                "The Txn-Token does not belong to this call. Compare Session's origin, keys and audience for Flow with authentication.callContext and authentication.audience, and check both clocks. A context that names a person needs an identifier of its own (jti)."
             }
-        };
+            Error::PersonRequired => {
+                "This flow gives something to the person who applied, and the call names nobody. Start it from a page function of a signed-in person."
+            }
+            Error::PersonNotAllowed => {
+                "This flow gives something to the person who applied, and this service may not name a person. The operator can set mayNamePerson for it."
+            }
+            Error::PersonActingFor => {
+                "This flow gives something to the person who applied, and this person acts for somebody else. Start it without a chosen party."
+            }
+            Error::PersonExternal => {
+                "This flow gives something to the person who applied, and this person signed in at an outside provider. Their documents are stored under another name, so they could not open them."
+            }
+            Error::ContextUsed => {
+                "The Txn-Token of this call already started a case. Start another case with a new call through Session, or repeat the first start with its own Idempotency-Key."
+            }
+            _ => return None,
+        })
+    }
+}
+
+impl IntoResponse for Error {
+    fn into_response(self) -> Response {
+        let status = self.status();
         let code = self.to_string();
         let trace = http::TraceContext::server_created();
         let mut response = http::Problem::new(
@@ -817,6 +892,8 @@ impl IntoResponse for Error {
             "Send one Idempotency-Key header with 1 to 256 visible ASCII characters and no spaces."
         } else if self == Error::PageRequired {
             LOOKUP_REMEDY
+        } else if let Some(detail) = self.start_detail() {
+            detail
         } else if status == StatusCode::SERVICE_UNAVAILABLE {
             "Retry with the same request identity."
         } else {

@@ -64,6 +64,14 @@ fn contracts_match_the_served_routes_and_shared_blocks() {
         keys["properties"]["documentRef"]["$ref"],
         "#/$defs/SecretReference"
     );
+    assert_eq!(
+        runtime["properties"]["authentication"]["allOf"][1]["properties"]["callContext"]["$ref"],
+        "#/$defs/CallContextVerifierConfig"
+    );
+    assert_eq!(
+        runtime["$defs"]["ClientAccess"]["properties"]["mayNamePerson"]["default"],
+        false
+    );
     let shared: serde_json::Value =
         serde_json::from_str(&registry_platform_config::schema::shared_blocks_document().unwrap())
             .unwrap();
@@ -74,6 +82,7 @@ fn contracts_match_the_served_routes_and_shared_blocks() {
         "PrivateListenerConfig",
         "PackageConfig",
         "OidcIssuerConfig",
+        "CallContextVerifierConfig",
     ] {
         assert_eq!(runtime["$defs"][name], shared["$defs"][name], "{name}");
     }

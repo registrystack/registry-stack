@@ -3,7 +3,7 @@
 //! project. Only Duroxide delivers activities, timers and buffered signals.
 
 mod admission;
-pub use admission::{DocumentStart, Predecessor, VerifiedCaller, VerifiedEvent};
+pub use admission::{DocumentStart, Predecessor, VerifiedCaller, VerifiedEvent, VerifiedPerson};
 mod db;
 mod engine;
 pub mod http;
@@ -18,7 +18,7 @@ mod worker;
 
 pub use db::{upgrade::BlockedRun, Database, Inventory, Migration};
 pub use engine::{Engine, Sweep};
-pub use http::{verify_event, Api, HookField, HookSource, HookSubject, Machine};
+pub use http::{verify_event, Api, CallContext, HookField, HookSource, HookSubject, Machine};
 pub use model::*;
 pub use owner::*;
 pub use service::Flow;

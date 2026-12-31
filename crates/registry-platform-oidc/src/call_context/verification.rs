@@ -816,6 +816,8 @@ impl ActingForContext {
 #[non_exhaustive]
 pub struct VerifiedCallContext {
     pub call_id: String,
+    /// Identifier of this one context (`jti`), when the signer wrote it.
+    pub context_id: Option<String>,
     pub trust_domain: String,
     pub audience: String,
     pub issued_at: i64,
@@ -866,6 +868,7 @@ impl VerifiedCallContext {
                     sign_in_issuer,
                     subject: claims.sub,
                     sign_in,
+                    sign_in_external: claims.rctx.sign_in_external,
                 })
             }
             CallContextCallerKind::Service => {
@@ -882,6 +885,7 @@ impl VerifiedCallContext {
 
         Ok(Self {
             call_id: claims.txn,
+            context_id: claims.jti,
             trust_domain: claims.aud,
             audience: claims.tctx.audience,
             issued_at: claims.iat,
@@ -1058,6 +1062,7 @@ impl fmt::Debug for VerifiedCallContext {
         formatter
             .debug_struct("VerifiedCallContext")
             .field("call_id", &self.call_id)
+            .field("context_id", &self.context_id)
             .field("trust_domain", &self.trust_domain)
             .field("audience", &self.audience)
             .field("issued_at", &self.issued_at)
@@ -1084,6 +1089,9 @@ pub struct VerifiedPersonSubject {
     pub sign_in_issuer: String,
     pub subject: String,
     pub sign_in: String,
+    /// True when `sign_in_issuer` and `subject` are those of an external
+    /// identity provider. `None` when the signer did not say.
+    pub sign_in_external: Option<bool>,
 }
 
 impl fmt::Debug for VerifiedPersonSubject {
@@ -1093,6 +1101,7 @@ impl fmt::Debug for VerifiedPersonSubject {
             .field("sign_in_issuer", &"<redacted>")
             .field("subject", &"<redacted>")
             .field("sign_in", &self.sign_in)
+            .field("sign_in_external", &self.sign_in_external)
             .finish()
     }
 }

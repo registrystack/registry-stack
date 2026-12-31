@@ -4,7 +4,7 @@ use axum::http::HeaderMap;
 use chrono::Utc;
 use registry_flow::{decode, verify_event, Error, HookField, HookSource, HookSubject};
 use registry_platform_crypto::delivery_signature::{sign, DeliveryKey, DeliveryKeys};
-use serde_json::json;
+use serde_json::{json, Value};
 use std::collections::BTreeMap;
 
 #[test]
@@ -105,6 +105,73 @@ async fn start_distinguishes_local_and_remote_key_refusals_from_unavailability()
     let local = client.start(&token, "quote", "bad key", &json!({})).await;
     assert!(matches!(remote, Err(Error::IdempotencyKeyInvalid)));
     assert!(matches!(local, Err(Error::IdempotencyKeyInvalid)));
+}
+
+#[tokio::test]
+async fn a_refused_person_reaches_the_client_with_its_own_reason() {
+    use axum::{body::to_bytes, response::IntoResponse};
+    use registry_platform_httputil::{client::BearerToken, PeerPolicy};
+    use std::collections::BTreeSet;
+
+    let refusals = || {
+        [
+            (Error::CallContextInvalid, 400),
+            (Error::PersonRequired, 403),
+            (Error::PersonNotAllowed, 403),
+            (Error::PersonActingFor, 403),
+            (Error::PersonExternal, 403),
+            (Error::ContextUsed, 409),
+        ]
+    };
+    let mut details = BTreeSet::new();
+    for general in [Error::Malformed, Error::Denied, Error::Conflict] {
+        let general = general.into_response();
+        let general: Value =
+            serde_json::from_slice(&to_bytes(general.into_body(), 8192).await.unwrap()).unwrap();
+        details.insert(general["detail"].as_str().unwrap().to_owned());
+    }
+    for (error, status) in refusals() {
+        let code = error.to_string();
+        let response = error.into_response();
+        assert_eq!(response.status().as_u16(), status, "{code}");
+        let problem: Value =
+            serde_json::from_slice(&to_bytes(response.into_body(), 8192).await.unwrap()).unwrap();
+        assert_eq!(problem["code"], code);
+        assert!(
+            details.insert(problem["detail"].as_str().unwrap().to_owned()),
+            "{code} needs a reason of its own"
+        );
+    }
+
+    // The flow in the path selects the refusal that the test service answers.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let client = registry_flow::client::FlowClient::new(
+        url.parse().unwrap(),
+        PeerPolicy::AcceptDevelopmentPeer,
+    )
+    .unwrap();
+    let app = axum::Router::new().route(
+        registry_flow::http::START,
+        axum::routing::post(
+            move |axum::extract::Path(flow): axum::extract::Path<String>| async move {
+                refusals()
+                    .into_iter()
+                    .map(|(error, _)| error)
+                    .nth(flow.trim_start_matches("flow-").parse().unwrap())
+                    .unwrap()
+            },
+        ),
+    );
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let token = BearerToken::new("fixture".to_owned()).unwrap();
+    for (i, (expected, _)) in refusals().into_iter().enumerate() {
+        let answer = client
+            .start(&token, &format!("flow-{i}"), "valid", &json!({}))
+            .await;
+        assert_eq!(answer.err(), Some(expected));
+    }
+    server.abort();
 }
 
 #[test]

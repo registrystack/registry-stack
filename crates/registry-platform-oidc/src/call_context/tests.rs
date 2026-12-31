@@ -87,6 +87,7 @@ fn synthetic_run(id: &str, step: &str, attempt: u32) -> RunCorrelation {
 fn base_claims(sub: &str, caller_kind: CallContextCallerKind, via: CallVia) -> CallContextClaims {
     CallContextClaims {
         txn: SYNTHETIC_TXN.to_owned(),
+        jti: None,
         sub: sub.to_owned(),
         aud: SYNTHETIC_TRUST_DOMAIN.to_owned(),
         iat: SYNTHETIC_IAT,
@@ -109,6 +110,7 @@ fn base_claims(sub: &str, caller_kind: CallContextCallerKind, via: CallVia) -> C
             via,
             sign_in: None,
             sign_in_issuer: None,
+            sign_in_external: None,
             caller_role: None,
         },
     }

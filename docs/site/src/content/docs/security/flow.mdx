@@ -60,6 +60,35 @@ Casework checks eligibility and requires a fresh decision.
 
 {/* Evidence: crates/registry-flow/src/worker/execution/returns.rs projection claim, crates/registry-flow/src/retention.rs flow_review_returns, crates/registry-flow-host/src/human/returns.rs PredecessorProof verify_release, crates/registry-flow-host/src/human/dispatch.rs returnPredecessor */}
 
+## How Flow knows who applied
+
+A portal starts a flow as a service.
+Its token proves which portal called and says nothing about the applicant.
+Flow accepts the applicant from one source only: the `Txn-Token` that Registry Session signs for that call.
+It never takes a person from the input, where the portal could write any name.
+
+Flow trusts Session's signature for the issuer and subject of the signed-in person.
+It checks that the context was signed for Flow, for this exact access token and within the last minute.
+A context that fails a check refuses the start, even if the flow needs no person.
+One context starts one case, so a copied context cannot start a second one.
+
+The operator decides which services may name a person.
+The person adds no permission: the portal still needs its own permission to start the flow.
+Flow keeps the issuer and subject with the run and erases them with its other content.
+The audit trail has a keyed reference in their place.
+
+A flow that gives something to the person who applied needs this proof.
+Without it, Flow refuses the start at once and stores nothing.
+It also refuses a context that names a party the person acts for, because the letter may concern that party.
+
+There is one limit. Someone who signs in at a [separate provider](../../configure/session/#configure-a-separate-sign-in-provider) cannot start such a flow.
+Session signs the names that provider uses, and the Document Store knows the same person under other names.
+They could not open their own letter, so Flow refuses the start with `flow.start.person-external`.
+A flow that needs no person starts as usual and keeps no name.
+Its case has no applicant, and nothing can add one later. The audit trail says why.
+
+{/* Evidence: crates/registry-flow/src/admission.rs Applicant, VerifiedPerson; crates/registry-flow/src/http.rs Api::applicant; crates/registry-flow/src/service.rs admit_projected; crates/registry-flow/src/occurrence_tests/person.rs; crates/registry-platform-oidc/src/call_context/verification.rs CallContextVerifier */}
+
 ## What to review before running Flow
 
 An installed host can change Records. Use synthetic filings and local test services for development.
