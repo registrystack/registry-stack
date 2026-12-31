@@ -181,3 +181,60 @@ fn a_checkpoint_on_either_side_of_the_return_counts_the_visit_once() {
         );
     }
 }
+
+#[test]
+fn successive_merges_inside_a_call_keep_independent_counts() {
+    let child = BODY.replace(r#"sourceRef="retry" targetRef="limit"/>"#,r#"sourceRef="retry" targetRef="second"/>
+        <exclusiveGateway id="second" flow:maximumRounds="2" flow:exhausted="finish"/>
+        <intermediateCatchEvent id="later"><timerEventDefinition><timeDuration>PT1S</timeDuration></timerEventDefinition></intermediateCatchEvent>
+        <exclusiveGateway id="ready" default="return"/>
+        <endEvent id="closed"/>
+        <sequenceFlow id="check" sourceRef="second" targetRef="later"/>
+        <sequenceFlow id="finish" sourceRef="second" targetRef="limit"/>
+        <sequenceFlow id="time" sourceRef="later" targetRef="ready"/>
+        <sequenceFlow id="yes" sourceRef="ready" targetRef="closed"><conditionExpression xsi:type="tFormalExpression">start.outcome = "done"</conditionExpression></sequenceFlow>
+        <sequenceFlow id="return" sourceRef="ready" targetRef="second"/>"#);
+    let mut files = drawing(&child);
+    let mut manifest: Value = serde_json::from_slice(&files["flow.yaml"]).unwrap();
+    let caller = drawing(
+        r#"
+        <startEvent id="begin"/>
+        <callActivity id="check" calledElement="desk">
+        <extensionElements><flow:input name="outcome" from="start.outcome"/></extensionElements>
+        </callActivity>
+        <endEvent id="finished"/>
+        <sequenceFlow id="entry" sourceRef="begin" targetRef="check"/>
+        <sequenceFlow id="leave" sourceRef="check" targetRef="finished"/>"#,
+    );
+    let sources = &mut manifest["processes"];
+    sources["desk"]["callable"]["returns"]["closed"] = json!({});
+    sources["parent"] = json!({"file":"processes/parent.bpmn","callable":{
+        "inputs":sources["desk"]["callable"]["inputs"],"returns":{"finished":{}}}});
+    files.insert("flow.yaml".into(), serde_json::to_vec(&manifest).unwrap());
+    files.insert(
+        "processes/parent.bpmn".into(),
+        std::str::from_utf8(&caller["processes/desk.bpmn"])
+            .unwrap()
+            .replace("process id=\"desk\"", "process id=\"parent\"")
+            .into_bytes(),
+    );
+    let plan = load_sources(files).unwrap().plan;
+    let mut state = plan
+        .begin("x", "parent", &json!({"outcome":"again"}), 0)
+        .unwrap();
+    for (n, path) in [
+        "check/retry[1]/pause",
+        "check/retry[2]/pause",
+        "check/retry[3]/pause",
+        "check/second[1]/later",
+        "check/second[2]/later",
+    ]
+    .iter()
+    .enumerate()
+    {
+        state = resume(&plan, &state, n as i64 * 1000, Stimulus::Wake).state;
+        assert_eq!(state.progress.route.last().unwrap(), path);
+    }
+    let end = resume(&plan, &state, 5000, Stimulus::Wake);
+    assert_eq!(end.state.progress.end.as_deref(), Some("finished"));
+}
