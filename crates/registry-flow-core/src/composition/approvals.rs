@@ -25,6 +25,7 @@ pub(super) struct Uses {
 
 #[derive(Default)]
 struct Path {
+    last_round: Option<usize>,
     guards: Sources,
     spent: Index<String>,
 }
@@ -33,20 +34,14 @@ impl Uses {
     /// Resolve only the inputs consumed by the child. An internal question
     /// that affects a return is identified by this particular call site.
     fn bind(&self, step: &Step, guards: &Sources, trace: impl Fn(&str) -> Sources) -> Self {
-        let parameter = |arg: &str| {
-            step.inputs
-                .get(arg.strip_prefix(GUARD)?)
-                .and_then(Mapping::source)
-        };
+        let parameter = |arg: &str| step.inputs.get(arg.strip_prefix(GUARD)?)?.source();
         let bind = |args: &Sources| {
             let mut origins = Sources::new();
             for arg in args {
                 if arg == GUARD {
                     origins.extend(guards.iter().cloned());
                 } else if arg.starts_with(GUARD) {
-                    if let Some(source) = parameter(arg) {
-                        origins.extend(trace(source));
-                    }
+                    origins.extend(parameter(arg).into_iter().flat_map(&trace));
                 } else {
                     origins.insert(step.id.clone());
                 }
@@ -69,28 +64,22 @@ impl Uses {
         for (arg, others) in &self.separate {
             let peers = bind(others);
             for ask in bind(&Sources::from([arg.clone()])) {
-                used.separate
-                    .entry(ask)
-                    .or_default()
-                    .extend(peers.iter().cloned());
+                let bound = used.separate.entry(ask).or_default();
+                bound.extend(peers.iter().cloned());
             }
         }
         if step.control.is_some() {
             for ask in &used.writes {
-                used.separate
-                    .entry(ask.clone())
-                    .or_default()
-                    .insert(ask.clone());
+                let peers = used.separate.entry(ask.clone()).or_default();
+                peers.insert(ask.clone());
             }
         }
         for (arg, fields) in &self.retry {
             for ask in bind(&Sources::from([arg.clone()])) {
                 for field in fields {
                     if let Some(value) = parameter(field) {
-                        used.retry
-                            .entry(ask.clone())
-                            .or_default()
-                            .insert(value.to_owned());
+                        let inputs = used.retry.entry(ask.clone()).or_default();
+                        inputs.insert(value.into());
                     } else {
                         used.repeats.insert(ask.clone());
                     }
@@ -100,10 +89,14 @@ impl Uses {
         used
     }
 
-    fn separate(&mut self, a: &str, b: &str) {
+    fn separate(&mut self, a: &str, b: &str, from_round: &Sources, step: &str) -> Checked<()> {
+        if a == b && from_round.contains(a) {
+            return Err(reuse(a, step));
+        }
         if a.starts_with(GUARD) && b.starts_with(GUARD) {
             self.separate.entry(a.into()).or_default().insert(b.into());
         }
+        Ok(())
     }
 }
 
@@ -112,21 +105,19 @@ fn reuse(ask: &str, step: &str) -> Diagnostic {
         "round.approval",
         step,
         &format!(r#"The approval from "{ask}" cannot authorize another change at "{step}"."#),
-        &format!(
-            r#"Ask "{ask}" again in this round. Only a confirmed refusal with the same record, revision and values permits reuse."#
-        ),
+        "Request a new decision before this change on every path. Bind its receipt, decision code or required proof to this change alone.",
     )
 }
 
 fn sources(p: &Process, values: &Index<Sources>, path: &str) -> Sources {
     let source = p.direct_source(path).unwrap_or(path);
-    let Some((id, _)) = source.split_once('.') else {
-        return Sources::new();
-    };
-    if id == "start" && p.steps[&p.start].kind == Kind::Callable {
-        return Sources::from([source.to_owned()]);
+    match source.split_once('.') {
+        Some(("start", _)) if p.steps[&p.start].kind == Kind::Callable => {
+            Sources::from([source.to_owned()])
+        }
+        Some((id, _)) => values.get(id).cloned().unwrap_or_default(),
+        None => Sources::new(),
     }
-    values.get(id).cloned().unwrap_or_default()
 }
 
 impl Plan {
@@ -215,24 +206,54 @@ impl Plan {
         let mut from_round = Sources::new();
         let mut changes = Index::<Uses>::new();
         let mut returns = Index::<Sources>::new();
-        for id in &forward.order {
+        let mut decisions = Index::new();
+        for (position, id) in forward.order.iter().enumerate() {
             let step = &p.steps[id];
             let mut path = paths.remove(id).unwrap_or_default();
+            if p.rounds.contains_key(id) {
+                path.last_round = Some(position);
+            }
             if step.kind == Kind::Callable {
                 path.guards.insert(GUARD.into());
             }
             let trace = |field: &str| sources(p, &values, field);
+            let mut uses_guards = false;
             let mut used = if step.kind == Kind::Call {
-                children[&step.reference].bind(step, &path.guards, trace)
+                let child = &children[&step.reference];
+                uses_guards = child.writes.contains(GUARD);
+                child.bind(step, &path.guards, trace)
             } else {
                 let mut local = Uses::default();
                 local.returns.extend(step.sources().flat_map(trace));
                 if let Some(op) = self.operation(step) {
                     if op.activity == Activity::RequestDecision {
+                        decisions.insert(id.clone(), position);
                         local.returns.insert(id.clone());
                     } else if op.activity.changes_register() {
-                        local.writes.clone_from(&local.returns);
-                        local.writes.extend(path.guards.iter().cloned());
+                        // Only a contract binding can supersede route conditions,
+                        // including those on a later return to this round.
+                        let kinds = &[Type::Reference, Type::Code];
+                        for (origin, field) in step.approval_sources(op, kinds) {
+                            let Some((ask, _)) =
+                                p.direct_source(field).and_then(|s| s.split_once('.'))
+                            else {
+                                continue;
+                            };
+                            if decisions.contains_key(ask) || self.decision_origin(origin) {
+                                local.writes.insert(ask.to_owned());
+                            }
+                        }
+                        let fresh = |ask: &String| match (decisions.get(ask), path.last_round) {
+                            (Some(pos), Some(start)) => *pos > start,
+                            _ => false,
+                        };
+                        uses_guards = local.writes.is_empty() || !local.writes.iter().all(fresh);
+                        if uses_guards {
+                            local.writes.clone_from(&local.returns);
+                            local.writes.extend(path.guards.iter().cloned());
+                        } else {
+                            from_round.extend(local.writes.iter().cloned());
+                        }
                     }
                 }
                 local
@@ -247,15 +268,9 @@ impl Plan {
                 path.spent.insert(id.clone(), id.clone());
             }
             for ask in &used.writes {
-                for other in path
-                    .spent
-                    .keys()
-                    .chain(used.separate.get(ask).into_iter().flatten())
-                {
-                    if ask == other && from_round.contains(ask) {
-                        return Err(reuse(ask, id));
-                    }
-                    result.separate(ask, other);
+                let peers = used.separate.get(ask).into_iter().flatten();
+                for other in path.spent.keys().chain(peers) {
+                    result.separate(ask, other, &from_round, id)?;
                 }
             }
             for ask in &used.writes {
@@ -270,10 +285,8 @@ impl Plan {
             }
             for edge in step.outgoing.iter().filter(|e| p.returning(e)) {
                 let site = &p.routes[edge].target;
-                returns
-                    .entry(site.clone())
-                    .or_default()
-                    .extend(path.guards.iter().cloned());
+                let guards = returns.entry(site.clone()).or_default();
+                guards.extend(path.guards.iter().cloned());
             }
             if step.kind == Kind::End {
                 if let Some(c) = self.callable(&p.id) {
@@ -285,7 +298,7 @@ impl Plan {
                             inputs.extend(origins.iter().cloned());
                         }
                     }
-                    result.returns_round |= inputs.iter().any(|a| from_round.contains(a));
+                    result.returns_round |= !inputs.is_disjoint(&from_round);
                     result.returns_spent |= inputs
                         .iter()
                         .any(|a| !a.starts_with(GUARD) && path.spent.contains_key(a));
@@ -293,11 +306,7 @@ impl Plan {
                 }
             }
             values.insert(id.clone(), std::mem::take(&mut used.returns));
-            if step.kind == Kind::Call && children[&step.reference].writes.contains(GUARD)
-                || self
-                    .operation(step)
-                    .is_some_and(|op| op.activity.changes_register())
-            {
+            if uses_guards {
                 changes.insert(id.clone(), used);
             }
             let next = step
@@ -307,15 +316,14 @@ impl Plan {
                 .map(|e| &p.routes[e].target);
             for target in next.chain(p.events(id)) {
                 let arrival = paths.entry(target.clone()).or_default();
+                // Use the latest possible round start across incoming paths.
+                arrival.last_round = arrival.last_round.max(path.last_round);
                 arrival.guards.extend(path.guards.iter().cloned());
                 if p.steps[target].kind == Kind::Join {
                     for (ask, write) in &path.spent {
                         for (other, prior) in &arrival.spent {
                             if prior != write {
-                                if ask == other && from_round.contains(ask) {
-                                    return Err(reuse(ask, write));
-                                }
-                                result.separate(ask, other);
+                                result.separate(ask, other, &from_round, write)?;
                             }
                         }
                     }
@@ -332,21 +340,15 @@ impl Plan {
                 .iter()
                 .filter(|(_, rule)| rule.members.contains(&id));
             for (site, rule) in enclosing.clone() {
-                used.writes.extend(
-                    returns[site]
-                        .iter()
-                        .filter(|a| !rule.members.contains(*a))
-                        .cloned(),
-                );
+                let external = returns[site].difference(&rule.members);
+                used.writes.extend(external.cloned());
             }
             for (_, rule) in enclosing {
                 let fields = self.retry_fields(p, step, rule, &forward);
-                for ask in used.writes.iter().filter(|a| !rule.members.contains(*a)) {
+                for ask in used.writes.difference(&rule.members) {
                     if let Some(fields) = &fields {
-                        used.retry
-                            .entry(ask.clone())
-                            .or_default()
-                            .extend(fields.iter().cloned());
+                        let inputs = used.retry.entry(ask.clone()).or_default();
+                        inputs.extend(fields.iter().cloned());
                     } else {
                         used.repeats.insert(ask.clone());
                     }
@@ -355,11 +357,9 @@ impl Plan {
             for ask in &used.writes {
                 let argument = ask.strip_prefix(GUARD);
                 let producer = if argument.is_some() { "start" } else { ask };
-                let fields = used
-                    .retry
-                    .get(ask)
-                    .into_iter()
-                    .flatten()
+                let fields = used.retry.remove(ask).unwrap_or_default();
+                let fields = fields
+                    .iter()
                     .map(|s| p.direct_source(s).map(str::to_owned))
                     .collect::<Option<Sources>>();
                 let unsafe_return = used.repeats.contains(ask)

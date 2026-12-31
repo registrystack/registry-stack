@@ -83,8 +83,7 @@ fn preliminary_decision_before_a_round() {
     }
 }
 
-#[test]
-fn preliminary_decision_in_the_caller() {
+fn caller() -> Files {
     let mut files = approved("conflict");
     fresh_read(&mut files);
     let xml = std::str::from_utf8(&files[PROCESS]).unwrap();
@@ -123,8 +122,47 @@ fn preliminary_decision_in_the_caller() {
         r#"targetRef="review""#,
         r#"targetRef="file""#,
     );
+    files
+}
+
+#[test]
+fn preliminary_decision_in_the_caller() {
+    let mut files = caller();
     load_sources(files.clone()).unwrap();
     remove_receipt(&mut files, "processes/save.bpmn");
+    refuses(files);
+}
+
+#[test]
+fn a_new_receipt_does_not_replace_a_second_required_decision() {
+    let mut files = caller();
+    replace(
+        &mut files,
+        "flow.yaml",
+        "      inputs:",
+        "      inputs:\n        receipt: {type: reference, basis: confirmed}",
+    );
+    replace(
+        &mut files,
+        PROCESS,
+        "</extensionElements></callActivity>",
+        r#"<flow:input name="receipt" from="file.receipt"/></extensionElements></callActivity>"#,
+    );
+    replace(
+        &mut files,
+        "processes/save.bpmn",
+        r#"<flow:input name="approval""#,
+        r#"<flow:input name="prior" from="start.receipt"/><flow:input name="approval""#,
+    );
+    edit(&mut files, REGISTER, |contract| {
+        let action = &mut contract["operations"]["action"][0];
+        action["inputs"]["prior"] = action["inputs"]["approval"].clone();
+        action["origins"]["prior"] = action["origins"]["approval"].clone();
+        let prior = &mut action["origins"]["prior"];
+        prior["group"] = json!("initial");
+        prior["settings"]["policy"] = json!("complete");
+        prior.as_object_mut().unwrap().remove("inputs");
+    });
     refuses(files);
 }
 
