@@ -824,11 +824,20 @@ fn name_steps(
             first
         };
         let reference = format!("{alias}.{operation}");
-        let Some(step) = steps.iter().find(|s| s.reference == reference) else {
+        let label = steps
+            .iter()
+            .find(|s| s.reference == reference)
+            .map(|step| recovery::called(step).to_owned())
+            .or_else(|| {
+                processes
+                    .values()
+                    .find_map(|decl| xml::service_label(text(files, &decl.file).ok()?, &reference))
+            });
+        let Some(label) = label else {
             continue;
         };
         let quoted = format!("\"{operation}\"");
-        let label = format!("\"{}\"", recovery::called(step));
+        let label = format!("\"{label}\"");
         error.finding.message = match error.finding.message.strip_prefix(&quoted) {
             Some(rest) => format!("{label}{rest}"),
             None => format!("{label}: {}", error.finding.message),

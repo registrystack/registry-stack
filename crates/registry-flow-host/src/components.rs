@@ -236,9 +236,10 @@ impl Variant {
                         .is_some_and(|pin| crate::function::accepts(pin, op))
             }
             AskAnOffice | RequestDecision => self.human.is_some(),
-            RenderDocument | StoreDocument | GrantDocumentAccess | SendMessage => {
-                self.delivery.is_some()
-            }
+            RenderDocument | StoreDocument | GrantDocumentAccess | SendMessage => self
+                .delivery
+                .as_ref()
+                .is_some_and(|config| config.fills_every_value(op)),
             NotifyASystem => self.notification.is_some() && notification_contract(op),
         }
     }

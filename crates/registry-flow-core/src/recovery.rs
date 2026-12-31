@@ -413,7 +413,12 @@ fn setting_issue(op: &Operation, name: &str) -> Option<Issue> {
         _ => &["sender", "template", "version", "locale", "evidence"],
     };
     let optional = match op.activity {
-        Activity::RenderDocument => Some("template"),
+        // Earlier exports repeated the document type as the template name.
+        Activity::RenderDocument
+            if op.settings.get("template") == op.settings.get("documentType") =>
+        {
+            Some("template")
+        }
         Activity::SendMessage => Some("selector"),
         _ => None,
     };

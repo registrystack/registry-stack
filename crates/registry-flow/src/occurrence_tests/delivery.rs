@@ -67,8 +67,8 @@ async fn drawn(
     op["origins"][reserved] = json!({"start":true,"group":"filing","field":reserved});
     let object = op.as_object_mut().unwrap();
     object.remove("outputs");
+    let made = if letter { "rendered" } else { "accepted" };
     if let Some(refused) = refused {
-        let made = if letter { "rendered" } else { "accepted" };
         let codes = json!({"status":{"type":"code","basis":"confirmed","codes":[made,refused]}});
         object.insert("outputs".into(), codes);
     }
@@ -102,15 +102,37 @@ async fn drawn(
         .map(|(k, v)| format!(" {k}=\"{}\"", v.as_str().unwrap()))
         .collect();
     let xml = files.get_mut("processes/accept.bpmn").unwrap();
-    *xml = std::str::from_utf8(xml)
-        .unwrap()
-        .replace(
-            r#"ref="office.check">"#,
-            &format!(
-                r#"ref="office.check"{written}><flow:input name="{reserved}" from="start.{reserved}"/>"#
-            ),
-        )
-        .into_bytes();
+    let mut process = std::str::from_utf8(xml).unwrap().replace(
+        r#"ref="office.check">"#,
+        &format!(
+            r#"ref="office.check"{written}><flow:input name="{reserved}" from="start.{reserved}"/>"#
+        ),
+    );
+    if !letter || refused.is_some() {
+        let mut routes = format!(
+            r#"<exclusiveGateway id="report"/>
+            <sequenceFlow id="done" sourceRef="question" targetRef="report"/>
+            <sequenceFlow id="made" sourceRef="report" targetRef="assess">
+              <conditionExpression xsi:type="bpmn:tFormalExpression">question.status = "{made}"</conditionExpression>
+            </sequenceFlow>"#
+        );
+        for code in refused
+            .into_iter()
+            .chain((!letter).then_some("no-recipient"))
+        {
+            routes += &format!(
+                r#"<endEvent id="{code}"/>
+                <sequenceFlow id="to_{code}" sourceRef="report" targetRef="{code}">
+                  <conditionExpression xsi:type="bpmn:tFormalExpression">question.status = "{code}"</conditionExpression>
+                </sequenceFlow>"#
+            );
+        }
+        process = process.replace(
+            r#"<sequenceFlow id="done" sourceRef="question" targetRef="assess"/>"#,
+            &routes,
+        );
+    }
+    *xml = process.into_bytes();
     worker_fixture(
         owner,
         files,
