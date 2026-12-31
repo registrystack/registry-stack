@@ -76,7 +76,7 @@ fn inspect_input(
     environment: bool,
 ) -> Inspection {
     let mut version = DeclaredVersion(ENVELOPE);
-    let mut connections = serde_json::Value::Null;
+    let mut raw_providers = serde_json::Value::Null;
     if let Ok(bytes) = &input {
         // The loader reports syntax and envelope errors together below.
         let scan = Reader::new(path.display().to_string())
@@ -84,13 +84,13 @@ fn inspect_input(
             .scan(bytes);
         if let Ok(Some(document)) = scan {
             if let Some(providers) = document.to_json_value().get_mut("providers") {
-                connections = providers.take();
+                raw_providers = providers.take();
             }
         }
     }
     let envelope = version.0;
     let extended = envelope == ENVELOPE_V2;
-    let mut check = selectors::with_version(extended, || {
+    let mut check: cfg::RuntimeFileCheck<Installation> = selectors::with_version(extended, || {
         cfg::RuntimeConfigLoader::new(envelope, posture).check_offline_input(
             path,
             input,
@@ -99,7 +99,7 @@ fn inspect_input(
         )
     });
     if let Some(loaded) = &mut check.loaded {
-        loaded.config.connections = connections;
+        loaded.config.connections = raw_providers;
     }
     for d in &mut check.diagnostics {
         if d.code == "config.unsupported-api-version" {

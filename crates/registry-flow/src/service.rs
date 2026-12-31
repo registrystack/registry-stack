@@ -862,13 +862,13 @@ impl Flow {
                     db::upgrade::exit(&tx, run, command.action, self.active, &actor, &self.plans)
                         .await?;
                 }
-                let interrupted_v2 = v2 && row.get::<_, bool>("interrupted");
+                let interrupted = row.get::<_, bool>("interrupted");
+                let interrupted_v2 = v2 && interrupted;
                 // A wake cannot reach an interrupted orchestration. Fence it
                 // and enqueue the replacement start in this same transaction.
-                let start = row.get::<_, bool>("interrupted")
+                let start = interrupted
                     && (command.action == Action::Reconcile
-                        || v2 && command.action == Action::Cancel && !held
-                        || !v2 && !held);
+                        || !held && (!v2 || command.action == Action::Cancel));
                 if start {
                     generation += 1;
                 }
