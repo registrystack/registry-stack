@@ -310,8 +310,7 @@ async fn stop_after_an_unknown_send(margin: u64) -> LostSend {
     lost
 }
 
-/// A late lookup is as safe as one on time: it asks by the same key. Only the
-/// end of the recovery time stops the run.
+/// A late lookup asks by the same key while the desk still keeps the receipt.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_unknown_send_is_looked_up_after_a_longer_stop() {
     stop_after_an_unknown_send(5).await.found_again().await;
@@ -322,8 +321,8 @@ async fn an_unknown_send_is_looked_up_after_a_permitted_stop() {
     stop_after_an_unknown_send(60).await.found_again().await;
 }
 
-/// Nobody ever finds the question again. The recovery time is set back in the
-/// ledger, as the recovery tests do, instead of waiting for one hour.
+/// Move the first handover and the send window back together so the desk's
+/// two hours for keeping the receipt have ended.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_unknown_send_after_its_recovery_time_waits_for_an_operator() {
     let mut lost = stop_after_an_unknown_send(60).await;
@@ -341,8 +340,9 @@ async fn an_unknown_send_after_its_recovery_time_waits_for_an_operator() {
         .unwrap();
         let changed = tx
             .execute(
-                "UPDATE flow_effects SET recovery_until=clock_timestamp()
-                 WHERE run_id=$1 AND phase='unknown' AND leased_until IS NULL",
+                "UPDATE flow_effects SET first_handed_at=first_handed_at-interval '2 hours',
+                 recovery_until=recovery_until-interval '2 hours',next_check=clock_timestamp()
+                 WHERE run_id=$1 AND phase='unknown' AND first_handed_at IS NOT NULL AND leased_until IS NULL",
                 &[&lost.run],
             )
             .await
@@ -359,8 +359,11 @@ async fn an_unknown_send_after_its_recovery_time_waits_for_an_operator() {
         sleep(StdDuration::from_millis(50)).await;
     }
     drop(db);
-    let (s, ..) = lost.watch_until(deadline).await;
+    let (s, sent, _) = lost.watch_until(deadline).await;
+    assert_eq!(sent, 1);
     assert_eq!(s.state, "blocked", "{s:?}");
+    assert_eq!(s.reason.as_deref(), Some("recovery-expired"));
+    assert_eq!(s.next_action.as_deref(), Some("operator-reconcile"));
     // The desk knows the question after all. Each reconcile is one lookup now:
     // the first finds the acceptance, the second the answer.
     lost.owner.found.store(true, Ordering::SeqCst);

@@ -107,16 +107,16 @@ impl Issuer {
     /// Another account that may store: the office at a sign-in service that
     /// moved, or another office at the first one.
     pub fn other_store(&self, moved: bool) -> BearerToken {
-        let (issuer, subject) = if moved {
-            (MOVED_ISSUER, "city-office")
+        let (issuer, subject, client) = if moved {
+            (MOVED_ISSUER, "city-office", "moved-certificate-worker")
         } else {
-            (ISSUER, "city-archive")
+            (ISSUER, "city-archive", "certificate-worker")
         };
         self.token_of(
             issuer,
             "documents",
             subject,
-            "certificate-worker",
+            client,
             "documents:custody",
             "service",
         )
@@ -313,10 +313,13 @@ impl Deployment {
             runtime["database"] = json!({"runtimeUrlRef":"secret:file/database","migrationUrlRef":"secret:file/database","transport":"loopback-plaintext"});
             runtime["audit"]["hashKeyRef"] = json!("secret:file/audit-key");
             if name == "documents" {
-                let mut moved = runtime["authentication"]["oidc"]["issuers"]["main"].clone();
+                let issuers = &mut runtime["authentication"]["oidc"]["issuers"];
+                issuers["main"]["allowedClients"] =
+                    json!(["certificate-worker", "resident-portal", "counter-portal"]);
+                let mut moved = issuers["main"].clone();
                 moved["issuer"] = json!(MOVED_ISSUER);
-                moved["allowedClients"] = json!(["certificate-worker"]);
-                runtime["authentication"]["oidc"]["issuers"]["moved"] = moved;
+                moved["allowedClients"] = json!(["moved-certificate-worker"]);
+                issuers["moved"] = moved;
                 runtime["storage"] = json!({"type":"database"});
                 runtime["contentVerification"] = if let Some(verifier) = verifier {
                     private_file(&secrets.join("verifier"), verifier.token.as_bytes());

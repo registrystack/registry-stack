@@ -8,7 +8,7 @@ accessProfiles:
   office:
     principalClaim: sub
     requiredScopes: [documents:custody]
-    requesterClients: [certificate-worker]
+    requesterClients: [certificate-worker, moved-certificate-worker]
     actorKind: service
     actsAs: custodian
     institution: city

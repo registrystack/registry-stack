@@ -32,7 +32,21 @@ test('Flow starts a run under the key the caller gives, and reads it back', asyn
     { path: { flow: 'permit-renewal' }, body: input, idempotencyKey: 'application-1' })
   assert.equal(started.data.run, run)
   assert.equal(started.idempotencyKey, 'application-1')
-  assert.deepEqual((await client.call('getRun', { path: { run } })).data.output, { decision: 'approved' })
+  const { data } = await client.call('getRun', { path: { run } })
+  assert.equal(data.revision, 1)
+  assert.deepEqual(data.output, { decision: 'approved' })
+})
+
+test('a server read without a person proof requires the full status', async () => {
+  const own = { run, flow: 'permit-renewal', version: '1', state: status.state,
+    admittedAt: status.admittedAt, statusLink: status.statusLink }
+  const client = new Client(new Transport({
+    baseUrl: 'https://flow.example', token: () => 'fixture',
+    fetch: async () => Response.json(own),
+  }))
+  await assert.rejects(client.call('getRun', { path: { run } }), { kind: 'unexpected', reason: 'schema' })
+  const { data } = await client.call('getRun', { path: { run }, headers: { 'Txn-Token': 'proof' } })
+  assert.equal('flow' in data && data.flow, own.flow)
 })
 
 test('Flow keeps the refusal of a start without its person, and its trace', async () => {
@@ -75,7 +89,6 @@ function readHeldRequest(nextAction: string) {
 for (const action of ['cancel', 'close-unverified']) {
   test('Flow status preserves the ' + action + ' action for a held request', async () => {
     const { data } = await readHeldRequest(action)
-    assert.ok('revision' in data)
     assert.equal(data.occurrences?.details[occurrence]?.nextAction, action)
   })
 }
