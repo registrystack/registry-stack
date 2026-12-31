@@ -1,9 +1,8 @@
 {
-  "apiVersion": "id.registrystack.org/formats/flow/provider/v1alpha1",
+  "apiVersion": "id.registrystack.org/formats/flow/provider/v1alpha2",
   "kind": "FlowProvider",
   "provider": "messaging.licensing",
   "version": "1",
-  "capabilityVersion": 2,
   "operations": {
     "deliver": [
       {
@@ -15,46 +14,20 @@
           "template": "ready",
           "version": "1",
           "locale": "en",
-          "evidence": "delivered",
-          "selector": "applicant"
+          "evidence": "delivered"
         },
         "inputs": {
-          "application": {
-            "type": "reference",
-            "basis": "confirmed"
-          },
           "document": {
             "type": "reference",
             "basis": "confirmed"
-          }
-        },
-        "outputs": {
-          "message": {
-            "type": "reference",
-            "publish": true,
-            "basis": "confirmed"
           },
-          "status": {
-            "type": "code",
-            "codes": [
-              "delivered",
-              "failed",
-              "delivery-expired",
-              "cancelled"
-            ],
-            "basis": "confirmed"
+          "to": {
+            "type": "string",
+            "maximumLength": 254,
+            "constant": true
           }
         },
         "origins": {
-          "application": {
-            "group": "issued",
-            "field": "mandate",
-            "provider": "breg.licensing",
-            "operation": "issued",
-            "settings": {
-              "projection": "issued"
-            }
-          },
           "document": {
             "group": "archived",
             "field": "document",
@@ -79,11 +52,12 @@
         },
         "recovery": {
           "method": "lookup",
-          "protection": "none",
-          "maximumAttempts": 1,
+          "protection": "business-key",
+          "maximumAttempts": 3,
           "retryDelaySeconds": 1,
           "windowSeconds": 600,
-          "evidenceSeconds": 86400
+          "evidenceSeconds": 86400,
+          "settlement": "by-key"
         },
         "requires": [
           {

@@ -1,5 +1,5 @@
 {
-  "apiVersion": "id.registrystack.org/formats/flow/provider/v1alpha1",
+  "apiVersion": "id.registrystack.org/formats/flow/provider/v1alpha2",
   "kind": "FlowProvider",
   "provider": "casework.municipal",
   "version": "10",
@@ -11,7 +11,8 @@
         "purpose": "site-availability",
         "inputs": {
           "subject": {
-            "type": "reference"
+            "type": "reference",
+            "basis": "confirmed"
           },
           "venue": {
             "type": "string",
@@ -29,7 +30,7 @@
               "answered",
               "unable",
               "superseded",
-              "withdrawn"
+              "cancelled"
             ],
             "basis": "confirmed"
           },
@@ -121,14 +122,6 @@
           259200,
           345600
         ],
-        "recovery": {
-          "method": "lookup",
-          "protection": "none",
-          "maximumAttempts": 1,
-          "retryDelaySeconds": 5,
-          "windowSeconds": 3600,
-          "evidenceSeconds": 86400
-        },
         "deadlineRequired": true
       },
       {
@@ -137,7 +130,8 @@
         "purpose": "venue-access",
         "inputs": {
           "subject": {
-            "type": "reference"
+            "type": "reference",
+            "basis": "confirmed"
           },
           "venue": {
             "type": "string",
@@ -155,7 +149,7 @@
               "answered",
               "unable",
               "superseded",
-              "withdrawn"
+              "cancelled"
             ],
             "basis": "confirmed"
           },
@@ -265,14 +259,6 @@
           259200,
           345600
         ],
-        "recovery": {
-          "method": "lookup",
-          "protection": "none",
-          "maximumAttempts": 1,
-          "retryDelaySeconds": 5,
-          "windowSeconds": 3600,
-          "evidenceSeconds": 86400
-        },
         "deadlineRequired": true
       }
     ],
@@ -283,7 +269,8 @@
         "purpose": "street-event",
         "inputs": {
           "subject": {
-            "type": "reference"
+            "type": "reference",
+            "basis": "confirmed"
           },
           "venue": {
             "type": "string",
@@ -335,16 +322,12 @@
               "approved",
               "rejected",
               "superseded",
-              "withdrawn"
+              "cancelled"
             ],
             "basis": "confirmed"
           },
           "completedAt": {
             "type": "instant",
-            "on": [
-              "approved",
-              "rejected"
-            ],
             "basis": "confirmed"
           },
           "receipt": {
@@ -356,12 +339,13 @@
           },
           "publicReason": {
             "type": "string",
-            "maximumLength": 128,
+            "maximumLength": 2000,
             "nonblankWithoutControls": true,
             "on": [
               "rejected"
             ],
-            "basis": "confirmed"
+            "basis": "confirmed",
+            "maximumUtf8Bytes": 2000
           }
         },
         "origins": {
@@ -489,7 +473,8 @@
         },
         "settings": {
           "policy": "street_event",
-          "version": "2"
+          "version": "2",
+          "office": "permits"
         },
         "initiator": {
           "group": "revision",
@@ -618,15 +603,7 @@
               }
             }
           }
-        ],
-        "recovery": {
-          "method": "lookup",
-          "protection": "none",
-          "maximumAttempts": 1,
-          "retryDelaySeconds": 5,
-          "windowSeconds": 3600,
-          "evidenceSeconds": 86400
-        }
+        ]
       }
     ]
   }

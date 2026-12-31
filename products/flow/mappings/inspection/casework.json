@@ -1,7 +1,6 @@
 {
-  "apiVersion": "id.registrystack.org/formats/flow/mapping/v1alpha1",
+  "apiVersion": "id.registrystack.org/formats/flow/mapping/v1alpha2",
   "kind": "FlowMapping",
-  "capabilityVersion": 2,
   "provider": "casework.licensing",
   "version": "1",
   "operations": {
@@ -72,11 +71,13 @@
           },
           "recovery": {
             "method": "lookup",
-            "protection": "none",
-            "maximumAttempts": 1,
+            "protection": "business-key",
+            "maximumAttempts": 3,
             "retryDelaySeconds": 5,
             "windowSeconds": 3600,
-            "evidenceSeconds": 86400
+            "evidenceSeconds": 86400,
+            "reconciliationIntervalSeconds": 5,
+            "settlement": "by-key"
           }
         },
         "inputs": {
@@ -251,11 +252,13 @@
           },
           "recovery": {
             "method": "lookup",
-            "protection": "none",
-            "maximumAttempts": 1,
+            "protection": "business-key",
+            "maximumAttempts": 3,
             "retryDelaySeconds": 5,
             "windowSeconds": 3600,
-            "evidenceSeconds": 86400
+            "evidenceSeconds": 86400,
+            "reconciliationIntervalSeconds": 5,
+            "settlement": "by-key"
           }
         },
         "inputs": {

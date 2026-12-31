@@ -1,10 +1,12 @@
 {
-  "apiVersion": "id.registrystack.org/formats/flow/mapping/v1alpha1",
+  "apiVersion": "id.registrystack.org/formats/flow/mapping/v1alpha2",
   "kind": "FlowMapping",
-  "capabilityVersion": 2,
   "provider": "breg.branches",
   "version": "1",
-  "owner": {"product": "breg", "project": "branches"},
+  "owner": {
+    "product": "breg",
+    "project": "branches"
+  },
   "operations": {
     "read": [
       {
@@ -12,11 +14,17 @@
           "activity": "read-record",
           "recipient": "branches",
           "purpose": "directory-check",
-          "settings": {"projection": "zone"},
+          "settings": {
+            "projection": "zone"
+          },
           "inputs": {
             "recordId": {
               "type": "reference",
-              "resource": {"source": "breg.branches", "kind": "record", "name": "branch"}
+              "resource": {
+                "source": "breg.branches",
+                "kind": "record",
+                "name": "branch"
+              }
             }
           },
           "origins": {
@@ -24,7 +32,11 @@
               "group": "request",
               "field": "branchId",
               "start": true,
-              "trigger": {"provider": "service.directory", "request": "compare", "version": "1"}
+              "trigger": {
+                "provider": "service.directory",
+                "request": "compare",
+                "version": "1"
+              }
             }
           },
           "recovery": {
@@ -36,12 +48,20 @@
             "evidenceSeconds": 86400
           },
           "outputs": {
-            "status": {"type": "code", "codes": ["current"], "basis": "confirmed"}
+            "status": {
+              "type": "code",
+              "codes": [
+                "current"
+              ],
+              "basis": "confirmed"
+            }
           }
         },
         "recordType": "branch",
         "inputs": {},
-        "outputs": {"zone": "district"}
+        "outputs": {
+          "zone": "district"
+        }
       }
     ]
   }

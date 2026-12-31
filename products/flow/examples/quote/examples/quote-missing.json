@@ -1,9 +1,9 @@
 {
-  "apiVersion": "id.registrystack.org/formats/flow/example/v1alpha1",
+  "apiVersion": "id.registrystack.org/formats/flow/example/v1alpha2",
   "kind": "FlowExample",
   "process": "quote",
   "input": {},
-  "responses": {},
+  "events": [],
   "expect": {
     "rule": {
       "fee": "absent"

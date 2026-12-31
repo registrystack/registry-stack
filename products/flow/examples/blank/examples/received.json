@@ -1,9 +1,9 @@
 {
-  "apiVersion": "id.registrystack.org/formats/flow/example/v1alpha1",
+  "apiVersion": "id.registrystack.org/formats/flow/example/v1alpha2",
   "kind": "FlowExample",
   "process": "request",
   "input": {},
-  "responses": {},
+  "events": [],
   "expect": {
     "calls": [],
     "route": ["start", "received"],

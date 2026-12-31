@@ -1,23 +1,53 @@
 {
-  "apiVersion": "id.registrystack.org/formats/flow/example/v1alpha1",
+  "apiVersion": "id.registrystack.org/formats/flow/example/v1alpha2",
   "kind": "FlowExample",
   "process": "compare",
   "input": {
     "branchId": "00000000-0000-4000-8000-000000000001",
     "counterId": "00000000-0000-4000-8000-000000000004"
   },
-  "responses": {
-    "branch": {"status": "current", "zone": "north"},
-    "counter": {"status": "current", "zone": "south"}
-  },
   "expect": {
-    "rule": {"compare_zones": "north_branch"},
-    "values": {"compare_zones.advice": "to-north"},
+    "rule": {
+      "compare_zones": "north_branch"
+    },
+    "values": {
+      "compare_zones.advice": "to-north"
+    },
     "calls": [
-      {"step": "branch", "operation": "branches.read", "values": {"recordId": "00000000-0000-4000-8000-000000000001"}},
-      {"step": "counter", "operation": "counters.read", "values": {"recordId": "00000000-0000-4000-8000-000000000004"}}
+      {
+        "step": "branch",
+        "operation": "branches.read",
+        "values": {
+          "recordId": "00000000-0000-4000-8000-000000000001"
+        }
+      },
+      {
+        "step": "counter",
+        "operation": "counters.read",
+        "values": {
+          "recordId": "00000000-0000-4000-8000-000000000004"
+        }
+      }
     ],
     "end": "checked",
-    "output": {"routing": "to-north"}
-  }
+    "output": {
+      "routing": "to-north"
+    }
+  },
+  "events": [
+    {
+      "step": "branch",
+      "response": {
+        "status": "current",
+        "zone": "north"
+      }
+    },
+    {
+      "step": "counter",
+      "response": {
+        "status": "current",
+        "zone": "south"
+      }
+    }
+  ]
 }

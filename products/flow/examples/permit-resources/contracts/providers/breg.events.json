@@ -1,5 +1,5 @@
 {
-  "apiVersion": "id.registrystack.org/formats/flow/provider/v1alpha1",
+  "apiVersion": "id.registrystack.org/formats/flow/provider/v1alpha2",
   "kind": "FlowProvider",
   "provider": "breg.events",
   "version": "4",
@@ -41,8 +41,7 @@
             "type": "code",
             "codes": [
               "current",
-              "superseded",
-              "withdrawn"
+              "changed"
             ],
             "basis": "confirmed"
           },
@@ -89,6 +88,13 @@
             "type": "integer",
             "minimum": 1,
             "maximum": 10000,
+            "basis": "confirmed",
+            "on": [
+              "current"
+            ]
+          },
+          "record": {
+            "type": "reference",
             "basis": "confirmed",
             "on": [
               "current"
@@ -148,8 +154,7 @@
             "type": "code",
             "codes": [
               "current",
-              "superseded",
-              "withdrawn"
+              "changed"
             ],
             "basis": "confirmed"
           },
@@ -200,6 +205,13 @@
             "on": [
               "current"
             ]
+          },
+          "record": {
+            "type": "reference",
+            "basis": "confirmed",
+            "on": [
+              "current"
+            ]
           }
         },
         "origins": {
@@ -235,6 +247,51 @@
           "windowSeconds": 3600,
           "evidenceSeconds": 86400
         }
+      },
+      {
+        "activity": "read-record",
+        "recipient": "events",
+        "purpose": "permit-review",
+        "settings": {
+          "projection": "state"
+        },
+        "inputs": {
+          "recordId": {
+            "type": "reference"
+          }
+        },
+        "origins": {
+          "recordId": {
+            "group": "source",
+            "field": "recordId",
+            "start": true,
+            "trigger": {
+              "provider": "breg.events",
+              "event": "application_submitted",
+              "version": "1"
+            }
+          }
+        },
+        "outputs": {
+          "status": {
+            "type": "code",
+            "basis": "confirmed",
+            "codes": [
+              "draft",
+              "submitted",
+              "withdrawn",
+              "issued"
+            ]
+          }
+        },
+        "recovery": {
+          "method": "read",
+          "protection": "none",
+          "maximumAttempts": 3,
+          "retryDelaySeconds": 5,
+          "windowSeconds": 3600,
+          "evidenceSeconds": 86400
+        }
       }
     ],
     "action": [
@@ -244,10 +301,12 @@
         "purpose": "permit-issuance",
         "inputs": {
           "application": {
-            "type": "reference"
+            "type": "reference",
+            "basis": "confirmed"
           },
           "approval": {
-            "type": "reference"
+            "type": "reference",
+            "basis": "confirmed"
           },
           "band": {
             "type": "code",
@@ -277,6 +336,10 @@
             "type": "string",
             "maximumLength": 200,
             "allowEmpty": true
+          },
+          "record": {
+            "type": "reference",
+            "basis": "confirmed"
           }
         },
         "outputs": {
@@ -284,8 +347,7 @@
             "type": "code",
             "codes": [
               "committed",
-              "superseded",
-              "withdrawn"
+              "conflict"
             ],
             "basis": "confirmed"
           },
@@ -296,31 +358,6 @@
             ],
             "publish": true,
             "basis": "confirmed"
-          },
-          "capacity": {
-            "type": "integer",
-            "minimum": 0,
-            "maximum": 10000,
-            "basis": "confirmed",
-            "on": [
-              "committed"
-            ]
-          },
-          "conditions": {
-            "type": "string",
-            "maximumLength": 200,
-            "allowEmpty": true,
-            "basis": "confirmed",
-            "on": [
-              "committed"
-            ]
-          },
-          "issuedAt": {
-            "type": "instant",
-            "basis": "confirmed",
-            "on": [
-              "committed"
-            ]
           }
         },
         "origins": {
@@ -345,7 +382,8 @@
             "operation": "review",
             "settings": {
               "policy": "street_event",
-              "version": "2"
+              "version": "2",
+              "office": "permits"
             },
             "inputs": {
               "subject": {
@@ -535,20 +573,140 @@
               "office": "fire",
               "version": "1"
             }
+          },
+          "record": {
+            "group": "revision",
+            "field": "record",
+            "provider": "breg.events",
+            "operation": "read",
+            "settings": {
+              "projection": "permit_review_attendance"
+            },
+            "alternativeSettings": [
+              {
+                "projection": "permit_review_current"
+              }
+            ]
           }
         },
         "settings": {
           "action": "issue_permit"
         },
         "exclusiveKey": "application",
-        "recovery": {
-          "method": "lookup",
-          "protection": "business-key",
-          "maximumAttempts": 3,
-          "retryDelaySeconds": 5,
-          "windowSeconds": 3600,
-          "evidenceSeconds": 86400
-        }
+        "requires": [
+          {
+            "group": "public_places",
+            "field": "site",
+            "provider": "casework.municipal",
+            "operation": "ask",
+            "settings": {
+              "policy": "public_places",
+              "office": "places",
+              "version": "1"
+            },
+            "code": "free",
+            "inputs": {
+              "subject": {
+                "group": "revision",
+                "field": "application",
+                "provider": "breg.events",
+                "operation": "read",
+                "settings": {
+                  "projection": "permit_review_attendance"
+                },
+                "alternativeSettings": [
+                  {
+                    "projection": "permit_review_current"
+                  }
+                ]
+              },
+              "venue": {
+                "group": "revision",
+                "field": "venue",
+                "provider": "breg.events",
+                "operation": "read",
+                "settings": {
+                  "projection": "permit_review_attendance"
+                },
+                "alternativeSettings": [
+                  {
+                    "projection": "permit_review_current"
+                  }
+                ]
+              },
+              "day": {
+                "group": "revision",
+                "field": "day",
+                "provider": "breg.events",
+                "operation": "read",
+                "settings": {
+                  "projection": "permit_review_attendance"
+                },
+                "alternativeSettings": [
+                  {
+                    "projection": "permit_review_current"
+                  }
+                ]
+              }
+            }
+          },
+          {
+            "group": "fire_safety",
+            "field": "access",
+            "provider": "casework.municipal",
+            "operation": "ask",
+            "settings": {
+              "policy": "fire_safety",
+              "office": "fire",
+              "version": "1"
+            },
+            "code": "clear",
+            "inputs": {
+              "subject": {
+                "group": "revision",
+                "field": "application",
+                "provider": "breg.events",
+                "operation": "read",
+                "settings": {
+                  "projection": "permit_review_attendance"
+                },
+                "alternativeSettings": [
+                  {
+                    "projection": "permit_review_current"
+                  }
+                ]
+              },
+              "venue": {
+                "group": "revision",
+                "field": "venue",
+                "provider": "breg.events",
+                "operation": "read",
+                "settings": {
+                  "projection": "permit_review_attendance"
+                },
+                "alternativeSettings": [
+                  {
+                    "projection": "permit_review_current"
+                  }
+                ]
+              },
+              "day": {
+                "group": "revision",
+                "field": "day",
+                "provider": "breg.events",
+                "operation": "read",
+                "settings": {
+                  "projection": "permit_review_attendance"
+                },
+                "alternativeSettings": [
+                  {
+                    "projection": "permit_review_current"
+                  }
+                ]
+              }
+            }
+          }
+        ]
       }
     ]
   }

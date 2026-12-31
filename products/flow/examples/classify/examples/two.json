@@ -1,5 +1,5 @@
 {
-  "apiVersion": "id.registrystack.org/formats/flow/example/v1alpha1",
+  "apiVersion": "id.registrystack.org/formats/flow/example/v1alpha2",
   "kind": "FlowExample",
   "process": "classify",
   "input": {
@@ -14,7 +14,6 @@
       }
     ]
   },
-  "responses": {},
   "expect": {
     "rule": {
       "classes[0]": "rule_1",
@@ -40,5 +39,6 @@
     "calls": [],
     "end": "done",
     "output": {}
-  }
+  },
+  "events": []
 }

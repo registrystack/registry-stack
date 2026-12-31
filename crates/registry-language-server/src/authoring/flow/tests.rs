@@ -79,7 +79,7 @@ fn a_connection_does_not_admit_another_root_or_an_incompatible_export() {
             "name-only" => snapshot.files[2].role = Role::Asset,
             "wrong-version" => {
                 snapshot.files[2] =
-                    File::source(REGISTER.into(), &BREG.replace("v1alpha1", "v2"), 4)
+                    File::source(REGISTER.into(), &BREG.replace("v1alpha2", "v2"), 4)
             }
             "wrong-owner" => {
                 snapshot.files[2] = File::source(
@@ -266,7 +266,7 @@ fn flow_round_hover_requires_a_v1alpha2_merge_and_both_attributes() {
     let text = BPMN.replace("</process>", &format!("{gateway}</process>"));
     let hover = |text: &str, profile: &str, needle: &str| {
         let mut snapshot = capture(text);
-        snapshot.files[0] = File::source(PROJECT.into(), &FLOW.replace("v1alpha1", profile), 4);
+        snapshot.files[0] = File::source(PROJECT.into(), &FLOW.replace("v1alpha2", profile), 4);
         run(&snapshot, PROCESS, text, needle, Operation::Hover)
     };
     for needle in ["again", "3\" flow:exhausted", "limit"] {

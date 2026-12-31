@@ -1,8 +1,7 @@
 {
-  "apiVersion": "id.registrystack.org/formats/flow/provider/v1alpha1",
+  "apiVersion": "id.registrystack.org/formats/flow/provider/v1alpha2",
   "kind": "FlowProvider",
   "version": "1",
-  "capabilityVersion": 2,
   "provider": "service.directory",
   "requests": {
     "compare": {
@@ -11,12 +10,20 @@
         "branchId": {
           "type": "reference",
           "basis": "confirmed",
-          "resource": {"source": "breg.branches", "kind": "record", "name": "branch"}
+          "resource": {
+            "source": "breg.branches",
+            "kind": "record",
+            "name": "branch"
+          }
         },
         "counterId": {
           "type": "reference",
           "basis": "confirmed",
-          "resource": {"source": "breg.counters", "kind": "record", "name": "counter"}
+          "resource": {
+            "source": "breg.counters",
+            "kind": "record",
+            "name": "counter"
+          }
         }
       }
     }
