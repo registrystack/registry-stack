@@ -268,6 +268,7 @@ impl Site<'_> {
 /// One product a Function names, with the roles it can carry there.
 struct Reach<'a> {
     binding: &'a Binding,
+    role_key: &'a str,
     range: Option<Range>,
     roles: &'a [LocalId],
     as_service: bool,
@@ -362,6 +363,7 @@ impl<'a> Service<'a> {
         for product in &function.as_caller {
             reaches.push(Reach {
                 binding: self.binding(product)?,
+                role_key: product.role_key(),
                 range: item(node, "asCaller", product.name.as_str()),
                 roles: page,
                 as_service: false,
@@ -372,6 +374,7 @@ impl<'a> Service<'a> {
             for product in &authority.products {
                 reaches.push(Reach {
                     binding: self.binding(product)?,
+                    role_key: product.role_key(),
                     range: item(service, "products", product.name.as_str()),
                     roles: std::slice::from_ref(&authority.role),
                     as_service: true,
@@ -390,14 +393,14 @@ impl<'a> Service<'a> {
     }
 
     /// The access profiles a role carries at a register it reaches.
-    fn profiles(&self, role: &str, binding: &Binding) -> &'a [String] {
-        if binding.product != "breg" {
+    fn profiles(&self, role: &str, reach: &Reach<'_>) -> &'a [String] {
+        if reach.binding.product != "breg" {
             return &[];
         }
         self.declaration
             .roles
             .get(role)
-            .and_then(|r| r.get(&binding.product))
+            .and_then(|r| r.get(reach.role_key))
             .map(Vec::as_slice)
             .unwrap_or_default()
     }
@@ -461,12 +464,12 @@ impl<'a> Service<'a> {
                     {
                         continue;
                     }
-                    let profiles = self.profiles(role, reach.binding);
+                    let profiles = self.profiles(role, &reach);
                     let tokens = self
                         .roles
                         .get(role)
                         .and_then(|(_, node)| node.get("accessProfiles"))
-                        .map(|p| list(p, "breg"))
+                        .map(|p| list(p, reach.role_key))
                         .unwrap_or_default();
                     let tokens = tokens
                         .iter()
@@ -502,7 +505,7 @@ impl<'a> Service<'a> {
                     continue;
                 }
                 for role in reach.roles {
-                    for profile in self.profiles(role.as_str(), reach.binding) {
+                    for profile in self.profiles(role.as_str(), &reach) {
                         let route = Route {
                             function,
                             node,

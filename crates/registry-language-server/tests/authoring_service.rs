@@ -21,7 +21,7 @@ products:
 roles:
   public-searcher:
     actorKind: service
-    accessProfiles: {breg: [public-search]}
+    accessProfiles: {licences: [public-search]}
 functions:
   search-licences:
     callers: {public: {}}
@@ -103,10 +103,14 @@ fn query(selection: &str, files: &[(&str, &str)], operation: &str, selector: Val
 }
 
 fn position(source: &str, needle: &str) -> Value {
+    position_on_line(source, needle, needle)
+}
+
+fn position_on_line(source: &str, marker: &str, needle: &str) -> Value {
     let (line, row) = source
         .lines()
         .enumerate()
-        .find(|(_, row)| row.contains(needle))
+        .find(|(_, row)| row.contains(marker))
         .unwrap();
     let character = row.split_once(needle).unwrap().0.encode_utf16().count() + 1;
     json!({"position":{"file":"app/service.yaml","line":line,"character":character,"version":1}})
@@ -405,11 +409,63 @@ fn only_row_boundaries_can_use_the_implicit_record_id() {
 }
 
 #[test]
-fn one_profile_reference_with_two_eligible_bindings_is_ambiguous() {
-    let service = SERVICE.replace("products: [licences]", "products: [licences, archive]");
+fn a_product_name_cannot_select_a_profile_across_two_registers() {
+    let service = SERVICE
+        .replace("licences: [public-search]", "breg: [public-search]")
+        .replace("products: [licences]", "products: [licences, archive]");
     let answer = service_query(&service, "definition", position(&service, "public-search]"));
-    assert_eq!(answer["coverage"]["status"], "ambiguous", "{answer}");
+    assert_eq!(answer["coverage"]["status"], "unavailable", "{answer}");
     assert_eq!(answer["locations"], json!([]));
+}
+
+#[test]
+fn a_single_named_register_uses_the_product_key_for_its_profiles() {
+    let service = SERVICE
+        .replace("      archive: {path: ../archive}\n", "")
+        .replace("licences: [public-search]", "breg: [public-search]");
+    let answer = service_query(&service, "definition", position(&service, "public-search]"));
+    assert_eq!(answer["locations"][0]["file"], "licences/registry.yaml");
+    let access = service_query(&service, "access", position(&service, "search-licences:"));
+    assert_eq!(access["facts"][0]["instance"], "licences");
+    assert_eq!(access["facts"][0]["profile"], "public-search");
+}
+
+#[test]
+fn each_register_resolves_its_own_profile_and_access_when_names_match() {
+    let service = SERVICE.replace(
+        " {licences: [public-search]}",
+        "\n      licences: [public-search]\n      archive: [public-search]",
+    ) + "  search-archive:\n    callers: {public: {}}\n    asService: {role: public-searcher, products: [archive]}\n";
+    let archive = REGISTER.replace("[licence-number, holder-name]", "[licence-number, status]");
+    let files = [
+        ("app/service.yaml", service.as_str()),
+        ("licences/registry.yaml", REGISTER),
+        ("archive/registry.yaml", archive.as_str()),
+        ("app/functions/search-licences/index.ts", ""),
+        ("app/functions/search-archive/index.ts", ""),
+    ];
+    for (project, field) in [("licences", "holder-name"), ("archive", "status")] {
+        let token = position_on_line(
+            &service,
+            &format!("{project}: [public-search]"),
+            "public-search]",
+        );
+        let definition = query("app/service.yaml", &files, "definition", token);
+        let locations = definition["locations"].as_array().unwrap();
+        assert_eq!(locations.len(), 1, "{definition}");
+        assert_eq!(locations[0]["file"], format!("{project}/registry.yaml"));
+        let result = query(
+            "app/service.yaml",
+            &files,
+            "access",
+            position(&service, &format!("search-{project}:")),
+        );
+        let facts = result["facts"].as_array().unwrap();
+        assert_eq!(facts.len(), 1, "{result}");
+        assert_eq!(facts[0]["instance"], project);
+        assert_eq!(facts[0]["profile"], "public-search");
+        assert_eq!(facts[0]["readableFields"], json!(["licence-number", field]));
+    }
 }
 
 #[test]
@@ -821,7 +877,7 @@ fn generated(numbers: impl Iterator<Item = usize> + Clone) -> (String, String) {
     let mut service = head.to_owned();
     for n in numbers.clone() {
         service.push_str(&format!(
-            "  role-{n:04}:\n    actorKind: service\n    accessProfiles: {{breg: [profile-{n:04}]}}\n"
+            "  role-{n:04}:\n    actorKind: service\n    accessProfiles: {{licences: [profile-{n:04}]}}\n"
         ));
     }
     service.push_str("functions:\n");
