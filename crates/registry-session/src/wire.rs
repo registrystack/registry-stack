@@ -467,6 +467,12 @@ pub const FUNCTION_PROBLEMS: &[(&str, &str, &[u16], &str)] = &[
         &[500],
         "The function could not complete the call.",
     ),
+    (
+        "party-unknown",
+        "Chosen party unknown",
+        &[500],
+        "The platform does not say whether the person chose a party. Update Session and generate its gateway configuration again.",
+    ),
 ];
 
 /// The function problems the gateway answers itself, on a function route,

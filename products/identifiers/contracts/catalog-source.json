@@ -213,6 +213,12 @@
       "reason": "The error unit test constructs this unknown Problem to verify that outcome and resend behavior depend only on HTTP status."
     },
     {
+      "path": "crates/registry-flow-host/src/proxy_tests.rs",
+      "uri": "https://id.registrystack.org/problems/registry-breg/gateway/refused",
+      "classification": "fixture",
+      "reason": "This Problem has a code that the Base Registry Engine does not define. The test proves that Flow draws no conclusion from it."
+    },
+    {
       "path": "crates/registry-breg-client/tests/fixtures/proposal-response-tolerance.json",
       "uri": "https://id.registrystack.org/problems/registry-breg/1future/refused",
       "classification": "fixture",

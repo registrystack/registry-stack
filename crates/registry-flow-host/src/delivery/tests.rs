@@ -117,10 +117,20 @@ fn a_message_without_a_recipient_says_why_and_never_repeats_the_address() {
         ("person@example,test", Transport::Smtp),
         ("+15555550100", Transport::Email),
         ("person@example.test", Transport::Sms),
+        ("555 0100", Transport::Sms),
     ] {
         assert_eq!(recipient(Some(given), channel), Err("invalid-address"));
     }
-    assert!(recipient(Some("person@example.test"), Transport::Smtp).is_ok());
+    // A space at either end is no part of the address.
+    for given in ["person@example.test", " person@example.test\n"] {
+        let found = recipient(Some(given), Transport::Smtp);
+        assert_eq!(
+            found,
+            Ok(registry_notifications_client::Recipient::Email(
+                "person@example.test".into()
+            ))
+        );
+    }
 }
 
 /// The check knows no transport, so the host refuses the wrong kind.

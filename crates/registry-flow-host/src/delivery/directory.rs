@@ -142,8 +142,10 @@ pub(super) fn recipient(
     given: Option<&str>,
     channel: Transport,
 ) -> std::result::Result<Recipient, &'static str> {
+    // A person who types or pastes an address often leaves a space at its end.
     let text = given
-        .filter(|text| !text.trim().is_empty())
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
         .ok_or(NO_ADDRESS)?;
     address(text)
         .filter(|found| carries(channel, found))

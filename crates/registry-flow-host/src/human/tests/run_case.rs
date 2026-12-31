@@ -168,6 +168,7 @@ fn a_policy_that_keeps_the_person_who_asked_away_needs_that_person() {
     let problem = office.config.preflight_problem("offices.review").unwrap();
     assert_eq!(problem.code, "flow.review.case-unavailable");
     assert!(problem.suggested_action.contains("excludeInitiator"));
+    assert!(problem.suggested_action.contains("public reasons"));
 }
 
 #[test]
