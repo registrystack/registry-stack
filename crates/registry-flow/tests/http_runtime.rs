@@ -113,6 +113,9 @@ async fn run_quote(versioned: bool, migration: Option<&str>, restore: Option<&st
         "sweepSeconds":1,"maximumDelaySeconds":10,
         "retention":{"payloadSeconds":3600,"historySeconds":3600,"auditSeconds":86400,"backupSeconds":86400}
     });
+    if versioned {
+        config["authentication"]["clientActorKinds"] = json!({"counter":"service"});
+    }
     let ca = std::env::var("FLOW_TEST_CA").ok();
     if migration.is_some() {
         config["listener"]["tlsTermination"] = json!("operator-controlled-upstream");
@@ -181,6 +184,12 @@ async fn run_quote(versioned: bool, migration: Option<&str>, restore: Option<&st
     assert_eq!(plan["retention"], config["retention"]);
     assert_eq!(plan["admissionKeyRetention"], "indefinite");
     assert_eq!(plan["exclusiveTargets"], json!([]));
+    let undeclared = &plan["undeclaredCallers"];
+    if versioned {
+        assert!(undeclared.is_null());
+    } else {
+        assert_eq!(undeclared["clients"], json!(["counter"]));
+    }
     assert_eq!(plan["exclusiveScope"], "one-ledger");
     assert!(!command()
         .args([
@@ -263,6 +272,17 @@ async fn run_quote(versioned: bool, migration: Option<&str>, restore: Option<&st
         (json!({"aud":"another"}), 401),
         (json!({"client_id":"not-approved"}), 401),
         (json!({"registry_actor_kind":"human"}), 403),
+        (json!({"registry_actor_kind":"agent"}), 403),
+        // Without the claim, only the operator can say that it is a service.
+        (
+            json!({"registry_actor_kind":null}),
+            if versioned { 200 } else { 403 },
+        ),
+        // This is no claim that Flow knows, so it says nothing.
+        (
+            json!({"registry_actor_kind":null,"actor_kind":"service"}),
+            if versioned { 200 } else { 403 },
+        ),
         (json!({"scope":"unassigned"}), 403),
         (
             json!({(registry_platform_oidc::POSTURE_CLAIM): "development"}),

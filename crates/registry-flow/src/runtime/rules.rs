@@ -5,8 +5,8 @@
 use super::RuntimeConfig;
 use crate::Error;
 use registry_platform_config::{
-    ConfigBlockError, ConfigBlockErrorKind, DatabaseTransport, DevelopmentWitness, JwksSource,
-    RuntimeFileCheck, TlsTermination,
+    ConfigBlockError, ConfigBlockErrorKind, DatabaseTransport, DeclaredActorKind,
+    DevelopmentWitness, JwksSource, RuntimeFileCheck, TlsTermination,
 };
 use registry_platform_yaml::Diagnostic;
 
@@ -217,6 +217,45 @@ pub(super) fn problems(
             "flow.runtime.delay-within-sweep",
             "maximumDelaySeconds must be more than sweepSeconds",
             "Raise maximumDelaySeconds, or lower sweepSeconds.",
+        ));
+    }
+    let kinds = &config.authentication;
+    if kinds.actor_kind.is_some() && kinds.client_actor_kinds.is_some() {
+        found.push(Problem::new(
+            Error::Invalid,
+            "/authentication/clientActorKinds",
+            "platform.oidc.actor-kind-twice",
+            "actorKind and clientActorKinds are both written",
+            "Declare one kind for the whole issuer with actorKind, or one per client with clientActorKinds.",
+        ));
+    }
+    let clients = kinds.client_actor_kinds.iter().flat_map(|k| &k.get().0);
+    let declared = kinds
+        .actor_kind
+        .iter()
+        .map(|kind| ("/authentication/actorKind".to_owned(), kind.get().0))
+        .chain(clients.clone().map(|(client, kind)| {
+            let client = key(client.as_str());
+            (format!("/authentication/clientActorKinds/{client}"), *kind)
+        }));
+    for (pointer, kind) in declared {
+        if kind != DeclaredActorKind::Service {
+            found.push(Problem::new(
+                Error::Denied,
+                pointer,
+                "flow.runtime.caller-not-service",
+                "only a service may call Flow",
+                "Write service, or remove the declaration.",
+            ));
+        }
+    }
+    for (client, _) in clients.filter(|(client, _)| !config.clients.contains_key(*client)) {
+        found.push(Problem::new(
+            Error::Denied,
+            format!("/authentication/clientActorKinds/{}", key(client.as_str())),
+            "platform.oidc.actor-kind-for-unadmitted-client",
+            "clientActorKinds names a client this entry does not admit",
+            "Name only clients listed under clients, or add the client there.",
         ));
     }
     if config.clients.is_empty() {

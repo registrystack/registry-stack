@@ -8,8 +8,8 @@ use registry_platform_audit::{
 };
 use registry_platform_config as cfg;
 use registry_platform_oidc::{
-    call_context::CallContextVerifier, parse_static_jwks, JwksFetcher, JwksFetcherConfig,
-    TokenVerifier, TokenVerifierConfig,
+    call_context::CallContextVerifier, parse_static_jwks, DeclaredKinds, JwksFetcher,
+    JwksFetcherConfig, TokenVerifier, TokenVerifierConfig,
 };
 use registry_platform_posture::{declared, DeclaredPosture, Posture};
 use registry_platform_yaml::{BoundedU32, Diagnostic, ExternalId, LocalId, Source};
@@ -51,16 +51,37 @@ pub struct RuntimeConfig {
     retention: Retention,
 }
 
-/// The one issuer of the services' tokens, beside the keys that let Flow
-/// verify what Session says about the person behind a call.
+/// The one issuer of the services' tokens, the keys that let Flow verify what
+/// Session says about the person behind a call, and what the operator declares
+/// about the kind of the callers.
+/// Only a service may call. A token states its kind in the claim
+/// `registry_actor_kind`, or the operator declares it here.
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "camelCase")]
 pub struct AuthenticationConfig {
     #[serde(rename(deserialize = "registry-platform-yaml/shared-block/oidc-issuer"))]
+    #[cfg_attr(feature = "schema", schemars(flatten))]
     oidc: cfg::OidcIssuerConfig,
+    /// Verify Session's signed call context when present. If omitted, ignore
+    /// `Txn-Token`, and no start names a person.
     #[serde(default)]
     call_context: Option<cfg::CallContextVerifierConfig>,
+    /// Every token from this issuer belongs to a service.
+    #[serde(default)]
+    #[cfg_attr(
+        feature = "schema",
+        schemars(with = "cfg::Stated<cfg::IssuerActorKind>")
+    )]
+    actor_kind: Option<cfg::Stated<cfg::IssuerActorKind>>,
+    /// Tokens from each named client belong to a service. Not combined with
+    /// `actorKind`.
+    #[serde(default)]
+    #[cfg_attr(
+        feature = "schema",
+        schemars(with = "cfg::Stated<cfg::ClientActorKinds>")
+    )]
+    client_actor_kinds: Option<cfg::Stated<cfg::ClientActorKinds>>,
 }
 
 impl RuntimeConfig {
@@ -70,6 +91,35 @@ impl RuntimeConfig {
 
     pub fn service(&self) -> &Path {
         &self.service
+    }
+}
+
+impl AuthenticationConfig {
+    fn declared(&self) -> DeclaredKinds {
+        match (&self.actor_kind, &self.client_actor_kinds) {
+            (Some(kind), _) => DeclaredKinds::Issuer(kind.get().0.into()),
+            (None, Some(kinds)) => DeclaredKinds::Clients(
+                kinds
+                    .get()
+                    .0
+                    .iter()
+                    .map(|(client, kind)| (client.to_string(), (*kind).into()))
+                    .collect(),
+            ),
+            (None, None) => DeclaredKinds::None,
+        }
+    }
+
+    /// The clients whose tokens must say themselves that they are a service.
+    fn undeclared<'a>(&self, clients: &'a BTreeMap<ExternalId, ClientAccess>) -> Vec<&'a str> {
+        let declared = self.client_actor_kinds.as_ref().map(|kinds| &kinds.get().0);
+        clients
+            .keys()
+            .filter(|client| {
+                self.actor_kind.is_none() && declared.is_none_or(|d| !d.contains_key(*client))
+            })
+            .map(ExternalId::as_str)
+            .collect()
     }
 }
 
@@ -532,6 +582,14 @@ impl Runtime {
             "auditSeconds": retention.audit_seconds.get(),
             "backupSeconds": retention.backup_seconds.get(),
         });
+        let config = &self.loaded.config;
+        let undeclared = config.authentication.undeclared(&config.clients);
+        if !undeclared.is_empty() {
+            value["undeclaredCallers"] = json!({
+                "clients": undeclared,
+                "remedy": "Flow refuses their tokens unless each one carries registry_actor_kind: service. If the issuer cannot add this claim, declare the client in authentication.clientActorKinds."
+            });
+        }
         value["admissionKeyRetention"] = json!("indefinite");
         value["exclusiveScope"] = json!("one-ledger");
         value["exclusiveTargets"] = json!(self.plan.exclusive_targets());
@@ -604,6 +662,7 @@ impl Runtime {
         .await?;
         Ok(Arc::new(Api {
             flow,
+            declared: self.loaded.config.authentication.declared(),
             verifier: self.verifier,
             call_context: self.call_context,
             machines: self.machines,

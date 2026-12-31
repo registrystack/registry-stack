@@ -98,7 +98,31 @@ fn production_is_the_default_and_checks_listener_roles_and_scopes_offline() {
         let report = inspect(&valid);
         assert_eq!(report["ok"], true, "{report}");
     }
+    let kinds = |text: &str| production.replace("\nclients:\n", &format!("\n{text}\nclients:\n"));
+    for declared in [
+        "  actorKind: service",
+        "  clientActorKinds: {counter: service}",
+        "  clientActorKinds: {counter: service, supervisor: service}",
+    ] {
+        let report = inspect(&kinds(declared));
+        assert_eq!(report["ok"], true, "{declared} {report}");
+    }
     for (text, pointer) in [
+        (kinds("  actorKinds: service"), "/authentication/actorKinds"),
+        (kinds("  actorKind: human"), "/authentication/actorKind"),
+        (kinds("  actorKind: agent"), "/authentication/actorKind"),
+        (
+            kinds("  clientActorKinds: {counter: human}"),
+            "/authentication/clientActorKinds/counter",
+        ),
+        (
+            kinds("  clientActorKinds: {another: service}"),
+            "/authentication/clientActorKinds/another",
+        ),
+        (
+            kinds("  actorKind: service\n  clientActorKinds: {counter: service}"),
+            "/authentication/clientActorKinds",
+        ),
         (example.to_string(), "/listener/tlsTermination"),
         (production.replace("127.0.0.1", "0.0.0.0"), "/listener/bind"),
         (

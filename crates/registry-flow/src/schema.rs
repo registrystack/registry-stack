@@ -31,20 +31,21 @@ fn runtime() -> serde_json::Result<Value> {
     doc["properties"]["listener"]["description"] = json!(
         "Production accepts loopback-plaintext on loopback or operator-controlled-upstream behind a TLS terminator. Only container-private permits a wildcard bind. Development requires loopback."
     );
-    doc["$defs"]
-        .as_object_mut()
-        .expect("definitions")
-        .remove("AuthenticationConfig");
     doc["properties"]["authentication"] = json!({
         "unevaluatedProperties":false,
-        "allOf":[{"$ref":"#/$defs/OidcIssuerConfig"},
+        "allOf":[{"$ref":"#/$defs/AuthenticationConfig"},
         {"required":["jwksSource"],"properties":{"jwksSource":{
             "type":"object", "additionalProperties":false,
             "required":["type","documentRef"],
             "properties":{"type":{"const":"static"},"documentRef":{"$ref":"#/$defs/SecretReference"}}
-        },"callContext":{"$ref":"#/$defs/CallContextVerifierConfig",
-            "description":"Verify Session's signed call context when present. If omitted, ignore Txn-Token, and no start names a person."
-        }}}]
+        },
+            "callContext":{"$ref":"#/$defs/CallContextVerifierConfig",
+                "description":"Verify Session's signed call context when present. If omitted, ignore Txn-Token, and no start names a person."
+            },
+            "actorKind":{"const":"service"},
+            "clientActorKinds":{"additionalProperties":{"const":"service"}}
+        }},
+        {"not":{"required":["actorKind","clientActorKinds"]}}]
     });
     doc["properties"]["database"] = json!({"unevaluatedProperties":false,
         "description":"Production requires separate runtime and migration logins on the same database. Only migrate and apply resolve the migration credential. Plaintext requires numeric loopback.",

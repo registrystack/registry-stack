@@ -99,6 +99,7 @@ impl Portal {
                     JwksFetcherConfig::defaults(),
                 )),
             ),
+            declared: registry_platform_oidc::DeclaredKinds::None,
             call_context: Some(CallContext {
                 verifier: CallContextVerifier::from_jwks_bytes(SESSION, &jwks(&session)).unwrap(),
                 audience: AUDIENCE.into(),
@@ -135,7 +136,7 @@ impl Portal {
             "at+jwt",
             self.services.kid.as_deref().unwrap(),
             json!({"iss":ISSUER,"aud":AUDIENCE,"client_id":client,"sub":client,"scope":"start all",
-                "iat":now,"exp":now+120,"actor_kind":"service","jti":Uuid::new_v4()}),
+                "iat":now,"exp":now+120,"registry_actor_kind":"service","jti":Uuid::new_v4()}),
         )
     }
 

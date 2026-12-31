@@ -167,7 +167,7 @@ async fn lookup_pages_use_the_last_visible_pair() {
             key.kid.as_deref().unwrap(),
             json!({
                 "iss":issuer, "aud":"registry-flow","client_id":"counter","sub":"counter",
-                "scope":scope, "iat":now,"exp":now+120,"actor_kind":"service","jti":Uuid::new_v4()
+                "scope":scope, "iat":now,"exp":now+120,"registry_actor_kind":"service","jti":Uuid::new_v4()
             }),
         )
     };
@@ -197,6 +197,7 @@ async fn lookup_pages_use_the_last_visible_pair() {
         flow: flow.clone(),
         verifier,
         call_context: None,
+        declared: registry_platform_oidc::DeclaredKinds::None,
         machines: BTreeMap::from([("counter".into(), machine)]),
         hooks: BTreeMap::new(),
     });

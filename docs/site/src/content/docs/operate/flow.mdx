@@ -163,6 +163,10 @@ Pin both image digests from the same release. If you use `caBundleRef`, give eac
 
 1. Mount the approved package, service roles and provider exports read-only.
    Set the approved package digest, trusted issuer, audience, public keys and [caller permissions](../../security/flow/).
+   Every access token must say that its caller is a service, with the claim `registry_actor_kind: service`.
+   If the issuer cannot add this claim, declare it in the runtime file, under `authentication`.
+   Write `actorKind: service` for all clients of the issuer, or name single clients: `clientActorKinds: {counter: service}`.
+   The plan lists under `undeclaredCallers` every client whose tokens need the claim.
    Keep credentials in the operator's secret store.
    Give `apply` and `serve` the same persistent audit destination so the approval survives the activation job.
    Stop the worker before applying another plan. Only one writer can hold the audit file.

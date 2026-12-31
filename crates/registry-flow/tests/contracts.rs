@@ -86,10 +86,16 @@ fn contracts_match_the_served_routes_and_shared_blocks() {
         "AuditKeyConfig",
         "PrivateListenerConfig",
         "PackageConfig",
-        "OidcIssuerConfig",
         "CallContextVerifierConfig",
     ] {
         assert_eq!(runtime["$defs"][name], shared["$defs"][name], "{name}");
+    }
+    // The members of the issuer block stand beside the declared kinds.
+    let issuer = &shared["$defs"]["OidcIssuerConfig"];
+    let authentication = &runtime["$defs"]["AuthenticationConfig"];
+    assert_eq!(authentication["required"], issuer["required"]);
+    for (name, member) in issuer["properties"].as_object().unwrap() {
+        assert_eq!(&authentication["properties"][name], member, "{name}");
     }
 }
 

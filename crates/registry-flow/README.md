@@ -85,7 +85,7 @@ its approval.
 
 ## Call the service
 
-Give the client a short-lived access token through an enabled secret provider. Use the same identity and key for a retry of the same input. A successful admission returns a durable receipt and a status link. Only a terminal receipt confirms the process ended.
+Give the client a short-lived access token through an enabled secret provider. The token must carry `registry_actor_kind: service`, unless you declare the client under `authentication.clientActorKinds` or the whole issuer under `authentication.actorKind`. Use the same identity and key for a retry of the same input. A successful admission returns a durable receipt and a status link. Only a terminal receipt confirms the process ended.
 
 The local `call` command uses loopback. A wildcard listener resolves to
 loopback inside its own network namespace. For a service bound to a specific

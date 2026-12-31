@@ -105,7 +105,7 @@ def operator(*, documents=False, recovery=False, reconcile=False, cancel=False, 
     public.update(kid="operator-key", use="sig", alg="ES256")
     now = int(time.time())
     claims = dict(iss=issuer, aud=audience, sub="supervisor", client_id="supervisor",
-                  scope="flow:inspect", iat=now, exp=now+900, jti=str(uuid.uuid4()), actor_kind="service")
+                  scope="flow:inspect", iat=now, exp=now+900, jti=str(uuid.uuid4()), registry_actor_kind="service")
     token = jwt.encode(claims, key, algorithm="ES256", headers={"typ": "at+jwt", "kid": "operator-key"})
     # Give only the explicit results probe access to terminal outputs.
     claims.update(scope="flow:inspect flow:result", jti=str(uuid.uuid4()))
