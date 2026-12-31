@@ -14,6 +14,11 @@
   start inputs that lack the value. The digest of a changed list or contract
   changes. Stop writers and run `migrate`, because the serving role may now
   update one more column of its delivery journal.
+- A review of a filed record needs an entry in `contract.origins` for each input it shows.
+- When a write may have arrived, Flow keeps looking for its receipt after the
+  send window ends, even with an explicit `recovery`. It asks with the original
+  key until the owner stops keeping the receipt or the run reaches its deadline.
+  Only a person can authorise another send after the window ends.
 - BREAKING: `callers` in `flow.yaml` names who or what may start a flow: people
   under `page`, other systems under `machine`, a date under `schedule`. People
   and systems can stand together and a schedule stands alone. A flow that an
@@ -94,10 +99,9 @@
   could end it, and its content was never erased.
 - A document and a message of format v1alpha2 need no `recovery` and no `outputs`.
   Flow tries up to 10 times, 2 minutes apart, within one hour, and prints the
-  values in the review. After that hour it sends nothing more and keeps looking
-  for the receipt with growing pauses, for as long as the owner keeps it.
-  After a lost answer it asks with the first key. Only an
-  answer without a receipt permits the same request again. Cancelling closes
+  values in the review. After a lost answer Flow asks with the first key.
+  Within that hour only an answer without a receipt permits the same
+  request again. Cancelling closes
   the key, so a late request cannot arrive.
 - An office question, a decision and a register action of format v1alpha2 need no
   `recovery` either. Flow tries them up to 3 times, 5 seconds apart, within one
@@ -441,8 +445,8 @@
   `reconcile`. A check that became due while the worker was stopped runs at
   the next start, and a later one keeps its time. Flow looks up a write whose
   reply was lost and does not send it again without an answer of the owner. A
-  plain read may be repeated. A pause longer than the recovery time of a call
-  that was sent still leaves that call to an operator. The log gives the
+  plain read may be repeated. If the owner no longer keeps the receipt for
+  an unanswered write, an operator decides what to do. The log gives the
   number of late runs and the longest delay. The metric
   `flow_late_checks_total` counts late checks.
 - A lost database connection no longer blocks a v2 run. A step repeats its

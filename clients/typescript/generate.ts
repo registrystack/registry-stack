@@ -1256,6 +1256,8 @@ export function generate(source: string, settings: Settings = {}): string {
   const canonicalListOptions = Object.values(listRules).some(rule => rule.paginationParameters)
   const mixedRecordLists = Object.values(listRules).some(rule => rule.acceptJson)
   const mixedRecordReads = Object.values(readRoutes).some(route => route.acceptJson)
+  const callSignature = 'call<K extends keyof Operations>(operation: K, ...args: Operations[K]["required"] extends true ? [Operations[K]["input"]] : [Operations[K]["input"]?]): Promise<' +
+    (conditionalAnswers.length ? 'OperationAnswer<K>' : 'Answer<Operations[K]["output"]>') + '>'
   return [
     generatedVersionComment,
     '// Source SHA-256 ' + sourceHash,
@@ -1373,13 +1375,17 @@ export type PageOperations = {
     output: K extends "getRun" ? Schema_OwnRun : Operations[K]["output"]
   }
 }
-const ownRun = validator(rules, rules["/components/schemas/OwnRun"])
-const read = routes.getRun!
+function readRunAs(schema: "Status" | "OwnRun"): Operation {
+  const read = routes.getRun!
+  const validate = validator(rules, rules["/components/schemas/" + schema])
+  return { ...read, responses: { ...read.responses,
+    200: read.responses[200]!.map(variant => ({ ...variant, validate })) } }
+}
+const readStatus = readRunAs("Status")
 const pageRoutes: Record<keyof PageOperations, Operation> = {
   startRun: routes.startRun!,
   listOwnRuns: routes.listOwnRuns!,
-  getRun: { ...read, responses: { ...read.responses,
-    200: read.responses[200]!.map(variant => ({ ...variant, validate: ownRun })) } },
+  getRun: readRunAs("OwnRun"),
 }
 
 export class PageClient {
@@ -1408,11 +1414,18 @@ export class PageClient {
     '    assertClientVersion(' + quote(packageVersion) + ')',
     '    this.#transport = transport',
     '  }',
-    '  async call<K extends keyof Operations>(operation: K, ...args: Operations[K]["required"] extends true ? [Operations[K]["input"]] : [Operations[K]["input"]?]): Promise<' +
-      (conditionalAnswers.length ? 'OperationAnswer<K>' : 'Answer<Operations[K]["output"]>') + '> {',
+    ...(product === 'flow' ? [
+      '  call(operation: "getRun", options: Operations["getRun"]["input"] & { headers?: { "Txn-Token"?: never } }): Promise<Answer<Schema_Status>>',
+      '  ' + callSignature,
+    ] : []),
+    '  async ' + callSignature + ' {',
     '    return this.#call(operation, args[0])' + (conditionalAnswers.length ? ' as Promise<OperationAnswer<K>>' : ''),
     '  }',
     '  #call<T>(operation: string, options: RequestValues = {}): Promise<Answer<T>> {',
+    ...(product === 'flow' ? [
+      '    if (operation === "getRun" && !Object.entries(options.headers ?? {}).some(([key, value]) =>',
+      '      key.toLowerCase() === "txn-token" && value !== undefined)) return this.#transport.call(readStatus, options)',
+    ] : []),
     '    const route = routes[operation]',
     '    if (!route) throw new TypeError("Unknown operation")',
     ...(actionReceipts.length ? [

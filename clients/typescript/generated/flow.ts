@@ -229,13 +229,17 @@ export type PageOperations = {
     output: K extends "getRun" ? Schema_OwnRun : Operations[K]["output"]
   }
 }
-const ownRun = validator(rules, rules["/components/schemas/OwnRun"])
-const read = routes.getRun!
+function readRunAs(schema: "Status" | "OwnRun"): Operation {
+  const read = routes.getRun!
+  const validate = validator(rules, rules["/components/schemas/" + schema])
+  return { ...read, responses: { ...read.responses,
+    200: read.responses[200]!.map(variant => ({ ...variant, validate })) } }
+}
+const readStatus = readRunAs("Status")
 const pageRoutes: Record<keyof PageOperations, Operation> = {
   startRun: routes.startRun!,
   listOwnRuns: routes.listOwnRuns!,
-  getRun: { ...read, responses: { ...read.responses,
-    200: read.responses[200]!.map(variant => ({ ...variant, validate: ownRun })) } },
+  getRun: readRunAs("OwnRun"),
 }
 
 export class PageClient {
@@ -259,10 +263,14 @@ export class Client {
     assertClientVersion("0.63.0")
     this.#transport = transport
   }
+  call(operation: "getRun", options: Operations["getRun"]["input"] & { headers?: { "Txn-Token"?: never } }): Promise<Answer<Schema_Status>>
+  call<K extends keyof Operations>(operation: K, ...args: Operations[K]["required"] extends true ? [Operations[K]["input"]] : [Operations[K]["input"]?]): Promise<Answer<Operations[K]["output"]>>
   async call<K extends keyof Operations>(operation: K, ...args: Operations[K]["required"] extends true ? [Operations[K]["input"]] : [Operations[K]["input"]?]): Promise<Answer<Operations[K]["output"]>> {
     return this.#call(operation, args[0])
   }
   #call<T>(operation: string, options: RequestValues = {}): Promise<Answer<T>> {
+    if (operation === "getRun" && !Object.entries(options.headers ?? {}).some(([key, value]) =>
+      key.toLowerCase() === "txn-token" && value !== undefined)) return this.#transport.call(readStatus, options)
     const route = routes[operation]
     if (!route) throw new TypeError("Unknown operation")
     return this.#transport.call(route, options)

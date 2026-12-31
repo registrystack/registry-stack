@@ -74,7 +74,7 @@ impl Partner {
         seen.iter().filter(|m| *m == method).count()
     }
 
-    async fn serve(&self, reply: impl Fn(&str) -> (u16, Value)) {
+    async fn serve(&self, reply: impl AsyncFn(&str) -> (u16, Value)) {
         let listener = TcpListener::from_std(self.listener.try_clone().unwrap()).unwrap();
         loop {
             let (socket, _) = listener.accept().await.unwrap();
@@ -87,14 +87,14 @@ impl Partner {
         }
     }
 
-    async fn answer<S>(&self, mut socket: S, reply: &impl Fn(&str) -> (u16, Value))
+    async fn answer<S>(&self, mut socket: S, reply: &impl AsyncFn(&str) -> (u16, Value))
     where
         S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
     {
         let head = receive(&mut socket).await;
         let method = head.split(' ').next().unwrap().to_owned();
         self.seen.lock().unwrap().push(method);
-        let (status, body) = reply(&head);
+        let (status, body) = reply(&head).await;
         respond(socket, status, &body.to_string()).await;
     }
 }
@@ -104,7 +104,7 @@ async fn serving<T>(
     paths: &Paths,
     prior: &[Paths],
     partner: &Partner,
-    reply: impl Fn(&str) -> (u16, Value),
+    reply: impl AsyncFn(&str) -> (u16, Value),
     work: impl Future<Output = T>,
 ) -> T {
     tokio::select! {
@@ -149,7 +149,12 @@ async fn desk(paths: &Paths, prior: &[Paths]) -> Arc<Api> {
     runtime.api(database, prior).await.unwrap()
 }
 
-async fn order(paths: &Paths, prior: &[Paths], run: uuid::Uuid, action: Action) {
+async fn order(
+    paths: &Paths,
+    prior: &[Paths],
+    run: uuid::Uuid,
+    action: Action,
+) -> registry_flow::Result<()> {
     let api = desk(paths, prior).await;
     let status = api.flow.status(&operator(), run).await.unwrap();
     let command = Command {
@@ -161,7 +166,12 @@ async fn order(paths: &Paths, prior: &[Paths], run: uuid::Uuid, action: Action) 
         send_again: false,
         report: None,
     };
-    api.flow.command(&operator(), run, &command).await.unwrap();
+    let result = api.flow.command(&operator(), run, &command).await;
+    if matches!(result, Err(registry_flow::Error::NothingToAsk(_))) {
+        let after = api.flow.status(&operator(), run).await.unwrap();
+        assert_eq!(after.revision, status.revision);
+    }
+    result.map(|_| ())
 }
 
 /// Wait in the ledger until the run has this state and reason.
@@ -217,7 +227,7 @@ fn parcel_rules() -> Value {
 }
 
 /// The booking that the partner made for the first request.
-fn booked(head: &str) -> (u16, Value) {
+async fn booked(head: &str) -> (u16, Value) {
     let path = head.split(' ').nth(1).unwrap();
     let key = path.rsplit('/').next().unwrap();
     let note = "x".repeat(256);
@@ -239,12 +249,18 @@ fn a_sent_write_goes_on_once_a_lowered_size_limit_is_raised_again() {
     let first = deployment("first", &[]);
     let prior = std::slice::from_ref(&first);
     let run = stage(begin(&first, "booking", application()));
-    let busy = |_head: &str| (503, json!({}));
-    stage(serving(&first, &[], &partner, busy, async {
-        while partner.count("GET") == 0 {
-            sleep(Duration::from_millis(50)).await;
+    // Stop with the first lookup in flight. Once the reply is recorded,
+    // a reconciliation can bring the next automatic lookup forward.
+    let lookup = tokio::sync::Notify::new();
+    let busy = async |head: &str| {
+        if head.starts_with("GET ") {
+            lookup.notify_one();
+            std::future::pending::<()>().await;
         }
-    }));
+        (503, json!({}))
+    };
+    stage(serving(&first, &[], &partner, busy, lookup.notified()));
+    assert_eq!(*partner.seen.lock().unwrap(), ["POST", "GET"]);
 
     for (name, limit) in [
         ("answer", "maximumResponseBytes"),
@@ -253,7 +269,7 @@ fn a_sent_write_goes_on_once_a_lowered_size_limit_is_raised_again() {
         let lowered = deployment(name, &[(limit, json!(64))]);
         stage(activate(&lowered, prior));
         let asked = partner.count("GET");
-        stage(order(&lowered, prior, run, Action::Reconcile));
+        stage(order(&lowered, prior, run, Action::Reconcile)).unwrap();
         let held = until(&lowered, run, "blocked", Some("owner-unavailable"));
         stage(serving(&lowered, prior, &partner, booked, held));
         // An answer over the limit came from the partner. A lookup over the
@@ -263,7 +279,7 @@ fn a_sent_write_goes_on_once_a_lowered_size_limit_is_raised_again() {
 
     let raised = deployment("raised", &[("maximumResponseBytes", json!(4096))]);
     stage(activate(&raised, prior));
-    stage(order(&raised, prior, run, Action::Reconcile));
+    stage(order(&raised, prior, run, Action::Reconcile)).unwrap();
     let completed = until(&raised, run, "completed", None);
     stage(serving(&raised, prior, &partner, booked, completed));
     assert_eq!(partner.count("POST"), 1);
@@ -286,10 +302,19 @@ fn dispatch(approved_request_bytes: u32) -> (Installation, Paths, Partner, uuid:
 #[ignore = "fresh loopback FLOW_TEST_DATABASE_URL and FLOW_TEST_EXTERNAL_IP"]
 fn a_manual_write_with_an_answer_over_the_limit_waits_for_a_person() {
     let (_office, paths, partner, run) = dispatch(1024);
-    let done = |_head: &str| (200, json!({"note":"queued","extra":"x".repeat(512)}));
+    let done = async |_head: &str| (200, json!({"note":"queued","extra":"x".repeat(512)}));
     let held = || until(&paths, run, "blocked", Some("unknown"));
     stage(serving(&paths, &[], &partner, done, held()));
-    stage(order(&paths, &[], run, Action::Reconcile));
+    // There is no key to ask about. Only a person can settle this write.
+    assert_eq!(
+        stage(order(&paths, &[], run, Action::Reconcile)),
+        Err(registry_flow::Error::NothingToAsk(vec![
+            registry_flow::NotAsked {
+                reason: "unknown".into(),
+                steps: vec!["send".into()],
+            }
+        ]))
+    );
     stage(serving(&paths, &[], &partner, done, async {
         sleep(Duration::from_secs(3)).await;
         held().await;
@@ -301,7 +326,7 @@ fn a_manual_write_with_an_answer_over_the_limit_waits_for_a_person() {
 #[ignore = "fresh loopback FLOW_TEST_DATABASE_URL and FLOW_TEST_EXTERNAL_IP"]
 fn a_request_over_the_approved_limit_is_never_handed_over_and_can_be_cancelled() {
     let (_office, paths, partner, run) = dispatch(64);
-    let done = |_head: &str| (200, json!({"note":"queued"}));
+    let done = async |_head: &str| (200, json!({"note":"queued"}));
     let refused = until(&paths, run, "blocked", Some("binding-invalid"));
     stage(serving(&paths, &[], &partner, done, refused));
     let effect = stage(async {
@@ -313,7 +338,7 @@ fn a_request_over_the_approved_limit_is_never_handed_over_and_can_be_cancelled()
         (row.get::<_, bool>(0), row.get::<_, i16>(1))
     });
     assert_eq!(effect, (true, 0));
-    stage(order(&paths, &[], run, Action::Cancel));
+    stage(order(&paths, &[], run, Action::Cancel)).unwrap();
     let cancelled = until(&paths, run, "cancelled", None);
     stage(serving(&paths, &[], &partner, done, cancelled));
     assert!(partner.seen.lock().unwrap().is_empty());

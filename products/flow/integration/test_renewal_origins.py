@@ -100,6 +100,9 @@ class RenewalOrigins(unittest.TestCase):
                     report = self.export("casework", mapping, error="flow.export.incompatible")
                     diagnostic, = report["diagnostics"]
                     self.assertEqual(diagnostic["path"], f"/operations/review/0/inputs/{field}")
+                    self.assertEqual(diagnostic["message"], "The contract does not say where this input comes from.")
+                    self.assertEqual(diagnostic["suggestedAction"],
+                                     "Add an entry with the same name under contract.origins.")
 
     def test_missing_action_origin_is_refused_at_export(self):
         mapping = read(MAPPINGS / "breg.json")

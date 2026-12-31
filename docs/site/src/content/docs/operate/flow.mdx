@@ -385,7 +385,8 @@ It first waits until four times the `attemptTimeoutMilliseconds` of the operatio
 Until then the status may say `running` for up to 30 seconds, then `waiting`.
 Flow looks up each write whose reply was lost and does not send it again without an answer from its owner.
 It may repeat a plain read.
-A call that was sent has its own recovery time. If the stop outlasts it, the run is blocked and you need to [recover it](#recover-a-run).
+If the stop outlasts the send window, Flow can still ask for the original receipt.
+If the run is blocked, [check the reason before you act](#recover-a-run).
 
 Watch these metrics with a token that has `read-all`:
 
@@ -516,16 +517,20 @@ A run with the reason `execution-restarted-often` is the exception. A `reconcile
 
 {/* Evidence: crates/registry-flow/src/service.rs mark_rechecks, crates/registry-flow/src/worker/execution.rs mark_rechecks, crates/registry-flow/src/occurrence_tests/fair_lookup.rs reconcile_checks_every_held_question_once_then_waits_for_the_last_answer, crates/registry-flow/src/occurrence_tests/external.rs late_booking_proof_clears_only_the_matching_expiry_and_never_resends, crates/registry-flow/src/occurrence_tests/delivery.rs a_refused_first_try_can_be_sent_after_its_cause_was_corrected a_later_refusal_leaves_the_first_try_open_and_cancelling_closes_the_key, crates/registry-flow/src/occurrence_tests/storing.rs an_unknown_sign_in_issuer_is_named_and_can_be_corrected, crates/registry-flow-host/src/human/dispatch.rs may_send_again, crates/registry-casework/src/review/work.rs check_fresh, crates/registry-flow/src/worker/execution.rs Held HOLDS leave, crates/registry-flow/src/occurrence_tests/holds.rs each_order_gives_a_spent_read_one_more_round a_write_with_spent_tries_is_only_asked_about a_check_that_asks_nobody_says_so a_read_gets_no_round_after_the_deadline_of_the_run the_status_of_a_held_message_offers_a_check_exactly_when_it_helps an_order_to_check_a_run_that_only_waits_is_refused_and_changes_nothing an_order_to_check_answers_over_http_what_it_does */}
 
-A step whose contract leaves out `recovery` sends for up to one hour after its first request may have arrived.
-If it is still open whether it arrived, Flow sends nothing more and keeps asking the owner, first every few minutes and later once an hour.
-It does this for as long as the owner keeps the receipt, which is `evidenceSeconds` of the contract and at least one day, or until the deadline of the run.
-`flow summary` prints the value for each owner. The default is one day.
+For a write with automatic receipt checks, Flow asks the owner for the receipt under the original key if the answer is missing.
+Once the send window ends, Flow keeps asking without sending the write again, even if the contract sets `recovery`.
+The pauses grow from a few minutes to about an hour.
+With an explicit `recovery`, the search lasts up to `evidenceSeconds` from the first request that may have arrived.
+If the contract leaves out `recovery`, the send window is one hour and Flow uses the longer of `evidenceSeconds` and one day for the search.
+In both cases the run's deadline ends the search.
+Check `flow summary` for each owner's `evidenceSeconds`. The default is one day.
 A receipt that the owner finds in this time lets the run go on without a person.
 If the owner answers that it does not know the key, the run stops with `unknown` and a person decides.
 Flow does not send by itself then, because after a restore from a backup an owner does not know what it did after it.
-A cancel works at once, also between two questions.
+With `read-all`, check `occurrences.unanswered` for the connection and the time it stopped answering.
+You can cancel between checks. Flow acts on the command without waiting for the next check.
 
-{/* Evidence: crates/registry-flow/src/worker/execution.rs looks_until long_pause, crates/registry-flow/src/occurrence_tests/delivery.rs a_receipt_is_found_after_five_hours_without_a_person a_key_that_is_unknown_after_five_hours_asks_a_person_once a_cancel_works_at_once_in_a_long_pause the_search_for_a_receipt_ends_with_the_time_that_the_owner_keeps_it */}
+{/* Evidence: crates/registry-flow/src/worker/execution.rs looks_until long_pause, crates/registry-flow/src/occurrence_tests/absent_owner.rs an_operator_can_cancel_while_flow_looks_for_a_receipt the_recovery_time_begins_when_something_may_have_left, crates/registry-flow/src/occurrence_tests/delivery.rs a_receipt_is_found_after_five_hours_without_a_person a_key_that_is_unknown_after_five_hours_asks_a_person_once a_cancel_works_at_once_in_a_long_pause the_search_for_a_receipt_ends_with_the_time_that_the_owner_keeps_it */}
 
 ### If a connection cannot be used after the start
 
@@ -578,7 +583,8 @@ A run of a package of format v1alpha1 is `blocked` with the same reason, and you
 
 A run waits with the reason `token-unavailable` when Flow has no token for the next owner.
 Meanwhile Flow sends nothing to that owner and uses up no attempt. The run goes on by itself when Flow gets a token again.
-If an answer was already missing, its recovery time runs on. When it ends, the run is blocked with `recovery-expired`, and you reconcile it.
+If an answer was already missing, the time to look for its receipt runs on.
+If that time ends and the run is blocked with `recovery-expired`, restore the token and reconcile the run.
 
 - **The sign-in service is away.** Wait until it is back. If it is up, check the network route and [the certificate authority that Flow trusts](../advanced/connect-an-oidc-issuer/#trust-an-internal-certificate-authority).
 - **The sign-in service refuses the client.** Flow writes one warning that begins with "Flow gets no token" and names the token endpoint and the cause. Correct the client, its key or its scopes. You need no restart if you put a new key behind the same reference.

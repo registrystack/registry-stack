@@ -372,11 +372,17 @@ and no `outputs`. The product fills in the safe choice: up to 10 tries, 2
 minutes apart, within one hour. An office question, a decision and a register
 action need no `recovery` either. For them it is up to 3 tries, 5 seconds
 apart, within one hour, and Flow asks an office for the answer every 30
-seconds. After a lost answer Flow asks with the first
-key, and only an answer that there is no receipt permits the same request
-again. After that hour Flow sends nothing by itself and only looks for the
-receipt, for as long as the owner keeps it. `flow summary` prints every value that was filled in. Write `recovery`
-only to choose other numbers. `render-document` never has a `settlement`,
+seconds. `flow summary` prints every value that was filled in.
+Write `recovery` to choose other numbers.
+
+After a lost answer, Flow asks the owner with the original key.
+Within the send window, only an answer that there is no receipt permits
+the same request again. Once that window ends, even if you set `recovery`,
+Flow only looks for the receipt. It stops looking when the owner stops
+keeping the receipt or the run reaches its deadline, whichever comes first.
+Another send needs a person's approval.
+
+`render-document` never has a `settlement`,
 because a repeated render leaves nothing behind at another service.
 `notify-a-system` is refused in this format for now. So is a step that stores a
 document or gives access to it in a flow that only a schedule starts: the host

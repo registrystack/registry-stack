@@ -392,6 +392,43 @@ async fn the_recovery_time_begins_when_something_may_have_left() {
 }
 
 #[tokio::test]
+async fn an_operator_can_cancel_while_flow_looks_for_a_receipt() {
+    let owner = register([Some(Observation::Unknown), known()]);
+    let (flow, caller, run, _dir) = write_once(owner.clone(), Kind::Exclusive, 2).await;
+    let mut at = until_called(&flow, run, &owner, 1).await;
+    let away = Utc::now().timestamp();
+    owner.absent(WRITE, usize::MAX);
+    // The two seconds for sending have passed. The next lookup is minutes away.
+    assert!(matches!(work(&flow, run, &mut at).await, Turn::Wait(_)));
+    let operator = super::holds::operator();
+    let status = flow.status(&operator, run).await.unwrap();
+    assert_eq!(status.state, "waiting");
+    assert_eq!(status.reason.as_deref(), Some("owner-unavailable"));
+    let next = status.check_expected_at.unwrap();
+    assert!(next > Utc::now() + Duration::minutes(1));
+    let unanswered = status.occurrences.unwrap().unanswered;
+    assert_eq!(unanswered.keys().collect::<Vec<_>>(), ["office"]);
+    assert!((away..=Utc::now().timestamp()).contains(&unanswered["office"].timestamp()));
+    assert!(flow
+        .status(&caller, run)
+        .await
+        .unwrap()
+        .occurrences
+        .is_none());
+    assert_eq!(owner.modes(), [Mode::Dispatch]);
+
+    command(&flow, &operator, run, Action::Cancel).await;
+    owner.absent(WRITE, 0);
+    assert!(matches!(work(&flow, run, &mut at).await, Turn::Done(_)));
+    assert!(Utc::now() < next);
+    assert_eq!(
+        flow.status(&operator, run).await.unwrap().state,
+        "cancelled"
+    );
+    assert_eq!(owner.modes(), [Mode::Dispatch, Mode::Close]);
+}
+
+#[tokio::test]
 async fn an_answer_given_while_the_host_was_stopped_is_still_found() {
     let owner = Scripted::new([]);
     let (flow, _, run, _dir) = write_once(owner.clone(), Kind::Review, 2).await;

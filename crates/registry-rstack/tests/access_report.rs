@@ -1241,7 +1241,10 @@ fn a_kept_report_is_optional_until_written_and_fails_closed_when_stale() {
     let calls = tools.calls();
     for tool in ["RSTACK_BREGCTL_BIN", "RSTACK_EVIDENCECTL_BIN"] {
         let prefix = format!("{tool} --format json check ");
-        assert!(calls.iter().any(|call| call.starts_with(&prefix)), "{calls:?}");
+        assert!(
+            calls.iter().any(|call| call.starts_with(&prefix)),
+            "{calls:?}"
+        );
     }
     stdout(report(root, &["--check"]));
     assert!(!kept.exists());
