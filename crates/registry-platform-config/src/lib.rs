@@ -78,8 +78,8 @@ pub use caller_issuers::{
 };
 pub use check_acceptances::{apply_check_acceptances, read_project_check_acceptances};
 pub use destination::{
-    DestinationTransport, PrivateRange, PrivateRangeError, PrivateRangeRefusal, PrivateRanges,
-    MAX_PRIVATE_RANGES,
+    valid_path_value, DestinationTransport, PrivateRange, PrivateRangeError, PrivateRangeRefusal,
+    PrivateRanges, MAX_PRIVATE_RANGES,
 };
 pub use loader::{
     contains_environment_expression, deciding_diagnostic,

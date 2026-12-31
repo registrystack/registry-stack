@@ -307,7 +307,10 @@ impl FixedRead {
                 None => segment.to_owned(),
             };
             length += 1 + raw.len();
-            if length > MAX_DESTINATION_TARGET_BYTES || raw.chars().any(disallowed_path_scalar) {
+            if length > MAX_DESTINATION_TARGET_BYTES
+                || !http::destination::valid_path_value(&raw)
+                || raw.chars().any(disallowed_path_scalar)
+            {
                 return Err(Error::Invalid);
             }
             segments.push(raw);

@@ -36,6 +36,7 @@ use http::uri::PathAndQuery;
 use http::{HeaderMap, StatusCode};
 use ipnet::IpNet;
 use registry_platform_canonical_json::{canonicalize_json, parse_json_strict};
+pub use registry_platform_config::valid_path_value;
 use registry_platform_crypto::mac::hmac_sha256;
 use reqwest::Url;
 use sha2::{Digest, Sha256};

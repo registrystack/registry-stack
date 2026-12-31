@@ -252,6 +252,16 @@ async fn one_real_request_per_observation() {
         ("/values/period", json!(15)),
         ("/values/period", json!("5")),
         ("/values/district", json!("..")),
+        ("/values/district", json!("..;")),
+        ("/values/district", json!("..;x=1")),
+        ("/values/district", json!("../admin")),
+        ("/values/district", json!("a/../b")),
+        ("/values/district", json!(r"..\x")),
+        ("/values/district", json!(".;")),
+        ("/values/district", json!("./a")),
+        ("/values/district", json!("a/..")),
+        ("/values/district", json!("a/..;x/b")),
+        ("/values/district", json!(r"a\..\b")),
     ] {
         let mut changed = request.clone();
         *changed.call.pointer_mut(path).unwrap() = value;
@@ -269,7 +279,30 @@ async fn one_real_request_per_observation() {
     assert!(timeout(Duration::from_millis(50), listener.accept())
         .await
         .is_err());
-    println!("17 invalid bindings or projections caused zero connections.");
+    println!("Invalid bindings or projections caused zero connections.");
+    for (district, encoded) in [
+        ("2026/12", "2026%2F12"),
+        ("a..b", "a..b"),
+        ("report.pdf", "report.pdf"),
+        ("...", "..."),
+        ("..a", "..a"),
+        ("a;..", "a;.."),
+        (".hidden", ".hidden"),
+        ("a;x=1", "a;x=1"),
+    ] {
+        let mut changed = request.clone();
+        changed.call["values"]["district"] = json!(district);
+        let result = exchange(
+            &listener,
+            &read,
+            &changed,
+            &format!("/availability/{encoded}?period=5"),
+            "application/json",
+            "HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n",
+        )
+        .await;
+        assert!(matches!(result, Observation::Confirmed { .. }));
+    }
     let target = "/availability/North%20%2F%20%E5%8D%97?period=5";
     let cases = [
         (404, "", "", "absent"),

@@ -26,6 +26,17 @@ static DESTINATION_PRIVATE_PLAINTEXT: ExplicitProductionSetting = ExplicitProduc
     summary: "An outbound destination is reached without TLS, inside declared private ranges",
 };
 
+/// Whether a nonempty value can name one encoded path segment.
+/// Check each component name before any semicolon parameters.
+#[must_use]
+pub fn valid_path_value(value: &str) -> bool {
+    !value.is_empty()
+        && value.split(['/', '\\']).all(|part| {
+            let name = part.split_once(';').map_or(part, |(name, _)| name);
+            !matches!(name, "." | "..")
+        })
+}
+
 /// How an outbound destination is reached.
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]

@@ -37,6 +37,35 @@ fn refused(v: Value) -> bool {
 }
 
 #[test]
+fn a_path_value_is_one_segment() {
+    let mut definition = write();
+    definition["path"] = json!("/visits/{applicationRef}");
+    let request: HttpRequest = serde_json::from_value(definition).unwrap();
+    request.validate().unwrap();
+    let mapping = request.mapping();
+    let render =
+        |value: &str| mapping.render(&request.inputs, &json!({"applicationRef":value}), "key");
+    for value in [
+        "..;", "..;x=1", "../admin", "a/../b", r"..\x", ".;", "./a", "a/..", "a/..;x/b", r"a\..\b",
+    ] {
+        assert!(render(value).is_err());
+    }
+    for value in [
+        "2026/12",
+        "a..b",
+        "report.pdf",
+        "North / 南",
+        "...",
+        "..a",
+        "a;..",
+        ".hidden",
+        "a;x=1",
+    ] {
+        assert!(render(value).unwrap().path == ["visits", value]);
+    }
+}
+
+#[test]
 fn one_mapping_for_generic_and_named_projects() {
     let v = write();
     let request: HttpRequest = serde_json::from_value(v.clone()).unwrap();

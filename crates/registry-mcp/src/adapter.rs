@@ -1294,7 +1294,8 @@ fn operation_url(
         } else {
             segment.to_owned()
         };
-        if segment.is_empty() || segment == "." || segment == ".." || segment.contains(['/', '\\'])
+        if segment.contains(['/', '\\'])
+            || !registry_platform_httputil::destination::valid_path_value(&segment)
         {
             return Err(InvalidAdapterContract);
         }
@@ -1485,6 +1486,43 @@ mod response_json_tests {
             );
         }
         task.abort();
+    }
+
+    #[test]
+    fn a_path_argument_stays_one_segment_below_the_operation() {
+        let base =
+            super::ServiceBaseUrl::new("https://adapter.example/base".parse().unwrap()).unwrap();
+        let operation: super::Operation = serde_json::from_value(json!({
+            "id":"records.read", "version":"1", "bindingId":"records",
+            "profileOperationId":"read", "method":"GET", "path":"/records/{record}/notes",
+            "support":"served", "effect":"read", "successStatus":200,
+            "input":{"path":{}, "query":{}}, "output":{}, "access":{}
+        }))
+        .unwrap();
+        let path = |record: &str| {
+            super::operation_url(&base, &operation, &json!({"path":{"record":record}}))
+                .map(|url| url.path().to_owned())
+                .ok()
+        };
+        for (record, segment) in [
+            ("A-1", "A-1"),
+            ("a;b", "a;b"),
+            ("...", "..."),
+            ("..a", "..a"),
+            ("a..;b", "a..;b"),
+            ("%2e%2e", "%252e%252e"),
+        ] {
+            assert_eq!(
+                path(record),
+                Some(format!("/base/records/{segment}/notes")),
+                "{record}"
+            );
+        }
+        for record in [
+            "", ".", "..", ".;", "..;", ".;x=1", "..;x=1", "a/b", "a\\b", "../a", "a/..;/b",
+        ] {
+            assert_eq!(path(record), None, "{record}");
+        }
     }
 
     #[test]
