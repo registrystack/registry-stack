@@ -277,6 +277,21 @@ impl Site {
         problem
     }
 
+    /// A step whose list of people or addresses cannot be used.
+    pub(super) fn unusable_file(&self, operation: &str, error: &Error) -> Diagnostic {
+        let (alias, name) = operation.split_once('.').unwrap_or((operation, ""));
+        let message = match error {
+            Error::Unavailable => format!("The directory of {operation} cannot be read."),
+            _ => format!("The directory of {operation} does not fit its step."),
+        };
+        Diagnostic::error(
+            error.to_string(),
+            format!("/providers/{alias}/operations/{name}"),
+            message,
+            "Check the file behind entriesRef, its digest in entriesDigest, the entry that the step selects and its address. Then start again.",
+        )
+    }
+
     /// A variant that no step selects would be a grant without a use.
     pub(super) fn refuse_unused(&self, used: &BTreeSet<(&String, &Settings)>) -> Error {
         for (alias, provider) in &self.config.providers {

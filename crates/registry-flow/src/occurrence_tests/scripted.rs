@@ -15,6 +15,11 @@ pub(super) struct Scripted {
     absent: Mutex<BTreeMap<String, usize>>,
     /// The checks without an answer lack a token for the owner.
     pub(super) signed_out: Mutex<bool>,
+    /// The calls that must wait, because the owner does not fit.
+    unfit: Mutex<Vec<Mode>>,
+    /// Where the owner is now, and each answer about it.
+    pub(super) address: Mutex<&'static str>,
+    routes: Mutex<Vec<&'static str>>,
     pub(super) left: tokio::sync::Notify,
     /// Make the next check wait for `go`, after it said so on `checking`.
     pub(super) pause: Mutex<bool>,
@@ -38,6 +43,9 @@ impl Scripted {
             preparations: Mutex::default(),
             absent: Mutex::default(),
             signed_out: Mutex::default(),
+            unfit: Mutex::default(),
+            address: Mutex::new("first"),
+            routes: Mutex::default(),
             left: tokio::sync::Notify::new(),
             pause: Mutex::default(),
             checking: tokio::sync::Notify::new(),
@@ -56,6 +64,16 @@ impl Scripted {
         self.absent.lock().unwrap().insert(step.into(), checks);
     }
 
+    /// From now on the owner fits for every call but these.
+    pub(super) fn unfit(&self, modes: &[Mode]) {
+        *self.unfit.lock().unwrap() = modes.to_vec();
+    }
+
+    /// Each route that a request was told before it left.
+    pub(super) fn routes(&self) -> Vec<&'static str> {
+        self.routes.lock().unwrap().clone()
+    }
+
     /// How often the request was prepared.
     pub(super) fn preparations(&self) -> usize {
         *self.preparations.lock().unwrap()
@@ -68,6 +86,19 @@ impl Scripted {
 
 #[async_trait]
 impl Owner for Scripted {
+    async fn fits(&self, _: &Invocation, mode: Mode) -> Result<()> {
+        if self.unfit.lock().unwrap().contains(&mode) {
+            return Err(Error::Unfit);
+        }
+        Ok(())
+    }
+
+    async fn route(&self, _: &Invocation) -> Result<Option<Value>> {
+        let address = *self.address.lock().unwrap();
+        self.routes.lock().unwrap().push(address);
+        Ok(Some(json!(address)))
+    }
+
     async fn access(&self, request: &Invocation) -> Result<()> {
         let pause = std::mem::take(&mut *self.pause.lock().unwrap());
         if pause {
@@ -104,6 +135,9 @@ impl Owner for Scripted {
         _: Option<&Acceptance>,
     ) -> Observation {
         assert_eq!(request.protected.get("prepared"), self.prepared.as_ref());
+        // Every later call names the route that the request was sent with.
+        let route = self.routes().last().map(|route| json!(route));
+        assert_eq!(request.protected.get("route"), route.as_ref());
         self.calls.lock().unwrap().push(mode);
         let answer = self.answers.lock().unwrap().pop_front();
         match answer.expect("no further call to the owner") {

@@ -540,9 +540,68 @@ async fn ready(State(api): State<Arc<Api>>) -> Result<impl IntoResponse> {
     // Keep probes bounded even when every connection is busy. Expose no
     // database, audit destination or package details on this public route.
     match tokio::time::timeout(Duration::from_secs(1), api.flow.ready()).await {
-        Ok(Ok(())) => Ok(([(header::CONTENT_TYPE, "application/json")], READY_BODY)),
+        Ok(Ok(())) => Ok((
+            [(header::CONTENT_TYPE, "application/json")],
+            ready_body(&api.flow.owner.not_serving()),
+        )),
         _ => Err(Error::Unavailable),
     }
+}
+
+/// Flow is ready while a connection cannot be used, because all other steps go
+/// on. The answer says so without a name, as this route is public.
+fn ready_body(waiting: &[NotServing]) -> &'static str {
+    if waiting.is_empty() {
+        READY_BODY
+    } else {
+        r#"{"status":"ready","connections":"incomplete"}"#
+    }
+}
+
+fn write_not_serving(view: &mut Exposition, waiting: &[NotServing]) -> Result<()> {
+    const NAME: &str = "flow_connection_not_serving";
+    view.header(
+        NAME,
+        Some("Operations that wait for the first right check of their owner"),
+        MetricKind::Gauge,
+    )
+    .map_err(|_invalid_metric_definition| Error::Unavailable)?;
+    for one in waiting {
+        let (connection, operation) = one
+            .operation
+            .split_once('.')
+            .unwrap_or((one.operation.as_str(), ""));
+        view.sample(
+            NAME,
+            &[
+                ("connection", connection),
+                ("operation", operation),
+                ("cause", one.cause),
+            ],
+            1_i64,
+        )
+        .map_err(|_invalid_metric_sample| Error::Unavailable)?;
+    }
+    Ok(())
+}
+
+#[test]
+fn a_connection_that_cannot_be_used_is_counted_and_named_only_to_operators() {
+    let waiting = [NotServing {
+        operation: "archive.store".into(),
+        cause: "owner-unavailable",
+    }];
+    let body: Value = serde_json::from_str(ready_body(&waiting)).unwrap();
+    assert_eq!(body, json!({"status":"ready","connections":"incomplete"}));
+    assert_eq!(ready_body(&[]), READY_BODY);
+    let text = |waiting: &[NotServing]| {
+        let mut view = Exposition::new();
+        write_not_serving(&mut view, waiting).unwrap();
+        view.finish()
+    };
+    let sample = "flow_connection_not_serving{connection=\"archive\",operation=\"store\",cause=\"owner-unavailable\"} 1";
+    assert!(text(&waiting).lines().any(|line| line == sample));
+    assert!(text(&[]).lines().all(|line| line.starts_with('#')));
 }
 
 async fn start(
@@ -777,67 +836,7 @@ async fn metrics(State(api): State<Arc<Api>>, headers: HeaderMap) -> Result<impl
         )
         .map_err(|_invalid_metric_sample| Error::Unavailable)?;
     }
-    let (completed, sweep) = *api
-        .flow
-        .swept
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
-    let late = api.flow.late.load(std::sync::atomic::Ordering::Relaxed);
-    for (name, help, kind, value) in [
-        (
-            "flow_late_checks_total",
-            "Checks started later than the permitted delay since this worker started",
-            MetricKind::Counter,
-            i64::try_from(late),
-        ),
-        (
-            "flow_sweep_age_seconds",
-            "Seconds since the last completed recovery sweep",
-            MetricKind::Gauge,
-            i64::try_from(completed.elapsed().as_secs()),
-        ),
-        (
-            "flow_sweep_unavailable",
-            "Steps that the last recovery sweep left to the next one",
-            MetricKind::Gauge,
-            i64::try_from(sweep.unavailable),
-        ),
-        (
-            "flow_stalled_runs",
-            "Runs that stand still and could not get a new execution",
-            MetricKind::Gauge,
-            i64::try_from(sweep.stalled),
-        ),
-        (
-            "flow_stalled_seconds",
-            "Seconds since the oldest stalled run was due",
-            MetricKind::Gauge,
-            Ok(sweep.stalled_seconds),
-        ),
-        (
-            "flow_often_restarted_runs",
-            "Runs that were restarted six times or more within a day",
-            MetricKind::Gauge,
-            i64::try_from(sweep.restarted),
-        ),
-        (
-            "flow_unsettled_writes",
-            "Writes without a usable reply that a person must check at the destination",
-            MetricKind::Gauge,
-            i64::try_from(sweep.unsettled),
-        ),
-        (
-            "flow_kept_histories",
-            "Ended runs whose history is due for erasure but could not be erased",
-            MetricKind::Gauge,
-            i64::try_from(sweep.kept),
-        ),
-    ] {
-        view.header(name, Some(help), kind)
-            .map_err(|_invalid_metric_definition| Error::Unavailable)?;
-        view.sample(name, &[], value.unwrap_or(i64::MAX))
-            .map_err(|_invalid_metric_sample| Error::Unavailable)?;
-    }
+    write_not_serving(&mut view, &api.flow.owner.not_serving())?;
     Ok(([(header::CONTENT_TYPE, CONTENT_TYPE)], view.finish()))
 }
 

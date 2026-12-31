@@ -14,6 +14,11 @@ fn only_operational_probes_allow_anonymous_access() {
         let schema = &operation["responses"]["200"]["content"]["application/json"]["schema"];
         assert_eq!(schema["properties"]["status"]["const"], status);
         assert_eq!(schema["additionalProperties"], false);
+        assert_eq!(schema["required"], json!(["status"]));
+        assert_eq!(
+            schema["properties"].get("connections").is_some(),
+            path == READY_PATH
+        );
         assert_eq!(
             operation["responses"].get("503").is_some(),
             path == READY_PATH

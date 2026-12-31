@@ -28,14 +28,14 @@ const RESOURCE: &str = "urn:example:office";
 
 /// Answers every request on loopback with the same status and body, slowly
 /// enough that requests which are not serialised overlap.
-struct Peer {
+pub(in crate::bootstrap) struct Peer {
     origin: String,
     asked: Arc<AtomicUsize>,
     answer: Arc<Mutex<(u16, Value)>>,
 }
 
 impl Peer {
-    async fn start(status: u16, body: Value) -> Self {
+    pub(in crate::bootstrap) async fn start(status: u16, body: Value) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let origin = format!("http://{}", listener.local_addr().unwrap());
         let asked = Arc::new(AtomicUsize::new(0));
@@ -71,11 +71,11 @@ impl Peer {
         }
     }
 
-    fn answers(&self, status: u16, body: Value) {
+    pub(in crate::bootstrap) fn answers(&self, status: u16, body: Value) {
         *self.answer.lock().unwrap() = (status, body);
     }
 
-    fn asked(&self) -> usize {
+    pub(in crate::bootstrap) fn asked(&self) -> usize {
         self.asked.load(Ordering::SeqCst)
     }
 }
@@ -93,7 +93,7 @@ fn complete(request: &[u8]) -> bool {
     body.len() >= length
 }
 
-fn granted(token: &str) -> Value {
+pub(in crate::bootstrap) fn granted(token: &str) -> Value {
     json!({"access_token":token,"token_type":"Bearer","expires_in":300})
 }
 
@@ -330,7 +330,11 @@ fn sign_in_with_client(receiver: &mut Value, issuer: &Peer) {
 }
 
 /// The installed host with one operation at `office` that signs in at `issuer`.
-fn host(root: &Path, office: &Peer, issuer: &Peer) -> (Dispatch, Invocation) {
+pub(in crate::bootstrap) fn host(
+    root: &Path,
+    office: &Peer,
+    issuer: &Peer,
+) -> (Dispatch, Invocation) {
     let paths = carry::deployment(root, "1", false);
     secret(root, "client", CLIENT);
     secret(root, "key", fixtures::ED25519_PRIVATE_JWK);
@@ -353,7 +357,13 @@ fn host(root: &Path, office: &Peer, issuer: &Peer) -> (Dispatch, Invocation) {
     let by_revision = OnceLock::new();
     let owners = BTreeMap::from([(request.binding_revision.clone(), bound)]);
     assert!(by_revision.set(owners).is_ok());
-    (Dispatch { site, by_revision }, request)
+    let checks = Default::default();
+    let host = Dispatch {
+        site,
+        by_revision,
+        checks,
+    };
+    (host, request)
 }
 
 #[tokio::test]

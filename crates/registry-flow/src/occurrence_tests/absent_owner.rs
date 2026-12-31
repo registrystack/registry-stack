@@ -118,6 +118,155 @@ async fn a_change_waits_for_a_token_and_is_then_sent_once() {
 }
 
 #[tokio::test]
+async fn a_change_waits_for_an_owner_that_does_not_fit_and_then_goes_once() {
+    let owner = register([known()]);
+    owner.unfit(&[Mode::Dispatch]);
+    // The owner does not fit for longer than the recovery time.
+    let (flow, caller, run, _dir) = write_once(owner.clone(), Kind::Exclusive, 2).await;
+    let mut at = 1;
+    let started = Instant::now();
+    while started.elapsed() < std::time::Duration::from_secs(4) {
+        until_waiting(&flow, run, &mut at).await;
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    let status = flow.status(&caller, run).await.unwrap();
+    assert_eq!(status.state, "waiting");
+    assert_eq!(status.reason.as_deref(), Some("owner-incompatible"));
+    assert_eq!(status.next_action.as_deref(), Some("await-owner"));
+    let viewer = Principal {
+        subject: "synthetic-supervisor".into(),
+        role: "operator".into(),
+        permissions: vec![Permission::ReadAll],
+    };
+    let status = flow.status(&viewer, run).await.unwrap();
+    let unanswered = status.occurrences.unwrap().unanswered;
+    assert_eq!(unanswered.keys().collect::<Vec<_>>(), ["office"]);
+    assert!(owner.modes().is_empty());
+    assert_eq!(owner.preparations(), 0);
+    assert_eq!(attempts(&flow, run).await, 0);
+    // It fits again, and nobody reconciles.
+    owner.unfit(&[]);
+    work(&flow, run, &mut at).await;
+    assert_eq!(owner.modes(), [Mode::Dispatch]);
+    assert_eq!(attempts(&flow, run).await, 1);
+    assert_eq!(disposition(&flow, run).await, "committed");
+}
+
+#[tokio::test]
+async fn a_change_that_waits_for_an_owner_that_does_not_fit_can_be_cancelled() {
+    // No answer is scripted, so any call that leaves fails the test.
+    let owner = register([]);
+    owner.unfit(&[Mode::Dispatch, Mode::Lookup, Mode::Close]);
+    let (flow, caller, run, _dir) = write_once(owner.clone(), Kind::Exclusive, 60).await;
+    let mut at = 1;
+    until_waiting(&flow, run, &mut at).await;
+    command(&flow, &caller, run, Action::Cancel).await;
+    assert!(matches!(work(&flow, run, &mut at).await, Turn::Done(_)));
+    assert_eq!(flow.status(&caller, run).await.unwrap().state, "cancelled");
+    assert!(owner.modes().is_empty());
+}
+
+#[tokio::test]
+async fn an_open_question_is_read_while_nothing_new_may_go_to_its_office() {
+    let owner = Scripted::new([accepted(7200), answered()]);
+    let (flow, _, run, _dir) = write_once(owner.clone(), Kind::Review, 60).await;
+    let mut at = until_called(&flow, run, &owner, 1).await;
+    owner.unfit(&[Mode::Dispatch]);
+    work(&flow, run, &mut at).await;
+    assert_eq!(owner.modes(), [Mode::Dispatch, Mode::Lookup]);
+    assert_eq!(disposition(&flow, run).await, "committed");
+}
+
+#[tokio::test]
+async fn a_sent_change_waits_until_its_owner_may_be_asked() {
+    let owner = register([Some(Observation::Unknown), known()]);
+    let (flow, caller, run, _dir) = write_once(owner.clone(), Kind::Exclusive, 60).await;
+    let mut at = until_called(&flow, run, &owner, 1).await;
+    *owner.address.lock().unwrap() = "second";
+    owner.unfit(&[Mode::Dispatch, Mode::Lookup, Mode::Close]);
+    let started = Instant::now();
+    while started.elapsed() < std::time::Duration::from_secs(3) {
+        until_waiting(&flow, run, &mut at).await;
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    let status = flow.status(&caller, run).await.unwrap();
+    assert_eq!(status.state, "waiting");
+    assert_eq!(status.reason.as_deref(), Some("owner-incompatible"));
+    assert_eq!(owner.modes(), [Mode::Dispatch]);
+    owner.unfit(&[]);
+    work(&flow, run, &mut at).await;
+    // Asked once, sent once, and it still names where it was sent.
+    assert_eq!(owner.modes(), [Mode::Dispatch, Mode::Lookup]);
+    assert_eq!(owner.routes(), ["first"]);
+    assert_eq!(attempts(&flow, run).await, 1);
+    assert_eq!(disposition(&flow, run).await, "committed");
+}
+
+#[tokio::test]
+async fn a_stopped_change_is_closed_once_its_owner_may_be_asked() {
+    let closed = Some(Observation::Closed {
+        evidence: json!({"request":"task"}),
+    });
+    let owner = register([Some(Observation::Unknown), closed]);
+    let (flow, caller, run, _dir) = write_once(owner.clone(), Kind::Exclusive, 60).await;
+    let mut at = until_called(&flow, run, &owner, 1).await;
+    owner.unfit(&[Mode::Dispatch, Mode::Lookup, Mode::Close]);
+    command(&flow, &caller, run, Action::Cancel).await;
+    until_waiting(&flow, run, &mut at).await;
+    assert_eq!(owner.modes(), [Mode::Dispatch]);
+    assert_ne!(flow.status(&caller, run).await.unwrap().state, "cancelled");
+    owner.unfit(&[]);
+    assert!(matches!(work(&flow, run, &mut at).await, Turn::Done(_)));
+    assert_eq!(owner.modes(), [Mode::Dispatch, Mode::Close]);
+    assert_eq!(disposition(&flow, run).await, "closed");
+}
+
+#[tokio::test]
+async fn a_request_that_never_left_goes_to_the_present_address() {
+    let owner = register([Some(Observation::NotDispatched), known()]);
+    let (flow, _, run, _dir) = write_once(owner.clone(), Kind::Exclusive, 60).await;
+    let mut at = until_called(&flow, run, &owner, 1).await;
+    *owner.address.lock().unwrap() = "second";
+    work(&flow, run, &mut at).await;
+    assert_eq!(owner.modes(), [Mode::Dispatch; 2]);
+    assert_eq!(owner.routes(), ["first", "second"]);
+    assert_eq!(owner.preparations(), 1);
+    assert_eq!(disposition(&flow, run).await, "committed");
+}
+
+#[tokio::test]
+async fn a_request_prepared_again_drops_its_first_route() {
+    // Another account signs in before anything left.
+    let owner = register([Some(Observation::OtherAccount), known()]);
+    let (flow, _, run, _dir) = write_once(owner.clone(), Kind::Exclusive, 60).await;
+    let mut at = until_called(&flow, run, &owner, 1).await;
+    let db = flow.db.protected_session().await.unwrap();
+    let dropped: bool = db
+        .query_one(
+            "SELECT request #> '{protected,route}' IS NULL FROM flow_effects WHERE run_id=$1",
+            &[&run],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert!(dropped);
+    *owner.address.lock().unwrap() = "second";
+    work(&flow, run, &mut at).await;
+    assert_eq!(owner.routes(), ["first", "second"]);
+    assert_eq!(owner.preparations(), 2);
+    assert_eq!(disposition(&flow, run).await, "committed");
+}
+
+#[tokio::test]
+async fn a_caller_cannot_choose_the_route_of_a_request() {
+    let owner = register([]);
+    let (flow, caller, _, _dir) = write_once(owner.clone(), Kind::Exclusive, 60).await;
+    let input = json!({"finding":"clear","record":"fixture:record-2","route":"elsewhere"});
+    let refused = flow.admit(&caller, "accept", "second", input, None).await;
+    assert!(matches!(refused, Err(Error::Invalid)));
+}
+
+#[tokio::test]
 async fn many_runs_outlast_a_long_absence_and_nobody_releases_them() {
     const RUNS: usize = 12;
     let owner = register((0..RUNS).map(|_| known()));

@@ -14,6 +14,15 @@
   start inputs that lack the value. The digest of a changed list or contract
   changes. Stop writers and run `migrate`, because the serving role may now
   update one more column of its delivery journal.
+- `flow-host serve` starts while a connected product is away or does not fit its
+  approved contract. Only the steps that need it wait, with `owner-unavailable`,
+  `token-unavailable` or `owner-incompatible`, and they go on by themselves.
+  Nothing new is sent to a product before its check was right once. A warning,
+  the metric `flow_connection_not_serving` and `"connections":"incomplete"` in
+  `/ready` show it. `plan` and `apply` need all of the products.
+- `flow-host doctor` asks each connected product once, prints what does not fit
+  and changes nothing. Exit code 1 means that something must be corrected, and 3
+  that a product or a sign-in service gives no answer.
 - An identical copy of the package or the service file in another folder is the
   same installation, and its open runs go on. The binding revision leaves out
   `package.root` and `service`. It covers the package digest, the roles of the
@@ -226,6 +235,12 @@
   setting to change. A filed record keeps its checks. `flow export` now also
   refuses its policy when a stage lacks `excludeInitiator: true`. Before, only
   the installed host refused it.
+- An office can change its review policy while its questions are open. Flow asks
+  for the answer and withdraws under the policy that the question was sent with.
+  A new question still needs the policy that the installation pins. An earlier
+  installation with a policy that the office has replaced no longer refuses
+  `plan`, `apply` and the start. If the present installation pins such a policy,
+  `flow.review.policy-replaced` names the operation.
 - An `await-proposal` task can have a timer boundary. If the register answers
   at the deadline that the change is still open, the run takes that path. See
   [wait for a reviewed change](activities.md#wait-for-a-reviewed-change).

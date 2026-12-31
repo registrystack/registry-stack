@@ -916,38 +916,21 @@ impl Owner for Delivery {
     fn migrations(&self) -> &'static [registry_flow::Migration] {
         super::migrations()
     }
-    async fn preflight(&self) -> Result<()> {
-        let bearer = token(&self.token).await?;
+    fn asked_early(&self) -> bool {
+        true
+    }
+    fn own_files(&self) -> Result<()> {
         match &self.task {
-            Task::Store { store, .. } => {
-                store.check_policy(&bearer).await.map_err(failure)?;
-                // A cancel must be able to close what this step has asked for.
-                if self.v2 && !store.closes_keys(&bearer).await.map_err(failure)? {
-                    return Err(Error::Incompatible);
-                }
-            }
             Task::Grant {
-                store,
-                directory,
-                check_grant_terms,
+                directory: Some(directory),
                 ..
-            } => {
-                if let Some(directory) = directory {
-                    directory.check(
-                        &self.resolver,
-                        &self.process,
-                        &self.settings["selector"],
-                        None,
-                        self.v2,
-                    )?;
-                }
-                // A lower limit for new grants must not prevent a restart
-                // from reading an existing grant. Documents still checks
-                // the current policy on every issuance.
-                if *check_grant_terms {
-                    store.check_policy(&bearer).await.map_err(failure)?;
-                }
-            }
+            } => directory.check(
+                &self.resolver,
+                &self.process,
+                &self.settings["selector"],
+                None,
+                self.v2,
+            ),
             Task::Message {
                 template,
                 to,
@@ -960,12 +943,39 @@ impl Owner for Delivery {
                     &self.settings["selector"],
                     Some(template.transport()),
                     self.v2 && access.is_some(),
-                )?,
-                To::Office(directory, name) => {
-                    directory.office(&self.resolver, name, template.transport())?;
-                }
-                To::Address => (),
+                ),
+                To::Office(directory, name) => directory
+                    .office(&self.resolver, name, template.transport())
+                    .map(|_| ()),
+                To::Address => Ok(()),
             },
+            Task::Grant { .. } | Task::Store { .. } | Task::Render { .. } => Ok(()),
+        }
+    }
+    async fn preflight(&self) -> Result<()> {
+        let bearer = token(&self.token).await?;
+        self.own_files()?;
+        match &self.task {
+            Task::Store { store, .. } => {
+                store.check_policy(&bearer).await.map_err(failure)?;
+                // A cancel must be able to close what this step has asked for.
+                if self.v2 && !store.closes_keys(&bearer).await.map_err(failure)? {
+                    return Err(Error::Incompatible);
+                }
+            }
+            Task::Grant {
+                store,
+                check_grant_terms,
+                ..
+            } => {
+                // A lower limit for new grants must not prevent a restart
+                // from reading an existing grant. Documents still checks
+                // the current policy on every issuance.
+                if *check_grant_terms {
+                    store.check_policy(&bearer).await.map_err(failure)?;
+                }
+            }
+            Task::Message { .. } => (),
             Task::Render {
                 client, template, ..
             } => {

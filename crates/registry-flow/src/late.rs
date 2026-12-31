@@ -99,7 +99,11 @@ impl Lookup {
 
     pub(crate) async fn observe(self, flow: &Flow) -> Result<LateEvidence> {
         let timeout = self.binding.policy()?.attempt_timeout;
-        tokio::time::timeout(timeout, flow.owner.access(&self.request))
+        let permitted = async {
+            flow.owner.fits(&self.request, Mode::Lookup).await?;
+            flow.owner.access(&self.request).await
+        };
+        tokio::time::timeout(timeout * 2, permitted)
             .await
             .map_err(|_owner_access_timed_out| Error::Unavailable)??;
         let result = tokio::time::timeout(

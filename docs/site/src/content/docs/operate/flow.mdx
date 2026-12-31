@@ -274,6 +274,7 @@ rstack flow host --posture production --installation "$INSTALLATION" --runtime "
 ```
 
 Check that `/ready` returns HTTP 200 on the private network before admitting filings.
+If it also says `"connections":"incomplete"`, read [If a connection cannot be used after the start](#if-a-connection-cannot-be-used-after-the-start).
 
 Before an upgrade, stop admissions and all writers. Back up both schemas together and keep the original binaries or image digests, packages, bindings and audit keys.
 If the new version reports `flow.deployment.history-unsupported`, it has changed nothing.
@@ -371,6 +372,53 @@ If a run is `blocked`, its `reason` says why. A person may be waiting, so decide
 
 {/* Evidence: crates/registry-flow/src/service.rs mark_rechecks, crates/registry-flow/src/worker/execution.rs mark_rechecks, crates/registry-flow/src/occurrence_tests/fair_lookup.rs reconcile_checks_every_held_question_once_then_waits_for_the_last_answer, crates/registry-flow/src/occurrence_tests/external.rs late_booking_proof_clears_only_the_matching_expiry_and_never_resends, crates/registry-flow/src/occurrence_tests/delivery.rs a_refused_first_try_can_be_sent_after_its_cause_was_corrected a_later_refusal_leaves_the_first_try_open_and_cancelling_closes_the_key, crates/registry-flow/src/occurrence_tests/storing.rs an_unknown_sign_in_issuer_is_named_and_can_be_corrected, crates/registry-flow-host/src/human/dispatch.rs may_send_again, crates/registry-casework/src/review/work.rs check_fresh */}
 
+### If a connection cannot be used after the start
+
+`serve` starts while a connected product is away or does not fit its approved contract. It stops only if the package, the database or one of its own files is wrong, for example a list of recipients.
+All steps that need only other products go on. The steps that need this product wait, and nothing new is sent to it before it passed its check once.
+Flow repeats the check after 5 seconds and then after a growing pause of up to 5 minutes. You need no `reconcile` and no restart when the product is back. You can cancel a run that waits.
+
+| Reason | What happened | What to do |
+| --- | --- | --- |
+| `owner-unavailable` | The product gives no answer, or a proxy answers in its place. | Start the product or repair the way to it. |
+| `token-unavailable` | Flow has no token for the product. | See [If Flow gets no token](#if-flow-gets-no-token). |
+| `owner-incompatible` | The product answers, and does not fit the approved contract or does not permit what the step needs. | Correct the product or its grants. If the contract changed on purpose, plan and apply an installation that fits it. |
+
+You find such a connection in four places:
+
+- Flow writes one warning that names the operation, the cause and what to do. It writes another one when the cause changes and when the connection can be used.
+- The status of a waiting run shows the reason. With `read-all`, `occurrences.unanswered` names the connection and since when.
+- `/metrics` has `flow_connection_not_serving` with the connection, the operation and the cause. The cause is `not-checked` until the first answer. The line goes away when the check was right.
+- `/ready` stays HTTP 200 and says `"connections":"incomplete"`, without a name.
+
+To check all connections without starting Flow, run `doctor`. It asks each product once and changes nothing. If you serve with `--prior`, add the same options here.
+
+```sh
+rstack flow host --posture production --installation "$INSTALLATION" --runtime "$RUNTIME" doctor
+```
+
+It prints each step with its product, and what does not fit. A script can use the exit code:
+
+| Exit code | Meaning |
+| --- | --- |
+| 0 | All connections can be used. |
+| 1 | At least one product does not fit, or a setting, a file or a client must be corrected. |
+| 3 | At least one product or sign-in service gives no answer. Nothing else is wrong. |
+
+While a product answers and does not fit, Flow treats a request that it had already sent like this:
+
+| Product | A sent request |
+| --- | --- |
+| Casework, Document Store, Notifications and the document service | Flow asks for its result, and closes it after a cancel. It does so only at the same address and under the same service account as before. |
+| Registers, Evidence and adapters | The step waits with `owner-incompatible` until the product fits. Flow reads their answers by the approved contract, so it does not ask before. |
+
+Until the check was right, an answer that the product does not know the request counts as no answer. Flow sends nothing again and ends nothing because of it.
+If the address or the service account changed, the step waits for the check too.
+After the first right check, a missing permission stops the run with `authority-denied` or `not-sent`.
+A run of a package of format v1alpha1 is `blocked` with the same reason, and you reconcile it when the product is back.
+
+{/* Evidence: crates/registry-flow-host/src/bootstrap/serving.rs admits guarded open_once, crates/registry-flow-host/src/bootstrap/serving/tests.rs, crates/registry-flow/src/occurrence_tests/absent_owner.rs a_change_waits_for_an_owner_that_does_not_fit_and_then_goes_once, crates/registry-flow/src/http.rs a_connection_that_cannot_be_used_is_counted_and_named_only_to_operators */}
+
 ### If Flow gets no token
 
 A run waits with the reason `token-unavailable` when Flow has no token for the next owner.
@@ -381,8 +429,8 @@ If an answer was already missing, its recovery time runs on. When it ends, the r
 - **The sign-in service refuses the client.** Flow writes one warning that begins with "Flow gets no token" and names the token endpoint and the cause. Correct the client, its key or its scopes. You need no restart if you put a new key behind the same reference.
 - **The operation uses `tokenRef`.** The file is missing or cannot be read. Put a token there.
 
-`plan`, `apply` and `serve` first check the registers, Casework, Evidence and the adapters that the steps use. Without a token they stop, and the diagnostic names the operation and the cause.
-A Flow host with such a step does not start while the sign-in service is away. Let your service manager start it again until it does.
+`plan` and `apply` first check every product that the steps use. Without a token they stop, and the diagnostic names the operation and the cause.
+`serve` starts without a token. [Only the steps that need it wait](#if-a-connection-cannot-be-used-after-the-start).
 
 Give the client a token that states its lifetime and lives longer than 30 seconds. Flow does not keep another one and asks for a token at every use.
 
@@ -404,7 +452,7 @@ There are three different changes.
 
 - **A new token, secret or key of the same account.** Keep the reference and put the new value behind it. You can do this at any time, and there is nothing else to do. With `privateKeyJwt`, Flow renews its tokens itself.
 - **Another account.** Pause new submissions, let the open requests to that owner finish, and then change it. A new token issuer counts as another account, because issuer and subject together name the account. If a register, Casework, the Document Store or Notifications names its callers by another claim (`principalClaim`), a new value of that claim is another account too, and Flow does not notice it.
-- **From `tokenRef` to `privateKeyJwt` for the same account, or back.** You can do this while requests are open, in an [upgrade](https://github.com/registrystack/registry-stack/blob/main/crates/registry-flow/README.md#upgrading-an-installation) with `--prior` and `--prior-installation`. Change nothing else of the operation or its provider, and keep the earlier token file or client until `apply` has finished. Flow reads it where the earlier installation says, and nobody needs it afterwards. The token may have ended. The owner must admit the new client too: the Document Store and Notifications choose the access profile by the client that asks. `plan` and `apply` compare the two accounts. They refuse another account, and a token that does not name its account. In both cases let the open requests finish first, or keep the earlier credential. A request that an earlier Flow version prepared does not name its account, so only this comparison protects it: make sure that the token file still belongs to the account that sent the request.
+- **From `tokenRef` to `privateKeyJwt` for the same account, or back.** You can do this while requests are open, in an [upgrade](https://github.com/registrystack/registry-stack/blob/main/crates/registry-flow/README.md#upgrading-an-installation) with `--prior` and `--prior-installation`. Change nothing else of the operation or its provider, and keep the earlier token file or client until `apply` has finished. Flow reads it where the earlier installation says, and nobody needs it afterwards. The token may have ended. The owner must admit the new client too: the Document Store and Notifications choose the access profile by the client that asks. `plan` and `apply` compare the two accounts. They refuse another account, and a token that does not name its account. In both cases let the open requests finish first, or keep the earlier credential.
 
 If another account comes earlier, the runs that miss an answer wait with the reason `account-changed` until the earlier account is back.
 Flow sends nothing and asks the owner nothing, because its answer to the new account would say nothing about the earlier request.

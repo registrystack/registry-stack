@@ -344,15 +344,37 @@ impl ProductOwner {
         Ok(())
     }
 
+    /// The first step whose own files cannot be used. No owner is asked.
+    pub(crate) fn check_own_files(&self) -> std::result::Result<(), (&str, &str, Error)> {
+        for ((process, step), (_, owner)) in &self.components {
+            owner
+                .own_files()
+                .map_err(|error| (process.as_str(), step.as_str(), error))?;
+        }
+        Ok(())
+    }
+
+    /// Each step that has a check, as process, step and operation.
+    pub(crate) fn steps(&self) -> impl Iterator<Item = (&str, &str, &str)> {
+        self.components
+            .iter()
+            .map(|((process, step), (operation, _))| {
+                (process.as_str(), step.as_str(), operation.as_str())
+            })
+    }
+
+    pub(crate) fn step(&self, process: &str, step: &str) -> Option<&dyn Owner> {
+        self.components
+            .get(&(process.to_owned(), step.to_owned()))
+            .map(|(_, owner)| owner.as_ref())
+    }
+
     pub(crate) async fn component_finding(
         &self,
         process: &str,
         step: &str,
     ) -> Option<registry_platform_yaml::Diagnostic> {
-        let (_, owner) = self
-            .components
-            .get(&(process.to_owned(), step.to_owned()))?;
-        owner.preflight_finding().await
+        self.step(process, step)?.preflight_finding().await
     }
 
     fn component(&self, request: &Invocation) -> Option<&dyn Owner> {

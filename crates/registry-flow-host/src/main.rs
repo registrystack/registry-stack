@@ -2,6 +2,7 @@
 use clap::{Parser, Subcommand};
 use registry_flow::cli::{Check, Cli, Operation};
 use registry_flow_host::installation::check_files;
+use registry_platform_yaml::Diagnostic;
 use std::{path::PathBuf, process::ExitCode};
 
 #[cfg(test)]
@@ -46,6 +47,14 @@ enum Command {
         #[arg(long, value_name = "FILE")]
         for_check: Option<PathBuf>,
     },
+    /// Ask each owner of the runtime once whether its steps can run, and change
+    /// nothing. Exit code 0: all can. 3: an owner or a token gives no answer.
+    /// 1: one does not fit or must be corrected.
+    Doctor {
+        /// Supply the same prior runtimes as for serve.
+        #[arg(long)]
+        prior: Vec<PathBuf>,
+    },
     #[command(flatten)]
     Worker(Operation),
 }
@@ -70,7 +79,9 @@ fn local_id_map(path: &str) -> bool {
 #[tokio::main]
 async fn main() -> ExitCode {
     let cli = Arguments::parse();
-    if !cli.prior_installation.is_empty() && !matches!(&cli.command, Command::Worker(_)) {
+    if !cli.prior_installation.is_empty()
+        && !matches!(&cli.command, Command::Worker(_) | Command::Doctor { .. })
+    {
         eprintln!(
             "{}",
             serde_json::json!({"code":registry_flow::Error::Invalid.to_string()})
@@ -116,6 +127,31 @@ async fn main() -> ExitCode {
             },
             None,
         ) => registry_flow_host::catalogue(cli.posture.as_deref(), &cli.installation, &service),
+        (Command::Doctor { prior }, Some(runtime)) => {
+            let report = registry_flow_host::doctor(
+                cli.posture,
+                runtime,
+                prior,
+                &cli.installation,
+                &cli.prior_installation,
+                &mut diagnostic,
+            )
+            .await;
+            match report {
+                Ok(report) => {
+                    println!("{}", report.body);
+                    return ExitCode::from(report.exit());
+                }
+                Err(error) => {
+                    let away = matches!(
+                        error,
+                        registry_flow::Error::Unavailable | registry_flow::Error::NoToken
+                    );
+                    refuse(&error, diagnostic);
+                    return ExitCode::from(if away { 3 } else { 1 });
+                }
+            }
+        }
         (Command::Worker(command), Some(runtime)) => {
             registry_flow_host::run_with_prior_diagnostic(
                 Cli {
@@ -137,15 +173,16 @@ async fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
         Err(error) => {
-            let mut problem = serde_json::json!({"code":error.to_string()});
-            if let Some(remedy) = error.remedy() {
-                problem["remedy"] = serde_json::json!(remedy);
-            }
-            if let Some(diagnostic) = diagnostic {
-                problem["diagnostic"] = serde_json::json!(diagnostic);
-            }
-            eprintln!("{problem}");
+            refuse(&error, diagnostic);
             ExitCode::FAILURE
         }
     }
+}
+
+fn refuse(error: &registry_flow::Error, diagnostic: Option<Diagnostic>) {
+    let mut problem = serde_json::json!({"code":error.to_string()});
+    if let Some(diagnostic) = diagnostic {
+        problem["diagnostic"] = serde_json::json!(diagnostic);
+    }
+    eprintln!("{problem}");
 }

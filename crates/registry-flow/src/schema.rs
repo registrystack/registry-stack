@@ -269,6 +269,11 @@ fn openapi() -> serde_json::Result<Value> {
             }}}
         }});
         if path == READY_PATH {
+            responses["200"]["content"]["application/json"]["schema"]["properties"]
+                ["connections"] = json!({
+                "type":"string","const":"incomplete",
+                "description":"Present while the steps of at least one connection wait, because its owner has not passed its first check. All other steps go on."
+            });
             responses["503"] = json!({
                 "description":"The active deployment or audit destination is unavailable",
                 "headers":headers,
