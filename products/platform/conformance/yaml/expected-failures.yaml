@@ -41,6 +41,8 @@ unreachedFormats:
   reason: syntax json; the corpus mutates YAML text
 - format: discovery/index
   reason: syntax json; the corpus mutates YAML text
+- format: document-generation/template-contracts
+  reason: syntax json; the corpus mutates YAML text
 - format: evidence/client-contracts
   reason: syntax json; the corpus mutates YAML text
 - format: evidence/client-profile
@@ -62,6 +64,8 @@ unreachedFormats:
 - format: flow/provider
   reason: syntax json; the corpus mutates YAML text
 - format: flow/provider@v1alpha2
+  reason: syntax json; the corpus mutates YAML text
+- format: notifications/template-contracts
   reason: syntax json; the corpus mutates YAML text
 - format: platform/identity-receipt
   reason: syntax json; the corpus mutates YAML text

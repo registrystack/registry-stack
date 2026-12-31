@@ -54,10 +54,34 @@
   decision of the selected policy, or that declares a status code no decision
   can give. The finding names the decision and the member to change. Add the
   code, route it in the process and export again.
-- BREAKING: An exported immediate register action can declare only the status
-  code `committed`, which is the only result the host reports for it.
-  `flow export` and `flow check` refuse any other code. The host refused such
-  a contract before, at installation. Remove the code and its route.
+- BREAKING: An exported immediate register action must declare the status code
+  `committed`, and can add only `refused` and `conflict`. `flow export` and
+  `flow check` refuse any other code. The host refused such a contract before,
+  at installation. Remove the code and its route.
+- A process can give a refused register action its own path. Add `refused` or
+  `conflict` to the status codes, use by-key settlement and give every other
+  output `on: [committed]`. The host reports a refusal only after the register
+  confirms that nothing was saved. The business key stays spent. Without the
+  code, a refusal still stops the run.
+- `flow export` accepts a whole-number input without a stated range. It uses
+  the `storedRange` of the register's report and allows the numbers that JSON
+  carries exactly where the owner states no end. A number that Flow reads
+  still needs both ends. For a register field they can come from an `int-range`
+  constraint, and a refusal names the field that has none.
+- `flow check` states both ranges when a whole number from a form or a register
+  can fall outside what the step accepts, and names the field to limit.
+- `flow export` writes the contracts of proposal steps from the register's
+  report: `await-proposal`, and `proposal-operation` with `start`, `edit`,
+  `submit`, `revise`, `rebase`, `retry`, `cancel` or `apply`. The mapping names
+  the action, the inputs and one source for the handle. An exported step is
+  pinned to the revision of its action, and the host compares that pin at
+  installation. An exported Apply still needs its own grant at the register.
+- `flow check --template-contracts FILE` compares the values of document and
+  message steps with the templates that receive them. Create the file with
+  `registry-document-generation generate templates` or `notificationsctl
+  generate templates`, and repeat the option for each owner. A missing value,
+  an unknown value and a type or length that the template refuses are errors.
+  Names that only an installation can connect are a warning.
 - `flow export` reports every operation it refuses in one run. Each finding
   names the member of the mapping, the reason and the change to make. The code
   is still `flow.export.incompatible`.

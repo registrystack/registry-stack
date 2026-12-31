@@ -7,7 +7,7 @@ use time::{
     format_description::well_known::Rfc3339, macros::format_description, Date, OffsetDateTime,
 };
 
-const EXACT: i64 = 9_007_199_254_740_991;
+pub(crate) const EXACT: i64 = 9_007_199_254_740_991;
 
 pub(crate) fn field_name(s: &str) -> bool {
     s.len() <= 64
@@ -206,6 +206,10 @@ impl Field {
         let chars = self.maximum_length?.get();
         let bytes = self.maximum_utf8_bytes.map_or(4 * chars, |m| m.get());
         Some((chars.min(bytes), bytes.min(4 * chars)))
+    }
+
+    pub(crate) fn maximum_chars(&self) -> Option<u32> {
+        self.string_limits().map(|(chars, _)| chars)
     }
 
     pub fn accepts(&self, v: &Value) -> bool {

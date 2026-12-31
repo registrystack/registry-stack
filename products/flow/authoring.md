@@ -280,3 +280,27 @@ The operator still needs a current host plan and the owners still check each req
 An invalid local project needs a source fix even when the target is missing.
 Both text and JSON use exits `0` for success, `1` for a rejected input or mismatch,
 `2` for command syntax and `3` for an operational error such as an unavailable export.
+
+## Compare the values with a document or message template
+
+A provider contract names the values of a document or message step. The
+template that receives them belongs to another project, with its own data
+schema. Export the templates of that project and compare:
+
+```sh
+registry-document-generation generate templates documents --output documents.json
+notificationsctl generate templates notices --output notices.json
+flow check permits --template-contracts documents.json --template-contracts notices.json
+```
+
+The check refuses an unknown template, version or locale, a required value
+that the step does not send, a value that the template does not accept, and
+a type, length, range or code list that the template would refuse. It leaves
+out `issuedAt` and `application`, which the host adds to the request. Patterns
+and formats stay with the owner's own check.
+
+An installation can connect a value to another name in the template. When only
+such a connection could make the names fit, the check gives the warning
+`flow.template.renamed`. Use the same names on both sides, and add
+`--deny-warnings` to require it. The report lists the steps that no export
+covered under `notCompared`.

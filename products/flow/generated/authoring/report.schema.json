@@ -122,6 +122,13 @@
           },
           "type": "array"
         },
+        "notes": {
+          "description": "What the owner still has to grant. An export gives no permission.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "previousDigest": {
           "$ref": "#/$defs/Digest"
         },

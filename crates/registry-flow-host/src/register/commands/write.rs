@@ -309,27 +309,6 @@ impl Commands {
     }
 }
 
-#[derive(Debug)]
-pub(super) enum SendError {
-    Problem(registry_breg_client::BRegProblemCode),
-    Denied,
-    Unknown,
-}
-impl SendError {
-    fn from_client(error: registry_breg_client::BaseRegistryClientError) -> Self {
-        if error.is_outcome_unknown() {
-            return Self::Unknown;
-        }
-        if matches!(error.status(), Some(401 | 403)) {
-            return Self::Denied;
-        }
-        match error.problem_code() {
-            Some(code) if Some(code.status()) == error.status() => Self::Problem(code),
-            _ => Self::Unknown,
-        }
-    }
-}
-
 impl Reviewed {
     /// This method only submits an already authorized operation. It is
     /// never a recovery mechanism for a prior attempt.
@@ -354,7 +333,7 @@ impl Reviewed {
         };
         result
             .map(|response| response.value)
-            .map_err(SendError::from_client)
+            .map_err(|error| SendError::from_client(&error))
     }
 }
 
@@ -462,7 +441,7 @@ impl Commands {
                 .unwrap_or(Observation::Unknown)),
             Err(SendError::Denied) => Ok(Observation::Denied),
             Err(SendError::Problem(code)) => {
-                let Some(candidate) = receipt::Refusal::candidate(code) else {
+                let Some(candidate) = Refusal::candidate(code) else {
                     return Ok(Observation::Unknown);
                 };
                 // The operation has been sent once. A failed precondition

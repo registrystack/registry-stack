@@ -7,7 +7,7 @@ use registry_cli_report::{install_panic_hook, json_requested, Identity, Report};
 use registry_flow_core::{load, load_sources, verify, Diagnostic, Project};
 use registry_flowctl::{command, Action, Cli, Format, Procedure, STARTERS};
 use registry_platform_buildinfo::DISPLAY_VERSION;
-use registry_platform_yaml::Diagnostic as Finding;
+use registry_platform_yaml::{Diagnostic as Finding, Severity};
 use serde_json::{json, Value};
 use std::{
     io::{self, Write},
@@ -234,6 +234,9 @@ fn render(command: &str, body: &Value, diagnostics: &[Diagnostic]) -> io::Result
             }
         }
     }
+    for note in body["export"]["notes"].as_array().into_iter().flatten() {
+        writeln!(out, "{}", note.as_str().unwrap_or_default())?;
+    }
     if let Some(digest) = body["digest"].as_str() {
         writeln!(out, "{digest}")?;
     }
@@ -320,7 +323,11 @@ fn main() -> ExitCode {
     let exit = if diagnostics.iter().any(guidance::operational) {
         3
     } else {
-        u8::from(!diagnostics.is_empty())
+        u8::from(
+            diagnostics
+                .iter()
+                .any(|d| args.deny_warnings || d.severity == Severity::Error),
+        )
     };
     output(args.format == Format::Json, name, body, diagnostics, exit)
 }

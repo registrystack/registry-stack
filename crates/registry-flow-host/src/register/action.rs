@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Freeze one client-built command, including every opaque compare-and-swap
 //! condition. Receipt observation can only inspect that original command.
-use super::*;
+use super::{
+    refusal::{Refusal, SendError},
+    *,
+};
 use registry_breg_client::{
     BRegActionBinding, BRegActionInvocationRequest, BRegActionMode, BRegActionSettlement,
     BRegActionTargetConditionsRequest, BRegIdempotencyKey, BRegPreparedAction, BRegProblemCode,
@@ -44,6 +47,19 @@ fn only_a_missing_connection_or_token_proves_that_nothing_left() {
     ));
     let answer = BaseRegistryClientError::GatewayAnswer { status: 503 };
     assert!(!never_left(Mode::Dispatch, &answer));
+}
+
+/// The refusal that this contract gives a path, if the register answered
+/// with exactly that. Every other failure keeps its own meaning.
+fn mapped(op: &Operation, error: &BaseRegistryClientError) -> Option<Refusal> {
+    let SendError::Problem(code) = SendError::from_client(error) else {
+        return None;
+    };
+    Refusal::candidate(code).filter(|refusal| {
+        op.outputs
+            .get("status")
+            .is_some_and(|f| f.accepts(&json!(refusal.status())))
+    })
 }
 
 type Targets = BTreeMap<String, (String, u64)>;
@@ -106,8 +122,10 @@ impl Action {
         let mut outputs = BTreeSet::new();
         declare(&mut outputs, &op.outputs, "status", Type::Code)?;
         // This immediate protocol has a commit receipt only. A refusal
-        // stops the run and cannot drive a declared business branch.
-        require(op.reports_immediate_results())?;
+        // stops the run and cannot drive a declared business branch, unless
+        // the contract maps it and settlement by key proves that nothing was
+        // or can be saved.
+        require(op.immediate_result_issue().is_none())?;
         let mut targets = BTreeSet::new();
         for effect in self.effects.values() {
             if let Some(api) = &effect.target {
@@ -454,9 +472,44 @@ impl Action {
                     .client
                     .recover_action(&binding, &frozen, &command.inputs, &command.key)
                     .map_err(|_unverified_action_replay| Error::Invalid)?;
-                host.client
+                let sent = host
+                    .client
                     .invoke_action(&binding, &invocation, &command.key)
-                    .await
+                    .await;
+                match sent.as_ref().err().and_then(|e| mapped(&host.export, e)) {
+                    None => sent,
+                    // The refusal alone is insufficient. An earlier send may
+                    // have committed and a late one still could. Prevent any
+                    // commit on this key, or surface the commit, or hold.
+                    Some(refusal) => match host
+                        .client
+                        .settle_action_receipt(&binding, &frozen, &command.inputs, &command.key)
+                        .await
+                    {
+                        Ok(response) => match response.value {
+                            BRegActionSettlement::Prevented => {
+                                return Ok(Observation::Confirmed {
+                                    output: json!({"status":refusal.status()}),
+                                    evidence: json!({"prevented":true,"key":request.operation_key}),
+                                    completed_at: None,
+                                })
+                            }
+                            BRegActionSettlement::Committed(receipt) => {
+                                Ok(registry_breg_client::BRegComplete {
+                                    value: receipt,
+                                    metadata: response.metadata,
+                                })
+                            }
+                        },
+                        // Never report this as an attempt that sent nothing.
+                        Err(error) => {
+                            return Ok(match error.status() {
+                                Some(401 | 403) => Observation::Denied,
+                                _ => Observation::Unknown,
+                            })
+                        }
+                    },
+                }
             }
             Mode::Lookup => {
                 host.client

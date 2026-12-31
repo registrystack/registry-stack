@@ -2821,10 +2821,12 @@ class CommittedCorpusTest(unittest.TestCase):
                     self.assertEqual(document, yaml.safe_load(text))
         self.assertGreater(swept, 0)
 
-    def test_notifications_template_contracts_are_generated_without_a_check_command(self) -> None:
-        fmt = next(fmt for fmt in self.registry if fmt.id == "notifications/template-contracts")
-        self.assertEqual(fmt.audience, "generated")
-        self.assertIsNone(fmt.check)
+    def test_template_contracts_are_generated_and_checked_by_their_reader(self) -> None:
+        for identifier in ("notifications/template-contracts", "document-generation/template-contracts"):
+            with self.subTest(format=identifier):
+                fmt = next(fmt for fmt in self.registry if fmt.id == identifier)
+                self.assertEqual(fmt.audience, "generated")
+                self.assertEqual(fmt.check, "flow check {project} --template-contracts {file}")
 
 
 class WrapperRefusalTest(unittest.TestCase):

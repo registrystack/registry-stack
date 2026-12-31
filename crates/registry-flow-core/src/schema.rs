@@ -287,6 +287,8 @@ fn document<T: JsonSchema>(
         v["properties"]["simulation"] =
             json!(generator.subschema_for::<crate::simulation::Simulation>());
         v["properties"]["target"] = json!(generator.subschema_for::<crate::target::Comparison>());
+        v["properties"]["templateContracts"] =
+            json!(generator.subschema_for::<crate::templates::Coverage>());
         v["properties"]["authoring"] =
             json!(generator.subschema_for::<crate::authoring::Authoring>());
         v["$defs"]["Diagnostic"]["properties"]["mapping"] =

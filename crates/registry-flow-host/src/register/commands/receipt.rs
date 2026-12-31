@@ -7,37 +7,6 @@ use registry_breg_client::{
     BRegIdempotencyKey, BRegPreparedAction, BRegPreparedProposal, BRegProposalSettlement,
 };
 
-/// A typed failure of the send is only a candidate. Confirm it only
-/// after BReg has prevented any commit on these same prepared bytes.
-pub(super) enum Refusal {
-    Refused,
-    Conflict,
-}
-impl Refusal {
-    pub(super) fn candidate(code: registry_breg_client::BRegProblemCode) -> Option<Self> {
-        use registry_breg_client::BRegProblemCode::*;
-        match code {
-            PreconditionFailed | MutationConflict | ProposalSubjectChanged => Some(Self::Conflict),
-            ProposalRejected
-            | ActionRefused
-            | ActionGuardFailed
-            | FieldRuleFailed
-            | AttachmentNotAllowed
-            | AttachmentRequired
-            | ProposalMessageLimitReached
-            | AttachmentLimitReached => Some(Self::Refused),
-            _ => None,
-        }
-    }
-
-    fn status(&self) -> &'static str {
-        match self {
-            Self::Refused => "refused",
-            Self::Conflict => "conflict",
-        }
-    }
-}
-
 impl Commands {
     pub(super) async fn receipt(
         &self,

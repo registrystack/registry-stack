@@ -2422,11 +2422,15 @@ formats:
       apiVersion: id.registrystack.org/formats/notifications/template-contracts/v1
       kind: NotificationsTemplateContracts
     schema: none
-    reader: none
+    reader:
+      crate: registry-flow-core
+      file: crates/registry-flow-core/src/templates.rs
+      function: add
+      type: TemplateContracts
     emittedBy:
       file: crates/registry-notificationsctl/src/template_contracts.rs
       symbol: write
-    check: none
+    check: flow check {project} --template-contracts {file}
     example: products/notifications/examples/formats/template-contracts.json
     conformance: none
     securityMembers: []
@@ -2820,6 +2824,36 @@ formats:
       optionalText: none
       integer: none
       boolean: none
+    securityMembers: []
+    restrictingMembers: []
+  - id: document-generation/template-contracts
+    product: document-generation
+    title: Document Generation template contracts
+    files: []
+    syntax: json
+    audience: generated
+    stability: unpromised
+    current:
+      apiVersion: id.registrystack.org/formats/document-generation/template-contracts/v1
+      kind: DocumentGenerationTemplateContracts
+      checkedBy:
+        file: crates/registry-document-generation/src/template_contracts.rs
+        symbol: API_VERSION
+    target:
+      apiVersion: id.registrystack.org/formats/document-generation/template-contracts/v1
+      kind: DocumentGenerationTemplateContracts
+    schema: none
+    reader:
+      crate: registry-flow-core
+      file: crates/registry-flow-core/src/templates.rs
+      function: add
+      type: TemplateContracts
+    emittedBy:
+      file: crates/registry-document-generation/src/template_contracts.rs
+      symbol: write
+    check: flow check {project} --template-contracts {file}
+    example: products/document-generation/examples/template-contracts/receipt.json
+    conformance: none
     securityMembers: []
     restrictingMembers: []
   - id: document-generation/ctl-report
