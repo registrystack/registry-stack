@@ -27,7 +27,7 @@ use uuid::Uuid;
 
 use super::{
     checked, key_digest, next_cursor, record_key, replay, request_digest, timestamp, unavailable,
-    Cursor, DocumentService, PageRequest, Record, Replay, ServiceError,
+    Cursor, DocumentService, PageRequest, Record, Replay, ServiceError, Spending,
 };
 use crate::audit::{GRANT_ISSUE_EVENT, GRANT_REVOKE_EVENT};
 use crate::hooks::{DocumentEvent, GrantChange};
@@ -233,7 +233,10 @@ impl DocumentService {
             .await?;
         let result = async {
             let key = key_digest(caller, &issue_operation(document_id), key);
-            let Some(grant_id) = self.close_key(&key, &request_digest(request)?).await? else {
+            let Some(grant_id) = self
+                .close_key(caller, &key, &request_digest(request)?)
+                .await?
+            else {
                 return Ok(Settlement::Closed);
             };
             let client = self.client().await?;
@@ -384,7 +387,14 @@ impl DocumentService {
                     )
                     .await
                     .map_err(|error| unavailable("grant insert", &error))?;
-                record_key(&transaction, &key, &digest, Some(grant_id), days).await?;
+                record_key(
+                    &transaction,
+                    &key,
+                    &digest,
+                    Spending::Created(grant_id),
+                    days,
+                )
+                .await?;
                 self.capture_grant_event(&transaction, caller, grant_id, GrantChange::Issued)
                     .await?;
                 grant_id
