@@ -161,6 +161,13 @@ impl RoleDocument {
             .find(|(kind, _)| *kind != key && project_ids(&self.document, kind) == [key])
     }
 
+    /// Whether a role can use `key` for a system outside the service. Only the
+    /// Flow projects know the names of their connections, so with one of them
+    /// any name can be meant here. The service check compares the names.
+    fn may_be_outside(&self, key: &str) -> bool {
+        key == OUTSIDE_SYSTEM || !project_ids(&self.document, "flow").is_empty()
+    }
+
     /// Validate every product reference and check profiles wherever facts are supplied.
     /// Assigned roles also require facts for each product they reference.
     pub fn validate_references(
@@ -243,7 +250,7 @@ impl RoleDocument {
                                 "The role names a product with no identity facts.",
                                 missing_facts_action,
                             )),
-                            (None, _) if !known_role_product(product) => Some((
+                            (None, _) if !known_role_product(product) && !self.may_be_outside(product) => Some((
                                 "identity.deployment.unknown-product",
                                 "The role names an unknown product.",
                                 unknown_product_action,
@@ -398,6 +405,10 @@ fn unnamed_projects(document: &Document, roles: &ServiceRoles) -> Vec<Diagnostic
     findings
 }
 
+/// The namespace of a Flow contract with a system outside the service. A role
+/// can use it, or the name of the connection, for the profile of its calls.
+pub(crate) const OUTSIDE_SYSTEM: &str = "partner";
+
 /// The products whose projects a role names: by the product name for the only
 /// project, and by project ID for each of several. Every reader of roles
 /// refuses the bare product name for several, so that a profile for one
@@ -473,6 +484,48 @@ pub fn assign_roles<'a>(
         }
     }
     assigned.ok_or(RoleError("Assign at least one role from service.yaml."))
+}
+
+/// The profiles that `assigned` holds for the product behind the connection
+/// `alias`. `connections` gives the product of every connection by its alias.
+///
+/// A role names the only project of a product by the product, and each of
+/// several by its ID, which is then also the alias. So once a role names one
+/// connection of a product by its ID, the product name covers no other. A
+/// product without several projects goes by either name, and so does a system
+/// outside the service.
+pub fn connection_profiles<'r, 'a>(
+    roles: &ServiceRoles,
+    assigned: &'r RoleAssignment<'a>,
+    connections: &BTreeMap<&str, &str>,
+    alias: &str,
+) -> Option<&'r BTreeSet<&'a str>> {
+    let product = *connections.get(alias)?;
+    let by_product = assigned.profiles.get(product);
+    if alias == product {
+        return by_product;
+    }
+    // An alias that is the name of another product does not name this one.
+    let by_alias = (!known_role_product(alias))
+        .then(|| assigned.profiles.get(alias))
+        .flatten();
+    if by_alias.is_some() {
+        return by_alias;
+    }
+    let several = ROLE_PROJECTS.iter().any(|(kind, _)| *kind == product)
+        && connections.iter().any(|(other, kind)| {
+            *kind == product
+                && (*other == product
+                    || !known_role_product(other)
+                        && roles
+                            .values()
+                            .any(|role| role.access_profiles.contains_key(*other)))
+        });
+    if several {
+        None
+    } else {
+        by_product
+    }
 }
 
 #[derive(Debug, thiserror::Error)]

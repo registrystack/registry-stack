@@ -550,15 +550,15 @@ async fn start(
     Path(trigger): Path<String>,
     headers: HeaderMap,
     body: Bytes,
-) -> Result<(StatusCode, Json<Admission>)> {
+) -> std::result::Result<(StatusCode, Json<Admission>), StartRefusal> {
     let found = api.authenticate(&headers).await?;
     let applicant = api.applicant(&headers, &found)?;
     let key = http::extract_idempotency_key(&headers)
         .map_err(|_invalid_idempotency_header| Error::IdempotencyKeyInvalid)?;
     if api.hooks.contains_key(&trigger) {
-        return Err(Error::Denied);
+        return Err(Error::Denied.into());
     }
-    let result = api
+    let admitted = api
         .flow
         .admit_projected(
             &found.principal,
@@ -568,8 +568,17 @@ async fn start(
             None,
             admission::Evidence::machine(found.caller, applicant),
         )
-        .await?;
-    Ok((StatusCode::ACCEPTED, Json(result)))
+        .await;
+    match admitted {
+        Ok(result) => Ok((StatusCode::ACCEPTED, Json(result))),
+        Err(Error::Invalid) => Err(StartRefusal {
+            field: api
+                .flow
+                .refused_input_field(&found.principal, &trigger, &decode(&body)?),
+            error: Error::Invalid,
+        }),
+        Err(error) => Err(error.into()),
+    }
 }
 
 /// A hook handler must return an empty answer or a canonical handler message.
@@ -832,6 +841,19 @@ async fn metrics(State(api): State<Arc<Api>>, headers: HeaderMap) -> Result<impl
     Ok(([(header::CONTENT_TYPE, CONTENT_TYPE)], view.finish()))
 }
 
+/// Why a run was not started. `field` is the pointer of a declared input field,
+/// or empty when the input as a whole does not fit.
+struct StartRefusal {
+    error: Error,
+    field: Option<String>,
+}
+
+impl From<Error> for StartRefusal {
+    fn from(error: Error) -> Self {
+        Self { error, field: None }
+    }
+}
+
 impl Error {
     pub(crate) fn status(&self) -> StatusCode {
         match self {
@@ -880,28 +902,42 @@ impl Error {
 
 impl IntoResponse for Error {
     fn into_response(self) -> Response {
-        let status = self.status();
-        let code = self.to_string();
+        StartRefusal::from(self).into_response()
+    }
+}
+
+impl IntoResponse for StartRefusal {
+    fn into_response(self) -> Response {
+        let Self { error, field } = self;
+        let status = error.status();
+        let code = error.to_string();
         let trace = http::TraceContext::server_created();
-        let mut response = http::Problem::new(
+        let mut problem = http::Problem::new(
             &format!("https://id.registrystack.org/problems/flow/{code}"),
             status.canonical_reason().unwrap_or("Flow request failed"),
             status,
         )
-        .detail(if self == Error::IdempotencyKeyInvalid {
+        .detail(if error == Error::IdempotencyKeyInvalid {
             "Send one Idempotency-Key header with 1 to 256 visible ASCII characters and no spaces."
-        } else if self == Error::PageRequired {
+        } else if error == Error::PageRequired {
             LOOKUP_REMEDY
-        } else if let Some(detail) = self.start_detail() {
+        } else if let Some(detail) = error.start_detail() {
             detail
+        } else if field.as_deref() == Some("") {
+            "Send one JSON object with only the input fields that this flow declares."
+        } else if field.is_some() {
+            "Send the input field that fieldPath names with a value that this flow accepts."
         } else if status == StatusCode::SERVICE_UNAVAILABLE {
             "Retry with the same request identity."
         } else {
             "Check current authority, the request contract and the expected revision."
         })
         .with_extra("code", json!(code))
-        .with_extra("traceId", json!(trace.trace_id.as_str()))
-        .into_response();
+        .with_extra("traceId", json!(trace.trace_id.as_str()));
+        if let Some(field) = field.filter(|field| !field.is_empty()) {
+            problem = problem.with_extra("fieldPath", json!(field));
+        }
+        let mut response = problem.into_response();
         trace.apply(response.headers_mut());
         if status == StatusCode::UNAUTHORIZED {
             response

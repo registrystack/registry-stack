@@ -446,6 +446,10 @@ impl Plan for InstalledPlan {
         Ok(())
     }
 
+    fn refused_input_field(&self, trigger: &str, input: &Value) -> Option<String> {
+        self.checked.refused_input_field(trigger, input)
+    }
+
     fn advance(
         &self,
         trigger: &str,

@@ -310,6 +310,11 @@ pub trait Plan: Send + Sync {
     }
     fn authorize(&self, trigger: &str, role: &str) -> Result<()>;
     fn validate_admission(&self, trigger: &str, role: &str, input: &Value) -> Result<()>;
+    /// The declared field that `validate_admission` refuses, as a pointer of
+    /// field names without values. Empty when no declared field is at fault.
+    fn refused_input_field(&self, _trigger: &str, _input: &Value) -> Option<String> {
+        None
+    }
     fn advance(
         &self,
         trigger: &str,

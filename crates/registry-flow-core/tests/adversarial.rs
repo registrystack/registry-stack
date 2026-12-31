@@ -498,6 +498,57 @@ roles:
 }
 
 #[test]
+fn a_refused_start_names_a_declared_field_and_never_a_value() {
+    let mut files = starter("quote").sources().clone();
+    let request = files
+        .keys()
+        .find(|name| name.starts_with("contracts/requests/"))
+        .unwrap()
+        .clone();
+    update(&mut files, &request, |schema| {
+        schema["required"] = json!(["level"]);
+    });
+    let plan = load_sources(files).unwrap().plan;
+    let named = |input: Value| plan.refused_input_field("quote", &input);
+    assert_eq!(named(json!({"level":3})), None);
+    for missing_or_wrong in [
+        json!({}),
+        json!({"level":"3"}),
+        json!({"level":100}),
+        json!({"level":null}),
+        json!({"levle":3}),
+    ] {
+        assert_eq!(named(missing_or_wrong).as_deref(), Some("/level"));
+    }
+    assert_eq!(named(json!({"level":3,"other":4})).as_deref(), Some(""));
+}
+
+#[test]
+fn a_role_for_one_of_two_registers_does_not_cover_the_other() {
+    use registry_platform_config::service_roles::decode_service_roles;
+    let directory = starter("directory-check");
+    let checked = |worker: &str| {
+        let roles = decode_service_roles(
+            "service.yaml",
+            format!(
+                "apiVersion: id.registrystack.org/formats/rstack/service/v1alpha1
+kind: RStackService
+roles:
+  counter-intake: {{actorKind: service, accessProfiles: {{flow: [intake]}}}}
+  directory-worker: {{actorKind: service, accessProfiles: {{{worker}}}}}
+"
+            )
+            .as_bytes(),
+        )
+        .unwrap();
+        directory.plan.check_roles(&roles).is_ok()
+    };
+    assert!(checked("branches: [reader], counters: [reader]"));
+    assert!(checked("breg: [reader]"));
+    assert!(!checked("breg: [reader], counters: [reader]"));
+}
+
+#[test]
 fn no_public_input_via_an_event_start_and_no_unlisted_machine_caller() {
     let p = starter("quote");
     assert!(p.plan.admits_machine_role("quote", "counter-intake"));
