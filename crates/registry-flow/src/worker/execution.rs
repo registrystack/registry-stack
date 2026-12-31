@@ -1053,6 +1053,32 @@ fn postponed(
     (cutoff + delay).min(kept).min(end).max(cutoff)
 }
 
+/// Stagger runs waiting for a worker place. The first wait takes one
+/// second. At the cap keep spreading the checks over the last six seconds.
+fn busy_wait(retries: i16, random: u64) -> chrono::Duration {
+    let base = (1_000_u64 << retries.min(5)).min(24_000);
+    let jitter = if retries == 0 {
+        0
+    } else {
+        random % (base / 4 + 1)
+    };
+    chrono::Duration::milliseconds((base + jitter) as i64)
+}
+
+#[test]
+fn busy_wait_grows_with_jitter_and_stays_within_thirty_seconds() {
+    for (count, base) in [1_000, 2_000, 4_000, 8_000, 16_000, 24_000]
+        .into_iter()
+        .enumerate()
+    {
+        let delay = |random| busy_wait(count as i16, random).num_milliseconds();
+        assert_eq!(delay(0), base);
+        assert_eq!(delay(1), base + i64::from(count > 0));
+        assert!(delay(u64::MAX) <= 30_000);
+    }
+    assert_eq!(busy_wait(5, 6_000).num_seconds(), 30);
+}
+
 /// The wait that a busy receiver asked for, and up to one minute more, so that
 /// the runs that wait for the same receiver come back one after the other.
 fn asked_wait(retry_after_seconds: Option<u64>, random: u64) -> chrono::Duration {
@@ -1952,6 +1978,7 @@ impl Flow {
         // another connection while this one is busy, before taking any lease.
         ready.sort_unstable_by_key(|(rank, _, _)| *rank);
         let rechecking = ready.first().is_some_and(|(_, effect, _)| marked(effect));
+        let busy = !ready.is_empty();
         for ((_, _, _, key), effect, mode) in ready {
             if finalizing {
                 return commit(tx, ticket, Turn::Continue).await;
@@ -1963,7 +1990,10 @@ impl Flow {
                 }
             }
             scheduled.insert(key);
-            let retry = now + chrono::Duration::milliseconds(BUSY_RETRY_MS);
+        }
+        let retries: i16 = row.get("busy_retries");
+        if busy {
+            let retry = now + busy_wait(retries, Uuid::new_v4().as_u64_pair().1);
             next = Some(next.map_or(retry, |n| n.min(retry)));
         }
         // An uncertain write can fence sends while its lookup is already
@@ -1985,17 +2015,32 @@ impl Flow {
                 .map(|(reason, _)| reason)
         });
         let phase = if blocked { "blocked" } else { "waiting" };
-        // After something new the range starts here. Before this wait the run
-        // did not show all of it.
-        tx.execute(
-            "UPDATE flow_runs SET state=$2,revision=revision+1,reason=$3,wait_revision=revision+1,
-            check_expected_at=$4,due_at=$4,quiet_to=revision+1,
-            quiet_from=CASE WHEN quiet_to=revision THEN quiet_from ELSE revision+1 END,
-            quiet_for_stop=CASE WHEN quiet_to=revision THEN quiet_for_stop ELSE revision+1 END
-            WHERE run_id=$1",
-            &[&run, &phase, &reason, &next],
-        )
-        .await?;
+        let retries = if busy { (retries + 1).min(5) } else { 0 };
+        // Waiting for a place alone gives the caller nothing new to act on.
+        // Leave the revision and the range of earlier accepted revisions intact.
+        if busy
+            && !moved
+            && row.get::<_, &str>("state") == phase
+            && row.get::<_, Option<&str>>("reason") == reason
+        {
+            tx.execute(
+                "UPDATE flow_runs SET wait_revision=revision,check_expected_at=$2,
+                 due_at=$2,busy_retries=$3 WHERE run_id=$1",
+                &[&run, &next, &retries],
+            )
+            .await?;
+        } else {
+            // After something new the range starts here. Before this wait the run
+            // did not show all of it.
+            tx.execute(
+                "UPDATE flow_runs SET state=$2,revision=revision+1,reason=$3,wait_revision=revision+1,
+                check_expected_at=$4,due_at=$4,busy_retries=$5,quiet_to=revision+1,
+                quiet_from=CASE WHEN quiet_to=revision THEN quiet_from ELSE revision+1 END,
+                quiet_for_stop=CASE WHEN quiet_to=revision THEN quiet_for_stop ELSE revision+1 END
+                WHERE run_id=$1",
+                &[&run, &phase, &reason, &next, &retries],
+            ).await?;
+        }
         let turn = match next {
             Some(t) => Turn::Wait((t - now).num_milliseconds().max(1) as u64),
             None => Turn::Blocked,

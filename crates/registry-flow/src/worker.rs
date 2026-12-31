@@ -540,8 +540,8 @@ impl Flow {
         }
         tx.execute(
             "UPDATE flow_runs SET started_at=COALESCE(started_at,clock_timestamp()),
-            checked_at=clock_timestamp(),check_expected_at=NULL,wait_revision=NULL WHERE run_id=$1",
-            &[&run],
+            checked_at=$2,check_expected_at=NULL,wait_revision=NULL,busy_retries=0 WHERE run_id=$1",
+            &[&run, &row.get::<_, DateTime<Utc>>("observed")],
         )
         .await?;
         if plan.execution().is_some() {
