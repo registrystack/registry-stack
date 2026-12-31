@@ -15,10 +15,12 @@ standards_referenced: []
 
 From v0.63.0, `rstack` checks who published a release before it adds or updates a program.
 It cannot check an `rstack` that the installer downloads, because the installer starts it at once.
+**v0.63.0 supports new installations only.** For that release, use a clean host and follow the first installation steps below.
+
 Follow these five steps yourself in three cases:
 
 - **First installation.** You install `rstack` on a computer or server that does not have it.
-- **First update to v0.63.0 or later.** Your earlier `rstack` does this update, and it compares checksums only.
+- **Supported update from an older launcher.** Versions before v0.63.0 compare checksums only.
 - **Installer over an installation.** Use `rstack update` instead where you can. It checks the new `rstack` before it starts it.
 
 You need one extra tool, `cosign`.
@@ -117,7 +119,13 @@ For a first installation, name your components after `"$PWD"`:
 bash "rstack-$tag-install.sh" --asset-dir "$PWD" breg
 ```
 
-For an update, look at the plan first, then run it:
+For a first installation of v0.63.0, run `rstack doctor` and check for `Publisher: checked`.
+Stop here. If the check fails, leave the services stopped.
+
+### Update an existing installation
+
+Use these commands only if the release supports an update from your installed version.
+Review the plan before applying it.
 
 ```sh wrap test-skip="updates an installation"
 rstack --asset-dir "$PWD" update --release "$tag" --dry-run
@@ -126,7 +134,7 @@ rstack --asset-dir "$PWD" update --release "$tag"
 
 The update switches all installed components. It does not migrate your databases, so [plan the upgrade](../upgrade-and-retire/) first.
 
-After the update to v0.63.0 or later, let the updated `rstack` check the same files and keep the signature.
+After a supported update from a launcher that checks only checksums, let the new `rstack` check the same files and keep the signature.
 Name one component you have installed:
 
 ```sh wrap test-skip="needs an installed release"
@@ -136,7 +144,7 @@ rstack doctor
 
 `rstack doctor` then shows `Publisher: checked` and the date of the signature.
 
-{/* Evidence: crates/registry-rstack/install.sh;
+{/* Evidence: release/notes/v0.63.0.md; crates/registry-rstack/install.sh;
     crates/registry-rstack/src/cli.rs, report_publisher and doctor;
     crates/registry-rstack/src/install.rs, publisher_steps, save_bundle and check_saved_publisher. */}
 

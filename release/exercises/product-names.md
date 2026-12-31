@@ -1,5 +1,8 @@
 # Rehearse the product names on a stopped copy
 
+v0.63.0 supports new installations only. Run these compatibility checks
+on isolated copies. Leave the existing deployment and its data intact.
+
 Use v0.62.0 as the numbered predecessor for the v0.63.0 candidate. Keep the
 verified predecessor executables, installers, release manifest, checksum list,
 signature bundle, active packages and audit files together. An immutable nightly
@@ -75,68 +78,14 @@ binaries cannot establish release provenance.
    denied call before restoring traffic. Preserve the keys that verify
    in-flight callbacks and historical signatures.
 
-## Upgrade a managed installation
+## Check a new managed installation
 
-Run this check separately from the database rehearsal. Use a disposable
-v0.62.0 installation with `manifest` as an unaffected component. Save the
-installation root, public link and selected generation together before
-changing anything. Keep the state snapshots above separate. Use the same
-installation root and bin directory on every command.
-
-[Verify both releases](../VERIFY.md) independently. The v0.62.0 launcher
-checks only checksums. Work in the verified v0.63.0 asset directory with
-the launcher, release manifest, checksums, signature bundle and binaries
-for all retained and replacement components. Stop if any are missing.
-
-1. Run `rstack --version`, `rstack components list` and `rstack --format json doctor`.
-   Record the installed components and the `generation` field. Run
-   `rstack --asset-dir "$PWD" update --dry-run --release v0.63.0`.
-   With a retired name installed, expect `unknown component` naming one
-   of the three previous names in the table. Check that the generation
-   and installed list are unchanged. Investigate any other refusal,
-   including Coordinator dependencies, separately.
-2. Use the **v0.62.0 launcher**. In this example all three names are
-   installed. Omit absent names and their replacements. Never use
-   `uninstall --all` or `rstack cleanup` during this rehearsal.
-
-   ```sh
-   rstack uninstall scheduling messaging render
-   rstack components list
-   rstack doctor
-   rstack --asset-dir "$PWD" update --dry-run --release v0.63.0
-   ```
-
-   Require a healthy v0.62.0 installation with `manifest` and every other
-   unaffected component still installed. Check that the plan targets
-   v0.63.0, preserves those components and leaves the generation unchanged.
-3. After reviewing the plan, switch the tools. Confirm that `rstack --version`
-   reports 0.63.0 before installing the replacements.
-
-   ```sh
-   rstack --asset-dir "$PWD" update --release v0.63.0
-   rstack --version
-   ```
-
-   The old launcher does not save the publisher bundle. Keep the verified
-   bundle in the asset directory for the new launcher's first install.
-
-   ```sh
-   rstack --asset-dir "$PWD" install booking notifications document-generation
-   rstack components list
-   rstack doctor
-   rstack --asset-dir "$PWD" update --dry-run --release v0.63.0
-   ```
-
-   Require `Publisher: checked`, version 0.63.0 for every selected component
-   including `manifest`, and zero bytes to download on the second plan.
-   An unsigned local build cannot complete this check. Stop on a publisher
-   refusal and keep the new writers offline.
-
-For a tooling rollback, stop the new tools and restore the saved installation
-and public link together at their original paths. Check the original
-generation, component list and `rstack doctor` before use. Do not downgrade
-in place. This restores no database, package or audit state. Follow
-[recovery and restart](#recovery-and-restart) before allowing any writes.
+[Verify the candidate files](../VERIFY.md) before running the installer on
+a clean host. Install the selected components from the verified directory.
+Confirm that `rstack --version` reports 0.63.0 and that `rstack components list`
+shows exactly those components. Require `Publisher: checked` from `rstack doctor`.
+An unsigned local build cannot complete this check. On failure, leave the
+new writers offline and retain the original installation unchanged.
 
 ## Convert authored files
 

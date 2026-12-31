@@ -156,6 +156,9 @@ documents every key.
 
 ## Upgrade an existing installation
 
+v0.63.0 supports new installations only. For that release, use the
+following checks only to rehearse on an isolated copy.
+
 Before using a new writer, stop the old workers and callers. Back up the database,
 packages, runtime configuration, secret references and audit files together.
 Record the previous `messagingctl status` and `messagingctl messages list` reports
