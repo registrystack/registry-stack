@@ -332,7 +332,7 @@ Find them in `backupReferences`.
 
 Run `apply` for pending schema versions even when the package digest is unchanged.
 For v0.62.0, stop `registry-mcp` if you run it, then every old Casework instance, and back up the database before you run `apply`. [The upgrade steps](../advanced/upgrade-and-retire/#upgrade-from-v0610-to-v0620) say why and in which order the other services follow.
-One `apply` runs all pending versions and blocks Casework while it rebuilds indexes, so choose a quiet window. Confirm `schemaVersion` is `208` in `status` before you start the new Casework, then the new `registry-mcp`.
+One `apply` runs all pending versions and blocks Casework while it rebuilds indexes, so choose a quiet window. In the JSON output of `caseworkctl status`, check that `activation.schemaVersion` matches `activation.supportedSchemaVersion`. Then start the new Casework, followed by the new `registry-mcp`.
 
 {/* Evidence: crates/registry-casework/src/store.rs, MIGRATIONS, crates/registry-casework/src/activation.rs, ActivationStatus,
     crates/registry-casework/migrations/0208_review_work.sql. */}

@@ -426,7 +426,7 @@ Reapplying the active package records nothing only when no migration or grant wa
 Before starting the service, check three things in `status`.
 
 - The active digest matches the package you installed.
-- The schema version matches your release's last migration (`102` in v0.60.0, `104` on `main`).
+- The schema version matches your release's last migration.
 - The runtime role mode is `split` if you use separate migration and runtime roles.
 
 Migration `102` adds the register and party fields and leaves existing documents without a party.
