@@ -122,6 +122,9 @@ pub struct Summary {
     pub exchange_grants: Vec<String>,
     #[serde(default)]
     pub signing_keys: SigningKeys,
+    /// One line for each client that the previous bundle had and this one lacks.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub removed_clients: Vec<String>,
     /// Values to verify where Flow resolves its environment expressions.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub flow_checks: Vec<String>,
@@ -2592,6 +2595,7 @@ fn generate_with_function_keys(
         required_environment,
         exchange_grants,
         signing_keys: SigningKeys::default(),
+        removed_clients: Vec::new(),
         flow_checks,
     };
     Ok(Generated { files, summary })
@@ -2706,6 +2710,8 @@ impl Projection {
 #[derive(Default)]
 struct FunctionKeys {
     report: SigningKeys,
+    /// The clients in the receipt of the previous bundle.
+    previous_clients: serde_json::Map<String, Value>,
     private: functions::PrivateFiles,
     context: Option<(registry_platform_config::SecretReference, Vec<u8>)>,
     references: BTreeMap<String, registry_platform_config::SecretReference>,
@@ -2969,9 +2975,33 @@ fn generate_to_directory_with_keys(
     }
     write_private_tree(output, &generated.files, &keys.private)?;
     generated.summary.signing_keys = keys.report;
+    generated.summary.removed_clients =
+        removed_clients(&keys.previous_clients, &generated.files[RECEIPT_FILE])?;
     generated.summary.files.extend(keys.private.into_keys());
     generated.summary.files.sort();
     Ok(generated.summary)
+}
+
+/// ThunderID registers a machine client from its file and never removes it,
+/// while an application is gone once it is no longer in the resources.
+fn removed_clients(
+    previous: &serde_json::Map<String, Value>,
+    receipt: &[u8],
+) -> Result<Vec<String>, ToolingError> {
+    let receipt: Value = serde_json::from_slice(receipt).map_err(|_| ToolingError::Filesystem {
+        reason: "the generated identity receipt could not be read back",
+    })?;
+    Ok(previous
+        .iter()
+        .filter(|(client, entry)| {
+            entry["kind"] == "machine" && receipt["clients"][client.as_str()]["kind"] != "machine"
+        })
+        .map(|(client, _)| {
+            format!(
+                "Client {client} is no longer in the files. ThunderID keeps it without permissions until you delete it."
+            )
+        })
+        .collect())
 }
 
 /// Write the files into a private sibling directory (0700 directories, 0600

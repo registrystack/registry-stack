@@ -59,6 +59,12 @@ pub(super) fn prepare(
         }
     }
     let mut keys = FunctionKeys::default();
+    if let Some(clients) = previous
+        .as_ref()
+        .and_then(|(_, receipt)| receipt["clients"].as_object())
+    {
+        keys.previous_clients = clients.clone();
+    }
     for client in bindings.generated_clients() {
         let path = jwks_file(client);
         if jwks.contains_key(&path) {

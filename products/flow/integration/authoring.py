@@ -182,7 +182,7 @@ class Walkthrough:
                   terms=("offices.review", "street_event", "read.application",
                          "read.venue", "read.day", "fee.band"))
         self.pair("check", "check permits")
-        self.test("examples", "permits", (4, 4, 4, 0, 0))
+        self.test("examples", "permits", (5, 5, 5, 0, 0))
         self.pair("proposal", "review permits")
         self.copy("previous")
         self.pair("comparison", "review permits --against previous", terms=(LITERAL,))
@@ -208,7 +208,7 @@ class Walkthrough:
             case = document(path.read_bytes())
             case["expect"].update(end=end, calls=[])
             path.write_text(json.dumps(case), encoding="utf-8")
-        self.test("assertions", "assertions", (4, 4, 2, 2, 0), 1)
+        self.test("assertions", "assertions", (5, 5, 3, 2, 0), 1)
 
         missing = self.copy("no-export")
         (missing / "contracts/providers/casework.municipal.json").unlink()
@@ -242,12 +242,14 @@ class Walkthrough:
         (providers / f"{name}.json").write_bytes(content)
         manifest = offered / "flow.yaml"
         if version == "v1alpha2":
+            # Version 2 is implicit in this format. Its examples use a timeline.
+            edit(manifest, "capabilityVersion: 2\n", "")
+            edit(manifest, "project.v1alpha1.schema.json", "project.v1alpha2.schema.json")
             edit(manifest, "/project/v1alpha1\n", "/project/v1alpha2\n")
             for path in (offered / "examples").glob("*.json"):
                 edit(path, "/example/v1alpha1", "/example/v1alpha2")
+                edit(path, '"responses": {}', '"events": []')
         with manifest.open("a", encoding="utf-8") as file:
-            if version == "v1alpha1" and provider.get("capabilityVersion") == 2:
-                file.write("\ncapabilityVersion: 2\n")
             file.write(f"\nconnections:\n  offered: {name}\n")
         report, _ = self.pair("public-export", "inspect offered")
         self.require("public-export", name in json.dumps(report), "export unavailable for discovery")

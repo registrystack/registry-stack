@@ -53,12 +53,14 @@ class InstalledAuthoring(unittest.TestCase):
         self.assertEqual(report["optional"], {"export": "omitted", "target": "omitted"})
 
     @unittest.skipUnless(FLOW_DIR, "Set FLOW_BIN_DIR to run the installed CLI")
-    def test_renewal_export_discovers_declared_capabilities(self):
-        source = DRIVER.parents[1] / "examples/renewal/contracts/providers/breg.licensing.json"
-        code, report = self.invoke((Path(FLOW_DIR) / "flow").resolve(), "--export", source)
-        self.assertEqual(code, 0, report["failures"])
-        self.assertTrue(report["ok"])
-        self.assertIn("flow inspect offered", {r["command"] for r in report["runs"]})
+    def test_discovery_uses_the_contract_version_of_each_export(self):
+        for project, provider in (("permit", "breg.events"), ("renewal", "breg.licensing"), ("starts", "breg.items")):
+            with self.subTest(project=project):
+                source = DRIVER.parents[1] / "examples" / project / "contracts/providers" / f"{provider}.json"
+                code, report = self.invoke((Path(FLOW_DIR) / "flow").resolve(), "--export", source)
+                self.assertEqual(code, 0, report["failures"])
+                self.assertTrue(report["ok"])
+                self.assertIn("flow inspect offered", {r["command"] for r in report["runs"]})
 
 
 class EvidenceTests(unittest.TestCase):

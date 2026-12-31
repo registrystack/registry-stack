@@ -716,6 +716,7 @@ fn key_notices(keys: &SigningKeys, reusing: bool) -> Vec<String> {
 
 pub(crate) fn generate_report_human(summary: &Summary, options: &GenerateOptions) -> String {
     let mut lines = key_notices(&summary.signing_keys, options.reuse_keys_from.is_some());
+    lines.extend(summary.removed_clients.iter().cloned());
     let has = |path: &str| summary.files.iter().any(|name| name == path);
     if has("flow-page-calls.yaml") {
         lines.insert(0, format!("The files are in {}.", options.output.display()));
@@ -723,8 +724,11 @@ pub(crate) fn generate_report_human(summary: &Summary, options: &GenerateOptions
         if !summary.required_environment.is_empty() {
             lines.push("Give ThunderID the environment variables listed in the receipt.".into());
         }
+        lines.push("Merge deployment.yaml into the file of ThunderID and mount resources/.".into());
+        // ThunderID reads the clients only from this command, never at its start.
         lines.push(
-            "Merge deployment.yaml and load resources/ and registry-schema/ into ThunderID.".into(),
+            "Stop ThunderID, run \"./thunderid bootstrap --defaults\" on the files of registry-schema/, and start it."
+                .into(),
         );
         lines.push("Use session.yaml and mount secrets/session only for Session.".into());
         if summary
@@ -812,6 +816,9 @@ pub(crate) fn generate_report_json(summary: &Summary, output: &Path, inputs: &[I
     }
     if !summary.exchange_grants.is_empty() {
         members.push(("exchangeGrants", json!(summary.exchange_grants)));
+    }
+    if !summary.removed_clients.is_empty() {
+        members.push(("removedClients", json!(summary.removed_clients)));
     }
     members.push(("diagnostics", json!([])));
     ordered_object(members)
