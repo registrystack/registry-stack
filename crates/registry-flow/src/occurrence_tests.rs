@@ -523,8 +523,20 @@ async fn bound_fixture(
     bindings: &[(&str, Binding)],
 ) -> (Flow, Principal, tempfile::TempDir) {
     let binding = &bindings[0].1;
-    let db=Database::local(&std::env::var("FLOW_TEST_DATABASE_URL").unwrap()).await.unwrap().with_retention(
-        serde_json::from_value(json!({"payloadSeconds":3600,"historySeconds":3600,"auditSeconds":86400,"backupSeconds":86400})).unwrap());
+    let retention = bindings
+        .iter()
+        .map(|(_, binding)| binding.recovery_seconds)
+        .fold(3_600, i64::max);
+    let db = Database::local(&std::env::var("FLOW_TEST_DATABASE_URL").unwrap())
+        .await
+        .unwrap()
+        .with_retention(
+            serde_json::from_value(json!({
+                "payloadSeconds":retention,"historySeconds":retention,
+                "auditSeconds":86400,"backupSeconds":86400
+            }))
+            .unwrap(),
+        );
     db.migrate_with(&[]).await.unwrap();
     let dir = tempfile::tempdir().unwrap();
     let journal = AuditWriter::open(

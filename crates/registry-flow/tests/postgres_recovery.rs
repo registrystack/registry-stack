@@ -493,6 +493,12 @@ async fn durable_admission_wait_recovery_and_finalization() {
     other.subject = "other".into();
     assert!(flow.lookup(&other, &reference).await.unwrap().is_empty());
     assert_eq!(flow.lookup(&user, &reference).await.unwrap().len(), 1);
+    let hidden = flow.lookup_page(&other, &reference, None).await.unwrap();
+    assert!(hidden.items.is_empty() && hidden.next_cursor.is_none());
+    let visible = flow.lookup_page(&user, &reference, None).await.unwrap();
+    assert_eq!(visible.items.len(), 1);
+    assert_eq!(visible.items[0].run, run.run);
+    assert!(visible.next_cursor.is_none());
     other.role = "other".into();
     assert!(matches!(
         flow.admit(&other, old_trigger, "one", input.clone(), None)

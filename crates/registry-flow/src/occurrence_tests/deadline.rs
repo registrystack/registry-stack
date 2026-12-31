@@ -166,7 +166,7 @@ async fn fixture(owner: Arc<Register>) -> (Flow, Principal, tempfile::TempDir) {
     );
     let read = Binding {
         destination: "breg.registry".into(),
-        audience: "registry".into(),
+        audience: "register".into(),
         role: "address-worker".into(),
         kind: Kind::Read,
         owner_expiry: false,
