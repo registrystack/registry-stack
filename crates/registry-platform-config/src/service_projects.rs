@@ -6,6 +6,7 @@
 //! the owner's check, says which project was refused, and compares facts that
 //! two owners state about each other. It never repeats an owner's findings.
 
+use crate::has_denied_warnings;
 use crate::service_authoring::{
     check_reviews, owner_report, review_policies_elsewhere, ReviewToolFailure, ReviewToolOutput,
 };
@@ -31,6 +32,7 @@ mod templates;
 const CONCURRENT_TOOLS: usize = 4;
 
 const PROJECT_REFUSED: &str = "rstack.service.project-refused";
+const PROJECT_WARNINGS: &str = "rstack.service.project-warnings";
 const PROJECT_NOT_CHECKED: &str = "rstack.service.project-not-checked";
 pub(crate) const PROJECT_CHECK_FAILED: &str = "rstack.service.project-check-failed";
 pub(crate) const PROJECT_CHECK_INTERRUPTED: &str = "rstack.service.project-check-interrupted";
@@ -104,7 +106,7 @@ impl<F: Fn(&str, &[&OsStr]) -> ToolResult> OwnerReports<F> {
 /// What the owning tools say about the projects of one service.
 pub struct ProjectChecks {
     /// Errors refuse the service. A project that was not checked or not
-    /// compared is a warning.
+    /// compared is a warning, and so is one that its own tool warns about.
     pub findings: Report,
     /// Products and projects whose access profiles the project check does not
     /// state, under the names the roles use. Their identity facts settle the
@@ -194,6 +196,9 @@ pub fn check_projects(
         };
         if let Some(failure) = failure {
             findings.push(project_finding(service, product, failure));
+        }
+        if let Ok(report) = check {
+            findings.extend(owner_warnings(service, product, report));
         }
     }
     let unread = |product: &str| {
@@ -443,6 +448,41 @@ fn project_finding(
         ),
     };
     service.diagnostic_at_value(severity, code, product.source_pointer(), &message, &action)
+}
+
+/// One finding for the warnings of an accepted project that the owner's own
+/// check would refuse with `--deny-warnings`.
+fn owner_warnings(service: &Document, product: &Product, report: &Value) -> Option<Diagnostic> {
+    let count = report["diagnostics"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|entry| {
+            serde_json::from_value::<Diagnostic>((*entry).clone())
+                .map_or(entry["severity"] == "warning", |warning| {
+                    has_denied_warnings(&[warning])
+                })
+        })
+        .count();
+    let warnings = match count {
+        0 => return None,
+        1 => "1 warning".to_owned(),
+        _ => format!("{count} warnings"),
+    };
+    Some(service.diagnostic_at_value(
+        Severity::Warning,
+        PROJECT_WARNINGS,
+        product.source_pointer(),
+        &format!(
+            "{} has {warnings} about project {}.",
+            tool(product.product).binary,
+            product.id.as_str()
+        ),
+        &format!(
+            "Run {} to read them.",
+            check_command(product.product, &product.project)
+        ),
+    ))
 }
 
 /// What one project declares about itself that other files refer to.

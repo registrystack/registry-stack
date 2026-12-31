@@ -754,6 +754,50 @@ fn access_report_shows_a_webhook_caller_and_marks_it_wider() {
 }
 
 #[test]
+fn access_report_shows_the_store_collections_of_a_function_and_compares_them() {
+    let fixture = fixture();
+    let root = fixture.path();
+    let without = stdout(report(root, &["--format", "json"]));
+    fs::write(root.join("without.json"), &without).unwrap();
+    let service = |collections: &str| {
+        SERVICE
+            .replace(
+                "functions:\n",
+                "store: {collections: [leases, cursors]}\nfunctions:\n",
+            )
+            .replace("visit: {}", &format!("visit: {{store: {collections}}}"))
+    };
+
+    fs::write(root.join("service.yaml"), service("[leases, cursors]")).unwrap();
+    let human = stdout(report(root, &["--function", "visit"]));
+    assert!(
+        human.contains("\n  Store collections: cursors, leases\n"),
+        "{human}"
+    );
+    let other = stdout(report(root, &["--function", "daily"]));
+    assert!(!other.contains("Store collections"), "{other}");
+    let json = stdout(report(root, &["--format", "json"]));
+    let with: Value = serde_json::from_str(&json).unwrap();
+    assert!(access_report_schema().is_valid(&with), "{with}");
+    assert_eq!(
+        with["functions"][2]["store"],
+        serde_json::json!(["cursors", "leases"])
+    );
+    assert!(with["functions"][0].get("store").is_none(), "{with}");
+    assert_eq!(
+        stdout(report(root, &["--against", "without.json"])),
+        "widened: visit adds store collection cursors\nwidened: visit adds store collection leases\n"
+    );
+
+    fs::write(root.join("with.json"), &json).unwrap();
+    fs::write(root.join("service.yaml"), service("[cursors]")).unwrap();
+    assert_eq!(
+        stdout(report(root, &["--against", "with.json"])),
+        "narrowed: visit removes store collection leases\n"
+    );
+}
+
+#[test]
 fn access_report_shows_service_access_profiles_and_diffs_profile_only_changes() {
     let fixture = fixture();
     let root = fixture.path();

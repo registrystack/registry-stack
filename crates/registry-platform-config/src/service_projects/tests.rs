@@ -223,6 +223,58 @@ fn every_refused_project_is_reported_without_the_owners_findings() {
 }
 
 #[test]
+fn the_warnings_of_an_owner_are_counted_and_not_repeated() {
+    let warning = |code: &str, member: Option<(&str, Value)>| {
+        let mut warning = json!({
+            "severity": "warning", "code": code, "path": "/private",
+            "message": "private-owner-finding", "suggestedAction": "Correct it.",
+        });
+        if let Some((name, value)) = member {
+            warning[name] = value;
+        }
+        warning
+    };
+    let kept = [
+        warning("breg.posture.placeholder-identity", None),
+        warning("breg.example", Some(("acceptedReason", json!("Agreed.")))),
+        warning("breg.example", Some(("advisory", json!(true)))),
+    ];
+    for (count, expected) in [
+        (0, None),
+        (1, Some("bregctl has 1 warning about project births.")),
+        (2, Some("bregctl has 2 warnings about project births.")),
+    ] {
+        let mut diagnostics = kept.to_vec();
+        diagnostics.extend((0..count).map(|_| warning("breg.example", None)));
+        let mut service = Service::new(TWO_REGISTERS);
+        service.answer(
+            "births",
+            "check",
+            Ok(complete(
+                "breg",
+                "check",
+                json!({"diagnostics": diagnostics, "accessProfiles": []}),
+            )),
+        );
+        let findings = service.findings();
+        assert_eq!(
+            findings
+                .iter()
+                .map(|finding| finding.message.as_str())
+                .collect::<Vec<_>>(),
+            expected.into_iter().collect::<Vec<_>>()
+        );
+        assert_eq!(crate::has_denied_warnings(&findings), expected.is_some());
+        if let [finding] = &findings[..] {
+            assert_eq!(finding.code, PROJECT_WARNINGS);
+            assert_eq!(finding.path, "/products/breg/projects/births/path");
+            assert!(finding.suggested_action.contains("bregctl check "));
+            assert!(!format!("{finding:?}").contains("private"));
+        }
+    }
+}
+
+#[test]
 fn a_tool_that_is_not_installed_is_a_warning_that_says_how_to_get_it() {
     let mut service = Service::new(TWO_REGISTERS);
     service.answer("steps", "check", Err(ReviewToolFailure::Unavailable));

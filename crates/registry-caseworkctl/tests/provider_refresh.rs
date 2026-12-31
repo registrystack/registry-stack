@@ -156,19 +156,28 @@ impl Fixture {
         for directory in ["review/schemas", "review/context-providers", "register"] {
             fs::create_dir_all(root.join(directory)).unwrap();
         }
-        let schema = Self::first_schema();
-        fs::write(project.join("casework.yaml"), policy_text(&schema)).unwrap();
-        fs::write(project.join(SCHEMA), serde_json::to_vec(&schema).unwrap()).unwrap();
-        fs::write(project.join(EXPORT), retained_export(&schema)).unwrap();
         fs::write(project.join("NOTES.txt"), "not a package input\n").unwrap();
         let fixture = Self {
             _temporary: temporary,
             root,
             project,
         };
+        let schema = Self::first_schema();
+        fixture.show(&schema);
         fixture.write_bregctl();
         fixture.register(&schema, json!({"id":"entry-review"}), &["title", "address"]);
         fixture
+    }
+
+    /// Let the project show this schema, as an earlier refresh would.
+    fn show(&self, schema: &Value) {
+        fs::write(self.project.join("casework.yaml"), policy_text(schema)).unwrap();
+        fs::write(
+            self.project.join(SCHEMA),
+            serde_json::to_vec(schema).unwrap(),
+        )
+        .unwrap();
+        fs::write(self.project.join(EXPORT), retained_export(schema)).unwrap();
     }
 
     fn first_schema() -> Value {
@@ -526,6 +535,96 @@ fn a_changed_limit_is_neither_gained_nor_lost() {
     assert_eq!(shown["fieldsGained"], json!([]));
     assert_eq!(shown["fieldsLost"], json!([]));
     assert_eq!(shown["fieldsChanged"], json!(["title"]));
+}
+
+/// The first schema, with what BReg reads into its two fields.
+fn schema_with_meaning(projection: Value, bindings: Value, classifications: Value) -> Value {
+    let mut schema = Fixture::first_schema();
+    let context = &mut schema["x-registry-review-context"];
+    context["projection"] = projection;
+    context["bindings"] = bindings;
+    context["classifications"] = classifications;
+    with_revision(schema)
+}
+
+#[test]
+fn a_field_that_keeps_its_shape_and_shows_something_else_counts_as_changed() {
+    let projection = |field: &str| {
+        json!({"title": {"type":"record","input":"entry","field":field},
+            "address": {"type":"changes","recordType":"entry","fields":["street"]}})
+    };
+    let bindings = |field: &str, record_type: &str| {
+        json!({"title": {"kind":"current-record","input":"entry","recordType":"entry","field":field},
+            "address": {"kind":"frozen-changes","recordType":record_type,"fields":{}}})
+    };
+    let classes = |title: &str| json!({"title": title, "address": "internal"});
+    let first = schema_with_meaning(
+        projection("office"),
+        bindings("office", "entry"),
+        classes("internal"),
+    );
+    for (second, expected) in [
+        (
+            schema_with_meaning(
+                projection("owner"),
+                bindings("owner", "entry"),
+                classes("internal"),
+            ),
+            "title",
+        ),
+        (
+            schema_with_meaning(
+                projection("office"),
+                bindings("office", "person"),
+                classes("internal"),
+            ),
+            "address",
+        ),
+        (
+            schema_with_meaning(
+                projection("office"),
+                bindings("office", "entry"),
+                classes("confidential"),
+            ),
+            "title",
+        ),
+    ] {
+        let fixture = Fixture::new();
+        fixture.show(&first);
+        fixture.register(&second, json!({"id":"entry-review"}), &["title", "address"]);
+        let before = fixture.files();
+        let (exit, report) = fixture.refresh(&[]);
+        assert_eq!(exit, 0, "{report}");
+        assert_eq!(report["outcome"], "refresh-needed");
+        let shown = &report["policies"][0];
+        assert_eq!(shown["fieldsGained"], json!([]));
+        assert_eq!(shown["fieldsLost"], json!([]));
+        assert_eq!(shown["fieldsChanged"], json!([expected]));
+        assert_eq!(
+            codes(&report),
+            ["casework.provider-refresh.version-unchanged"]
+        );
+        assert_eq!(fixture.files(), before);
+    }
+}
+
+#[test]
+fn a_change_outside_the_fields_is_never_reported_as_no_change() {
+    let fixture = Fixture::new();
+    let mut schema = Fixture::first_schema();
+    schema["x-registry-review-context"]["registryId"] = json!("another-register");
+    let schema = with_revision(schema);
+    fixture.register(&schema, json!({"id":"entry-review"}), &["title", "address"]);
+    let (_, report) = fixture.refresh(&[]);
+    assert_eq!(report["outcome"], "refresh-needed");
+    assert_eq!(report["policies"][0]["fieldsChanged"], json!([]));
+    assert_eq!(
+        codes(&report),
+        [
+            "casework.provider-refresh.version-unchanged",
+            "casework.provider-refresh.unlisted-difference",
+        ]
+    );
 }
 
 #[test]
