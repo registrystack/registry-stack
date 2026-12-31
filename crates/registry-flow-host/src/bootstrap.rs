@@ -804,7 +804,7 @@ impl Site {
                 for (index, variant) in grant.variants.iter().flatten().enumerate() {
                     let evidence = variant.evidence.as_ref();
                     if let Some(id) = evidence.and_then(|e| e.ambiguous_key(&self.resolver)) {
-                        return Some(self.located(Diagnostic::error(
+                        return Some(self.in_this_file(Diagnostic::error(
                             "flow.installation.ambiguous-key",
                             format!("/providers/{alias}/operations/{name}/variants/{index}/evidence/jwksRef"),
                             format!("The earlier and the active key set of {alias}.{name} use the key ID {id} for two different keys. A new key needs a new ID."),

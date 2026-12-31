@@ -22,6 +22,9 @@ from receiver import wait_for
 from services import database
 
 
+NOTIFY = "(step='notify' OR request #>> '{protected,step}'='notify')"
+
+
 class LostReplies(delivery_loss.Evidence):
     hold_reports = False
 
@@ -57,6 +60,17 @@ def restart_after_loss(worker, next_worker, evidence, gateway, service):
     evidence.hold_reports = False
     worker.enter_context(next_worker)
     return reports_before_restart
+
+
+def next_report(conn, run):
+    """Seconds until a stopped worker's successor may ask for the report again.
+
+    A stop can interrupt a poll. Its reservation stays until it expires.
+    """
+    (seconds,) = conn.execute(
+        "SELECT greatest(0, extract(epoch FROM greatest(leased_until, next_check) - clock_timestamp())) "
+        f"FROM registry_flow.flow_effects WHERE run_id=%s AND {NOTIFY}", (run,)).fetchone()
+    return float(seconds)
 
 
 def exercise(args, case, *, occurrences=False):
@@ -122,19 +136,20 @@ def exercise(args, case, *, occurrences=False):
             reports_before_restart = restart_after_loss(
                 worker, hosted.serving(host.command, env, host.origin), evidence, gateway, service)
 
+        def readonly(**options):
+            return psycopg.connect(env["DATABASE"], sslmode="verify-full", sslrootcert=str(root / "ca.pem"),
+                                   options="-c default_transaction_read_only=on", **options)
+
         def observe(admission, expected="Reminder Atlas 2"):
             [(msg, text)] = wait_for(lambda: gateway.requests, 60)
             assert text == expected
             wait_for(lambda: evidence.counts()["report-read"] >= reports_before_restart + 2, 60)
             assert evidence.counts()["send-read"] == 1, evidence.counts()
-            with psycopg.connect(env["DATABASE"], sslmode="verify-full",
-                                 sslrootcert=str(root / "ca.pem"),
-                                 options="-c default_transaction_read_only=on") as conn:
+            with readonly() as conn:
                 deadline, identity, attempts, scoped = conn.execute(
                     "SELECT (acceptance->>'availableUntil')::timestamptz, "
                     "acceptance #>> '{binding,receipt,receipt,id}', attempts, occurrence_id IS NOT NULL "
-                    "FROM registry_flow.flow_effects WHERE run_id=%s AND "
-                    "(step='notify' OR request #>> '{protected,step}'='notify')",
+                    f"FROM registry_flow.flow_effects WHERE run_id=%s AND {NOTIFY}",
                     (admission["run"],)).fetchone()
             assert scoped == occurrences
             view = delivery.message(service, msg)
@@ -142,12 +157,15 @@ def exercise(args, case, *, occurrences=False):
             assert deadline == datetime.fromisoformat(view["expiresAt"])
             assert datetime.fromisoformat(view["acceptedAt"]) < deadline
             wait_for(lambda: datetime.now(timezone.utc) >= deadline, 65)
+            earliest = 0
             if occurrences:
                 # The recovered submission remains pending across another restart.
                 worker.close()
+                with readonly() as conn:
+                    earliest = next_report(conn, admission["run"])
                 worker.enter_context(hosted.serving(host.command, env, host.origin))
             before = evidence.counts()["report-read"]
-            wait_for(lambda: evidence.counts()["report-read"] > before, 15)
+            wait_for(lambda: evidence.counts()["report-read"] > before, earliest + 15)
             delivery_outcomes.callback(service, gateway, "delivered")
             result = host.completed(admission, filing.RETURN if occurrences else "completed", None)
             report = delivery.message(service, msg)
@@ -158,9 +176,7 @@ def exercise(args, case, *, occurrences=False):
             assert evidence.counts()["send-read"] == 1, evidence.counts()
 
         if occurrences:
-            ledger = stack.enter_context(psycopg.connect(
-                env["DATABASE"], sslmode="verify-full", sslrootcert=str(root / "ca.pem"),
-                autocommit=True, options="-c default_transaction_read_only=on"))
+            ledger = stack.enter_context(readonly(autocommit=True))
             filed, display = filing.submit(owners, record, 2, None)
             _, reference, _ = hosted.committed_record(owners, host.hook["eventType"], 0)
             admission = host.admitted(reference)

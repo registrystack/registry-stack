@@ -107,16 +107,9 @@ async fn run_date(literal: bool) {
         project_time: Some(true),
         ..Controlled::default()
     });
-    let opening =
-        chrono::DateTime::from_timestamp_millis(Utc::now().timestamp_millis() + 10_000).unwrap();
-    let date = if literal {
-        opening.to_rfc3339()
-    } else {
-        "start.readyAt".into()
-    };
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
-    let flow = install(&root, owner.clone(), &date).await;
+    let mut flow = install(&root, owner.clone(), "start.readyAt").await;
     let caller = Principal {
         subject: "synthetic-clerk".into(),
         role: "intake".into(),
@@ -129,6 +122,16 @@ async fn run_date(literal: bool) {
     };
     let db = flow.db.protected_session().await.unwrap();
     let margin = StdDuration::from_secs(30);
+    // The ledger is ready before the date is chosen, so a slow setup cannot
+    // use up the time until the opening.
+    let opening =
+        chrono::DateTime::from_timestamp_millis(Utc::now().timestamp_millis() + 10_000).unwrap();
+    if literal {
+        // Only the package can hold a literal date.
+        let root = root.join("literal");
+        fs::create_dir(&root).unwrap();
+        flow = install(&root, owner.clone(), &opening.to_rfc3339()).await;
+    }
     let engine = Engine::start(flow.clone(), margin).await.unwrap();
     let admit = |key, at| {
         flow.admit(
